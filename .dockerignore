@@ -1,0 +1,17 @@
+# The operator's image is built from its own sources only. Nothing else enters
+# the build context: not .env, not artifacts/, not a build's output.
+*
+!Cargo.toml
+!Cargo.lock
+!rust-toolchain.toml
+!crates
+# (The vendored leanVM, which the crates build on by path; its own build
+# output is no part of a build.)
+!vendor/leanVM
+vendor/leanVM/target
+# (The contracts and the landing script, which the operator runs with forge.)
+!contracts/foundry.toml
+!contracts/src
+!contracts/script
+!contracts/dependencies
+!deploy/operator-entrypoint.sh

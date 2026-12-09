@@ -1,0 +1,89 @@
+diff -ruN a/crates/verifier/src/count.rs b/crates/verifier/src/count.rs
+--- a/crates/verifier/src/count.rs	2026-12-07 19:23:22.911120334 -0500
++++ b/crates/verifier/src/count.rs	2026-12-07 19:23:22.913844720 -0500
+@@ -47,6 +47,41 @@
+ 
+ thread_local! {
+     static STAGES: RefCell<Vec<(String, Counts)>> = const { RefCell::new(Vec::new()) };
++    static TRACE: RefCell<Vec<Permutation>> = const { RefCell::new(Vec::new()) };
++}
++
++/// One permutation of the Fiat-Shamir sponge: its output, the stage it ran in, and how many proof bytes each cursor
++/// had read by then. A port that reproduces these in order has reproduced the transcript.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct Permutation {
++    pub stage: String,
++    pub lanes: [u64; 25],
++    pub front: u64,
++    pub back: u64,
++}
++
++pub(crate) fn permuted(lanes: &[u64; 25]) {
++    let (stage, front, back) = STAGES.with_borrow(|stages| {
++        let read = |get: fn(&Counts) -> u64| stages.iter().map(|(_, counts)| get(counts)).sum::<u64>();
++        (
++            stages.last().map_or(String::new(), |(name, _)| name.clone()),
++            read(|counts| counts.front_bytes),
++            read(|counts| counts.back_bytes),
++        )
++    });
++    TRACE.with_borrow_mut(|trace| {
++        trace.push(Permutation {
++            stage,
++            lanes: *lanes,
++            front,
++            back,
++        })
++    });
++}
++
++/// The sponge's permutations since the last [`reset`], in order.
++pub fn take_trace() -> Vec<Permutation> {
++    TRACE.with_borrow_mut(std::mem::take)
+ }
+ 
+ /// Forget every count, and open a stage named `name`.
+@@ -55,6 +90,7 @@
+         stages.clear();
+         stages.push((name.to_string(), Counts::default()));
+     });
++    TRACE.with_borrow_mut(Vec::clear);
+ }
+ 
+ /// Close the current stage and open one named `name`.
+diff -ruN a/crates/verifier/src/layout.rs b/crates/verifier/src/layout.rs
+--- a/crates/verifier/src/layout.rs	2026-12-07 19:23:22.905654666 -0500
++++ b/crates/verifier/src/layout.rs	2026-12-07 19:23:22.913983401 -0500
+@@ -36,6 +36,11 @@
+         forms.into_iter().fold(Form::default(), |acc, form| acc + form)
+     }
+ 
++    /// Every term: its monomial, as column indices, and its coefficient. For a port that tabulates the forms.
++    pub fn terms(&self) -> impl Iterator<Item = (&[usize], E)> {
++        self.terms.iter().map(|(monomial, &coefficient)| (monomial.as_slice(), coefficient))
++    }
++
+     pub fn evaluate(&self, column: &[E]) -> E {
+         self.terms
+             .iter()
+diff -ruN a/crates/verifier/src/transcript.rs b/crates/verifier/src/transcript.rs
+--- a/crates/verifier/src/transcript.rs	2026-12-07 19:23:22.911360988 -0500
++++ b/crates/verifier/src/transcript.rs	2026-12-07 19:23:22.914064580 -0500
+@@ -40,6 +40,8 @@
+             state: {
+                 count!(sponge_perms += 1);
+                 keccak_f(&mut state);
++                #[cfg(feature = "count")]
++                crate::count::permuted(&state);
+                 state
+             },
+             pending: [(E::ZERO, 0); RATE_SCALARS],
+@@ -56,6 +58,8 @@
+         }
+         count!(sponge_perms += 1);
+         keccak_f(&mut input);
++        #[cfg(feature = "count")]
++        crate::count::permuted(&input);
+         self.state = input;
+         self.n_pending = 0;
+     }

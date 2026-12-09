@@ -1,0 +1,511 @@
+=== 2026-12-09, 02:45 UTC: the operator's image, and the Makefile's goals ===
+
+Dockerfile.operator (make image): 197 MB, built for x86-64-v3 with +aes,+pclmulqdq,+vpclmulqdq; rust 1.100.1,
+forge 1.5.0-nightly, debian trixie-slim, each pinned by digest in .env.maintainer.
+  the image proves this tree's join (7fe08525...), checked by make verify-image
+  the smallest settlement in the image (hubsettle probe), i9-13900K:
+    all CPUs                                2.29 s and 2.98 s (two runs)   peak 1.90 GiB
+    CPUs 0,2,4,6 (four P-cores), 4 GB limit 9.38 s                         peak 1.89 GiB
+    CPUs 0,2 (two P-cores), 4 GB limit      13.87 s                        peak 1.89 GiB
+    (the prover's pool halves its thread count where the kernel reports SMT, so two CPUs give one thread)
+  the container idle after a settlement: 399.7 MiB
+  one settlement through the container on a throwaway chain (forge planning inside it): root 40.1 s after asking,
+  plan again 36.7 s, 18 transactions, 107,058,313 gas sent by the wallet account
+make test-operator (instance of its own, both paths): 18 transactions, 107,058,313 gas; root 39.7 s after asking
+A plan's gas fields (forge's estimate times 1.1): 126,948,578 summed over the 18, against 107,058,313 used.
+make deploy-hub with ADMIN_PRIVATE_KEY from the environment: signed by that key (its nonce 0 to 10, account 1's 0).
+The operator's chain client over https: one read of a public mainnet node (chain id answered; no hub at 0x0).
+
+=== 2026-12-09, 02:00 UTC: proofs kept across a restart, a chain given by the environment, and mainnet's fees ===
+
+tools/public.sh on a throwaway reth standing in for a public chain (deploy, keyless operator two blocks behind the head):
+  deployment worked out with nothing sent     22,937,885 gas estimated (110% of what forge simulated)
+  three posts, three proofs                   5.5 to 8.0 s after the first post
+  operator stopped and started                each kept proof taken in under a second after checks against the
+                                              chain and a native verification; nothing proven again
+  a page that came after the restart          shown 3 messages proven, given byte-identical proofs, and settled:
+                                              18 transactions, 107,058,313 gas from its own account
+  two of three kept files spoiled on purpose  (one hex digit changed; another message's proof under its name):
+                                              both proven again, the third taken; settled, 107,152,657 gas
+  the prover is deterministic: the proofs made again were byte for byte the ones made before
+  root after settle is asked                  38.1 to 39.7 s, of which 1.4 to 1.5 s proving
+
+Ethereum mainnet, read from a public node at 01:57 UTC (block 26,589,492): base fee 0.1165 gwei, gas limit 60,000,000;
+over the 1,025 blocks before it the base fee was 0.059 to 0.821 gwei, median 0.120. eth_config: Fusaka with the
+blob schedule of 2026-01-07, no fork scheduled. Derived at 0.1165 gwei, before any priority fee:
+  one settlement, 107.15M gas   0.0125 ETH        the deployment, 20.6M gas   0.0024 ETH
+  one transfer post, 335,000    0.000039 ETH      one mint post, 96,278       0.000011 ETH
+
+=== 2026-12-09, 00:00 UTC: the operator with no keys (tools/operator_check.cjs on a throwaway hub) ===
+
+A wallet account posts and settles; the operator proves and answers over its WebSocket. Three runs, keys absent and present.
+  posts from the wallet                 61,925 to 96,278 gas (program, mint); 334,930 to 335,230 (transfer)
+  a proof for each of three messages    4.6 to 5.6 s after the first post; 277,727 to 302,495 bytes each
+  root after settle is asked            39.1 to 39.9 s: 1.4 s proving, 37.2 to 38.3 s working the transactions out
+                                        (forge dry run for an unfunded address; --skip-simulation changed nothing)
+  the root                              235,264 to 237,936 bytes, 18 transactions, 453,992 to 456,680 bytes of calldata
+  plan again after five were mined      13 transactions, 37.3 to 38.3 s
+  sent by the wallet                    18 transactions, 106,997,381 to 107,151,106 gas
+
+=== 2026-12-08, late: could the prover run in a page? (hubsettle probe) ===
+
+The smallest settlement: one coins transfer proven as a leaf (22,412 cycles), lifted (1,657,674), bundled (215,539)
+and closed as a root (205,083, rate 1/16). i9-13900K. The stable prover, unmodified.
+
+  build                                                   leaf     lift      bundle    root      four proofs   commitment
+  native, 16 threads, AVX2 + VPCLMULQDQ kernels           0.08 s   1.16 s    0.25 s    0.93 s    2.42 s        0.17 s
+  native, one core (taskset), same kernels                0.19 s   4.44 s    0.88 s    4.26 s    9.77 s        0.87 s
+  native, one core, RUSTFLAGS="" (portable field code)    13.99 s  330.19 s  60.30 s   199.12 s  603.60 s      37.41 s
+  wasm32-wasip1 in node 22 (V8), one core                 30.49 s  832.44 s  187.12 s  529.35 s  1,579.40 s    87.30 s
+
+  peak memory: 1.89 to 1.91 GiB native; WebAssembly linear memory high-water mark 1.91 GiB
+  the module: 3,264,466 bytes; guests compiled in it in 0.96 s; a signature 0.335 s; the root it made verifies
+
+One 64 by 64 carry-less product (scratch benchmark, 2^20 random pairs, best of five, forms held equal on 65,540 inputs):
+                                                native portable   native this machine   wasm32 in node   wasm32 + simd128
+  one bit a step (the prover's portable form)   84.0 ns           88.4 ns               143.9 ns         140.1 ns
+  four bits a step, by table                    14.5 ns           15.1 ns               16.5 ns          16.1 ns
+  integer multiplications with holes            15.0 ns           12.3 ns               14.2 ns          16.7 ns
+  PCLMULQDQ, one product at a time              -                 1.6 ns                -                -
+
+The frontend session's new hub page (sha 4b54d6f6) through tools/page_check.cjs on a throwaway hub: mint 96,278 gas,
+program 96,209, transfer 335,080 (signed in the page in 422 ms); settlement 18 transactions, 107,120,885 gas.
+
+=== 2026-12-08, night: the hub's operator, its page, and the widest root ===
+
+huboperator on reth 1.11.3 (receipts, read by the operator from the chain; throwaway hubs, since removed):
+  every settlement is 18 transactions, whatever it settles
+  machines   messages   leaves   root cycles   root bytes   gas
+  16         16         16       229,064       239,936      107,354,331
+  4          10         42       -             237,296      107,151,758
+  2          2 to 6     2 to 6   -             -            107,113,286 to 107,160,124   (six landings)
+  1          1          1        205,442       235,776      106,806,439 to 107,005,252   (three landings)
+  spread, 1 machine to 16: about 0.55M gas, 0.5%. The root is under 2^18 cycles at 16 machines.
+  proving for a landing 0.9 to 7.4 s; sending 64 to 80 s at one-second blocks
+  a landing cut off (operator alone, or operator and sender) was finished by the next start with no one asking:
+  18 transactions in all each time
+  posts through the relay: mint 62,633 to 96,278 gas; transfer 334,900 to 335,470 (the calldata floor);
+  two streams of 32,767 bytes 2,636,700
+
+Page module (crates/replica-wasm, wasm32, built by tools/wasm.sh): 374,549 bytes, 125,656 gzipped
+  headless Chromium, this machine: key from a secret 70 to 102 ms; a transfer signed in 213 to 442 ms;
+  the module's own checks 290 to 325 ms. node 22: key 79 ms, signature 284 ms.
+  the state it rebuilds from the session's 25 logs equals the native replica's byte for byte (22 ms)
+
+Coins leaf, forged witnesses (cargo test -p coinsapp --test leaf the_prover_has_no_say): 8 forged outcomes and 698
+single-cell changes, spare hints supplied, each refused by a guest check and none for want of a witness:
+  equality 414, range check 281, in-K assertion 11
+
+=== 2026-12-08, evening: the hub (a universal join) and the coins app ===
+
+One join bytecode J that holds no app (crates/hub): 223,744 instructions, padded 2^18, root 7fe08525...,
+iv a0016360..., program opening at rate 1/16. Apps are programs of their own, lifted by J under their id (the hash
+of their rows, recomputed and answered in-guest). A root is a bundle of ONE bundle of the machines' spans: one shape
+of proof however many machines.
+
+Apps (hubsettle program):
+  brainfuck   3,463 instructions,  7 pages, id 91be1be4...
+  coins      10,861 instructions, 22 pages, id e6a7068c...   (upstream's leanSPHINCS verifier unmodified, three
+                                                              digits a dispatch: 29,450 rows, 58 pages; one digit a
+                                                              dispatch, as built: cs_wots 2,778 rows)
+
+Prover, stable, this machine, rate 1/2 under the root (cargo test -p coinsapp --test leaf; hubsettle):
+  coins leaf: no message 901 cycles; a mint about 2,300; a transfer of two coins 23,392; a transfer refused for its
+              signature about 18,400 (18 judged in 331,063); 29 messages of no kind 150,345
+  lift of the coins app   about 1,650,000 cycles, 0.9 s     lift of brainfuck about 667,000 cycles, 0.35 s
+  chain of 2              about 432,000 cycles, 0.3 s
+  root (bundle of one)    205,164 to 218,286 cycles, 0.7 s; proof 234,656 to 238,544 bytes
+  the session below, five roots: 15 s wall
+
+reth 1.11.3, receipts (artifacts/hub/reth/): four machines of two apps (0 and 2 brainfuck, 1 and 3 coins), eleven
+posts interleaved, three settlements; 77 transactions, all succeeded
+  deployment                 8 transactions   20,613,560 gas    94,882 bytes
+  settlement 1, 2 machines  18 transactions  107,179,834 gas   457,288 bytes
+  settlement 2, 4 machines  18 transactions  107,127,084 gas   455,848 bytes
+  settlement 3, 1 machine   18 transactions  106,980,002 gas   453,832 bytes
+  largest transaction       10,009,367 gas, 67,652 bytes
+  post, brainfuck            61,334 to 97,934 gas
+  post, a mint               62,633 to 96,278 gas
+  post, a transfer           334,960 to 335,050 gas: the calldata floor on 8,068 bytes (the signature is 7,776)
+  settle (the one call)      execution 33,627 gas for two machines, 43,561 for four (forge)
+
+Before the root was fixed at one child (same day, two machines of brainfuck): settlement 109,510,188 and
+109,442,989 gas; by forge's measure of units a two-machine root 147.5M against 141.6M for a one-machine root.
+Now 141.39M to 141.64M for one, two and four machines (forge).
+
+=== 2026-12-08, later: the packed product and the factored Keccak weights (Solidity only; every proof unchanged) ===
+
+Step 1, the packed E product (`F.mul`, `F.mulK`): both limbs of one operand in one word, 50 integer multiplications
+where Karatsuba took 75. Step 2, the Keccak reduction's 1,600 position weights held as 25 lane weights, a point and
+its kernel (`StageKeccak.sol`; the vendored verifier's feature `factored`, off by default, patch 0005).
+The guest, the prover, the Rust verifier by default and every proof are as they were: root 566ae9a0..., no proof
+re-proven.
+
+reth 1.11.3, receipts (artifacts/settle/reth/):
+  session, settlements 1 / 2 / 3       before         step 1          steps 1 and 2
+    gas                                228,388,267    183,357,653     108,758,752
+                                       228,329,806    183,299,934     108,702,137
+                                       235,506,423    189,563,044     114,919,160
+    transactions                       29 / 29 / 30   27 / 27 / 27    18 / 18 / 18
+    calldata, bytes (settlement 1)     1,208,532      1,141,196       469,832
+    largest transaction                               11,397,480      11,397,480
+  operator landing, root a join of one: 226,430,959 gas in 29 transactions before; 106,869,083 gas in 18 after
+    (451,912 bytes of calldata, largest transaction 10,005,159 gas, 65 s at one-second blocks; three messages,
+    1,776 micro-steps; state settled equal to the tip)
+  both runs on a throwaway chain (port 18547), removed after. Session state equal to the reference:
+    0xca651c73772b35ea0528d2548966adfb246940708c78af38548e2d74ecb54304
+
+forge, the planner's measure (test_measure_roots), steps 1 and 2:
+[PASS] test_measure_roots() (gas: 1269990260)
+  leaf: proof 256512 bytes, log memory 21
+    16 transactions, 150813036 gas of units, largest unit 5726291
+  join1: proof 237592 bytes, log memory 19
+    16 transactions, 141537807 gas of units, largest unit 5916576
+  join1long: proof 241056 bytes, log memory 19
+    16 transactions, 141704298 gas of units, largest unit 5750600
+  join2: proof 249232 bytes, log memory 19
+    16 transactions, 146649761 gas of units, largest unit 5653624
+  join4: proof 250952 bytes, log memory 20
+    16 transactions, 148397077 gas of units, largest unit 5672330
+  join16: proof 262832 bytes, log memory 22
+    16 transactions, 153531454 gas of units, largest unit 5730961
+  tree3: proof 252472 bytes, log memory 20
+    16 transactions, 147400049 gas of units, largest unit 5926635
+  long16: proof 264520 bytes, log memory 21
+    16 transactions, 149674591 gas of units, largest unit 5757988
+  join1 before 259,465,797 gas in 27 transactions (largest unit 9,108,011); after step 1 alone 215,837,969 in 25
+  (scratch copy); after both 141,537,807 in 16 (largest unit 5,916,576).
+
+reth, measured split by stage, from receipts (python3 -I tools/settle_stages.py <run>): the session before, after
+step 1, after both, then the operator landing after both; settlement 1 of each:
+artifacts/snapshots/pre-factored/session-run-before.json.gz
+  settlement 1: 228,388,267 gas in 29 transactions
+    open the session                                           70,397 gas    0.0%   1 transactions    0 units
+    announce and bus GKR                                   10,197,966 gas    4.5%   2 transactions   14 units
+    tables                                                  4,651,324 gas    2.0%   1 transactions    7 units
+    Keccak GKR                                            133,136,142 gas   58.3%  13 transactions   40 units
+    ring switch and batching                                4,084,792 gas    1.8%   1 transactions    3 units
+    execution opening: WHIR                                25,446,248 gas   11.1%   4 transactions  159 units
+    its terminal checks, and the program opening's head    18,839,695 gas    8.2%   2 transactions   10 units
+    program opening: WHIR                                  23,477,422 gas   10.3%   3 transactions  140 units
+    program opening: last checks                            8,428,562 gas    3.7%   1 transactions    6 units
+    settle                                                     55,719 gas    0.0%   1 transactions    0 units
+artifacts/settle/reth/step1-packed-product/run-latest.json
+  settlement 1: 183,357,653 gas in 27 transactions
+    open the session                                           70,397 gas    0.0%   1 transactions    0 units
+    announce and bus GKR                                    8,566,182 gas    4.7%   1 transactions   14 units
+    tables                                                  3,709,672 gas    2.0%   1 transactions    7 units
+    Keccak GKR                                             99,707,138 gas   54.4%  12 transactions   40 units
+    ring switch and batching                                3,073,872 gas    1.7%   1 transactions    3 units
+    execution opening: WHIR                                23,057,411 gas   12.6%   4 transactions  159 units
+    its terminal checks, and the program opening's head    16,484,145 gas    9.0%   2 transactions   10 units
+    program opening: WHIR                                  21,127,203 gas   11.5%   3 transactions  140 units
+    program opening: last checks                            7,505,914 gas    4.1%   1 transactions    6 units
+    settle                                                     55,719 gas    0.0%   1 transactions    0 units
+artifacts/settle/reth/run-latest.json
+  settlement 1: 108,758,752 gas in 18 transactions
+    open the session                                           70,397 gas    0.1%   1 transactions    0 units
+    announce and bus GKR                                    8,566,170 gas    7.9%   1 transactions   14 units
+    tables                                                  3,709,672 gas    3.4%   1 transactions    7 units
+    Keccak GKR                                             25,108,381 gas   23.1%   3 transactions   40 units
+    ring switch and batching                                3,073,860 gas    2.8%   1 transactions    3 units
+    execution opening: WHIR                                23,057,363 gas   21.2%   4 transactions  159 units
+    its terminal checks, and the program opening's head    16,484,121 gas   15.2%   2 transactions   10 units
+    program opening: WHIR                                  21,127,167 gas   19.4%   3 transactions  140 units
+    program opening: last checks                            7,505,902 gas    6.9%   1 transactions    6 units
+    settle                                                     55,719 gas    0.1%   1 transactions    0 units
+artifacts/settle/reth/operator-landing-run-latest.json
+  settlement 1: 106,869,083 gas in 18 transactions
+    open the session                                           70,397 gas    0.1%   1 transactions    0 units
+    announce and bus GKR                                    8,796,694 gas    8.2%   1 transactions   14 units
+    tables                                                  3,708,964 gas    3.5%   1 transactions    7 units
+    Keccak GKR                                             24,985,179 gas   23.4%   3 transactions   40 units
+    ring switch and batching                                3,071,611 gas    2.9%   1 transactions    3 units
+    execution opening: WHIR                                22,364,922 gas   20.9%   4 transactions  140 units
+    its terminal checks, and the program opening's head    15,259,923 gas   14.3%   2 transactions    9 units
+    program opening: WHIR                                  21,049,760 gas   19.7%   3 transactions  140 units
+    program opening: last checks                            7,505,914 gas    7.0%   1 transactions    6 units
+    settle                                                     55,719 gas    0.1%   1 transactions    0 units
+
+  forge's planner measure is not the chain's. By my reading it reads the gas of each unit around a call that
+  carries the whole remaining proof; the gap is about 100,000 gas a unit (derived), and the openings are most of
+  the units. Its total ran
+  33M to 38M above the receipts before and after these steps (join1 259.5M against 226.4M; 141.5M against
+  106.9M), so "reth is 87% of forge" no longer holds and no stage figure should be read off it. A forge split by
+  stage was tried and removed for that reason.
+
+forge, larger proofs (CAPACITY=... test_trace_capacity), steps 1 and 2, the sponge held to Rust's after every unit:
+[PASS] test_trace_capacity() (gas: 1782406143)
+  hashchain16384.rate4, proof 145672 bytes
+  largest unit: phase 3, 5684120 gas
+    232 units, 101510907 gas, largest unit 5684120
+    12 transactions planned, 902 permutations
+  hashchain65536.rate4, proof 157904 bytes
+  largest unit: phase 3, 5708035 gas
+    232 units, 105845380 gas, largest unit 5708035
+    12 transactions planned, 972 permutations
+  hashchain262144.rate4, proof 180800 bytes
+  largest unit: phase 3, 5756608 gas
+    251 units, 114237407 gas, largest unit 5756608
+    12 transactions planned, 1059 permutations
+  hashchain262144.rate3, proof 199552 bytes
+  largest unit: phase 3, 5760124 gas
+    281 units, 128390253 gas, largest unit 5760124
+    14 transactions planned, 1061 permutations
+  hashchain262144.rate2, proof 231424 bytes
+  largest unit: phase 3, 5766100 gas
+    331 units, 156170412 gas, largest unit 5766100
+    16 transactions planned, 1070 permutations
+  hashchain262144.rate1, proof 322480 bytes
+  largest unit: phase 3, 5783170 gas
+    462 units, 249575457 gas, largest unit 5783170
+    26 transactions planned, 1094 permutations
+  hashchain16384.rate1, proof 256816 bytes
+  largest unit: phase 3, 5704958 gas
+    442 units, 224489099 gas, largest unit 5704958
+    22 transactions planned, 931 permutations
+  hashchain65536.rate1, proof 286144 bytes
+  largest unit: phase 3, 5732083 gas
+    441 units, 233637301 gas, largest unit 5732083
+    23 transactions planned, 1003 permutations
+  hashchain1048576.rate1, proof 347664 bytes
+  largest unit: phase 3, 5832145 gas
+    462 units, 259108750 gas, largest unit 5832145
+    26 transactions planned, 1170 permutations
+  the largest unit is 5.7M to 5.8M gas at every size and rate (phase 3, the bus tail); it was 9.1M (the Keccak
+  weights). 1,048,576 hashes at rate 1/2: 259.1M gas in 26 transactions by this measure, was 382.8M in 38.
+
+exact counts, Rust verifier with `count` (plain route, then `factored`), settle/first:
+  E products 78,177 -> 41,937; E times K 8,030 -> 6,432; E squares 2,760 -> 2,766; K products and K squares unchanged
+  Keccak GKR stage alone: E products 48,201 -> 11,961; E times K 1,600 -> 2
+  (shapes/join1: E products 77,309 -> 41,069; Keccak GKR 48,153 -> 11,913)
+  saved as <name>.counts.factored.json beside every <name>.counts.json
+
+one call of a field routine, forge (test_GasOfTheFieldRoutines): E*E 1,610, E*K 962 (were 1,946 and 1,344 by the
+same pattern). A price read off one call moves with the code around it; the whole-verifier figures above are the
+ones to trust.
+
+equality with what was there:
+  - packed product against Karatsuba (GF128.mulEHoles) and the bit loop (GF128.mulELoop): 5,000 random pairs each
+    for E*E and E*K, and 64 pairs of edge values (Field.t.sol)
+  - factored weights against the table `linear_transpose` builds, in the real field with the real pi, rho and
+    round constants: all 24 constants and three more, random and corner points, the row, sparse weights
+    (vendored verifier, src/factored.rs, 4 tests)
+  - the Rust verifier with `factored` on 26 real proofs (roots of eight shapes, session roots, stub roots, hash
+    chains up to 1,048,576 hashes at four rates): every fixture identical to the plain verifier's but for its
+    counts: same accept, same transcript trace, same error on each of 5,910 mutated proofs
+  - the contracts: 58 Foundry tests, the sponge step for step against the Rust verifier, the mutated proofs of five
+    fixtures rejected with Rust's error, and 503 held weights changed one at a time, at every layer and both
+    openings, each refused by the check that reads it (test_keccak_held_weights_are_checked_at_every_layer)
+  - vendored verifier tests: 22 pass with default features, 26 with `factored`, with and without `count`
+
+contract sizes (runtime bytes; limit 24,576): StageBus 20,933, StageEnd 14,601, StageTables 13,978, StageKeccak
+13,768 (was 11,219), StageWhir 13,138, StageRing 7,861, Verifier 5,376, Machine 2,395.
+
+tools/dev.sh up now deploys a new verifier and machine when any of those eight contracts' code changes, as well as
+when the guest does (a fingerprint in artifacts/operator/deployment). Not run by me: the app's chain is not mine.
+
+# Measurements of 2026-12-08, later: the Fiat-Shamir transcript as a chain of native Keccak-256 hashes, in the
+# prover, both verifiers and the recursion guest (vendor/patches/0004-chain-transcript.patch). Every figure here
+# is measured unless it says derived. What this section does not restate (posting, loading, a micro-step) is
+# unchanged and stands below.
+
+## The guest: `settle program`
+222,301 instructions (221,570 before), padded to 2^18. iv fed623cd9a117de7e5c0e2cc5e9bc26f6ccb5d0029403b3bd0c10ef978fccc45,
+root 566ae9a0b03727a053b3d3d4c3ce0a50ef5bfb70554424479cfc3ca45f0a6cb7 at rate 1/16.
+
+## A transcript step
+In a guest: one `KECCAK` instruction (crates/tree/tests/chain.rs: 46 instructions and 46 cycles for a seed and six steps).
+In Solidity (forge test --match-contract TranscriptTest -vv; library calls and calldata reads included):
+a challenge with nothing waiting 532 gas; four scalars read and absorbed and their challenge 3,575; one scalar and
+its challenge 1,141. A Keccak-f in bytecode was 268,548 gas (reth receipts).
+Steps a proof takes equal the permutations it took: 664 to 847 on the twelve Phase 0 proofs, the same to the unit.
+
+## Plain proofs (the Phase 1 path, bytecode resent): gas by the planner's measure in forge
+preimage at rate 1/16: 194,232,935 gas, 193 units, 21 transactions, largest unit 9,068,131
+  (before, on reth: 386.6M gas, 42 `advance` transactions)
+preimage at rate 1/2: 302,541,354 gas, 30 transactions
+hashchain4096 at rate 1/16: 207,450,470 gas, 22 transactions
+
+## The session of three settlements on reth 1.11.3 (receipts): python3 -I tools/settle_totals.py artifacts/settle/reth/run-latest.json
+99 transactions, all succeeded (212 before)
+deployments: 8 transactions, 18,653,826 gas, 87,457 bytes of calldata (21.6M gas before)
+posts: 94,902, 58,860 and 2,644,030 gas, as before
+settlement 1 (1,000 micro-steps, root a join of 2): 29 transactions, 228,388,267 gas, 1,208,532 bytes of calldata
+settlement 2 (733 micro-steps, root a join of 2): 29 transactions, 228,329,806 gas, 1,207,316 bytes
+settlement 3 (the longest message consumed and 299 micro-steps of it, root a leaf): 30 transactions, 235,506,423 gas, 1,253,816 bytes
+  (before: 62, 62 and 77 transactions; 554.8M, 554.8M and 607.3M gas; 2.28, 2.28 and 3.10 MB)
+largest transaction 11,249,163 gas, widest 66,628 bytes. The state read back equals the reference's.
+
+## The operator on a second, throwaway reth (receipts), root a join of one
+## (receipts kept: artifacts/settle/reth/operator-landing-run-latest.json; `tools/dev.sh up` itself was not run on this transcript by me)
+3 messages (Hello World, an echo, a loop that spends its budget), 67,303 micro-steps, 35 leaves, 4 joins:
+29 transactions, 226,430,959 gas, landed in 88.2 s; joins and root proven in 7.8 s; root 234,568 bytes, 207,505 cycles.
+(before: 61 transactions and 543.9M to 544.1M gas a landing, 2.5 to 4.3 minutes)
+
+## Roots by shape: ROOTS=shapes:leaf,join1,join1long,join2,join4,join16,tree3,long16 forge test --match-test test_measure_roots -vv
+## (gas by the planner's measure in forge; receipts on reth now come to about 87% of it)
+leaf: proof 256,512 bytes, 27 transactions, 269,225,051 gas, largest unit 9,114,010
+join1: proof 237,592 bytes, 27 transactions, 259,465,797 gas, largest unit 9,108,011
+join1long: proof 241,056 bytes, 27 transactions, 259,621,128 gas, largest unit 9,108,932
+join2: proof 249,232 bytes, 27 transactions, 264,679,368 gas, largest unit 9,111,014
+join4: proof 250,952 bytes, 27 transactions, 266,599,518 gas, largest unit 9,112,018
+join16: proof 262,832 bytes, 28 transactions, 272,195,764 gas, largest unit 9,116,135
+tree3 (156,036 micro-steps, 305 leaves, root a join of 2): proof 252,472 bytes, 27 transactions, 265,515,868 gas, largest unit 9,111,754
+long16 (156,036 micro-steps, 77 leaves, root a join of 5): proof 264,520 bytes, 27 transactions, 267,951,488 gas, largest unit 9,115,237
+The spread between shapes is 5% now (it was 9%): the sponge was what a larger root paid most for.
+
+## The prover (prove.log beside this file; the earlier run is artifacts/snapshots/pre-chain/shapes-prove.log)
+Leaves: the same cycles for the same cut (Hello World as one leaf 1,047,218). long16 was cut into 77 leaves here, 79 before.
+Joins: about 1% more cycles. A join of 1: 214,403 (212,056 before). Of 2: 405,517 (401,156). Of 4: 771,460 (763,213).
+Of 16: 2,986,645 (2,958,034).
+
+## Where a settlement's gas goes: python3 -I tools/settle_breakdown.py artifacts/settle/first.counts.json 228388267 1208532
+## (counts of settlement 1's root, priced at each primitive's cost: derived. Corrected the same day: squares are
+## priced at their own cost now, not a product's; the first version of this block said 195.1M and 85%.)
+1,075 transcript steps at the opcode's price: 0.06M
+78,177 E products at 1,925 gas, 8,030 E times K at 1,344, 18,685 K products at 715, 2,760 E squares at 494 and
+20,249 K squares at 326: 182.6M (80% of the settlement)
+native hashing of Merkle paths and leaves: 0.20M
+calldata, at most: 19.3M
+everything else: 26.2M
+By stage: Keccak GKR 94.9M, the execution's opening 41.7M, the program's opening 25.7M, bus GKR 18.1M.
+Calldata by transaction (the operator's landing, 1,191,124 bytes): the Keccak stage's twelve transactions are
+about 65 KB each, 51 KB of it the 1,600 position weights resent in the state.
+
+## One proof's size against its verification (hash chains; CAPACITY=... forge test --match-test test_trace_capacity -vv)
+## The fixtures in artifacts/capacity were proven again on the chain; gas by the planner's measure in forge.
+16,384 hashes at rate 1/16: proof 145,672 bytes, 216,326,413 gas, 22 transactions, largest unit 9,086,021 (476.4M and 9.68M before)
+65,536 at 1/16: proof 157,904 bytes, 221,032,402 gas, 24 transactions, largest unit 9,090,208 (500.9M and 10.26M)
+262,144 at 1/16: proof 180,800 bytes, 229,885,034 gas, 25 transactions, largest unit 9,096,378 (534.6M and 11.70M)
+262,144 at 1/8: 244,940,755 gas, 25 transactions, largest unit 9,099,894 (12.11M before, over the planner's 12M)
+262,144 at 1/4: 274,426,601 gas, 27 transactions, largest unit 9,105,870 (14.38M before)
+262,144 at 1/2: 372,675,212 gas, 36 transactions, largest unit 9,122,940 (21.44M before, over the transaction cap)
+1,048,576 at 1/2 (27.3M cycles, proven in 24.4 s, peak 31.7 GiB): proof 347,664 bytes, 382,759,239 gas, 38 transactions, largest unit 9,129,514
+The largest unit no longer grows with the run or the rate: it was the WHIR head, whose cost was its permutations.
+
+## Tests on the final sources
+forge test: 53 pass (51 before, and two of the transcript's own). cargo test --release -p machine -p tree -p settle -p operator: all pass.
+Upstream's own suites, run in vendor/leanVM on the changed transcript: verifier 22 pass (3 ignored), fiat_shamir_prover 9,
+zkdsl_compiler 160, aggregation 41 pass and 1 fails: `protocol_version_pins_the_guest`, which pins the guest's IV to
+PROTOCOL_VERSION 5 and says "the guest changed: bump PROTOCOL_VERSION". We do not use that crate; ours is crates/tree.
+
+## Spikes for the next lever, the field products (nothing of these is in the project; files in artifacts/experiments/next_lever)
+A product with both limbs of one operand in one word (PackedProduct.sol), put into a scratch copy of the whole
+verifier for E x E and E x K: ROOTS=shapes:join1,join2 forge test --match-test test_measure_roots -vv
+join1: 215,837,969 gas, 25 transactions, largest unit 6,692,227 (259,465,797, 27 and 9,108,011 with today's product)
+join2: 220,944,743 gas, 25 transactions, largest unit 6,695,230 (264,679,368, 27 and 9,111,014)
+Equal to today's product on 2,000 random pairs and the edge values; the roots verified with it. The mutation suite was not run on it.
+Per-product gas in small harnesses moved by a factor of 1.6 with the harness under via-IR; only the whole-verifier figure is quoted.
+The Keccak GKR's two sweeps of its 1,600 weights a layer: 3,225 products by the verifier's route, 561 by an
+equivalent one (keccak_layer_identity.py, a numeric check over a prime field; 12 layers a root). Not built; its gas is derived only.
+
+# ------------------------------------------------------------------------------------------------------------
+# Superseded where the section above restates a figure: the measurements before the chain transcript.
+# ------------------------------------------------------------------------------------------------------------
+# Measurements of 2026-12-08, after three changes to the guest and the inbox: the tree climb unrolled, the inbox
+# committing to each message by a flat hash with the guest building the trees, and `Posted` logging the bytes.
+# This machine (32 threads, 125 GiB) was loaded by other builds. Cycles, proof sizes and gas do not depend on the
+# load; seconds do. Every figure here is measured unless it says derived.
+
+## The guest: `settle program`
+221,570 instructions, padded to 2^18. iv 462fffc6a5d4c2d321ea77bd64ba2f0814914b3f32638345e1261878c36b9c90,
+root 85d7e2878b9dca9d8d2192da70ba295bd51b3a803d77bab17a9e7e6b00e493e2 at rate 1/16.
+The leaf is 3,400 instructions, 2,300 of them the loader (its three byte tables are 1,270).
+
+## A micro-step: cargo test -p machine --test step -- --ignored measure_kinds / measure_hello
+Hello World whole: 1,708 micro-steps, 1,043,341 cycles (611 a micro-step; 2.59M cycles before the climb was unrolled).
+By kind: 421 to 455 scanning or skipping, 435 a move, 740 an output, 1,027 an increment or decrement, 1,324 an input byte.
+
+## Consuming a message: settle load <bytes> (one leaf of one micro-step, both streams that long, rate 1/2)
+load of 0 bytes a stream: 7,161 cycles, 802,048 words committed, proof 216,664 bytes, 0.92 s, peak 121 MiB
+load of 4096 bytes a stream: 342,543 cycles, 10,289,152 words committed, proof 257,856 bytes, 1.62 s, peak 565 MiB
+load of 32767 bytes a stream: 2,640,873 cycles, 65,798,144 words committed, proof 322,672 bytes, 3.74 s, peak 3,063 MiB
+The longest message there is loads in one leaf: 2^26 words committed, against the verifier's ceiling of 2^30.
+About 40 cycles a posted byte, charged a whole 272-byte chunk at a time (11,194 cycles for a stream of one chunk).
+
+## Posting, on reth 1.11.3 (receipts): python3 -I tools/settle_totals.py artifacts/settle/reth/run-latest.json
+Hello World, the first message: 94,902 gas (132,618 when the contract built the trees)
+the echo: 58,860 gas (75,495 before)
+the longest message, 32,767 bytes of program and 32,767 of input, one transaction of 65,668 bytes: 2,644,030 gas,
+which is the calldata floor to the unit. Before, both streams at that length did not fit one transaction.
+
+## The session of three settlements on reth 1.11.3 (receipts), roots in the shapes `settle` gives by default
+212 transactions, all succeeded
+settlement 1 (1,000 micro-steps, root a join of 2): 62 transactions, 554,774,811 gas, 2,283,064 bytes of calldata
+settlement 2 (733 micro-steps, root a join of 2): 62 transactions, 554,752,316 gas, 2,283,288 bytes of calldata
+settlement 3 (the longest message consumed and 299 micro-steps of it, root a leaf of 2.85M cycles): 77 transactions,
+  607,266,081 gas, 3,098,452 bytes of calldata
+largest transaction 11,749,083 gas, widest 65,860 bytes. The state read back equals the reference's.
+Run twice, before and after the landing script was shared with the operator: the same gas to the unit.
+
+## Roots by shape: ROOTS=shapes:leaf,join1,join1long,join2,join4,join16,tree3,long16 forge test --match-test test_measure_roots -vv
+## (gas by the planner's measure in forge; receipts on reth come to 96 to 97% of it). Proving: prove.log beside this file.
+leaf (Hello World as one leaf, the root): proof 258,240 bytes, 72 transactions, 601,124,065 gas, largest unit 10,293,536
+join1 (Hello World as one leaf under a root that joins it): proof 237,848 bytes, 59 transactions, 562,488,068 gas, largest unit 9,413,453
+join1long (the longest message consumed, the same shape): proof 241,408 bytes, 59 transactions, 566,100,119 gas, largest unit 9,414,393
+join2: proof 249,424 bytes, 60 transactions, 576,924,082 gas, largest unit 9,708,752
+join4: proof 252,040 bytes, 61 transactions, 588,533,161 gas, largest unit 9,999,551
+join16: proof 263,088 bytes, 75 transactions, 615,059,828 gas, largest unit 10,584,979
+tree3 (156,036 micro-steps, 305 leaves, three levels, root a join of 2): proof 253,336 bytes, 61 transactions, 581,711,391 gas, largest unit 9,711,577
+long16 (156,036 micro-steps, 79 leaves, two levels, root a join of 5): proof 264,456 bytes, 72 transactions, 597,113,219 gas, largest unit 9,992,755
+A root costs by its own size. The cheapest closes every span under a join of one (`Plan::join_root`).
+The long run: 93.0M cycles in 152.6 s (long16) and 94.0M in 227.3 s (tree3); it was 231.8M cycles before the climb was unrolled.
+
+## The operator's landings on reth 1.11.3 (receipts), every root a join of one
+4 messages, 1,831 micro-steps, 4 leaves, 1 join: 61 transactions, 543,914,517 gas
+3 messages, 68,402 micro-steps, 36 leaves, 4 joins: 61 transactions, 543,912,284 gas (its sender killed after 28 transactions; the rest sent by a second run)
+2 messages, 1,256 micro-steps, 2 leaves, 1 join: 61 transactions, 543,999,704 gas (the operator killed after 17 transactions and restarted)
+2 messages, the longest there is among them, 131,074 micro-steps, 66 leaves, 6 joins: 61 transactions, 544,064,777 gas, 2,248,500 bytes of calldata
+3 messages, 4,899 micro-steps, after a cold start of the chain and the operator, with a message posted while it sent: 61 transactions, 544,106,696 gas
+
+## Where a settlement's gas goes: python3 -I tools/settle_breakdown.py artifacts/shapes/join1.counts.json 544064777 2248500
+## (counts of a join-of-one root's verification, priced at the measured cost of each primitive: derived)
+1,045 sponge permutations at 268,548 gas: 280.6M
+80,005 products in the 128-bit field at 1,925 gas and 53,587 64-bit products at 715: 192.3M
+native hashing: 0.18M
+calldata, at most 16 gas a byte: 36.0M
+everything else (loops, memory, the state decoded and encoded, storage): 35.0M
+By stage, sponge and field together: Keccak GKR 214.8M; the execution's WHIR opening 79.3M; bus GKR 68.1M;
+the program's opening 75.9M (its WHIR 64.1M, its commitment and challenges 11.8M); table sumchecks 17.0M; the rest 17.9M.
+
+# ---------------------------------------------------------------------------------------------
+# Superseded: the same day, before those three changes (the guest's commitment was another).
+# Measurements of 2026-12-08 on this machine (32 threads, 125 GiB), which other builds were loading (load average 20 to 50).
+# Cycle counts, proof sizes and gas do not depend on the load; seconds do.
+
+## settle leaf <micro_steps> (rate 1/2): one leaf, proven alone
+leaf of 128 micro-steps at rate 1/2: 211298 cycles (1651 a micro-step), 5111808 words committed, proof 232496 bytes, 0.59 s, peak 321 MiB
+leaf of 512 micro-steps at rate 1/2: 776322 cycles (1516 a micro-step), 19660800 words committed, proof 266512 bytes, 1.12 s, peak 1004 MiB
+leaf of 2048 micro-steps at rate 1/2: 3116801 cycles (1522 a micro-step), 77856768 words committed, proof 290896 bytes, 2.43 s, peak 3751 MiB
+leaf of 8192 micro-steps at rate 1/2: 12407103 cycles (1515 a micro-step), 310640640 words committed, proof 325056 bytes, 9.98 s, peak 14674 MiB
+leaf of 16384 micro-steps at rate 1/2: 24573384 cycles (1500 a micro-step), 621019136 words committed, proof 339888 bytes, 21.12 s, peak 29288 MiB
+leaf of 24576 micro-steps at rate 1/2: 36672362 cycles (1492 a micro-step), 948174848 words committed, proof 373536 bytes, 22.78 s, peak 42892 MiB
+
+## settle shapes artifacts/shapes: see prove.log beside this file. An earlier run of long16 on a quieter machine took 158.0 s.
+
+## ROOTS=shapes:leaf,join2,join4,join16,tree3,long16 forge test --match-test test_measure_roots -vv
+## (gas by the planner's measure in forge; the two settlements on reth came to 96% of this measure)
+leaf (Hello World, 1,708 micro-steps, as one leaf): proof 267576 bytes, 74 transactions, 606660282 gas, largest unit 10285175
+join2: proof 252920 bytes, 61 transactions, 581676300 gas, largest unit 9712154
+join4: proof 256568 bytes, 61 transactions, 589138849 gas, largest unit 9999552
+join16: proof 267144 bytes, 75 transactions, 615633760 gas, largest unit 10574730
+tree3 (156,036 micro-steps, 305 leaves under three levels of joins): proof 253464 bytes, 61 transactions, 581696029 gas, largest unit 9706961
+long16 (156,036 micro-steps, 77 leaves under two levels of joins): proof 264456 bytes, 72 transactions, 597093469 gas, largest unit 9998144
+
+## The program opening alone (forge, test_trace_settle_join): 148 units, 95241119 gas
+## On reth 1.11.3: python3 -I tools/settle_totals.py artifacts/settle/reth/run-latest.json
+134 transactions, all succeeded, blocks 781 to 985
+deployments: 8 transactions, 21,601,382 gas, 101,240 bytes of calldata; largest 4,399,349 gas (deploy StageBus), widest 20,235 bytes
+post: 132,618 gas, 260 bytes of calldata
+post: 75,495 gas, 196 bytes of calldata
+settlement 1: 62 transactions, 555,140,630 gas, 2,286,680 bytes of calldata; largest 11,749,773 gas (advance), widest 65,892 bytes
+  openCommitted: 1 transactions, 72,722 gas, 996 bytes of calldata; largest 72,722 gas (openCommitted), widest 996 bytes
+  advance: 60 transactions, 555,012,189 gas, 2,284,784 bytes of calldata; largest 11,749,773 gas (advance), widest 65,892 bytes
+  settle: 1 transactions, 55,719 gas, 900 bytes of calldata; largest 55,719 gas (settle), widest 900 bytes
+settlement 2: 62 transactions, 555,201,826 gas, 2,288,152 bytes of calldata; largest 11,749,989 gas (advance), widest 65,892 bytes
+  openCommitted: 1 transactions, 72,722 gas, 996 bytes of calldata; largest 72,722 gas (openCommitted), widest 996 bytes
+  advance: 60 transactions, 555,073,373 gas, 2,286,256 bytes of calldata; largest 11,749,989 gas (advance), widest 65,892 bytes
+  settle: 1 transactions, 55,731 gas, 900 bytes of calldata; largest 55,731 gas (settle), widest 900 bytes
+everything: 134 transactions, 1,132,151,951 gas, 4,676,528 bytes of calldata; largest 11,749,989 gas (advance), widest 65,892 bytes
+-> artifacts/settle/reth/totals.json

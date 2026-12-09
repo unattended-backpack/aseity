@@ -1,0 +1,16 @@
+[package]
+name = "hubsettle"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Roots of the hub for a settlement contract: apps' machines run, proven, chained and bundled."
+
+[dependencies]
+hub = { path = "../hub" }
+machine = { path = "../machine" }
+coins = { path = "../coins" }
+coinsapp = { path = "../coinsapp" }
+isa = { path = "../../vendor/leanVM/crates/isa" }
+verifier = { path = "../../vendor/leanVM/crates/verifier" }
+keccak256 = { path = "../../vendor/leanVM/crates/keccak256" }
+lean_vm_core = { package = "stable_lean_vm_core", path = "../../vendor/leanVM/crates/stable_prover/lean_vm_core" }

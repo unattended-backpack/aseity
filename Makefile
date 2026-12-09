@@ -1,0 +1,820 @@
+# PCS: state machines proven with leanVM, settled together on Ethereum.
+#
+# Configuration is loaded from `.env.maintainer` (committed defaults) and then
+# from `.env` (your own: `make init` makes it from `.env.example`). Any value
+# can be given for one run on the make command line.
+#
+# Usage:
+#   make up        # The local preview: a chain, a hub, the operator, the page.
+#   make down      # Stop it. Its state is kept.
+#   make help      # Show all commands.
+
+# Load configuration from `.env.maintainer` if it exists.
+-include .env.maintainer
+
+# Load configuration from `.env` if it exists.
+-include .env
+
+SHELL := /bin/bash
+.SHELLFLAGS := -eu -o pipefail -c
+
+export FOUNDRY_DISABLE_NIGHTLY_WARNING := 1
+
+# Secrets reach a recipe through its environment and never through its text:
+# a recipe's text is echoed, and is read by anyone on the machine while it
+# runs. So no recipe below expands $(L1_RPC) or $(ADMIN_PRIVATE_KEY); the
+# goals that need them export them to their own recipes, and nothing else
+# inherits them, whatever the shell that ran make holds.
+unexport L1_RPC ETH_RPC_URL ADMIN_PRIVATE_KEY ETHERSCAN_API_KEY
+
+# ---------------------------------------------------------------------------
+# The local preview
+#
+# One instance is a chain (reth in dev mode under Fusaka rules, one block a
+# second, its state in a Docker volume), a hub deployed on it, and an operator
+# that proves and serves the page. It holds no key: pages post and settle
+# from their own wallets. Account 1 of the development mnemonic deploys the
+# hub and creates its machines.
+#
+# A second instance beside the first (a test) is the same goals with another
+# chain, other ports and another data directory:
+#   make up HUB_CHAIN=pcs-chain-test HUB_CHAIN_PORT=18579 \
+#           HUB_PAGE_PORT=18582 HUB_DATA=artifacts/hubop-test
+# ---------------------------------------------------------------------------
+
+# The chain's container; its volume is $(HUB_CHAIN)-data.
+HUB_CHAIN ?= pcs-chain
+HUB_CHAIN_PORT ?= 18546
+# The page's port. Pages ask the operator over a WebSocket on the next one.
+HUB_PAGE_PORT ?= 18550
+# The deployment's record and what the operator keeps: its proofs, its log.
+HUB_DATA ?= artifacts/hubop
+# The page the operator serves, read from disk at every request. No goal
+# builds into this folder: `make publish-site` alone replaces it.
+SITE_LIVE ?= artifacts/site-live
+HUB_WEB ?= $(SITE_LIVE)
+
+# An instance is a chain and a data directory together. The preview's chain
+# with another's data directory, or the reverse, would stop the preview's
+# operator, overwrite its record, or delete its proofs.
+ifneq ($(HUB_CHAIN),pcs-chain)
+ifeq ($(HUB_DATA),artifacts/hubop)
+$(error HUB_CHAIN is $(HUB_CHAIN) and HUB_DATA is still the preview's, $(HUB_DATA). Give the second instance a data directory of its own)
+endif
+else
+ifneq ($(HUB_DATA),artifacts/hubop)
+$(error HUB_DATA is $(HUB_DATA) and HUB_CHAIN is still the preview's, $(HUB_CHAIN). Give the second instance a chain of its own)
+endif
+endif
+
+LOCAL_RPC = http://127.0.0.1:$(HUB_CHAIN_PORT)
+# reth's dev chain. The development keys are public: they sign for no other.
+LOCAL_CHAIN_ID = 1337
+MNEMONIC = test test test test test test test test test test test junk
+
+# CreateX deploys the verifier, its stages and the hub, each at the address
+# its salt in contracts/script/HubAddresses.sol gives (`make salts`). It is at
+# the same address on every chain it is on; a local chain gets it from its
+# keyless deployment transaction, signed by its authors for any chain, which
+# its deployer pays 0.3 ETH of gas for.
+CREATEX = 0xba5Ed099633D3B313e4D5F7bdc1305d3c28ba5Ed
+CREATEX_DEPLOYER = 0xeD456e05CaAb11d66C4c797dD6c1D6f9A7F352b5
+CREATEX_PRESIGNED = contracts/createx/presigned-gaslimit-3000000.json
+# The salt miner, and how many zero bytes a mined address starts with: about
+# fifteen seconds a contract for four on a GPU, an hour for five.
+CREATEXCRUNCH ?= $(or $(shell command -v createxcrunch),$(HOME)/createXcrunch/target/release/createxcrunch)
+SALT_ZEROS ?= 4
+
+# CreateX on the local chain, if it is not there yet. Its salts are open, so
+# CreateX reads the hash of the block 32 before the current one when it uses
+# them: a new chain is waited on until it has that many.
+CREATEX_LOCAL = if [ "$$(cast code $(CREATEX) --rpc-url $(LOCAL_RPC))" = 0x ]; then \
+		echo "Deploying CreateX on $(HUB_CHAIN) ..."; \
+		cast send $(CREATEX_DEPLOYER) --value 0.3ether --rpc-url $(LOCAL_RPC) \
+			--private-key "$$(cast wallet private-key "$(MNEMONIC)" 1)" >/dev/null; \
+		cast publish "$$(jq -r . $(CREATEX_PRESIGNED))" --rpc-url $(LOCAL_RPC) >/dev/null; \
+		[ "$$(cast code $(CREATEX) --rpc-url $(LOCAL_RPC))" != 0x ] || { \
+			echo "Error: CreateX did not land on $(HUB_CHAIN)." >&2; exit 1; }; \
+	fi; \
+	while [ "$$(cast block-number --rpc-url $(LOCAL_RPC))" -lt 32 ]; do sleep 1; done
+
+# What the verifier, its six stages and the hub compile to. A deployment is
+# recorded with it, and a hub is deployed anew when it or the join changes:
+# a hub is immutable, so the earlier one keeps its messages.
+CODE = for name in Verifier StageBus StageTables StageKeccak StageRing StageWhir StageEnd Hub; do \
+		jq -er .deployedBytecode.object "contracts/out/$$name.sol/$$name.json"; \
+	done | sha256sum | cut -d' ' -f1
+
+# Stop this instance's operator, and the sender of a landing it had under
+# way, which is a child that would outlive it.
+OPERATOR_DOWN = if [ -f $(HUB_DATA)/operator.pid ] && kill -0 "$$(cat $(HUB_DATA)/operator.pid)" 2>/dev/null; then \
+		kill "$$(cat $(HUB_DATA)/operator.pid)" 2>/dev/null || true; \
+	fi; \
+	rm -f $(HUB_DATA)/operator.pid; \
+	for pid in $(HUB_DATA)/*/landing.pid; do \
+		[ ! -f "$$pid" ] || kill "$$(cat "$$pid")" 2>/dev/null || true; \
+	done
+
+# The operator of this instance's recorded hub, as a command.
+OPERATOR_LOCAL = read -r hub block _ < $(HUB_DATA)/deployment; \
+	set -- ./target/release/huboperator --rpc $(LOCAL_RPC) --hub "$$hub" --from-block "$$block" \
+		--listen 127.0.0.1:$(HUB_PAGE_PORT) --data "$(HUB_DATA)/$$hub" --contracts contracts --web "$(HUB_WEB)"
+
+.PHONY: init
+init:
+	@echo "Initializing configuration files ..."
+	@if [ ! -f .env ]; then \
+		cp .env.example .env; \
+		echo "Created .env from .env.example - please review."; \
+	else \
+		echo ".env already exists."; \
+	fi
+
+.PHONY: chain
+chain:
+	@if ! docker ps --format '{{.Names}}' | grep -x '$(HUB_CHAIN)' >/dev/null; then \
+		if docker ps -a --format '{{.Names}}' | grep -x '$(HUB_CHAIN)' >/dev/null; then \
+			echo "Starting the chain $(HUB_CHAIN) ..."; \
+			docker start '$(HUB_CHAIN)' >/dev/null; \
+		else \
+			echo "Creating the chain $(HUB_CHAIN) on port $(HUB_CHAIN_PORT) ..."; \
+			docker run -d --name '$(HUB_CHAIN)' -v '$(HUB_CHAIN)-data:/data' \
+				-p '127.0.0.1:$(HUB_CHAIN_PORT):8545' $(RETH_IMAGE) \
+				node --dev --dev.block-time 1s --http --http.addr 0.0.0.0 \
+				--http.api eth,net,web3,debug,txpool --http.corsdomain '*' --datadir /data >/dev/null; \
+		fi; \
+	fi
+	@for _ in $$(seq 60); do \
+		cast chain-id --rpc-url $(LOCAL_RPC) >/dev/null 2>&1 && exit 0; \
+		sleep 1; \
+	done; \
+	echo "Error: the chain did not come up at $(LOCAL_RPC)." >&2; exit 1
+
+# The contracts' dependencies, as contracts/soldeer.lock pins them, when they
+# are not there yet (a fresh clone: .gitignore leaves them out).
+.PHONY: deps
+deps:
+	@[ -n "$$(ls -A contracts/dependencies 2>/dev/null)" ] || { \
+		echo "Installing the contracts' dependencies ..."; cd contracts && forge soldeer install; }
+
+.PHONY: build
+build: deps
+	@echo "Building the operator and the contracts ..."
+	@cargo build --release -p huboperator -p hubsettle
+	@cd contracts && forge build >/dev/null
+
+# Deploys a verifier and a hub on the local chain, unless the one recorded
+# there pins the current join and was made from the current contracts.
+.PHONY: hub
+hub: chain build
+	@mkdir -p $(HUB_DATA)
+	@id=$$(cast chain-id --rpc-url $(LOCAL_RPC) 2>/dev/null) || { echo "Error: the chain at $(LOCAL_RPC) does not answer." >&2; exit 1; }; \
+	[ "$$id" = $(LOCAL_CHAIN_ID) ] || { \
+		echo "Error: the chain at $(LOCAL_RPC) is chain $$id, not the development chain. Its keys are public, and sign for no other." >&2; \
+		exit 1; }
+	@settings=$$(./target/release/hubsettle deployment); eval "$$settings"; \
+	code=$$($(CODE)); \
+	hub=""; \
+	if [ -f $(HUB_DATA)/deployment ]; then \
+		read -r hub block deployed < $(HUB_DATA)/deployment || true; \
+		pinned=$$(cast call "$$hub" 'programRoot()(bytes32)' --rpc-url $(LOCAL_RPC) 2>/dev/null || true); \
+		[ "$$pinned" = "$$PROGRAM_ROOT" ] && [ "$${deployed:-}" = "$$code" ] || hub=""; \
+	fi; \
+	if [ -n "$$hub" ]; then \
+		echo "Hub $$hub is deployed on $(HUB_CHAIN) (after block $$block)."; \
+		exit 0; \
+	fi; \
+	$(CREATEX_LOCAL); \
+	echo "Deploying the verifier and a hub for the join $$PROGRAM_ROOT ..."; \
+	block=$$(cast block-number --rpc-url $(LOCAL_RPC)); \
+	out=$$(cd contracts && FOUNDRY_SCRIPT_EXECUTION_PROTECTION=false \
+		forge script script/HubDeploy.s.sol:HubDeploy --rpc-url $(LOCAL_RPC) \
+		--private-key "$$(cast wallet private-key "$(MNEMONIC)" 1)" --broadcast --slow \
+		--non-interactive --gas-estimate-multiplier 110 2>&1) || { \
+		echo "$$out" | tail -20 >&2; \
+		! echo "$$out" | grep -q StaleSalt || echo "The contracts changed since their salts were mined: run make salts." >&2; \
+		exit 1; }; \
+	hub=$$(echo "$$out" | sed -n 's/^ *hub \(0x[0-9a-fA-F]\{40\}\)$$/\1/p' | tail -n 1); \
+	[ -n "$$hub" ] || { echo "Error: the deployment logged no hub." >&2; exit 1; }; \
+	echo "$$hub $$block $$code" > $(HUB_DATA)/deployment; \
+	echo "Hub $$hub is deployed on $(HUB_CHAIN) (after block $$block)."
+
+# Mines a CreateX salt for each contract whose salt in
+# contracts/script/HubAddresses.sol is stale (its creation code changed since
+# it was mined), in deployment order, and writes it there with its address
+# and the creation code's hash. Needs no chain. SALT_ZEROS sets the zero bytes
+# an address starts with: `make salts SALT_ZEROS=1` is instant, for a local
+# try; a public deployment wants the default.
+.PHONY: salts
+salts: build
+	@[ -x "$(CREATEXCRUNCH)" ] || { echo "Error: there is no createxcrunch at $(CREATEXCRUNCH) (set CREATEXCRUNCH)." >&2; exit 1; }
+	@settings=$$(./target/release/hubsettle deployment); eval "$$settings"; \
+	mined=$$(mktemp); pid=""; trap '[ -z "$$pid" ] || kill $$pid 2>/dev/null || true; rm -f "$$mined"' EXIT; \
+	while :; do \
+		line=$$(cd contracts && forge script script/HubSalts.s.sol:HubSalts 2>&1 | \
+			sed -n 's/^ *salt \([A-Z]*\) stale \(0x[0-9a-f]\{64\}\)$$/\1 \2/p' | head -n 1); \
+		[ -n "$$line" ] || { echo "Every salt is current."; break; }; \
+		read -r key hash <<< "$$line"; \
+		echo "Mining a salt for $$key ($(SALT_ZEROS) leading zero bytes) ..."; \
+		: > "$$mined"; \
+		"$(CREATEXCRUNCH)" create3 --leading $(SALT_ZEROS) --output "$$mined" > /dev/null 2>&1 & pid=$$!; \
+		until [ -s "$$mined" ]; do \
+			kill -0 $$pid 2>/dev/null || { echo "Error: createxcrunch stopped." >&2; exit 1; }; \
+			sleep 1; \
+		done; \
+		kill $$pid; wait $$pid 2>/dev/null || true; pid=""; \
+		read -r salt _ address < "$$mined"; \
+		address=$$(cast to-check-sum-address "$$address"); \
+		KEY=$$key SALT=$$salt ADDRESS=$$address HASH=$$hash perl -0pi -e \
+			's/(constant $$ENV{KEY}_SALT =\s*)0x[0-9a-fA-F]{64}/$${1}$$ENV{SALT}/ or die; \
+			 s/(address internal constant $$ENV{KEY} =\s*)0x[0-9a-fA-F]{40}/$${1}$$ENV{ADDRESS}/ or die; \
+			 s/(constant $$ENV{KEY}_MINED =\s*)0x[0-9a-fA-F]{64}/$${1}$$ENV{HASH}/ or die' \
+			contracts/script/HubAddresses.sol; \
+		echo "  $$key at $$address (salt $$salt)"; \
+	done
+
+# The operator is started detached from this terminal, so it outlives the
+# shell and the session that started it. An operator this instance already
+# runs is stopped first.
+.PHONY: up
+up: hub
+	@[ -f "$(HUB_WEB)/index.html" ] || { \
+		echo "Error: there is no page in $(HUB_WEB). Build and publish one: make site publish-site." >&2; \
+		exit 1; }
+	@$(OPERATOR_DOWN)
+	@$(OPERATOR_LOCAL); \
+	echo "Starting the operator for the hub $$hub ..."; \
+	setsid nohup "$$@" > $(HUB_DATA)/operator.log 2>&1 < /dev/null & \
+	echo $$! > $(HUB_DATA)/operator.pid; \
+	for _ in $$(seq 180); do \
+		if curl -s -m 2 http://127.0.0.1:$(HUB_PAGE_PORT)/config.json 2>/dev/null | grep -i "$${hub#0x}" >/dev/null; then \
+			echo "  Page: http://127.0.0.1:$(HUB_PAGE_PORT)/"; \
+			echo "  Log:  $(HUB_DATA)/operator.log (make logs)"; \
+			exit 0; \
+		fi; \
+		kill -0 "$$(cat $(HUB_DATA)/operator.pid)" 2>/dev/null || { \
+			echo "Error: the operator stopped:" >&2; tail -5 $(HUB_DATA)/operator.log >&2; exit 1; }; \
+		sleep 1; \
+	done; \
+	echo "Error: the operator did not answer on port $(HUB_PAGE_PORT) (see $(HUB_DATA)/operator.log)." >&2; exit 1
+
+# A machine on this instance's hub: make machine KIND=coins NAME="Coins". The
+# same route as on a public chain (deploy-machine): HubCreate, one machine a
+# call. A new hub has none until one is made.
+MACHINE_CREATE = read -r kind genesis < <(./target/release/hubsettle kind "$(KIND)"); \
+	echo "Creating the machine \"$(NAME)\" ($(KIND)) on the hub $$hub ..."; \
+	(cd contracts && HUB="$$hub" KIND="$$kind" GENESIS="$$genesis" NAME="$(NAME)" FOUNDRY_SCRIPT_EXECUTION_PROTECTION=false \
+		forge script script/HubCreate.s.sol:HubCreate --rpc-url "$$rpc" --broadcast --slow --non-interactive $$wallet 2>&1) | \
+		sed -n 's/^ *machine \([0-9]*\)$$/  Machine \1 created./p; /rror/p'
+.PHONY: machine
+machine: build
+	@[ -n "$(KIND)" ] && [ -n "$(NAME)" ] || { echo 'Usage: make machine KIND=brainfuck|coins NAME="a name"' >&2; exit 1; }
+	@[ -f $(HUB_DATA)/deployment ] || { echo "Error: no hub is deployed here. Run 'make up' first." >&2; exit 1; }
+	@read -r hub _ < $(HUB_DATA)/deployment; rpc=$(LOCAL_RPC); wallet=""; \
+	ADMIN_PRIVATE_KEY=$$(cast wallet private-key "$(MNEMONIC)" 1); export ADMIN_PRIVATE_KEY; \
+	$(MACHINE_CREATE)
+
+# The same operator in this terminal: Ctrl-C stops it, and the chain keeps
+# running.
+.PHONY: run
+run: hub
+	@$(OPERATOR_DOWN)
+	@$(OPERATOR_LOCAL); echo $$$$ > $(HUB_DATA)/operator.pid; exec "$$@"
+
+.PHONY: stop
+stop:
+	@$(OPERATOR_DOWN)
+	@echo "The operator of $(HUB_DATA) is stopped."
+
+.PHONY: down
+down:
+	@$(OPERATOR_DOWN)
+	@docker stop '$(HUB_CHAIN)' >/dev/null 2>&1 || true
+	@echo "Stopped. The chain's state is kept in the Docker volume $(HUB_CHAIN)-data."
+
+.PHONY: logs
+logs:
+	@tail -n 40 -f $(HUB_DATA)/operator.log
+
+.PHONY: status
+status:
+	@docker ps --format '{{.Names}}: {{.Status}}' | grep '^$(HUB_CHAIN):' || echo "$(HUB_CHAIN): not running"
+	@if [ -f $(HUB_DATA)/operator.pid ] && kill -0 "$$(cat $(HUB_DATA)/operator.pid)" 2>/dev/null; then \
+		echo "operator: running (pid $$(cat $(HUB_DATA)/operator.pid)), page at http://127.0.0.1:$(HUB_PAGE_PORT)/"; \
+	else \
+		echo "operator: not running"; \
+	fi
+	@[ ! -f $(HUB_DATA)/deployment ] || echo "hub, the block before it, and its contracts: $$(cat $(HUB_DATA)/deployment)"
+
+# Deletes this instance: its chain with every message posted to it, and
+# what its operator kept. The preview itself (the default instance) is
+# deleted only when that is said: CONFIRM=1.
+.PHONY: clean
+clean:
+ifeq ($(HUB_CHAIN)$(CONFIRM),pcs-chain)
+	@echo "This deletes the preview: the chain $(HUB_CHAIN), every message posted to it, and the proofs in $(HUB_DATA)."
+	@echo "To do so: make clean CONFIRM=1   (make down stops it and keeps its state.)"
+	@exit 1
+endif
+	@echo "Tearing down $(HUB_CHAIN) and $(HUB_DATA) ..."
+	@$(OPERATOR_DOWN)
+	@docker rm -f '$(HUB_CHAIN)' >/dev/null 2>&1 || true
+	@docker volume rm '$(HUB_CHAIN)-data' >/dev/null 2>&1 || true
+	@rm -rf $(HUB_DATA)
+	@echo "The chain and what the operator kept are deleted."
+
+# ---------------------------------------------------------------------------
+# The page
+#
+# The page's source is site/ (Astro and Svelte). It rebuilds every machine
+# from the chain's logs with a WebAssembly module made from crates/replica.
+# A build goes into a folder of its own (SITE_OUT); the folder the local
+# operator serves (SITE_LIVE) changes only when a build is published to it.
+# ---------------------------------------------------------------------------
+
+SITE_OUT ?= site/dist
+
+.PHONY: wasm
+wasm:
+	@echo "Building the page's WebAssembly module ..."
+	@RUSTFLAGS="" cargo build --release -q -p replica-wasm --target wasm32-unknown-unknown
+	@mkdir -p web/pkg
+	@wasm-bindgen --target web --out-dir web/pkg --out-name replica \
+		target/wasm32-unknown-unknown/release/replica_wasm.wasm
+	@wasm-bindgen --target nodejs --out-dir target/wasm-node --out-name replica \
+		target/wasm32-unknown-unknown/release/replica_wasm.wasm
+
+.PHONY: site
+site: wasm
+	@echo "Building the page into $(SITE_OUT) ..."
+	@[ -d site/node_modules ] || npm --prefix site ci
+	@npm --prefix site run build -- --outDir "$(abspath $(SITE_OUT))" >/dev/null
+	@echo "Build complete: $(SITE_OUT)"
+
+.PHONY: publish-site
+publish-site:
+	@[ -f "$(SITE_OUT)/index.html" ] || { echo "Error: there is no build in $(SITE_OUT). Run 'make site' first." >&2; exit 1; }
+	@echo "Publishing $(SITE_OUT) to $(SITE_LIVE), which the local operator serves ..."
+	@rm -rf "$(SITE_LIVE).new" "$(SITE_LIVE).old"
+	@cp -r "$(SITE_OUT)" "$(SITE_LIVE).new"
+	@[ ! -d "$(SITE_LIVE)" ] || mv "$(SITE_LIVE)" "$(SITE_LIVE).old"
+	@mv "$(SITE_LIVE).new" "$(SITE_LIVE)"
+	@rm -rf "$(SITE_LIVE).old"
+
+# The page as a folder any static host can serve (IPFS among them), with the
+# config.json that tells it its chain and hub. Built in a folder of its own.
+# This one is for the local instance, and names no operator.
+.PHONY: static-local
+static-local:
+ifndef OUT
+	@echo "Usage: make static-local OUT=<dir>"
+else
+	@[ -f $(HUB_DATA)/deployment ] || { echo "Error: no hub is deployed. Run 'make up' first." >&2; exit 1; }
+	@$(MAKE) --no-print-directory site SITE_OUT=artifacts/site-static
+	@read -r hub block _ < $(HUB_DATA)/deployment; \
+	APPS=$$(./target/release/hubsettle kind brainfuck | cut -d" " -f1),$$(./target/release/hubsettle kind coins | cut -d" " -f1); \
+	mkdir -p "$(OUT)"; cp -r artifacts/site-static/. "$(OUT)"/; \
+	jq -n --argjson chain "$$(cast chain-id --rpc-url $(LOCAL_RPC))" --arg hub "$$(echo "$$hub" | tr 'A-F' 'a-f')" \
+		--argjson from "$$block" --arg rpc "$(LOCAL_RPC)" --arg apps "$$APPS" \
+		'{chain: $$chain, hub: $$hub, from: $$from, rpc: $$rpc, ws: null, operator: false, apps: ($$apps | split(",") | {brainfuck: .[0], coins: .[1]})}' \
+		> "$(OUT)/config.json"; \
+	echo "Static page for the hub $$hub written to $(OUT)."
+endif
+
+# ---------------------------------------------------------------------------
+# A public chain
+#
+# The hub on a chain that is not ours to start: a testnet, or Ethereum. The
+# node is L1_RPC and the deployer's key ADMIN_PRIVATE_KEY, both from .env.
+# A deployment is recorded under artifacts/public/<chain id>/, and the goals
+# after it read the record (or HUB and HUB_BLOCK, for a hub deployed
+# elsewhere).
+#
+# The operator here holds no key and sends no transaction. Pages ask it over
+# a WebSocket for proofs and for settlements, which their own accounts send.
+# ---------------------------------------------------------------------------
+
+# Blocks the operator stays behind the chain's head, how often it reads the
+# chain (ms), and how many blocks of logs it asks for at once.
+CONFIRMATIONS ?= 2
+POLL_MS ?= 4000
+LOG_RANGE ?= 2000
+# Where a public operator listens on this machine: its own page and state
+# (never exposed), and the WebSocket that pages reach.
+OPERATOR_HTTP_PORT ?= 18590
+OPERATOR_WS_PORT ?= 18591
+
+PUBLIC_GOALS = l1-ready deploy-plan deploy-hub verify-hub deploy-machine info operator static ipfs run-image setup-operator deploy-operator
+$(PUBLIC_GOALS): export ETH_RPC_URL := $(L1_RPC)
+
+# The hub to serve: HUB and HUB_BLOCK, or the record of this chain.
+PUBLIC_HUB = chain=$$(cast chain-id); \
+	if [ -n "$(HUB)" ]; then \
+		hub="$(HUB)"; block="$(HUB_BLOCK)"; \
+		[ -n "$$block" ] || { echo "Error: HUB is set and HUB_BLOCK is not (check .env)." >&2; exit 1; }; \
+	else \
+		[ -f artifacts/public/$$chain/deployment ] || { \
+			echo "Error: no hub is recorded for chain $$chain. Run 'make deploy-hub', or set HUB and HUB_BLOCK in .env." >&2; \
+			exit 1; }; \
+		read -r hub block _ < artifacts/public/$$chain/deployment; \
+	fi
+
+.PHONY: l1-ready
+l1-ready:
+	@[ -n "$$ETH_RPC_URL" ] || { echo "Error: L1_RPC not set (check .env)." >&2; exit 1; }
+	@cast chain-id >/dev/null 2>&1 || { echo "Error: the node at L1_RPC does not answer." >&2; exit 1; }
+
+# Works out what deploying the verifier and a hub costs there. Sends nothing.
+.PHONY: deploy-plan
+deploy-plan: l1-ready build
+	@chain=$$(cast chain-id); mkdir -p artifacts/public/$$chain; \
+	settings=$$(./target/release/hubsettle deployment); eval "$$settings"; \
+	echo "Working out a hub deployment for the join $$PROGRAM_ROOT on chain $$chain. Nothing is sent ..."; \
+	(cd contracts && FOUNDRY_SCRIPT_EXECUTION_PROTECTION=false \
+		forge script script/HubDeploy.s.sol:HubDeploy --rpc-url node --slow --gas-estimate-multiplier 110 2>&1 || true) | \
+		tee artifacts/public/$$chain/deploy-plan.log | grep -E 'hub 0x|Estimated|SIMULATION COMPLETE|rror' || true
+
+# Deploys the verifier and a hub there, signed with ADMIN_PRIVATE_KEY, or
+# with DEPLOY_WALLET (forge's wallet flags) when that key is empty. Forge's
+# whole output is shown: a keystore's or a hardware wallet's prompt is in it.
+.PHONY: deploy-hub
+deploy-hub: export ADMIN_PRIVATE_KEY := $(ADMIN_PRIVATE_KEY)
+deploy-hub: export ETHERSCAN_API_KEY := $(ETHERSCAN_API_KEY)
+deploy-hub: l1-ready build
+	@[ -n "$$ADMIN_PRIVATE_KEY" ] || [ -n "$(DEPLOY_WALLET)" ] || { \
+		echo "Error: neither ADMIN_PRIVATE_KEY nor DEPLOY_WALLET is set (check .env)." >&2; exit 1; }
+	@# (Checked here, by the shell itself: a key forge cannot read would be quoted in its error, and its output is kept.)
+	@[ -z "$$ADMIN_PRIVATE_KEY" ] || [[ "$$ADMIN_PRIVATE_KEY" =~ ^0x[0-9a-fA-F]{64}$$ ]] || { \
+		echo "Error: ADMIN_PRIVATE_KEY is not 0x and 64 hex digits (check .env)." >&2; exit 1; }
+	@[ -n "$$ADMIN_PRIVATE_KEY" ] || unset ADMIN_PRIVATE_KEY; \
+	chain=$$(cast chain-id); mkdir -p artifacts/public/$$chain; \
+	settings=$$(./target/release/hubsettle deployment); eval "$$settings"; \
+	code=$$($(CODE)); \
+	block=$$(cast block-number); \
+	echo "Deploying the verifier and a hub for the join $$PROGRAM_ROOT on chain $$chain ..."; \
+	(cd contracts && FOUNDRY_SCRIPT_EXECUTION_PROTECTION=false \
+		forge script script/HubDeploy.s.sol:HubDeploy --rpc-url node --slow --gas-estimate-multiplier 110 \
+		--broadcast $(DEPLOY_WALLET) 2>&1 || true) | tee artifacts/public/$$chain/deploy.log; \
+	hub=$$(sed -n 's/^ *hub \(0x[0-9a-fA-F]\{40\}\)$$/\1/p' artifacts/public/$$chain/deploy.log | tail -n 1); \
+	[ -n "$$hub" ] || { echo "Error: the deployment logged no hub (see artifacts/public/$$chain/deploy.log)." >&2; exit 1; }; \
+	if ! grep -q 'ONCHAIN EXECUTION COMPLETE' artifacts/public/$$chain/deploy.log; then \
+		grep -q '^ *- Hub already at' artifacts/public/$$chain/deploy.log || { \
+			echo "Error: the deployment did not complete (see artifacts/public/$$chain/deploy.log)." >&2; exit 1; }; \
+		read -r recorded _ < artifacts/public/$$chain/deployment 2>/dev/null || recorded=""; \
+		[ "$$recorded" = "$$hub" ] || { \
+			echo "Error: the hub $$hub was already deployed, and the block it was deployed in is not known here: set HUB and HUB_BLOCK in .env." >&2; exit 1; }; \
+		echo "Hub $$hub is already deployed on chain $$chain, as recorded in artifacts/public/$$chain/deployment."; \
+		exit 0; \
+	fi; \
+	[ "$$(cast call "$$hub" 'programRoot()(bytes32)')" = "$$PROGRAM_ROOT" ] || { \
+		echo "Error: the hub at $$hub does not pin the join $$PROGRAM_ROOT." >&2; exit 1; }; \
+	echo "$$hub $$block $$code" > artifacts/public/$$chain/deployment; \
+	echo "Hub $$hub is deployed on chain $$chain (after block $$block)."; \
+	echo "  Recorded in artifacts/public/$$chain/deployment"
+	@if [ -n "$$ETHERSCAN_API_KEY" ]; then $(MAKE) --no-print-directory verify-hub; \
+	else echo "ETHERSCAN_API_KEY is not set: the contracts are not verified (set it, then make verify-hub)."; fi
+
+# The source of the verifier, its stages and the hub, verified on Etherscan at
+# the addresses in contracts/script/HubAddresses.sol, each with the
+# constructor arguments it was deployed with (HubVerify). deploy-hub runs this
+# when ETHERSCAN_API_KEY is set; run it again if the explorer lagged. A
+# contract already verified is skipped.
+.PHONY: verify-hub
+verify-hub: export ETHERSCAN_API_KEY := $(ETHERSCAN_API_KEY)
+verify-hub: l1-ready build
+	@[ -n "$$ETHERSCAN_API_KEY" ] || { echo "Error: ETHERSCAN_API_KEY is not set (check .env)." >&2; exit 1; }
+	@settings=$$(./target/release/hubsettle deployment); eval "$$settings"; \
+	chain=$$(cast chain-id); \
+	lines=$$(cd contracts && forge script script/HubVerify.s.sol:HubVerify 2>&1) || { printf '%s\n' "$$lines" >&2; exit 1; }; \
+	failed=0; \
+	while read -r _ source address arguments; do \
+		if [ "$$(cast codesize "$$address")" = 0 ]; then \
+			echo "  $$source is not deployed at $$address on chain $$chain."; failed=1; continue; \
+		fi; \
+		echo "Verifying $$source at $$address ..."; \
+		args=(); [ "$$arguments" = 0x ] || args=(--constructor-args "$$arguments"); \
+		(cd contracts && forge verify-contract --rpc-url node --watch "$${args[@]}" "$$address" "$$source") </dev/null || failed=1; \
+	done < <(printf '%s\n' "$$lines" | sed -n 's/^ *verify \(.*\)$$/verify \1/p'); \
+	[ "$$failed" = 0 ] || { echo "Error: not every contract is verified on chain $$chain (see above; make verify-hub retries)." >&2; exit 1; }; \
+	echo "Every contract of the hub is verified on chain $$chain."
+
+# A machine on that hub, by the same route as `make machine`, signed as
+# deploy-hub signs: make deploy-machine KIND=coins NAME="Coins".
+.PHONY: deploy-machine
+deploy-machine: export ADMIN_PRIVATE_KEY := $(ADMIN_PRIVATE_KEY)
+deploy-machine: l1-ready build
+	@[ -n "$(KIND)" ] && [ -n "$(NAME)" ] || { echo 'Usage: make deploy-machine KIND=brainfuck|coins NAME="a name"' >&2; exit 1; }
+	@[ -n "$$ADMIN_PRIVATE_KEY" ] || [ -n "$(DEPLOY_WALLET)" ] || { \
+		echo "Error: neither ADMIN_PRIVATE_KEY nor DEPLOY_WALLET is set (check .env)." >&2; exit 1; }
+	@[ -n "$$ADMIN_PRIVATE_KEY" ] || unset ADMIN_PRIVATE_KEY; \
+	$(PUBLIC_HUB); rpc=node; wallet="$(DEPLOY_WALLET)"; \
+	$(MACHINE_CREATE)
+
+.PHONY: info
+info: l1-ready
+	@$(PUBLIC_HUB); \
+	echo "Chain $$chain: hub $$hub, deployed after block $$block."; \
+	echo "  Join pinned: $$(cast call "$$hub" 'programRoot()(bytes32)')"; \
+	echo "  Machines:    $$(cast call "$$hub" 'count()(uint256)')"
+
+# The operator for that hub, on this machine, in this terminal.
+.PHONY: operator
+operator: l1-ready build
+	@$(PUBLIC_HUB); \
+	echo "Running an operator for the hub $$hub on chain $$chain ..."; \
+	echo "  Pages ask at ws://127.0.0.1:$(OPERATOR_WS_PORT)"; \
+	exec ./target/release/huboperator --hub "$$hub" --from-block "$$block" \
+		--listen 127.0.0.1:$(OPERATOR_HTTP_PORT) --ws 127.0.0.1:$(OPERATOR_WS_PORT) \
+		--data "artifacts/public/$$chain/$$hub" --contracts contracts --web "$(SITE_LIVE)" \
+		--confirmations $(CONFIRMATIONS) --poll-ms $(POLL_MS) --log-range $(LOG_RANGE)
+
+# The page for that hub, as a folder any static host can serve. PUBLIC_RPC
+# is a node address a browser may ask (empty leaves reads to the user's
+# wallet); the operator it names is wss://$(OPERATOR_DOMAIN).
+.PHONY: static
+static: l1-ready
+ifndef OUT
+	@echo "Usage: make static OUT=<dir>"
+else
+	@$(MAKE) --no-print-directory site SITE_OUT=artifacts/site-static
+	@$(PUBLIC_HUB); \
+	APPS=$$(./target/release/hubsettle kind brainfuck | cut -d" " -f1),$$(./target/release/hubsettle kind coins | cut -d" " -f1); \
+	mkdir -p "$(OUT)"; cp -r artifacts/site-static/. "$(OUT)"/; \
+	jq -n --argjson chain "$$chain" --arg hub "$$(echo "$$hub" | tr 'A-F' 'a-f')" --argjson from "$$block" --arg apps "$$APPS" \
+		'{chain: $$chain, hub: $$hub, from: $$from, operator: false, apps: ($$apps | split(",") | {brainfuck: .[0], coins: .[1]})}' \
+		> "$(OUT)/config.json"; \
+	jq -n --arg rpc "$(PUBLIC_RPC)" --arg range "$(PUBLIC_RPC_LOG_RANGE)" --arg rate "$(PUBLIC_RPC_RATE)" \
+		--arg ws "$(if $(OPERATOR_DOMAIN),wss://$(OPERATOR_DOMAIN))" \
+		'{rpc: [$$rpc] | map(select(. != "") | {url: .} + (if $$range == "" then {} else {logRange: ($$range | tonumber)} end) + (if $$rate == "" then {} else {rate: ($$rate | tonumber)} end)), operator: [$$ws] | map(select(. != ""))}' \
+		> "$(OUT)/suggestions.json"; \
+	echo "Static page for the hub $$hub on chain $$chain written to $(OUT)."
+	@[ -n "$(OPERATOR_DOMAIN)" ] || echo "  OPERATOR_DOMAIN is not set: this copy suggests no operator."
+	@[ -n "$(PUBLIC_RPC)" ] || echo "  PUBLIC_RPC is not set: this copy suggests no node, and reads through the wallet unless one is given."
+endif
+
+# The page for that hub, built afresh into artifacts/ipfs/site (as `make
+# static` builds it) and added to IPFS through the local node, which pins it.
+# Prints its CID and the ENS contenthash that points at it, and records both
+# in artifacts/public/<chain>/ipfs. The node has to stay online, or the page
+# be pinned elsewhere too, for others to fetch it.
+.PHONY: ipfs
+ipfs: l1-ready
+	@command -v ipfs >/dev/null || { echo "Error: there is no ipfs (kubo) on this machine." >&2; exit 1; }
+	@rm -rf artifacts/ipfs/site
+	@$(MAKE) --no-print-directory static OUT=artifacts/ipfs/site
+	@chain=$$(cast chain-id); \
+	cid=$$(ipfs add -r -Q --cid-version 1 artifacts/ipfs/site); \
+	contenthash=0xe301$$(ipfs cid format -b base16 "$$cid" | cut -c2-); \
+	mkdir -p artifacts/public/$$chain; \
+	printf '%s %s\n' "$$cid" "$$contenthash" > artifacts/public/$$chain/ipfs; \
+	echo "Added to IPFS and pinned here: ipfs://$$cid"; \
+	echo "  ENS contenthash: $$contenthash"; \
+	echo "  Through a gateway: https://$$cid.ipfs.dweb.link/"; \
+	echo "  Recorded in artifacts/public/$$chain/ipfs"; \
+	[ -n "$$(ipfs swarm peers 2>/dev/null | head -n 1)" ] || \
+		echo "  The IPFS node is offline: run 'ipfs daemon', or pin the CID elsewhere, before anyone can fetch it."
+
+# ---------------------------------------------------------------------------
+# The operator's image
+#
+# The prover picks its field arithmetic when it is built: on a CPU without
+# AVX2 and VPCLMULQDQ it falls back to portable code some sixty times slower.
+# So the image is built for a stated CPU (OPERATOR_TARGET_CPU and
+# OPERATOR_TARGET_FEATURES), never for this machine's, and refuses to start
+# on one that lacks what it was built to use (OPERATOR_CPU_FLAGS).
+# ---------------------------------------------------------------------------
+
+OPERATOR_IMAGE = $(OPERATOR_NAME):latest
+# The Docker volume a trial on this machine keeps its proofs in.
+OPERATOR_VOLUME ?= $(OPERATOR_NAME)-data
+
+.PHONY: image
+image: deps
+	@echo "Building $(OPERATOR_IMAGE) for $(OPERATOR_TARGET_CPU) $(OPERATOR_TARGET_FEATURES) ..."
+	docker build \
+		--build-arg BUILD_IMAGE=$(BUILD_IMAGE) \
+		--build-arg RUNTIME_IMAGE=$(RUNTIME_IMAGE) \
+		--build-arg FOUNDRY_IMAGE=$(FOUNDRY_IMAGE) \
+		--build-arg OPERATOR_UID=$(OPERATOR_UID) \
+		--build-arg TARGET_CPU=$(OPERATOR_TARGET_CPU) \
+		--build-arg TARGET_FEATURES=$(OPERATOR_TARGET_FEATURES) \
+		--build-arg CPU_FLAGS="$(OPERATOR_CPU_FLAGS)" \
+		-f Dockerfile.operator \
+		-t $(OPERATOR_IMAGE) \
+		.
+	@echo "Build complete: $(OPERATOR_IMAGE)"
+
+# The image proves the join this tree does, and proves at the speed of the
+# CPU's own instructions: the smallest settlement in seconds.
+.PHONY: verify-image
+verify-image:
+	@echo "Verifying $(OPERATOR_IMAGE) ..."
+	@here=$$(./target/release/hubsettle program | sed -n 's/^root=//p'); \
+	there=$$(docker run --rm --entrypoint hubsettle $(OPERATOR_IMAGE) program | sed -n 's/^root=//p'); \
+	[ -n "$$there" ] && [ "$$here" = "$$there" ] || { \
+		echo "Error: the image proves the join $$there, and this tree $$here." >&2; exit 1; }; \
+	echo "  Join: $$there, as this tree's."
+	@docker run --rm --entrypoint hubsettle $(OPERATOR_IMAGE) probe | sed 's/^/  /'
+
+# The image on this machine, for the hub of the configured chain: a trial
+# before the droplet. It shares this machine's network.
+.PHONY: run-image
+run-image: l1-ready
+	@$(PUBLIC_HUB); \
+	echo "Running $(OPERATOR_IMAGE) for the hub $$hub on chain $$chain ..."; \
+	echo "  Pages ask at ws://127.0.0.1:$(OPERATOR_WS_PORT)"; \
+	docker run --rm --name $(OPERATOR_NAME) --network host \
+		-e ETH_RPC_URL -e HUB="$$hub" -e HUB_BLOCK="$$block" \
+		-e CONFIRMATIONS=$(CONFIRMATIONS) -e POLL_MS=$(POLL_MS) -e LOG_RANGE=$(LOG_RANGE) \
+		-e HTTP_LISTEN=127.0.0.1:$(OPERATOR_HTTP_PORT) -e WS_LISTEN=127.0.0.1:$(OPERATOR_WS_PORT) \
+		-v $(OPERATOR_VOLUME):/pcs/artifacts \
+		$(OPERATOR_IMAGE)
+
+# ---------------------------------------------------------------------------
+# The droplet
+#
+# DROPLET is an SSH destination, user@host, whose user can run Docker. OPERATOR_DOMAIN's
+# DNS A record must point at it, and its firewall must let in ports 80 and
+# 443: Caddy gets a certificate for the domain from Let's Encrypt and passes
+# the WebSocket through to the operator, which publishes no port of its own.
+# The image goes over SSH: no registry is involved.
+#
+# The droplet is sent the node's address and the hub. The deployer's key
+# never leaves this machine.
+# ---------------------------------------------------------------------------
+
+SSH_OPTS = $(if $(DROPLET_SSH_KEY),-i $(DROPLET_SSH_KEY) -o IdentitiesOnly=yes)
+REMOTE = ssh -n $(SSH_OPTS) $(DROPLET)
+SEND = ssh $(SSH_OPTS) $(DROPLET)
+SCP = scp -q $(SSH_OPTS)
+ON_DROPLET = cd $(DROPLET_DIR) && docker compose
+
+.PHONY: droplet-ready
+droplet-ready:
+	@[ -n "$(DROPLET)" ] || { echo "Error: DROPLET not set (check .env)." >&2; exit 1; }
+	@[ -z "$(DROPLET_SSH_KEY)" ] || [ -f $(DROPLET_SSH_KEY) ] || { \
+		echo "Error: there is no SSH key at $(DROPLET_SSH_KEY)." >&2; exit 1; }
+	@$(REMOTE) -o BatchMode=yes -o ConnectTimeout=15 true || { \
+		echo "Error: cannot log in to $(DROPLET) over SSH. DROPLET is user@host (a bare host logs in as $$(id -un)); DROPLET_SSH_KEY is the key." >&2; exit 1; }
+	@$(REMOTE) 'docker compose version >/dev/null' || { \
+		echo "Error: $(DROPLET) cannot run 'docker compose'. Install Docker there first." >&2; exit 1; }
+	@missing=$$($(REMOTE) 'for flag in $(OPERATOR_CPU_FLAGS); do grep -qw "$$flag" /proc/cpuinfo || printf "%s " "$$flag"; done'); \
+	[ -z "$$missing" ] || { \
+		echo "Error: the droplet's CPU lacks $$missing. The image is built to use $(OPERATOR_CPU_FLAGS), and would not start there." >&2; \
+		exit 1; }
+	@$(REMOTE) "awk '/MemTotal/ && \$$2 < 3500000 { print \"Warning: the droplet has \" int(\$$2 / 1024) \" MB of memory. Proving a settlement holds about 2 GB.\" }' /proc/meminfo"
+
+.PHONY: push-operator
+push-operator: droplet-ready
+	@docker image inspect $(OPERATOR_IMAGE) >/dev/null 2>&1 || { \
+		echo "Error: there is no image $(OPERATOR_IMAGE). Run 'make image' first." >&2; exit 1; }
+	@echo "Sending $(OPERATOR_IMAGE) to $(DROPLET) ..."
+	@docker save $(OPERATOR_IMAGE) | gzip -c | $(SEND) 'gunzip | docker load'
+
+.PHONY: setup-operator
+setup-operator: l1-ready droplet-ready
+	@[ -n "$(OPERATOR_DOMAIN)" ] || { echo "Error: OPERATOR_DOMAIN not set (check .env)." >&2; exit 1; }
+	@echo "Setting up the operator in $(DROPLET):$(DROPLET_DIR) ..."
+	@$(REMOTE) 'mkdir -p $(DROPLET_DIR)'
+	@$(SCP) deploy/docker-compose.yml $(DROPLET):$(DROPLET_DIR)/docker-compose.yml
+	@$(SCP) deploy/Caddyfile $(DROPLET):$(DROPLET_DIR)/Caddyfile
+	@printf '%s\n' "OPERATOR_IMAGE=$(OPERATOR_IMAGE)" "CADDY_IMAGE=$(CADDY_IMAGE)" \
+		"OPERATOR_DOMAIN=$(OPERATOR_DOMAIN)" | $(SEND) 'cat > $(DROPLET_DIR)/.env'
+	@$(PUBLIC_HUB); \
+	echo "  Hub $$hub on chain $$chain, from block $$block."; \
+	printf '%s\n' "ETH_RPC_URL=$$ETH_RPC_URL" "HUB=$$hub" "HUB_BLOCK=$$block" \
+		"CONFIRMATIONS=$(CONFIRMATIONS)" "POLL_MS=$(POLL_MS)" "LOG_RANGE=$(LOG_RANGE)" | \
+		$(SEND) 'umask 077 && cat > $(DROPLET_DIR)/operator.env'
+
+# Builds the image, checks it, sends it, and starts it on the droplet behind
+# Caddy. The proofs the operator there has kept stay in its volume.
+.PHONY: deploy-operator
+deploy-operator: l1-ready droplet-ready image verify-image push-operator setup-operator
+	@echo "Starting the operator on $(DROPLET) ..."
+	@$(REMOTE) '$(ON_DROPLET) up -d --remove-orphans'
+	@echo "  Pages ask at wss://$(OPERATOR_DOMAIN) once Caddy has its certificate (make logs-operator)."
+
+.PHONY: logs-operator
+logs-operator: droplet-ready
+	$(REMOTE) '$(ON_DROPLET) logs --tail 100 -f $(SVC)'
+
+.PHONY: status-operator
+status-operator: droplet-ready
+	@$(REMOTE) '$(ON_DROPLET) ps'
+
+.PHONY: stop-operator
+stop-operator: droplet-ready
+	@echo "Stopping the operator on $(DROPLET). What it kept stays in its volume ..."
+	@$(REMOTE) '$(ON_DROPLET) down'
+
+# ---------------------------------------------------------------------------
+# Tests
+#
+# The two end-to-end checks start an instance of their own beside the
+# preview (TEST_INSTANCE), post and settle on it, and delete it.
+# ---------------------------------------------------------------------------
+
+TEST_CHAIN ?= pcs-chain-test
+TEST_CHAIN_PORT ?= 18579
+TEST_PAGE_PORT ?= 18582
+TEST_DATA ?= artifacts/hubop-test
+TEST_INSTANCE = HUB_CHAIN=$(TEST_CHAIN) HUB_CHAIN_PORT=$(TEST_CHAIN_PORT) HUB_PAGE_PORT=$(TEST_PAGE_PORT) HUB_DATA=$(TEST_DATA)
+
+# One test at a time on the test instance: a second would deploy on the
+# first's chain, and delete it under it when it ended.
+TEST_FREE = ! docker ps -a --format '{{.Names}}' | grep -x '$(TEST_CHAIN)' >/dev/null || { \
+		echo "Error: the test instance $(TEST_CHAIN) exists. Another test is running there, or one was cut off (make clean $(TEST_INSTANCE))." >&2; \
+		exit 1; }
+
+.PHONY: test
+test: deps
+	@echo "Running the Rust tests ..."
+	cargo test --release -p coins -p coinsapp -p hub -p hubsettle -p replica -p huboperator
+	@echo "Running the contracts' tests ..."
+	cd contracts && forge test
+
+# A page's whole exchange with the operator, by a script standing in for the
+# page and its wallet: posts, a proof for each, a settlement it sends itself.
+.PHONY: test-operator
+test-operator: wasm
+	@$(TEST_FREE)
+	@$(MAKE) --no-print-directory up $(TEST_INSTANCE)
+	@$(MAKE) --no-print-directory machine $(TEST_INSTANCE) KIND=brainfuck NAME=Brainfuck
+	@$(MAKE) --no-print-directory machine $(TEST_INSTANCE) KIND=coins NAME=Coins
+	@code=0; \
+	EXPECT_HUB=$$(cut -d' ' -f1 $(TEST_DATA)/deployment) node scripts/operator_check.cjs http://127.0.0.1:$(TEST_PAGE_PORT) || code=$$?; \
+	$(MAKE) --no-print-directory clean $(TEST_INSTANCE); \
+	exit $$code
+
+# ---------------------------------------------------------------------------
+# Global
+# ---------------------------------------------------------------------------
+
+.PHONY: help
+help:
+	@echo "PCS"
+	@echo ""
+	@echo "  init             Create .env from .env.example."
+	@echo ""
+	@echo "  up               Start the local preview: chain, hub, operator (detached), page."
+	@echo "  run              The same, with the operator in this terminal."
+	@echo "  stop             Stop the operator. The chain keeps running."
+	@echo "  down             Stop the operator and the chain. Their state is kept."
+	@echo "  logs             Follow the operator's log."
+	@echo "  status           What is running, and the hub deployed."
+	@echo "  clean            Delete the instance: its chain, its messages, its proofs (the preview: CONFIRM=1)."
+	@echo "  chain            Start the local chain alone."
+	@echo "  hub              Deploy a hub on the local chain (with CreateX) if it has none for this build."
+	@echo "  build            Build the operator and the contracts."
+	@echo ""
+	@echo "  wasm             Build the page's WebAssembly module."
+	@echo "  site             Build the page into SITE_OUT (default site/dist)."
+	@echo "  publish-site     Replace the page the local operator serves with that build."
+	@echo "  static-local OUT=dir  The local hub's page as a folder for a static host."
+	@echo ""
+	@echo "  salts            Mine a CreateX salt for each contract whose creation code changed."
+	@echo "  deploy-plan      Work out a hub deployment's cost on L1_RPC. Sends nothing."
+	@echo "  deploy-hub       Deploy the verifier and a hub on L1_RPC; verify them if ETHERSCAN_API_KEY is set."
+	@echo "  verify-hub       Verify the verifier, its stages and the hub on Etherscan."
+	@echo "  info             The hub recorded for L1_RPC's chain."
+	@echo "  operator         Run an operator for that hub on this machine."
+	@echo "  static OUT=dir   That hub's page as a folder for a static host."
+	@echo "  ipfs             That hub's page, added to IPFS and pinned; prints its CID and ENS contenthash."
+	@echo ""
+	@echo "  image            Build the operator's Docker image."
+	@echo "  verify-image     Check the image proves this tree's join, and how fast."
+	@echo "  run-image        Run the image on this machine for that hub."
+	@echo "  deploy-operator  Build, check and send the image; start it on the droplet behind Caddy."
+	@echo "  push-operator    Send the image to the droplet."
+	@echo "  setup-operator   Send the droplet its Compose file, Caddyfile and settings."
+	@echo "  logs-operator    Follow the droplet's logs (SVC=operator or SVC=caddy)."
+	@echo "  status-operator  What runs on the droplet."
+	@echo "  stop-operator    Stop the operator on the droplet."
+	@echo "  droplet-ready    Check the droplet: SSH, Docker, the CPU's instructions, memory."
+	@echo ""
+	@echo "  test             The Rust and contract tests."
+	@echo "  test-operator    An instance of its own, driven as a page with a wallet would."
+	@echo "  help             Show this help message."
+	@echo ""
+	@echo "Local workflow:"
+	@echo "  make up            # Chain, hub and operator; the page at http://127.0.0.1:$(HUB_PAGE_PORT)/."
+	@echo "  make machine KIND=coins NAME=Coins   # Create a machine on the hub."
+	@echo "  make site          # Build the page from site/."
+	@echo "  make publish-site  # Put that build on the page the operator serves."
+	@echo ""
+	@echo "Public chain workflow:"
+	@echo "  make init          # Then set in .env: L1_RPC, ADMIN_PRIVATE_KEY,"
+	@echo "                     #   DROPLET, OPERATOR_DOMAIN."
+	@echo "  make salts         # A CreateX salt for each contract whose code changed."
+	@echo "  make deploy-plan   # What the deployment costs. Sends nothing."
+	@echo "  make deploy-hub    # Deploy the verifier and an empty hub."
+	@echo "  make deploy-machine KIND=coins NAME=Coins   # Create a machine on it."
+	@echo "  make deploy-operator   # The operator, on the droplet, behind TLS."
+	@echo "  make ipfs              # The page on IPFS: its CID and ENS contenthash."
+	@echo ""
+	@echo "Configuration:"
+	@echo "  Variables are loaded from .env.maintainer, then .env."
+	@echo "  Override them on the command line, such as:"
+	@echo "    HUB_CHAIN, HUB_CHAIN_PORT, HUB_PAGE_PORT, HUB_DATA  - a second local instance."
+	@echo "    HUB_WEB       - the folder the local operator serves (default $(SITE_LIVE))."
+	@echo "    SALT_ZEROS    - zero bytes a mined address starts with (default 4)."

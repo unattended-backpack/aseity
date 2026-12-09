@@ -1,0 +1,187 @@
+// The operator end to end, as a page with a wallet would drive it: `node scripts/operator_check.cjs <page url>`.
+//
+// It posts with an account of the node's own (a dev chain's unlocked account stands in for a wallet), tells the
+// operator over its WebSocket, receives each message's proof, asks for a settlement, sends the root's
+// transactions itself in order, asks for the plan again part way (and expects only what is left), and checks
+// that the hub then holds what the root proved. The operator sends nothing in any of this.
+// Run it on an instance of your own: it posts and settles.
+//
+// `node scripts/operator_check.cjs <page url> post <file>` stops once the three proofs are received and writes
+// them to <file>; `... kept <file>` is then a page that comes later, after the operator was restarted: it must
+// find the same three messages proven, be given the same proofs, and settle them.
+const path = require("path");
+const W = require(path.join(__dirname, "../target/wasm-node/replica.js"));
+const base = process.argv[2] || "http://127.0.0.1:18552";
+const [phase = "all", kept] = process.argv.slice(3);
+const fs = require("fs");
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let failed = 0;
+const check = (ok, what) => { console.log(`${ok ? "ok  " : "FAIL"} ${what}`); if (!ok) failed += 1; };
+const text = (s) => new TextEncoder().encode(s);
+
+(async () => {
+  const cfg = await (await fetch(base + "/config.json")).json();
+  // It posts and settles on whatever hub the page names: EXPECT_HUB says which one it may.
+  if (process.env.EXPECT_HUB && process.env.EXPECT_HUB.toLowerCase() !== String(cfg.hub).toLowerCase()) throw new Error(`the page at ${base} is of the hub ${cfg.hub}, not the one expected`);
+  if (!cfg.ws) throw new Error(`the page at ${base} names no operator to ask`);
+  const rpc = async (method, params) => {
+    const r = await fetch(cfg.rpc, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+    const j = await r.json();
+    if (j.error) throw new Error(`${method}: ${JSON.stringify(j.error)}`);
+    return j.result;
+  };
+  // The wallet: an account the dev node holds. Account 5, which the operator's own keys are not.
+  const account = (await rpc("eth_accounts", []))[5];
+  // A wallet fills in the gas and the fee itself; the dev node's own sending wants them given.
+  const sendTx = async (tx) => {
+    const gas = tx.gas ?? "0x" + Math.ceil(Number(await rpc("eth_estimateGas", [{ from: account, to: tx.to, data: tx.data }])) * 1.2).toString(16);
+    const fee = "0x" + (2n * BigInt(await rpc("eth_gasPrice", [])) + 1n).toString(16);
+    const hash = await rpc("eth_sendTransaction", [{ from: account, to: tx.to, data: tx.data, gas, maxFeePerGas: fee, maxPriorityFeePerGas: "0x1" }]);
+    for (;;) {
+      const receipt = await rpc("eth_getTransactionReceipt", [hash]);
+      if (receipt) {
+        if (receipt.status !== "0x1") throw new Error(`transaction ${hash} reverted`);
+        return { hash, gas: Number(receipt.gasUsed) };
+      }
+      await sleep(250);
+    }
+  };
+  const selector = (await rpc("web3_sha3", [W.toHex(Buffer.from("machines(uint256)"))])).slice(0, 10);
+  const held = async (machine) => "0x" + (await rpc("eth_call", [{ to: cfg.hub, data: selector + machine.toString(16).padStart(64, "0") }, "latest"])).slice(66, 130);
+
+  // The operator, over its WebSocket.
+  const frames = [];
+  const waiters = [];
+  const ws = new WebSocket(cfg.ws);
+  ws.addEventListener("message", (event) => {
+    const frame = JSON.parse(event.data);
+    frames.push(frame);
+    for (const w of [...waiters]) if (w.test(frame)) { waiters.splice(waiters.indexOf(w), 1); w.resolve(frame); }
+  });
+  await new Promise((resolve, reject) => { ws.addEventListener("open", resolve); ws.addEventListener("error", () => reject(new Error(`no WebSocket at ${cfg.ws}`))); });
+  const next = (what, test, seconds = 300) => new Promise((resolve, reject) => {
+    const already = frames.find(test);
+    if (already) return resolve(already);
+    waiters.push({ test, resolve });
+    setTimeout(() => reject(new Error(`timed out waiting for ${what}`)), seconds * 1000);
+  });
+  const say = (frame) => ws.send(JSON.stringify(frame));
+  const suggested = await (await fetch(base + "/suggestions.json")).json();
+  check(JSON.stringify(suggested.operator) === JSON.stringify([cfg.ws]) && suggested.rpc.every((url) => url === cfg.rpc),
+    `the page suggests this operator, ${suggested.operator.join(", ")}, and its node, ${suggested.rpc.join(", ") || "none"}`);
+  const hello = await next("hello", (f) => f.type === "hello", 10);
+  check(hello.protocol === 1 && hello.hub === cfg.hub, `hello: protocol ${hello.protocol}, hub ${hello.hub}`);
+  // The operator stays a few blocks behind the chain: wait until it has seen both machines just created.
+  const both = (f) => ["brainfuck", "coins"].every((k) => f.machines.some((m) => m.kind === k));
+  const first = await next("a status with both machines", (f) => f.type === "status" && f.synced && both(f), 60);
+  const kinds = first.machines.map((m) => m.kind);
+  const [bf, cs] = [kinds.indexOf("brainfuck"), kinds.indexOf("coins")];
+  console.log(`machines: ${kinds.join(", ")}; posting from ${account}`);
+
+  let root;
+  const settle = async (label) => {
+    const t0 = Date.now();
+    const mark = frames.length;
+    say({ type: "settle" });
+    const found = await next("the root", (f) => frames.indexOf(f) >= mark && (f.type === "root" || (f.type === "error" && f.about === "settle")), 300);
+    if (found.type !== "root") throw new Error(`settle: ${found.message}`);
+    console.log(`${label}: root ${found.id} ${((Date.now() - t0) / 1000).toFixed(1)} s after asking: ${found.steps.length} machines, ${found.transactions.length} transactions; ${found.stats.leaves} proofs joined, ${found.stats.prove_seconds.toFixed(1)} s proving`);
+    return found;
+  };
+  if (phase === "kept") {
+    // A page that comes later: it posted nothing here, and the operator has been restarted since the proofs were made.
+    const saved = JSON.parse(fs.readFileSync(kept, "utf8"));
+    const st = await next("the messages proven", (f) => f.type === "status" && f.synced && f.messages.length >= saved.length && f.messages.every((m) => m.status === "proven"), 60);
+    check(st.messages.length === saved.length, `a page that comes later is shown ${st.messages.length} messages proven and not settled`);
+    for (const was of saved) {
+      const mark = frames.length;
+      say({ type: "proof", machine: was.machine, index: was.index });
+      const now = await next("a kept proof", (f) => frames.indexOf(f) >= mark && (f.type === "proof" || f.type === "error") && f.machine === was.machine && f.index === was.index, 30);
+      // KEPT_MAY_DIFFER: a run that spoils kept proofs on purpose expects some to be made again.
+      if (process.env.KEPT_MAY_DIFFER) console.log(`machine ${was.machine} message ${was.index}: ${now.type !== "proof" ? "no proof" : now.node === was.node ? "the proof made before the restart" : "a proof made again"}`);
+      else check(now.type === "proof" && now.node === was.node, `machine ${was.machine} message ${was.index}: the proof given is the one made before the restart`);
+    }
+    root = await settle("asked by the later page");
+    let spent = 0;
+    for (const tx of root.transactions) spent += (await sendTx(tx)).gas;
+    console.log(`the later page's wallet sent ${root.transactions.length} transactions, ${spent} gas`);
+    for (const s of root.steps) check((await held(s.machine)) === s.after, `machine ${s.machine}: the hub holds what the root proved`);
+    await next("the operator to see it", (f) => f.type === "status" && f.messages.length === 0 && f.request?.stage === "done", 120);
+    check(true, "the operator shows everything settled");
+    ws.close();
+    process.exit(failed ? 1 : 0);
+  }
+
+  // Posts, from the wallet; the operator is only told, and answers with each message's proof.
+  const post = async (machine, a, b) => {
+    const sent = await sendTx({ to: cfg.hub, data: W.postCalldata(machine, a, b) });
+    say({ type: "posted", tx: sent.hash });
+    return sent;
+  };
+  const replica = new W.Replica(cfg.chain, cfg.hub, cfg.apps.brainfuck, cfg.apps.coins);
+  const [ALICE, BOB] = [new Uint8Array(32).fill(0xa1), new Uint8Array(32).fill(0xb0)];
+  const [alice, bob] = [W.publicKey(ALICE), W.publicKey(BOB)];
+  const before = frames.filter((f) => f.type === "proof").length;
+  const at = Date.now();
+  const gas = [];
+  gas.push((await post(bf, text(",[.,]"), text("keyless"))).gas);
+  gas.push((await post(cs, W.mintMessage(alice), new Uint8Array(0))).gas);
+  // The transfer is signed for this machine's domain, which the page's replica computes from the chain.
+  const logs = await rpc("eth_getLogs", [{ address: cfg.hub, fromBlock: "0x" + cfg.from.toString(16), toBlock: "latest" }]);
+  replica.takeLogs(JSON.stringify(logs));
+  const mine = JSON.parse(replica.owned(cs, alice));
+  const slot = mine[mine.length - 1][0];
+  const pay = W.transferMessage(replica.domain(cs), ALICE, slot, slot, bob, 30);
+  gas.push((await post(cs, pay.first, pay.second)).gas);
+  console.log(`three posts from the wallet: ${gas.join(", ")} gas`);
+  await next("three proofs", () => frames.filter((f) => f.type === "proof").length >= before + 3, 180);
+  const proofs = frames.filter((f) => f.type === "proof").slice(-3);
+  console.log(`three proofs received ${((Date.now() - at) / 1000).toFixed(1)} s after the first post: ${proofs.map((p) => `machine ${p.machine} message ${p.index}, ${(p.node.length - 2) / 2} bytes`).join("; ")}`);
+  check(proofs.every((p) => p.node.startsWith("0x" + Buffer.from("hubnode1").toString("hex")) && p.before !== p.after), "each is a node with the machine's configuration before and after its message");
+  check(proofs[1].app === cfg.apps.coins && proofs[2].before === proofs[1].after, "the two coins proofs chain: one ends where the next begins");
+  const asked = frames.length;
+  say({ type: "proof", machine: cs, index: proofs[1].index });
+  const again = await next("the proof asked for", (f) => frames.indexOf(f) >= asked && f.type === "proof" && f.machine === cs && f.index === proofs[1].index, 30);
+  check(again.node === proofs[1].node, "a proof asked for by machine and index is the same proof");
+  if (phase === "post") {
+    fs.writeFileSync(kept, JSON.stringify(proofs.map((p) => ({ machine: p.machine, index: p.index, node: p.node }))));
+    console.log(`three proofs written to ${kept}`);
+    ws.close();
+    process.exit(failed ? 1 : 0);
+  }
+
+  // The settlement: asked of the operator, sent by the wallet.
+  root = await settle("asked");
+  const total = root.transactions.length;
+  console.log(`proof ${(root.proof.length - 2) / 2} bytes, ${root.transactions.reduce((n, t) => n + (t.data.length - 2) / 2, 0)} bytes of calldata`);
+  check(root.steps.every((s) => s.before !== s.after) && total >= 3, "the root names each machine's step and the transactions that land it");
+  const planned = root.transactions.reduce((n, t) => n + Number(t.gas ?? NaN), 0);
+  check(root.transactions.every((t) => /^0x[0-9a-f]+$/.test(t.gas ?? "")) && planned > 100e6 && planned < 200e6, `every transaction carries its gas: ${planned} in all, the cost a page shows before sending`);
+  for (const s of root.steps) check((await held(s.machine)) === s.before, `machine ${s.machine}: the hub stands where the root starts`);
+  let spent = 0;
+  for (const tx of root.transactions.slice(0, 5)) spent += (await sendTx(tx)).gas;
+  // Part way: the plan again is what is left, and nothing already mined.
+  const marker = frames.length;
+  const t1 = Date.now();
+  say({ type: "plan", id: root.id });
+  const rest = await next("the plan again", (f) => frames.indexOf(f) >= marker && (f.type === "root" || (f.type === "error" && f.about === "plan")), 120);
+  if (rest.type !== "root") throw new Error(`plan: ${rest.message}`);
+  check(rest.transactions.length === total - 5, `after five are mined the plan is the ${rest.transactions.length} left (${((Date.now() - t1) / 1000).toFixed(1)} s to work out)`);
+  for (const tx of rest.transactions) spent += (await sendTx(tx)).gas;
+  console.log(`the wallet sent ${total} transactions, ${spent} gas`);
+  for (const s of root.steps) check((await held(s.machine)) === s.after, `machine ${s.machine}: the hub holds what the root proved`);
+  const done = await next("the operator to see it", (f) => f.type === "status" && f.messages.length === 0 && f.request?.stage === "done", 30);
+  check(done.machines.every((m) => m.settled === m.tip), "the operator shows every machine settled at its tip");
+  const marker2 = frames.length;
+  say({ type: "plan", id: root.id });
+  const late = await next("a late plan", (f) => frames.indexOf(f) >= marker2 && (f.type === "root" || f.type === "error"), 60);
+  check(late.type === "error" && /^(settled|unknown)/.test(late.message), `a plan asked for after it landed is refused: ${late.message}`);
+  say({ type: "settle" });
+  const none = await next("a settle with nothing to do", (f) => frames.indexOf(f) > frames.indexOf(late) && f.type === "error" && f.about === "settle", 30);
+  check(/nothing to settle/.test(none.message), `with nothing unsettled a settle is refused: ${none.message}`);
+
+  const r = await fetch(base + "/api/settle", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+  check(r.status === 404, "the operator offers no settle of its own");
+  ws.close();
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error("FAIL " + e.message); process.exit(1); });

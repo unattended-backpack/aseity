@@ -1,0 +1,18 @@
+[package]
+name = "coinsapp"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "The coins app as a program the hub lifts: its leaf compiled against upstream's guest library, and the reference machine's runs as the leaf's witness."
+
+[dependencies]
+coins = { path = "../coins" }
+hub = { path = "../hub" }
+machine = { path = "../machine" }
+verifier = { path = "../../vendor/leanVM/crates/verifier" }
+keccak256 = { path = "../../vendor/leanVM/crates/keccak256" }
+lean_sphincs = { path = "../../vendor/leanVM/crates/lean_sphincs" }
+
+[dev-dependencies]
+isa = { path = "../../vendor/leanVM/crates/isa" }
+lean_vm_core = { package = "stable_lean_vm_core", path = "../../vendor/leanVM/crates/stable_prover/lean_vm_core" }

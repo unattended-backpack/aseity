@@ -1,0 +1,240 @@
+--- a/crates/verifier/src/lib.rs
++++ b/crates/verifier/src/lib.rs
+@@ -90,6 +90,10 @@
+     BusCountZero,
+     BytecodeShare,
+     BytecodeValue,
++    /// The commitment a proof's program opening sends is not the one the verifier holds.
++    ProgramRoot,
++    /// A claim handed to the program opening has the wrong number of coordinates.
++    ProgramClaim,
+     TableSumcheckTerminal,
+     AnnouncedTableSizes,
+     WhirShape,
+@@ -122,6 +126,8 @@
+             Self::BusCountZero => "a bus count is zero",
+             Self::BytecodeShare => "bytecode sumcheck terminal mismatch",
+             Self::BytecodeValue => "bytecode evaluation mismatch",
++            Self::ProgramRoot => "the proof opens another program commitment",
++            Self::ProgramClaim => "a claim on the program is not a point of the stacked bytecode",
+             Self::TableSumcheckTerminal => "table sumcheck terminal mismatch",
+             Self::AnnouncedTableSizes => "invalid announced table sizes",
+             Self::WhirShape => "invalid WHIR shape",
+@@ -215,14 +221,55 @@
+ 
+ /// Verify that `proof` shows an execution of `bytecode` (the stacked bytecode multilinear) on the 256-bit `public_input`.
+ pub fn verify_execution(bytecode: &Bytecode, public_input: &[u8; 32], proof: &[u8]) -> Result<Summary, VerifierError> {
+-    walk(bytecode, public_input, proof, true)
++    walk(bytecode, public_input, proof, true, None)
++}
++
++/// A program known by a commitment to its stacked bytecode in place of the bytecode: what a verifier holds that cannot
++/// afford a pass over the program (a contract, for a program of 2^18 instructions).
++///
++/// `root` is the level-0 Merkle root of the stacked bytecode committed as a full stack of `2^log_stacked` words at
++/// rate `2^-log_inv_rate`: `stack_open::commit`'s, the commitment every execution proof makes to its own witness.
++/// Whoever holds one must have checked it against the bytecode once, as they must have checked `fiat_shamir_iv`.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct ProgramCommitment {
++    pub fiat_shamir_iv: [u8; 32],
++    /// `log2` of the stacked bytecode's length: the program's log size in instructions, plus `BUS_BITS`.
++    pub log_stacked: usize,
++    pub root: [u8; 32],
++    pub log_inv_rate: usize,
++}
++
++/// A claim on the stacked bytecode: its multilinear at an LSB-first point.
++pub type ProgramClaim = (Vec<E>, E);
++
++/// [`verify_execution`] for a program known by its commitment. Where that evaluates the bytecode at the bus's point,
++/// this reads one more opening off the end of the proof: of `program.root`, at the bus's point and at every point of
++/// `claims`, which are the caller's own claims on the stacked bytecode (an aggregate's deferred one).
++///
++/// The opening continues the proof's transcript: first each of the caller's claims, its point and then its value,
++/// which must be the ones in `claims`; then the stacked opening as every execution proof runs it: the commitment's
++/// root (which must be `program.root`), its OOD sample, the batching grind and challenge, WHIR. No claim is
++/// ring-switched, so the ring switch's map challenges are drawn and weigh nothing.
++pub fn verify_execution_committed(
++    program: &ProgramCommitment,
++    public_input: &[u8; 32],
++    proof: &[u8],
++    claims: &[ProgramClaim],
++) -> Result<Summary, VerifierError> {
++    require(
++        (MIN_STACKED_LOG..=MAX_STACKED_LOG).contains(&program.log_stacked)
++            && (MIN_LOG_INV_RATE..=MAX_LOG_INV_RATE).contains(&program.log_inv_rate),
++        VerifierError::CommittedSize,
++    )?;
++    let bytecode = Bytecode::unknown(1 << program.log_stacked, Digest(program.fiat_shamir_iv));
++    walk(&bytecode, public_input, proof, true, Some((program, claims)))
+ }
+ 
+ /// NOT a verification: the [`Summary`] of `proof`, read out without checking it. An invalid proof is accepted.
+ ///
+ /// For a prover that reads its guest's witness out of a proof the guest then verifies in full. It walks the same transcript as [`verify_execution`] and leaves out every check: the sumcheck, GKR, constraint, Keccak and WHIR terminal identities, the bus count's nonzero check, the proof of work, the bytecode evaluation and the Merkle roots. It still fails on a proof it cannot walk: announced sizes out of range, or a proof that ends early or has bytes left over.
+ pub fn replay_unchecked(bytecode: &Bytecode, public_input: &[u8; 32], proof: &[u8]) -> Result<Summary, VerifierError> {
+-    walk(bytecode, public_input, proof, false)
++    walk(bytecode, public_input, proof, false, None)
+ }
+ 
+ /// Exposed for the Keccak reduction's benchmark and tests: a batch of `2^log_steps` permutations proved alone, a state
+@@ -282,7 +329,13 @@
+     transcript.finish().map(drop)
+ }
+ 
+-fn walk(bytecode: &Bytecode, public_input: &[u8; 32], proof: &[u8], checked: bool) -> Result<Summary, VerifierError> {
++fn walk(
++    bytecode: &Bytecode,
++    public_input: &[u8; 32],
++    proof: &[u8],
++    checked: bool,
++    committed: Option<(&ProgramCommitment, &[ProgramClaim])>,
++) -> Result<Summary, VerifierError> {
+     let public_input = Digest(*public_input);
+     let mut transcript = Transcript::new(proof, bytecode.fiat_shamir_iv, public_input, checked);
+ 
+@@ -407,13 +460,52 @@
+         &stack_claims,
+     )?;
+ 
+-    stage!("8 bytecode evaluation");
+-    // 8] The bus's bytecode claim, last: a pass over the bytecode.
+-    if transcript.checked() {
+-        require(
+-            layout.bytecode.evaluate(&bus.bytecode_point)? == bus.bytecode_value,
+-            VerifierError::BytecodeValue,
++    if let Some((program, claims)) = committed {
++        stage!("8a program commitment");
++        // 8] The bus's bytecode claim, last, against the program's commitment: one more stacked opening, of a stack
++        // that is the whole stacked bytecode. The root is read as every commitment's is, and must be the one held.
++        let vars = program.log_stacked;
++        // The caller's claims travel in the proof, ahead of the commitment, and must be the ones handed in: they
++        // stand in the transcript before the challenge that batches them, whatever the public input holds. Without
++        // this a prover who chose a claim after that challenge could trade an error in it for one in the bus's.
++        for (point, value) in claims {
++            require(point.len() == vars, VerifierError::ProgramClaim)?;
++            let sent = transcript.next_scalars(vars + 1)?;
++            require(sent[..vars] == point[..] && sent[vars] == *value, VerifierError::ProgramClaim)?;
++        }
++        let halves = transcript.next_scalars(2)?;
++        let root = Digest::from_halves(halves[0], halves[1]);
++        require(root == Digest(program.root), VerifierError::ProgramRoot)?;
++        let ood = read_ood(&mut transcript, vars, OOD_GRINDING_BITS)?;
++        // The opening's one grind, then the ring switch's map challenges: nothing is ring-switched here, so they
++        // weigh no claim, and are drawn so that the opening is the one every prover already runs.
++        transcript.grind_check(BATCH_GRINDING_BITS)?;
++        transcript.samples(ring_switch::MAP_CHALLENGES);
++        stage!("8b program opening");
++        let own: ProgramClaim = (bus.bytecode_point.clone(), bus.bytecode_value);
++        let mut stack_claims: Vec<StackClaim> = Vec::with_capacity(claims.len() + 2);
++        for (point, value) in std::iter::once(&own).chain(claims) {
++            require(point.len() == vars, VerifierError::ProgramClaim)?;
++            stack_claims.push((Box::new(move |x| eq_eval(point, x)), *value));
++        }
++        stack_claims.push(ood);
++        verify_stacked_opening(
++            &mut transcript,
++            root,
++            vars,
++            1 << INITIAL_FOLDING_FACTOR,
++            program.log_inv_rate,
++            &stack_claims,
+         )?;
++    } else {
++        stage!("8 bytecode evaluation");
++        // 8] The bus's bytecode claim, last: a pass over the bytecode.
++        if transcript.checked() {
++            require(
++                layout.bytecode.evaluate(&bus.bytecode_point)? == bus.bytecode_value,
++                VerifierError::BytecodeValue,
++            )?;
++        }
+     }
+     stage!("9 finish");
+     let read = transcript.finish()?;
+--- a/crates/verifier/src/bytecode.rs
++++ b/crates/verifier/src/bytecode.rs
+@@ -66,6 +66,16 @@
+         })
+     }
+ 
++    /// A program known only by its size and its IV: what [`crate::verify_execution_committed`] walks a proof with. It
++    /// holds no value of the multilinear, so it must never be evaluated.
++    pub(crate) fn unknown(len: usize, fiat_shamir_iv: Digest) -> Self {
++        Self {
++            len,
++            fiat_shamir_iv,
++            blocks: Vec::new(),
++        }
++    }
++
+     pub fn len(&self) -> usize {
+         self.len
+     }
+--- a/crates/verifier/src/ring_switch.rs
++++ b/crates/verifier/src/ring_switch.rs
+@@ -9,6 +9,8 @@
+ 
+ /// Phi's challenges come in two rows of this many: `f_p` then `g_b`.
+ const RING_MAP_WIDTH: usize = 8;
++/// The challenges the map is drawn from: two rows of [`RING_MAP_WIDTH`].
++pub(crate) const MAP_CHALLENGES: usize = 2 * RING_MAP_WIDTH;
+ 
+ /// `value^(2^(8 p))`.
+ fn frobenius_8(value: E, p: usize) -> E {
+@@ -79,7 +81,7 @@
+     transcript: &mut Transcript,
+ ) -> Result<(E, impl Fn(&[E]) -> E + use<>), VerifierError> {
+     transcript.grind_check(BATCH_GRINDING_BITS)?;
+-    let challenges = transcript.samples(2 * RING_MAP_WIDTH);
++    let challenges = transcript.samples(MAP_CHALLENGES);
+     let (f, g) = challenges.split_at(RING_MAP_WIDTH);
+     let coefficients = ring_coefficients(f, g);
+     let target = ring_target(s, f, g);
+--- a/crates/fiat_shamir_prover/src/transcript.rs
++++ b/crates/fiat_shamir_prover/src/transcript.rs
+@@ -36,6 +36,14 @@
+         }
+     }
+ 
++    /// The proof as it stands: what [`Self::into_proof`] would return now. For a protocol that goes on past a proof
++    /// it must first read back (a program opening, whose claim the verifier's own walk of the proof names).
++    pub fn proof_so_far(&self) -> Vec<u8> {
++        let mut proof = self.proof.clone();
++        proof.extend(self.openings.iter().rev().flatten());
++        proof
++    }
++
+     pub fn into_proof(mut self) -> Vec<u8> {
+         self.proof.extend(self.openings.iter().rev().flatten());
+         self.proof
+--- a/crates/stable_prover/lean_vm_core/src/cpu/mod.rs
++++ b/crates/stable_prover/lean_vm_core/src/cpu/mod.rs
+@@ -135,6 +135,19 @@
+     public_input: [F128; 2],
+     log_inv_rate: usize,
+ ) -> Result<(Vec<u8>, Stats), ProveError> {
++    prove_then(program, witness, public_input, log_inv_rate, |_| {})
++}
++
++/// [`prove`], then `then` on the transcript the proof leaves, before its bytes are final: for a protocol that goes on
++/// past the execution proof in the same transcript (the opening of a program commitment, which
++/// `verifier::verify_execution_committed` reads after it).
++pub fn prove_then(
++    program: &Program,
++    witness: &[(String, Vec<Vec<F128>>)],
++    public_input: [F128; 2],
++    log_inv_rate: usize,
++    then: impl FnOnce(&mut ProverState),
++) -> Result<(Vec<u8>, Stats), ProveError> {
+     if !(pcs::MIN_LOG_INV_RATE..=pcs::MAX_LOG_INV_RATE).contains(&log_inv_rate) {
+         return Err(ProveError::InvalidRate { log_inv_rate });
+     }
+@@ -207,6 +220,7 @@
+     let (ring, outputs) = openings.into_pcs_claims(offset);
+     slots.extend(outputs);
+     crate::stage!("PCS open", || pcs::open(&mut ps, committed, w.q, &slots, &ring));
++    then(&mut ps);
+     Ok((ps.into_proof(), stats))
+ }
+ 

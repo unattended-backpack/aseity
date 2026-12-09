@@ -1,0 +1,96 @@
+# The operator's image: huboperator, built for a stated CPU, with forge and the
+# contracts it works a settlement's transactions out with.
+#
+# `make image` builds it, `make verify-image` checks it, and `make
+# deploy-operator` sends it to the droplet, where it runs behind Caddy
+# (deploy/docker-compose.yml). It holds no key and sends no transaction.
+
+# Retrieve a specified image for building.
+ARG BUILD_IMAGE=rust:1.100.1-slim-trixie
+
+# Retrieve a specified image for final container runtime.
+ARG RUNTIME_IMAGE=debian:trixie-slim
+
+# Retrieve Foundry, for forge alone.
+ARG FOUNDRY_IMAGE=ghcr.io/foundry-rs/foundry:latest
+
+FROM ${FOUNDRY_IMAGE} AS foundry
+
+# Build from the base image.
+FROM ${BUILD_IMAGE} AS builder
+WORKDIR /pcs
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY crates/ crates/
+COPY vendor/leanVM/ vendor/leanVM/
+
+# The CPU the prover is built for. It picks its field arithmetic here, at
+# build time: with AVX2 and VPCLMULQDQ the vector kernels, without them
+# portable code some sixty times slower. Never `native`: the image runs on
+# another machine than the one that builds it. (The tree's .cargo/config.toml,
+# which says `native` for local builds, is not copied in.)
+ARG TARGET_CPU=x86-64-v3
+ARG TARGET_FEATURES=+aes,+pclmulqdq,+vpclmulqdq
+ARG CARGO_BUILD_JOBS=8
+
+# Build from source, keeping Cargo's downloads and build cache between builds.
+# Every source is made new before it is built, and the binary required to be
+# newer than this step's beginning: Cargo takes a source for unchanged while
+# it is older than what it built last, the files copied in keep the times they
+# had in the tree, and the build cache outlives the build. A build that makes
+# no binary anew fails here and is never sent.
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+  --mount=type=cache,id=pcs-operator-target,target=/pcs/target \
+  touch /pcs/began && \
+  find /pcs/Cargo.toml /pcs/crates /pcs/vendor -type f -exec touch {} + && \
+  RUSTFLAGS="-C target-cpu=${TARGET_CPU} -C target-feature=${TARGET_FEATURES}" \
+    nice -n 19 cargo build --release --locked -p huboperator -p hubsettle && \
+  { [ /pcs/target/release/huboperator -nt /pcs/began ] || { echo "ERROR: cargo built no binary anew from these sources: nothing to send." >&2; exit 1; }; } && \
+  mkdir -p /out && cp /pcs/target/release/huboperator /pcs/target/release/hubsettle /out/
+
+# Prepare a runtime container.
+FROM ${RUNTIME_IMAGE} AS runtime
+
+# OCI image labels for metadata and documentation.
+LABEL org.opencontainers.image.title="pcs-operator"
+LABEL org.opencontainers.image.description="The operator of a PCS hub: it proves messages and settlements for pages to send."
+
+# Certificates, to ask a node over https.
+RUN apt-get update && \
+  apt-get install -y --no-install-recommends ca-certificates && \
+  rm -rf /var/lib/apt/lists/*
+
+# Prepare specific non-root user for security, with the directories it owns.
+ARG OPERATOR_UID=10001
+RUN useradd --no-log-init --uid ${OPERATOR_UID} --create-home --shell /bin/bash pcs && \
+  mkdir -p /pcs/contracts /pcs/artifacts /pcs/web && \
+  chown -R pcs:pcs /pcs
+
+COPY --from=foundry /usr/local/bin/forge /usr/local/bin/forge
+COPY --from=builder /out/huboperator /out/hubsettle /usr/local/bin/
+COPY deploy/operator-entrypoint.sh /usr/local/bin/operator-entrypoint
+USER pcs
+
+# The contracts and the landing script, compiled here as the user that runs:
+# the compiler is fetched once, now, and every plan afterwards finds what
+# forge compiled unchanged. The directory stays writable: forge keeps its
+# cache in it.
+WORKDIR /pcs/contracts
+COPY --chown=pcs:pcs contracts/foundry.toml ./
+COPY --chown=pcs:pcs contracts/src/ src/
+COPY --chown=pcs:pcs contracts/script/ script/
+COPY --chown=pcs:pcs contracts/dependencies/ dependencies/
+RUN forge build
+
+# The flags of /proc/cpuinfo this image's prover was built to use: it refuses
+# to start on a CPU without them.
+ARG CPU_FLAGS="avx2 aes pclmulqdq vpclmulqdq"
+ENV OPERATOR_CPU_FLAGS=${CPU_FLAGS}
+ENV FOUNDRY_DISABLE_NIGHTLY_WARNING=1
+
+# The proofs the operator keeps, and the roots it has made, live in
+# /pcs/artifacts: keep it on a volume. (The contracts' foundry.toml lets the
+# landing script read ../artifacts and nothing else.)
+WORKDIR /pcs
+VOLUME /pcs/artifacts
+EXPOSE 18591
+ENTRYPOINT ["/usr/local/bin/operator-entrypoint"]

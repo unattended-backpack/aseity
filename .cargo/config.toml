@@ -1,0 +1,3 @@
+# As vendor/leanVM/.cargo/config.toml builds it: the provers pick their kernels from the CPU they are built on.
+[target.'cfg(all())']
+rustflags = ["-C", "target-cpu=native"]

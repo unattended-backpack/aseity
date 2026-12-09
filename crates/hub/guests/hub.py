@@ -1,0 +1,280 @@
+# The hub's node: zkDSL, appended to upstream's recursive verifier (vendor/leanVM/guests/lean_ethereum.py,
+# everything through `verify_sub`, and `aggregate_claims`). It holds no app: an app is a program of its own.
+#
+# One bytecode serves every node, in three kinds.
+#
+# - A LIFT verifies one proof of an APP: another program, padded to this bytecode's size. Verifying a proof
+#   leaves one claim on the verified program's bytecode. For a child of this bytecode the claim is deferred and
+#   batched upward; for an app it is answered here. The lift is given the app's rows, hashes them to the app's
+#   id, and evaluates them at the claim's point. The app published hash(id | statement | tag), so its transcript
+#   was seeded with the id of the rows evaluated here: its IV, which upstream derives from the bytecode, is a
+#   free hint.
+# - A CHAIN verifies up to MAX_RECURSIONS nodes OF THIS BYTECODE that are of one app and one machine and whose
+#   statements chain: each child starts where the one before it stopped.
+# - A BUNDLE verifies up to MAX_RECURSIONS nodes of this bytecode and publishes the list of their words, in
+#   order: one proof for the spans of several machines. A settlement contract takes bundles.
+#
+# What a node publishes is the hash of
+#
+#   iv | word | deferred bytecode claim
+#
+# A lift's or a chain's word is hash(app id | statement | HUB_TAG_ONE). A bundle's is the hash of its children's
+# words, zero-filled to MAX_RECURSIONS, then a cell holding HUB_TAG_LIST and the child count. The two tags keep
+# a list of two apart from a single word, and no kind of node passes for another.
+
+# The cells of one boundary between a chain's children: a configuration hash, then its inbox word.
+HUB_END = 4
+HUB_LIST = 2 * MAX_RECURSIONS
+# Tags, each the low limb of the cell that ends a hash: "hub/prog", "hub/one", "hub/list" as little-endian words.
+HUB_TAG_PROGRAM = 7453301734478345576
+HUB_TAG_ONE = 28550396463183208
+HUB_TAG_LIST = 8391166444093732200
+
+# An app's image: its rows in pages of APP_PAGE, a row the 13 words of a bytecode tuple (opcode, then twelve
+# operands) as seven cells, two words a cell and the last cell one word. A page is hashed as APP_PAGE_CHUNKS
+# blocks of APP_CHUNK cells: its 3584 row cells, then three cells that the id binds and nothing reads.
+APP_ROW_CELLS = 7
+APP_PAGE_LOG = 9
+APP_PAGE = 2 ** APP_PAGE_LOG
+APP_CHUNK = 17
+APP_PAGE_CHUNKS = 211
+APP_PAGE_SPAN = APP_PAGE_CHUNKS * APP_CHUNK
+APP_STATE = 13
+# The most pages an app may have: a lift reads them all, so an app past this has no proof.
+APP_PAGES_MAX = 64
+# The bus coordinate of a tuple's opcode (isa: OPCODE_SLOT), and the opcode every row past an app's last page
+# holds: the compiler pads a program with SET of zero at offset zero (OP_SET, then the offset g^0 = 1).
+APP_SLOT = 3
+APP_PAD_OPCODE = 2
+# Where an eqtree's last level starts.
+APP_LO_AT = 2 ** APP_PAGE_LOG - 2
+APP_HI_LOG = BYTECODE_LOG - APP_PAGE_LOG
+APP_HI_AT = 2 ** APP_HI_LOG - 2
+APP_SLOT_AT = 2 ** LOG2_BYTECODE_COLS - 2 + APP_SLOT
+
+
+def hub_statement(dom_0, dom_1, b_0, b_1, a_0, a_1, i_0, i_1):
+    # hash(hash(domain, before), hash(after, inbox)): crates/hub's `statement`, the contract's `statement`.
+    left = StackBuf(2)
+    keccak([dom_0, dom_1], [b_0, b_1], left)
+    right = StackBuf(2)
+    keccak([a_0, a_1], [i_0, i_1], right)
+    st = StackBuf(2)
+    keccak(left, right, st)
+    return st[0], st[1]
+
+
+def hub_word(p_0, p_1, s_0, s_1):
+    # The word of one machine's span: its app's id, then its statement. Eighty bytes: no step of a transcript is.
+    w = StackBuf(2)
+    keccak([p_0, p_1], [s_0, s_1], w, tail=[HUB_TAG_ONE, 0, 0, 0], len=80)
+    return w[0], w[1]
+
+
+def hub_digest(iv_0, iv_1, w_0, w_1, defer):
+    # A node's public input. The preimage is fixed-length (STMT_HEADER header cells, then the DEFER_STMT_CELLS
+    # deferred cells), so a plain hash. A parent rebuilds a child's with this same call, over its own `iv`.
+    cells = StackBuf(STMT_CELLS)
+    cells[0] = iv_0
+    cells[1] = iv_1
+    cells[2] = w_0
+    cells[3] = w_1
+    for i in unroll(0, DEFER_STMT_CELLS):
+        cells[STMT_DEFER_OFF + i] = defer[GEN ** i]
+    out = StackBuf(2)
+    keccak_cells(cells, out)
+    return out[0], out[1]
+
+
+def app_identity(pages, chunks, image):
+    # An app's id: the hash of its image, a block of APP_CHUNK cells at a time, then of its page count and a tag.
+    # Every cell of `image` is hinted here and bound by the id.
+    chain = HeapBuf((chunks * GEN) ** APP_STATE)
+    for k in unroll(0, APP_STATE):
+        chain[GEN ** k] = 0
+    for i in mul_range(1, chunks):
+        st = chain * i ** APP_STATE
+        nxt = st * GEN ** APP_STATE
+        blk = image * i ** APP_CHUNK
+        hint_witness(blk[0:APP_CHUNK], "app_block")
+        keccak_cells(blk[0:APP_CHUNK], nxt[0:APP_STATE], state=st[0:APP_STATE], final=0)
+    last = chain * chunks ** APP_STATE
+    digest = StackBuf(2)
+    keccak_cells([pages, HUB_TAG_PROGRAM], digest, state=last[0:APP_STATE])
+    return digest[0], digest[1]
+
+
+def app_page(page, eqs, lo):
+    # The sum over one page's rows of lo[row] times the row's value: its 13 words under the slot weights. A cell
+    # is two words of K, which its limbs are; the last cell is one.
+    sums = HeapBuf(APP_PAGE + 1)
+    sums[1] = 0
+    for r in mul_range(1, GEN ** APP_PAGE):
+        row = page * r ** APP_ROW_CELLS
+        v = 0
+        for j in unroll(0, APP_ROW_CELLS - 1):
+            a, b = split_limbs(row[GEN ** j])
+            v += eqs[GEN ** (APP_SLOT_AT + 2 * j)] * a + eqs[GEN ** (APP_SLOT_AT + 2 * j + 1)] * b
+        last = row[GEN ** (APP_ROW_CELLS - 1)]
+        assert_in_k(last, last)
+        v += eqs[GEN ** (APP_SLOT_AT + 2 * (APP_ROW_CELLS - 1))] * last
+        sums[r * GEN] = sums[r] + lo[r * GEN ** APP_LO_AT] * v
+    return sums[GEN ** APP_PAGE]
+
+
+def app_evaluate(pages, image, claim):
+    # The app's stacked bytecode at the point of `claim`, held to the claim's value. The point is the pc's
+    # BYTECODE_LOG coordinates, low bit first, then the slot's; a row's weight is lo[row in page] * hi[page].
+    # Past the last page every row is the padding row, whose weight is what the pages' weights leave of one.
+    acc_size = (pages * GEN) ** 2
+    eqs = HeapBuf(2 ** (LOG2_BYTECODE_COLS + 1) - 2)
+    lo = HeapBuf(2 ** (APP_PAGE_LOG + 1) - 2)
+    hi = HeapBuf(2 ** (APP_HI_LOG + 1) - 2)
+    acc = HeapBuf(acc_size)
+    eqtree(claim * GEN ** BYTECODE_LOG, eqs, LOG2_BYTECODE_COLS)
+    eqtree(claim, lo, APP_PAGE_LOG)
+    eqtree(claim * GEN ** APP_PAGE_LOG, hi, APP_HI_LOG)
+    acc[1] = 0
+    acc[GEN] = 0
+    for p in mul_range(1, pages):
+        s = app_page(image * p ** APP_PAGE_SPAN, eqs, lo)
+        w = hi[p * GEN ** APP_HI_AT]
+        cur = acc * p ** 2
+        nxt = cur * GEN ** 2
+        nxt[1] = cur[1] + w * s
+        nxt[GEN] = cur[GEN] + w
+    end = acc * pages ** 2
+    pad = eqs[GEN ** APP_SLOT_AT] * GEN ** APP_PAD_OPCODE + eqs[GEN ** (APP_SLOT_AT + 1)]
+    assert end[1] + pad * (1 + end[GEN]) == claim[GEN ** FRESH_BC_VALUE]
+    return
+
+
+def hub_lift(pages, s_0, s_1, civ_0, civ_1, word, defer_stmt):
+    chunks = pages ** APP_PAGE_CHUNKS
+    image_size = pages ** APP_PAGE_SPAN
+    image = HeapBuf(image_size)
+    fresh = HeapBuf(DEFER_SIZE)
+    g_squares = exponent_tables()
+    p_0, p_1 = app_identity(pages, chunks, image)
+    w_0, w_1 = hub_word(p_0, p_1, s_0, s_1)
+    verify_sub(w_0, w_1, civ_0, civ_1, g_squares, fresh)
+    app_evaluate(pages, image, fresh)
+    # A lift has nothing of this bytecode to batch, so it defers the bytecode at the all-zeros point. The value
+    # rides a hint and is checked nowhere here: whoever verifies the root discharges it.
+    leaf_value = hint_witness("leaf_defer")
+    for k in unroll(0, BYTECODE_VARS):
+        defer_stmt[GEN ** k] = 0
+    defer_stmt[GEN ** DEFER_STMT_BC_VALUE] = leaf_value
+    word[1] = w_0
+    word[GEN] = w_1
+    return
+
+
+def hub_lift_node(word, defer_stmt):
+    # The app's page count in the exponent, its leaf's statement, and the IV its proof was made under.
+    lift = StackBuf(5)
+    hint_witness(lift, "lift_head")
+    assert log(lift[0]) < APP_PAGES_MAX + 1
+    hub_lift(lift[0], lift[1], lift[2], lift[3], lift[4], word, defer_stmt)
+    return
+
+
+def hub_chain(n_children_g, iv_0, iv_1, word, defer_stmt):
+    # Every HeapBuf's size is computed before the first call (zkDSL.md, where a buffer is reserved).
+    child_pi_size = n_children_g * n_children_g
+    child_fresh_size = n_children_g ** DEFER_SIZE
+    child_carried_size = n_children_g ** DEFER_STMT_CELLS
+    ends_size = (n_children_g * GEN) ** HUB_END
+    child_pi = HeapBuf(child_pi_size)
+    child_fresh = HeapBuf(child_fresh_size)
+    child_carried = HeapBuf(child_carried_size)
+    # Boundary k is where child k starts and child k - 1 stopped: n + 1 of them. A child's statement is rebuilt
+    # from the boundary on each side of it, so two neighbours cannot disagree on where one ends and the next
+    # begins: there is one cell for it. Boundary 0's inbox word is never read.
+    ends = HeapBuf(ends_size)
+    g_squares = exponent_tables()
+    # The app's id and the machine's domain, the same for every child and for this node.
+    meta = StackBuf(4)
+    hint_witness(meta, "chain_meta")
+    hint_witness(ends[0:2], "chain_before")
+    for xc in mul_range(1, n_children_g):
+        row = ends * xc ** HUB_END
+        nxt = row * GEN ** HUB_END
+        hint_witness(nxt[0:HUB_END], "chain_after")
+        carried = child_carried * xc ** DEFER_STMT_CELLS
+        hint_witness(carried[0:DEFER_STMT_CELLS], "child_defer")
+        st_0, st_1 = hub_statement(meta[2], meta[3], row[GEN ** 0], row[GEN ** 1], nxt[GEN ** 0], nxt[GEN ** 1], nxt[GEN ** 2], nxt[GEN ** 3])
+        w_0, w_1 = hub_word(meta[0], meta[1], st_0, st_1)
+        pi_0, pi_1 = hub_digest(iv_0, iv_1, w_0, w_1, carried)
+        pi = xc * xc
+        child_pi[pi] = pi_0
+        child_pi[pi * GEN] = pi_1
+        verify_sub(pi_0, pi_1, iv_0, iv_1, g_squares, child_fresh * xc ** DEFER_SIZE)
+    aggregate_claims(n_children_g, child_pi, child_fresh, child_carried, defer_stmt, g_squares * GEN ** WIN_TAB_AT)
+    last = ends * n_children_g ** HUB_END
+    st_0, st_1 = hub_statement(meta[2], meta[3], ends[GEN ** 0], ends[GEN ** 1], last[GEN ** 0], last[GEN ** 1], last[GEN ** 2], last[GEN ** 3])
+    w_0, w_1 = hub_word(meta[0], meta[1], st_0, st_1)
+    word[1] = w_0
+    word[GEN] = w_1
+    return
+
+
+def hub_bundle(n_children_g, iv_0, iv_1, word, defer_stmt):
+    child_pi_size = n_children_g * n_children_g
+    child_fresh_size = n_children_g ** DEFER_SIZE
+    child_carried_size = n_children_g ** DEFER_STMT_CELLS
+    child_pi = HeapBuf(child_pi_size)
+    child_fresh = HeapBuf(child_fresh_size)
+    child_carried = HeapBuf(child_carried_size)
+    lst = HeapBuf(HUB_LIST)
+    g_squares = exponent_tables()
+    # Every entry is hinted. The first `n` are the children's words, each held to a proof below. The rest are
+    # hashed as given, beside the count: a verifier that fills them with zeros accepts no other filling.
+    hint_witness(lst[0:HUB_LIST], "bundle_words")
+    for xc in mul_range(1, n_children_g):
+        entry = lst * xc ** 2
+        carried = child_carried * xc ** DEFER_STMT_CELLS
+        hint_witness(carried[0:DEFER_STMT_CELLS], "child_defer")
+        pi_0, pi_1 = hub_digest(iv_0, iv_1, entry[GEN ** 0], entry[GEN ** 1], carried)
+        pi = xc * xc
+        child_pi[pi] = pi_0
+        child_pi[pi * GEN] = pi_1
+        verify_sub(pi_0, pi_1, iv_0, iv_1, g_squares, child_fresh * xc ** DEFER_SIZE)
+    aggregate_claims(n_children_g, child_pi, child_fresh, child_carried, defer_stmt, g_squares * GEN ** WIN_TAB_AT)
+    cells = StackBuf(HUB_LIST + 1)
+    for k in unroll(0, HUB_LIST):
+        cells[k] = lst[GEN ** k]
+    cells[HUB_LIST] = HUB_TAG_LIST + Y_TOWER * n_children_g
+    out = StackBuf(2)
+    keccak_cells(cells, out)
+    word[1] = out[0]
+    word[GEN] = out[1]
+    return
+
+
+def hub_join(kind, n_children_g, iv_0, iv_1, word, defer_stmt):
+    # A join of no children would publish a word no proof stands behind.
+    assert log(n_children_g) < MAX_RECURSIONS + 1
+    assert n_children_g != 1
+    if kind == GEN:
+        hub_chain(n_children_g, iv_0, iv_1, word, defer_stmt)
+    else:
+        hub_bundle(n_children_g, iv_0, iv_1, word, defer_stmt)
+    return
+
+
+def main():
+    # The node's kind, its child count in the exponent, then this bytecode's IV, two cells.
+    head = StackBuf(4)
+    hint_witness(head, "hub_head")
+    word = HeapBuf(2)
+    defer_stmt = HeapBuf(DEFER_STMT_CELLS)
+    if head[0] == 1:
+        hub_lift_node(word, defer_stmt)
+    else:
+        hub_join(head[0], head[1], head[2], head[3], word, defer_stmt)
+    pi_0, pi_1 = hub_digest(head[2], head[3], word[GEN ** 0], word[GEN ** 1], defer_stmt)
+    p = GEN ** 0
+    p[1] = pi_0
+    p[GEN] = pi_1
+    return

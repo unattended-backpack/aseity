@@ -1,0 +1,10 @@
+[package]
+name = "portgen"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Phase 1: what the Solidity port reads from the vendored verifier: its static tables, a transcript trace, mutated proofs"
+
+[dependencies]
+verifier = { path = "../../vendor/leanVM/crates/verifier", features = ["count"] }
+keccak256 = { path = "../../vendor/leanVM/crates/keccak256" }

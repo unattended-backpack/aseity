@@ -1,0 +1,127 @@
+// Everything the page shows, put together anew at each turn: the machines, each with its app, its messages with the
+// rung each is on, its settlements and its prover.
+import { appOf } from '../apps/index.ts';
+import type { App } from '../apps/app';
+import { headsOf, REACHED, rungAt, told, type Badge, type Ethereum, type Head, type Rung } from './ladder.ts';
+import type { At, Config, Entry, Hex, Log, Operator, Prover, ReplicaMachine, ReplicaState, Settlement, Stats } from './types';
+
+/** A message, and how far along it is. `landed` is the settlement that carried its proof. */
+export type Message<E extends Entry = Entry> = E & { landed: Settlement | null; rung: Rung; badge: Badge };
+
+/** A message as the hub logged it, of a machine whose app the replica does not run. */
+export interface RawEntry extends Entry {
+  kind: null;
+  first: Hex;
+  second: Hex;
+}
+
+export interface Machine extends Omit<ReplicaMachine, 'app'> {
+  /** The id of its app. */
+  id: Hex;
+  app: App;
+  /** What its creator named it, as the Created log says. */
+  name: string;
+  /** Its app is none this page runs (and not merely one that starts elsewhere). */
+  foreign: boolean;
+  messages: Message[];
+  settlements: Settlement[];
+  prover: Prover | null;
+  heads: Head[];
+}
+
+/** One root's settlement: it may move many machines, all in one transaction. */
+export interface Group {
+  number: number;
+  block: number;
+  tx: Hex;
+  rung: Rung;
+  moves: Settlement[];
+  /** What it cost, if this operator or this browser landed it. */
+  stats: Stats | null;
+}
+
+export interface Model {
+  machines: Machine[];
+  /** Every machine's messages, in the chain's order. */
+  all: Message[];
+  settlements: Group[];
+  /** The same for two surveys that show the same thing. */
+  mark: string;
+}
+
+export interface Sources {
+  cfg: Config;
+  state: ReplicaState;
+  /** Counts the times `state` has changed. */
+  stamp: number;
+  op: Operator | null;
+  raw: Map<number, RawEntry[]>;
+  ethereum: Ethereum;
+  proverOf: (machine: number) => Prover | null;
+  /** The settlements sent from this browser, and what each cost. */
+  landings?: { moves: { machine: number; after: Hex }[]; stats: Stats }[];
+}
+
+export function survey({ cfg, state, stamp, op, raw, ethereum, proverOf, landings = [] }: Sources): Model {
+  const status = new Map((op?.hub.timeline ?? []).map((e) => [e.machine + '/' + e.index, e.status]));
+  const ids = Object.entries(cfg.apps);
+  const machines: Machine[] = state.machines.map(({ app: id, ...m }) => {
+    const app = appOf(m.kind);
+    const known = ids.find(([, other]) => other === id);
+    return { ...m, id, app, foreign: !m.kind && !known, messages: [], settlements: [], prover: proverOf(m.index), heads: [] };
+  });
+  for (const x of state.settlements) machines[x.machine]?.settlements.push(x);
+
+  const all: Message[] = [];
+  const place = (m: Machine, e: Entry, landed: Settlement | null) => {
+    const said = status.get(e.machine + '/' + e.index);
+    const rung = e.settled ? (landed ? rungAt(landed.at.block, ethereum) : 'landed') : said ? REACHED[said] : 'posted';
+    const message = { ...e, landed, rung, badge: !e.settled && (said === 'proving' || said === 'settling') ? said : rung };
+    m.messages.push(message);
+    all.push(message);
+  };
+  for (const e of state.timeline) {
+    const m = machines[e.machine];
+    if (!m) continue;
+    // The settlement that carried a message's proof is the first to reach past its end.
+    const end = m.app.end(e);
+    place(m, e, e.settled ? (m.settlements.find((x) => x.position !== null && x.position >= end) ?? null) : null);
+  }
+  // Of a machine not followed, a settlement says which messages it took by the inbox it names.
+  for (const m of machines) {
+    if (m.kind) continue;
+    const posts = raw.get(m.index) ?? [];
+    for (const e of posts) {
+      const landed = m.settlements.find((x) => posts.findIndex((p) => p.accumulator === x.inbox) >= e.index) ?? null;
+      place(m, { ...e, settled: landed !== null }, landed);
+    }
+  }
+  all.sort((a, b) => a.at.block - b.at.block);
+  for (const m of machines) m.heads = headsOf(m.messages, { ethereum: told(ethereum), prover: op !== null && m.kind !== null });
+
+  const settlements: Group[] = [];
+  for (const x of state.settlements) {
+    let group = settlements.find((g) => g.tx === x.at.tx);
+    if (!group) {
+      const is = (l: { moves: { machine: number; after: Hex }[] }) => l.moves.some((v) => v.machine === x.machine && v.after === x.after);
+      // (The operator does not know what one sent from elsewhere cost.)
+      const landing = landings.find(is) ?? op?.hub.landings.find((l) => is(l) && l.stats.transactions > 0);
+      group = { number: settlements.length + 1, block: x.at.block, tx: x.at.tx, rung: rungAt(x.at.block, ethereum), moves: [], stats: landing?.stats ?? null };
+      settlements.push(group);
+    }
+    if (!group.moves.some((v) => v.machine === x.machine)) group.moves.push(x);
+  }
+
+  const mark = JSON.stringify([stamp, cfg.hub, told(ethereum), op !== null, all.map((e) => e.badge + e.rung).join(), settlements.map((g) => [g.rung, g.stats !== null]), machines.map((m) => m.prover)]);
+  return { machines, all, settlements, mark };
+}
+
+/** A message as the hub logged it (the Posted event of contracts/src/hub/Hub.sol). */
+export function posted(log: Log): RawEntry {
+  // `size` bytes of the data, from byte `at`.
+  const take = (at: number, size: number) => log.data.slice(2 + 2 * at, 2 + 2 * (at + size));
+  const word = (at: number) => parseInt(take(at, 32), 16);
+  const stream = (at: number): Hex => '0x' + take(word(at) + 32, word(word(at)));
+  const at: At = { block: Number(log.blockNumber), tx: log.transactionHash };
+  return { machine: Number(BigInt(log.topics[1])), kind: null, index: word(0), accumulator: '0x' + take(32, 32), first: stream(64), second: stream(96), at, settled: false };
+}

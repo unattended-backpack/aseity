@@ -1,0 +1,8 @@
+# Caddy, in front of the operator: TLS for OPERATOR_DOMAIN, with a certificate
+# it gets and renews from Let's Encrypt by itself (for localhost, from its own
+# authority), and the WebSocket passed through to the operator on the private
+# network. The operator's own page and state are not served: pages are static,
+# hosted elsewhere, and ask it over the WebSocket alone.
+{$OPERATOR_DOMAIN} {
+	reverse_proxy operator:18591
+}

@@ -1,0 +1,29 @@
+[profile.default]
+src = "src"
+test = "test"
+out = "out"
+libs = ["dependencies"]
+solc = "0.8.35"
+evm_version = "osaka"
+optimizer = true
+optimizer_runs = 200
+via_ir = true
+# A whole verification runs in one test: several hundred million gas, and many of them in the mutation suite.
+gas_limit = "18446744073709551615"
+memory_limit = 1073741824
+
+# The tests read the reference vectors and proofs the Rust side writes (crates/measure).
+fs_permissions = [{ access = "read", path = "../artifacts" }]
+
+remappings = ["forge-std/=dependencies/forge-std-1.12.0/src/"]
+
+[dependencies]
+forge-std = "1.12.0"
+
+[lint]
+lint_on_build = false
+
+# The node, named so that its address never rides a command line: a provider's address holds a key.
+# `--rpc-url node` reads it from the environment.
+[rpc_endpoints]
+node = "${ETH_RPC_URL}"

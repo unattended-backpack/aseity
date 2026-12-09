@@ -1,0 +1,286 @@
+
+== guest `preimage` ==
+  instructions 12 (padded to 16), stacked bytecode 256 words = 2048 bytes, of them nonzero 50
+  Fiat-Shamir IV 0x4dbc3777e3b70b29ed661e348b824f93f52cce970f8edaef86162c6296f6554f
+
+  rate 1/2: proof 163600 bytes, cycles 12, memory 2^4, table rows [0, 0, 8, 2, 1, 1], proved in 122.38ms, verified in 6.25ms
+    stage                              E*E     E*K     K*K    E^2    K^2   inv table mul sponge leaves   leaf B  pairs front B   back B
+    0 sponge start                       0       0       0      0      0     0         0      1      0        0      0       0        0
+    1 announce and layout              239       0       0    113      0     0         0      1      0        0      0     128        0
+    2 commitment and OOD                 0       0       0      0      0     0         0     17      0        0      0      64        0
+    3 bus GKR                         6205       0       0     12      0     0         0     99      0        0      0    4304        0
+    4 table sumcheck                   773       0       0      0      0     0         0     48      0        0      0    2880        0
+    5 public input                       2       0       0      0      0     0         0      1      0        0      0       0        0
+    6 keccak GKR                     47961    1600       0      0      0     0         0    398      0        0      0   20000        0
+    7a ring switch                    1096       0       0   1312      0     0         0     17      0        0      0      16        0
+    7b stacked batching                274       0       0      0      0     0         0      1      0        0      0       0        0
+    7c whir level 0: fold rounds        24       0       0      0      0     0         0     18      0        0      0     480        0
+    7c whir level 0: queries         14953    2990    6813      0   3278    11         0     34    216   110592    767     176    98880
+    7c whir level 1: fold rounds        16       0       0      0      0     0         0     12      0        0      0     320        0
+    7c whir level 1: queries          1023     540    1097      0    882     7         0     13     59    15104    257     144    21472
+    7c whir level 2: fold rounds        16       0       0      0      0     0         0     12      0        0      0     320        0
+    7c whir level 2: queries           630     504     573      0    318     3         0      5     41    10496    156     144    14208
+    7d whir terminal                  5965    2660    6120    960   4160    18         0      2      0        0      0      64        0
+    8 bytecode evaluation              256      17       0      0      0     0         0      0      0        0      0       0        0
+    9 finish                             0       0       0      0      0     0         0      0      0        0      0       0        0
+    TOTAL                            79433    8311   14603   2397   8638    39         0    679    316   136192   1180   29040   134560
+
+  rate 1/4: proof 118896 bytes, cycles 12, memory 2^4, table rows [0, 0, 8, 2, 1, 1], proved in 111.65ms, verified in 5.83ms
+    stage                              E*E     E*K     K*K    E^2    K^2   inv table mul sponge leaves   leaf B  pairs front B   back B
+    0 sponge start                       0       0       0      0      0     0         0      1      0        0      0       0        0
+    1 announce and layout              239       0       0    113      0     0         0      1      0        0      0     128        0
+    2 commitment and OOD                 0       0       0      0      0     0         0     17      0        0      0      64        0
+    3 bus GKR                         6205       0       0     12      0     0         0     99      0        0      0    4304        0
+    4 table sumcheck                   773       0       0      0      0     0         0     48      0        0      0    2880        0
+    5 public input                       2       0       0      0      0     0         0      1      0        0      0       0        0
+    6 keccak GKR                     47961    1600       0      0      0     0         0    398      0        0      0   20000        0
+    7a ring switch                    1096       0       0   1312      0     0         0     17      0        0      0      16        0
+    7b stacked batching                274       0       0      0      0     0         0      1      0        0      0       0        0
+    7c whir level 0: fold rounds        24       0       0      0      0     0         0     18      0        0      0     480        0
+    7c whir level 0: queries          7283    1456    3391      0   1980    11         0     25    112    57344    595     176    57600
+    7c whir level 1: fold rounds        16       0       0      0      0     0         0     12      0        0      0     320        0
+    7c whir level 1: queries           802     423     876      0    791     7         0     13     47    12032    254     144    18688
+    7c whir level 2: fold rounds        16       0       0      0      0     0         0     12      0        0      0     320        0
+    7c whir level 2: queries           525     420     482      0    297     3         0      5     35     8960    178     144    13568
+    7d whir terminal                  4707    1402    3342    960   2771    18         0      2      0        0      0      64        0
+    8 bytecode evaluation              256      17       0      0      0     0         0      0      0        0      0       0        0
+    9 finish                             0       0       0      0      0     0         0      0      0        0      0       0        0
+    TOTAL                            70179    5318    8091   2397   5839    39         0    670    194    78336   1027   29040    89856
+
+  rate 1/8: proof 100064 bytes, cycles 12, memory 2^4, table rows [0, 0, 8, 2, 1, 1], proved in 122.35ms, verified in 5.93ms
+    stage                              E*E     E*K     K*K    E^2    K^2   inv table mul sponge leaves   leaf B  pairs front B   back B
+    0 sponge start                       0       0       0      0      0     0         0      1      0        0      0       0        0
+    1 announce and layout              239       0       0    113      0     0         0      1      0        0      0     128        0
+    2 commitment and OOD                 0       0       0      0      0     0         0     17      0        0      0      64        0
+    3 bus GKR                         6205       0       0     12      0     0         0     99      0        0      0    4304        0
+    4 table sumcheck                   773       0       0      0      0     0         0     48      0        0      0    2880        0
+    5 public input                       2       0       0      0      0     0         0      1      0        0      0       0        0
+    6 keccak GKR                     47961    1600       0      0      0     0         0    398      0        0      0   20000        0
+    7a ring switch                    1096       0       0   1312      0     0         0     17      0        0      0      16        0
+    7b stacked batching                274       0       0      0      0     0         0      1      0        0      0       0        0
+    7c whir level 0: fold rounds        24       0       0      0      0     0         0     18      0        0      0     480        0
+    7c whir level 0: queries          4813     962    2289      0   1562    11         0     22     74    37888    497     176    41392
+    7c whir level 1: fold rounds        16       0       0      0      0     0         0     12      0        0      0     320        0
+    7c whir level 1: queries           666     351     740      0    735     7         0     12     39     9984    261     144    17120
+    7c whir level 2: fold rounds        16       0       0      0      0     0         0     12      0        0      0     320        0
+    7c whir level 2: queries           450     360     417      0    282     3         0      5     29     7424    187     144    12512
+    7d whir terminal                  4279     974    2394    960   2297    18         0      2      0        0      0      64        0
+    8 bytecode evaluation              256      17       0      0      0     0         0      0      0        0      0       0        0
+    9 finish                             0       0       0      0      0     0         0      0      0        0      0       0        0
+    TOTAL                            67070    4264    5840   2397   4876    39         0    666    142    55296    945   29040    71024
+
+  rate 1/16: proof 91632 bytes, cycles 12, memory 2^4, table rows [0, 0, 8, 2, 1, 1], proved in 95.37ms, verified in 4.86ms
+    stage                              E*E     E*K     K*K    E^2    K^2   inv table mul sponge leaves   leaf B  pairs front B   back B
+    0 sponge start                       0       0       0      0      0     0         0      1      0        0      0       0        0
+    1 announce and layout              239       0       0    113      0     0         0      1      0        0      0     128        0
+    2 commitment and OOD                 0       0       0      0      0     0         0     17      0        0      0      64        0
+    3 bus GKR                         6205       0       0     12      0     0         0     99      0        0      0    4304        0
+    4 table sumcheck                   773       0       0      0      0     0         0     48      0        0      0    2880        0
+    5 public input                       2       0       0      0      0     0         0      1      0        0      0       0        0
+    6 keccak GKR                     47961    1600       0      0      0     0         0    398      0        0      0   20000        0
+    7a ring switch                    1096       0       0   1312      0     0         0     17      0        0      0      16        0
+    7b stacked batching                274       0       0      0      0     0         0      1      0        0      0       0        0
+    7c whir level 0: fold rounds        24       0       0      0      0     0         0     18      0        0      0     480        0
+    7c whir level 0: queries          3643     728    1767      0   1364    11         0     20     56    28672    475     176    34496
+    7c whir level 1: fold rounds        16       0       0      0      0     0         0     12      0        0      0     320        0
+    7c whir level 1: queries           564     297     638      0    693     7         0     12     33     8448    262     144    15808
+    7c whir level 2: fold rounds        16       0       0      0      0     0         0     12      0        0      0     320        0
+    7c whir level 2: queries           405     324     378      0    273     3         0      5     27     6912    194     144    12288
+    7d whir terminal                  4063     758    1914    960   2057    18         0      2      0        0      0      64        0
+    8 bytecode evaluation              256      17       0      0      0     0         0      0      0        0      0       0        0
+    9 finish                             0       0       0      0      0     0         0      0      0        0      0       0        0
+    TOTAL                            65537    3724    4697   2397   4387    39         0    664    116    44032    931   29040    62592
+
+== guest `fibonacci3000x4` ==
+  instructions 3034 (padded to 4096), stacked bytecode 65536 words = 524288 bytes, of them nonzero 14253
+  Fiat-Shamir IV 0xef74e93cf30214408a25032dd61acd8295f0564693348c6964c5b100778e10f8
+
+  rate 1/2: proof 176288 bytes, cycles 12088, memory 2^14, table rows [4, 12016, 24, 37, 7, 0], proved in 123.30ms, verified in 8.48ms
+    stage                              E*E     E*K     K*K    E^2    K^2   inv table mul sponge leaves   leaf B  pairs front B   back B
+    0 sponge start                       0       0       0      0      0     0         0      1      0        0      0       0        0
+    1 announce and layout              239       0       0    113      0     0         0      1      0        0      0     128        0
+    2 commitment and OOD                 0       0       0      0      0     0         0     20      0        0      0      64        0
+    3 bus GKR                         7198       0       0     38      0     0         0    129      0        0      0    6000        0
+    4 table sumcheck                   823       0       0      0      0     0         0     53      0        0      0    3120        0
+    5 public input                       2       0       0      0      0     0         0      1      0        0      0       0        0
+    6 keccak GKR                     47961    1600       0      0      0     0         0    398      0        0      0   20000        0
+    7a ring switch                    1096       0       0   1312      0     0         0     17      0        0      0      16        0
+    7b stacked batching                274       0       0      0      0     0         0      1      0        0      0       0        0
+    7c whir level 0: fold rounds        24       0       0      0      0     0         0     18      0        0      0     480        0
+    7c whir level 0: queries         14303    2860    7903      0   4053    14         0     41    216   110592   1356     176   103904
+    7c whir level 1: fold rounds        16       0       0      0      0     0         0     12      0        0      0     320        0
+    7c whir level 1: queries           955     504    1413      0   1235    10         0     18     56    14336    407     144    25600
+    7c whir level 2: fold rounds        16       0       0      0      0     0         0     12      0        0      0     320        0
+    7c whir level 2: queries           510    1360    2613      0    597     6         0     13     34     8704    238     592    15264
+    7d whir terminal                  7123    3364    7608    960   5288    24         0      5      0        0      0     160        0
+    8 bytecode evaluation              262    3025       0      0      0     0     16128      0      0        0      0       0        0
+    9 finish                             0       0       0      0      0     0         0      0      0        0      0       0        0
+    TOTAL                            80802   12713   19537   2423  11173    54     16128    740    306   133632   2001   31520   144768
+
+  rate 1/4: proof 128560 bytes, cycles 12088, memory 2^14, table rows [4, 12016, 24, 37, 7, 0], proved in 132.08ms, verified in 6.96ms
+    stage                              E*E     E*K     K*K    E^2    K^2   inv table mul sponge leaves   leaf B  pairs front B   back B
+    0 sponge start                       0       0       0      0      0     0         0      1      0        0      0       0        0
+    1 announce and layout              239       0       0    113      0     0         0      1      0        0      0     128        0
+    2 commitment and OOD                 0       0       0      0      0     0         0     20      0        0      0      64        0
+    3 bus GKR                         7198       0       0     38      0     0         0    129      0        0      0    6000        0
+    4 table sumcheck                   823       0       0      0      0     0         0     53      0        0      0    3120        0
+    5 public input                       2       0       0      0      0     0         0      1      0        0      0       0        0
+    6 keccak GKR                     47961    1600       0      0      0     0         0    398      0        0      0   20000        0
+    7a ring switch                    1096       0       0   1312      0     0         0     17      0        0      0      16        0
+    7b stacked batching                274       0       0      0      0     0         0      1      0        0      0       0        0
+    7c whir level 0: fold rounds        24       0       0      0      0     0         0     18      0        0      0     480        0
+    7c whir level 0: queries          7153    1430    4053      0   2513    14         0     30    110    56320    914     176    60080
+    7c whir level 1: fold rounds        16       0       0      0      0     0         0     12      0        0      0     320        0
+    7c whir level 1: queries           768     405    1160      0   1125    10         0     16     45    11520    397     144    22816
+    7c whir level 2: fold rounds        16       0       0      0      0     0         0     12      0        0      0     320        0
+    7c whir level 2: queries           435    1160    2238      0    567     6         0     13     29     7424    238     592    14144
+    7d whir terminal                  5594    1835    4308    960   3638    24         0      5      0        0      0     160        0
+    8 bytecode evaluation              262    3025       0      0      0     0     16128      0      0        0      0       0        0
+    9 finish                             0       0       0      0      0     0         0      0      0        0      0       0        0
+    TOTAL                            71861    9455   11759   2423   7843    54     16128    727    184    75264   1549   31520    97040
+
+  rate 1/8: proof 108824 bytes, cycles 12088, memory 2^14, table rows [4, 12016, 24, 37, 7, 0], proved in 158.80ms, verified in 6.62ms
+    stage                              E*E     E*K     K*K    E^2    K^2   inv table mul sponge leaves   leaf B  pairs front B   back B
+    0 sponge start                       0       0       0      0      0     0         0      1      0        0      0       0        0
+    1 announce and layout              239       0       0    113      0     0         0      1      0        0      0     128        0
+    2 commitment and OOD                 0       0       0      0      0     0         0     20      0        0      0      64        0
+    3 bus GKR                         7198       0       0     38      0     0         0    129      0        0      0    6000        0
+    4 table sumcheck                   823       0       0      0      0     0         0     53      0        0      0    3120        0
+    5 public input                       2       0       0      0      0     0         0      1      0        0      0       0        0
+    6 keccak GKR                     47961    1600       0      0      0     0         0    398      0        0      0   20000        0
+    7a ring switch                    1096       0       0   1312      0     0         0     17      0        0      0      16        0
+    7b stacked batching                274       0       0      0      0     0         0      1      0        0      0       0        0
+    7c whir level 0: fold rounds        24       0       0      0      0     0         0     18      0        0      0     480        0
+    7c whir level 0: queries          4748     949    2758      0   1995    14         0     26     73    37376    729     176    43800
+    7c whir level 1: fold rounds        16       0       0      0      0     0         0     12      0        0      0     320        0
+    7c whir level 1: queries           632     333     976      0   1045    10         0     16     37     9472    364     144    19968
+    7c whir level 2: fold rounds        16       0       0      0      0     0         0     12      0        0      0     320        0
+    7c whir level 2: queries           390    1040    2013      0    549     6         0     12     26     6656    240     592    13536
+    7d whir terminal                  5041    1282    3112    960   3040    24         0      5      0        0      0     160        0
+    8 bytecode evaluation              262    3025       0      0      0     0     16128      0      0        0      0       0        0
+    9 finish                             0       0       0      0      0     0         0      0      0        0      0       0        0
+    TOTAL                            68722    8229    8859   2423   6629    54     16128    722    136    53504   1333   31520    77304
+
+  rate 1/16: proof 98824 bytes, cycles 12088, memory 2^14, table rows [4, 12016, 24, 37, 7, 0], proved in 164.00ms, verified in 6.44ms
+    stage                              E*E     E*K     K*K    E^2    K^2   inv table mul sponge leaves   leaf B  pairs front B   back B
+    0 sponge start                       0       0       0      0      0     0         0      1      0        0      0       0        0
+    1 announce and layout              239       0       0    113      0     0         0      1      0        0      0     128        0
+    2 commitment and OOD                 0       0       0      0      0     0         0     20      0        0      0      64        0
+    3 bus GKR                         7198       0       0     38      0     0         0    129      0        0      0    6000        0
+    4 table sumcheck                   823       0       0      0      0     0         0     53      0        0      0    3120        0
+    5 public input                       2       0       0      0      0     0         0      1      0        0      0       0        0
+    6 keccak GKR                     47961    1600       0      0      0     0         0    398      0        0      0   20000        0
+    7a ring switch                    1096       0       0   1312      0     0         0     17      0        0      0      16        0
+    7b stacked batching                274       0       0      0      0     0         0      1      0        0      0       0        0
+    7c whir level 0: fold rounds        24       0       0      0      0     0         0     18      0        0      0     480        0
+    7c whir level 0: queries          3578     715    2128      0   1743    14         0     24     55    28160    632     176    35656
+    7c whir level 1: fold rounds        16       0       0      0      0     0         0     12      0        0      0     320        0
+    7c whir level 1: queries           547     288     861      0    995    10         0     15     32     8192    360     144    18720
+    7c whir level 2: fold rounds        16       0       0      0      0     0         0     12      0        0      0     320        0
+    7c whir level 2: queries           345     920    1788      0    531     6         0     12     23     5888    242     592    12928
+    7d whir terminal                  4762    1003    2508    960   2738    24         0      5      0        0      0     160        0
+    8 bytecode evaluation              262    3025       0      0      0     0     16128      0      0        0      0       0        0
+    9 finish                             0       0       0      0      0     0         0      0      0        0      0       0        0
+    TOTAL                            67143    7551    7285   2423   6007    54     16128    719    110    42240   1234   31520    67304
+
+== guest `hashchain4096` ==
+  instructions 46 (padded to 64), stacked bytecode 1024 words = 8192 bytes, of them nonzero 208
+  Fiat-Shamir IV 0xc36fc718f60b7e736a964bb01c805481496776c62df80e833a9076cd0a51d074
+
+  rate 1/2: proof 221568 bytes, cycles 106516, memory 2^17, table rows [4096, 16384, 40966, 36875, 4099, 4096], proved in 356.55ms, verified in 4.66ms
+    stage                              E*E     E*K     K*K    E^2    K^2   inv table mul sponge leaves   leaf B  pairs front B   back B
+    0 sponge start                       0       0       0      0      0     0         0      1      0        0      0       0        0
+    1 announce and layout              239       0       0    113      0     0         0      1      0        0      0     128        0
+    2 commitment and OOD                 0       0       0      0      0     0         0     23      0        0      0      64        0
+    3 bus GKR                         8603       0       0     29      0     0         0    162      0        0      0    7952        0
+    4 table sumcheck                   843       0       0      0      0     0         0     55      0        0      0    3216        0
+    5 public input                       2       0       0      0      0     0         0      1      0        0      0       0        0
+    6 keccak GKR                     48105    1600       0      0      0     0         0    434      0        0      0   21152        0
+    7a ring switch                    1096       0       0   1312      0     0         0     17      0        0      0      16        0
+    7b stacked batching                274       0       0      0      0     0         0      1      0        0      0       0        0
+    7c whir level 0: fold rounds        24       0       0      0      0     0         0     18      0        0      0     480        0
+    7c whir level 0: queries         14173    2834    9210      0   4913    17         0     51    218   111616   2053     176   126768
+    7c whir level 1: fold rounds        16       0       0      0      0     0         0     12      0        0      0     320        0
+    7c whir level 1: queries           938     495    1777      0   1612    13         0     21     55    14080    552     144    30016
+    7c whir level 2: fold rounds        16       0       0      0      0     0         0     12      0        0      0     320        0
+    7c whir level 2: queries           547     288     780      0    891     9         0     14     32     8192    309     144    17088
+    7c whir level 3: fold rounds        16       0       0      0      0     0         0     12      0        0      0     320        0
+    7c whir level 3: queries           360     576    1034      0    445     5         0      8     24     6144    231     336    12800
+    7d whir terminal                  8760    4404    9980   1152   7416    39         0      4      0        0      0     128        0
+    8 bytecode evaluation              256      33       0      0      0     0       768      0      0        0      0       0        0
+    9 finish                             0       0       0      0      0     0         0      0      0        0      0       0        0
+    TOTAL                            84268   10230   22781   2606  15277    83       768    847    329   140032   3145   34896   186672
+
+  rate 1/4: proof 159720 bytes, cycles 106516, memory 2^17, table rows [4096, 16384, 40966, 36875, 4099, 4096], proved in 309.72ms, verified in 7.42ms
+    stage                              E*E     E*K     K*K    E^2    K^2   inv table mul sponge leaves   leaf B  pairs front B   back B
+    0 sponge start                       0       0       0      0      0     0         0      1      0        0      0       0        0
+    1 announce and layout              239       0       0    113      0     0         0      1      0        0      0     128        0
+    2 commitment and OOD                 0       0       0      0      0     0         0     23      0        0      0      64        0
+    3 bus GKR                         8603       0       0     29      0     0         0    162      0        0      0    7952        0
+    4 table sumcheck                   843       0       0      0      0     0         0     55      0        0      0    3216        0
+    5 public input                       2       0       0      0      0     0         0      1      0        0      0       0        0
+    6 keccak GKR                     48105    1600       0      0      0     0         0    434      0        0      0   21152        0
+    7a ring switch                    1096       0       0   1312      0     0         0     17      0        0      0      16        0
+    7b stacked batching                274       0       0      0      0     0         0      1      0        0      0       0        0
+    7c whir level 0: fold rounds        24       0       0      0      0     0         0     18      0        0      0     480        0
+    7c whir level 0: queries          7088    1417    4741      0   3060    17         0     35    109    55808   1219     176    69560
+    7c whir level 1: fold rounds        16       0       0      0      0     0         0     12      0        0      0     320        0
+    7c whir level 1: queries           751     396    1458      0   1469    13         0     21     44    11264    517     144    26432
+    7c whir level 2: fold rounds        16       0       0      0      0     0         0     12      0        0      0     320        0
+    7c whir level 2: queries           479     252     696      0    855     9         0     14     28     7168    316     144    16416
+    7c whir level 3: fold rounds        16       0       0      0      0     0         0     12      0        0      0     320        0
+    7c whir level 3: queries           330     528     952      0    435     5         0      8     22     5632    233     336    12416
+    7d whir terminal                  6852    2496    5916   1152   5384    39         0      4      0        0      0     128        0
+    8 bytecode evaluation              256      33       0      0      0     0       768      0      0        0      0       0        0
+    9 finish                             0       0       0      0      0     0         0      0      0        0      0       0        0
+    TOTAL                            74990    6722   13763   2606  11203    83       768    831    203    79872   2285   34896   124824
+
+  rate 1/8: proof 137480 bytes, cycles 106516, memory 2^17, table rows [4096, 16384, 40966, 36875, 4099, 4096], proved in 404.74ms, verified in 5.91ms
+    stage                              E*E     E*K     K*K    E^2    K^2   inv table mul sponge leaves   leaf B  pairs front B   back B
+    0 sponge start                       0       0       0      0      0     0         0      1      0        0      0       0        0
+    1 announce and layout              239       0       0    113      0     0         0      1      0        0      0     128        0
+    2 commitment and OOD                 0       0       0      0      0     0         0     23      0        0      0      64        0
+    3 bus GKR                         8603       0       0     29      0     0         0    162      0        0      0    7952        0
+    4 table sumcheck                   843       0       0      0      0     0         0     55      0        0      0    3216        0
+    5 public input                       2       0       0      0      0     0         0      1      0        0      0       0        0
+    6 keccak GKR                     48105    1600       0      0      0     0         0    434      0        0      0   21152        0
+    7a ring switch                    1096       0       0   1312      0     0         0     17      0        0      0      16        0
+    7b stacked batching                274       0       0      0      0     0         0      1      0        0      0       0        0
+    7c whir level 0: fold rounds        24       0       0      0      0     0         0     18      0        0      0     480        0
+    7c whir level 0: queries          4748     949    3265      0   2448    17         0     32     73    37376    952     176    50936
+    7c whir level 1: fold rounds        16       0       0      0      0     0         0     12      0        0      0     320        0
+    7c whir level 1: queries           632     333    1255      0   1378    13         0     20     37     9472    483     144    23776
+    7c whir level 2: fold rounds        16       0       0      0      0     0         0     12      0        0      0     320        0
+    7c whir level 2: queries           428     225     633      0    828     9         0     14     25     6400    312     144    15616
+    7c whir level 3: fold rounds        16       0       0      0      0     0         0     12      0        0      0     320        0
+    7c whir level 3: queries           300     480     870      0    425     5         0      8     20     5120    242     336    12256
+    7d whir terminal                  6168    1812    4456   1152   4654    39         0      4      0        0      0     128        0
+    8 bytecode evaluation              256      33       0      0      0     0       768      0      0        0      0       0        0
+    9 finish                             0       0       0      0      0     0         0      0      0        0      0       0        0
+    TOTAL                            71766    5432   10479   2606   9733    83       768    827    155    58368   1989   34896   102584
+
+  rate 1/16: proof 123256 bytes, cycles 106516, memory 2^17, table rows [4096, 16384, 40966, 36875, 4099, 4096], proved in 561.23ms, verified in 3.43ms
+    stage                              E*E     E*K     K*K    E^2    K^2   inv table mul sponge leaves   leaf B  pairs front B   back B
+    0 sponge start                       0       0       0      0      0     0         0      1      0        0      0       0        0
+    1 announce and layout              239       0       0    113      0     0         0      1      0        0      0     128        0
+    2 commitment and OOD                 0       0       0      0      0     0         0     23      0        0      0      64        0
+    3 bus GKR                         8603       0       0     29      0     0         0    162      0        0      0    7952        0
+    4 table sumcheck                   843       0       0      0      0     0         0     55      0        0      0    3216        0
+    5 public input                       2       0       0      0      0     0         0      1      0        0      0       0        0
+    6 keccak GKR                     48105    1600       0      0      0     0         0    434      0        0      0   21152        0
+    7a ring switch                    1096       0       0   1312      0     0         0     17      0        0      0      16        0
+    7b stacked batching                274       0       0      0      0     0         0      1      0        0      0       0        0
+    7c whir level 0: fold rounds        24       0       0      0      0     0         0     18      0        0      0     480        0
+    7c whir level 0: queries          3578     715    2527      0   2142    17         0     29     55    28160    779     176    40360
+    7c whir level 1: fold rounds        16       0       0      0      0     0         0     12      0        0      0     320        0
+    7c whir level 1: queries           547     288    1110      0   1313    13         0     20     32     8192    442     144    21344
+    7c whir level 2: fold rounds        16       0       0      0      0     0         0     12      0        0      0     320        0
+    7c whir level 2: queries           394     207     591      0    810     9         0     14     23     5888    318     144    15360
+    7c whir level 3: fold rounds        16       0       0      0      0     0         0     12      0        0      0     320        0
+    7c whir level 3: queries           270     432     788      0    415     5         0      8     18     4608    226     336    11296
+    7d whir terminal                  5804    1448    3678   1152   4265    39         0      4      0        0      0     128        0
+    8 bytecode evaluation              256      33       0      0      0     0       768      0      0        0      0       0        0
+    9 finish                             0       0       0      0      0     0         0      0      0        0      0       0        0
+    TOTAL                            70083    4723    8694   2606   8945    83       768    824    128    46848   1765   34896    88360
+
+vectors: 400 K products, 328 E products, squares and inverses, 32 Keccak-f states -> artifacts/phase0/vectors.json

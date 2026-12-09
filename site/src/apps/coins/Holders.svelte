@@ -1,0 +1,42 @@
+<!-- Who holds the coins. -->
+<script lang="ts">
+  import { number, short } from '../../lib/format';
+  import { wallets } from '../../lib/wallets.svelte';
+  import type { CoinsTip } from './app';
+
+  let { tip }: { tip: CoinsTip } = $props();
+
+  const holders = $derived.by(() => {
+    const owners = new Map<string, { owner: string; coins: number; sum: number }>();
+    for (const coin of tip.coins) {
+      const held = owners.get(coin.owner) ?? { owner: coin.owner, coins: 0, sum: 0 };
+      held.coins += 1;
+      held.sum += coin.value;
+      owners.set(coin.owner, held);
+    }
+    return [...owners.values()].sort((a, b) => b.sum - a.sum);
+  });
+</script>
+
+<section>
+  <h2>Holders</h2>
+  <div class="scroll" style="max-height:420px;overflow:auto">
+    <table>
+      <thead><tr><th>Owner</th><th class="num">Coins</th><th class="num">Balance</th><th>Share</th></tr></thead>
+      <tbody>
+        {#each holders as { owner, coins, sum } (owner)}
+          {@const mine = wallets.of(owner)}
+          <tr>
+            <td class="nowrap" title={owner}>{#if mine}{mine.name}{:else}<span class="mono">{short(owner)}</span>{/if}</td>
+            <td class="num">{number(coins)}</td>
+            <td class="num">{number(sum)}</td>
+            <td><div class="share" title="{((100 * sum) / tip.supply).toFixed(1)}%"><div style:width="{(100 * sum) / tip.supply}%"></div></div></td>
+          </tr>
+        {:else}
+          <tr class="empty-row"><td colspan="4" class="empty">No coins yet.</td></tr>
+        {/each}
+      </tbody>
+    </table>
+  </div>
+  <p class="note">{tip.coins.length < tip.live ? 'Counted over the first ' + number(tip.coins.length) + ' coins of ' + number(tip.live) + '.' : ''}</p>
+</section>

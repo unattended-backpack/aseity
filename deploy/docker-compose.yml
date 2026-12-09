@@ -1,0 +1,46 @@
+# The operator behind Caddy, which adds TLS. `make deploy-operator` runs this
+# on the droplet, with a .env and an operator.env it writes there.
+name: pcs-operator
+
+services:
+  operator:
+    image: ${OPERATOR_IMAGE:-pcs-operator:latest}
+    restart: unless-stopped
+    # The node to ask, the hub to serve, and how the chain is read: written by
+    # `make setup-operator`. The node's address can hold a provider's key.
+    env_file:
+      - operator.env
+    volumes:
+      # Every proof the operator has made, and the roots asked of it: a page
+      # that comes later finds them here.
+      - operator-data:/pcs/artifacts
+    networks:
+      - network
+
+  caddy:
+    image: ${CADDY_IMAGE:-caddy:2-alpine}
+    restart: unless-stopped
+    depends_on:
+      - operator
+    ports:
+      - "${HTTP_PORT:-80}:80"
+      - "${HTTPS_PORT:-443}:443"
+      - "${HTTPS_PORT:-443}:443/udp"
+    environment:
+      OPERATOR_DOMAIN: ${OPERATOR_DOMAIN:?set OPERATOR_DOMAIN to the domain the operator is served at}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      # Caddy's certificates and its account with Let's Encrypt.
+      - caddy-data:/data
+      - caddy-config:/config
+    networks:
+      - network
+
+volumes:
+  operator-data:
+  caddy-data:
+  caddy-config:
+
+networks:
+  network:
+    driver: bridge

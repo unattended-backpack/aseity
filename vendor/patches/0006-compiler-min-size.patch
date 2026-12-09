@@ -1,0 +1,38 @@
+--- a/crates/zkdsl_compiler/src/lib.rs
++++ b/crates/zkdsl_compiler/src/lib.rs
+@@ -48,9 +48,16 @@
+ /// Compile an [`Ast`] to a provable [`CompiledProgram`]. Panics on a malformed program
+ /// (unbound variable, missing `main`, address overflow).
+ pub fn compile(ast: &Ast) -> CompiledProgram {
++    compile_at_least(ast, 0)
++}
++
++/// [`compile`], with the bytecode padded to at least `2^min_log` instructions: for a program that a verifier of one
++/// fixed bytecode size is to verify. The padding is the same `SET` [`compile`] pads with, and the halt pc is the
++/// last slot of the padded size.
++pub fn compile_at_least(ast: &Ast, min_log: u32) -> CompiledProgram {
+     let (mut lowered, mut tables) = lower_all(ast);
+     opt::optimize(&mut lowered, &mut tables);
+-    assemble(lowered, tables)
++    assemble(lowered, tables, min_log)
+ }
+ 
+ /// Lower every function, `main` first.
+@@ -106,7 +113,7 @@
+ }
+ 
+ /// Lay out the lowered functions and the jump tables, and resolve them to a [`CompiledProgram`].
+-fn assemble(mut lowered: Vec<Lowered>, tables: JumpTables) -> CompiledProgram {
++fn assemble(mut lowered: Vec<Lowered>, tables: JumpTables, min_log: u32) -> CompiledProgram {
+     // The tables sit past `main`'s own cells. At pc 0, in `main`'s frame (`fp = g^0`),
+     // one `SET` per slot writes them, then falls through into `main`.
+     let tables_base = lowered[0].frame_size;
+@@ -157,7 +164,7 @@
+     // The sentinel needs a slot of its own PAST all real code: pad from
+     // total + 1, so a program of exactly 2^k instructions doesn't collide
+     // its last instruction with the halt pc.
+-    let bytecode_size = (total + 1).next_power_of_two();
++    let bytecode_size = (total + 1).next_power_of_two().max(1 << min_log);
+     let sentinel = (bytecode_size - 1) as u32;
+ 
+     // Resolve to bytecode + a hint map keyed by global pc.

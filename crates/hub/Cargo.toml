@@ -1,0 +1,24 @@
+[package]
+name = "hub"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "The hub: a proof tree whose join verifies any app padded to its bytecode size, and whose root settles several machines at once."
+
+[dependencies]
+isa = { path = "../../vendor/leanVM/crates/isa" }
+verifier = { path = "../../vendor/leanVM/crates/verifier" }
+keccak256 = { path = "../../vendor/leanVM/crates/keccak256" }
+fiat_shamir_prover = { path = "../../vendor/leanVM/crates/fiat_shamir_prover" }
+zkdsl_compiler = { path = "../../vendor/leanVM/crates/zkdsl_compiler" }
+# Only for the constants upstream's guest header still declares (`placeholders.rs`); the tree checks no signature
+# and no blob.
+lean_xmss = { path = "../../vendor/leanVM/crates/lean_xmss" }
+lean_sphincs = { path = "../../vendor/leanVM/crates/lean_sphincs" }
+lean_da = { path = "../../vendor/leanVM/crates/lean_da" }
+lean_vm_core = { package = "stable_lean_vm_core", path = "../../vendor/leanVM/crates/stable_prover/lean_vm_core" }
+pcs = { package = "stable_pcs", path = "../../vendor/leanVM/crates/stable_prover/pcs" }
+primitives = { package = "stable_primitives", path = "../../vendor/leanVM/crates/stable_prover/primitives" }
+tracing = "0.1"
+
+[dev-dependencies]

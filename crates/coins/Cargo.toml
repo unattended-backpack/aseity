@@ -1,0 +1,10 @@
+[package]
+name = "coins"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "The coins app's reference machine: toy coins owned by leanSPHINCS keys, under one Keccak root. No prover in it: it builds for the browser."
+
+[dependencies]
+keccak256 = { path = "../../vendor/leanVM/crates/keccak256" }
+lean_sphincs = { path = "../../vendor/leanVM/crates/lean_sphincs" }

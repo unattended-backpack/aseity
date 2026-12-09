@@ -1,0 +1,4 @@
+# Upstream leanVM builds on the current stable and names no version. Pinned to the stable of the vendored commit date.
+[toolchain]
+channel = "1.100.1"
+profile = "minimal"

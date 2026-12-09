@@ -1,0 +1,46 @@
+# Local configuration.
+.env
+
+# Build artifacts. (site/ and vendor/leanVM keep their own .gitignore.)
+/target
+/contracts/out
+/contracts/cache
+/contracts/broadcast
+/web/pkg
+
+# The contracts' dependencies, restored from contracts/soldeer.lock by `make
+# deps` (which `make build` and `make image` run).
+/contracts/dependencies
+
+# Each chain's deployment record, page CID and forge's logs (an error of
+# forge's can quote the node's address). The Makefile reads the record; the
+# README names the deployment.
+/artifacts/public/
+
+# What operators keep: their proofs and state, by instance.
+/artifacts/hubop*/
+/artifacts/operator/
+
+# Pages built from site/ for a preview, a static host or IPFS.
+/artifacts/site-*/
+/artifacts/ipfs/
+
+# Forge's records of the scripts run against local reth chains: read by
+# scripts/settle_*.py when asked, and made anew by any run.
+/artifacts/*/reth/
+
+# The join's bytecode beside the tree fixtures: no test reads it.
+/artifacts/tree/stubroot.bytecode
+
+# Copies kept by hand while working.
+/artifacts/snapshots/
+/artifacts/contracts-before-preen/
+/artifacts/frontend-backups/
+/artifacts/experiments/
+
+# Editors.
+.claude/
+.idea/
+.vscode/
+*.swp
+*~

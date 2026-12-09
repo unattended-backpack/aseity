@@ -1,0 +1,23 @@
+# Vendored trees
+
+## leanVM
+
+- Source: https://github.com/leanEthereum/leanVM
+- Commit: `b813e6792f81be77b6b6bef8baae539a0426fe48` (`main`, 2026-12-06)
+- Copied with `git archive`: the tracked files, licenses included (`LICENSE-APACHE`, `LICENSE-MIT`), except
+  `formal/`, upstream's Lean formalization, which nothing here builds or runs. One upstream test reads it,
+  `crates/verifier/tests/whir_table`, and fails here for want of it; `make test` runs only this project's crates.
+- Built with Rust 1.100.1 (`rust-toolchain.toml` at the project root). Upstream names no toolchain and builds on
+  the current stable.
+
+### Local changes
+
+Every difference from upstream is in `patches/`, as a diff against the commit above.
+
+| Patch | Touches | Effect with default features |
+|---|---|---|
+| `0001-verifier-count-feature.patch` | `crates/verifier` | None. Adds a `count` cargo feature (`src/count.rs`) that tallies field products, sponge permutations, hashes and proof bytes by stage. Off by default; 126 lines added, none removed. |
+| `0002-verifier-port-accessors.patch` | `crates/verifier` | None on what the verifier accepts. Adds `Form::terms`, read access to a bus form's terms, and under the `count` feature a trace of the sponge: every permutation's output with both cursors. Both feed `crates/portgen`, which generates the Solidity port's tables and test fixtures. 41 lines added, none removed. Applies on top of `0001`. |
+
+To check: `git archive` the commit into an empty directory, delete its `formal/`, and `diff -r` it against
+`vendor/leanVM`.

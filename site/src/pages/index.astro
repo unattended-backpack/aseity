@@ -1,0 +1,15 @@
+---
+// The whole site is this page: what it shows is found on the chain as it runs, so it is drawn in the browser.
+import Site from '../components/Site.svelte';
+import Base from '../layouts/Base.astro';
+---
+
+<Base title="Aseity">
+  <Site client:only="svelte">
+    <div slot="fallback">
+      <header class="top"><h1>Aseity<small>ontological execution</small></h1></header>
+      <div class="status"><span class="chain"><span><span class="dot"></span>loading</span></span></div>
+      <noscript><div class="notice">This page reads the chain in your browser, which needs JavaScript.</div></noscript>
+    </div>
+  </Site>
+</Base>

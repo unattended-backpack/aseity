@@ -1,0 +1,148 @@
+// The shapes of what the page reads: the config.json beside it, the replica's state (crates/replica), and the
+// operator's (crates/huboperator).
+
+/** 0x and hex digits. */
+export type Hex = string;
+
+export interface Config {
+  chain: number;
+  hub: Hex;
+  /** The chain's node. The page does not read through it: see reads.svelte.ts. */
+  rpc?: string | null;
+  from: number;
+  /** The id of each app the replica runs, by the name it gives the app. */
+  apps: { brainfuck: Hex; coins: Hex };
+  /** Whether an operator serves the page, which asks it nothing unless it is chosen. */
+  operator: boolean;
+  /** Where the operator answers over a WebSocket. */
+  ws?: string;
+}
+
+export interface At {
+  block: number;
+  tx: Hex;
+}
+
+export interface Settlement {
+  machine: number;
+  at: At;
+  before: Hex;
+  after: Hex;
+  inbox: Hex;
+  /** How far it took the machine, in the machine's own steps; null if the replica never stood there. */
+  position: number | null;
+}
+
+/** A message to a machine, whatever its app. */
+export interface Entry {
+  machine: number;
+  /** The app's name in the replica, or null for a machine it does not run. */
+  kind: string | null;
+  index: number;
+  at: At;
+  accumulator: Hex;
+  settled: boolean;
+}
+
+export interface ReplicaMachine {
+  index: number;
+  name: string;
+  app: Hex;
+  kind: string | null;
+  skipped: string | null;
+  domain: Hex;
+  genesis: Hex;
+  created: At;
+  posted: number;
+  unsettled: number;
+  settled: { configuration: Hex; position: number | null };
+  /** The state with every message run: its shape is the app's. Null for a machine not followed. */
+  tip: Tip | null;
+  alarm: string | null;
+}
+
+export interface Tip {
+  configuration: Hex;
+  inbox: Hex;
+  position: number;
+}
+
+export interface ReplicaState {
+  limits: { bytes: number; budget: number; mint: number; signature_bytes: number };
+  machines: ReplicaMachine[];
+  timeline: Entry[];
+  settlements: Settlement[];
+}
+
+/** How far a machine's proving is, `proven` in the machine's own steps. */
+export interface Prover {
+  anchored: boolean;
+  proven: number;
+  /** The proofs that wait to settle, if it says. */
+  held: number | null;
+  leaves: number;
+  cycles: number;
+  seconds: number;
+  broken: string | null;
+}
+
+/** What a settlement cost. */
+export interface Stats {
+  machines: number;
+  messages: number;
+  leaves: number;
+  joins: number;
+  root_cycles: number;
+  root_bytes: number;
+  prove_seconds: number;
+  transactions: number;
+  gas: number;
+  land_seconds: number;
+}
+
+/** A settlement under way, or the last one there was. */
+export interface Landing {
+  /** planning and ready: a page's account is to send it, and the operator works out what. stopped: this page's, part way. */
+  stage: 'leaves' | 'closing' | 'planning' | 'ready' | 'sending' | 'stopped' | 'done' | 'failed';
+  note: string;
+  sent: number;
+  total: number | null;
+  started: number;
+  finished: number | null;
+  error: string | null;
+  resumed: boolean;
+  leaves_proven: number;
+  steps: { machine: number; target: number }[];
+  stats: Stats;
+}
+
+export type Status = 'posted' | 'proving' | 'proven' | 'settling' | 'settled';
+
+export interface Operator {
+  now: number;
+  alarm: string | null;
+  chain: { hub: Hex; error: string | null };
+  prover: { busy: string | null };
+  limits: { machines: number };
+  landing: Landing | null;
+  hub: {
+    machines: { index: number; prover: Prover | null }[];
+    timeline: { machine: number; index: number; status: Status }[];
+    landings: { moves: { machine: number; after: Hex }[]; stats: Stats }[];
+  };
+}
+
+/** A log as eth_getLogs gives it. */
+export interface Log {
+  topics: Hex[];
+  data: Hex;
+  blockNumber: Hex;
+  transactionHash: Hex;
+}
+
+/** A leanSPHINCS key made and kept in this browser. */
+export interface Wallet {
+  name: string;
+  secret: Hex;
+  key: Hex;
+}

@@ -1,0 +1,83 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { posted, survey, type RawEntry, type Sources } from '../src/lib/survey.ts';
+
+const word = (n: number) => n.toString(16).padStart(64, '0');
+const machine = (index: number, kind: string | null, app: string, name = 'Machine ' + index) => ({
+  index, name, kind, app, skipped: null, domain: '0x', genesis: '0x', created: { block: 1, tx: '0x' }, posted: 0, unsettled: 0,
+  settled: { configuration: '0x', position: 0 }, tip: null, alarm: null,
+});
+const message = (machine: number, kind: string | null, index: number, block: number, settled: boolean) => ({
+  machine, kind, index, at: { block, tx: '0xp' + block }, accumulator: '0xacc' + index, settled,
+});
+const settlement = (machine: number, block: number, position: number | null, inbox = '0x') => ({
+  machine, at: { block, tx: '0xs' + block }, before: '0x', after: '0xafter' + machine, inbox, position,
+});
+const sources = (more: Partial<Sources> = {}): Sources => ({
+  cfg: { chain: 1, hub: '0x', rpc: '', from: 0, apps: { brainfuck: '0xbf', coins: '0xc0' }, operator: true },
+  state: { limits: { bytes: 1, budget: 1, mint: 1, signature_bytes: 1 }, machines: [], timeline: [], settlements: [] },
+  stamp: 1, op: null, raw: new Map(), ethereum: { safe: 50, finalized: 40 }, proverOf: () => null, ...more,
+});
+
+test('a message is on the rung of the first settlement to reach past it', () => {
+  const s = sources();
+  s.state.machines = [machine(0, 'coins', '0xc0')];
+  s.state.timeline = [0, 1, 2, 3].map((i) => message(0, 'coins', i, 10 + i, i < 3));
+  s.state.settlements = [settlement(0, 30, 2), settlement(0, 45, 3)];
+  const { all, settlements } = survey(s);
+  assert.deepEqual(all.map((e) => e.rung), ['finalized', 'finalized', 'safe', 'posted']);
+  assert.deepEqual(all.map((e) => e.landed?.at.block ?? null), [30, 30, 45, null]);
+  assert.deepEqual(settlements.map((g) => [g.number, g.rung]), [[1, 'finalized'], [2, 'safe']]);
+});
+
+test("the operator's word moves a message up to proven, and no further", () => {
+  const s = sources();
+  s.state.machines = [machine(0, 'coins', '0xc0')];
+  s.state.timeline = [0, 1, 2, 3].map((i) => message(0, 'coins', i, 10 + i, false));
+  const timeline = (['posted', 'proving', 'proven', 'settling'] as const).map((status, index) => ({ machine: 0, index, status }));
+  s.op = { hub: { timeline, landings: [], machines: [] } } as unknown as Sources['op'];
+  const { all } = survey(s);
+  assert.deepEqual(all.map((e) => e.rung), ['posted', 'posted', 'proven', 'proven']);
+  assert.deepEqual(all.map((e) => e.badge), ['posted', 'proving', 'proven', 'settling']);
+});
+
+test('one root that settles several machines is one settlement', () => {
+  const s = sources();
+  s.state.machines = [machine(0, 'brainfuck', '0xbf'), machine(1, 'coins', '0xc0')];
+  s.state.settlements = [settlement(0, 30, 5), settlement(1, 30, 2)];
+  const { settlements } = survey(s);
+  assert.equal(settlements.length, 1);
+  assert.deepEqual(settlements[0].moves.map((v) => v.machine), [0, 1]);
+});
+
+test('a machine not followed: its messages are the raw ones, settled by the inbox a settlement names', () => {
+  const raw = [0, 1, 2].map((i) => ({ ...message(0, null, i, 10 + i, false), kind: null, first: '0x', second: '0x' }) as RawEntry);
+  const s = sources({ raw: new Map([[0, raw]]) });
+  s.state.machines = [machine(0, null, '0xelse', 'Mystery'), machine(1, null, '0xbf', 'Brainfuck')];
+  s.state.settlements = [settlement(0, 30, null, '0xacc1')];
+  const model = survey(s);
+  assert.deepEqual(model.all.map((e) => [e.settled, e.rung]), [[true, 'finalized'], [true, 'finalized'], [false, 'posted']]);
+  // Each is called what its creator named it in the Created log, followed or not.
+  assert.deepEqual(model.machines.map((m) => m.name), ['Mystery', 'Brainfuck']);
+});
+
+test('the mark changes when what is shown does, and only then', () => {
+  const build = (more: Partial<Sources> = {}) => {
+    const s = sources(more);
+    s.state.machines = [machine(0, 'coins', '0xc0')];
+    s.state.timeline = [message(0, 'coins', 0, 10, true)];
+    s.state.settlements = [settlement(0, 45, 1)];
+    return survey(s).mark;
+  };
+  assert.equal(build(), build());
+  assert.notEqual(build(), build({ stamp: 2 }));
+  assert.notEqual(build(), build({ ethereum: { safe: 60, finalized: 45 } }));
+  assert.equal(build(), build({ ethereum: { safe: 51, finalized: 41 } }));
+});
+
+test('a Posted log', () => {
+  // index, accumulator, and where each of the two strings starts; then each string's length and its bytes, padded.
+  const data = '0x' + word(7) + 'ab'.repeat(32) + word(128) + word(192) + word(3) + '616263'.padEnd(64, '0') + word(0);
+  const e = posted({ topics: ['0x', '0x' + word(5)], data, blockNumber: '0x10', transactionHash: '0xdead' });
+  assert.deepEqual(e, { machine: 5, kind: null, index: 7, accumulator: '0x' + 'ab'.repeat(32), first: '0x616263', second: '0x', at: { block: 16, tx: '0xdead' }, settled: false });
+});

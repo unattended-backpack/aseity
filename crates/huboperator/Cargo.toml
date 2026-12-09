@@ -1,0 +1,20 @@
+[package]
+name = "huboperator"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "The hub's operator: it reads every machine's inbox from a chain, proves what was posted, and lands one root for all of them when asked"
+
+[dependencies]
+replica = { path = "../replica" }
+hubsettle = { path = "../hubsettle" }
+hub = { path = "../hub" }
+coins = { path = "../coins" }
+coinsapp = { path = "../coinsapp" }
+machine = { path = "../machine" }
+keccak256 = { path = "../../vendor/leanVM/crates/keccak256" }
+serde_json = "1"
+tiny_http = "0.12"
+tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
+# `tls`: a node that is not on this machine is asked over https.
+ureq = { version = "2", default-features = false, features = ["json", "tls"] }

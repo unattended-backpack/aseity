@@ -1,0 +1,13 @@
+[package]
+name = "measure"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "Phase 0: what one leanVM verification costs, by stage, counted on the vendored verifier"
+
+[dependencies]
+verifier = { path = "../../vendor/leanVM/crates/verifier", features = ["count"] }
+isa = { path = "../../vendor/leanVM/crates/isa" }
+zkdsl_compiler = { path = "../../vendor/leanVM/crates/zkdsl_compiler" }
+keccak256 = { path = "../../vendor/leanVM/crates/keccak256" }
+stable_lean_vm_core = { path = "../../vendor/leanVM/crates/stable_prover/lean_vm_core" }

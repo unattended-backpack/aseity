@@ -1,0 +1,12 @@
+[package]
+name = "replica"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "The hub's machines rebuilt from the chain's logs alone: what an operator and a page both read. No prover; builds for the browser."
+
+[dependencies]
+coins = { path = "../coins" }
+machine = { path = "../machine" }
+keccak256 = { path = "../../vendor/leanVM/crates/keccak256" }
+serde_json = "1"

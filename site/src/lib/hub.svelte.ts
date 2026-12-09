@@ -1,0 +1,234 @@
+// The hub, as this page knows it. The page rebuilds every machine on the hub from the chain's logs, in this browser, so
+// a machine appears as soon as its Created log does. An operator, if there is one, adds what the chain cannot say: how far
+// proving is, and settling.
+import { messageOf, bytes } from './format';
+import { forgetKept } from './kept';
+import { told, type Ethereum } from './ladder';
+import { landings } from './landings.svelte';
+import { link } from './link.svelte';
+import { reads } from './reads.svelte';
+import { tooWide } from './refusals';
+import { posted, survey, type Model, type RawEntry } from './survey';
+import type { Config, Log, Operator, Prover, ReplicaState } from './types';
+import { wallets } from './wallets.svelte';
+import { load, Replica, selftest } from './wasm';
+
+/** How often the chain is read when nothing asks for it sooner: as often as the operator reads it. */
+const POLL = 4000;
+
+class Hub {
+  /** What to follow. */
+  cfg = $state.raw<Config | null>(null);
+  /** The operator's state, while it answers. */
+  op = $state.raw<Operator | null>(null);
+  /** What the replica holds. */
+  state = $state.raw<ReplicaState | null>(null);
+  /** What the page shows. */
+  model = $state.raw<Model | null>(null);
+  ethereum = $state.raw<Ethereum>({ safe: null, finalized: null });
+  /** Why the chain did not say which of its blocks are safe and finalized, the last time it was asked. */
+  ethereumTrouble = $state<string | null>(null);
+  /** The chain's last block, and what that was when the page was opened: a machine made since then is new. */
+  head = $state(0);
+  opened = $state<number | null>(null);
+  /** Why the chain cannot be read; why the page could not start; why what was read could not be shown. */
+  trouble = $state<string | null>(null);
+  failed = $state<string | null>(null);
+  fault = $state<string | null>(null);
+  /** Counts the turns. */
+  turn = $state(0);
+
+  replica: Replica | null = null;
+  /** The messages of machines the replica does not follow, by machine. */
+  #raw = new Map<number, RawEntry[]>();
+  #stamp = 0;
+  #busy = false;
+  /** Where what is held was read. */
+  #mark = '';
+  #asked = { at: 0, wait: 0 };
+  /** When the chain was last read: every few seconds, as the operator polls, and at once when something was sent. */
+  #read = 0;
+
+  async start() {
+    try {
+      wallets.read();
+      await load();
+    } catch (error) {
+      console.error(error);
+      this.failed = messageOf(error);
+      return;
+    }
+    await this.tick();
+    setInterval(() => this.tick(Date.now() - this.#read >= POLL), 1000);
+    const at = performance.now();
+    selftest();
+    console.log(`measure selftest=${(performance.now() - at).toFixed(1)}`);
+  }
+
+  /** One turn: read the operator and, unless told not to, the chain; and show what they say. */
+  async tick(chain = true) {
+    if (this.#busy) return;
+    this.#busy = true;
+    try {
+      await this.#operator();
+      const cfg = this.cfg;
+      if (!cfg) throw new Error('no config.json beside the page names a hub');
+      if (this.op && this.op.chain.hub.toLowerCase() !== cfg.hub.toLowerCase()) this.#forget();
+      else if (this.#mark !== reads.mark) {
+        // Another node is another telling of the chain: it is read from the start.
+        this.#mark = reads.mark;
+        this.#clear();
+        this.trouble = null;
+        if (reads.from) setTimeout(() => this.tick());
+      } else if (reads.from && chain) {
+        this.#read = Date.now();
+        if (!this.replica) {
+          this.replica = new Replica(cfg.chain, cfg.hub, cfg.apps.brainfuck, cfg.apps.coins);
+          this.replica.scannedTo(cfg.from);
+        }
+        if (await this.#sync(this.replica, cfg)) this.#askEthereum();
+        else this.#forget();
+        this.trouble = null;
+      }
+    } catch (error) {
+      this.trouble = messageOf(error);
+    }
+    this.#busy = false;
+    this.#show();
+    this.turn += 1;
+  }
+
+  #show() {
+    try {
+      if (!this.cfg || !this.state) this.model = null;
+      else {
+        const next = survey({ cfg: this.cfg, state: this.state, stamp: this.#stamp, op: this.op, raw: this.#raw, ethereum: this.ethereum, proverOf: this.proverOf, landings: landings.of(this.cfg.hub) });
+        if (next.mark !== this.model?.mark) this.model = next;
+      }
+      this.fault = null;
+    } catch (error) {
+      console.error(error);
+      this.fault = messageOf(error);
+    }
+  }
+
+  /** How far a machine's proving is: the operator's word. A prover in the page would answer here too. */
+  proverOf = (machine: number): Prover | null => this.op?.hub.machines.find((m) => m.index === machine)?.prover ?? null;
+
+  /** The coins a key holds on a machine: each one's slot and value. */
+  coinsOf(machine: number, key: string): [slot: number, value: number][] {
+    // (Whoever asks is asked again when the state changes.)
+    return this.state && this.replica ? JSON.parse(this.replica.owned(machine, bytes(key))) : [];
+  }
+
+  /** A message whole: the lists hold only the first bytes of a long one. */
+  whole(machine: number, index: number): { first: string; second: string; output?: string } | null {
+    const found = this.replica?.message(machine, index);
+    return found ? JSON.parse(found) : null;
+  }
+
+  // What to follow is in the config.json served beside the page. If none can be fetched, the last one seen is used. An
+  // operator is asked only once one is chosen here.
+  async #operator() {
+    if (!this.cfg) {
+      let cfg: Config | null = null;
+      try {
+        const r = await fetch('config.json', { cache: 'no-store' });
+        if (r.ok) {
+          cfg = await r.json();
+          try { localStorage.setItem('hub-config', JSON.stringify(cfg)); } catch { /* not kept */ }
+        }
+      } catch { /* none */ }
+      try { cfg ??= JSON.parse(localStorage.getItem('hub-config') || 'null'); } catch { /* none kept */ }
+      this.cfg = cfg;
+    }
+    if (this.cfg) link.follow(this.cfg);
+    this.op = link.operator;
+  }
+
+  /** Ask the chain. */
+  rpc<T>(method: string, params: unknown[]): Promise<T> {
+    return reads.ask<T>(method, params);
+  }
+
+  /** Take the logs there are since the last turn. False if the chain is not the one read before. */
+  async #sync(replica: Replica, cfg: Config): Promise<boolean> {
+    const last = Number(await this.rpc<string>('eth_blockNumber', []));
+    // A chain shorter than what was read of it is another chain, started over.
+    if (last + 64 < replica.nextBlock()) return false;
+    let taken = !this.state;
+    // A node answers for so many blocks at once: as many as reads.range() says, and fewer once it refuses that many.
+    for (let from = replica.nextBlock(); from <= last; from = replica.nextBlock()) {
+      const range = reads.range();
+      const to = Math.min(from + range - 1, last);
+      let logs: Log[];
+      try {
+        logs = await this.rpc<Log[]>('eth_getLogs', [{ address: cfg.hub, fromBlock: '0x' + from.toString(16), toBlock: '0x' + to.toString(16) }]);
+      } catch (error) {
+        const allowed = tooWide(error);
+        if (allowed === null || range === 1) throw error;
+        reads.narrow(allowed > 0 && allowed < range ? allowed : range / 2);
+        continue;
+      }
+      replica.takeLogs(JSON.stringify(logs));
+      replica.scannedTo(to + 1);
+      this.#keep(replica, logs);
+      if (logs.length) taken = true;
+    }
+    if (taken) {
+      const state: ReplicaState = JSON.parse(replica.state());
+      for (const m of state.machines) if (m.kind) this.#raw.delete(m.index);
+      this.state = state;
+      this.#stamp += 1;
+    }
+    this.head = last;
+    this.opened ??= last;
+    return true;
+  }
+
+  // The messages as the hub logged them. The replica keeps those of the machines it runs; these are for the others.
+  #keep(replica: Replica, logs: Log[]) {
+    const topic = JSON.parse(replica.topics())[1];
+    for (const log of logs) {
+      if (log.topics[0] !== topic) continue;
+      const entry = posted(log);
+      this.#raw.set(entry.machine, [...(this.#raw.get(entry.machine) ?? []), entry]);
+    }
+  }
+
+  async #askEthereum() {
+    // Once every settlement is finalized nothing more can change; until then, every few seconds.
+    const newest = Math.max(-1, ...(this.state?.settlements ?? []).map((x) => x.at.block));
+    const knows = told(this.ethereum);
+    if (knows && newest <= this.ethereum.finalized!) return;
+    if (Date.now() - this.#asked.at < this.#asked.wait) return;
+    this.#asked = { at: Date.now(), wait: 4000 };
+    const block = async (tag: string) => {
+      const found = await this.rpc<{ number: string } | null>('eth_getBlockByNumber', [tag, false]);
+      return found ? Number(found.number) : -1;
+    };
+    try {
+      const [safe, finalized] = await Promise.all([block('safe'), block('finalized')]);
+      this.ethereum = { safe, finalized };
+      this.ethereumTrouble = null;
+    } catch (error) {
+      // What Ethereum has said already still stands; a node that says nothing is asked again in a while, and why is shown.
+      this.ethereumTrouble = messageOf(error);
+      this.#asked.wait = knows ? 4000 : 30000;
+    }
+  }
+
+  /** Everything read so far was of another hub, or of a chain that is gone. */
+  #forget() {
+    this.cfg = null;
+    this.#clear();
+    forgetKept();
+  }
+  #clear() {
+    this.state = this.opened = this.replica = null;
+    this.ethereum = { safe: null, finalized: null };
+    this.ethereumTrouble = null;
+    this.#raw.clear();
+  }
+}
+export const hub = new Hub();
