@@ -296,7 +296,7 @@ MACHINE_CREATE = read -r kind genesis < <(./target/release/hubsettle kind "$(KIN
 		sed -n 's/^ *machine \([0-9]*\)$$/  Machine \1 created./p; /rror/p'
 .PHONY: machine
 machine: build
-	@[ -n "$(KIND)" ] && [ -n "$(NAME)" ] || { echo 'Usage: make machine KIND=brainfuck|coins NAME="a name"' >&2; exit 1; }
+	@[ -n "$(KIND)" ] && [ -n "$(NAME)" ] || { echo 'Usage: make machine KIND=brainfuck|coins|shielded NAME="a name"' >&2; exit 1; }
 	@[ -f $(HUB_DATA)/deployment ] || { echo "Error: no hub is deployed here. Run 'make up' first." >&2; exit 1; }
 	@read -r hub _ < $(HUB_DATA)/deployment; rpc=$(LOCAL_RPC); wallet=""; \
 	ADMIN_PRIVATE_KEY=$$(cast wallet private-key "$(MNEMONIC)" 1); export ADMIN_PRIVATE_KEY; \
@@ -572,7 +572,7 @@ verify-hub: l1-ready build
 .PHONY: deploy-machine
 deploy-machine: export ADMIN_PRIVATE_KEY := $(ADMIN_PRIVATE_KEY)
 deploy-machine: l1-ready build
-	@[ -n "$(KIND)" ] && [ -n "$(NAME)" ] || { echo 'Usage: make deploy-machine KIND=brainfuck|coins NAME="a name"' >&2; exit 1; }
+	@[ -n "$(KIND)" ] && [ -n "$(NAME)" ] || { echo 'Usage: make deploy-machine KIND=brainfuck|coins|shielded NAME="a name"' >&2; exit 1; }
 	@[ -n "$$ADMIN_PRIVATE_KEY" ] || [ -n "$(DEPLOY_WALLET)" ] || { \
 		echo "Error: neither ADMIN_PRIVATE_KEY nor DEPLOY_WALLET is set (check .env)." >&2; exit 1; }
 	@[ -n "$$ADMIN_PRIVATE_KEY" ] || unset ADMIN_PRIVATE_KEY; \
@@ -820,6 +820,22 @@ test-operator: wasm
 	$(MAKE) --no-print-directory clean $(TEST_INSTANCE); \
 	exit $$code
 
+# A shielded coins machine on an instance of its own, driven by its wallet:
+# mints, payments, a note spent twice (one dropped, the settlement lands), an
+# operator restart with a transaction in its pool, the hub against the wallet.
+.PHONY: test-shielded-operator
+test-shielded-operator: wasm
+	@$(TEST_FREE)
+	@cargo build --release -q -p shieldedwallet
+	@$(MAKE) --no-print-directory up $(TEST_INSTANCE)
+	@$(MAKE) --no-print-directory machine $(TEST_INSTANCE) KIND=shielded NAME=Shielded
+	@code=0; \
+	EXPECT_HUB=$$(cut -d' ' -f1 $(TEST_DATA)/deployment) SHIELDED_WALLETS=$(TEST_DATA)/wallets \
+	RESTART='$(MAKE) --no-print-directory up $(TEST_INSTANCE)' \
+	node scripts/shielded_check.cjs http://127.0.0.1:$(TEST_PAGE_PORT) || code=$$?; \
+	$(MAKE) --no-print-directory clean $(TEST_INSTANCE); \
+	exit $$code
+
 # Four operators of one hub on the test chain, over the gossip network: a
 # message handed to one reaches the others, one settles what all hold, the
 # others follow; a fourth that comes late takes its peers' proofs, and
@@ -912,6 +928,19 @@ shielded-tour:
 	@$(MAKE) --no-print-directory shielded CMD="chain"
 	@$(MAKE) --no-print-directory shielded CMD="lift"
 
+# The wallet of a shielded machine on a running hub: make wallet CMD="mint alice".
+# It rebuilds the machine from the operator's state, proves on this computer,
+# and hands each transaction to the operator. Commands: key, mint, send,
+# balance, status. SHIELDED_MACHINE picks the machine (default: the first).
+SHIELDED_OPERATOR ?= http://127.0.0.1:$(HUB_PAGE_PORT)
+SHIELDED_WALLETS ?= artifacts/shielded-wallets
+
+.PHONY: wallet
+wallet:
+	@[ -n "$(CMD)" ] || { echo 'Usage: make wallet CMD="key|mint|balance <name> | send <from> <to> <amount> | status"' >&2; exit 1; }
+	@SHIELDED_OPERATOR=$(SHIELDED_OPERATOR) SHIELDED_WALLETS=$(SHIELDED_WALLETS) \
+		cargo run --release -q -p shieldedwallet -- $(CMD)
+
 .PHONY: test-shielded
 test-shielded:
 	cargo test --release -p shielded -p shieldedapp
@@ -939,6 +968,7 @@ help:
 	@echo "  build            Build the operator and the contracts."
 	@echo ""
 	@echo "  shielded CMD=..  One shielded coins command (key, mint, send, balance, chain, respend, lift), in SHIELDED_DIR."
+	@echo "  wallet CMD=..    A shielded machine's wallet on the running hub (key, mint, send, balance, status)."
 	@echo "  shielded-tour    Shielded coins from nothing: wallets, mints, transfers, a refused re-spend, the chain, a lift."
 	@echo "  hub-session      Five machines of three apps, shielded coins among them, settled on a throwaway chain (PROVE=1 reproves)."
 	@echo "  test-shielded    The shielded coins tests."
@@ -970,11 +1000,13 @@ help:
 	@echo ""
 	@echo "  test             The Rust and contract tests."
 	@echo "  test-operator    An instance of its own, driven as a page with a wallet would."
+	@echo "  test-shielded-operator  A shielded machine on an instance of its own, driven by its wallet."
 	@echo "  help             Show this help message."
 	@echo ""
 	@echo "Local workflow:"
 	@echo "  make up            # Chain, hub and operator; the page at http://127.0.0.1:$(HUB_PAGE_PORT)/."
 	@echo "  make machine KIND=coins NAME=Coins   # Create a machine on the hub."
+	@echo "  make machine KIND=shielded NAME=Shielded   # A shielded coins machine; then: make wallet CMD=\"key alice\"."
 	@echo "  make site          # Build the page from site/."
 	@echo "  make publish-site  # Put that build on the page the operator serves."
 	@echo ""

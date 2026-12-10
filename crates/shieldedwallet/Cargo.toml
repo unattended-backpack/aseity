@@ -1,0 +1,13 @@
+[package]
+name = "shieldedwallet"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "A wallet for a shielded coins machine of a hub: it rebuilds the machine from an operator's state, proves each transaction in zero knowledge on this computer, and hands it to the operator."
+
+[dependencies]
+shielded = { path = "../shielded" }
+shieldedapp = { path = "../shieldedapp" }
+rand = "0.9"
+serde_json = "1"
+ureq = { version = "2", default-features = false, features = ["json"] }

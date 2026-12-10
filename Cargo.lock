@@ -1176,6 +1176,8 @@ dependencies = [
  "replica",
  "serde",
  "serde_json",
+ "shielded",
+ "shieldedapp",
  "tiny_http",
  "tokio",
  "tungstenite",
@@ -2684,6 +2686,7 @@ dependencies = [
  "keccak256",
  "machine",
  "serde_json",
+ "shielded",
 ]
 
 [[package]]
@@ -2935,6 +2938,17 @@ dependencies = [
  "stable_primitives",
  "verifier",
  "zk",
+]
+
+[[package]]
+name = "shieldedwallet"
+version = "0.0.0"
+dependencies = [
+ "rand 0.9.5",
+ "serde_json",
+ "shielded",
+ "shieldedapp",
+ "ureq",
 ]
 
 [[package]]
