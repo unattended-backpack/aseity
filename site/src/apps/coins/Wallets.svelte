@@ -14,7 +14,7 @@
   import { hub } from '../../lib/hub.svelte';
   import { kept } from '../../lib/kept';
   import { wallets } from '../../lib/wallets.svelte';
-  import { worth } from './slots';
+  import { worth } from './held';
 
   let { machine }: { machine: number } = $props();
 

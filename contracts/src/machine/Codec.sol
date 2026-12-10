@@ -33,6 +33,12 @@ library Codec {
   uint256 internal constant MAX_BYTES = (1 << DEPTH) - 1;
 
   /**
+    What stands for a witnessed message's second stream in its commitment: the
+    tag "pcs/witn" as a cell, then a zero cell. No stream's `flat` is it.
+  */
+  bytes32 internal constant WITNESSED = bytes32(bytes8("pcs/witn"));
+
+  /**
     The bytes a stream is hashed in at a time: two blocks of Keccak-256,
     seventeen cells of a guest.
   */

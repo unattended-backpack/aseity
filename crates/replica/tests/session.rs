@@ -1,7 +1,9 @@
-//! The replica over the hub session's logs (`cargo run --release -p hubsettle`): five machines of three apps,
-//! fourteen messages interleaved, three settlements. The replica follows the four of the two apps it knows, and
-//! rebuilds what the provers' own reference machines hold; the shielded machine is of an app it does not run.
+//! The replica over the hub session's logs (`cargo run --release -p hubsettle`): four machines of two apps, eleven
+//! messages interleaved, three settlements of queued messages, then a fourth of messages carried by the runs it
+//! staged, ahead of a message posted after the third. What it rebuilds is what the provers' own reference machines
+//! hold.
 //! The logs and the state it rebuilds are written beside the session, for the same check in WebAssembly.
+use replica::run::{Kind, Point, decode_stage_call};
 use replica::{Replica, Settings, Word, hex, logs, unhex, unhex_word};
 use serde_json::Value;
 
@@ -16,8 +18,7 @@ fn streams(value: &Value) -> Vec<Vec<u8>> {
 #[test]
 fn the_session_is_rebuilt_from_its_logs() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../artifacts/hub");
-    let read =
-        |name: &str| -> Value { serde_json::from_str(&std::fs::read_to_string(dir.join(name)).unwrap()).unwrap() };
+    let read = |name: &str| -> Value { serde_json::from_str(&std::fs::read_to_string(dir.join(name)).unwrap()).unwrap() };
     let session = read("session.json");
     let hub: [u8; 20] = unhex(session["contract"].as_str().unwrap()).unwrap().try_into().unwrap();
     let (apps, geneses) = (words(&session["apps"]), words(&session["geneses"]));
@@ -30,29 +31,58 @@ fn the_session_is_rebuilt_from_its_logs() {
         all.push(logs::created(&hub, k as u64, app, genesis, "machine", 10, k as u64));
     }
     // A machine of an app nobody here runs, and one of a known app that starts elsewhere: neither is followed.
-    all.push(logs::created(&hub, 5, &[9; 32], &geneses[0], "unknown", 10, 5));
-    all.push(logs::created(&hub, 6, &apps[1], &geneses[0], "elsewhere", 10, 6));
+    all.push(logs::created(&hub, 4, &[9; 32], &geneses[0], "unknown", 10, 4));
+    all.push(logs::created(&hub, 5, &apps[1], &geneses[0], "elsewhere", 10, 5));
     let machines: Vec<u64> = session["post_machine"].as_array().unwrap().iter().map(|m| m.as_u64().unwrap()).collect();
     let (firsts, seconds) = (streams(&session["post_first"]), streams(&session["post_second"]));
-    let accumulators = words(&session["accumulators"]);
-    let mut counts = [0u64; 7];
+    let commitments = words(&session["commitments"]);
+    let mut queues: Vec<Vec<Word>> = vec![Vec::new(); 6];
     for (k, machine) in machines.iter().enumerate() {
-        let index = counts[*machine as usize];
-        counts[*machine as usize] += 1;
-        all.push(logs::posted(&hub, *machine, index, &accumulators[k], &firsts[k], &seconds[k], 20 + k as u64, 0));
+        let index = queues[*machine as usize].len() as u64;
+        queues[*machine as usize].push(commitments[k]);
+        all.push(logs::posted(&hub, *machine, index, &commitments[k], &firsts[k], &seconds[k], 20 + k as u64, 0));
     }
-    all.push(logs::posted(&hub, 5, 0, &[1; 32], b"to nobody", b"", 31, 0));
-    for (block, name) in [(40, "first"), (50, "second"), (60, "third")] {
+    all.push(logs::posted(&hub, 4, 0, &[1; 32], b"to nobody", b"", 31, 0));
+    // Each root's runs staged, then its steps settled.
+    let mut land_root = |all: &mut Vec<Value>, queues: &[Vec<Word>], block: u64, name: &str| {
         let land = read(&format!("{name}.land.json"));
+        for (k, data) in land["stage_data"].as_array().unwrap().iter().enumerate() {
+            let data = unhex(data.as_str().unwrap()).unwrap();
+            let (machine, staged) = decode_stage_call(&data).unwrap();
+            let mut reached = staged.at;
+            for entry in &staged.entries {
+                let commitment = match entry.kind {
+                    Kind::Queued => queues[machine as usize][reached.queue as usize],
+                    Kind::Whole => coins::commitment(&entry.first, &entry.second),
+                    Kind::Witnessed => coins::witnessed_commitment(&entry.first),
+                };
+                reached = reached.after(entry.kind, &commitment);
+            }
+            all.push(logs::staged(&hub, &data, &reached, block, k as u64));
+        }
         let (before, after, inbox) = (words(&land["before"]), words(&land["after"]), words(&land["inbox"]));
         for (k, machine) in land["machines"].as_array().unwrap().iter().enumerate() {
-            all.push(logs::settled(&hub, machine.as_u64().unwrap(), &before[k], &after[k], &inbox[k], block, k as u64));
+            let reached = Point {
+                accumulator: inbox[k],
+                queue: land["queue"][k].as_u64().unwrap(),
+                batched: land["batched"][k].as_bool().unwrap(),
+            };
+            all.push(logs::settled(&hub, machine.as_u64().unwrap(), &before[k], &after[k], &reached, block + 1, k as u64));
         }
+    };
+    for (block, name) in [(40, "first"), (50, "second"), (60, "third")] {
+        land_root(&mut all, &queues, block, name);
     }
+    // A mint posted to machine 1 after the third settlement: the fourth's run goes ahead of it.
+    let keys = words(&session["keys"]);
+    let late = coins::mint(&keys[1], &[9; 16]);
+    queues[1].push(coins::commitment(&late, b""));
+    all.push(logs::posted(&hub, 1, 3, &queues[1][3], &late, b"", 65, 0));
+    land_root(&mut all, &queues, 70, "fourth");
 
     let mut replica = Replica::new(settings.clone());
     // Settled as far as the first settlement, then the rest: a page sees the chain in pieces.
-    let cut = all.len() - 6;
+    let cut = all.iter().position(|log| log["blockNumber"] == "0x32").unwrap();
     for log in &all[..cut] {
         replica.take_rpc_log(log).unwrap();
     }
@@ -64,39 +94,61 @@ fn the_session_is_rebuilt_from_its_logs() {
         replica.take_rpc_log(log).unwrap();
     }
 
-    let (configurations, inboxes, domains) =
-        (words(&session["configurations"]), words(&session["inboxes"]), words(&session["domains"]));
+    let (configurations, fourths, inboxes, domains) = (
+        words(&session["configurations"]),
+        words(&session["fourth_configurations"]),
+        words(&session["inboxes"]),
+        words(&session["domains"]),
+    );
     for k in 0..4 {
         let machine = &replica.machines[k];
+        let settled = if k % 2 == 0 { configurations[k] } else { fourths[k / 2] };
         assert_eq!(machine.domain, domains[k]);
-        assert_eq!(machine.tip_configuration(), Some(configurations[k]), "machine {k} stands where the prover's did");
-        assert_eq!(machine.settled, configurations[k], "and is settled there");
+        assert_eq!(machine.settled, settled, "machine {k} is settled where the prover's machine stood");
+        assert_eq!(machine.settled_inbox, inboxes[k]);
+        assert_eq!(machine.alarm, None);
+        if k == 1 {
+            // The late mint: still queued, and projected after the run that went ahead of it.
+            assert_eq!(machine.unsettled(), 1);
+            assert_eq!(machine.position, Some(machine.settled_count as u64));
+            assert_eq!(machine.run().last().unwrap().source, replica::Source::Queued(3));
+            continue;
+        }
+        assert_eq!(machine.tip_configuration(), Some(settled), "machine {k} stands where the prover's did");
         assert_eq!(machine.position, machine.tip());
         assert_eq!(machine.unsettled(), 0);
-        assert_eq!(machine.alarm, None);
     }
     let state = replica.state();
     assert_eq!(state["machines"][0]["tip"]["inbox"], hex(&inboxes[0]));
     assert_eq!(state["machines"][3]["tip"]["inbox"], hex(&inboxes[3]));
+    let sources: Vec<&str> =
+        replica.machines[1].run().iter().map(|taken| taken.source.kind().name()).collect();
+    assert_eq!(sources, ["queued", "queued", "queued", "witnessed", "whole", "queued"]);
     let outputs = streams(&session["outputs"]);
     for (k, machine) in [0usize, 2].into_iter().enumerate() {
         let replica::Body::Brainfuck(body) = &replica.machines[machine].body else { panic!("a Brainfuck machine") };
         assert_eq!(body.machine.output, outputs[k]);
     }
-    assert_eq!(replica.machines[4].kind(), None, "the shielded machine is of an app the replica does not run");
-    assert_eq!(replica.machines[5].name, "unknown");
+    assert_eq!(replica.machines[4].name, "unknown");
+    assert_eq!(replica.machines[4].kind(), None);
     assert_eq!(replica.machines[5].kind(), None);
-    assert_eq!(replica.machines[6].kind(), None);
-    assert_eq!(replica.machines[5].posted, 1);
-    assert_eq!(replica.timeline.len(), 11);
+    assert_eq!(replica.machines[4].posted, 1);
+    assert_eq!(replica.timeline.len(), 12);
     assert_eq!(replica.settlements.len(), 9);
     assert_eq!(replica.strays, 0);
-    assert!(state["timeline"].as_array().unwrap().iter().all(|entry| entry["settled"] == true));
-    // The keys of the session hold what the session left them.
-    let keys = words(&session["keys"]);
-    assert_eq!(replica.owned(1, &keys[0]), vec![(3, 70)]);
-    assert_eq!(replica.owned(1, &keys[1]), vec![(2, 130)]);
-    assert_eq!(replica.owned(3, &keys[0]), vec![(1, 100)]);
+    let timeline = state["timeline"].as_array().unwrap();
+    assert_eq!(timeline.len(), 15);
+    assert_eq!(timeline.iter().filter(|entry| entry["settled"] != true).count(), 1, "the late mint alone");
+    // The keys hold what the session left them, and the late mint is Bob's on the tip.
+    let values = |machine: u64, key: &Word| -> Vec<u32> {
+        let mut values: Vec<u32> = replica.owned(machine, key).into_iter().map(|(_, value)| value).collect();
+        values.sort_unstable();
+        values
+    };
+    assert_eq!(values(1, &keys[0]), vec![30, 70, 100]);
+    assert_eq!(values(1, &keys[1]), vec![100, 100]);
+    assert_eq!(values(3, &keys[0]), vec![60]);
+    assert_eq!(values(3, &keys[1]), vec![40]);
 
     // A log of another contract, and one of no event of the hub's, are counted and change nothing.
     let mut stray = all[0].clone();

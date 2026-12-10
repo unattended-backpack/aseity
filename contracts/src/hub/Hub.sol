@@ -6,25 +6,56 @@ import { F } from "../verifier/F.sol";
 import { Verifier, Program } from "../verifier/Verifier.sol";
 
 /**
-  One machine's step in a settlement: the configuration it moves to, and the
-  inbox accumulator of the messages it has consumed by then.
+  One machine's step in a settlement: where it starts, where it moves to, and
+  the run of messages it consumes on the way.
 
   @param machine The machine's index in `machines`.
+  @param before The hash of the configuration the step starts from.
   @param afterwards The hash of the configuration the step moves the machine to.
   @param consumed The inbox accumulator of the messages the machine has consumed
     by the end of the step.
+  @param queue The machine's queue position at the end of the step's run: the
+    first queued message it leaves unconsumed.
+  @param batched Whether the run holds any message that was not queued.
 */
 struct Step {
   uint256 machine;
+  bytes32 before;
   bytes32 afterwards;
   bytes32 consumed;
+  uint256 queue;
+  bool batched;
+}
+
+/**
+  One message of a run (`Hub.stage`).
+
+  @param kind `QUEUED` (the next queued message; both streams empty), `WHOLE`
+    (both streams, given here) or `WITNESSED` (the first stream only; the second
+    is the prover's, and the proof answers for it).
+  @param first The message's first byte string.
+  @param second The message's second byte string.
+*/
+struct Entry {
+  uint8 kind;
+  bytes first;
+  bytes second;
 }
 
 /// A call names a machine nobody created.
 error UnknownMachine ();
 
-/// A settlement names an inbox accumulator the machine's inbox never held.
-error UnknownInbox ();
+/// A run is extended from no run that was recorded.
+error UnknownRun ();
+
+/// A run takes a queued message nobody has posted yet.
+error EmptyQueue ();
+
+/// An entry of a run is of no kind, or carries bytes its kind has none of.
+error BadEntry ();
+
+/// No step of a settlement applied.
+error NothingSettled ();
 
 /// A machine's name is empty, or longer than `MAX_NAME` bytes.
 error BadName ();
@@ -53,6 +84,14 @@ error StepCount ();
   (`Codec.flat`) and chains the hash of the two digests into its accumulator:
   the order of posting is the order the machine consumes its messages in.
 
+  Messages reach a machine two ways. Anyone posts one to its queue, on L1; anyone
+  stages a run of messages for it (`stage`): queued ones in the queue's order,
+  and others carried whole or witnessed, whose bytes the run's log keeps. A
+  settlement consumes a run that starts where the machine's last one ended. A
+  run that holds anything but queued messages settles only while no message has
+  waited in the queue longer than `DEADLINE`: nobody can keep a queued message
+  out for long.
+
   Anyone settles: one root of the hub's proof tree, verified by `verifier`
   against the one program this contract was deployed for, which is the tree's
   join and is no machine's kind. The root states a step for each of up to
@@ -79,21 +118,34 @@ error StepCount ();
 contract Hub {
 
   /**
-    A machine: its kind, where it has been settled to, and its inbox.
+    A machine: its kind, where it has been settled to, and its queue.
 
     @param kind The machine's kind: the id of the program it runs.
     @param configuration The hash of the machine's configuration, as far as it
       has been settled.
-    @param inbox The inbox's accumulator over every message posted to the
-      machine, and how many there are.
-    @param messages How many messages have been posted to the machine; the index
-      the next one takes.
+    @param inbox The inbox accumulator of the messages the machine has consumed
+      as far as it has been settled: the one its configuration states.
+    @param messages How many messages have been posted to the machine's queue;
+      the index the next one takes.
+    @param taken The first queued message no settlement has consumed.
   */
   struct Machine {
     bytes32 kind;
     bytes32 configuration;
     bytes32 inbox;
     uint256 messages;
+    uint256 taken;
+  }
+
+  /**
+    A message in a machine's queue.
+
+    @param commitment What the inbox commits to of it.
+    @param time The timestamp of the block it was posted in.
+  */
+  struct Queued {
+    bytes32 commitment;
+    uint64 time;
   }
 
   /**
@@ -113,41 +165,92 @@ contract Hub {
   );
 
   /**
-    Message `index` of `machine` was posted: its two strings, whole, and the
-    accumulator after it. The log is where a machine's history is read from,
-    whoever called and from wherever the bytes came, and the order of the logs
-    is the one order of every machine's messages.
+    Message `index` of `machine` was posted to its queue: its two strings,
+    whole, and what the inbox commits to of it. The queue's messages are
+    consumed in the order of these logs.
 
     @param machine The machine's index.
-    @param index The message's position in the machine's inbox, from zero.
-    @param accumulator The machine's inbox accumulator after the message.
+    @param index The message's position in the machine's queue, from zero.
+    @param commitment What the inbox commits to of the message.
     @param first The message's first byte string, as posted.
     @param second The message's second byte string, as posted.
   */
   event Posted (
     uint256 indexed machine,
     uint256 index,
-    bytes32 accumulator,
+    bytes32 commitment,
     bytes first,
     bytes second
   );
 
   /**
+    A run of `machine` was extended: from where it stood (`at`, `atQueue`,
+    `atBatched`), by `entries`, to `reached`, `reachedQueue` and
+    `reachedBatched`. The run starts at `from` and `fromQueue`. The log is where
+    a settled run's messages are read from: a queued entry is the queue's next
+    message, and the bytes of every other are here.
+
+    @param machine The machine's index.
+    @param from The accumulator the run starts from.
+    @param fromQueue The queue position the run starts from.
+    @param at The accumulator the run stood at before these entries.
+    @param atQueue The queue position it stood at.
+    @param atBatched Whether it held a message that was not queued.
+    @param reached The accumulator after these entries.
+    @param reachedQueue The queue position after them.
+    @param reachedBatched Whether the run now holds one that was not queued.
+    @param entries The entries, in order.
+  */
+  event Staged (
+    uint256 indexed machine,
+    bytes32 from,
+    uint256 fromQueue,
+    bytes32 at,
+    uint256 atQueue,
+    bool atBatched,
+    bytes32 reached,
+    uint256 reachedQueue,
+    bool reachedBatched,
+    Entry[] entries
+  );
+
+  /**
     A step of `machine` was settled: its configuration moved from `before` to
-    `afterwards`, its inbox consumed up to `inbox`. A machine listed twice in
-    one settlement logs once per step.
+    `afterwards`, consuming the run from the last settled accumulator and queue
+    position to `inbox`, `queue` and `batched`. A machine listed twice in one
+    settlement logs once per step.
 
     @param machine The machine's index.
     @param before The hash of the configuration settled before the step.
     @param afterwards The hash of the configuration the step settled.
     @param inbox The inbox accumulator of the messages consumed by the end of
       the step.
+    @param queue The first queued message left unconsumed.
+    @param batched Whether the run held a message that was not queued.
   */
   event Settled (
     uint256 indexed machine,
     bytes32 before,
     bytes32 afterwards,
-    bytes32 inbox
+    bytes32 inbox,
+    uint256 queue,
+    bool batched
+  );
+
+  /**
+    A verified step of `machine` did not apply, for `reason`: 1, the machine
+    stands elsewhere than `before`; 2, its run was never staged from where the
+    machine's last one ended; 3, it holds messages that were not queued while a
+    queued one has waited past the deadline.
+
+    @param machine The machine's index.
+    @param before The configuration the step starts from.
+    @param reason Why it did not apply.
+  */
+  event Skipped (
+    uint256 indexed machine,
+    bytes32 before,
+    uint256 reason
   );
 
   /**
@@ -158,6 +261,17 @@ contract Hub {
 
   /// The bytes a machine's name holds, at most.
   uint256 public constant MAX_NAME = 64;
+
+  /**
+    How long a queued message may wait before runs that hold anything else stop
+    settling for its machine.
+  */
+  uint256 public constant DEADLINE = 30 minutes;
+
+  /// The kinds of an `Entry`.
+  uint8 public constant QUEUED = 0;
+  uint8 public constant WHOLE = 1;
+  uint8 public constant WITNESSED = 2;
 
   /**
     The tags that end the hash of one machine's word and of a root's list of
@@ -201,15 +315,17 @@ contract Hub {
   /// Every machine created, by index.
   Machine[] public machines;
 
-  /**
-    Every value a machine's accumulator has held, the zero word of the empty
-    inbox among them.
-  */
+  /// Every machine's queue, by position.
   mapping (
     uint256 _machine => mapping (
-      bytes32 _accumulator => bool _held
+      uint256 _index => Queued _queued
     )
-  ) public held;
+  ) public queue;
+
+  /// The runs staged, by `runKey`.
+  mapping (
+    bytes32 _key => bool _staged
+  ) public staged;
 
   /**
     Binds the hub to `verifier_` and the join, and computes `programId` and
@@ -260,10 +376,10 @@ contract Hub {
         kind: _kind,
         configuration: _genesis,
         inbox: 0,
-        messages: 0
+        messages: 0,
+        taken: 0
       })
     );
-    held[_machine][bytes32(0)] = true;
     emit Created(_machine, _kind, _genesis, _name);
     return _machine;
   }
@@ -286,7 +402,7 @@ contract Hub {
     @param _first The message's first byte string.
     @param _second The message's second byte string.
 
-    @return _ The machine's inbox accumulator after the message.
+    @return _ What the inbox commits to of the message.
   */
   function post (
     uint256 _machine,
@@ -297,12 +413,122 @@ contract Hub {
       revert UnknownMachine();
     }
     Machine storage m = machines[_machine];
-    bytes32 _accumulator =
-      Codec.hash(m.inbox, Codec.hash(Codec.flat(_first), Codec.flat(_second)));
-    m.inbox = _accumulator;
-    held[_machine][_accumulator] = true;
-    emit Posted(_machine, m.messages++, _accumulator, _first, _second);
-    return _accumulator;
+    bytes32 _commitment = Codec.hash(Codec.flat(_first), Codec.flat(_second));
+    uint256 _index = m.messages++;
+    queue[_machine][_index] =
+      Queued({ commitment: _commitment, time: uint64(block.timestamp) });
+    emit Posted(_machine, _index, _commitment, _first, _second);
+    return _commitment;
+  }
+
+  /**
+    The key a run is recorded by: its machine, where it starts, where it has
+    reached, and whether it holds a message that was not queued.
+
+    @param _machine The machine's index.
+    @param _from The accumulator the run starts from.
+    @param _fromQueue The queue position it starts from.
+    @param _reached The accumulator it has reached.
+    @param _reachedQueue The queue position it has reached.
+    @param _batched Whether it holds a message that was not queued.
+
+    @return _ The key.
+  */
+  function runKey (
+    uint256 _machine,
+    bytes32 _from,
+    uint256 _fromQueue,
+    bytes32 _reached,
+    uint256 _reachedQueue,
+    bool _batched
+  ) public pure returns (bytes32) {
+    return keccak256(
+      abi.encode(
+        _machine, _from, _fromQueue, _reached, _reachedQueue, _batched
+      )
+    );
+  }
+
+  /**
+    Extend a run of `machine` by `entries`. The run starts at `from` and
+    `fromQueue` and stands at `at`, `atQueue`, `atBatched`: recorded before, or
+    the run of no message (`at` and `atQueue` are `from` and `fromQueue`, and
+    `atBatched` false). Anyone stages, and a run never settled changes nothing.
+
+    @param _machine The machine's index; reverts with `UnknownMachine` unless it
+      was created.
+    @param _from The accumulator the run starts from.
+    @param _fromQueue The queue position the run starts from.
+    @param _at The accumulator the run stands at.
+    @param _atQueue The queue position it stands at.
+    @param _atBatched Whether it holds a message that was not queued; reverts
+      with `UnknownRun` unless the run so far was recorded.
+    @param _entries The messages, in order; reverts with `EmptyQueue` on a
+      queued one beyond the queue, `BadEntry` on an entry of no kind or with
+      bytes its kind has none of, and `TooLong` on a stream too long.
+
+    @return _reached The accumulator the run reaches.
+    @return _reachedQueue The queue position it reaches.
+    @return _batched Whether it now holds a message that was not queued.
+  */
+  function stage (
+    uint256 _machine,
+    bytes32 _from,
+    uint256 _fromQueue,
+    bytes32 _at,
+    uint256 _atQueue,
+    bool _atBatched,
+    Entry[] calldata _entries
+  ) external returns (
+    bytes32 _reached,
+    uint256 _reachedQueue,
+    bool _batched
+  ) {
+    if (_machine >= machines.length) {
+      revert UnknownMachine();
+    }
+    bool _empty = _at == _from && _atQueue == _fromQueue && !_atBatched;
+    if (
+      !_empty &&
+      !staged[runKey(_machine, _from, _fromQueue, _at, _atQueue, _atBatched)]
+    ) {
+      revert UnknownRun();
+    }
+    (_reached, _reachedQueue, _batched) = (_at, _atQueue, _atBatched);
+    uint256 _messages = machines[_machine].messages;
+    for (uint256 i = 0; i < _entries.length; ++i) {
+      Entry calldata _entry = _entries[i];
+      bytes32 _commitment;
+      if (_entry.kind == QUEUED) {
+        if (_entry.first.length != 0 || _entry.second.length != 0) {
+          revert BadEntry();
+        }
+        if (_reachedQueue >= _messages) {
+          revert EmptyQueue();
+        }
+        _commitment = queue[_machine][_reachedQueue++].commitment;
+      } else if (_entry.kind == WHOLE) {
+        _commitment =
+          Codec.hash(Codec.flat(_entry.first), Codec.flat(_entry.second));
+        _batched = true;
+      } else if (_entry.kind == WITNESSED) {
+        if (_entry.second.length != 0) {
+          revert BadEntry();
+        }
+        _commitment = Codec.hash(Codec.flat(_entry.first), Codec.WITNESSED);
+        _batched = true;
+      } else {
+        revert BadEntry();
+      }
+      _reached = Codec.hash(_reached, _commitment);
+    }
+    staged[
+      runKey(_machine, _from, _fromQueue, _reached, _reachedQueue, _batched)
+    ] = true;
+    emit Staged(
+      _machine, _from, _fromQueue, _at, _atQueue, _atBatched, _reached,
+      _reachedQueue, _batched, _entries
+    );
   }
 
   /**
@@ -369,13 +595,13 @@ contract Hub {
   }
 
   /**
-    The public input of a root that proves `steps`, in order, each from where
-    its machine stands, and that defers `claim` on the join's bytecode. A
-    machine listed twice takes its second step from where the first left it.
+    The public input of a root that proves `steps`, in order, each from the
+    configuration it states, and that defers `claim` on the join's bytecode. It
+    reads nothing a settlement changes, so a step that does not apply changes
+    nothing that was verified.
 
     @param _steps The steps, from 1 to `MAX_STEPS` of them; reverts with
-      `StepCount`, `UnknownMachine` or `UnknownInbox` on a bad count, an
-      uncreated machine, or an accumulator the machine's inbox never held.
+      `StepCount` or `UnknownMachine` on a bad count or an uncreated machine.
     @param _claim The claim the root defers to the program opening.
 
     @return _ The public input a verification of the root must have run on.
@@ -394,21 +620,11 @@ contract Hub {
       if (_step.machine >= machines.length) {
         revert UnknownMachine();
       }
-      if (!held[_step.machine][_step.consumed]) {
-        revert UnknownInbox();
-      }
-      Machine storage m = machines[_step.machine];
-      bytes32 _before = m.configuration;
-      for (uint256 j = i; j > 0; --j) {
-        if (_steps[j - 1].machine == _step.machine) {
-          _before = _steps[j - 1].afterwards;
-          break;
-        }
-      }
       _words[i] = word(
-        m.kind,
+        machines[_step.machine].kind,
         Codec.statement(
-          domain(_step.machine), _before, _step.afterwards, _step.consumed
+          domain(_step.machine), _step.before, _step.afterwards,
+          _step.consumed
         )
       );
     }
@@ -423,20 +639,56 @@ contract Hub {
   }
 
   /**
-    Settle `steps`: move each machine to its step's configuration, all of them
-    or none. `claim` is the claim the root defers to the program opening, and
-    `link` the chunks its verification was sent in (`Verifier.openCommitted`).
-    The public input is built here, from this contract's own values, so a
-    verification of anything else is not found. A machine only ever extends the
-    accumulator it has consumed, by the commitment of each message it takes, so
-    an accumulator its inbox held means the messages consumed are the ones
-    posted, in order.
+    Why `step` would not apply now: 0 if it would.
+
+    @param _step The step.
+
+    @return _ 0, or the `reason` of `Skipped`.
+  */
+  function hindrance (
+    Step calldata _step
+  ) public view returns (uint256) {
+    Machine storage m = machines[_step.machine];
+    if (m.configuration != _step.before) {
+      return 1;
+    }
+    bool _empty =
+      _step.consumed == m.inbox && _step.queue == m.taken && !_step.batched;
+    if (
+      !_empty &&
+      !staged[
+        runKey(
+          _step.machine, m.inbox, m.taken, _step.consumed, _step.queue,
+          _step.batched
+        )
+      ]
+    ) {
+      return 2;
+    }
+    if (
+      _step.batched && _step.queue < m.messages &&
+      uint256(queue[_step.machine][_step.queue].time) + DEADLINE <
+        block.timestamp
+    ) {
+      return 3;
+    }
+    return 0;
+  }
+
+  /**
+    Settle `steps`: move each machine by each step that applies (`hindrance`),
+    and skip the rest. `claim` is the claim the root defers to the program
+    opening, and `link` the chunks its verification was sent in
+    (`Verifier.openCommitted`). The public input is built here, from the steps
+    and this contract's own values, so a verification of anything else is not
+    found. Each step was proven from its own configuration over its own run, so
+    one that applies is sound whatever became of the others.
 
     @param _steps The steps, as `publicInput` takes them.
     @param _claim The claim the root defers to the program opening.
     @param _link The chunks the verification was sent in; reverts with
       `NotVerified` unless a verification of these steps under them has
-      finished.
+      finished, and with `NothingSettled` if no step applies.
   */
   function settle (
     Step[] calldata _steps,
@@ -451,14 +703,26 @@ contract Hub {
     ) {
       revert NotVerified();
     }
+    bool _any;
     for (uint256 i = 0; i < _steps.length; ++i) {
-      Machine storage m = machines[_steps[i].machine];
+      Step calldata _step = _steps[i];
+      uint256 _reason = hindrance(_step);
+      if (_reason != 0) {
+        emit Skipped(_step.machine, _step.before, _reason);
+        continue;
+      }
+      Machine storage m = machines[_step.machine];
+      m.configuration = _step.afterwards;
+      m.inbox = _step.consumed;
+      m.taken = _step.queue;
+      _any = true;
       emit Settled(
-        _steps[i].machine, m.configuration, _steps[i].afterwards,
-        _steps[i].consumed
+        _step.machine, _step.before, _step.afterwards, _step.consumed,
+        _step.queue, _step.batched
       );
-      m.configuration = _steps[i].afterwards;
+    }
+    if (!_any) {
+      revert NothingSettled();
     }
   }
 }
-

@@ -12,10 +12,16 @@
 
   let { model }: { model: Model } = $props();
 
+  // Messages handed to the operator off the chain, waiting in its pool or taken into a run not yet settled: the chain
+  // shows none of them until a settlement carries them.
+  const offChain = (machine: number) =>
+    (hub.op?.hub.pool ?? []).filter((p) => p.machine === machine).length
+    + (hub.op?.hub.timeline ?? []).filter((e) => e.machine === machine && e.id.startsWith('0x')).length;
+  const work = (m: { index: number; unsettled: number }) => m.unsettled + offChain(m.index);
   // The operator settles machines it can prove, in the hub's order.
-  const ready = $derived(model.machines.filter((m) => m.kind && m.unsettled > 0 && !m.prover?.broken));
+  const ready = $derived(model.machines.filter((m) => m.kind && work(m) > 0 && !m.prover?.broken));
   const now = $derived(ready.slice(0, hub.op?.limits.machines ?? 16));
-  const count = $derived(now.reduce((sum, m) => sum + m.unsettled, 0));
+  const count = $derived(now.reduce((sum, m) => sum + work(m), 0));
   // How far this page's own settlement is.
   const phase = $derived(settling.phase);
   const here = $derived(settling.landing !== null);
@@ -51,7 +57,7 @@
 
   const help = $derived(
     !count ? 'One root proof covers every message posted and not yet settled, on every machine.'
-    : 'One root proof covers ' + (now.length > 4 ? plural(now.length, 'machine') : listed(now.map((m) => number(m.unsettled) + ' on machine ' + m.index)))
+    : 'One root proof covers ' + (now.length > 4 ? plural(now.length, 'machine') : listed(now.map((m) => number(work(m)) + ' on machine ' + m.index)))
       + (ready.length > now.length ? '; the other ' + plural(ready.length - now.length, 'machine') + ' wait for the next' : '') + '.');
 
   // What sending the rest may cost, and whether the account can pay.

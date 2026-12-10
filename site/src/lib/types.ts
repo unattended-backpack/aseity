@@ -29,6 +29,11 @@ export interface Settlement {
   before: Hex;
   after: Hex;
   inbox: Hex;
+  /** The first queued message it left unconsumed, and whether its run carried messages nobody posted. */
+  queue: number;
+  batched: boolean;
+  /** The messages its run consumed. */
+  messages: number;
   /** How far it took the machine, in the machine's own steps; null if the replica never stood there. */
   position: number | null;
 }
@@ -38,7 +43,14 @@ export interface Entry {
   machine: number;
   /** The app's name in the replica, or null for a machine it does not run. */
   kind: string | null;
+  /** Its place in the machine's run. */
   index: number;
+  /** What names it: `q<index>` for a message posted to the queue, its commitment for one a run carried. */
+  id: string;
+  /** Its index in the machine's queue, or null for one a run carried. */
+  queued: number | null;
+  /** Posted to the queue, or carried by a run whole or witnessed (its signature never on the chain). */
+  source: 'queued' | 'whole' | 'witnessed';
   at: At;
   accumulator: Hex;
   settled: boolean;
@@ -118,6 +130,17 @@ export interface Landing {
 
 export type Status = 'posted' | 'proving' | 'proven' | 'settling' | 'settled';
 
+/** What an operator says of its gossip network: its peers, the messages it relayed and refused, the proofs it took from peers and gave them. */
+export interface Network {
+  peers: number;
+  relayed: number;
+  refused: number;
+  fetched: number;
+  served: number;
+  /** Spans taken from peers: one node each, proving a stretch of a machine's run. */
+  spans: number;
+}
+
 export interface Operator {
   now: number;
   alarm: string | null;
@@ -125,9 +148,13 @@ export interface Operator {
   prover: { busy: string | null };
   limits: { machines: number };
   landing: Landing | null;
+  /** The gossip network the operator is on, or null for one on none. */
+  network?: Network | null;
   hub: {
     machines: { index: number; prover: Prover | null }[];
-    timeline: { machine: number; index: number; status: Status }[];
+    timeline: { machine: number; id: string; status: Status }[];
+    /** Messages handed to the operator and waiting for a settlement to carry them. */
+    pool?: { machine: number; id: string; source: string }[];
     landings: { moves: { machine: number; after: Hex }[]; stats: Stats }[];
   };
 }

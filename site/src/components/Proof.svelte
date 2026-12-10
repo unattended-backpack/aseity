@@ -8,7 +8,7 @@
 
   let { message: e }: { message: Message } = $props();
 
-  const key = $derived(proofs.key(e.machine, e.index));
+  const key = $derived(proofs.key(e.machine, e.id));
   const bytes = $derived(proofs.held.get(key));
   const none = $derived(proofs.none.get(key));
 </script>
@@ -17,12 +17,12 @@
   <p class="fact">
     <b>Proof</b>
     <span>
-      {#if bytes !== undefined}{number(bytes)} bytes, kept in this browser{' '}<button type="button" class="copy" onclick={() => proofs.save(e.machine, e.index)}>save</button>
+      {#if bytes !== undefined}{number(bytes)} bytes, kept in this browser{' '}<button type="button" class="copy" onclick={() => proofs.save(e.machine, e.id)}>save</button>
       {:else if none}{none}
       {:else if proofs.asked.has(key)}asked for
       {:else if link.phase !== 'open'}<button type="button" class="copy" onclick={setOperator}>Set Operator</button>
       {:else if e.rung !== 'proven'}not proven yet
-      {:else}<button type="button" class="copy" onclick={() => proofs.ask(e.machine, e.index)}>keep it in this browser</button>{/if}
+      {:else}<button type="button" class="copy" onclick={() => proofs.ask(e.machine, e.id)}>keep it in this browser</button>{/if}
     </span>
   </p>
 {/if}

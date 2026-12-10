@@ -13,6 +13,7 @@ coinsapp = { path = "../coinsapp" }
 shielded = { path = "../shielded" }
 shieldedapp = { path = "../shieldedapp" }
 rand = "0.9"
+replica = { path = "../replica" }
 isa = { path = "../../vendor/leanVM/crates/isa" }
 verifier = { path = "../../vendor/leanVM/crates/verifier" }
 keccak256 = { path = "../../vendor/leanVM/crates/keccak256" }

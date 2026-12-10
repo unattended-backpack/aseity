@@ -14,9 +14,13 @@
 //!
 //! A page sends:
 //! - `posted {tx}`: it sent `Hub.post` in that transaction. The operator looks at the chain now, and sends the
-//!   proof of each message that transaction posted when it has one. It proves what the chain's logs hold and
-//!   nothing a page tells it.
-//! - `proof {machine, index}`: send that message's proof.
+//!   proof of each message that transaction posted when it has one.
+//! - `submit {machine, first, second, witnessed}`: take this message into the pool, for the next settlement to
+//!   carry. The operator answers `submitted {machine, id}`, or an error if the message fails the checks a relay
+//!   makes. A witnessed message's signature never reaches the chain: the proof answers for it. Nothing binds the
+//!   operator to settle it: `Hub.post` is the path no operator can refuse.
+//! - `proof {machine, id}`: send that message's proof (`id` is `q<index>` for a queued message, or the message's
+//!   commitment).
 //! - `settle {}`: prove a root over every message not settled, and send it with its transactions.
 //! - `plan {id}`: send root `id` again, with the transactions still to send as the chain now stands.
 //!
@@ -30,8 +34,8 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::AtomicUsize;
 use tungstenite::Message as Frame;
 
-/// The protocol's version, in `hello`.
-const PROTOCOL: u64 = 1;
+/// The protocol's version, in `hello`: 2 brought `submit`, and messages named by id.
+const PROTOCOL: u64 = 2;
 /// The pages served at once.
 const MAX_CLIENTS: usize = 64;
 /// What one page may have waiting: transactions it announced, proofs it asked for.
@@ -112,33 +116,71 @@ pub fn node_of(bytes: &[u8]) -> Option<NodeProof> {
 }
 
 /// The proof kept of a message, if one is and its file is a node's. Nothing of it is checked here.
-pub fn kept_node(shared: &Shared, machine: u64, index: u64) -> Option<NodeProof> {
-    let text = std::fs::read_to_string(proof_path(shared, machine, index)).ok()?;
-    let frame: Value = serde_json::from_str(&text).ok()?;
+pub fn kept_node(shared: &Shared, machine: u64, index: &str) -> Option<NodeProof> {
+    node_in(&std::fs::read(proof_path(shared, machine, index)).ok()?)
+}
+
+/// The node in a proof's frame, as it is kept and as a peer sends it. Nothing of it is checked here.
+pub fn node_in(bytes: &[u8]) -> Option<NodeProof> {
+    let frame: Value = serde_json::from_slice(bytes).ok()?;
     node_of(&unhex(frame["node"].as_str()?).ok()?)
 }
 
 /// A proof kept turned out to be none of its message: its file is removed.
-pub fn forget(shared: &Shared, machine: u64, index: u64) {
+pub fn forget(shared: &Shared, machine: u64, index: &str) {
     let _ = std::fs::remove_file(proof_path(shared, machine, index));
 }
 
-fn proof_path(shared: &Shared, machine: u64, index: u64) -> PathBuf {
-    shared.settings.data.join("proofs").join(format!("{machine}-{index}.json"))
+/// Where a span of a machine from `before` to `after` is kept: one node proving a stretch of its run, made by
+/// joining leaves for a settlement, or taken from a peer.
+pub fn span_path(shared: &Shared, machine: u64, before: &[u8; 32], after: &[u8; 32]) -> PathBuf {
+    let name = |word: &[u8; 32]| hex(word)[2..].to_string();
+    shared.settings.data.join("spans").join(format!("{machine}-{}-{}.json", name(before), name(after)))
+}
+
+/// Keep a span, for a peer that comes to the same run to take instead of proving it.
+pub fn keep_span(shared: &Shared, machine: u64, node: &NodeProof) {
+    let hubsettle::Claim::One { ends, .. } = &node.claim else { return };
+    let frame = json!({ "type": "span", "machine": machine, "before": hex(&ends.before), "after": hex(&ends.after), "inbox": hex(&ends.inbox), "node": hex(&node_bytes(node)) });
+    let path = span_path(shared, machine, &ends.before, &ends.after);
+    let part = path.with_extension("json.part");
+    let written = std::fs::create_dir_all(path.parent().unwrap())
+        .and_then(|()| std::fs::write(&part, frame.to_string()))
+        .and_then(|()| std::fs::rename(&part, &path));
+    if let Err(error) = written {
+        say(&format!("machine {machine}: a span could not be kept: {error}"));
+    }
+}
+
+pub fn proof_path(shared: &Shared, machine: u64, id: &str) -> PathBuf {
+    // An id is `q<index>` or a commitment in hex: either is a name a file may have.
+    let name: String = id.chars().filter(char::is_ascii_alphanumeric).take(80).collect();
+    shared.settings.data.join("proofs").join(format!("{machine}-{name}.json"))
 }
 
 /// Keep a message's proof, as the frame a page is sent.
-pub fn publish(shared: &Shared, machine: u64, index: u64, node: &NodeProof) {
+pub fn publish(shared: &Shared, machine: u64, index: &str, node: &NodeProof) {
     let hubsettle::Claim::One { program, domain, ends } = &node.claim else { return };
+    let queued = index.strip_prefix('q').and_then(|n| n.parse::<u64>().ok());
     let frame = json!({
-        "type": "proof", "machine": machine, "index": index, "app": hex(program), "domain": hex(domain),
+        "type": "proof", "machine": machine, "id": index, "queued": queued, "app": hex(program), "domain": hex(domain),
         "before": hex(&ends.before), "after": hex(&ends.after), "inbox": hex(&ends.inbox),
         "node": hex(&node_bytes(node)),
     });
     let path = proof_path(shared, machine, index);
-    let written = std::fs::create_dir_all(path.parent().unwrap()).and_then(|()| std::fs::write(&path, frame.to_string()));
-    if let Err(error) = written {
-        say(&format!("machine {machine}: the proof of message {index} could not be kept: {error}"));
+    // Written whole under another name first: a peer or a page reading it meanwhile finds the old file or none.
+    let part = path.with_extension("json.part");
+    let written = std::fs::create_dir_all(path.parent().unwrap())
+        .and_then(|()| std::fs::write(&part, frame.to_string()))
+        .and_then(|()| std::fs::rename(&part, &path));
+    match written {
+        Err(error) => say(&format!("machine {machine}: the proof of message {index} could not be kept: {error}")),
+        // Peers that need this proof ask for it rather than prove the message again.
+        Ok(()) => {
+            if let Some(gossip) = &shared.gossip {
+                gossip.announce(crate::gossip::Announce::Proven { machine, id: index.to_string(), before: hex(&ends.before) });
+            }
+        }
     }
 }
 
@@ -152,8 +194,9 @@ fn plan(shared: &Shared, record: &Record) -> Result<String, String> {
     if hub_stands(&rpc, &settings.hub, record, true) {
         return Err("settled: the hub already holds what this root proves".to_string());
     }
-    if !hub_stands(&rpc, &settings.hub, record, false) {
-        return Err("stale: another settlement moved a machine first".to_string());
+    // The hub applies the steps that still start where their machines stand: a root is stale once none does.
+    if !hub_applies(&rpc, &settings.hub, record) {
+        return Err("stale: other settlements moved every machine first".to_string());
     }
     let root = settings.data.join("roots").join(&record.name);
     // What the script would have sent is written under this operator's own folder: the contracts' own is shared
@@ -213,6 +256,7 @@ fn plan(shared: &Shared, record: &Record) -> Result<String, String> {
         .map(|(k, m)| {
             json!({
                 "machine": m.machine, "before": hex(&m.before), "after": hex(&m.after), "inbox": land["inbox"][k],
+                "queue": land["queue"][k], "batched": land["batched"][k],
                 "target": m.target,
             })
         })
@@ -283,13 +327,13 @@ fn replan(shared: &Shared, id: &str) -> Result<Arc<String>, String> {
 pub fn settlement_seen(shared: &Shared) {
     let mut state = lock(shared);
     let Some(prepared) = &state.prepared else { return };
-    let at = |after: bool| {
-        prepared.record.moves.iter().all(|m| {
-            state.replica.machines.get(m.machine as usize).is_some_and(|f| f.settled == if after { m.after } else { m.before })
-        })
+    // A settlement applies the steps that still start where their machines stand: the root landed if any did.
+    let at = |m: &Move, after: bool| {
+        state.replica.machines.get(m.machine as usize).is_some_and(|f| f.settled == if after { m.after } else { m.before })
     };
-    let (landed, stands) = (at(true), at(false));
-    if !landed && stands {
+    let landed = prepared.record.moves.iter().any(|m| at(m, true));
+    let applies = prepared.record.moves.iter().any(|m| at(m, false));
+    if !landed && applies {
         return;
     }
     let record = prepared.record.clone();
@@ -305,21 +349,21 @@ pub fn settlement_seen(shared: &Shared) {
     if let Some(landing) = state.landing.as_mut().filter(|landing| landing.id.as_deref() == Some(record.name.as_str())) {
         landing.stage = if landed { Stage::Done } else { Stage::Failed };
         landing.note = if landed { "settled".to_string() } else { String::new() };
-        landing.error = (!landed).then(|| "another settlement moved a machine first".to_string());
+        landing.error = (!landed).then(|| "other settlements moved every machine first".to_string());
         landing.finished = Some(now());
     }
 }
 
-/// The machine and index of each message a transaction posted, as far as the chain has been read.
-fn posted_in(state: &State, tx: &str) -> Vec<(u64, u64)> {
+/// The machine and id of each message a transaction posted, as far as the chain has been read.
+fn posted_in(state: &State, tx: &str) -> Vec<(u64, String)> {
     let mut found = Vec::new();
     for followed in &state.replica.machines {
         match &followed.body {
             Body::Brainfuck(body) => {
-                found.extend(body.messages.iter().filter(|m| m.at.tx.eq_ignore_ascii_case(tx)).map(|m| (followed.index, m.index)));
+                found.extend(body.messages.iter().filter(|m| m.taken.at.tx.eq_ignore_ascii_case(tx)).map(|m| (followed.index, m.taken.id())));
             }
             Body::Coins(body) => {
-                found.extend(body.messages.iter().filter(|m| m.at.tx.eq_ignore_ascii_case(tx)).map(|m| (followed.index, m.index)));
+                found.extend(body.messages.iter().filter(|m| m.taken.at.tx.eq_ignore_ascii_case(tx)).map(|m| (followed.index, m.taken.id())));
             }
             Body::Skipped(_) => {}
         }
@@ -327,13 +371,16 @@ fn posted_in(state: &State, tx: &str) -> Vec<(u64, u64)> {
     found
 }
 
-/// Whether the hub is settled past a message.
-fn settled_past(state: &State, machine: u64, index: u64) -> bool {
+/// Whether the hub is settled past a message, or it is in no run and no pool.
+fn settled_past(state: &State, machine: u64, id: &str) -> bool {
     let Some(followed) = state.replica.machines.get(machine as usize) else { return true };
     let Some(position) = followed.position else { return true };
+    if state.pool.iter().any(|p| p.machine == machine && p.taken.id() == id) {
+        return false;
+    }
     match &followed.body {
-        Body::Brainfuck(body) => body.messages.iter().find(|m| m.index == index).is_none_or(|m| position >= m.start + m.steps),
-        Body::Coins(_) => position > index,
+        Body::Brainfuck(body) => body.messages.iter().find(|m| m.taken.id() == id).is_none_or(|m| position >= m.start + m.steps),
+        Body::Coins(body) => body.messages.iter().position(|m| m.taken.id() == id).is_none_or(|k| position > k as u64),
         Body::Skipped(_) => true,
     }
 }
@@ -351,15 +398,25 @@ fn status(shared: &Shared) -> String {
             "broken": progress.and_then(|p| p.broken.clone()),
         }));
         let Some(position) = followed.position else { continue };
-        let spans: Vec<(u64, u64, u64)> = match &followed.body {
-            Body::Brainfuck(body) => body.messages.iter().map(|m| (m.index, m.start, m.start + m.steps)).collect(),
-            Body::Coins(body) => body.messages.iter().map(|m| (m.index, m.index, m.index + 1)).collect(),
+        let spans: Vec<(String, Option<u64>, u64, u64)> = match &followed.body {
+            Body::Brainfuck(body) => {
+                body.messages.iter().map(|m| (m.taken.id(), m.taken.source.queued(), m.start, m.start + m.steps)).collect()
+            }
+            Body::Coins(body) => body
+                .messages
+                .iter()
+                .enumerate()
+                .map(|(k, m)| (m.taken.id(), m.taken.source.queued(), k as u64, k as u64 + 1))
+                .collect(),
             Body::Skipped(_) => Vec::new(),
         };
-        for (index, start, end) in spans.into_iter().filter(|span| span.2 > position) {
-            messages.push(json!({ "machine": followed.index, "index": index, "status": status_of(&state, followed.index, start, end) }));
+        for (id, index, start, end) in spans.into_iter().filter(|span| span.3 > position) {
+            messages.push(json!({
+                "machine": followed.index, "id": id, "queued": index, "status": status_of(&state, followed.index, start, end),
+            }));
         }
     }
+    messages.extend(state.pool.iter().map(pending_json));
     let request = state.landing.as_ref().map(|landing| {
         json!({
             "stage": landing.stage.name(), "id": landing.id, "error": landing.error, "note": landing.note,
@@ -369,6 +426,7 @@ fn status(shared: &Shared) -> String {
     json!({
         "type": "status", "head": state.head, "synced": state.synced, "busy": state.busy,
         "machines": machines, "messages": messages, "request": request,
+        "network": shared.gossip.as_ref().map(crate::gossip::Gossip::summary),
     })
     .to_string()
 }
@@ -394,7 +452,8 @@ fn client(shared: &Arc<Shared>, stream: TcpStream) {
     };
     // What this page waits for: the proofs of what it posted, the proofs it asked for, the root it asked for.
     let mut announced: HashSet<String> = HashSet::new();
-    let mut wanted: Vec<(u64, u64)> = Vec::new();
+    let mut wanted: Vec<(u64, String)> = Vec::new();
+    let mut submitted = 0usize;
     let mut wants_root = false;
     let (mut last, mut last_at) = (String::new(), Instant::now() - Duration::from_secs(1));
     loop {
@@ -410,10 +469,34 @@ fn client(shared: &Arc<Shared>, stream: TcpStream) {
                         }
                         None => out.push(error("posted", "a transaction is named by its hash")),
                     },
-                    Some("proof") => match (body["machine"].as_u64(), body["index"].as_u64()) {
-                        (Some(machine), Some(index)) if wanted.len() < MAX_WAITING => wanted.push((machine, index)),
-                        _ => out.push(error("proof", "a message is named by its machine and its index")),
-                    },
+                    Some("proof") => {
+                        let id = body["id"].as_str().map(str::to_string).or_else(|| body["index"].as_u64().map(|n| format!("q{n}")));
+                        match (body["machine"].as_u64(), id) {
+                            (Some(machine), Some(id)) if wanted.len() < MAX_WAITING => wanted.push((machine, id)),
+                            _ => out.push(error("proof", "a message is named by its machine and its id")),
+                        }
+                    }
+                    Some("submit") => {
+                        let stream = |name: &str| body[name].as_str().map(unhex).transpose().ok().flatten();
+                        let asked = (body["machine"].as_u64(), stream("first"), stream("second").or(Some(Vec::new())));
+                        match asked {
+                            _ if submitted >= MAX_WAITING => out.push(error("submit", "this page has handed over enough messages")),
+                            (Some(machine), Some(first), Some(second)) => {
+                                let witnessed = body["witnessed"].as_bool().unwrap_or(false);
+                                match submit(shared, machine, &first, &second, witnessed) {
+                                    Ok(id) => {
+                                        submitted += 1;
+                                        out.push(Frame::Text(json!({ "type": "submitted", "machine": machine, "id": id }).to_string()));
+                                        if wanted.len() < MAX_WAITING {
+                                            wanted.push((machine, id));
+                                        }
+                                    }
+                                    Err(message) => out.push(error("submit", &message)),
+                                }
+                            }
+                            _ => out.push(error("submit", "a message is its machine and its streams, in hex")),
+                        }
+                    }
                     Some("settle") => match ask(shared) {
                         Ok(_) => wants_root = true,
                         // One is under way, asked for by this page or another: its root is this page's too.
@@ -437,17 +520,17 @@ fn client(shared: &Arc<Shared>, stream: TcpStream) {
             // The messages a transaction this page announced has posted, once the chain shows them.
             announced.retain(|tx| {
                 let found = posted_in(&state, tx);
-                wanted.extend(found.iter().copied());
+                wanted.extend(found.iter().cloned());
                 found.is_empty()
             });
             // A proof kept is sent. One that will never be kept (its message was settled before it was proven
             // here, or is no message) is said to be none.
-            wanted.retain(|(machine, index)| match std::fs::read_to_string(proof_path(shared, *machine, *index)) {
+            wanted.retain(|(machine, index)| match std::fs::read_to_string(proof_path(shared, *machine, index)) {
                 Ok(frame) => {
                     out.push(Frame::Text(frame));
                     false
                 }
-                Err(_) if settled_past(&state, *machine, *index) => {
+                Err(_) if settled_past(&state, *machine, index) => {
                     out.push(Frame::Text(
                         json!({ "type": "error", "about": "proof", "machine": machine, "index": index, "message": "this operator keeps no proof of that message" }).to_string(),
                     ));

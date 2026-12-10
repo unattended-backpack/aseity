@@ -8,10 +8,10 @@ const machine = (index: number, kind: string | null, app: string, name = 'Machin
   settled: { configuration: '0x', position: 0 }, tip: null, alarm: null,
 });
 const message = (machine: number, kind: string | null, index: number, block: number, settled: boolean) => ({
-  machine, kind, index, at: { block, tx: '0xp' + block }, accumulator: '0xacc' + index, settled,
+  machine, kind, index, id: 'q' + index, queued: index, source: 'queued' as const, at: { block, tx: '0xp' + block }, accumulator: '0xacc' + index, settled,
 });
-const settlement = (machine: number, block: number, position: number | null, inbox = '0x') => ({
-  machine, at: { block, tx: '0xs' + block }, before: '0x', after: '0xafter' + machine, inbox, position,
+const settlement = (machine: number, block: number, position: number | null, queue = 0) => ({
+  machine, at: { block, tx: '0xs' + block }, before: '0x', after: '0xafter' + machine, inbox: '0x', queue, batched: false, messages: 0, position,
 });
 const sources = (more: Partial<Sources> = {}): Sources => ({
   cfg: { chain: 1, hub: '0x', rpc: '', from: 0, apps: { brainfuck: '0xbf', coins: '0xc0' }, operator: true },
@@ -34,7 +34,7 @@ test("the operator's word moves a message up to proven, and no further", () => {
   const s = sources();
   s.state.machines = [machine(0, 'coins', '0xc0')];
   s.state.timeline = [0, 1, 2, 3].map((i) => message(0, 'coins', i, 10 + i, false));
-  const timeline = (['posted', 'proving', 'proven', 'settling'] as const).map((status, index) => ({ machine: 0, index, status }));
+  const timeline = (['posted', 'proving', 'proven', 'settling'] as const).map((status, index) => ({ machine: 0, id: 'q' + index, status }));
   s.op = { hub: { timeline, landings: [], machines: [] } } as unknown as Sources['op'];
   const { all } = survey(s);
   assert.deepEqual(all.map((e) => e.rung), ['posted', 'posted', 'proven', 'proven']);
@@ -50,11 +50,11 @@ test('one root that settles several machines is one settlement', () => {
   assert.deepEqual(settlements[0].moves.map((v) => v.machine), [0, 1]);
 });
 
-test('a machine not followed: its messages are the raw ones, settled by the inbox a settlement names', () => {
+test('a machine not followed: its messages are the raw ones, settled as far into the queue as a settlement says', () => {
   const raw = [0, 1, 2].map((i) => ({ ...message(0, null, i, 10 + i, false), kind: null, first: '0x', second: '0x' }) as RawEntry);
   const s = sources({ raw: new Map([[0, raw]]) });
   s.state.machines = [machine(0, null, '0xelse', 'Mystery'), machine(1, null, '0xbf', 'Brainfuck')];
-  s.state.settlements = [settlement(0, 30, null, '0xacc1')];
+  s.state.settlements = [settlement(0, 30, null, 2)];
   const model = survey(s);
   assert.deepEqual(model.all.map((e) => [e.settled, e.rung]), [[true, 'finalized'], [true, 'finalized'], [false, 'posted']]);
   // Each is called what its creator named it in the Created log, followed or not.
@@ -79,5 +79,5 @@ test('a Posted log', () => {
   // index, accumulator, and where each of the two strings starts; then each string's length and its bytes, padded.
   const data = '0x' + word(7) + 'ab'.repeat(32) + word(128) + word(192) + word(3) + '616263'.padEnd(64, '0') + word(0);
   const e = posted({ topics: ['0x', '0x' + word(5)], data, blockNumber: '0x10', transactionHash: '0xdead' });
-  assert.deepEqual(e, { machine: 5, kind: null, index: 7, accumulator: '0x' + 'ab'.repeat(32), first: '0x616263', second: '0x', at: { block: 16, tx: '0xdead' }, settled: false });
+  assert.deepEqual(e, { machine: 5, kind: null, index: 7, id: 'q7', queued: 7, source: 'queued', accumulator: '0x' + 'ab'.repeat(32), first: '0x616263', second: '0x', at: { block: 16, tx: '0xdead' }, settled: false });
 });

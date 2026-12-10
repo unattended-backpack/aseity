@@ -133,7 +133,7 @@ class Link {
         const frame: Frame = JSON.parse(String(event.data));
         if (frame.type === 'hello') {
           const hello = readHello(frame);
-          if (hello.protocol !== 1) refused = 'That operator speaks another version of the protocol.';
+          if (hello.protocol !== 2) refused = 'That operator speaks another version of the protocol.';
           else if (hello.chain !== cfg.chain || hello.hub !== cfg.hub.toLowerCase()) refused = 'That operator works for another hub, ' + short(hello.hub) + ' on chain ' + hello.chain + '.';
           if (refused) return socket.close();
           this.hello = hello;

@@ -40,10 +40,13 @@
 //! and nothing else. A skip needs no secret. An observer applies a message that applies and skips one that does not;
 //! a settled step that skipped a message that applies shows it in its configuration.
 
-use coins::{Tree, accumulate, cell, hash};
+use coins::{accumulate, cell, hash};
 use std::collections::BTreeMap;
 
-pub use coins::{DEPTH, Word, ZERO};
+pub use coins::{Word, ZERO};
+
+/// The depth of the commitment tree.
+pub const DEPTH: usize = 32;
 
 /// What a mint makes.
 pub const MINT: u32 = 100;
@@ -363,6 +366,55 @@ impl Transaction {
             .map_err(Invalid::Refused)
     }
 }
+
+/// The commitment tree: [`DEPTH`] levels over leaves that are zero until written, leaf `i` the `i`-th commitment.
+#[derive(Clone)]
+pub struct Tree {
+    /// The nodes that are not an empty subtree's, by height and index.
+    nodes: BTreeMap<(u8, u32), Word>,
+    /// The root of an empty subtree of each height.
+    empty: [Word; DEPTH + 1],
+}
+
+impl Default for Tree {
+    fn default() -> Self {
+        let mut empty = [ZERO; DEPTH + 1];
+        for height in 0..DEPTH {
+            empty[height + 1] = hash(&empty[height], &empty[height]);
+        }
+        Self { nodes: BTreeMap::new(), empty }
+    }
+}
+
+impl Tree {
+    fn node(&self, height: usize, index: u32) -> Word {
+        self.nodes.get(&(height as u8, index)).copied().unwrap_or(self.empty[height])
+    }
+
+    pub fn root(&self) -> Word {
+        self.node(DEPTH, 0)
+    }
+
+    pub fn leaf(&self, slot: u32) -> Word {
+        self.node(0, slot)
+    }
+
+    /// The siblings on a slot's way to the root, the lowest first.
+    pub fn path(&self, slot: u32) -> [Word; DEPTH] {
+        std::array::from_fn(|height| self.node(height, (slot >> height) ^ 1))
+    }
+
+    pub fn set(&mut self, slot: u32, leaf: Word) {
+        self.nodes.insert((0, slot), leaf);
+        let mut index = slot;
+        for height in 0..DEPTH {
+            index >>= 1;
+            let parent = hash(&self.node(height, 2 * index), &self.node(height, 2 * index + 1));
+            self.nodes.insert(((height + 1) as u8, index), parent);
+        }
+    }
+}
+
 
 #[cfg(test)]
 mod tests {
