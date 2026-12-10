@@ -2,9 +2,11 @@
 //
 // `node scripts/gossip_check.cjs net <state file> <page A> <page B> <page C>`: three operators find each other
 // through A alone; a message handed to one reaches the pools of the others; a badly signed one is refused. A and
-// B, asked at once, prove the same root; C's root, asked first and carrying less, lands first, and A and B put
-// back in their pools what their runs carried; A and C, asked at once, prove one root again, and every operator
-// follows it. A settled transfer handed over again is taken. Then two more messages are posted and proven by all
+// B, asked at once, prove the same root; C's root, asked first and carrying less, lands first, and A and B keep
+// after it what their runs carried; A and C, asked at once, prove one root again, and every operator
+// follows it. A root that lands while another operator
+// proves leaves that operator's run in place, and its root lands the rest. A settled transfer handed over again is
+// taken. Then two more messages are posted and proven by all
 // three, and the proof of one is spoiled in every operator's files (PROOF_DIRS) for the late operator to be sent.
 //
 // `node scripts/gossip_check.cjs late <state file> <page A> <page B> <page C> <page D>`: D, started late, finds
@@ -175,19 +177,20 @@ class Operator {
     const told = await until("A to hear B's run", async () => (await A.state()).gossip.runs.find((r) => r.peer === peerOf.B && r.machine === cs), 30);
     check(told.count === 3, `A heard B announce its run: ${told.count} messages from ${told.settled.slice(0, 10)}`);
 
-    // C's root lands first: it carried the mint alone. A and B lose the race; the two messages their runs carried
-    // go back to their pools, to be ordered again from where the machine now stands.
+    // C's root lands first: it carried the mint alone, which is where A's and B's runs began: they keep the two
+    // they carried after it, sorted by hash(T, commitment) for T the configuration after the mint, as C sorts its
+    // own when it next seals. Each operator holds the two, in its pool or its run, and nothing else.
     const first = await rootC;
     for (const tx of first.transactions) await sendTx(tx);
     const stepC = first.steps.find((s) => s.machine === cs);
     check(stepC && !stepC.batched && (await held(cs)) === stepC.after, "C's root, the queued mint alone, lands first");
-    await Promise.all(ops.map((op) => until(`${op.name} to hold the two in its pool again`, async () => {
+    await Promise.all(ops.map((op) => until(`${op.name} to hold the two, and nothing else`, async () => {
       const s = await op.state();
-      return s.hub.pool.length === 2 && s.hub.unsettled === 0;
+      return s.hub.pool.length + s.hub.unsettled === 2;
     }, 60)));
-    check(true, "A, B and C each hold the two in their pools again, with nothing else unsettled");
+    check(true, "A, B and C each hold the two, in a pool or a run, with nothing else unsettled");
 
-    // A and C are asked at once: A's two came back from its run, C's never left its pool. One root still.
+    // A and C are asked at once: A's two stayed in its run, C's never left its pool. One root still.
     const [again, root] = await Promise.all([A.settle(), C.settle()]);
     check(again.id === root.id, `A and C, asked at once after the race, prove the same root: ${root.id}`);
     const step = root.steps.find((s) => s.machine === cs);
@@ -202,8 +205,10 @@ class Operator {
     check(JSON.stringify(values(r, bob)) === "[25,100]" && JSON.stringify(values(r, alice)) === "[75]",
       `a reader of the chain alone: Bob ${values(r, bob)}, Alice ${values(r, alice)}`);
 
-    // A race that lands while the loser is still proving: C's next root is made ready and all of it sent but its
-    // settle; A is asked, with a message handed over meanwhile; C's settle lands at once.
+    // A race that lands while the other is still proving: C's next root is made ready and all of it sent but its
+    // settle; A is asked, with a message handed over meanwhile; C's settle lands at once. C consumed the start of
+    // A's run, so A keeps its run and its landing: the leaf C settled is dropped, and A's root lands the rest from
+    // where C left the machine.
     const salt = () => crypto.getRandomValues(new Uint8Array(16));
     await post(cs, W.mintMessage(alice, salt()), new Uint8Array(0));
     for (const op of ops) await until(`${op.name} to see the new mint`, async () => (await op.state()).hub.unsettled === 1, 60);
@@ -211,20 +216,15 @@ class Operator {
     for (const tx of rootC3.transactions.slice(0, -1)) await sendTx(tx);
     const meanwhile = await B.hand(cs, W.mintMessage(bob, salt()), new Uint8Array(0), false);
     await Promise.all([pooled(A, meanwhile.id), pooled(C, meanwhile.id)]);
-    A.say({ type: "settle" });
+    const rootA3 = A.settle();
     await until("A to take the message into its run", async () => (await A.state()).hub.pool.length === 0, 30);
     await sendTx(rootC3.transactions[rootC3.transactions.length - 1]);
-    const ended = await until("A's landing to end", async () => {
-      const s = await A.state();
-      return s.landing && !["leaves", "closing", "planning"].includes(s.landing.stage) && s.hub.pool.some((p) => p.id === meanwhile.id) && s;
-    }, 300);
-    check(true, `a settlement that lands while A is proving ends A's landing (${ended.landing.stage}: ${ended.landing.error ?? "no error"}) and puts its message back in the pool`);
-    // Each has read the block C's root landed in before it is asked: one asked first would build its run on the
-    // configuration before it, and that landing would end when the settlement is read.
-    for (const op of ops) await until(`${op.name} to see C's root land`, async () => (await op.state()).hub.unsettled === 0, 60);
-    const [againA, againC] = await Promise.all([A.settle(), C.settle()]);
-    check(againA.id === againC.id, `A and C, asked at once after it, prove the same root: ${againC.id}`);
-    for (const tx of againC.transactions) await sendTx(tx);
+    const stepC3 = rootC3.steps.find((st) => st.machine === cs);
+    const rest = await rootA3;
+    const stepA3 = rest.steps.find((st) => st.machine === cs);
+    check(stepA3 && stepA3.before === stepC3.after,
+      `a settlement that lands while A is proving leaves A's run and landing in place: A's root starts where C's ended`);
+    for (const tx of rest.transactions) await sendTx(tx);
     await settledAll("the settlement after the second race");
     check(true, "every operator follows it, its pool empty, no alarm");
 

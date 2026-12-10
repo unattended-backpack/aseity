@@ -40,8 +40,8 @@ export class Note {
   }
 
   /**
-   * Hand a message to the operator, off the chain: it waits in the operator's pool for the next settlement, which carries
-   * it. A witnessed one's signature never reaches the chain; the proof answers for it. Nothing binds the operator to it:
+   * Hand a message to the operator, off the chain: the operator seals it into its machine's run within seconds, and a
+   * settlement carries it to the chain later. A witnessed one's signature never reaches the chain; the proof answers for it. Nothing binds the operator to it:
    * posting is the path no operator can refuse.
    */
   async hand(machine: number, make: () => Streams | Promise<Streams>, witnessed: boolean) {

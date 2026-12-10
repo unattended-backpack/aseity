@@ -3,11 +3,13 @@
 // this script, standing in for a page and its account, asks for each settlement and sends it.
 //
 // Alice and Bob keep their wallets apart, as two computers would: Alice reads operator A and Bob operator B, and
-// each knows the other by an address alone. Alice's mint, handed to A, reaches B as an offer B asks for (a
-// transaction's proof is more than a gossip message carries), and B settles it. Alice pays Bob's address and hands
-// the payment to both operators; a copy of her wallet that does not know of it spends the same note again, and the
-// settlement drops one and still lands. Bob finds his note by opening the ciphertexts in the run. A restarts with a
-// mint in its pool. At the end both operators' machines are what the wallets rebuild, and the hub holds it.
+// each knows the other by an address alone. The operators seal what they are handed into the machine's run every
+// few seconds, so no one waits for a settlement to spend: Alice mints (handed to A, reaching B as an offer B asks
+// for, a proof being more than gossip carries), pays Bob's address, and Bob pays her back out of that unsettled
+// note, all before anything reaches the chain. One settlement then lands the three, the other operator keeps its
+// run, and her payment handed over again is refused at the door: its note is spent. A restarts with a sealed
+// transaction no settlement has taken in, and its run comes back as it was. At the end both operators' machines are
+// what the wallets rebuild, and the hub holds it.
 //
 //   node scripts/shielded_check.cjs http://127.0.0.1:<A> http://127.0.0.1:<B>      (make test-shielded-operator)
 //
@@ -123,50 +125,66 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   check(wallet("alice", A, "key", "alice").ok && wallet("bob", B, "key", "bob").ok, "two wallets made, on two computers");
   const addresses = { alice: path.join(dirs.alice, "alice.address"), bob: path.join(dirs.bob, "bob.address") };
   check(fs.readFileSync(addresses.bob, "utf8").trim().length === 4 + 2 * (32 + 1184), "an address is the owner and an ML-KEM-768 key");
+  const tip = async (base) => (await state(base)).hub.machines[m].tip;
+  const runs = async (count) => {
+    const [a, b] = [await tip(A), await tip(B)];
+    return a.transactions === count && b.transactions === count && a.configuration === b.configuration;
+  };
 
-  // Alice's mint, handed to A alone, reaches B as an offer B asks for; B settles it.
+  // Alice's mint, handed to A alone, is in both operators' runs within seconds: B asks A for what A offered.
   check(wallet("alice", A, "mint", "alice").ok, "Alice's mint proven and handed to A");
-  check(await until(async () => (await pool(B, m)).length === 1, 60), "B takes it from A by asking for what A offered: its proof is more than gossip carries");
+  check(await until(() => runs(1), 60), "within seconds the mint is in A's run and in B's, which are one run: B took it from A's offer");
   check((await state(B)).gossip.offers_taken >= 1, "B counts an offer taken");
-  await settle("the mint, settled by B", B);
-  check(spendable(wallet("alice", A, "balance", "alice").out) === 100, "Alice holds 100 once it settles");
+  check((await pool(A, m)).length === 0 && (await pool(B, m)).length === 0, "no pool holds it: it is sealed");
+  check(spendable(wallet("alice", A, "balance", "alice").out) === 100, "Alice can spend her 100 at once, with nothing settled");
 
-  // Alice pays Bob's address, handing the payment to both operators; a copy of her wallet spends the note again.
+  // Alice pays Bob's address, handed to both; Bob pays her back out of that note; nothing is settled yet.
   const kept = path.join(dirs.alice, "alice.json");
-  const before = fs.readFileSync(kept);
   const pay = wallet("alice", `${A},${B}`, "send", "alice", addresses.bob, "30");
+  const payment = JSON.parse(fs.readFileSync(kept, "utf8")).pending.find((p) => /payment of 30/.test(p.what));
   check(pay.ok && pay.out.includes(`handed to ${A}, ${B}`), "Alice pays Bob's address 30, handed to both operators");
-  check(!wallet("alice", A, "send", "alice", addresses.bob, "10").ok, "her wallet refuses to spend the note again while its payment waits");
-  fs.writeFileSync(kept, before);
-  check(wallet("alice", A, "send", "alice", addresses.bob, "40").ok, "a copy of her wallet that knows nothing of it spends the same note again");
-  check(await until(async () => (await pool(A, m)).length === 2, 30), "both payments wait in A's pool");
-  await settle("the payment, settled by A", A);
-  const tip = (await state(A)).hub.machines[m].tip;
-  check(tip.transactions === 2 && tip.spent === 4 && tip.notes === 4, `one payment applied, the other dropped: ${tip.transactions} transactions, ${tip.spent} nullifiers`);
-  check(await until(async () => (await pool(A, m)).length === 0 && (await pool(B, m)).length === 0, 30), "both pools are empty");
-  // Which lands is the operators' order of their pools: either may. Bob finds his note by opening it.
-  const paid = spendable(wallet("bob", B, "balance", "bob").out);
-  check(paid === 30 || paid === 40, `Bob finds the ${paid} that landed in the run, sealed to his key, on his own computer`);
+  check(await until(() => runs(2), 30), "the payment is in both runs");
+  check(spendable(wallet("bob", B, "balance", "bob").out) === 30, "Bob finds his 30 in the run, sealed to his key, on his own computer, before any settlement");
+  check(wallet("bob", `${B},${A}`, "send", "bob", addresses.alice, "10").ok, "Bob pays Alice 10 out of that unsettled note");
+  check(await until(() => runs(3), 30), "his payment is in both runs");
   const alice = wallet("alice", A, "balance", "alice").out;
-  check(spendable(alice) === 100 - paid, `Alice holds her change, ${100 - paid}`);
-  check(paid === 40 || /was dropped/.test(alice), "her wallet tells her of the payment that never will land");
+  check(spendable(alice) === 80 && /not yet settled/.test(alice), "Alice holds 80 (her change and Bob's 10), in the run and not yet settled");
+  check((await held(m)) !== (await tip(A)).configuration, "the hub holds none of it yet");
 
-  // A restarts with Bob's mint in its pool.
+  // One settlement lands the three; A, which did not ask for it, keeps its run.
+  await settle("three transactions, settled by B", B);
+  const landed = await tip(B);
+  check(landed.transactions === 3 && landed.spent === 6 && (await held(m)) === landed.configuration, "the hub holds the three transactions, landed at once");
+  check(await until(async () => (await tip(A)).configuration === landed.configuration, 30), "A's run is the one B settled");
+  check(spendable(wallet("alice", A, "balance", "alice").out) === 80 && spendable(wallet("bob", B, "balance", "bob").out) === 20, "Alice holds 80, Bob 20, settled");
+  const replay = await fetch(A + "/api/submit", {
+    method: "POST", headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ machine: m, first: payment.first, second: payment.second, witnessed: true }),
+  });
+  const refusal = await replay.json();
+  check(replay.status === 400 && /does not apply/.test(refusal.error ?? ""), `her settled payment handed over again is refused at the door: ${refusal.error}`);
+
+  // A restarts with Bob's mint sealed into its run and not settled: the run comes back as it was.
   check(wallet("bob", A, "mint", "bob").ok, "Bob mints, handed to A");
+  check(await until(() => runs(4), 60), "his mint is in both runs");
+  const sealed = (await tip(A)).configuration;
   if (process.env.RESTART) {
     execSync(process.env.RESTART, { stdio: "inherit" });
-    check(await until(async () => (await pool(A, m)).length === 1, 30), "after a restart A's pool still holds Bob's mint, its proof with it");
+    const back = await until(async () => (await tip(A)).configuration === sealed, 60);
+    check(back, "after a restart A's run holds his mint again, in its place: the roots past the settlement are as they were");
+    if (!back) {
+      console.log(JSON.stringify({ tip: await tip(A), pool: await pool(A, m) }));
+      if (process.env.A_LOG) console.log(execSync(`tail -40 ${process.env.A_LOG}`, { encoding: "utf8" }));
+    }
   }
-  // B holds it too, by A's offer or by A's pool answer when they meet again; resubmitting to B finds it held.
-  check(await until(async () => (await pool(B, m)).length === 1, 60), "B holds Bob's mint as well");
-  const again = wallet("bob", B, "resubmit", "bob");
-  check(again.ok && again.out.includes(`held by ${B}`), "a resubmission to B finds it held");
-  await settle("Bob's mint, settled by A", A);
-  check(spendable(wallet("bob", B, "balance", "bob").out) === 100 + paid, `Bob holds ${100 + paid}`);
-  check(wallet("bob", B, "send", "bob", addresses.alice, "125").ok, "Bob pays Alice's address 125, from two notes");
-  await settle("Bob's payment, settled by B", B);
-  check(spendable(wallet("alice", A, "balance", "alice").out) === 225 - paid, `Alice holds ${225 - paid}`);
+  const resent = wallet("bob", B, "resubmit", "bob");
+  check(resent.ok && /no transaction waiting|held by/.test(resent.out), "a resubmission finds nothing waiting, or finds it held");
+  check(spendable(wallet("bob", B, "balance", "bob").out) === 120, "Bob can spend 120 at once");
+  check(wallet("bob", B, "send", "bob", addresses.alice, "110").ok, "Bob pays Alice's address 110, from two notes, one of them not settled");
+  check(await until(() => runs(5), 30), "his payment is in both runs");
+  await settle("Bob's mint and payment, settled by A", A);
+  check(spendable(wallet("alice", A, "balance", "alice").out) === 190 && spendable(wallet("bob", B, "balance", "bob").out) === 10, "Alice holds 190, Bob 10");
   check(wallet("alice", A, "status").ok && wallet("bob", B, "status").ok, "each wallet's rebuilt machine is its operator's");
-  check((await held(m)) === (await state(A)).hub.machines[m].tip.configuration, "the hub holds the machine's tip");
+  check((await held(m)) === (await tip(A)).configuration && (await held(m)) === (await tip(B)).configuration, "the hub holds both operators' tip");
   process.exit(failed ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

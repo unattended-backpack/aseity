@@ -48,9 +48,10 @@ make wallet CMD="send alice bob 30"
 make wallet CMD="balance bob"
 make wallet CMD="status"</pre>
     <p class="note">
-      A mint waits in the pool until a settlement takes it in; settle it here, then spend it. A wallet is a file in <code>artifacts/shielded-wallets</code> holding its spending key; beside it, <code>bob.address</code> holds the
-      address to give a payer, and <code>send</code> takes a wallet's name, an address, or an address file. A payee on another computer runs the same wallet against an operator it can reach, and finds the note in the run once it settles. Name several operators, comma-separated, and each transaction goes to
-      all of them; <code>resubmit</code> hands over again whatever no settlement has taken in.
+      The operator seals what it is handed into the machine's run every few seconds, and proves its leaf there: a note can be spent as soon as it is in the run, long before any settlement. A settlement, asked for here
+      whenever enough has gathered to be worth its gas, lands the whole run on the chain at once. A wallet is a file in <code>artifacts/shielded-wallets</code> holding its spending key; beside it, <code>bob.address</code> holds the
+      address to give a payer, and <code>send</code> takes a wallet's name, an address, or an address file. A payee on another computer runs the same wallet against an operator it can reach, and finds the note in the run within seconds. Name several operators, comma-separated, and each transaction goes to
+      all of them; <code>resubmit</code> hands over again whatever no run holds, and makes again a transaction anchored to a root that a settlement of another operator's run left behind.
     </p>
   </section>
   <Settle {model} />
