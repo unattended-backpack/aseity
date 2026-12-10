@@ -178,11 +178,16 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
     }
   }
   const resent = wallet("bob", B, "resubmit", "bob");
-  check(resent.ok && /no transaction waiting|held by/.test(resent.out), "a resubmission finds nothing waiting, or finds it held");
+  check(resent.ok && /held by/.test(resent.out), "Bob's wallet still keeps his sealed mint, and a resubmission finds it held");
+  check(/kept here until a settlement/.test(wallet("bob", B, "balance", "bob").out), "his wallet says it keeps the mint until a settlement takes it in");
   check(spendable(wallet("bob", B, "balance", "bob").out) === 120, "Bob can spend 120 at once");
   check(wallet("bob", B, "send", "bob", addresses.alice, "110").ok, "Bob pays Alice's address 110, from two notes, one of them not settled");
   check(await until(() => runs(5), 30), "his payment is in both runs");
   await settle("Bob's mint and payment, settled by A", A);
+  const bobKept = JSON.parse(fs.readFileSync(path.join(dirs.bob, "bob.json"), "utf8")).pending;
+  wallet("bob", B, "balance", "bob");
+  const bobAfter = JSON.parse(fs.readFileSync(path.join(dirs.bob, "bob.json"), "utf8")).pending;
+  check(bobKept.length === 2 && bobAfter.length === 0, `his wallet kept both transactions until the settlement (${bobKept.length}), and lets them go once it lands (${bobAfter.length})`);
   check(spendable(wallet("alice", A, "balance", "alice").out) === 190 && spendable(wallet("bob", B, "balance", "bob").out) === 10, "Alice holds 190, Bob 10");
   check(wallet("alice", A, "status").ok && wallet("bob", B, "status").ok, "each wallet's rebuilt machine is its operator's");
   check((await held(m)) === (await tip(A)).configuration && (await held(m)) === (await tip(B)).configuration, "the hub holds both operators' tip");

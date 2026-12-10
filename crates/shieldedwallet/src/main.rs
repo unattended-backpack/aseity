@@ -234,7 +234,8 @@ fn hand_over(machine: u64, first: &str, second: &str) -> Vec<String> {
 
 // ---------------------------------------------------------------- wallets
 
-/// A transaction this wallet handed over that no run held when it last looked.
+/// A transaction this wallet handed over that no settlement has taken in when it last looked. It is kept, its
+/// proof with it, until one has: an operator that loses its unsettled run cannot lose it.
 struct Pending {
     id: String,
     nullifiers: [Word; 2],
@@ -341,16 +342,19 @@ impl Wallet {
         }
     }
 
-    /// Settle the account of the transactions handed over: one the run holds is done; one whose nullifier the run
-    /// holds, and not the transaction, will never be (another transaction spent its note first). One anchored to a
-    /// root the run no longer has (a settlement took in another operator's run) is kept, to be made again by
-    /// `resubmit`. Returns what each came to.
+    /// Settle the account of the transactions handed over: one a settlement took in is done; one the run holds
+    /// unsettled is kept, in case the operator loses its run; one whose nullifier the run holds, and not the
+    /// transaction, will never be (another transaction spent its note first). One anchored to a root the run no
+    /// longer has (a settlement took in another operator's run) is kept, to be made again by `resubmit`. Returns
+    /// what each came to.
     fn reckon(&mut self, machine: &Machine) -> Vec<String> {
         let mut said = Vec::new();
         self.pending.retain(|p| {
-            let in_run = machine.run.iter().any(|c| message_id(c) == p.id);
-            if in_run {
+            if machine.settles(&p.id) {
                 return false;
+            }
+            if machine.holds(&p.id) {
+                return true;
             }
             if p.nullifiers.iter().any(|nf| machine.ledger.nullifiers.contains(nf)) {
                 said.push(format!("{} was dropped: another transaction spent a note of it first", p.what));
@@ -365,6 +369,18 @@ impl Wallet {
             true
         });
         said
+    }
+}
+
+impl Machine {
+    /// Whether the run holds message `id`, settled or not.
+    fn holds(&self, id: &str) -> bool {
+        self.run.iter().any(|c| message_id(c) == id)
+    }
+
+    /// Whether a settlement took message `id` in: the settled messages come first in the run.
+    fn settles(&self, id: &str) -> bool {
+        self.run[..self.settled.min(self.run.len())].iter().any(|c| message_id(c) == id)
     }
 }
 
@@ -489,7 +505,7 @@ fn send(from: &str, to: &str, amount: u32) {
         spendable.sort_by_key(|f| std::cmp::Reverse(f.note.value));
         spendable.truncate(2);
         let held: u64 = spendable.iter().map(|f| u64::from(f.note.value)).sum();
-        let entering = sender.pending.iter().any(|p| !stale(&machine, p));
+        let entering = sender.pending.iter().any(|p| !machine.holds(&p.id) && !stale(&machine, p));
         if held >= u64::from(amount) || !entering || waited.elapsed() > std::time::Duration::from_secs(20) {
             break (sender, machine, found, spendable, held);
         }
@@ -563,7 +579,11 @@ fn balance(name: &str) {
         println!("  {:>6}  {line}", found.note.value);
     }
     for pending in &wallet.pending {
-        println!("  waiting to enter the run: {}", pending.what);
+        if machine.holds(&pending.id) {
+            println!("  in the run, kept here until a settlement takes it in: {}", pending.what);
+        } else {
+            println!("  waiting to enter the run: {}", pending.what);
+        }
     }
     println!("spendable {spendable}");
 }
