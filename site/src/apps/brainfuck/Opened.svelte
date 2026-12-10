@@ -7,7 +7,7 @@
 
   let { message: e }: { message: Message<Program> } = $props();
 
-  const all = $derived(hub.whole(e.machine, e.index));
+  const all = $derived(hub.whole(e.machine, e.id));
 </script>
 
 <Fact label={'Program, ' + plural(e.program_len, 'byte')} value={!e.program_len ? 'none' : all ? text(all.first) : clipped(e.program, e.program_len)} />

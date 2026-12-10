@@ -35,7 +35,7 @@ impl Replica {
         })))
     }
 
-    /// The topics to filter the hub's logs by, as a JSON array of three: `Created`, `Posted`, `Settled`.
+    /// The hub's event topics, as a JSON array of five: `Created`, `Posted`, `Settled`, `Staged`, `Skipped`.
     pub fn topics(&self) -> String {
         serde_json::to_string(&self.0.topics().map(|topic| replica::hex(&topic))).unwrap()
     }
@@ -68,9 +68,10 @@ impl Replica {
         self.0.state().to_string()
     }
 
-    /// One message whole, as JSON text (`first`, `second`, and a program's `output`), or nothing.
-    pub fn message(&self, machine: u32, index: u32) -> Option<String> {
-        self.0.message(machine.into(), index.into()).map(|value| value.to_string())
+    /// One message whole, as JSON text (`first`, `second`, and a program's `output`), or nothing. `id` is
+    /// `q<index>` for a queued message, or a carried message's commitment.
+    pub fn message(&self, machine: u32, id: &str) -> Option<String> {
+        self.0.message(machine.into(), id).map(|value| value.to_string())
     }
 
     /// Where a machine settles, as hex: what a transfer on it is signed for.
@@ -78,7 +79,7 @@ impl Replica {
         self.0.machines.get(machine as usize).map(|followed| replica::hex(&followed.domain))
     }
 
-    /// The coins a key holds on a machine, as JSON text: an array of `[slot, value]`.
+    /// The coins a key holds on a machine, as JSON text: an array of `[id, value]`, the id hex.
     pub fn owned(&self, machine: u32, owner: &[u8]) -> Result<String, JsError> {
         Ok(serde_json::to_string(&self.0.owned(machine.into(), &key(owner, "a key")?)).unwrap())
     }
@@ -90,10 +91,19 @@ pub fn public_key(secret: &[u8]) -> Result<Vec<u8>, JsError> {
     Ok(coins::public_key(&key(secret, "a secret")?).to_vec())
 }
 
-/// A message's first stream that mints a coin to `owner`. Its second stream is empty.
+/// A message's first stream that mints a coin to `owner`, under the id `salt` (16 bytes the page picks, fresh
+/// each time: a mint whose id has been used does nothing) makes. Its second stream is empty.
 #[wasm_bindgen(js_name = mintMessage)]
-pub fn mint_message(owner: &[u8]) -> Result<Vec<u8>, JsError> {
-    Ok(coins::mint(&key(owner, "a key")?))
+pub fn mint_message(owner: &[u8], salt: &[u8]) -> Result<Vec<u8>, JsError> {
+    let salt: [u8; 16] = salt.try_into().map_err(|_| JsError::new("a salt is 16 bytes"))?;
+    Ok(coins::mint(&key(owner, "a key")?, &salt))
+}
+
+/// The id (hex) of the coin a mint of `owner` with `salt` makes.
+#[wasm_bindgen(js_name = mintId)]
+pub fn mint_id(owner: &[u8], salt: &[u8]) -> Result<String, JsError> {
+    let salt: [u8; 16] = salt.try_into().map_err(|_| JsError::new("a salt is 16 bytes"))?;
+    Ok(replica::hex(&coins::mint_id(&key(owner, "a key")?, &salt)))
 }
 
 /// A transfer's two streams.
@@ -116,15 +126,27 @@ impl Signed {
     }
 }
 
-/// A transfer of `amount` from the coins in `slot_a` and `slot_b` (the same slot twice for one coin) to the key
-/// `to`, signed by `secret` for the machine whose domain is `domain` (hex, from `Replica.domain`).
+/// A transfer of `amount` from the coins with ids `coin_a` and `coin_b` (hex; the same id twice for one coin) to
+/// the key `to`, signed by `secret` for the machine whose domain is `domain` (hex, from `Replica.domain`). The
+/// ids of the coins it makes follow from it alone (`transferOutputs`), so a page can sign a transfer of change
+/// that is not yet settled.
 #[wasm_bindgen(js_name = transferMessage)]
-pub fn transfer_message(domain: &str, secret: &[u8], slot_a: u32, slot_b: u32, to: &[u8], amount: u32) -> Result<Signed, JsError> {
+pub fn transfer_message(domain: &str, secret: &[u8], coin_a: &str, coin_b: &str, to: &[u8], amount: u32) -> Result<Signed, JsError> {
     let secret = key(secret, "a secret")?;
-    let transfer =
-        coins::Transfer { slots: [slot_a, slot_b], owner: coins::public_key(&secret), to: key(to, "a key")?, amount };
+    let coins = [replica::unhex_word(coin_a).map_err(fail)?, replica::unhex_word(coin_b).map_err(fail)?];
+    let transfer = coins::Transfer { coins, owner: coins::public_key(&secret), to: key(to, "a key")?, amount };
     let domain = replica::unhex_word(domain).map_err(fail)?;
     Ok(Signed { first: transfer.body().to_vec(), second: transfer.sign(&domain, &secret) })
+}
+
+/// The ids (hex) of the coins a transfer's first stream makes on the machine whose domain is `domain`, if it does:
+/// the recipient's, then the change, as a JSON array.
+#[wasm_bindgen(js_name = transferOutputs)]
+pub fn transfer_outputs(domain: &str, first: &[u8]) -> Result<String, JsError> {
+    let domain = replica::unhex_word(domain).map_err(fail)?;
+    let digest = coins::digest(&domain, first);
+    let ids = [replica::hex(&coins::out_id(&digest, 0)), replica::hex(&coins::out_id(&digest, 1))];
+    Ok(serde_json::to_string(&ids).unwrap())
 }
 
 /// The calldata of `Hub.post(machine, first, second)`, as hex.

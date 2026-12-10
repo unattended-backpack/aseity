@@ -53,6 +53,15 @@ HUB_DATA ?= artifacts/hubop
 # builds into this folder: `make publish-site` alone replaces it.
 SITE_LIVE ?= artifacts/site-live
 HUB_WEB ?= $(SITE_LIVE)
+# The gossip network between operators: where this one listens (a multiaddr,
+# such as /ip4/0.0.0.0/tcp/18560; empty joins none), the peers it asks first,
+# and HUB_MDNS=1 to look for peers on the local network.
+HUB_P2P ?=
+HUB_BOOTSTRAP ?=
+HUB_MDNS ?=
+# The deployment an operator follows: its own instance's, or another's for a
+# second operator of the same hub (make peer).
+HUB_DEPLOYMENT ?= $(HUB_DATA)/deployment
 
 # An instance is a chain and a data directory together. The preview's chain
 # with another's data directory, or the reverse, would stop the preview's
@@ -116,9 +125,10 @@ OPERATOR_DOWN = if [ -f $(HUB_DATA)/operator.pid ] && kill -0 "$$(cat $(HUB_DATA
 	done
 
 # The operator of this instance's recorded hub, as a command.
-OPERATOR_LOCAL = read -r hub block _ < $(HUB_DATA)/deployment; \
+OPERATOR_LOCAL = read -r hub block _ < $(HUB_DEPLOYMENT); \
 	set -- ./target/release/huboperator --rpc $(LOCAL_RPC) --hub "$$hub" --from-block "$$block" \
-		--listen 127.0.0.1:$(HUB_PAGE_PORT) --data "$(HUB_DATA)/$$hub" --contracts contracts --web "$(HUB_WEB)"
+		--listen 127.0.0.1:$(HUB_PAGE_PORT) --data "$(HUB_DATA)/$$hub" --contracts contracts --web "$(HUB_WEB)" \
+		$(if $(HUB_P2P),--p2p "$(HUB_P2P)") $(if $(HUB_BOOTSTRAP),--bootstrap "$(HUB_BOOTSTRAP)") $(if $(HUB_MDNS),--mdns)
 
 .PHONY: init
 init:
@@ -236,18 +246,12 @@ salts: build
 # The operator is started detached from this terminal, so it outlives the
 # shell and the session that started it. An operator this instance already
 # runs is stopped first.
-.PHONY: up
-up: hub
-	@[ -f "$(HUB_WEB)/index.html" ] || { \
-		echo "Error: there is no page in $(HUB_WEB). Build and publish one: make site publish-site." >&2; \
-		exit 1; }
-	@$(OPERATOR_DOWN)
-	@$(OPERATOR_LOCAL); \
+OPERATOR_START = $(OPERATOR_LOCAL); \
 	echo "Starting the operator for the hub $$hub ..."; \
 	setsid nohup "$$@" > $(HUB_DATA)/operator.log 2>&1 < /dev/null & \
 	echo $$! > $(HUB_DATA)/operator.pid; \
 	for _ in $$(seq 180); do \
-		if curl -s -m 2 http://127.0.0.1:$(HUB_PAGE_PORT)/config.json 2>/dev/null | grep -i "$${hub#0x}" >/dev/null; then \
+		if curl -s -m 2 http://127.0.0.1:$(HUB_PAGE_PORT)/config.json 2>/dev/null | grep -i "$${hub:2}" >/dev/null; then \
 			echo "  Page: http://127.0.0.1:$(HUB_PAGE_PORT)/"; \
 			echo "  Log:  $(HUB_DATA)/operator.log (make logs)"; \
 			exit 0; \
@@ -257,6 +261,30 @@ up: hub
 		sleep 1; \
 	done; \
 	echo "Error: the operator did not answer on port $(HUB_PAGE_PORT) (see $(HUB_DATA)/operator.log)." >&2; exit 1
+
+PAGE_THERE = [ -f "$(HUB_WEB)/index.html" ] || { \
+		echo "Error: there is no page in $(HUB_WEB). Build and publish one: make site publish-site." >&2; \
+		exit 1; }
+
+.PHONY: up
+up: hub
+	@$(PAGE_THERE)
+	@$(OPERATOR_DOWN)
+	@$(OPERATOR_START)
+
+# A second operator of an instance's hub, on the same chain, with a data
+# directory and ports of its own, joined to the first over the gossip
+# network: make peer HUB_CHAIN=... HUB_CHAIN_PORT=... HUB_PAGE_PORT=...
+# HUB_DATA=<its own> HUB_DEPLOYMENT=<the first's>/deployment HUB_P2P=...
+# HUB_BOOTSTRAP=<the first's address>. It deploys nothing.
+.PHONY: peer
+peer: build
+	@$(PAGE_THERE)
+	@[ -f "$(HUB_DEPLOYMENT)" ] || { echo "Error: there is no deployment at $(HUB_DEPLOYMENT)." >&2; exit 1; }
+	@[ "$(HUB_DEPLOYMENT)" != "$(HUB_DATA)/deployment" ] || { echo "Error: a peer follows another instance's deployment (HUB_DEPLOYMENT)." >&2; exit 1; }
+	@mkdir -p $(HUB_DATA)
+	@$(OPERATOR_DOWN)
+	@$(OPERATOR_START)
 
 # A machine on this instance's hub: make machine KIND=coins NAME="Coins". The
 # same route as on a public chain (deploy-machine): HubCreate, one machine a
@@ -403,6 +431,11 @@ LOG_RANGE ?= 2000
 # (never exposed), and the WebSocket that pages reach.
 OPERATOR_HTTP_PORT ?= 18590
 OPERATOR_WS_PORT ?= 18591
+# The gossip network between operators: the port it listens on (TCP, and UDP
+# for QUIC), and the peers it asks first (multiaddrs, comma separated; empty
+# for the first operator of a hub, whom the others are told of).
+OPERATOR_P2P_PORT ?= 18592
+OPERATOR_BOOTSTRAP ?=
 
 PUBLIC_GOALS = l1-ready deploy-plan deploy-hub verify-hub deploy-machine info operator static ipfs run-image setup-operator deploy-operator
 $(PUBLIC_GOALS): export ETH_RPC_URL := $(L1_RPC)
@@ -526,7 +559,9 @@ operator: l1-ready build
 	exec ./target/release/huboperator --hub "$$hub" --from-block "$$block" \
 		--listen 127.0.0.1:$(OPERATOR_HTTP_PORT) --ws 127.0.0.1:$(OPERATOR_WS_PORT) \
 		--data "artifacts/public/$$chain/$$hub" --contracts contracts --web "$(SITE_LIVE)" \
-		--confirmations $(CONFIRMATIONS) --poll-ms $(POLL_MS) --log-range $(LOG_RANGE)
+		--confirmations $(CONFIRMATIONS) --poll-ms $(POLL_MS) --log-range $(LOG_RANGE) \
+		--p2p /ip4/0.0.0.0/tcp/$(OPERATOR_P2P_PORT),/ip4/0.0.0.0/udp/$(OPERATOR_P2P_PORT)/quic-v1 \
+		$(if $(OPERATOR_BOOTSTRAP),--bootstrap "$(OPERATOR_BOOTSTRAP)")
 
 # The page for that hub, as a folder any static host can serve. PUBLIC_RPC
 # is a node address a browser may ask (empty leaves reads to the user's
@@ -627,6 +662,7 @@ run-image: l1-ready
 		-e ETH_RPC_URL -e HUB="$$hub" -e HUB_BLOCK="$$block" \
 		-e CONFIRMATIONS=$(CONFIRMATIONS) -e POLL_MS=$(POLL_MS) -e LOG_RANGE=$(LOG_RANGE) \
 		-e HTTP_LISTEN=127.0.0.1:$(OPERATOR_HTTP_PORT) -e WS_LISTEN=127.0.0.1:$(OPERATOR_WS_PORT) \
+		-e P2P_PORT=$(OPERATOR_P2P_PORT) -e P2P_BOOTSTRAP="$(OPERATOR_BOOTSTRAP)" \
 		-v $(OPERATOR_VOLUME):/pcs/artifacts \
 		$(OPERATOR_IMAGE)
 
@@ -679,11 +715,13 @@ setup-operator: l1-ready droplet-ready
 	@$(SCP) deploy/docker-compose.yml $(DROPLET):$(DROPLET_DIR)/docker-compose.yml
 	@$(SCP) deploy/Caddyfile $(DROPLET):$(DROPLET_DIR)/Caddyfile
 	@printf '%s\n' "OPERATOR_IMAGE=$(OPERATOR_IMAGE)" "CADDY_IMAGE=$(CADDY_IMAGE)" \
-		"OPERATOR_DOMAIN=$(OPERATOR_DOMAIN)" | $(SEND) 'cat > $(DROPLET_DIR)/.env'
+		"OPERATOR_DOMAIN=$(OPERATOR_DOMAIN)" "P2P_PORT=$(OPERATOR_P2P_PORT)" | $(SEND) 'cat > $(DROPLET_DIR)/.env'
 	@$(PUBLIC_HUB); \
 	echo "  Hub $$hub on chain $$chain, from block $$block."; \
 	printf '%s\n' "ETH_RPC_URL=$$ETH_RPC_URL" "HUB=$$hub" "HUB_BLOCK=$$block" \
-		"CONFIRMATIONS=$(CONFIRMATIONS)" "POLL_MS=$(POLL_MS)" "LOG_RANGE=$(LOG_RANGE)" | \
+		"CONFIRMATIONS=$(CONFIRMATIONS)" "POLL_MS=$(POLL_MS)" "LOG_RANGE=$(LOG_RANGE)" \
+		"P2P_PORT=$(OPERATOR_P2P_PORT)" "P2P_EXTERNAL=/dns4/$(OPERATOR_DOMAIN)/tcp/$(OPERATOR_P2P_PORT)" \
+		"P2P_BOOTSTRAP=$(OPERATOR_BOOTSTRAP)" | \
 		$(SEND) 'umask 077 && cat > $(DROPLET_DIR)/operator.env'
 
 # Builds the image, checks it, sends it, and starts it on the droplet behind
@@ -746,6 +784,60 @@ test-operator: wasm
 	$(MAKE) --no-print-directory clean $(TEST_INSTANCE); \
 	exit $$code
 
+# Four operators of one hub on the test chain, over the gossip network: a
+# message handed to one reaches the others, one settles what all hold, the
+# others follow; a fourth that comes late takes its peers' proofs, and
+# survives peers that send a bad one. Then a fifth, told of no one, works
+# alone as a network of its own (restarted midway: its pool comes back from
+# its disk), and a sixth, told of the first and the
+# fifth, joins the two: the first takes the fifth's span of its side's work
+# and lands one root over both sides (SPOIL_SPAN=1 spoils that span, to be
+# refused). Peers find each other through the
+# first alone (Kademlia), on 127.0.0.1, never by mDNS. Each peer keeps its
+# data inside the test instance's, so the instance's clean takes it too.
+GOSSIP_PORT = $(shell echo $$(($(TEST_PAGE_PORT) + $(1))))
+GOSSIP_PEER = HUB_CHAIN=$(TEST_CHAIN) HUB_CHAIN_PORT=$(TEST_CHAIN_PORT) HUB_DATA=$(TEST_DATA)/peer-$(1) \
+	HUB_PAGE_PORT=$(call GOSSIP_PORT,$(2)) HUB_P2P=/ip4/127.0.0.1/tcp/$(call GOSSIP_PORT,$(3)) \
+	HUB_DEPLOYMENT=$(TEST_DATA)/deployment HUB_BOOTSTRAP=$$first
+# A peer told of no one: a network of its own, until another is told of it.
+GOSSIP_LONE = HUB_CHAIN=$(TEST_CHAIN) HUB_CHAIN_PORT=$(TEST_CHAIN_PORT) HUB_DATA=$(TEST_DATA)/peer-$(1) \
+	HUB_PAGE_PORT=$(call GOSSIP_PORT,$(2)) HUB_P2P=/ip4/127.0.0.1/tcp/$(call GOSSIP_PORT,$(3)) \
+	HUB_DEPLOYMENT=$(TEST_DATA)/deployment
+.PHONY: test-gossip
+test-gossip: wasm
+	@$(TEST_FREE)
+	@$(MAKE) --no-print-directory up $(TEST_INSTANCE) HUB_P2P=/ip4/127.0.0.1/tcp/$(call GOSSIP_PORT,4)
+	@$(MAKE) --no-print-directory machine $(TEST_INSTANCE) KIND=brainfuck NAME=Brainfuck
+	@$(MAKE) --no-print-directory machine $(TEST_INSTANCE) KIND=coins NAME=Coins
+	@code=0; hub=$$(cut -d' ' -f1 $(TEST_DATA)/deployment); first=""; \
+	for _ in $$(seq 30); do \
+		first=$$(curl -s -m 2 http://127.0.0.1:$(TEST_PAGE_PORT)/api/state | jq -r '.gossip.listening[0] // empty'); \
+		[ -z "$$first" ] || break; sleep 1; \
+	done; \
+	pages="http://127.0.0.1:$(TEST_PAGE_PORT) http://127.0.0.1:$(call GOSSIP_PORT,6) http://127.0.0.1:$(call GOSSIP_PORT,10)"; \
+	dirs="$(TEST_DATA)/$$hub,$(TEST_DATA)/peer-b/$$hub,$(TEST_DATA)/peer-c/$$hub"; \
+	{ [ -n "$$first" ] || { echo "FAIL the first operator names no gossip address"; false; }; } && \
+	$(MAKE) --no-print-directory peer $(call GOSSIP_PEER,b,6,8) && \
+	$(MAKE) --no-print-directory peer $(call GOSSIP_PEER,c,10,12) && \
+	EXPECT_HUB=$$hub PROOF_DIRS=$$dirs node scripts/gossip_check.cjs net $(TEST_DATA)/gossip.json $$pages && \
+	$(MAKE) --no-print-directory peer $(call GOSSIP_PEER,d,14,16) && \
+	EXPECT_HUB=$$hub LATE_LOG=$(TEST_DATA)/peer-d/operator.log node scripts/gossip_check.cjs late $(TEST_DATA)/gossip.json $$pages http://127.0.0.1:$(call GOSSIP_PORT,14) && \
+	$(MAKE) --no-print-directory peer $(call GOSSIP_LONE,e,18,20) && \
+	{ lone=""; for _ in $$(seq 30); do \
+		lone=$$(curl -s -m 2 http://127.0.0.1:$(call GOSSIP_PORT,18)/api/state | jq -r '.gossip.listening[0] // empty' || true); \
+		[ -z "$$lone" ] || break; sleep 1; \
+	done; [ -n "$$lone" ]; } && \
+	EXPECT_HUB=$$hub node scripts/gossip_check.cjs fold1 $(TEST_DATA)/gossip.json $$pages http://127.0.0.1:$(call GOSSIP_PORT,14) http://127.0.0.1:$(call GOSSIP_PORT,18) && \
+	$(MAKE) --no-print-directory peer $(call GOSSIP_LONE,e,18,20) && \
+	EXPECT_HUB=$$hub SPAN_DIR=$(TEST_DATA)/peer-e/$$hub E_LOG=$(TEST_DATA)/peer-e/operator.log node scripts/gossip_check.cjs restart $(TEST_DATA)/gossip.json $$pages http://127.0.0.1:$(call GOSSIP_PORT,14) http://127.0.0.1:$(call GOSSIP_PORT,18) && \
+	$(MAKE) --no-print-directory peer $(call GOSSIP_LONE,f,22,24) HUB_BOOTSTRAP=$$first,$$lone && \
+	EXPECT_HUB=$$hub FOLD_LOG=$(TEST_DATA)/operator.log SPAN_DIR=$(TEST_DATA)/peer-e/$$hub E_LOG=$(TEST_DATA)/peer-e/operator.log node scripts/gossip_check.cjs fold2 $(TEST_DATA)/gossip.json $$pages http://127.0.0.1:$(call GOSSIP_PORT,14) http://127.0.0.1:$(call GOSSIP_PORT,18) http://127.0.0.1:$(call GOSSIP_PORT,22) || code=1; \
+	for peer in b c d e f; do \
+		$(MAKE) --no-print-directory stop HUB_CHAIN=$(TEST_CHAIN) HUB_CHAIN_PORT=$(TEST_CHAIN_PORT) HUB_DATA=$(TEST_DATA)/peer-$$peer >/dev/null; \
+	done; \
+	$(MAKE) --no-print-directory clean $(TEST_INSTANCE); \
+	exit $$code
+
 # ---------------------------------------------------------------------------
 # Global
 # ---------------------------------------------------------------------------
@@ -758,6 +850,7 @@ help:
 	@echo ""
 	@echo "  up               Start the local preview: chain, hub, operator (detached), page."
 	@echo "  run              The same, with the operator in this terminal."
+	@echo "  peer             A second operator of an instance's hub, joined over the gossip network."
 	@echo "  stop             Stop the operator. The chain keeps running."
 	@echo "  down             Stop the operator and the chain. Their state is kept."
 	@echo "  logs             Follow the operator's log."

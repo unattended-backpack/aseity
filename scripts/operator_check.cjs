@@ -3,7 +3,10 @@
 // It posts with an account of the node's own (a dev chain's unlocked account stands in for a wallet), tells the
 // operator over its WebSocket, receives each message's proof, asks for a settlement, sends the root's
 // transactions itself in order, asks for the plan again part way (and expects only what is left), and checks
-// that the hub then holds what the root proved. The operator sends nothing in any of this.
+// that the hub then holds what the root proved. Then it hands the operator messages off the chain (a witnessed
+// transfer, whose signature never reaches the chain, and a whole mint), asks for a second settlement, and checks
+// that the run it staged carries them and that a reader of the chain alone rebuilds the same coins. The operator
+// sends nothing in any of this.
 // Run it on an instance of your own: it posts and settles.
 //
 // `node scripts/operator_check.cjs <page url> post <file>` stops once the three proofs are received and writes
@@ -70,7 +73,7 @@ const text = (s) => new TextEncoder().encode(s);
   check(JSON.stringify(suggested.operator) === JSON.stringify([cfg.ws]) && suggested.rpc.every((url) => url === cfg.rpc),
     `the page suggests this operator, ${suggested.operator.join(", ")}, and its node, ${suggested.rpc.join(", ") || "none"}`);
   const hello = await next("hello", (f) => f.type === "hello", 10);
-  check(hello.protocol === 1 && hello.hub === cfg.hub, `hello: protocol ${hello.protocol}, hub ${hello.hub}`);
+  check(hello.protocol === 2 && hello.hub === cfg.hub, `hello: protocol ${hello.protocol}, hub ${hello.hub}`);
   // The operator stays a few blocks behind the chain: wait until it has seen both machines just created.
   const both = (f) => ["brainfuck", "coins"].every((k) => f.machines.some((m) => m.kind === k));
   const first = await next("a status with both machines", (f) => f.type === "status" && f.synced && both(f), 60);
@@ -95,11 +98,11 @@ const text = (s) => new TextEncoder().encode(s);
     check(st.messages.length === saved.length, `a page that comes later is shown ${st.messages.length} messages proven and not settled`);
     for (const was of saved) {
       const mark = frames.length;
-      say({ type: "proof", machine: was.machine, index: was.index });
-      const now = await next("a kept proof", (f) => frames.indexOf(f) >= mark && (f.type === "proof" || f.type === "error") && f.machine === was.machine && f.index === was.index, 30);
+      say({ type: "proof", machine: was.machine, id: was.id });
+      const now = await next("a kept proof", (f) => frames.indexOf(f) >= mark && (f.type === "proof" || f.type === "error") && f.machine === was.machine && f.id === was.id, 30);
       // KEPT_MAY_DIFFER: a run that spoils kept proofs on purpose expects some to be made again.
-      if (process.env.KEPT_MAY_DIFFER) console.log(`machine ${was.machine} message ${was.index}: ${now.type !== "proof" ? "no proof" : now.node === was.node ? "the proof made before the restart" : "a proof made again"}`);
-      else check(now.type === "proof" && now.node === was.node, `machine ${was.machine} message ${was.index}: the proof given is the one made before the restart`);
+      if (process.env.KEPT_MAY_DIFFER) console.log(`machine ${was.machine} message ${was.id}: ${now.type !== "proof" ? "no proof" : now.node === was.node ? "the proof made before the restart" : "a proof made again"}`);
+      else check(now.type === "proof" && now.node === was.node, `machine ${was.machine} message ${was.id}: the proof given is the one made before the restart`);
     }
     root = await settle("asked by the later page");
     let spent = 0;
@@ -125,26 +128,26 @@ const text = (s) => new TextEncoder().encode(s);
   const at = Date.now();
   const gas = [];
   gas.push((await post(bf, text(",[.,]"), text("keyless"))).gas);
-  gas.push((await post(cs, W.mintMessage(alice), new Uint8Array(0))).gas);
+  gas.push((await post(cs, W.mintMessage(alice, crypto.getRandomValues(new Uint8Array(16))), new Uint8Array(0))).gas);
   // The transfer is signed for this machine's domain, which the page's replica computes from the chain.
   const logs = await rpc("eth_getLogs", [{ address: cfg.hub, fromBlock: "0x" + cfg.from.toString(16), toBlock: "latest" }]);
   replica.takeLogs(JSON.stringify(logs));
   const mine = JSON.parse(replica.owned(cs, alice));
-  const slot = mine[mine.length - 1][0];
-  const pay = W.transferMessage(replica.domain(cs), ALICE, slot, slot, bob, 30);
+  const coin = mine[mine.length - 1][0];
+  const pay = W.transferMessage(replica.domain(cs), ALICE, coin, coin, bob, 30);
   gas.push((await post(cs, pay.first, pay.second)).gas);
   console.log(`three posts from the wallet: ${gas.join(", ")} gas`);
   await next("three proofs", () => frames.filter((f) => f.type === "proof").length >= before + 3, 180);
   const proofs = frames.filter((f) => f.type === "proof").slice(-3);
-  console.log(`three proofs received ${((Date.now() - at) / 1000).toFixed(1)} s after the first post: ${proofs.map((p) => `machine ${p.machine} message ${p.index}, ${(p.node.length - 2) / 2} bytes`).join("; ")}`);
+  console.log(`three proofs received ${((Date.now() - at) / 1000).toFixed(1)} s after the first post: ${proofs.map((p) => `machine ${p.machine} message ${p.id}, ${(p.node.length - 2) / 2} bytes`).join("; ")}`);
   check(proofs.every((p) => p.node.startsWith("0x" + Buffer.from("hubnode1").toString("hex")) && p.before !== p.after), "each is a node with the machine's configuration before and after its message");
   check(proofs[1].app === cfg.apps.coins && proofs[2].before === proofs[1].after, "the two coins proofs chain: one ends where the next begins");
   const asked = frames.length;
-  say({ type: "proof", machine: cs, index: proofs[1].index });
-  const again = await next("the proof asked for", (f) => frames.indexOf(f) >= asked && f.type === "proof" && f.machine === cs && f.index === proofs[1].index, 30);
-  check(again.node === proofs[1].node, "a proof asked for by machine and index is the same proof");
+  say({ type: "proof", machine: cs, id: proofs[1].id });
+  const again = await next("the proof asked for", (f) => frames.indexOf(f) >= asked && f.type === "proof" && f.machine === cs && f.id === proofs[1].id, 30);
+  check(again.node === proofs[1].node, "a proof asked for by machine and id is the same proof");
   if (phase === "post") {
-    fs.writeFileSync(kept, JSON.stringify(proofs.map((p) => ({ machine: p.machine, index: p.index, node: p.node }))));
+    fs.writeFileSync(kept, JSON.stringify(proofs.map((p) => ({ machine: p.machine, id: p.id, node: p.node }))));
     console.log(`three proofs written to ${kept}`);
     ws.close();
     process.exit(failed ? 1 : 0);
@@ -172,6 +175,57 @@ const text = (s) => new TextEncoder().encode(s);
   for (const s of root.steps) check((await held(s.machine)) === s.after, `machine ${s.machine}: the hub holds what the root proved`);
   const done = await next("the operator to see it", (f) => f.type === "status" && f.messages.length === 0 && f.request?.stage === "done", 30);
   check(done.machines.every((m) => m.settled === m.tip), "the operator shows every machine settled at its tip");
+
+  // Off the chain: Bob pays Alice 10 of his 30, witnessed, and Alice mints, whole; both handed to the operator.
+  const hand = async (machine, first, second, witnessed) => {
+    const mark = frames.length;
+    say({ type: "submit", machine, first: W.toHex(first), second: W.toHex(second), witnessed });
+    return next("an answer to submit", (f) => frames.indexOf(f) >= mark && (f.type === "submitted" || (f.type === "error" && f.about === "submit")), 30);
+  };
+  const logs2 = await rpc("eth_getLogs", [{ address: cfg.hub, fromBlock: "0x" + cfg.from.toString(16), toBlock: "latest" }]);
+  const reader = new W.Replica(cfg.chain, cfg.hub, cfg.apps.brainfuck, cfg.apps.coins);
+  reader.takeLogs(JSON.stringify(logs2));
+  const bobs = JSON.parse(reader.owned(cs, bob));
+  check(bobs.length === 1 && bobs[0][1] === 30, "Bob holds the 30 the posted transfer paid him");
+  const gift = W.transferMessage(reader.domain(cs), BOB, bobs[0][0], bobs[0][0], alice, 10);
+  const forged = Uint8Array.from(gift.second);
+  forged[100] ^= 1;
+  const refused = await hand(cs, gift.first, forged, true);
+  check(refused.type === "error" && /not signed/.test(refused.message), `a witnessed transfer badly signed is refused at the door: ${refused.message}`);
+  const handed = await hand(cs, gift.first, gift.second, true);
+  check(handed.type === "submitted" && /^0x[0-9a-f]{64}$/.test(handed.id), `a witnessed transfer is taken into the pool: ${handed.id}`);
+  const twice = await hand(cs, gift.first, gift.second, true);
+  check(twice.type === "submitted" && twice.id === handed.id, "handed again, it is the same message");
+  const offMint = await hand(cs, W.mintMessage(alice, crypto.getRandomValues(new Uint8Array(16))), new Uint8Array(0), false);
+  check(offMint.type === "submitted", "a mint is taken into the pool whole");
+  const pooled = await next("the pool in a status", (f) => f.type === "status" && f.messages.filter((m) => m.status === "pending").length === 2, 30);
+  check(pooled.messages.every((m) => m.status === "pending"), "the status shows the two waiting in the pool");
+  const second = await settle("asked again, for the pool");
+  const stages = second.transactions.filter((t) => t.data.startsWith("0x85fd63cd"));
+  check(stages.length >= 1 && second.steps.some((s) => s.batched), `the second root's run is staged (${stages.length} call) and carries messages nobody posted`);
+  const stagedBytes = stages.reduce((n, t) => n + (t.data.length - 2) / 2, 0);
+  check(stagedBytes < 2000, `the run's calldata holds no signature: ${stagedBytes} bytes for a transfer and a mint`);
+  let spent2 = 0;
+  const stageGas = [];
+  for (const tx of second.transactions) {
+    const sent = await sendTx(tx);
+    spent2 += sent.gas;
+    if (tx.data.startsWith("0x85fd63cd")) stageGas.push(sent.gas);
+  }
+  console.log(`the wallet sent ${second.transactions.length} transactions, ${spent2} gas; staging the run took ${stageGas.join(", ")} gas, against ${gas[2]} for the posted transfer`);
+  for (const s of second.steps) check((await held(s.machine)) === s.after, `machine ${s.machine}: the hub holds what the second root proved`);
+  const logs3 = await rpc("eth_getLogs", [{ address: cfg.hub, fromBlock: "0x" + cfg.from.toString(16), toBlock: "latest" }]);
+  const later = new W.Replica(cfg.chain, cfg.hub, cfg.apps.brainfuck, cfg.apps.coins);
+  later.takeLogs(JSON.stringify(logs3));
+  const state = JSON.parse(later.state());
+  const carried = state.timeline.filter((e) => e.machine === cs && e.source !== "queued");
+  check(carried.length === 2 && carried.every((e) => e.settled) && carried.some((e) => e.source === "witnessed" && e.second_len === 0),
+    "a reader of the chain alone finds both settled, the witnessed transfer without its signature");
+  const values = (key) => JSON.parse(later.owned(cs, key)).map(([, v]) => v).sort((a, b) => a - b);
+  check(JSON.stringify(values(bob)) === "[20]" && values(alice).includes(10), `and rebuilds the coins: Bob ${values(bob)}, Alice ${values(alice)}`);
+  check(state.machines[cs].alarm === null, "with no alarm");
+  const seenAt = frames.length;
+  await next("the operator to see it", (f) => frames.indexOf(f) >= seenAt && f.type === "status" && f.messages.length === 0 && f.request?.stage === "done" && f.request?.id === second.id, 60);
   const marker2 = frames.length;
   say({ type: "plan", id: root.id });
   const late = await next("a late plan", (f) => frames.indexOf(f) >= marker2 && (f.type === "root" || f.type === "error"), 60);

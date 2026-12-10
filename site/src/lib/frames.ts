@@ -1,6 +1,6 @@
 // What an operator says over its WebSocket, read with care: it may be anyone's. Whatever is not in the shape it should be
 // is left out, so nothing past here meets a surprise.
-import type { Hex, Landing, Operator, Stats, Status } from './types';
+import type { Hex, Landing, Network, Operator, Stats, Status } from './types';
 
 const record = (x: unknown): Record<string, unknown> => (typeof x === 'object' && x !== null ? (x as Record<string, unknown>) : {});
 const list = (x: unknown): Record<string, unknown>[] => (Array.isArray(x) ? x.map(record) : []);
@@ -22,7 +22,9 @@ export function readHello(frame: Record<string, unknown>): Hello {
 export interface Reading {
   busy: string | null;
   machines: { index: number; proven: number | null; broken: string | null }[];
-  messages: { machine: number; index: number; status: Status }[];
+  messages: { machine: number; id: string; status: Status }[];
+  pool: { machine: number; id: string; source: string }[];
+  network: Network | null;
   request: { stage: Landing['stage']; id: string | null; note: string; error: string | null; machines: number[] } | null;
 }
 
@@ -36,7 +38,15 @@ export function readStatus(frame: Record<string, unknown>): Reading {
   return {
     busy: words(frame.busy),
     machines: list(frame.machines).map((m) => ({ index: count(m.index), proven: typeof m.proven === 'number' ? m.proven : null, broken: words(m.broken) })),
-    messages: list(frame.messages).map((m) => ({ machine: count(m.machine), index: count(m.index), status: STATUSES.find((s) => s === m.status) ?? 'posted' })),
+    messages: list(frame.messages)
+      .filter((m) => m.status !== 'pending')
+      .map((m) => ({ machine: count(m.machine), id: words(m.id) ?? '', status: STATUSES.find((s) => s === m.status) ?? 'posted' })),
+    pool: list(frame.messages)
+      .filter((m) => m.status === 'pending')
+      .map((m) => ({ machine: count(m.machine), id: words(m.id) ?? '', source: words(m.source) ?? 'whole' })),
+    network: frame.network && typeof frame.network === 'object'
+      ? (({ peers, relayed, refused, fetched, served, spans }) => ({ peers: count(peers), relayed: count(relayed), refused: count(refused), fetched: count(fetched), served: count(served), spans: count(spans) }))(record(frame.network))
+      : null,
     request: stage
       ? { stage, id: words(asked.id), note: words(asked.note) ?? '', error: words(asked.error), machines: Array.isArray(asked.machines) ? asked.machines.map(count) : [] }
       : null,
@@ -55,6 +65,7 @@ export function seen(hello: Hello, r: Reading): Operator {
     chain: { hub: hello.hub, error: null },
     prover: { busy: r.busy },
     limits: { machines: hello.machines },
+    network: r.network,
     landing: req && {
       stage: req.stage, note: req.note, sent: 0, total: null, started: 0, finished: null, error: req.error, resumed: false, leaves_proven: 0,
       steps: req.machines.map((machine) => ({ machine, target: 0 })), stats: { ...NOTHING, messages: unsettled },
@@ -65,6 +76,7 @@ export function seen(hello: Hello, r: Reading): Operator {
         prover: m.proven === null && !m.broken ? null : { anchored: true, proven: m.proven ?? 0, held: null, leaves: 0, cycles: 0, seconds: 0, broken: m.broken },
       })),
       timeline: r.messages,
+      pool: r.pool,
       landings: [],
     },
   };
@@ -95,12 +107,14 @@ export function readRoot(frame: Record<string, unknown>): Root {
   };
 }
 
-/** Hub.settle: the one call to the hub that a settlement makes. */
-const SETTLE = '0xfb27c8de';
+/** Hub.settle, and Hub.stage: the calls to the hub a settlement makes, the second for each run it consumes. */
+const SETTLE = '0x790b2154';
+const STAGE = '0x85fd63cd';
 
 /**
  * Why a settlement's transactions must not be sent, or null if they may. The operator that names them is not trusted with
- * an account: they may go only to the hub, to settle, and to the hub's verifier, and neither of those minds who calls. What
+ * an account: they may go only to the hub, to stage runs and settle, and to the hub's verifier, and none of those minds
+ * who calls. What
  * gas each takes is this page's to find (settling.svelte.ts).
  */
 export function refusal(root: Root, hub: Hex, verifier: Hex): string | null {
@@ -110,7 +124,7 @@ export function refusal(root: Root, hub: Hex, verifier: Hex): string | null {
   for (const t of root.transactions) {
     const toHub = t.to === hub.toLowerCase();
     if (!toHub && t.to !== verifier.toLowerCase()) return bad('a transaction to ' + t.to);
-    if (toHub && !t.data.startsWith(SETTLE)) return bad('a call to the hub that does not settle');
+    if (toHub && !t.data.startsWith(SETTLE) && !t.data.startsWith(STAGE)) return bad('a call to the hub that neither stages nor settles');
     if (t.data.length < 10 || t.data.length % 2) return bad('a call that is none');
   }
   return null;

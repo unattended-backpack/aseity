@@ -1,0 +1,409 @@
+// Operators of one hub over the gossip network, as pages with a wallet would drive them (`make test-gossip`).
+//
+// `node scripts/gossip_check.cjs net <state file> <page A> <page B> <page C>`: three operators find each other
+// through A alone; a message handed to one reaches the pools of the others; a badly signed one is refused. A and
+// B, asked at once, prove the same root; C's root, asked first and carrying less, lands first, and A and B put
+// back in their pools what their runs carried; A and C, asked at once, prove one root again, and every operator
+// follows it. A settled transfer handed over again is taken. Then two more messages are posted and proven by all
+// three, and the proof of one is spoiled in every operator's files (PROOF_DIRS) for the late operator to be sent.
+//
+// `node scripts/gossip_check.cjs late <state file> <page A> <page B> <page C> <page D>`: D, started late, finds
+// all three, pulls the repost from their pools, takes the good proof from a peer instead of proving it, refuses
+// the spoiled one and proves that message itself, and settles all three; every operator follows.
+// `fold1` and `fold2 <state file> <pages A to E, or A to F>`: E, told of no one, is a network of its own. Each side
+// is handed work on a machine of its own, and E proves a root over its side's. Then F, told of A and E, joins the
+// two: A pulls E's programs (which E had taken into its run), takes E's span of them in the place of proving
+// them, and lands one root over both sides' work; every operator follows.
+// Run it on an instance of your own: it posts and settles.
+const path = require("path");
+const fs = require("fs");
+const W = require(path.join(__dirname, "../target/wasm-node/replica.js"));
+const [phase, statePath, ...bases] = process.argv.slice(2);
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+let failed = 0;
+const check = (ok, what) => { console.log(`${ok ? "ok  " : "FAIL"} ${what}`); if (!ok) failed += 1; };
+const text = (s) => new TextEncoder().encode(s);
+const NAMES = ["A", "B", "C", "D", "E", "F"];
+
+// Poll until `test` gives something, or fail after `seconds`.
+const until = async (what, test, seconds) => {
+  const end = Date.now() + seconds * 1000;
+  for (;;) {
+    const got = await test().catch(() => null);
+    if (got) return got;
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await sleep(500);
+  }
+};
+
+class Operator {
+  constructor(base, name) { Object.assign(this, { base, name, frames: [], waiters: [] }); }
+  async open() {
+    this.cfg = await (await fetch(this.base + "/config.json")).json();
+    if (process.env.EXPECT_HUB && process.env.EXPECT_HUB.toLowerCase() !== String(this.cfg.hub).toLowerCase()) throw new Error(`the page at ${this.base} is of another hub`);
+    this.ws = new WebSocket(this.cfg.ws);
+    this.ws.addEventListener("message", (event) => {
+      const frame = JSON.parse(event.data);
+      this.frames.push(frame);
+      for (const w of [...this.waiters]) if (w.test(frame)) { this.waiters.splice(this.waiters.indexOf(w), 1); w.resolve(frame); }
+    });
+    await new Promise((resolve, reject) => { this.ws.addEventListener("open", resolve); this.ws.addEventListener("error", () => reject(new Error(`no WebSocket at ${this.cfg.ws}`))); });
+  }
+  next(what, test, seconds = 300) {
+    return new Promise((resolve, reject) => {
+      const already = this.frames.find(test);
+      if (already) return resolve(already);
+      this.waiters.push({ test, resolve });
+      setTimeout(() => reject(new Error(`${this.name}: timed out waiting for ${what}`)), seconds * 1000);
+    });
+  }
+  say(frame) { this.ws.send(JSON.stringify(frame)); }
+  async state() { return (await fetch(this.base + "/api/state")).json(); }
+  async hand(machine, first, second, witnessed) {
+    const mark = this.frames.length;
+    this.say({ type: "submit", machine, first: W.toHex(first), second: W.toHex(second), witnessed });
+    return this.next("an answer to submit", (f) => this.frames.indexOf(f) >= mark && (f.type === "submitted" || (f.type === "error" && f.about === "submit")), 30);
+  }
+  async settle() {
+    const t0 = Date.now();
+    const mark = this.frames.length;
+    this.say({ type: "settle" });
+    const found = await this.next("the root", (f) => this.frames.indexOf(f) >= mark && (f.type === "root" || (f.type === "error" && f.about === "settle")), 600);
+    if (found.type !== "root") throw new Error(`${this.name} settle: ${found.message}`);
+    console.log(`${this.name} asked: root ${found.id} ${((Date.now() - t0) / 1000).toFixed(1)} s after asking: ${found.steps.length} machines, ${found.transactions.length} transactions`);
+    return found;
+  }
+}
+
+(async () => {
+  const ops = bases.map((base, k) => new Operator(base, NAMES[k]));
+  for (const op of ops) await op.open();
+  const [A] = ops;
+  const cfg = A.cfg;
+  const rpc = async (method, params) => {
+    const r = await fetch(cfg.rpc, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }) });
+    const j = await r.json();
+    if (j.error) throw new Error(`${method}: ${JSON.stringify(j.error)}`);
+    return j.result;
+  };
+  const account = (await rpc("eth_accounts", []))[5];
+  const sendTx = async (tx) => {
+    const gas = tx.gas ?? "0x" + Math.ceil(Number(await rpc("eth_estimateGas", [{ from: account, to: tx.to, data: tx.data }])) * 1.2).toString(16);
+    const fee = "0x" + (2n * BigInt(await rpc("eth_gasPrice", [])) + 1n).toString(16);
+    const hash = await rpc("eth_sendTransaction", [{ from: account, to: tx.to, data: tx.data, gas, maxFeePerGas: fee, maxPriorityFeePerGas: "0x1" }]);
+    for (;;) {
+      const receipt = await rpc("eth_getTransactionReceipt", [hash]);
+      if (receipt) {
+        if (receipt.status !== "0x1") throw new Error(`transaction ${hash} reverted`);
+        return { hash, gas: Number(receipt.gasUsed) };
+      }
+      await sleep(250);
+    }
+  };
+  const selector = (await rpc("web3_sha3", [W.toHex(Buffer.from("machines(uint256)"))])).slice(0, 10);
+  const held = async (machine) => "0x" + (await rpc("eth_call", [{ to: cfg.hub, data: selector + machine.toString(16).padStart(64, "0") }, "latest"])).slice(66, 130);
+  const post = async (machine, a, b) => {
+    const sent = await sendTx({ to: cfg.hub, data: W.postCalldata(machine, a, b) });
+    for (const op of ops) op.say({ type: "posted", tx: sent.hash });
+    return sent;
+  };
+  const reader = async () => {
+    const logs = await rpc("eth_getLogs", [{ address: cfg.hub, fromBlock: "0x" + cfg.from.toString(16), toBlock: "latest" }]);
+    const r = new W.Replica(cfg.chain, cfg.hub, cfg.apps.brainfuck, cfg.apps.coins);
+    r.takeLogs(JSON.stringify(logs));
+    return r;
+  };
+  const both = (f) => ["brainfuck", "coins"].every((k) => f.machines.some((m) => m.kind === k));
+  for (const op of ops) await op.next("a status with both machines", (f) => f.type === "status" && f.synced && both(f), 120);
+  const kinds = (await A.state()).hub.machines.map((m) => m.kind);
+  const [bf, cs] = [kinds.indexOf("brainfuck"), kinds.indexOf("coins")];
+  const [ALICE, BOB] = [new Uint8Array(32).fill(0xa1), new Uint8Array(32).fill(0xb0)];
+  const [alice, bob] = [W.publicKey(ALICE), W.publicKey(BOB)];
+  const peerOf = {};
+  for (const op of ops) peerOf[op.name] = (await op.state()).gossip?.peer;
+  check(ops.every((op) => peerOf[op.name]), `every operator is on the network: ${ops.map((op) => `${op.name} ${String(peerOf[op.name]).slice(-8)}`).join(", ")}`);
+
+  // Every operator, once it settles: nothing unsettled, nothing pooled, no alarm.
+  const settledAll = (what, seconds = 120) => Promise.all(ops.map((op) => until(`${op.name} to follow ${what}`, async () => {
+    const s = await op.state();
+    return s.hub.unsettled === 0 && s.hub.pool.length === 0 && s.alarm === null && s;
+  }, seconds)));
+  const values = (r, key) => JSON.parse(r.owned(cs, key)).map(([, v]) => v).sort((a, b) => a - b);
+
+  if (phase === "net") {
+    const [, B, C] = ops;
+    // C was told of A alone: it finds B through A.
+    const peers = await Promise.all(ops.map((op) => until(`${op.name} to have two peers`, async () => {
+      const s = await op.state();
+      return s.gossip.peers.length >= 2 && s.gossip.peers;
+    }, 120)));
+    check(peers[2].includes(peerOf.B), "C, told of A alone, found B through it");
+
+    // On the chain: Alice mints. C is asked at once, and its root carries the mint alone.
+    await post(cs, W.mintMessage(alice, crypto.getRandomValues(new Uint8Array(16))), new Uint8Array(0));
+    const coin = await until("Alice's coin", async () => {
+      const mine = JSON.parse((await reader()).owned(cs, alice));
+      return mine.length && mine[mine.length - 1][0];
+    }, 30);
+    for (const op of ops) await until(`${op.name} to see the mint`, async () => (await op.state()).hub.timeline.some((e) => e.machine === cs), 60);
+    const rootC = C.settle();
+    await until("C to take up its settlement", async () => (await C.state()).landing, 30);
+
+    // Off the chain: Alice pays Bob 25, witnessed, handed to A; Bob mints, whole, handed to B.
+    const domain = (await reader()).domain(cs);
+    const pay = W.transferMessage(domain, ALICE, coin, coin, bob, 25);
+    const t0 = Date.now();
+    const handed = await A.hand(cs, pay.first, pay.second, true);
+    check(handed.type === "submitted", `A takes a witnessed transfer: ${handed.id}`);
+    const pooled = (op, id) => until(`${op.name}'s pool to hold ${id}`, async () => (await op.state()).hub.pool.some((p) => p.id === id), 30);
+    await Promise.all([pooled(B, handed.id), pooled(C, handed.id)]);
+    check(true, `B and C hold it in their pools ${((Date.now() - t0) / 1000).toFixed(1)} s later`);
+    const minted = await B.hand(cs, W.mintMessage(bob, crypto.getRandomValues(new Uint8Array(16))), new Uint8Array(0), false);
+    check(minted.type === "submitted", "B takes a mint whole");
+    await Promise.all([pooled(A, minted.id), pooled(C, minted.id)]);
+    check(true, "A and C hold the mint");
+    const forged = Uint8Array.from(pay.second);
+    forged[100] ^= 1;
+    const refused = await C.hand(cs, pay.first, forged, true);
+    check(refused.type === "error" && /not signed/.test(refused.message), `C refuses the transfer badly signed: ${refused.message}`);
+    for (const op of ops) check((await op.state()).hub.pool.length === 2, `${op.name}'s pool holds the two, and nothing else`);
+
+    // A and B are asked at once. Each sorts the same pool after the same queue, by hash(S, commitment) for the
+    // same S: they build one history, and prove one root.
+    const [rootA, rootB] = await Promise.all([A.settle(), B.settle()]);
+    check(rootA.id === rootB.id, `A and B, asked at once, prove the same root: ${rootB.id}`);
+    const told = await until("A to hear B's run", async () => (await A.state()).gossip.runs.find((r) => r.peer === peerOf.B && r.machine === cs), 30);
+    check(told.count === 3, `A heard B announce its run: ${told.count} messages from ${told.settled.slice(0, 10)}`);
+
+    // C's root lands first: it carried the mint alone. A and B lose the race; the two messages their runs carried
+    // go back to their pools, to be ordered again from where the machine now stands.
+    const first = await rootC;
+    for (const tx of first.transactions) await sendTx(tx);
+    const stepC = first.steps.find((s) => s.machine === cs);
+    check(stepC && !stepC.batched && (await held(cs)) === stepC.after, "C's root, the queued mint alone, lands first");
+    await Promise.all(ops.map((op) => until(`${op.name} to hold the two in its pool again`, async () => {
+      const s = await op.state();
+      return s.hub.pool.length === 2 && s.hub.unsettled === 0;
+    }, 60)));
+    check(true, "A, B and C each hold the two in their pools again, with nothing else unsettled");
+
+    // A and C are asked at once: A's two came back from its run, C's never left its pool. One root still.
+    const [again, root] = await Promise.all([A.settle(), C.settle()]);
+    check(again.id === root.id, `A and C, asked at once after the race, prove the same root: ${root.id}`);
+    const step = root.steps.find((s) => s.machine === cs);
+    check(step && step.batched && root.transactions.some((t) => t.data.startsWith("0x85fd63cd")), "it stages a run carrying the two messages no one posted");
+    for (const tx of root.transactions) await sendTx(tx);
+    check((await held(cs)) === step.after, "the hub holds what it proved");
+    const states = await settledAll("the settlement");
+    check(true, "A, B and C each show everything settled, their pools empty, no alarm");
+    const timeline = (s) => JSON.stringify(s.hub.timeline.map((e) => [e.machine, e.id, e.status]));
+    check(states.every((s) => timeline(s) === timeline(states[0])), "the three agree on every message");
+    const r = await reader();
+    check(JSON.stringify(values(r, bob)) === "[25,100]" && JSON.stringify(values(r, alice)) === "[75]",
+      `a reader of the chain alone: Bob ${values(r, bob)}, Alice ${values(r, alice)}`);
+
+    // A race that lands while the loser is still proving: C's next root is made ready and all of it sent but its
+    // settle; A is asked, with a message handed over meanwhile; C's settle lands at once.
+    const salt = () => crypto.getRandomValues(new Uint8Array(16));
+    await post(cs, W.mintMessage(alice, salt()), new Uint8Array(0));
+    for (const op of ops) await until(`${op.name} to see the new mint`, async () => (await op.state()).hub.unsettled === 1, 60);
+    const rootC3 = await C.settle();
+    for (const tx of rootC3.transactions.slice(0, -1)) await sendTx(tx);
+    const meanwhile = await B.hand(cs, W.mintMessage(bob, salt()), new Uint8Array(0), false);
+    await Promise.all([pooled(A, meanwhile.id), pooled(C, meanwhile.id)]);
+    A.say({ type: "settle" });
+    await until("A to take the message into its run", async () => (await A.state()).hub.pool.length === 0, 30);
+    await sendTx(rootC3.transactions[rootC3.transactions.length - 1]);
+    const ended = await until("A's landing to end", async () => {
+      const s = await A.state();
+      return s.landing && !["leaves", "closing", "planning"].includes(s.landing.stage) && s.hub.pool.some((p) => p.id === meanwhile.id) && s;
+    }, 300);
+    check(true, `a settlement that lands while A is proving ends A's landing (${ended.landing.stage}: ${ended.landing.error ?? "no error"}) and puts its message back in the pool`);
+    // Each has read the block C's root landed in before it is asked: one asked first would build its run on the
+    // configuration before it, and that landing would end when the settlement is read.
+    for (const op of ops) await until(`${op.name} to see C's root land`, async () => (await op.state()).hub.unsettled === 0, 60);
+    const [againA, againC] = await Promise.all([A.settle(), C.settle()]);
+    check(againA.id === againC.id, `A and C, asked at once after it, prove the same root: ${againC.id}`);
+    for (const tx of againC.transactions) await sendTx(tx);
+    await settledAll("the settlement after the second race");
+    check(true, "every operator follows it, its pool empty, no alarm");
+
+    // The settled transfer, handed over again: a repost is taken, and the app decides what it does.
+    const repost = await B.hand(cs, pay.first, pay.second, true);
+    check(repost.type === "submitted" && repost.id === handed.id, "the settled transfer handed over again is taken: a repost is the app's to judge");
+    await Promise.all([pooled(A, handed.id), pooled(C, handed.id)]);
+    check(true, "and it reaches every pool");
+    // A program handed over whole: a Brainfuck message through the pool. It waits, with the repost, for D.
+    const program = await A.hand(bf, text(",[.,]"), text("gossiped"), false);
+    check(program.type === "submitted", "A takes a Brainfuck message whole");
+    await Promise.all([pooled(B, program.id), pooled(C, program.id)]);
+
+    // Two more, posted; all three prove both. The coins one's proof is then spoiled in every operator's files.
+    await post(bf, text(",[.,]"), text("late"));
+    await post(cs, W.mintMessage(alice, crypto.getRandomValues(new Uint8Array(16))), new Uint8Array(0));
+    const proven = await Promise.all(ops.map((op) => until(`${op.name} to prove the two`, async () => {
+      const s = await op.state();
+      const open = s.hub.timeline.filter((e) => e.status !== "settled");
+      return open.length === 2 && open.every((e) => e.status === "proven") && open;
+    }, 400)));
+    void minted;
+    const bfId = proven[0].find((e) => e.machine === bf).id;
+    const csId = proven[0].find((e) => e.machine === cs).id;
+    check(true, `all three proved machine ${bf} message ${bfId} and machine ${cs} message ${csId}`);
+    let spoiled = 0;
+    for (const dir of (process.env.PROOF_DIRS || "").split(",").filter(Boolean)) {
+      const file = path.join(dir, "proofs", `${cs}-${csId}.json`);
+      if (!fs.existsSync(file)) continue;
+      const frame = JSON.parse(fs.readFileSync(file, "utf8"));
+      const at = Math.floor(frame.node.length * 0.6);
+      frame.node = frame.node.slice(0, at) + (frame.node[at] === "0" ? "1" : "0") + frame.node.slice(at + 1);
+      fs.writeFileSync(file, JSON.stringify(frame));
+      spoiled += 1;
+    }
+    check(spoiled === 3, `the proof of ${csId} is spoiled in all ${spoiled} operators' files`);
+    fs.writeFileSync(statePath, JSON.stringify({ bf, cs, bfId, csId, repost: handed.id, program: program.id }));
+  } else if (phase === "late") {
+    const D = ops[3];
+    const saved = JSON.parse(fs.readFileSync(statePath, "utf8"));
+    const peers = await until("D to find all three", async () => {
+      const s = await D.state();
+      return s.gossip.peers.length >= 3 && s.gossip.peers;
+    }, 120);
+    check(["A", "B", "C"].every((n) => peers.includes(peerOf[n])), "D, told of A alone, found A, B and C");
+    // The repost was handed over before D was started: D has it only by asking its peers for their pools.
+    await until("D's pool to hold the repost and the program", async () => {
+      const pool = (await D.state()).hub.pool;
+      return pool.some((p) => p.id === saved.repost) && pool.some((p) => p.id === saved.program);
+    }, 60);
+    check(true, "D asked its peers for their pools and holds the repost and the program handed over before it started");
+    await until("D to prove the two", async () => {
+      const s = await D.state();
+      const open = s.hub.timeline.filter((e) => e.status !== "settled");
+      return open.length === 2 && open.every((e) => e.status === "proven");
+    }, 600);
+    const log = fs.readFileSync(process.env.LATE_LOG, "utf8");
+    check(new RegExp(`message ${saved.bfId} was proven by peer`).test(log), `D took the proof of ${saved.bfId} from a peer instead of proving it`);
+    check(!new RegExp(`message ${saved.csId} was proven by peer`).test(log) && /sent a proof that failed the checks/.test(log),
+      `D refused the spoiled proof of ${saved.csId}, set the peer aside, and proved the message itself`);
+    check((await D.state()).gossip.fetched >= 1, "D's status counts the proof fetched");
+    const root = await D.settle();
+    check(root.steps.some((s) => s.machine === saved.cs && s.batched) && root.steps.some((s) => s.machine === saved.bf && s.batched),
+      "D's root carries the repost and the program beside the two posted");
+    for (const tx of root.transactions) await sendTx(tx);
+    for (const s of root.steps) check((await held(s.machine)) === s.after, `machine ${s.machine}: the hub holds what D's root proved`);
+    await settledAll("D's settlement");
+    check(true, "A, B, C and D each show everything settled, their pools empty, no alarm");
+    const r = await reader();
+    check(JSON.stringify(values(r, bob)) === "[25,100,100]", `the repost of a spent coin changed nothing: Bob ${values(r, bob)}`);
+    const run = JSON.parse(r.message(saved.bf, saved.program) ?? "null");
+    check(run && run.output === W.toHex(text("gossiped")), `a reader of the chain alone runs the program carried off the chain: it echoed ${Buffer.from((run?.output ?? "0x").slice(2), "hex")}`);
+    for (const op of ops) {
+      const s = await op.state();
+      check(s.hub.machines.every((m) => !m.prover?.broken), `${op.name}: no prover broken`);
+    }
+  } else if (phase === "fold1") {
+    // E was started told of no one: a network of its own. Each side is handed work on a machine of its own.
+    const E = ops[4];
+    await sleep(5000);
+    check((await E.state()).gossip.peers.length === 0, "E, told of no one, hears no operator: the network is partitioned");
+    const west = await E.hand(bf, text(",[.,]"), text("west"), false);
+    const wind = await E.hand(bf, text(",[.,]"), text("wind"), false);
+    check(west.type === "submitted" && wind.type === "submitted", "E takes two Brainfuck programs");
+    const mint = await A.hand(cs, W.mintMessage(bob, crypto.getRandomValues(new Uint8Array(16))), new Uint8Array(0), false);
+    check(mint.type === "submitted", "A takes a coins mint");
+    await until("B to hold the mint", async () => (await ops[1].state()).hub.pool.some((p) => p.id === mint.id), 30);
+    await sleep(2000);
+    check(!(await A.state()).hub.pool.some((p) => p.id === west.id) && !(await E.state()).hub.pool.some((p) => p.id === mint.id),
+      "neither side has the other's messages");
+    fs.writeFileSync(statePath, JSON.stringify({ bf, cs, west: west.id, wind: wind.id, mint: mint.id }));
+  } else if (phase === "restart") {
+    // E was stopped and started again, alone: its pool comes back from its disk, or nowhere.
+    const E = ops[4];
+    const saved = JSON.parse(fs.readFileSync(statePath, "utf8"));
+    const { bf } = saved;
+    await until("E to read the chain", async () => (await E.state()).hub.synced !== false && (await E.state()).hub.machines.length > 0, 60);
+    await until("E's pool to come back", async () => {
+      const pool = (await E.state()).hub.pool;
+      return pool.some((p) => p.id === saved.west) && pool.some((p) => p.id === saved.wind);
+    }, 60);
+    check((await E.state()).gossip.peers.length === 0, "E, restarted and still alone, holds its two programs again: they came back from its disk");
+    check(/2 messages a previous run kept are back in the pool/.test(fs.readFileSync(process.env.E_LOG, "utf8")), "E's log says the pool was taken back");
+    // E settles its side's work as far as a root, and keeps the span it joined. It is not landed.
+    const rootE = await E.settle();
+    check(rootE.steps.length === 1 && rootE.steps[0].machine === bf, `E's root covers its side's machine alone: ${rootE.id}`);
+    check((await E.state()).hub.pool.length === 0, "E's two programs are in its run, not its pool");
+    // SPOIL_SPAN: E's span is spoiled in its files, for A to refuse once the networks are joined.
+    if (process.env.SPOIL_SPAN) {
+      const dir = path.join(process.env.SPAN_DIR, "spans");
+      const files = fs.readdirSync(dir).filter((f) => f.startsWith(`${bf}-`) && f.endsWith(".json"));
+      for (const f of files) {
+        const frame = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8"));
+        const at = Math.floor(frame.node.length * 0.6);
+        frame.node = frame.node.slice(0, at) + (frame.node[at] === "0" ? "1" : "0") + frame.node.slice(at + 1);
+        fs.writeFileSync(path.join(dir, f), JSON.stringify(frame));
+      }
+      check(files.length >= 1, `E's span is spoiled in its files (${files.length})`);
+    }
+    // The programs left E's pool for its run; its file still keeps them, as a run's unsettled messages, which a
+    // restart now would put back in the pool.
+    await until("E's file to keep its run's programs", async () => {
+      const kept = JSON.parse(fs.readFileSync(path.join(process.env.SPAN_DIR, "pool.json"), "utf8")).messages;
+      return (await E.state()).hub.pool.length === 0 && kept.length === 2 && kept.every((m) => m.came === null);
+    }, 30);
+    check(true, "E's pool file keeps the two programs its unsettled run carries");
+    fs.writeFileSync(statePath, JSON.stringify({ ...saved, rootE: rootE.id }));
+  } else if (phase === "fold2") {
+    // F was started told of A and E: the two networks are one.
+    const [, , , , E, F] = ops;
+    const saved = JSON.parse(fs.readFileSync(statePath, "utf8"));
+    await until("A to find E", async () => (await A.state()).gossip.peers.includes(peerOf.E), 120);
+    check(true, `A found E through F (${String(peerOf.F).slice(-8)}), told of both`);
+    // E's programs were in its run, never its pool: a pool's answer carries what a run carries unsettled.
+    await until("A's pool to hold E's programs", async () => {
+      const pool = (await A.state()).hub.pool;
+      return pool.some((p) => p.id === saved.west) && pool.some((p) => p.id === saved.wind) && pool.some((p) => p.id === saved.mint);
+    }, 60);
+    check(true, "A holds E's two programs, which E had taken into its unsettled run, beside its own mint");
+    await until("E's pool to hold A's mint", async () => (await E.state()).hub.pool.some((p) => p.id === saved.mint), 60);
+    check(true, "E holds A's mint");
+    // A is asked: one root over both sides' work. E's side's machine is E's span, not proven again.
+    const leavesOf = async () => (await A.state()).hub.machines[saved.bf].prover?.leaves ?? 0;
+    const leavesBefore = await leavesOf();
+    const root = await A.settle();
+    check(root.steps.some((s) => s.machine === saved.bf) && root.steps.some((s) => s.machine === saved.cs),
+      `A's root covers both machines, both sides' work: ${root.id}`);
+    const log = fs.readFileSync(process.env.FOLD_LOG, "utf8");
+    const leavesAfter = await leavesOf();
+    if (process.env.SPOIL_SPAN) {
+      check(new RegExp(`machine ${saved.bf}: the span peer ${peerOf.E} sent does not verify`).test(log) && /sent a proof that failed the checks|its offers are ignored/.test(log),
+        "A refused E's spoiled span and set E aside");
+      check(leavesAfter > leavesBefore, `A proved the two programs itself (${leavesBefore} leaves of that machine before, ${leavesAfter} after)`);
+    } else {
+      check(new RegExp(`machine ${saved.bf}: 2 messages were proven by peer ${peerOf.E} as one span`).test(log),
+        "A took E's span of the two programs in the place of their leaves and the join over them");
+      check(leavesAfter === leavesBefore, `A proved no leaf of them (${leavesBefore} leaves of that machine before, ${leavesAfter} after)`);
+      const [netA, netE] = [(await A.state()).network, (await E.state()).network];
+      check(netA.spans >= 1 && netE.spans_served >= 1, `the status counts it: A has taken ${netA.spans} spans from peers, E has served ${netE.spans_served}`);
+    }
+    for (const tx of root.transactions) await sendTx(tx);
+    for (const s of root.steps) check((await held(s.machine)) === s.after, `machine ${s.machine}: the hub holds what A's root proved`);
+    await settledAll("A's root over both sides");
+    check(true, "all six operators show everything settled, their pools empty, no alarm: one landing settled both sides");
+    const r = await reader();
+    const echo = (id) => Buffer.from((JSON.parse(r.message(saved.bf, id) ?? "null")?.output ?? "0x").slice(2), "hex").toString();
+    check(echo(saved.west) === "west" && echo(saved.wind) === "wind", `a reader of the chain alone runs both programs: ${echo(saved.west)}, ${echo(saved.wind)}`);
+    for (const op of ops) {
+      const s = await op.state();
+      check(s.hub.machines.every((m) => !m.prover?.broken), `${op.name}: no prover broken`);
+    }
+    // E's span starts where the hub no longer stands: no one can use it again, and E deletes it.
+    const spans = path.join(process.env.SPAN_DIR, "spans");
+    await until("E to delete its spent span", async () => !fs.readdirSync(spans).some((f) => f.startsWith(`${saved.bf}-`)), 60);
+    check(/spans of runs the hub has moved past were deleted/.test(fs.readFileSync(process.env.E_LOG, "utf8")), "E deleted its span once the hub moved past where it starts");
+    void F;
+  } else {
+    throw new Error(`no phase ${phase}`);
+  }
+  for (const op of ops) op.ws.close();
+  process.exit(failed ? 1 : 0);
+})().catch((e) => { console.error("FAIL " + e.message); process.exit(1); });

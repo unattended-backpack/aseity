@@ -162,11 +162,12 @@ class Settling {
     this.started ||= Date.now();
     try {
       while (this.left.length && !this.#halt) {
-        // Another settlement may have been first: what is left of this one would only cost its gas.
+        // Other settlements may have been first: the hub applies the steps that still start where their machines
+        // stand, and once none does what is left of this one would only cost its gas.
         const machines = hub.state?.machines;
-        if (this.root?.steps.some((s) => machines && machines[s.machine]?.settled.configuration !== s.before)) {
+        if (machines && this.root?.steps.every((s) => machines[s.machine]?.settled.configuration !== s.before)) {
           this.left = [];
-          throw new Error('another settlement moved a machine first');
+          throw new Error('other settlements moved every machine first');
         }
         this.waits = 'account';
         // What the operator says of gas is not asked: a transaction that would fail, or take too much, is found out here.
@@ -218,7 +219,9 @@ class Settling {
     if (!root || !machines || !hub.cfg || this.phase === 'idle' || this.phase === 'landed') return;
     // (While one of its transactions is on its way, what that cost is still to be counted.)
     if (this.phase === 'sending' && this.left.length) return;
-    if (!root.steps.every((s) => machines[s.machine]?.settled.configuration === s.after)) return;
+    // Landed once some step moved its machine: only the last transaction, the settle, moves any, and the hub skips a
+    // step whose machine another settlement moved.
+    if (!root.steps.some((s) => machines[s.machine]?.settled.configuration === s.after)) return;
     const stats = this.stats!;
     this.phase = 'landed';
     this.error = null;

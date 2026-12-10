@@ -49,14 +49,20 @@ abstract contract HubLander is
     string memory _json
   ) internal pure returns (Move[] memory) {
     uint256[] memory _machines = vm.parseJsonUintArray(_json, ".machines");
+    bytes32[] memory _before = vm.parseJsonBytes32Array(_json, ".before");
     bytes32[] memory _afterwards = vm.parseJsonBytes32Array(_json, ".after");
     bytes32[] memory _inbox = vm.parseJsonBytes32Array(_json, ".inbox");
+    uint256[] memory _queue = vm.parseJsonUintArray(_json, ".queue");
+    bool[] memory _batched = vm.parseJsonBoolArray(_json, ".batched");
     Move[] memory _steps = new Move[](_machines.length);
     for (uint256 k = 0; k < _machines.length; ++k) {
       _steps[k] = Move({
         machine: _machines[k],
+        before: _before[k],
         afterwards: _afterwards[k],
-        consumed: _inbox[k]
+        consumed: _inbox[k],
+        queue: _queue[k],
+        batched: _batched[k]
       });
     }
     return _steps;
@@ -79,7 +85,7 @@ abstract contract HubLander is
           _last = false;
         }
       }
-      (, bytes32 _configuration, , ) = hub.machines(_steps[i].machine);
+      (, bytes32 _configuration, , , ) = hub.machines(_steps[i].machine);
       if (_last && _configuration != _steps[i].afterwards) {
         return false;
       }
@@ -109,10 +115,29 @@ abstract contract HubLander is
       return;
     }
 
+    // A root none of whose steps starts where its machine stands stops here.
+    bool _applies;
+    for (uint256 i = 0; i < _steps.length; ++i) {
+      (, bytes32 _configuration, , , ) = hub.machines(_steps[i].machine);
+      _applies = _applies || _configuration == _steps[i].before;
+    }
+    require(_applies, "every machine of the root has moved elsewhere");
     /*
-      The hub states the steps from the configurations it holds: a root that
-      starts elsewhere stops here.
+      The runs its steps consume: each call that records one not recorded yet,
+      before anything else, so a sender that stops here has spent little.
     */
+    bytes[] memory _stageData = vm.parseJsonBytesArray(_json, ".stage_data");
+    bytes32[] memory _stageKeys = vm.parseJsonBytes32Array(_json, ".stage_keys");
+    for (uint256 k = 0; k < _stageData.length; ++k) {
+      if (!hub.staged(_stageKeys[k])) {
+        vm.broadcast();
+        (bool _ok, ) = address(hub).call(_stageData[k]);
+        require(_ok, "a run did not stage");
+      }
+    }
+    if (_stageData.length != 0) {
+      console.log("%s: %d staging calls", _path, _stageData.length);
+    }
     bytes32 _publicInput = hub.publicInput(_steps, _claim);
     require(
       _publicInput == vm.parseJsonBytes32(_json, ".public_input"),
@@ -166,7 +191,16 @@ abstract contract HubLander is
     console.log("to send: %d transactions", _count);
     vm.broadcast();
     hub.settle(_steps, _claim, _link[0]);
-    require(settled(_steps), "the steps did not settle");
+    /*
+      The hub applies the steps that still start where their machines stand
+      and skips the rest: at least one moved its machine.
+    */
+    bool _moved;
+    for (uint256 i = 0; i < _steps.length; ++i) {
+      (, bytes32 _configuration, , , ) = hub.machines(_steps[i].machine);
+      _moved = _moved || _configuration == _steps[i].afterwards;
+    }
+    require(_moved, "no step settled");
   }
 }
 

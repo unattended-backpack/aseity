@@ -2,14 +2,13 @@
   import type { Machine } from '../../lib/survey';
   import { wallets } from '../../lib/wallets.svelte';
   import type { CoinsTip } from './app';
-  import { slotsOf } from './slots';
-  import SlotCell from './SlotCell.svelte';
+  import CoinCell from './CoinCell.svelte';
+  import { cellsOf } from './held';
 
   let { machine }: { machine: Machine } = $props();
 
-  // The newest few coins, and the empty slots after them.
+  // A few coins: this browser's wallets' first, then the largest.
   const tip = $derived(machine.tip as CoinsTip);
-  const from = $derived(Math.max(0, tip.count - 5));
 </script>
 
-{#each slotsOf(tip, from, from + 13, wallets.of) as slot (slot.slot)}<SlotCell {slot} />{/each}
+{#each cellsOf(tip.coins, wallets.of).slice(0, 13) as cell (cell.id)}<CoinCell {cell} />{/each}

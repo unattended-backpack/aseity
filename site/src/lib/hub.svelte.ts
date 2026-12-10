@@ -115,15 +115,15 @@ class Hub {
   /** How far a machine's proving is: the operator's word. A prover in the page would answer here too. */
   proverOf = (machine: number): Prover | null => this.op?.hub.machines.find((m) => m.index === machine)?.prover ?? null;
 
-  /** The coins a key holds on a machine: each one's slot and value. */
-  coinsOf(machine: number, key: string): [slot: number, value: number][] {
+  /** The coins a key holds on a machine: each one's id and value. */
+  coinsOf(machine: number, key: string): [id: string, value: number][] {
     // (Whoever asks is asked again when the state changes.)
     return this.state && this.replica ? JSON.parse(this.replica.owned(machine, bytes(key))) : [];
   }
 
   /** A message whole: the lists hold only the first bytes of a long one. */
-  whole(machine: number, index: number): { first: string; second: string; output?: string } | null {
-    const found = this.replica?.message(machine, index);
+  whole(machine: number, id: string): { first: string; second: string; output?: string } | null {
+    const found = this.replica?.message(machine, id);
     return found ? JSON.parse(found) : null;
   }
 

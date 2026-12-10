@@ -21,6 +21,8 @@
   }
 
   const good = $derived(link.phase === 'open');
+  const network = $derived(hub.op?.network);
+  const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? '' : 's'}`;
 </script>
 
 <h2>Operator</h2>
@@ -32,3 +34,8 @@
 <Suggested list={suggestions.operator} />
 <p class="note standing"><span class="dot {good ? 'ok' : 'bad'}"></span>{good ? 'Connected.' : 'Not connected.'}{#if link.chosen}<button type="button" class="copy" onclick={() => use('')}>Forget</button>{/if}{#if !link.skipped && !link.settled}<button type="button" class="copy" onclick={() => { link.skip(); typed = ''; }}>Skip</button>{/if}</p>
 <p class="note bad">{refused || (link.phase === 'away' ? link.problem : '')}</p>
+{#if good && hub.op}
+  <p class="note">{network
+    ? `It hears ${plural(network.peers, 'other operator')}: a message you hand it reaches theirs. It has relayed ${plural(network.relayed, 'message')}, refused ${network.refused}, taken ${plural(network.fetched, 'proof')} and ${plural(network.spans, 'span')} from peers, and given ${network.served} proofs.`
+    : 'It is on no gossip network: a message you hand it reaches no other operator.'}</p>
+{/if}

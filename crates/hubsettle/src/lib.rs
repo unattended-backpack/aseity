@@ -206,11 +206,23 @@ pub fn coins_span(
     plan: &Plan,
     report: &mut Report,
 ) -> NodeProof {
-    let leaves: Vec<&[(Vec<u8>, Vec<u8>)]> =
+    let postings: Vec<coins::Posting> = messages.iter().map(|(first, second)| coins::Posting::whole(first, second)).collect();
+    coins_span_of(ledger, domain, &postings, plan, report)
+}
+
+/// [`coins_span`] over postings, whole or witnessed.
+pub fn coins_span_of(
+    ledger: &mut coins::Ledger,
+    domain: &Word,
+    messages: &[coins::Posting],
+    plan: &Plan,
+    report: &mut Report,
+) -> NodeProof {
+    let leaves: Vec<&[coins::Posting]> =
         if messages.is_empty() { vec![messages] } else { messages.chunks(plan.coins_leaf).collect() };
     let mut level = Vec::new();
     for leaf_messages in leaves {
-        let leaf = coinsapp::witness::leaf(ledger, domain, leaf_messages);
+        let leaf = coinsapp::witness::leaf_of(ledger, domain, leaf_messages);
         let ends = Ends { before: leaf.before, after: leaf.after, inbox: leaf.inbox };
         level.push(
             lifted(coinsapp::app(), domain, ends, leaf.streams, plan, report).expect("a leaf proves and lifts"),
@@ -219,19 +231,29 @@ pub fn coins_span(
     chain_down(level, plan, report, &mut |_| ())
 }
 
-/// One machine's step in a settlement: its index in the hub, and the span the root proves for it.
-#[derive(Clone, Copy, Debug)]
+/// The calldata a `Hub.stage` call takes at most, by this crate's cut: well under a node's 131,072-byte limit on a
+/// transaction.
+pub const STAGE_BYTES: usize = 96_000;
+
+/// One machine's step in a settlement: its index in the hub, the span the root proves for it, and the run it
+/// consumes: where the run ends, and the `Hub.stage` calls that record it.
+#[derive(Clone, Debug)]
 pub struct Step {
     pub machine: u64,
     pub ends: Ends,
+    pub reached: replica::run::Point,
+    pub stages: Vec<replica::run::Staging>,
 }
 
-/// The step a node of one machine proves.
-pub fn step(machine: u64, node: &NodeProof) -> Step {
-    match &node.claim {
-        Claim::One { ends, .. } => Step { machine, ends: *ends },
+/// The step a node of one machine proves, over the run of `entries` (each with its commitment) from `from`.
+pub fn step(machine: u64, node: &NodeProof, from: replica::run::Point, entries: &[(replica::run::Entry, Word)]) -> Step {
+    let ends = match &node.claim {
+        Claim::One { ends, .. } => *ends,
         Claim::List(_) => panic!("a node of one machine"),
-    }
+    };
+    let (stages, reached) = replica::run::stages(machine, from, entries, STAGE_BYTES);
+    assert_eq!(reached.accumulator, ends.inbox, "the run chains to the inbox the node consumes");
+    Step { machine, ends, reached, stages }
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -249,11 +271,15 @@ pub fn landing_json(root: &RootProof, steps: &[Step]) -> String {
         .collect();
     let list = |of: &dyn Fn(&Step) -> String| steps.iter().map(of).collect::<Vec<_>>().join(", ");
     format!(
-        "{{\n\"machines\": [{}],\n\"before\": [{}],\n\"after\": [{}],\n\"inbox\": [{}],\n\"public_input\": \"0x{}\",\n\"claim\": [{}]\n}}\n",
+        "{{\n\"machines\": [{}],\n\"before\": [{}],\n\"after\": [{}],\n\"inbox\": [{}],\n\"queue\": [{}],\n\"batched\": [{}],\n\"stage_data\": [{}],\n\"stage_keys\": [{}],\n\"public_input\": \"0x{}\",\n\"claim\": [{}]\n}}\n",
         list(&|step| step.machine.to_string()),
         list(&|step| format!("\"0x{}\"", hex(&step.ends.before))),
         list(&|step| format!("\"0x{}\"", hex(&step.ends.after))),
         list(&|step| format!("\"0x{}\"", hex(&step.ends.inbox))),
+        list(&|step| step.reached.queue.to_string()),
+        list(&|step| step.reached.batched.to_string()),
+        steps.iter().flat_map(|step| &step.stages).map(|s| format!("\"0x{}\"", hex(&s.data))).collect::<Vec<_>>().join(", "),
+        steps.iter().flat_map(|step| &step.stages).map(|s| format!("\"0x{}\"", hex(&s.key))).collect::<Vec<_>>().join(", "),
         hex(&root.public_input()),
         claim.join(", ")
     )

@@ -26,7 +26,7 @@ import { console } from "forge-std/Script.sol";
   The roots (`cargo run --release -p hubsettle`) were made for one chain and one
   address, the one the hub gets from a fresh deployer: this stops if the hub
   lands elsewhere. DIR is the session's directory (default `../artifacts/hub/`),
-  ROOTS the roots to land in order (default `first,second,third`), and BUDGET
+  ROOTS the roots to land in order (default `first,second,third,fourth`), and BUDGET
   the gas a transaction's units may use by the planner's measure (default
   12,000,000).
 
@@ -46,8 +46,9 @@ contract HubSession is
     string memory _dir = vm.envOr("DIR", string("../artifacts/hub/"));
     string[] memory _roots = vm.envOr("ROOTS", ",", new string[](0));
     if (_roots.length == 0) {
-      _roots = new string[](3);
-      (_roots[0], _roots[1], _roots[2]) = ("first", "second", "third");
+      _roots = new string[](4);
+      (_roots[0], _roots[1], _roots[2], _roots[3]) =
+        ("first", "second", "third", "fourth");
     }
     string memory _session = vm.readFile(string.concat(_dir, "session.json"));
     string memory _first =
@@ -94,14 +95,14 @@ contract HubSession is
       vm.parseJsonUintArray(_session, ".post_machine");
     bytes[] memory _former = vm.parseJsonBytesArray(_session, ".post_first");
     bytes[] memory _latter = vm.parseJsonBytesArray(_session, ".post_second");
-    bytes32[] memory _accumulators =
-      vm.parseJsonBytes32Array(_session, ".accumulators");
+    bytes32[] memory _commitments =
+      vm.parseJsonBytes32Array(_session, ".commitments");
     for (uint256 k = 0; k < _machines.length; ++k) {
       vm.broadcast();
-      bytes32 _accumulator = hub.post(_machines[k], _former[k], _latter[k]);
+      bytes32 _commitment = hub.post(_machines[k], _former[k], _latter[k]);
       require(
-        _accumulator == _accumulators[k],
-        "an inbox chains otherwise than the reference"
+        _commitment == _commitments[k],
+        "a message commits otherwise than the reference"
       );
     }
     for (uint256 k = 0; k < _roots.length; ++k) {
@@ -109,11 +110,13 @@ contract HubSession is
     }
     bytes32[] memory _configurations =
       vm.parseJsonBytes32Array(_session, ".configurations");
+    bytes32[] memory _fourths =
+      vm.parseJsonBytes32Array(_session, ".fourth_configurations");
     bytes32[] memory _inboxes = vm.parseJsonBytes32Array(_session, ".inboxes");
     for (uint256 k = 0; k < _configurations.length; ++k) {
-      (, bytes32 _configuration, bytes32 _inbox, ) = hub.machines(k);
+      (, bytes32 _configuration, bytes32 _inbox, , ) = hub.machines(k);
       require(
-        _configuration == _configurations[k],
+        _configuration == (k % 2 == 0 ? _configurations[k] : _fourths[k / 2]),
         "a machine settled elsewhere than the reference"
       );
       require(
