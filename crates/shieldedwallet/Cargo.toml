@@ -8,6 +8,9 @@ description = "A wallet for a shielded coins machine of a hub: it rebuilds the m
 [dependencies]
 shielded = { path = "../shielded" }
 shieldedapp = { path = "../shieldedapp" }
+coins = { path = "../coins" }
+keccak256 = { path = "../../vendor/leanVM/crates/keccak256" }
+ml-kem = "0.3.7"
 rand = "0.9"
 serde_json = "1"
 ureq = { version = "2", default-features = false, features = ["json"] }
