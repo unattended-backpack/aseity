@@ -23,15 +23,21 @@ pub struct Replica(replica::Replica);
 
 #[wasm_bindgen]
 impl Replica {
-    /// `hub` is the contract's address, `brainfuck` and `coins` the ids of the two apps, each 0x-prefixed hex.
+    /// `hub` is the contract's address, `brainfuck`, `coins` and `shielded` the ids of the apps, each 0x-prefixed
+    /// hex. With no `shielded`, no shielded machine is followed.
     #[wasm_bindgen(constructor)]
-    pub fn new(chain_id: f64, hub: &str, brainfuck: &str, coins: &str) -> Result<Replica, JsError> {
+    pub fn new(chain_id: f64, hub: &str, brainfuck: &str, coins: &str, shielded: Option<String>) -> Result<Replica, JsError> {
+        let shielded = match shielded {
+            Some(id) => Some(replica::unhex_word(&id).map_err(fail)?),
+            None => None,
+        };
         let hub = replica::unhex(hub).map_err(fail)?.try_into().map_err(|_| fail("an address is 20 bytes"))?;
         Ok(Replica(replica::Replica::new(replica::Settings {
             chain_id: chain_id as u64,
             hub,
             brainfuck: replica::unhex_word(brainfuck).map_err(fail)?,
             coins: replica::unhex_word(coins).map_err(fail)?,
+            shielded,
         })))
     }
 

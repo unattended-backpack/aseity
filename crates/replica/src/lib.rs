@@ -108,6 +108,8 @@ pub struct Settings {
     pub hub: [u8; 20],
     pub brainfuck: Word,
     pub coins: Word,
+    /// The shielded coins app's id; a replica told none follows no shielded machine.
+    pub shielded: Option<Word>,
 }
 
 /// Where a message of a run came from: the machine's queue (by its index there), or a run that carried it
@@ -257,9 +259,44 @@ impl Default for Coins {
     }
 }
 
+/// A message to a shielded coins machine: a transaction's witnessed message, which it applied, or any other
+/// message, which it passed.
+#[derive(Clone, Debug)]
+pub struct Shielding {
+    pub taken: Taken,
+    pub accumulator: Word,
+    /// What the transaction published, if it is one.
+    pub published: Option<shielded::Published>,
+}
+
+pub struct Shielded {
+    pub ledger: shielded::Ledger,
+    pub messages: Vec<Shielding>,
+    /// The configuration after each count of messages.
+    pub configurations: Vec<Word>,
+}
+
+impl Default for Shielded {
+    fn default() -> Self {
+        let ledger = shielded::Ledger::default();
+        let configurations = vec![ledger.config()];
+        Self { ledger, messages: Vec::new(), configurations }
+    }
+}
+
+impl Shielded {
+    /// Whether the machine, as it stands, can consume `taken`: a witnessed message only if it is a transaction's
+    /// and applies, since no leaf consumes one that does not. Anything else is passed.
+    pub fn consumes(&self, taken: &Taken) -> bool {
+        taken.source != Source::Witnessed
+            || shielded::Published::from_message(&taken.first).is_some_and(|p| self.ledger.check(&p).is_ok())
+    }
+}
+
 pub enum Body {
     Brainfuck(Box<Brainfuck>),
     Coins(Box<Coins>),
+    Shielded(Box<Shielded>),
     /// Not followed, and why.
     Skipped(&'static str),
 }
@@ -318,6 +355,7 @@ impl Followed {
         match self.body {
             Body::Brainfuck(_) => Some("brainfuck"),
             Body::Coins(_) => Some("coins"),
+            Body::Shielded(_) => Some("shielded"),
             Body::Skipped(_) => None,
         }
     }
@@ -327,6 +365,7 @@ impl Followed {
         match &self.body {
             Body::Brainfuck(body) => body.messages.iter().map(|m| &m.taken).collect(),
             Body::Coins(body) => body.messages.iter().map(|m| &m.taken).collect(),
+            Body::Shielded(body) => body.messages.iter().map(|m| &m.taken).collect(),
             Body::Skipped(_) => Vec::new(),
         }
     }
@@ -344,6 +383,14 @@ impl Followed {
                 .map(|(k, m)| Boundary { end: m.start + m.steps, index: k, after: m.after, accumulator: m.accumulator })
                 .collect(),
             Body::Coins(body) => body
+                .messages
+                .iter()
+                .enumerate()
+                .skip(position as usize)
+                .take_while(|(k, _)| (*k as u64) < limit)
+                .map(|(k, m)| Boundary { end: k as u64 + 1, index: k, after: body.configurations[k + 1], accumulator: m.accumulator })
+                .collect(),
+            Body::Shielded(body) => body
                 .messages
                 .iter()
                 .enumerate()
@@ -402,6 +449,7 @@ impl Followed {
         match &self.body {
             Body::Brainfuck(body) => Some(body.steps),
             Body::Coins(body) => Some(body.messages.len() as u64),
+            Body::Shielded(body) => Some(body.messages.len() as u64),
             Body::Skipped(_) => None,
         }
     }
@@ -411,6 +459,7 @@ impl Followed {
         match &self.body {
             Body::Brainfuck(body) => Some(body.machine.config.hash()),
             Body::Coins(body) => Some(body.ledger.configuration()),
+            Body::Shielded(body) => Some(body.ledger.config()),
             Body::Skipped(_) => None,
         }
     }
@@ -421,6 +470,7 @@ impl Followed {
         match &self.body {
             Body::Brainfuck(body) => body.messages.iter().filter(|m| m.start + m.steps > position).count() as u64,
             Body::Coins(body) => (body.messages.len() as u64).saturating_sub(position),
+            Body::Shielded(body) => (body.messages.len() as u64).saturating_sub(position),
             Body::Skipped(_) => 0,
         }
     }
@@ -450,7 +500,7 @@ impl Followed {
     pub fn consumed_by(&self, position: u64) -> usize {
         match &self.body {
             Body::Brainfuck(body) => body.messages.iter().take_while(|m| m.start < position || m.steps == 0 && m.start <= position).count(),
-            Body::Coins(_) => position as usize,
+            Body::Coins(_) | Body::Shielded(_) => position as usize,
             Body::Skipped(_) => 0,
         }
     }
@@ -504,6 +554,25 @@ impl Followed {
                 body.configurations.push(body.ledger.configuration());
                 body.messages.push(Payment { taken, accumulator: body.ledger.inbox, outcome });
             }
+            Body::Shielded(body) => {
+                // A witnessed message is a transaction's, and is applied; anything else is passed, whatever its
+                // bytes. One that does not apply is consumed by no leaf: a run read from the chain never holds one,
+                // and a projection does not take one in (`Followed::admit`).
+                let published = if taken.source == Source::Witnessed {
+                    match shielded::Published::from_message(&taken.first).map(|p| body.ledger.apply(&p).map(|()| p)) {
+                        Some(Ok(published)) => Some(published),
+                        _ => {
+                            self.alarm = Some(format!("message {} is a witnessed message no leaf consumes", taken.id()));
+                            return;
+                        }
+                    }
+                } else {
+                    body.ledger.pass_committed(&taken.commitment);
+                    None
+                };
+                body.configurations.push(body.ledger.config());
+                body.messages.push(Shielding { taken, accumulator: body.ledger.inbox, published });
+            }
         }
         if alarm.is_some() {
             self.alarm = alarm;
@@ -516,17 +585,33 @@ impl Followed {
             Body::Skipped(why) => Body::Skipped(why),
             Body::Brainfuck(_) => Body::Brainfuck(Box::default()),
             Body::Coins(_) => Body::Coins(Box::default()),
+            Body::Shielded(_) => Body::Shielded(Box::default()),
         };
         for taken in run {
+            // A shielded transaction the projection held that no longer applies (another run spent its note first)
+            // drops out of it.
+            if let Body::Shielded(body) = &self.body
+                && taken.at.tx.is_empty()
+                && !body.consumes(&taken)
+            {
+                continue;
+            }
             self.push(taken);
         }
     }
 
-    /// Take into the run messages that were never posted: an operator's, which a settlement may carry.
-    pub fn admit(&mut self, messages: Vec<Taken>) {
+    /// Take into the run messages that were never posted: an operator's, which a settlement may carry. Returns
+    /// those the machine cannot consume where its run stands (a shielded transaction that does not apply), which
+    /// are left out.
+    pub fn admit(&mut self, messages: Vec<Taken>) -> Vec<Taken> {
+        let mut left = Vec::new();
         for taken in messages {
-            self.push(taken);
+            match &self.body {
+                Body::Shielded(body) if !body.consumes(&taken) => left.push(taken),
+                _ => self.push(taken),
+            }
         }
+        left
     }
 
     /// Where configuration `after` is in the run, from `settled_count` messages on.
@@ -535,6 +620,7 @@ impl Followed {
             Body::Skipped(_) => None,
             Body::Brainfuck(body) => body.boundaries.get(after).copied().or_else(|| locate(&body.messages, after)),
             Body::Coins(body) => body.configurations.iter().position(|c| c == after).map(|k| k as u64),
+            Body::Shielded(body) => body.configurations.iter().position(|c| c == after).map(|k| k as u64),
         }
     }
 }
@@ -575,7 +661,7 @@ pub struct Replica {
     /// Logs that were not the hub's own, or did not decode.
     pub strays: u64,
     topics: [Word; 5],
-    geneses: [Word; 2],
+    geneses: [Word; 3],
 }
 
 fn number(word: &[u8]) -> Option<u64> {
@@ -615,7 +701,7 @@ impl Replica {
     pub fn new(settings: Settings) -> Self {
         Self {
             topics: [topic(CREATED), topic(POSTED), topic(SETTLED), topic(run::STAGED), topic(run::SKIPPED)],
-            geneses: [Machine::default().config.hash(), Ledger::default().configuration()],
+            geneses: [Machine::default().config.hash(), Ledger::default().configuration(), shielded::Ledger::default().config()],
             settings,
             machines: Vec::new(),
             timeline: Vec::new(),
@@ -684,12 +770,15 @@ impl Replica {
         if index != self.machines.len() as u64 {
             return None;
         }
-        let known = [self.settings.brainfuck, self.settings.coins].iter().position(|id| *id == app);
+        let known = [Some(self.settings.brainfuck), Some(self.settings.coins), self.settings.shielded]
+            .iter()
+            .position(|id| *id == Some(app));
         let body = match known {
             None => Body::Skipped("its app is none this replica runs"),
             Some(kind) if genesis != self.geneses[kind] => Body::Skipped("it starts elsewhere than its app's genesis"),
             Some(0) => Body::Brainfuck(Box::default()),
-            Some(_) => Body::Coins(Box::default()),
+            Some(1) => Body::Coins(Box::default()),
+            Some(_) => Body::Shielded(Box::default()),
         };
         let position = (!matches!(body, Body::Skipped(_))).then_some(0);
         self.machines.push(Followed {
@@ -903,6 +992,13 @@ impl Replica {
                     "first": hex(&m.taken.first), "second": hex(&m.taken.second),
                 }))
             }
+            Body::Shielded(body) => {
+                let m = body.messages.iter().find(|m| m.taken.id() == id)?;
+                Some(json!({
+                    "machine": machine, "id": id, "queued": m.taken.source.queued(),
+                    "first": hex(&m.taken.first), "second_len": m.taken.second.len(),
+                }))
+            }
             Body::Skipped(_) => None,
         }
     }
@@ -943,6 +1039,17 @@ impl Replica {
                     "position": body.messages.len(), "root": hex(&ledger.tree.root()),
                     "coins": coins, "live": ledger.coins.len(),
                     "supply": ledger.coins.values().map(|coin| u64::from(coin.value)).sum::<u64>(),
+                })
+            }
+            Body::Shielded(body) => {
+                let ledger = &body.ledger;
+                let transactions = body.messages.iter().filter(|m| m.published.is_some()).count();
+                json!({
+                    "configuration": hex(&ledger.config()), "inbox": hex(&ledger.inbox),
+                    "position": body.messages.len(), "anchor": hex(&ledger.root()),
+                    "notes": ledger.count, "spent": ledger.nullifiers.leaves.len() - 1, "supply": ledger.supply,
+                    "roots": ledger.anchors.len(), "transactions": transactions,
+                    "nullifier_root": hex(&ledger.nullifiers.root()), "history_root": hex(&ledger.history.root()),
                 })
             }
         };
@@ -1026,6 +1133,25 @@ impl Replica {
                 out.as_object_mut()?.extend(fields.as_object()?.clone());
                 out
             }
+            Body::Shielded(body) => {
+                let m = body.messages.get(k)?;
+                // A transaction's whole published data: what a wallet rebuilds the machine from.
+                let transaction = m.published.map(|p| {
+                    json!({
+                        "anchor": hex(&p.anchor), "nullifiers": [hex(&p.nullifiers[0]), hex(&p.nullifiers[1])],
+                        "commitments": [hex(&p.commitments[0]), hex(&p.commitments[1])], "mint": p.mint,
+                    })
+                });
+                let mut out = Self::taken_json(&m.taken);
+                let fields = json!({
+                    "machine": machine, "kind": "shielded", "accumulator": hex(&m.accumulator),
+                    "first": clip(&m.taken.first), "first_len": m.taken.first.len(), "second_len": m.taken.second.len(),
+                    "transaction": transaction, "after": hex(&body.configurations[k + 1]),
+                    "settled": k < followed.settled_count,
+                });
+                out.as_object_mut()?.extend(fields.as_object()?.clone());
+                out
+            }
         };
         // Its place in the machine's run: what a page counts and orders a machine's messages by.
         out["index"] = json!(k);
@@ -1054,7 +1180,10 @@ impl Replica {
     pub fn state(&self) -> Value {
         json!({
             "chain_id": self.settings.chain_id, "hub": hex(&self.settings.hub),
-            "apps": { "brainfuck": hex(&self.settings.brainfuck), "coins": hex(&self.settings.coins) },
+            "apps": {
+                "brainfuck": hex(&self.settings.brainfuck), "coins": hex(&self.settings.coins),
+                "shielded": self.settings.shielded.map(|id| hex(&id)),
+            },
             "limits": {
                 "bytes": machine::MAX_BYTES, "budget": machine::BUDGET, "mint": coins::MINT,
                 "signature_bytes": coins::SIGNATURE_BYTES,

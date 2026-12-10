@@ -23,7 +23,7 @@ const [said, selfMs] = timed(() => wasm.selftest());
 check(said === read("selftest.txt"), `the build's own checks say what the native build says (${selfMs.toFixed(0)} ms)`);
 
 // The session's logs rebuild the state the native replica rebuilt, to the byte.
-const replica = new wasm.Replica(session.chain_id, session.contract, session.apps[0], session.apps[1]);
+const replica = new wasm.Replica(session.chain_id, session.contract, session.apps[0], session.apps[1], session.apps[4]);
 const logs = JSON.parse(read("logs.json"));
 const [, replayMs] = timed(() => {
   // In two pieces, as a page that polls takes them.

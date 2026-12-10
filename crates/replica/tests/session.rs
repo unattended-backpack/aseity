@@ -1,8 +1,8 @@
 //! The replica over the hub session's logs (`cargo run --release -p hubsettle`): five machines of three apps, twelve
 //! messages interleaved, three settlements of queued messages, then a fourth of messages carried by the runs it
 //! staged, ahead of a message posted after the third. What it rebuilds is what the provers' own reference machines
-//! hold. The shielded machine (4) is of an app the replica does not follow: it counts its posts and settlements and
-//! runs nothing of it.
+//! hold, the shielded machine (4) among them: it passes what was posted to it and applies the two transactions a
+//! run carried witnessed, their proofs never on the chain.
 //! The logs and the state it rebuilds are written beside the session, for the same check in WebAssembly.
 use replica::run::{Kind, Point, decode_stage_call};
 use replica::{Replica, Settings, Word, hex, logs, unhex, unhex_word};
@@ -24,7 +24,7 @@ fn the_session_is_rebuilt_from_its_logs() {
     let hub: [u8; 20] = unhex(session["contract"].as_str().unwrap()).unwrap().try_into().unwrap();
     let (apps, geneses) = (words(&session["apps"]), words(&session["geneses"]));
     let settings =
-        Settings { chain_id: session["chain_id"].as_u64().unwrap(), hub, brainfuck: apps[0], coins: apps[1] };
+        Settings { chain_id: session["chain_id"].as_u64().unwrap(), hub, brainfuck: apps[0], coins: apps[1], shielded: Some(apps[4]) };
 
     // The logs, as the hub would emit them: the machines, the posts, then each settlement's steps.
     let mut all = Vec::new();
@@ -130,17 +130,27 @@ fn the_session_is_rebuilt_from_its_logs() {
         let replica::Body::Brainfuck(body) = &replica.machines[machine].body else { panic!("a Brainfuck machine") };
         assert_eq!(body.machine.output, outputs[k]);
     }
-    assert_eq!(replica.machines[4].kind(), None, "the shielded machine is not followed");
-    assert_eq!(replica.machines[4].posted, 1);
+    // The shielded machine: the junk posted to it passed, Carol's mint and her payment to Dave applied.
+    let shielding = &replica.machines[4];
+    let finals = words(&session["final_configurations"]);
+    assert_eq!(shielding.kind(), Some("shielded"));
+    assert_eq!(shielding.posted, 1);
+    assert_eq!(shielding.settled, finals[4]);
+    assert_eq!(shielding.tip_configuration(), Some(finals[4]));
+    assert_eq!((shielding.alarm.clone(), shielding.unsettled()), (None, 0));
+    let sources: Vec<&str> = shielding.run().iter().map(|taken| taken.source.kind().name()).collect();
+    assert_eq!(sources, ["queued", "witnessed", "witnessed"]);
+    let tip = &state["machines"][4]["tip"];
+    assert_eq!((tip["notes"].as_u64(), tip["spent"].as_u64(), tip["supply"].as_u64()), (Some(4), Some(4), Some(100)));
     assert_eq!(replica.machines[5].name, "unknown");
     assert_eq!(replica.machines[5].kind(), None);
     assert_eq!(replica.machines[6].kind(), None);
     assert_eq!(replica.machines[5].posted, 1);
-    assert_eq!(replica.timeline.len(), 12);
+    assert_eq!(replica.timeline.len(), 13);
     assert_eq!(replica.settlements.len(), 11, "nine of the followed machines, two of the shielded one");
     assert_eq!(replica.strays, 0);
     let timeline = state["timeline"].as_array().unwrap();
-    assert_eq!(timeline.len(), 15);
+    assert_eq!(timeline.len(), 18);
     assert_eq!(timeline.iter().filter(|entry| entry["settled"] != true).count(), 1, "the late mint alone");
     // The keys hold what the session left them, and the late mint is Bob's on the tip.
     let values = |machine: u64, key: &Word| -> Vec<u32> {

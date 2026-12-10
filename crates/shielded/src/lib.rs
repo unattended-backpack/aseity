@@ -419,6 +419,11 @@ impl Ledger {
     pub fn pass(&mut self, first: &[u8], second: &[u8]) {
         self.inbox = accumulate(&self.inbox, first, second);
     }
+
+    /// Consume a whole message known by its commitment alone, as [`Ledger::pass`] does.
+    pub fn pass_committed(&mut self, commitment: &Word) {
+        self.inbox = hash(&self.inbox, commitment);
+    }
 }
 
 /// A note being spent: the note, its owner's key, its slot in the commitment tree and the siblings on the slot's way
