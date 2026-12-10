@@ -42,10 +42,7 @@ pub fn program() -> &'static Program {
 pub type Streams = Vec<(String, Vec<Vec<F128>>)>;
 
 fn cell_of(bytes: &[u8]) -> F128 {
-    F128::new(
-        u64::from_le_bytes(bytes[..8].try_into().unwrap()),
-        u64::from_le_bytes(bytes[8..16].try_into().unwrap()),
-    )
+    F128::new(u64::from_le_bytes(bytes[..8].try_into().unwrap()), u64::from_le_bytes(bytes[8..16].try_into().unwrap()))
 }
 
 fn word_cells(word: &Word) -> [F128; 2] {
@@ -132,8 +129,8 @@ pub fn prove_transaction(
 ) -> Result<TxProof, shielded::Invalid> {
     tx.check()?;
     let published = tx.published();
-    let proof = prove_claim(domain, &published.claim(domain), proof_streams(tx), rng)
-        .expect("a valid transaction proves");
+    let proof =
+        prove_claim(domain, &published.claim(domain), proof_streams(tx), rng).expect("a valid transaction proves");
     Ok(TxProof { domain: *domain, published, proof })
 }
 
@@ -195,7 +192,7 @@ fn config_cells(ledger: &Ledger) -> Vec<F128> {
     cells.extend(word_cells(&nf));
     cells.push(number(ledger.supply));
     cells.extend(word_cells(&ledger.inbox));
-    cells.extend(word_cells(&ledger.window_digest()));
+    cells.extend(word_cells(&ledger.history.root()));
     cells
 }
 
@@ -223,8 +220,11 @@ pub fn leaf_streams(ledger: &Ledger, message: &Message) -> Streams {
             h.push("sh_kind", vec![F128::ZERO]);
             let [a0, a1] = word_cells(&coins::flat(first));
             let [b0, b1] = word_cells(&coins::flat(second));
-            let inverse = (b0 + F128::new(TAG_WITNESS, 0)).inv();
-            h.push("sh_whole", vec![a0, a1, b0, b1, inverse]);
+            // The cell that differs from a witnessed message's, and the inverse of its difference.
+            let tag = F128::new(TAG_WITNESS, 0);
+            let (pick, differs) = if b0 != tag { (F128::ONE, b0 + tag) } else { (F128::ZERO, b1) };
+            let inverse = if differs == F128::ZERO { F128::ZERO } else { differs.inv() };
+            h.push("sh_whole", vec![a0, a1, b0, b1, pick, inverse]);
         }
         Message::Witnessed(published) => {
             h.push("sh_kind", vec![F128::ONE]);
@@ -236,14 +236,33 @@ pub fn leaf_streams(ledger: &Ledger, message: &Message) -> Streams {
                 .collect();
             cells.push(number(published.mint.into()));
             h.push("sh_message", cells);
-            h.push("sh_window", path_cells(&ledger.window));
-            let at = ledger.window.iter().position(|root| *root == published.anchor).unwrap_or(0);
-            h.push("sh_anchor_at", vec![F128::from(primitives::field::g_pow(at))]);
+            // Where they cannot be had (an anchor never a root, a spent nullifier), what is told is the nearest, and
+            // the leaf's assertion is what refuses.
+            let [first, _] = word_cells(&published.anchor);
+            h.push("sh_anchor_inv", vec![if first == F128::ZERO { F128::ZERO } else { first.inv() }]);
+            let at = ledger.anchors.get(&published.anchor).copied().unwrap_or(0);
+            h.push("sh_anchor_at", vec![number(at.into())]);
+            h.push("sh_hist_path", path_cells(&ledger.history.path(at)));
             let mut nullifiers = ledger.nullifiers.clone();
-            for nf in published.nullifiers {
-                let key = shielded::nullifier_key(&nf);
-                h.push("sh_nf_path", path_cells(&nullifiers.path(key)));
-                nullifiers.insert(key, nf);
+            for (i, nf) in published.nullifiers.iter().enumerate() {
+                let insertion = if nullifiers.contains(nf) {
+                    let low_slot = nullifiers.low(nf);
+                    let slot = (ledger.count + 1 + i as u64) as u32;
+                    shielded::Insertion {
+                        low: nullifiers.leaves[low_slot as usize],
+                        low_slot,
+                        low_path: nullifiers.tree.path(low_slot),
+                        slot,
+                        path: nullifiers.tree.path(slot),
+                    }
+                } else {
+                    nullifiers.insert(nf)
+                };
+                let low = insertion.low;
+                h.push("sh_low", [&low.value, &low.next].into_iter().flat_map(word_cells).collect());
+                h.push("sh_low_slot", vec![number(insertion.low_slot.into())]);
+                h.push("sh_low_path", path_cells(&insertion.low_path));
+                h.push("sh_nf_path", path_cells(&insertion.path));
             }
             let mut commitments = ledger.commitments.clone();
             for (i, cm) in published.commitments.iter().enumerate() {
@@ -251,6 +270,7 @@ pub fn leaf_streams(ledger: &Ledger, message: &Message) -> Streams {
                 h.push("sh_cm_path", path_cells(&commitments.path(slot)));
                 commitments.set(slot, *cm);
             }
+            h.push("sh_hist_append", path_cells(&ledger.history.path((ledger.count / 2 + 1) as u32)));
         }
     }
     h.0

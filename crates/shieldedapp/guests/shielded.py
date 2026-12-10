@@ -14,20 +14,20 @@
 # LEAF MODE (`app_leaf`) is anyone's to prove: it consumes one message of the machine's inbox, and holds no secret.
 #
 # - A witnessed message is a transaction's published data, 161 bytes (`Published::message`), whose witness is the
-#   transaction's proof. The leaf applies it: the anchor is one of the window's roots, each nullifier's place in the
-#   tree is empty and is written, the two commitments take the next two slots, the supply rises by a mint and stays
-#   below 2^32, and the window takes the new root. Every one of these is an assertion: a message that fails one is
-#   no message any leaf consumes. The leaf names the claim, so the hub settles it only beside the transaction's
-#   proof.
+#   transaction's proof. The leaf applies it: the anchor is a root in the history and its first cell is not zero;
+#   each nullifier goes into the sorted list after a leaf below it whose next is above it (or none), so it was not
+#   in the list; the two commitments take the next two slots; the supply rises by a mint and stays below 2^32; the
+#   history takes the new root. Every one of these is an assertion: a message that fails one is no message any leaf
+#   consumes. The leaf names the claim, so the hub settles it only beside the transaction's proof.
 # - A whole message is passed: the accumulator moves past it and nothing else changes. The leaf is told the two
-#   halves of its commitment and shows the second is no witnessed message's tag, so no transaction's message can be
-#   passed in place of applied.
+#   halves of its commitment and shows the second is not a witnessed message's (the tag, then a zero cell), by the
+#   inverse of one cell's difference from it, so no transaction's message can be passed in place of applied.
+#
+# The commitment tree, the nullifier tree and the history are each of depth SH_DEPTH. Every transaction adds two
+# commitments, two nullifiers and a root, so the slots each takes follow from the count alone: commitments at count
+# and count + 1, nullifier leaves at count + 1 and count + 2 (leaf 0 is the list's head), the root at count / 2 + 1.
 
-# The depths of the commitment tree and of the nullifier tree, and the window's roots.
 SH_DEPTH = 32
-SH_NF_DEPTH = 64
-SH_WINDOW = 16
-SH_WINDOW_CELLS = 32
 # The bits a value's sums are carried in: two values below 2^32 and a mint stay below 2^34.
 SH_SUM_BITS = 36
 # What a mint makes.
@@ -37,6 +37,7 @@ SH_MINT = 100
 SH_TAG_KEY = 8747515702529517683
 SH_TAG_NOTE = 8390045780641867891
 SH_TAG_NULLIFIER = 7815273878198708339
+SH_TAG_NF_LEAF = 7811051753548048499
 SH_TAG_CONFIG = 7450751688730503283
 SH_TAG_CLAIM = 7884786102818334835
 # What stands for a witnessed message's second stream in its commitment: "pcs/witn", then a zero cell.
@@ -235,23 +236,80 @@ def app_proof(out, dom_0, dom_1):
 
 
 # The configuration's hash: the commitment root, the count, the nullifier root, the supply, the inbox's accumulator,
-# the window's digest.
+# the history's root.
 def sh_hash(cfg, i0, i1, out):
     keccak_cells([cfg[GEN ** 0], cfg[GEN ** 1], cfg[GEN ** 2], cfg[GEN ** 3], cfg[GEN ** 4], cfg[GEN ** 5], i0, i1, cfg[GEN ** 8], cfg[GEN ** 9], SH_TAG_CONFIG], out[0:2])
     return
 
 
-# Write a nullifier (n0, n1) into the tree of root (f0, f1), at its key, which must be empty: the root after.
-def sh_nullify(f0, f1, n0, n1):
-    nbits, nlo, nmid, nhi = sh_bits(n0)
-    nsib = HeapBuf(2 * SH_NF_DEPTH)
-    hint_witness(nsib[0:2 * SH_NF_DEPTH], "sh_nf_path")
-    path1 = HeapBuf(130)
-    e0, e1 = sh_climb(0, 0, nbits, nsib, path1, SH_NF_DEPTH)
+# Whether the number of 256 bits (a's two cells, bits at `a0` and `a1`) is below b's, a cell's 128 bits counted
+# from the most significant and the first cell before the second: one if it is, zero if not.
+def sh_lt(a0, a1, b0, b1):
+    lt = 0
+    eq = 1
+    for k in unroll(0, 128):
+        x = a0[GEN ** (127 - k)]
+        y = b0[GEN ** (127 - k)]
+        lt = lt + eq * y * (1 + x)
+        eq = eq * (1 + x + y)
+    for k in unroll(0, 128):
+        x = a1[GEN ** (127 - k)]
+        y = b1[GEN ** (127 - k)]
+        lt = lt + eq * y * (1 + x)
+        eq = eq * (1 + x + y)
+    return lt
+
+
+# One if the two cells whose bits are at `b0` and `b1` are both zero, zero if not.
+def sh_zero(b0, b1):
+    z = 1
+    for k in unroll(0, 128):
+        z = z * (1 + b0[GEN ** k])
+    for k in unroll(0, 128):
+        z = z * (1 + b1[GEN ** k])
+    return z
+
+
+# Write a nullifier (n0, n1) into the nullifier tree of root (f0, f1), in the empty slot whose bits are at `sbits`:
+# the root after. The low leaf is hinted with its slot and siblings; it is in the tree, its value is below the
+# nullifier and its next above it (or zero, the list's end), so the nullifier is not in the list. The low leaf
+# then points at the nullifier, and the nullifier's leaf takes the low leaf's old next.
+def sh_nullify(f0, f1, n0, n1, sbits):
+    low = StackBuf(4)
+    hint_witness(low, "sh_low")
+    lslot = StackBuf(1)
+    hint_witness(lslot, "sh_low_slot")
+    lbits, lw = sh_small(lslot[0])
+    lsib = HeapBuf(2 * SH_DEPTH)
+    hint_witness(lsib[0:2 * SH_DEPTH], "sh_low_path")
+    lh = StackBuf(2)
+    keccak_cells([low[0], low[1], low[2], low[3], SH_TAG_NF_LEAF], lh)
+    path1 = HeapBuf(66)
+    e0, e1 = sh_climb(lh[0], lh[1], lbits, lsib, path1, SH_DEPTH)
     assert e0 == f0
     assert e1 == f1
-    path2 = HeapBuf(130)
-    r0, r1 = sh_climb(n0, n1, nbits, nsib, path2, SH_NF_DEPTH)
+    vb0, va, vb, vc = sh_bits(n0)
+    vb1, vd, ve, vf = sh_bits(n1)
+    lb0, la, lb, lc = sh_bits(low[0])
+    lb1, ld, le, lf = sh_bits(low[1])
+    xb0, xa, xb, xc = sh_bits(low[2])
+    xb1, xd, xe, xf = sh_bits(low[3])
+    assert sh_lt(lb0, lb1, vb0, vb1) == 1
+    assert sh_lt(vb0, vb1, xb0, xb1) + sh_zero(xb0, xb1) == 1
+    uh = StackBuf(2)
+    keccak_cells([low[0], low[1], n0, n1, SH_TAG_NF_LEAF], uh)
+    path2 = HeapBuf(66)
+    g0, g1 = sh_climb(uh[0], uh[1], lbits, lsib, path2, SH_DEPTH)
+    nsib = HeapBuf(2 * SH_DEPTH)
+    hint_witness(nsib[0:2 * SH_DEPTH], "sh_nf_path")
+    path3 = HeapBuf(66)
+    z0, z1 = sh_climb(0, 0, sbits, nsib, path3, SH_DEPTH)
+    assert z0 == g0
+    assert z1 == g1
+    nh = StackBuf(2)
+    keccak_cells([n0, n1, low[2], low[3], SH_TAG_NF_LEAF], nh)
+    path4 = HeapBuf(66)
+    r0, r1 = sh_climb(nh[0], nh[1], sbits, nsib, path4, SH_DEPTH)
     return r0, r1
 
 
@@ -276,23 +334,20 @@ def sh_apply(cfg, res, cm, msg):
     hint_witness(msg[0:11], "sh_message")
     m = msg[GEN ** 10]
     assert m * m == m
-    # The anchor is one of the window's roots: the window is hinted and bound by its digest, and the root at the
-    # hinted place is the anchor.
-    window = HeapBuf(SH_WINDOW_CELLS)
-    hint_witness(window[0:SH_WINDOW_CELLS], "sh_window")
-    wd = StackBuf(2)
-    keccak_cells(window[0:SH_WINDOW_CELLS], wd)
-    assert wd[0] == cfg[GEN ** 8]
-    assert wd[1] == cfg[GEN ** 9]
-    at = hint_witness("sh_anchor_at")
-    assert log(at) < SH_WINDOW
-    root = window * at ** 2
-    assert root[GEN ** 0] == msg[GEN ** 0]
-    assert root[GEN ** 1] == msg[GEN ** 1]
-    # The nullifiers, each written where the tree was empty.
-    g0, g1 = sh_nullify(cfg[GEN ** 3], cfg[GEN ** 4], msg[GEN ** 2], msg[GEN ** 3])
-    h0, h1 = sh_nullify(g0, g1, msg[GEN ** 4], msg[GEN ** 5])
-    # The commitments, in slots count and count + 1, both below 2^32.
+    # The anchor is not zero in its first cell, and is a root in the history, at a hinted slot.
+    ainv = StackBuf(1)
+    hint_witness(ainv, "sh_anchor_inv")
+    assert msg[GEN ** 0] * ainv[0] == 1
+    aslot = StackBuf(1)
+    hint_witness(aslot, "sh_anchor_at")
+    abits, aw = sh_small(aslot[0])
+    hsib = HeapBuf(2 * SH_DEPTH)
+    hint_witness(hsib[0:2 * SH_DEPTH], "sh_hist_path")
+    path5 = HeapBuf(66)
+    t0, t1 = sh_climb(msg[GEN ** 0], msg[GEN ** 1], abits, hsib, path5, SH_DEPTH)
+    assert t0 == cfg[GEN ** 8]
+    assert t1 == cfg[GEN ** 9]
+    # The counts: count, count + 1 and count + 2, the last below 2^32 too.
     cb, cw = sh_small(cfg[GEN ** 2])
     one = HeapBuf(SH_SUM_BITS)
     one[GEN ** 0] = 1
@@ -304,7 +359,13 @@ def sh_apply(cfg, res, cm, msg):
     db, dw = sh_small(count1)
     next2 = HeapBuf(SH_SUM_BITS)
     sh_add(dw, one, next2)
+    for k in unroll(32, SH_SUM_BITS):
+        assert next2[GEN ** k] == 0
     count2 = sh_number(next2)
+    # The nullifiers, into the list at slots count + 1 and count + 2.
+    g0, g1 = sh_nullify(cfg[GEN ** 3], cfg[GEN ** 4], msg[GEN ** 2], msg[GEN ** 3], db)
+    h0, h1 = sh_nullify(g0, g1, msg[GEN ** 4], msg[GEN ** 5], next2)
+    # The commitments, in slots count and count + 1.
     u0, u1 = sh_append(cfg[GEN ** 0], cfg[GEN ** 1], cb, msg[GEN ** 6], msg[GEN ** 7])
     w0, w1 = sh_append(u0, u1, db, msg[GEN ** 8], msg[GEN ** 9])
     # The supply: raised by the mint, still below 2^32.
@@ -317,14 +378,15 @@ def sh_apply(cfg, res, cm, msg):
     for k in unroll(32, SH_SUM_BITS):
         assert raised[GEN ** k] == 0
     supply1 = sh_number(raised)
-    # The window lets go of its oldest root and takes the new one.
-    moved = HeapBuf(SH_WINDOW_CELLS)
-    for k in unroll(0, SH_WINDOW_CELLS - 2):
-        moved[GEN ** k] = window[GEN ** (k + 2)]
-    moved[GEN ** (SH_WINDOW_CELLS - 2)] = w0
-    moved[GEN ** (SH_WINDOW_CELLS - 1)] = w1
-    md = StackBuf(2)
-    keccak_cells(moved[0:SH_WINDOW_CELLS], md)
+    # The history takes the new root at slot count / 2 + 1, whose bits are count + 2's but the lowest.
+    asib = HeapBuf(2 * SH_DEPTH)
+    hint_witness(asib[0:2 * SH_DEPTH], "sh_hist_append")
+    path6 = HeapBuf(66)
+    y0, y1 = sh_climb(0, 0, next2 * GEN, asib, path6, SH_DEPTH)
+    assert y0 == cfg[GEN ** 8]
+    assert y1 == cfg[GEN ** 9]
+    path7 = HeapBuf(66)
+    q0, q1 = sh_climb(w0, w1, next2 * GEN, asib, path7, SH_DEPTH)
     # The message: the published data in one chunk, its witnessed commitment.
     blk = HeapBuf(SH_CHUNK)
     for k in unroll(0, 11):
@@ -339,23 +401,26 @@ def sh_apply(cfg, res, cm, msg):
     res[GEN ** 3] = h0
     res[GEN ** 4] = h1
     res[GEN ** 5] = supply1
-    res[GEN ** 8] = md[0]
-    res[GEN ** 9] = md[1]
+    res[GEN ** 8] = q0
+    res[GEN ** 9] = q1
     return
 
 
-# Pass a whole message: into `cm` its commitment, from the digests of its two streams, the second shown to be no
-# witnessed message's tag by the inverse of its first cell's difference from the tag's.
+# Pass a whole message: into `cm` its commitment, from the digests of its two streams, the second shown to differ
+# from a witnessed message's (the tag, then a zero cell): a hinted bit picks the cell that differs, and the inverse
+# of its difference is hinted.
 def sh_pass(cm):
-    halves = StackBuf(5)
+    halves = StackBuf(6)
     hint_witness(halves, "sh_whole")
-    assert (halves[2] + SH_TAG_WITNESS) * halves[4] == 1
+    s = halves[4]
+    assert s * s == s
+    assert (s * (halves[2] + SH_TAG_WITNESS) + (1 + s) * halves[3]) * halves[5] == 1
     keccak([halves[0], halves[1]], [halves[2], halves[3]], cm[0:2])
     return
 
 
 # Leaf mode: one message, from the configuration the prover gives (its ten cells: the commitment root, the count,
-# the nullifier root, the supply, the inbox's accumulator, the window's digest). Into `out`, nine cells the
+# the nullifier root, the supply, the inbox's accumulator, the history's root). Into `out`, nine cells the
 # caller owns: the hash of the configuration before, the hash after, the inbox's accumulator after, then whether
 # the leaf names a claim, and the claim.
 def app_leaf(out, dom_0, dom_1):

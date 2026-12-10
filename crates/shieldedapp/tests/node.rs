@@ -4,7 +4,7 @@
 use hub::HubError;
 use lean_vm_core::StableProver;
 use rand::{SeedableRng, rngs::StdRng};
-use shielded::{Ledger, MINT, Spend, Transaction, WINDOW, Word};
+use shielded::{Ledger, MINT, Spend, Transaction, Word};
 use shieldedapp::{Message, TxProof, app, lift, note_for, prove_leaf, prove_transaction};
 use std::sync::LazyLock;
 
@@ -16,7 +16,7 @@ fn word(n: u8) -> Word {
 
 fn mint(key: Word, rho: u8) -> Transaction {
     Transaction {
-        anchor: Ledger::default().window[WINDOW - 1],
+        anchor: Ledger::default().root(),
         spends: [Spend::dummy(key, word(rho + 1)), Spend::dummy(key, word(rho + 2))],
         outputs: [note_for(&key, MINT, word(rho)), note_for(&key, 0, word(rho + 3))],
         mint: true,

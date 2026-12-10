@@ -3,8 +3,11 @@
 //! passes a whole message, and nothing else.
 
 use rand::{SeedableRng, rngs::StdRng};
-use shielded::{Ledger, MINT, Note, Spend, Transaction, WINDOW, Word, ZERO};
-use shieldedapp::{Message, Refused, TxProof, app, leaf_streams, note_for, proof_streams, prove_claim, prove_leaf, prove_transaction, to_witness};
+use shielded::{Ledger, MINT, Note, Spend, Transaction, Word, ZERO};
+use shieldedapp::{
+    Message, Refused, TxProof, app, leaf_streams, note_for, proof_streams, prove_claim, prove_leaf, prove_transaction,
+    to_witness,
+};
 
 const DOMAIN: Word = [7; 32];
 
@@ -16,7 +19,7 @@ fn word(n: u8) -> Word {
 /// made.
 fn mint(ledger: &Ledger, key: Word, rho: u8) -> Transaction {
     Transaction {
-        anchor: ledger.window[WINDOW - 1],
+        anchor: ledger.root(),
         spends: [Spend::dummy(key, word(rho + 1)), Spend::dummy(key, word(rho + 2))],
         outputs: [note_for(&key, MINT, word(rho)), note_for(&key, 0, word(rho + 3))],
         mint: true,
@@ -26,7 +29,7 @@ fn mint(ledger: &Ledger, key: Word, rho: u8) -> Transaction {
 /// `from` sends all of `held`, in `slot`, to `to`, anchored to the ledger's newest root.
 fn send(ledger: &Ledger, held: Note, slot: u32, from: Word, to: Word, rho: u8) -> Transaction {
     Transaction {
-        anchor: ledger.window[WINDOW - 1],
+        anchor: ledger.root(),
         spends: [Spend::at(held, from, slot, &ledger.commitments), Spend::dummy(from, word(rho + 1))],
         outputs: [note_for(&to, held.value, word(rho)), note_for(&from, 0, word(rho + 2))],
         mint: false,
@@ -121,6 +124,7 @@ fn refused(streams: shieldedapp::Streams, ends: hub::Ends, claim: Option<Word>, 
         .claim_leaf_refusal::<lean_vm_core::StableProver>(&DOMAIN, ends, claim, to_witness(streams))
         .expect("the leaf refuses");
     assert!(why.contains(check), "{why}");
+    println!("refused: {why}");
 }
 
 #[test]
@@ -150,16 +154,17 @@ fn a_witnessed_message_that_does_not_apply_cannot_be_consumed() {
     let ends = |ledger: &Ledger| hub::Ends { before: ledger.config(), after: ledger.config(), inbox: ledger.inbox };
     // Again: its nullifiers are spent.
     refused(leaf_streams(&ledger, &Message::Witnessed(published)), ends(&ledger), claim, "sh_nullify");
-    // Anchored to no root of the window.
+    // Anchored to no root the tree has had, and to the zero word.
     let stray = shielded::Published { anchor: word(99), ..published };
     refused(leaf_streams(&fresh, &Message::Witnessed(stray)), ends(&fresh), Some(stray.claim(&DOMAIN)), "sh_apply");
+    let zero = shielded::Published { anchor: ZERO, ..published };
+    refused(leaf_streams(&fresh, &Message::Witnessed(zero)), ends(&fresh), Some(zero.claim(&DOMAIN)), "sh_apply");
     // A mint byte that is no bit.
     let streams = leaf_streams(&fresh, &Message::Witnessed(published));
     let mut streams = streams;
     let msg = &mut streams.iter_mut().find(|(name, _)| name == "sh_message").unwrap().1[0];
     msg[10] = primitives::field::F128::new(2, 0);
     refused(streams, ends(&fresh), claim, "sh_apply");
-    let _ = ZERO;
 }
 
 #[test]
@@ -171,7 +176,7 @@ fn a_transaction_that_lies_is_refused() {
     // A note of value under no anchor.
     let forged = note_for(&bob, 50, word(40));
     let fake = Transaction {
-        anchor: ledger.window[WINDOW - 1],
+        anchor: ledger.root(),
         spends: [Spend::at(forged, bob, 0, &ledger.commitments), Spend::dummy(bob, word(41))],
         outputs: [forged, note_for(&bob, 0, word(42))],
         mint: false,
@@ -196,4 +201,117 @@ fn a_transaction_that_lies_is_refused() {
     let honest = send(&ledger, minted.outputs[0], 0, alice, bob, 47);
     assert!(prove_claim(&DOMAIN, &claim_of(&greedy), proof_streams(&honest), &mut rng).is_err());
     let _ = Refused::Stale;
+}
+
+/// Apply published data through a leaf, with no transaction's proof: a leaf applies whatever words it is given.
+fn apply_published(ledger: &mut Ledger, published: shielded::Published) {
+    let (leaf, _) = prove_leaf(ledger, &Message::Witnessed(published), &DOMAIN).expect("it applies");
+    leaf.verify(ledger).expect("the leaf verifies");
+}
+
+#[test]
+fn an_anchor_never_expires() {
+    let mut ledger = Ledger::default();
+    let first = mint(&ledger, word(1), 10).published();
+    apply_published(&mut ledger, first);
+    let anchored = ledger.root();
+    for i in 0..20 {
+        let next = mint(&ledger, word(2), 20 + 4 * i).published();
+        apply_published(&mut ledger, next);
+    }
+    // Twenty transactions on, a transaction anchored to the root after the first applies.
+    let late = shielded::Published { anchor: anchored, ..mint(&ledger, word(3), 120).published() };
+    apply_published(&mut ledger, late);
+    assert_eq!(ledger.count, 44);
+}
+
+#[test]
+fn nullifiers_sharing_a_prefix_both_apply() {
+    let mut ledger = Ledger::default();
+    let base = mint(&ledger, word(1), 10).published();
+    let mut a = word(0x40);
+    let mut b = word(0x40);
+    // The same first sixteen bytes, and more: they differ in their last byte only.
+    a[31] = 1;
+    b[31] = 2;
+    apply_published(&mut ledger, shielded::Published { nullifiers: [a, b], ..base });
+    let mut c = word(0x40);
+    let mut d = word(0x40);
+    c[0] = 0x41;
+    d[15] = 0x41;
+    let next = shielded::Published { nullifiers: [d, c], ..mint(&ledger, word(1), 20).published() };
+    apply_published(&mut ledger, next);
+    for nf in [a, b, c, d] {
+        assert!(ledger.nullifiers.contains(&nf));
+    }
+}
+
+#[test]
+fn a_low_leaf_that_lies_is_refused() {
+    let mut ledger = Ledger::default();
+    let (low, high) = (word(0x10), word(0x20));
+    let first = shielded::Published { nullifiers: [low, high], ..mint(&ledger, word(1), 10).published() };
+    apply_published(&mut ledger, first);
+    // 0x30.. goes after 0x20..; a prover tells the leaf 0x10.., in the tree and below it, whose next is below it too.
+    let published =
+        shielded::Published { nullifiers: [word(0x30), word(0x31)], ..mint(&ledger, word(1), 20).published() };
+    let mut after = ledger.clone();
+    after.apply(&published).unwrap();
+    let mut streams = leaf_streams(&ledger, &Message::Witnessed(published));
+    let slot = ledger.nullifiers.low(&word(0x11));
+    let leaf = ledger.nullifiers.leaves[slot as usize];
+    assert_eq!((leaf.value, leaf.next), (low, high));
+    let cells = |w: &Word| -> Vec<primitives::field::F128> {
+        w.chunks(16)
+            .map(|c| {
+                primitives::field::F128::new(
+                    u64::from_le_bytes(c[..8].try_into().unwrap()),
+                    u64::from_le_bytes(c[8..].try_into().unwrap()),
+                )
+            })
+            .collect()
+    };
+    let set = |streams: &mut shieldedapp::Streams, name: &str, value: Vec<primitives::field::F128>| {
+        streams.iter_mut().find(|(n, _)| n == name).unwrap().1[0] = value;
+    };
+    set(&mut streams, "sh_low", [cells(&low), cells(&high)].concat());
+    set(&mut streams, "sh_low_slot", vec![primitives::field::F128::new(slot.into(), 0)]);
+    set(&mut streams, "sh_low_path", ledger.nullifiers.tree.path(slot).iter().flat_map(|w| cells(w)).collect());
+    let ends = hub::Ends { before: ledger.config(), after: after.config(), inbox: after.inbox };
+    refused(streams, ends, Some(published.claim(&DOMAIN)), "sh_nullify");
+}
+
+#[test]
+fn a_whole_message_whose_second_half_differs_only_in_its_second_cell_passes() {
+    // The pass check's other branch: the first cell is the tag, the second is not zero. No stream hashes to this, but
+    // the leaf consumes commitments, and this one is no witnessed message's.
+    use primitives::field::F128;
+    let ledger = Ledger::default();
+    let first = word(0x55);
+    let mut second = [0u8; 32];
+    second[..8].copy_from_slice(b"pcs/witn");
+    second[16] = 5;
+    let commitment = coins::hash(&first, &second);
+    let cells = |w: &Word| -> [F128; 2] {
+        let c = |b: &[u8]| {
+            F128::new(u64::from_le_bytes(b[..8].try_into().unwrap()), u64::from_le_bytes(b[8..16].try_into().unwrap()))
+        };
+        [c(&w[..16]), c(&w[16..])]
+    };
+    let mut streams = leaf_streams(&ledger, &Message::Whole { first: vec![], second: vec![] });
+    let [a0, a1] = cells(&first);
+    let [b0, b1] = cells(&second);
+    streams.iter_mut().find(|(n, _)| n == "sh_whole").unwrap().1[0] = vec![a0, a1, b0, b1, F128::ZERO, b1.inv()];
+    let mut after = ledger.clone();
+    after.inbox = coins::hash(&ledger.inbox, &commitment);
+    let ends = hub::Ends { before: ledger.config(), after: after.config(), inbox: after.inbox };
+    app()
+        .prove_claim_leaf::<lean_vm_core::StableProver>(
+            &DOMAIN,
+            ends,
+            None,
+            to_witness(streams),
+            shieldedapp::LOG_INV_RATE,
+        )
+        .expect("it passes");
 }

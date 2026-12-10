@@ -17,7 +17,7 @@
 //!     shielded lift [n]                    lift entry n (the last by default) in the hub's join
 
 use rand::Rng;
-use shielded::{Ledger, MINT, Note, Published, Spend, SpendingKey, Transaction, WINDOW, Word, address};
+use shielded::{Ledger, MINT, Note, Published, Spend, SpendingKey, Transaction, Word, address};
 use shieldedapp::{Leaf, Message, TxProof, app, leaf_streams, note_for, prove_leaf, prove_transaction, to_witness};
 use std::path::PathBuf;
 use std::time::Instant;
@@ -186,7 +186,7 @@ impl Wallet {
     }
 
     fn unspent(&self, ledger: &Ledger) -> Vec<(Note, u32)> {
-        let spent = |n: &Note| ledger.nullifiers.occupied(&n.nullifier(&self.key));
+        let spent = |n: &Note| ledger.nullifiers.contains(&n.nullifier(&self.key));
         self.notes.iter().filter(|(n, _)| n.value > 0 && !spent(n)).copied().collect()
     }
 
@@ -247,7 +247,7 @@ fn mint(name: &str) {
     let mut wallet = Wallet::load(name);
     let minted = note_for(&wallet.key, MINT, random_word());
     let tx = Transaction {
-        anchor: ledger.window[WINDOW - 1],
+        anchor: ledger.root(),
         spends: [
             Spend::dummy(random_word(), random_word()),
             Spend::dummy(random_word(), random_word()),
@@ -283,7 +283,7 @@ fn send(from: &str, to: &str, amount: u32) {
         .next()
         .unwrap_or_else(|| Spend::dummy(random_word(), random_word()));
     let tx = Transaction {
-        anchor: ledger.window[WINDOW - 1],
+        anchor: ledger.root(),
         spends: [first, second],
         outputs: [
             note_for(&recipient.key, amount, random_word()),
@@ -360,12 +360,12 @@ fn respend(name: &str) {
     let spent: Vec<(Note, u32)> = wallet
         .notes
         .iter()
-        .filter(|(n, _)| ledger.nullifiers.occupied(&n.nullifier(&wallet.key)))
+        .filter(|(n, _)| ledger.nullifiers.contains(&n.nullifier(&wallet.key)))
         .copied()
         .collect();
     let &(note, slot) = spent.last().expect("a spent note");
     let tx = Transaction {
-        anchor: ledger.window[WINDOW - 1],
+        anchor: ledger.root(),
         spends: [wallet.spend(note, slot, &ledger), Spend::dummy(random_word(), random_word())],
         outputs: [note_for(&wallet.key, note.value, random_word()), note_for(&wallet.key, 0, random_word())],
         mint: false,

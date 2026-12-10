@@ -20,7 +20,7 @@
 //! `hubsettle program` prints the hub guest's commitment, which a contract is deployed with, and the apps' ids.
 
 use hubsettle::*;
-use shielded::{Spend, Transaction, WINDOW};
+use shielded::{Spend, Transaction};
 use shieldedapp::{Message as Shielded, TxProof};
 use coins::{Ledger, Outcome, Posting, Transfer, Why};
 use replica::run::{Entry, Point};
@@ -333,7 +333,7 @@ fn main() {
     let (carol, dave) = (shielded::address(&CAROL), shielded::address(&DAVE));
     let note = |owner: [u8; 32], value: u32, rho: u8| shielded::Note { owner, value, rho: [rho; 32] };
     let mint = Transaction {
-        anchor: vault.window[WINDOW - 1],
+        anchor: vault.root(),
         spends: [Spend::dummy(CAROL, [1; 32]), Spend::dummy(CAROL, [2; 32])],
         outputs: [note(carol, shielded::MINT, 3), note(carol, 0, 4)],
         mint: true,
@@ -343,7 +343,7 @@ fn main() {
     minted.apply(&mint_proof.published).expect("the mint applies");
     let slot = vault.count as u32;
     let pay_dave = Transaction {
-        anchor: minted.window[WINDOW - 1],
+        anchor: minted.root(),
         spends: [Spend::at(mint.outputs[0], CAROL, slot, &minted.commitments), Spend::dummy(CAROL, [5; 32])],
         outputs: [note(dave, 60, 6), note(carol, 40, 7)],
         mint: false,
@@ -388,7 +388,7 @@ fn main() {
     assert_eq!(ledgers[0].owned(&alice).len(), 3, "the change, the gift and the new mint");
     assert_eq!(ledgers[1].owned(&bob), vec![(tip.outputs(&domains[3])[0], 40)]);
     assert_eq!((vault.count, vault.supply), (4, u64::from(shielded::MINT)));
-    assert!(vault.nullifiers.occupied(&mint.outputs[0].nullifier(&CAROL)), "Carol's minted note is spent");
+    assert!(vault.nullifiers.contains(&mint.outputs[0].nullifier(&CAROL)), "Carol's minted note is spent");
     let mut report = Report::default();
     let node = coins_span_of(&mut three_alone, &domains[3], &threes, &plan, &mut report);
     let alone_steps = [step(3, &node, starts[3], &entries_of(&threes))];
