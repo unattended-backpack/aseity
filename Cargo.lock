@@ -3,6 +3,26 @@
 version = 4
 
 [[package]]
+name = "aggregation"
+version = "0.1.0"
+dependencies = [
+ "claims",
+ "fiat_shamir_prover",
+ "isa",
+ "keccak256",
+ "lean_da",
+ "lean_sphincs",
+ "lean_xmss",
+ "stable_lean_vm_core",
+ "stable_pcs",
+ "stable_primitives",
+ "tracing",
+ "verifier",
+ "zk",
+ "zkdsl_compiler",
+]
+
+[[package]]
 name = "ascii"
 version = "1.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -62,6 +82,14 @@ name = "chunked_transfer"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "6e4de3bc4ea267985becf712dc6d9eed8b04c953b3fcfb339ebc87acd9804901"
+
+[[package]]
+name = "claims"
+version = "0.1.0"
+dependencies = [
+ "lean_sphincs",
+ "lean_xmss",
+]
 
 [[package]]
 name = "coins"
@@ -752,6 +780,7 @@ dependencies = [
  "stable_primitives",
  "verifier",
  "zk",
+ "zklift",
 ]
 
 [[package]]
@@ -1335,6 +1364,24 @@ dependencies = [
  "isa",
  "keccak256",
  "verifier",
+]
+
+[[package]]
+name = "zklift"
+version = "0.0.0"
+dependencies = [
+ "aggregation",
+ "fiat_shamir_prover",
+ "hub",
+ "isa",
+ "keccak256",
+ "rand 0.9.5",
+ "shielded",
+ "shieldedapp",
+ "stable_lean_vm_core",
+ "stable_primitives",
+ "verifier",
+ "zkdsl_compiler",
 ]
 
 [[package]]

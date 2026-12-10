@@ -1247,7 +1247,7 @@ def zk_c_table(mapc, c_table):
     return
 
 # ---- zk_verify_execution: written by crates/zk/tests/walk_guest.rs (ZW_BLESS=1), held to it ----
-def zk_verify_execution():
+def zk_verify_execution(fsiv, pib, claim):
     stream = HeapBuf(ZK_STREAM_CAP)
     auxc = HeapBuf(ZK_AUX_CAP)
     tape = HeapBuf(const(ZK_NODES_CAP * ZK_NODE_CELLS))
@@ -1260,9 +1260,7 @@ def zk_verify_execution():
     mm = HeapBuf(7)
     bcr = HeapBuf(2)
     slot = HeapBuf(4)
-    kp = HeapBuf(const(ZK_SLOT_LOG + 1))
     img = HeapBuf(const(ZK_NODE0 + ZK_NODES_CAP))
-    expect = HeapBuf(const(ZK_ROWS_CAP * 6 + 2 * ZK_OUTS))
     outs = HeapBuf(const(2 * ZK_OUTS))
     xp = HeapBuf(ZK_POWERS)
     chs = HeapBuf(SIZE_BITS)
@@ -1279,13 +1277,7 @@ def zk_verify_execution():
     tabs = g_squares * GEN ** WIN_TAB_AT
     hint_witness(stream[0:ZK_STREAM_CAP], "stream")
     hint_witness(auxc[0:ZK_AUX_CAP], "aux")
-    hint_witness(kp[0:ZK_SLOT_LOG + 1], "kp")
-    hint_witness(expect[0:ZK_ROWS_CAP * 6 + 2 * ZK_OUTS], "expect")
-    fsiv = HeapBuf(2)
-    hint_witness(fsiv[0:2], "fiat_shamir_iv")
     iv0, iv1 = zk_transcript_iv(fsiv[GEN ** 0], fsiv[GEN])
-    pib = HeapBuf(2)
-    hint_witness(pib[0:2], "public_input")
     pi0 = pib[GEN ** 0]
     pi1 = pib[GEN]
     sp = StackBuf(KECCAK_STATE)
@@ -1374,7 +1366,7 @@ def zk_verify_execution():
     sw = sw + wts[GEN ** 15] * slot[GEN ** 0] * slot[GEN ** 1] * slot[GEN ** 2] * slot[GEN ** 3]
     assert bc == bcv * sw
     midx = match(log(g_log_mem), range(0, SIZE_BITS), lambda k: zk_index_mle(bp, k))
-    bidx = zk_index_mle(bp, 7)
+    bidx = zk_index_mle(bp, BYTECODE_LOG)
     m0 = mm[GEN ** 0]
     m1 = mm[GEN ** 1]
     mf = mm[GEN ** 2]
@@ -1388,7 +1380,7 @@ def zk_verify_execution():
     fc1 = w0 * 2 + w1 * midx + w2 + w3 * m0 + w4 * m1
     fr1, nn = zk_node(tape, nn, w3, km, w4, km * GEN)
     fc2 = w0 * 4 + w1 * bidx + w2 + share
-    gc0 = w0 * 1 + w1 * 9223372036854775983 + w2
+    gc0 = w0 * 1 + w1 * GEN ** const(2 ** BYTECODE_LOG - 1) + w2
     gc1 = w0 * 2 + w1 * midx + w2 * mf + w3 * m0 + w4 * m1
     gr1a, nn = zk_node(tape, nn, w2, km * GEN ** 2, w3, km)
     gr1, nn = zk_node(tape, nn, 1, gr1a, w4, km * GEN)
@@ -3820,7 +3812,7 @@ def zk_verify_execution():
     wt = wt + lp[GEN ** 1] * colsel[GEN ** 0] * zeta_chain[kbs[1] * GEN ** 0]
     wt = wt + lp[GEN ** 2] * colsel[GEN ** 1] * zeta_chain[kbs[1] * GEN ** 0]
     wt = wt + lp[GEN ** 3] * colsel[GEN ** 2] * zeta_chain[kbs[1] * GEN ** 0]
-    wt = wt + lp[GEN ** 4] * colsel[GEN ** 3] * zeta_chain[kbs[0] * GEN ** 7]
+    wt = wt + lp[GEN ** 4] * colsel[GEN ** 3] * zeta_chain[kbs[0] * GEN ** BYTECODE_LOG]
     wt = wt + lp[GEN ** 5] * colsel[GEN ** 5] * chi_chain[kbs[2] * GEN ** 0]
     wt = wt + lp[GEN ** 6] * colsel[GEN ** 6] * chi_chain[kbs[2] * GEN ** 0]
     wt = wt + lp[GEN ** 7] * colsel[GEN ** 7] * chi_chain[kbs[2] * GEN ** 0]
@@ -3961,22 +3953,10 @@ def zk_verify_execution():
     assert_small_g_power(GEN ** ZK_AUX_CAP / na, g_squares)
     assert_small_g_power(GEN ** ZK_ROWS_CAP / nr, g_squares)
     assert_small_g_power(GEN ** ZK_NODES_CAP / nn, g_squares)
-    defer = HeapBuf(12)
-    defer[GEN ** 0] = bp[GEN ** 0]
-    defer[GEN ** 1] = bp[GEN ** 1]
-    defer[GEN ** 2] = bp[GEN ** 2]
-    defer[GEN ** 3] = bp[GEN ** 3]
-    defer[GEN ** 4] = bp[GEN ** 4]
-    defer[GEN ** 5] = bp[GEN ** 5]
-    defer[GEN ** 6] = bp[GEN ** 6]
-    defer[GEN ** 7] = slot[GEN ** 0]
-    defer[GEN ** 8] = slot[GEN ** 1]
-    defer[GEN ** 9] = slot[GEN ** 2]
-    defer[GEN ** 10] = slot[GEN ** 3]
-    defer[GEN ** 11] = bcv
-    claim = HeapBuf(12)
-    hint_witness(claim[0:12], "bytecode_claim")
-    for k in unroll(0, 12):
-        assert defer[GEN ** k] == claim[GEN ** k]
+    for k in unroll(0, BYTECODE_LOG):
+        claim[GEN ** k] = bp[GEN ** k]
+    for k in unroll(0, BYTECODE_VARS - BYTECODE_LOG):
+        claim[GEN ** (BYTECODE_LOG + k)] = slot[GEN ** k]
+    claim[GEN ** BYTECODE_VARS] = bcv
     return
 # ---- end of zk_verify_execution ----

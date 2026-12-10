@@ -48,6 +48,19 @@ fn other_program(steps: usize) -> Program {
 /// is the fixture's.
 const KECCAK_HEAVY: usize = 1 << 40;
 const KECCAK_REPEATS: usize = 3_000;
+/// A case's steps with this bit set name the fixture's program padded to bytecode log [`PADDED_LOG`], the hub's app
+/// size: the same execution under another bytecode log.
+const PADDED: usize = 1 << 41;
+const PADDED_LOG: usize = 18;
+
+fn padded_program(steps: usize) -> Program {
+    let file = include_str!("../../stable_prover/lean_vm_core/tests/verifiers/fixture.rs");
+    let (_, rest) = file.split_once("r#\"").unwrap();
+    let (source, _) = rest.split_once("\"#").unwrap();
+    let replacements = std::collections::BTreeMap::from([("LOOP_STEPS_PLACEHOLDER".to_string(), steps.to_string())]);
+    let ast = zkdsl_compiler::parse_with_replacements(source, &replacements).unwrap();
+    Program::from(zkdsl_compiler::compile_at_least(&ast, PADDED_LOG as u32))
+}
 
 fn keccak_heavy_program(steps: usize) -> Program {
     let file = include_str!("../../stable_prover/lean_vm_core/tests/verifiers/fixture.rs");
@@ -89,9 +102,13 @@ fn case(steps: usize) -> &'static Case {
     static CASES: OnceLock<Mutex<HashMap<usize, &'static Case>>> = OnceLock::new();
     let mut cases = CASES.get_or_init(Default::default).lock().unwrap();
     cases.entry(steps).or_insert_with(|| {
-        let (mut program, public_input) = chain(steps & !KECCAK_HEAVY);
+        let plain = steps & !(KECCAK_HEAVY | PADDED);
+        let (mut program, public_input) = chain(plain);
         if steps & KECCAK_HEAVY != 0 {
-            program = keccak_heavy_program(steps & !KECCAK_HEAVY);
+            program = keccak_heavy_program(plain);
+        }
+        if steps & PADDED != 0 {
+            program = padded_program(plain);
         }
         Box::leak(Box::new(Case {
             public_input_bytes: lean_vm_core::cpu::public_input_bytes(&public_input),
@@ -107,7 +124,7 @@ use primitives::field::F128;
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use verifier::bus::{BusLayout, N_TREES, bus_layout, framework_log_rows};
 use verifier::hash::STATE_LANES;
-use verifier::layout::{BUS_BITS, Layout, SEP_BYTECODE, SEP_MEM, SEP_STATE, gpow};
+use verifier::layout::{BUS_BITS, Layout, SEP_BYTECODE, SEP_MEM, SEP_STATE};
 use verifier::layout::{
     BYTECODE_FINAL_COUNTERS, BusBlock, GLOBAL_COLUMN_BASES, KECCAK_OUT, MEMORY_0, MEMORY_1, MEMORY_FINAL_COUNTERS,
     N_TABLES, OP_KECCAK, QKECCAK,
@@ -161,6 +178,21 @@ fn cap(name: &str) -> usize {
     guest::zk_constant(name)
 }
 
+/// The full stage's `main`: the program's IV and the public input hinted, as a node's statement carries them, the walk,
+/// and the claim it leaves met by the host's evaluation of the bytecode.
+const FULL_MAIN: &str = "    fsiv = HeapBuf(2)
+    hint_witness(fsiv[0:2], \"fiat_shamir_iv\")
+    pib = HeapBuf(2)
+    hint_witness(pib[0:2], \"public_input\")
+    claim = HeapBuf(const(BYTECODE_VARS + 1))
+    zk_verify_execution(fsiv, pib, claim)
+    expected = HeapBuf(const(BYTECODE_VARS + 1))
+    hint_witness(expected[0:BYTECODE_VARS + 1], \"bytecode_claim\")
+    for k in unroll(0, BYTECODE_VARS + 1):
+        assert claim[GEN ** k] == expected[GEN ** k]
+    return
+";
+
 /// The markers around `zk_verify_execution` in `guests/zk.py`.
 const WALK_BEGIN: &str =
     "# ---- zk_verify_execution: written by crates/zk/tests/walk_guest.rs (ZW_BLESS=1), held to it ----\n";
@@ -169,7 +201,7 @@ const WALK_END: &str = "# ---- end of zk_verify_execution ----\n";
 /// Holds `guests/zk.py`'s `zk_verify_execution` to the full stage's generated walk, `body`: the generator is the
 /// walk's spec, the guest file its deployed form. With `ZW_BLESS` set, rewrites the file's copy and stops the run.
 fn held_walk(body: &str) {
-    let block = format!("{WALK_BEGIN}def zk_verify_execution():\n{body}{WALK_END}");
+    let block = format!("{WALK_BEGIN}def zk_verify_execution(fsiv, pib, claim):\n{body}{WALK_END}");
     let (before, rest) = guest::ZK_SOURCE
         .split_once(WALK_BEGIN)
         .unwrap_or((guest::ZK_SOURCE, ""));
@@ -334,9 +366,7 @@ fn walk_main(n: &Native, stage: Stage) -> String {
     writeln!(w, "    mm = HeapBuf(7)").unwrap();
     writeln!(w, "    bcr = HeapBuf(2)").unwrap();
     writeln!(w, "    slot = HeapBuf({BUS_BITS})").unwrap();
-    writeln!(w, "    kp = HeapBuf(const(ZK_SLOT_LOG + 1))").unwrap();
     writeln!(w, "    img = HeapBuf(const(ZK_NODE0 + ZK_NODES_CAP))").unwrap();
-    writeln!(w, "    expect = HeapBuf(const(ZK_ROWS_CAP * 6 + 2 * ZW_OUTS))").unwrap();
     writeln!(w, "    outs = HeapBuf(const(2 * ZW_OUTS))").unwrap();
     writeln!(w, "    xp = HeapBuf(ZK_POWERS)").unwrap();
     writeln!(w, "    chs = HeapBuf(SIZE_BITS)").unwrap();
@@ -353,19 +383,29 @@ fn walk_main(n: &Native, stage: Stage) -> String {
     writeln!(w, "    tabs = g_squares * GEN ** WIN_TAB_AT").unwrap();
     writeln!(w, "    hint_witness(stream[0:ZK_STREAM_CAP], \"stream\")").unwrap();
     writeln!(w, "    hint_witness(auxc[0:ZK_AUX_CAP], \"aux\")").unwrap();
-    writeln!(w, "    hint_witness(kp[0:ZK_SLOT_LOG + 1], \"kp\")").unwrap();
-    writeln!(
-        w,
-        "    hint_witness(expect[0:ZK_ROWS_CAP * 6 + 2 * ZW_OUTS], \"expect\")"
-    )
-    .unwrap();
+    // The partial stages compare their ends against the host's (`expect`, under the key point `kp`); the full stage
+    // checks itself to the end and reads neither.
+    if stage != Stage::Full {
+        writeln!(w, "    kp = HeapBuf(const(ZK_SLOT_LOG + 1))").unwrap();
+        writeln!(w, "    expect = HeapBuf(const(ZK_ROWS_CAP * 6 + 2 * ZW_OUTS))").unwrap();
+        writeln!(w, "    hint_witness(kp[0:ZK_SLOT_LOG + 1], \"kp\")").unwrap();
+        writeln!(
+            w,
+            "    hint_witness(expect[0:ZK_ROWS_CAP * 6 + 2 * ZW_OUTS], \"expect\")"
+        )
+        .unwrap();
+    }
     // The zero-knowledge IV, derived from the program's (which rides a node's statement), seeds the sponge.
-    writeln!(w, "    fsiv = HeapBuf(2)").unwrap();
-    writeln!(w, "    hint_witness(fsiv[0:2], \"fiat_shamir_iv\")").unwrap();
+    if stage != Stage::Full {
+        writeln!(w, "    fsiv = HeapBuf(2)").unwrap();
+        writeln!(w, "    hint_witness(fsiv[0:2], \"fiat_shamir_iv\")").unwrap();
+    }
     writeln!(w, "    iv0, iv1 = zk_transcript_iv(fsiv[GEN ** 0], fsiv[GEN])").unwrap();
     // The statement's public input, as a node's statement carries it.
-    writeln!(w, "    pib = HeapBuf(2)").unwrap();
-    writeln!(w, "    hint_witness(pib[0:2], \"public_input\")").unwrap();
+    if stage != Stage::Full {
+        writeln!(w, "    pib = HeapBuf(2)").unwrap();
+        writeln!(w, "    hint_witness(pib[0:2], \"public_input\")").unwrap();
+    }
     writeln!(w, "    pi0 = pib[GEN ** 0]").unwrap();
     writeln!(w, "    pi1 = pib[GEN]").unwrap();
     writeln!(w, "    sp = StackBuf(KECCAK_STATE)").unwrap();
@@ -514,9 +554,9 @@ fn walk_main(n: &Native, stage: Stage) -> String {
         "    midx = match(log(g_log_mem), range(0, SIZE_BITS), lambda k: zk_index_mle(bp, k))"
     )
     .unwrap();
-    writeln!(w, "    bidx = zk_index_mle(bp, {})", layout.log_bytecode).unwrap();
+    writeln!(w, "    bidx = zk_index_mle(bp, BYTECODE_LOG)").unwrap();
     let (sep_s, sep_m, sep_b) = (lit(SEP_STATE), lit(SEP_MEM), lit(SEP_BYTECODE));
-    let final_pc = lit(gpow((1 << layout.log_bytecode) - 1));
+    let final_pc = "GEN ** const(2 ** BYTECODE_LOG - 1)";
     writeln!(w, "    m0 = mm[GEN ** 0]").unwrap();
     writeln!(w, "    m1 = mm[GEN ** 1]").unwrap();
     writeln!(w, "    mf = mm[GEN ** 2]").unwrap();
@@ -1006,6 +1046,11 @@ fn full_section(w: &mut String, n: &Native) {
     let compact = |column: usize| sources[..column].iter().flatten().count();
     let kappa = |column: usize| {
         let (src, adj) = sources[column].expect("a committed column");
+        // The bytecode's final counters sit at the bytecode's log above their block (col_kappa_sources).
+        if column == BYTECODE_FINAL_COUNTERS {
+            assert_eq!((src, adj), (0, layout.log_bytecode));
+            return format!("kbs[{src}] * GEN ** BYTECODE_LOG");
+        }
         format!("kbs[{src}] * GEN ** {adj}")
     };
     writeln!(w, "    zeta_chain = HeapBuf(const(SIZE_BITS + 1))").unwrap();
@@ -1099,22 +1144,13 @@ fn full_section(w: &mut String, n: &Native) {
     writeln!(w, "    assert_small_g_power(GEN ** ZK_AUX_CAP / na, g_squares)").unwrap();
     writeln!(w, "    assert_small_g_power(GEN ** ZK_ROWS_CAP / nr, g_squares)").unwrap();
     writeln!(w, "    assert_small_g_power(GEN ** ZK_NODES_CAP / nn, g_squares)").unwrap();
-    // The fresh bytecode claim, exported as verify_sub's: the point, then the value. The parent batches it with the
-    // other deferred claims; here it meets the program's bytecode evaluated by the host, as the parent's would.
-    let lb = layout.log_bytecode;
-    let n_defer = lb + BUS_BITS + 1;
-    writeln!(w, "    defer = HeapBuf({n_defer})").unwrap();
-    for k in 0..lb {
-        writeln!(w, "    defer[GEN ** {k}] = bp[GEN ** {k}]").unwrap();
-    }
-    for k in 0..BUS_BITS {
-        writeln!(w, "    defer[GEN ** {}] = slot[GEN ** {k}]", lb + k).unwrap();
-    }
-    writeln!(w, "    defer[GEN ** {}] = bcv", lb + BUS_BITS).unwrap();
-    writeln!(w, "    claim = HeapBuf({n_defer})").unwrap();
-    writeln!(w, "    hint_witness(claim[0:{n_defer}], \"bytecode_claim\")").unwrap();
-    writeln!(w, "    for k in unroll(0, {n_defer}):").unwrap();
-    writeln!(w, "        assert defer[GEN ** k] == claim[GEN ** k]").unwrap();
+    // The fresh bytecode claim, exported as verify_sub's into `claim`, BYTECODE_VARS + 1 cells: the point, then the
+    // value. A lift answers it from the program's rows; the test meets it with the bytecode evaluated by the host.
+    writeln!(w, "    for k in unroll(0, BYTECODE_LOG):").unwrap();
+    writeln!(w, "        claim[GEN ** k] = bp[GEN ** k]").unwrap();
+    writeln!(w, "    for k in unroll(0, BYTECODE_VARS - BYTECODE_LOG):").unwrap();
+    writeln!(w, "        claim[GEN ** (BYTECODE_LOG + k)] = slot[GEN ** k]").unwrap();
+    writeln!(w, "    claim[GEN ** BYTECODE_VARS] = bcv").unwrap();
 }
 
 /// The guest walks to `stage`'s end; its rows and outputs must be the native walk's.
@@ -1265,7 +1301,7 @@ fn run_at(stage: Stage, perturb: Option<Tamper>, steps: usize) -> bool {
                 // The full stage's walk is guests/zk.py's zk_verify_execution, held to this text.
                 let source = if stage == Stage::Full {
                     held_walk(&main);
-                    "    zk_verify_execution()\n    return\n".to_string()
+                    FULL_MAIN.to_string()
                 } else {
                     main.clone()
                 };
@@ -1382,11 +1418,12 @@ fn run_at(stage: Stage, perturb: Option<Tamper>, steps: usize) -> bool {
     }
     if let (Some(Tamper::Claim(_)), Err(e)) = (tamper, &execution) {
         // Refused at the exported bytecode claim.
-        let line = guest::prelude_line("assert defer[GEN ** k] == claim[GEN ** k]");
-        assert!(
-            format!("{e:?}").contains(&format!("zk_verify_execution (line {line})")),
-            "{e:?}"
-        );
+        let at = FULL_MAIN
+            .lines()
+            .position(|l| l.contains("assert claim[GEN ** k] == expected[GEN ** k]"))
+            .unwrap();
+        let line = guest::main_offset() + 1 + at;
+        assert!(format!("{e:?}").contains(&format!("main (line {line})")), "{e:?}");
     }
     if let (Some(Tamper::StackAdvice), Err(e)) = (tamper, &execution) {
         // Refused where zk_stack_log checks the advice's inequality.
@@ -1584,6 +1621,40 @@ fn the_guest_verifies_a_keccak_heavy_execution() {
     assert!(run_at(Stage::Full, None, KECCAK_HEAVY | FIXTURE_STEPS / 4));
 }
 
+/// The fixture padded to bytecode log 18, the hub's app size, verifies: the walk's text names the bytecode's log only
+/// as BYTECODE_LOG, so the one copy in guests/zk.py (which every full run is held to) serves every log.
+#[test]
+fn the_guest_verifies_at_the_hubs_bytecode_log() {
+    assert!(run_at(Stage::Full, None, PADDED | FIXTURE_STEPS / 4));
+}
+
+/// The walk as a lift calls it: `aggregation::zk_guest`'s program and the hints it makes from the proof alone, then
+/// the program's IV, the public input and the bytecode claim; at the fixture's bytecode log and at the hub's.
+#[test]
+fn the_guest_verifies_from_the_crates_hints() {
+    for steps in [FIXTURE_STEPS / 4, PADDED | FIXTURE_STEPS / 4] {
+        let f = case(steps);
+        let mut rng = StdRng::seed_from_u64(0x5B);
+        let (proof, _) = lean_vm_core::cpu::prove_zk(&f.program, &[], f.public_input, 1, &mut rng).unwrap();
+        let bytecode = f.program.bytecode();
+        let mut hints = aggregation::zk_guest::zk_hints(bytecode, &f.public_input_bytes, &proof).unwrap();
+        let (iv0, iv1) = Digest(bytecode.fiat_shamir_iv()).halves();
+        let (pi0, pi1) = Digest(f.public_input_bytes).halves();
+        hints.push(("fiat_shamir_iv".into(), vec![words(&[iv0, iv1])]));
+        hints.push(("public_input".into(), vec![words(&[pi0, pi1])]));
+        // The claim the walk leaves, as the host reads it from the proof and the program's bytecode answers it.
+        let n = native(Box::leak(proof.clone().into_boxed_slice()), Stage::Full, f);
+        let point = n.bus.bytecode_point.clone();
+        let mut claim = point.clone();
+        claim.push(n.layout.bytecode.evaluate(&point).unwrap());
+        hints.push(("bytecode_claim".into(), vec![words(&claim)]));
+        let kbc = n.layout.log_bytecode;
+        let program = aggregation::zk_guest::zk_program(FULL_MAIN, &[], kbc);
+        let execution = execute(&program, &hints, [F128::ZERO; 2]);
+        assert!(execution.is_ok(), "kbc {kbc}: {:?}", execution.err());
+    }
+}
+
 /// Dumps `main` at several sizes for comparison (with `ZW_DUMP`).
 #[test]
 #[ignore]
@@ -1593,6 +1664,7 @@ fn dump_sizes() {
         17_000,
         FIXTURE_STEPS / 4,
         KECCAK_HEAVY | FIXTURE_STEPS / 4,
+        PADDED | FIXTURE_STEPS / 4,
     ] {
         assert!(run_at(Stage::Full, None, steps));
     }

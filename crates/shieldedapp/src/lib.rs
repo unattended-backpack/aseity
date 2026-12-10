@@ -6,8 +6,9 @@
 //! before and after. What the transaction publishes beside it ([`shielded::Published`]) lets anyone check that the
 //! after hash is the state it rebuilds ([`ZkLeaf::verify`]).
 //!
-//! The hub's lift verifies plain proofs only: settling a zero-knowledge leaf needs a lift that runs the
-//! zero-knowledge verifier (`zk_verify_execution`), which is a change to the hub's bytecode and is not made here.
+//! The hub's lift verifies plain proofs only. `crates/zklift` is the lift with the zero-knowledge verifier in its
+//! place: a program of its own that takes a leaf to a plain proof of its word. Taking those proofs into the hub's
+//! tree is a change to the join's bytecode and is not made here.
 
 use coins::{Word, cell};
 use fiat_shamir_prover::merkle::hash_to_scalars;

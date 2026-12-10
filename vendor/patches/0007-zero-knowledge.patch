@@ -1,8 +1,8 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index 501c89f..c04860c 100644
+index 501c89f62..17cd3f502 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
-@@ -1041,6 +1041,7 @@ dependencies = [
+@@ -19,6 +19,7 @@ dependencies = [
   "stable_primitives",
   "tracing",
   "verifier",
@@ -10,7 +10,23 @@ index 501c89f..c04860c 100644
   "zkdsl_compiler",
  ]
  
-@@ -1314,6 +1315,21 @@ dependencies = [
+@@ -35,6 +36,7 @@ dependencies = [
+ name = "allocator"
+ version = "0.1.0"
+ dependencies = [
++ "tikv-jemalloc-sys",
+  "tikv-jemallocator",
+ ]
+ 
+@@ -1041,6 +1043,7 @@ dependencies = [
+  "stable_primitives",
+  "tracing",
+  "verifier",
++ "zk",
+  "zkdsl_compiler",
+ ]
+ 
+@@ -1314,6 +1317,21 @@ dependencies = [
   "syn",
  ]
  
@@ -44,8 +60,20 @@ index b6ed0de..7e2c8b4 100644
      "crates/lean_vm",
      "crates/stable_prover/*",
      "crates/experimental_prover/*",
+diff --git a/crates/aggregation/Cargo.toml b/crates/aggregation/Cargo.toml
+index 087ca25e8..d1e1851f5 100644
+--- a/crates/aggregation/Cargo.toml
++++ b/crates/aggregation/Cargo.toml
+@@ -20,6 +20,7 @@ lean_da.workspace = true
+ # The protocol's structure (bus blocks, stacking, grinds, the stacked bytecode), from the reference prover.
+ lean_vm_core = { package = "stable_lean_vm_core", path = "../stable_prover/lean_vm_core" }
+ pcs = { package = "stable_pcs", path = "../stable_prover/pcs" }
++zk = { path = "../zk" }
+ primitives = { package = "stable_primitives", path = "../stable_prover/primitives" }
+ rand = { workspace = true, optional = true }
+ tracing.workspace = true
 diff --git a/crates/aggregation/src/child.rs b/crates/aggregation/src/child.rs
-index 55ec3a7..91cd0f6 100644
+index 55ec3a74a..91cd0f60a 100644
 --- a/crates/aggregation/src/child.rs
 +++ b/crates/aggregation/src/child.rs
 @@ -12,7 +12,8 @@ use primitives::field::F128;
@@ -136,7 +164,7 @@ index 55ec3a7..91cd0f6 100644
      let levels = queries.iter().zip(depth);
      for (level, ((&queries, &depth), paths)) in levels.zip(openings).enumerate() {
 diff --git a/crates/aggregation/src/guest.rs b/crates/aggregation/src/guest.rs
-index a7f3f18..ac5ffca 100644
+index a7f3f186c..ac5ffcaf9 100644
 --- a/crates/aggregation/src/guest.rs
 +++ b/crates/aggregation/src/guest.rs
 @@ -8,8 +8,7 @@ use std::sync::OnceLock;
@@ -150,10 +178,18 @@ index a7f3f18..ac5ffca 100644
  /// The aggregation bytecode, compiled to a fixed point on its own size: the one fixed program every node proves, and
  /// whose stacked bytecode every node's bytecode claims are about.
 diff --git a/crates/aggregation/src/lib.rs b/crates/aggregation/src/lib.rs
-index 61e3eb0..51a427d 100644
+index 61e3eb097..fbc38a6e3 100644
 --- a/crates/aggregation/src/lib.rs
 +++ b/crates/aggregation/src/lib.rs
-@@ -60,6 +60,14 @@ pub use guest::unified_guest;
+@@ -53,6 +53,7 @@ pub mod signers_cache;
+ mod statement;
+ #[cfg(test)]
+ mod tests;
++pub mod zk_guest;
+ 
+ pub use claims::{AggregateClaims, LeanSphincsClaim, LeanXmssClaim, OutputClaims};
+ pub use error::AggregateError;
+@@ -60,6 +61,14 @@ pub use guest::unified_guest;
  pub use node::aggregate;
  pub use proof::AggregateProof;
  
@@ -169,7 +205,7 @@ index 61e3eb0..51a427d 100644
  pub const MAX_RECURSIONS: usize = 16;
  
 diff --git a/crates/aggregation/src/placeholders.rs b/crates/aggregation/src/placeholders.rs
-index 5901ae3..787eb30 100644
+index 5901ae3c8..787eb30dc 100644
 --- a/crates/aggregation/src/placeholders.rs
 +++ b/crates/aggregation/src/placeholders.rs
 @@ -189,7 +189,18 @@ fn poly_factors(mut p: u64) -> Vec<u64> {
@@ -293,8 +329,184 @@ index 5901ae3..787eb30 100644
      let cks: Vec<(usize, usize)> = col_kappa_sources(kbc).into_iter().flatten().collect();
      ph.set("N_COMMITTED_COLS", cks.len());
      ph.list("COL_KAPPA_SRC", cks.iter().map(|&(s, _)| s));
+diff --git a/crates/aggregation/src/zk_guest.rs b/crates/aggregation/src/zk_guest.rs
+new file mode 100644
+index 000000000..05b18dcdf
+--- /dev/null
++++ b/crates/aggregation/src/zk_guest.rs
+@@ -0,0 +1,170 @@
++//! The zero-knowledge verifier in the guest (`guests/zk.py`, written beside this guest's helpers): its source, its
++//! placeholders, and the hints its `zk_verify_execution` takes for one proof.
++//!
++//! `zk_verify_execution(fsiv, pib, claim)` verifies a zero-knowledge execution proof of a program of the bytecode log
++//! it is compiled for, under the program's IV and public input it is given, and writes the fresh claim on the
++//! program's bytecode into `claim` for its caller to answer. Everything else it reads is a hint stream [`zk_hints`]
++//! makes from the proof.
++
++use std::collections::BTreeMap;
++
++use isa::Program;
++use primitives::field::F128;
++use verifier::{Bytecode, Digest, E, Transcript, VerifierError, grinding_bits};
++use zk::keys::{KEY_SLOT, MASK_SLOT, MAX_LOG_ROWS};
++use zk::ops::Plain;
++
++/// The zero-knowledge verifier's zkDSL.
++pub const ZK_SOURCE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../guests/zk.py"));
++
++/// The most auxiliary values the guest's tape holds.
++pub const ZK_AUX_CAP: usize = 1 << 12;
++
++/// A whole-number constant of `guests/zk.py`, from its line `NAME = value` (a literal or `2 ** n`).
++pub fn zk_constant(name: &str) -> usize {
++    let prefix = format!("{name} = ");
++    let line = ZK_SOURCE.lines().find(|l| l.starts_with(&prefix)).expect(name);
++    let value = line[prefix.len()..].split('#').next().unwrap().trim();
++    match value.split_once(" ** ") {
++        Some((base, exp)) => base.parse::<usize>().unwrap().pow(exp.parse().unwrap()),
++        None => value.parse().unwrap(),
++    }
++}
++
++/// A source's constants (and its import), then its functions.
++fn split(source: &str) -> (&str, &str) {
++    let at = ["\ndef ", "\n@inline"]
++        .iter()
++        .filter_map(|m| source.find(m))
++        .min()
++        .expect("a function");
++    source.split_at(at)
++}
++
++/// The zero-knowledge verifier's placeholders, into `map`.
++pub fn zk_placeholders(map: &mut BTreeMap<String, String>) {
++    let tau_bits: Vec<String> = (0..=MAX_LOG_ROWS)
++        .map(|l| grinding_bits(l as u128).to_string())
++        .collect();
++    let (tag_0, tag_1) = Digest(zk::execution::TRANSCRIPT_TAG).halves();
++    let grinds: Vec<String> = (0..=4096u128).map(|n| grinding_bits(n).to_string()).collect();
++    for (name, value) in [
++        ("ZK_TAG_0", zkdsl_compiler::f128_literal(tag_0)),
++        ("ZK_TAG_1", zkdsl_compiler::f128_literal(tag_1)),
++        ("ZK_KEY_SLOT", KEY_SLOT.to_string()),
++        ("ZK_MASK_SLOT", MASK_SLOT.to_string()),
++        ("ZK_SLOT_LOG", (zk::execution::KEY_DATA_LOG - 1).to_string()),
++        ("ZK_AUX_CAP", ZK_AUX_CAP.to_string()),
++        ("ZK_KEY_LOG", verifier::ZK_KEY_LOG.to_string()),
++        ("ZK_GROWTH_LOG", verifier::whir::HIDING_GROWTH_LOG.to_string()),
++        ("ZK_FOLD0", verifier::INITIAL_FOLDING_FACTOR.to_string()),
++        ("ZK_TAU_BITS", format!("[{}]", tau_bits.join(", "))),
++        ("ZK_GB", format!("[{}]", grinds.join(", "))),
++    ] {
++        assert!(map.insert(format!("{name}_PLACEHOLDER"), value).is_none());
++    }
++}
++
++/// This guest's helpers and the zero-knowledge verifier's, constants first, ending in `def main():`: a `main`'s body
++/// (indented four spaces) follows.
++pub fn zk_prelude() -> String {
++    let (helpers, _) = super::guest::GUEST_SOURCE.split_once("\ndef main():").unwrap();
++    let (guest_constants, guest_functions) = split(helpers);
++    let (zk_constants, zk_functions) = split(ZK_SOURCE);
++    let zk_constants = zk_constants.replace("from snark_lib import *\n", "");
++    format!("{guest_constants}\n{zk_constants}\n{guest_functions}\n{zk_functions}\n\ndef main():\n")
++}
++
++/// The placeholders of a program over [`zk_prelude`] that verifies proofs of bytecode log `kbc`.
++pub fn zk_placeholder_map(kbc: usize) -> BTreeMap<String, String> {
++    let mut map = super::placeholders::placeholder_map_zk(kbc);
++    zk_placeholders(&mut map);
++    map
++}
++
++/// The program [`zk_prelude`] then `main` make, verifying proofs of bytecode log `kbc`, each of `extra` an identifier
++/// replaced by its text.
++pub fn zk_program(main: &str, extra: &[(&str, String)], kbc: usize) -> Program {
++    let source = format!("{}{main}", zk_prelude());
++    let mut map = zk_placeholder_map(kbc);
++    for (name, value) in extra {
++        map.insert((*name).to_string(), value.clone());
++    }
++    Program::from(zkdsl_compiler::compile(
++        &zkdsl_compiler::parse_with_replacements(&source, &map).unwrap(),
++    ))
++}
++
++fn words(values: &[E]) -> Vec<F128> {
++    values.iter().map(|&e| zk::to_f(e)).collect()
++}
++
++fn padded(values: &[E], len: usize) -> Vec<E> {
++    let mut out = values.to_vec();
++    out.resize(len, E::ZERO);
++    out
++}
++
++/// The hint streams `zk_verify_execution` reads for a zero-knowledge proof of `bytecode` under `public_input`, in the
++/// order it pops them: the proof's scalars and the outer proof's sent values, padded to the guest's caps; the
++/// placement hints of its announced layout; the stack's advice; the opening's Merkle paths. The proof is verified
++/// natively first, so a proof the native verifier refuses makes no hints.
++pub fn zk_hints(
++    bytecode: &Bytecode,
++    public_input: &[u8; 32],
++    proof: &[u8],
++) -> Result<Vec<(String, Vec<Vec<F128>>)>, VerifierError> {
++    let read = zk::execution::verify_rest(zk::execution::record(bytecode, public_input, proof, true)?)?;
++    let mut hidden = zk::execution::record(bytecode, public_input, proof, false)?;
++    let (_, sent, _) = zk::outer::read_claims(&mut hidden.transcript, &hidden.record)?;
++    let iv = zk::execution::transcript_iv(bytecode.fiat_shamir_iv());
++    let mut plain = Plain {
++        transcript: Transcript::new(proof, iv, Digest(*public_input), false),
++    };
++    let (layout, log_inv_rate) = zk::walk::announced(&mut plain, bytecode)?;
++    let (data_log, _) = zk::execution::data_layout(layout.stack_lanes, layout.stack_log);
++    let stack_log = data_log + verifier::whir::HIDING_GROWTH_LOG;
++    let stream = &read.scalars;
++    if stream.len() > zk_constant("ZK_STREAM_CAP") || sent.len() > ZK_AUX_CAP {
++        return Err(VerifierError::CommittedSize);
++    }
++    let mut hints: Vec<(String, Vec<Vec<F128>>)> = vec![
++        (
++            "stream".into(),
++            vec![words(&padded(stream, zk_constant("ZK_STREAM_CAP")))],
++        ),
++        ("aux".into(), vec![words(&padded(&sent, ZK_AUX_CAP))]),
++    ];
++    let rows: [usize; verifier::layout::N_TABLES] = std::array::from_fn(|t| stream[1 + t].c0 as usize);
++    for (name, entry) in super::child::execution_placement_hints(layout.log_bytecode, layout.log_memory, rows) {
++        hints.push((name.into(), vec![entry]));
++    }
++    // The stack's advice: whether the plain stack's lanes and the key region fit its 2^m words, and if not, which bound
++    // its placed words pass (`zk_stack_log`).
++    let core = lean_vm_core::cpu::layout_of(layout.log_bytecode, layout.log_memory, rows);
++    let placed: u64 = core
++        .placements
++        .iter()
++        .filter(|p| p.n_vars != usize::MAX)
++        .map(|p| 1u64 << p.n_vars)
++        .sum();
++    let m = layout.stack_log;
++    let fits = data_log == m;
++    let past_key = placed > (1u64 << m) - (1u64 << verifier::ZK_KEY_LOG);
++    let which = !fits && !past_key;
++    let bit = |b: bool| if b { E::ONE } else { E::ZERO };
++    hints.push(("zk_stack".into(), vec![words(&[bit(fits), bit(which)])]));
++    // The opening's Merkle paths, level 0 queried q_0 times.
++    let (config, _, depth) = super::child::whir_levels(stack_log, log_inv_rate).ok_or(VerifierError::CommittedSize)?;
++    let mut queries = config.queries.to_vec();
++    queries[0] = verifier::zk_level0(stack_log, log_inv_rate)
++        .ok_or(VerifierError::CommittedSize)?
++        .0;
++    for (name, entry) in super::child::merkle_hints(&queries, &depth, 0, &read.openings) {
++        match hints.iter_mut().find(|(n, _)| n == name) {
++            Some((_, entries)) => entries.push(entry),
++            None => hints.push((name.to_string(), vec![entry])),
++        }
++    }
++    Ok(hints)
++}
 diff --git a/crates/fiat_shamir_prover/Cargo.toml b/crates/fiat_shamir_prover/Cargo.toml
-index 33d6bed..e7241af 100644
+index 33d6bed26..e7241afc0 100644
 --- a/crates/fiat_shamir_prover/Cargo.toml
 +++ b/crates/fiat_shamir_prover/Cargo.toml
 @@ -10,3 +10,7 @@ workspace = true
@@ -306,7 +518,7 @@ index 33d6bed..e7241af 100644
 +# The grind fault (`fault`), for tests of a verifier's grind checks.
 +test-util = []
 diff --git a/crates/fiat_shamir_prover/src/lib.rs b/crates/fiat_shamir_prover/src/lib.rs
-index 748090a..615ccd9 100644
+index 748090ac4..615ccd9a5 100644
 --- a/crates/fiat_shamir_prover/src/lib.rs
 +++ b/crates/fiat_shamir_prover/src/lib.rs
 @@ -194,6 +194,10 @@ impl<F: Scalar> FiatShamirState<F> {
@@ -380,7 +592,7 @@ index 748090a..615ccd9 100644
  mod tests {
      use super::*;
 diff --git a/crates/fiat_shamir_prover/src/transcript.rs b/crates/fiat_shamir_prover/src/transcript.rs
-index a7747e8..44bbf8e 100644
+index a7747e8e7..44bbf8e72 100644
 --- a/crates/fiat_shamir_prover/src/transcript.rs
 +++ b/crates/fiat_shamir_prover/src/transcript.rs
 @@ -8,14 +8,49 @@ use crate::{FiatShamirState, Scalar, Search, grinding_bits};
@@ -607,7 +819,7 @@ index a7747e8..44bbf8e 100644
 +    }
 +}
 diff --git a/crates/stable_prover/lean_vm_core/Cargo.toml b/crates/stable_prover/lean_vm_core/Cargo.toml
-index e9a984e..d344bda 100644
+index e9a984ed3..d344bdae6 100644
 --- a/crates/stable_prover/lean_vm_core/Cargo.toml
 +++ b/crates/stable_prover/lean_vm_core/Cargo.toml
 @@ -15,6 +15,8 @@ pcs = { package = "stable_pcs", path = "../pcs" }
@@ -620,7 +832,7 @@ index e9a984e..d344bda 100644
  [dev-dependencies]
  primitives = { package = "stable_primitives", path = "../primitives", features = ["test-util"] }
 diff --git a/crates/stable_prover/lean_vm_core/src/cpu/mod.rs b/crates/stable_prover/lean_vm_core/src/cpu/mod.rs
-index 70a740b..69c859d 100644
+index 70a740b7e..69c859d29 100644
 --- a/crates/stable_prover/lean_vm_core/src/cpu/mod.rs
 +++ b/crates/stable_prover/lean_vm_core/src/cpu/mod.rs
 @@ -147,6 +147,104 @@ pub fn prove_then(
@@ -850,7 +1062,7 @@ index 70a740b..69c859d 100644
      Ok((ps.into_proof(), stats))
  }
 diff --git a/crates/stable_prover/lean_vm_core/src/leaf.rs b/crates/stable_prover/lean_vm_core/src/leaf.rs
-index e2d2b25..670080c 100644
+index e2d2b25c5..670080c85 100644
 --- a/crates/stable_prover/lean_vm_core/src/leaf.rs
 +++ b/crates/stable_prover/lean_vm_core/src/leaf.rs
 @@ -401,7 +401,12 @@ fn public_columns<'a>(block: &Block, public: &[&'a [F64]]) -> impl Iterator<Item
@@ -875,7 +1087,7 @@ index e2d2b25..670080c 100644
  
  #[cfg(test)]
 diff --git a/crates/stable_prover/lean_vm_core/src/pcs.rs b/crates/stable_prover/lean_vm_core/src/pcs.rs
-index e735f6c..b56bc61 100644
+index e735f6c43..b56bc6111 100644
 --- a/crates/stable_prover/lean_vm_core/src/pcs.rs
 +++ b/crates/stable_prover/lean_vm_core/src/pcs.rs
 @@ -10,7 +10,7 @@
@@ -888,7 +1100,7 @@ index e735f6c..b56bc61 100644
  /// `log2` of the lanes a Merkle leaf holds, which is also WHIR's initial folding factor: the level-0 commitment is
  /// reused by the opening, so the two are one knob.
 diff --git a/crates/stable_prover/pcs/Cargo.toml b/crates/stable_prover/pcs/Cargo.toml
-index 755862f..8552df9 100644
+index 755862fa8..8552df973 100644
 --- a/crates/stable_prover/pcs/Cargo.toml
 +++ b/crates/stable_prover/pcs/Cargo.toml
 @@ -11,6 +11,7 @@ workspace = true
@@ -901,7 +1113,7 @@ index 755862f..8552df9 100644
  
 diff --git a/crates/stable_prover/pcs/src/hiding.rs b/crates/stable_prover/pcs/src/hiding.rs
 new file mode 100644
-index 0000000..96a017b
+index 000000000..96a017bcd
 --- /dev/null
 +++ b/crates/stable_prover/pcs/src/hiding.rs
 @@ -0,0 +1,376 @@
@@ -1283,7 +1495,7 @@ index 0000000..96a017b
 +}
 diff --git a/crates/stable_prover/pcs/src/hiding_model.rs b/crates/stable_prover/pcs/src/hiding_model.rs
 new file mode 100644
-index 0000000..fbfcaa9
+index 000000000..fbfcaa947
 --- /dev/null
 +++ b/crates/stable_prover/pcs/src/hiding_model.rs
 @@ -0,0 +1,1523 @@
@@ -2811,7 +3023,7 @@ index 0000000..fbfcaa9
 +    }
 +}
 diff --git a/crates/stable_prover/pcs/src/lib.rs b/crates/stable_prover/pcs/src/lib.rs
-index e1eb77e..12946aa 100644
+index e1eb77e2f..12946aa86 100644
 --- a/crates/stable_prover/pcs/src/lib.rs
 +++ b/crates/stable_prover/pcs/src/lib.rs
 @@ -3,6 +3,10 @@
@@ -2837,7 +3049,7 @@ index e1eb77e..12946aa 100644
  /// `len` values written by the pool `N` at a time, `chunk(k)` giving values `N k..N k + N`, those past `len` dropped.
  fn collect_chunks<T: Send, const N: usize>(len: usize, chunk: impl Fn(usize) -> [T; N] + Sync) -> Vec<T> {
 diff --git a/crates/stable_prover/pcs/src/ring_switch.rs b/crates/stable_prover/pcs/src/ring_switch.rs
-index d470e44..b96e1bb 100644
+index d470e4496..b96e1bb50 100644
 --- a/crates/stable_prover/pcs/src/ring_switch.rs
 +++ b/crates/stable_prover/pcs/src/ring_switch.rs
 @@ -29,7 +29,7 @@ use primitives::field::{F64, F128};
@@ -2850,7 +3062,7 @@ index d470e44..b96e1bb 100644
  /// `Phi(b_w)` for every coordinate basis element `b_w = x^i y^j` of `E`, `w = 64 j + i` (the order of
  /// [`transpose_s_hat`]), where
 diff --git a/crates/stable_prover/pcs/src/stack_open.rs b/crates/stable_prover/pcs/src/stack_open.rs
-index a49401e..2ca5dd6 100644
+index a49401e9a..2ca5dd65e 100644
 --- a/crates/stable_prover/pcs/src/stack_open.rs
 +++ b/crates/stable_prover/pcs/src/stack_open.rs
 @@ -17,13 +17,13 @@
@@ -3246,7 +3458,7 @@ index a49401e..2ca5dd6 100644
                  let context =
                      format!("lane_vars={lane_vars}, lanes={lanes_count}, qkeccak_vars={qkeccak_vars}, offset={offset}");
 diff --git a/crates/stable_prover/pcs/src/stack_open/basis.rs b/crates/stable_prover/pcs/src/stack_open/basis.rs
-index ed49333..677980a 100644
+index ed4933309..677980af1 100644
 --- a/crates/stable_prover/pcs/src/stack_open/basis.rs
 +++ b/crates/stable_prover/pcs/src/stack_open/basis.rs
 @@ -27,7 +27,7 @@ use crate::ring_switch::{DEGREE_E, RingWeight, transpose_s_hat};
@@ -3318,7 +3530,7 @@ index ed49333..677980a 100644
          pattern.active = vec![false; 1 << (lane_vars - LOW_VARS)];
          for &c in &pattern.claims {
 diff --git a/crates/stable_prover/pcs/src/whir.rs b/crates/stable_prover/pcs/src/whir.rs
-index d402fb2..f27afae 100644
+index d402fb2bf..f27afaeb8 100644
 --- a/crates/stable_prover/pcs/src/whir.rs
 +++ b/crates/stable_prover/pcs/src/whir.rs
 @@ -29,7 +29,8 @@ use crate::ntt::AdditiveNttF64;
@@ -3620,7 +3832,7 @@ index d402fb2..f27afae 100644
  
          // (next level) `W += lambda eq(z, .) + sum_q lambda^(q+2) W_(x_q)`.
 diff --git a/crates/verifier/src/bus.rs b/crates/verifier/src/bus.rs
-index 932cbb2..a7449bd 100644
+index 932cbb24c..a7449bd16 100644
 --- a/crates/verifier/src/bus.rs
 +++ b/crates/verifier/src/bus.rs
 @@ -73,17 +73,17 @@ fn verify_gkr_grand_products(depth: usize, transcript: &mut Transcript) -> Resul
@@ -3657,7 +3869,7 @@ index 932cbb2..a7449bd 100644
      let (offsets, depth) = stack_offsets(&sizes);
      let mut framework: Vec<Placement> = sizes
 diff --git a/crates/verifier/src/factored.rs b/crates/verifier/src/factored.rs
-index d925a82..e7c78ca 100644
+index d925a822f..e7c78ca77 100644
 --- a/crates/verifier/src/factored.rs
 +++ b/crates/verifier/src/factored.rs
 @@ -23,7 +23,11 @@ pub(crate) enum Weights {
@@ -3759,7 +3971,7 @@ index d925a82..e7c78ca 100644
              let eq_z = eq_kernel(&point);
              let table = linear_transpose(&(0..BITS).map(|j| lanes[j / 64] * eq_z[j % 64]).collect::<Vec<E>>());
 diff --git a/crates/verifier/src/hash.rs b/crates/verifier/src/hash.rs
-index 696aced..f6f8eb3 100644
+index 696acedd0..f6f8eb391 100644
 --- a/crates/verifier/src/hash.rs
 +++ b/crates/verifier/src/hash.rs
 @@ -77,7 +77,11 @@ fn xor_block(state: &mut [u64; STATE_LANES], block: &[u8; RATE]) {
@@ -3776,7 +3988,7 @@ index 696aced..f6f8eb3 100644
      let (blocks, tail) = data.as_chunks::<RATE>();
      for block in blocks {
 diff --git a/crates/verifier/src/keccak.rs b/crates/verifier/src/keccak.rs
-index 53f6a77..50d5373 100644
+index 53f6a77ec..50d53732a 100644
 --- a/crates/verifier/src/keccak.rs
 +++ b/crates/verifier/src/keccak.rs
 @@ -6,18 +6,18 @@
@@ -3844,7 +4056,7 @@ index 53f6a77..50d5373 100644
      let weights = Weights::rounds(lane_weights, &local[..6], eq_z);
      Ok(Claim {
 diff --git a/crates/verifier/src/layout.rs b/crates/verifier/src/layout.rs
-index 4a8ebd0..3b2ed4d 100644
+index 4a8ebd0c8..3b2ed4df7 100644
 --- a/crates/verifier/src/layout.rs
 +++ b/crates/verifier/src/layout.rs
 @@ -19,6 +19,12 @@ pub struct Form {
@@ -3893,7 +4105,7 @@ index 4a8ebd0..3b2ed4d 100644
      bytecode: &'a Bytecode,
      log_memory: u64,
 diff --git a/crates/verifier/src/lib.rs b/crates/verifier/src/lib.rs
-index cd1e477..878db95 100644
+index cd1e47759..878db9574 100644
 --- a/crates/verifier/src/lib.rs
 +++ b/crates/verifier/src/lib.rs
 @@ -30,22 +30,27 @@ macro_rules! stage {
@@ -4263,7 +4475,7 @@ index cd1e477..878db95 100644
      } else {
          stage!("8 bytecode evaluation");
 diff --git a/crates/verifier/src/ring_switch.rs b/crates/verifier/src/ring_switch.rs
-index 385e65c..ee8d865 100644
+index 385e65c81..ee8d8655f 100644
 --- a/crates/verifier/src/ring_switch.rs
 +++ b/crates/verifier/src/ring_switch.rs
 @@ -8,12 +8,12 @@ use crate::transcript::Transcript;
@@ -4310,7 +4522,7 @@ index 385e65c..ee8d865 100644
      let mut total = E::ZERO;
      let mut frobenius = r.to_vec();
 diff --git a/crates/verifier/src/transcript.rs b/crates/verifier/src/transcript.rs
-index b206f97..b50ace7 100644
+index b206f9758..b50ace7eb 100644
 --- a/crates/verifier/src/transcript.rs
 +++ b/crates/verifier/src/transcript.rs
 @@ -143,6 +143,8 @@ pub struct Transcript<'a> {
@@ -4348,7 +4560,7 @@ index b206f97..b50ace7 100644
      /// work only a check reads.
      pub fn checked(&self) -> bool {
 diff --git a/crates/verifier/src/whir.rs b/crates/verifier/src/whir.rs
-index cff649f..c5fe7f0 100644
+index cff649ff4..c5fe7f0e1 100644
 --- a/crates/verifier/src/whir.rs
 +++ b/crates/verifier/src/whir.rs
 @@ -53,6 +53,59 @@ pub struct WhirConfig {
@@ -4536,7 +4748,7 @@ index cff649f..c5fe7f0 100644
          // The OOD claim takes lambda, the query batch lambda^2 times its own powers of lambda.
 diff --git a/crates/zk/Cargo.toml b/crates/zk/Cargo.toml
 new file mode 100644
-index 0000000..9af7312
+index 000000000..9af73125c
 --- /dev/null
 +++ b/crates/zk/Cargo.toml
 @@ -0,0 +1,24 @@
@@ -4566,7 +4778,7 @@ index 0000000..9af7312
 +aggregation = { path = "../aggregation" }
 diff --git a/crates/zk/src/count.rs b/crates/zk/src/count.rs
 new file mode 100644
-index 0000000..10ab0b0
+index 000000000..10ab0b072
 --- /dev/null
 +++ b/crates/zk/src/count.rs
 @@ -0,0 +1,97 @@
@@ -4669,7 +4881,7 @@ index 0000000..10ab0b0
 +}
 diff --git a/crates/zk/src/execution.rs b/crates/zk/src/execution.rs
 new file mode 100644
-index 0000000..900f34b
+index 000000000..900f34b47
 --- /dev/null
 +++ b/crates/zk/src/execution.rs
 @@ -0,0 +1,182 @@
@@ -4857,7 +5069,7 @@ index 0000000..900f34b
 +}
 diff --git a/crates/zk/src/keys.rs b/crates/zk/src/keys.rs
 new file mode 100644
-index 0000000..eacbebd
+index 000000000..eacbebd10
 --- /dev/null
 +++ b/crates/zk/src/keys.rs
 @@ -0,0 +1,169 @@
@@ -5032,7 +5244,7 @@ index 0000000..eacbebd
 +}
 diff --git a/crates/zk/src/lib.rs b/crates/zk/src/lib.rs
 new file mode 100644
-index 0000000..e7eb302
+index 000000000..e7eb302b5
 --- /dev/null
 +++ b/crates/zk/src/lib.rs
 @@ -0,0 +1,71 @@
@@ -5109,7 +5321,7 @@ index 0000000..e7eb302
 +}
 diff --git a/crates/zk/src/opening.rs b/crates/zk/src/opening.rs
 new file mode 100644
-index 0000000..07a771a
+index 000000000..07a771a03
 --- /dev/null
 +++ b/crates/zk/src/opening.rs
 @@ -0,0 +1,40 @@
@@ -5155,7 +5367,7 @@ index 0000000..07a771a
 +}
 diff --git a/crates/zk/src/ops.rs b/crates/zk/src/ops.rs
 new file mode 100644
-index 0000000..386664c
+index 000000000..386664cde
 --- /dev/null
 +++ b/crates/zk/src/ops.rs
 @@ -0,0 +1,165 @@
@@ -5326,7 +5538,7 @@ index 0000000..386664c
 +}
 diff --git a/crates/zk/src/outer.rs b/crates/zk/src/outer.rs
 new file mode 100644
-index 0000000..877592d
+index 000000000..877592d36
 --- /dev/null
 +++ b/crates/zk/src/outer.rs
 @@ -0,0 +1,381 @@
@@ -5713,7 +5925,7 @@ index 0000000..877592d
 +}
 diff --git a/crates/zk/src/record.rs b/crates/zk/src/record.rs
 new file mode 100644
-index 0000000..f147dc9
+index 000000000..f147dc9a8
 --- /dev/null
 +++ b/crates/zk/src/record.rs
 @@ -0,0 +1,562 @@
@@ -6281,7 +6493,7 @@ index 0000000..f147dc9
 +}
 diff --git a/crates/zk/src/spartan.rs b/crates/zk/src/spartan.rs
 new file mode 100644
-index 0000000..4e35647
+index 000000000..4e35647c1
 --- /dev/null
 +++ b/crates/zk/src/spartan.rs
 @@ -0,0 +1,278 @@
@@ -6565,7 +6777,7 @@ index 0000000..4e35647
 +}
 diff --git a/crates/zk/src/walk.rs b/crates/zk/src/walk.rs
 new file mode 100644
-index 0000000..310bbf1
+index 000000000..310bbf126
 --- /dev/null
 +++ b/crates/zk/src/walk.rs
 @@ -0,0 +1,787 @@
@@ -7358,7 +7570,7 @@ index 0000000..310bbf1
 +}
 diff --git a/crates/zk/tests/cost.rs b/crates/zk/tests/cost.rs
 new file mode 100644
-index 0000000..2c5c76a
+index 000000000..2c5c76a36
 --- /dev/null
 +++ b/crates/zk/tests/cost.rs
 @@ -0,0 +1,114 @@
@@ -7478,7 +7690,7 @@ index 0000000..2c5c76a
 +}
 diff --git a/crates/zk/tests/execution.rs b/crates/zk/tests/execution.rs
 new file mode 100644
-index 0000000..1302516
+index 000000000..130251619
 --- /dev/null
 +++ b/crates/zk/tests/execution.rs
 @@ -0,0 +1,228 @@
@@ -7712,7 +7924,7 @@ index 0000000..1302516
 +}
 diff --git a/crates/zk/tests/guest/mod.rs b/crates/zk/tests/guest/mod.rs
 new file mode 100644
-index 0000000..93ae6a5
+index 000000000..93ae6a592
 --- /dev/null
 +++ b/crates/zk/tests/guest/mod.rs
 @@ -0,0 +1,137 @@
@@ -7855,7 +8067,7 @@ index 0000000..93ae6a5
 +}
 diff --git a/crates/zk/tests/opening_guest.rs b/crates/zk/tests/opening_guest.rs
 new file mode 100644
-index 0000000..cb9908c
+index 000000000..cb9908c33
 --- /dev/null
 +++ b/crates/zk/tests/opening_guest.rs
 @@ -0,0 +1,332 @@
@@ -8193,7 +8405,7 @@ index 0000000..cb9908c
 +}
 diff --git a/crates/zk/tests/outer_guest.rs b/crates/zk/tests/outer_guest.rs
 new file mode 100644
-index 0000000..a13d59e
+index 000000000..a13d59ea5
 --- /dev/null
 +++ b/crates/zk/tests/outer_guest.rs
 @@ -0,0 +1,152 @@
@@ -8351,7 +8563,7 @@ index 0000000..a13d59e
 +}
 diff --git a/crates/zk/tests/walk.rs b/crates/zk/tests/walk.rs
 new file mode 100644
-index 0000000..a97f3f3
+index 000000000..a97f3f373
 --- /dev/null
 +++ b/crates/zk/tests/walk.rs
 @@ -0,0 +1,162 @@
@@ -8519,10 +8731,10 @@ index 0000000..a97f3f3
 +}
 diff --git a/crates/zk/tests/walk_guest.rs b/crates/zk/tests/walk_guest.rs
 new file mode 100644
-index 0000000..3b63704
+index 000000000..16093c98e
 --- /dev/null
 +++ b/crates/zk/tests/walk_guest.rs
-@@ -0,0 +1,1700 @@
+@@ -0,0 +1,1772 @@
 +//! The guest's hidden walk (`guests/zk.py`, "the hidden walk") against the native recorder's, on the shared fixture's
 +//! zero-knowledge proof: stage by stage, every row's three sides, part and image, and the values a stage hands on.
 +//!
@@ -8573,6 +8785,19 @@ index 0000000..3b63704
 +/// is the fixture's.
 +const KECCAK_HEAVY: usize = 1 << 40;
 +const KECCAK_REPEATS: usize = 3_000;
++/// A case's steps with this bit set name the fixture's program padded to bytecode log [`PADDED_LOG`], the hub's app
++/// size: the same execution under another bytecode log.
++const PADDED: usize = 1 << 41;
++const PADDED_LOG: usize = 18;
++
++fn padded_program(steps: usize) -> Program {
++    let file = include_str!("../../stable_prover/lean_vm_core/tests/verifiers/fixture.rs");
++    let (_, rest) = file.split_once("r#\"").unwrap();
++    let (source, _) = rest.split_once("\"#").unwrap();
++    let replacements = std::collections::BTreeMap::from([("LOOP_STEPS_PLACEHOLDER".to_string(), steps.to_string())]);
++    let ast = zkdsl_compiler::parse_with_replacements(source, &replacements).unwrap();
++    Program::from(zkdsl_compiler::compile_at_least(&ast, PADDED_LOG as u32))
++}
 +
 +fn keccak_heavy_program(steps: usize) -> Program {
 +    let file = include_str!("../../stable_prover/lean_vm_core/tests/verifiers/fixture.rs");
@@ -8614,9 +8839,13 @@ index 0000000..3b63704
 +    static CASES: OnceLock<Mutex<HashMap<usize, &'static Case>>> = OnceLock::new();
 +    let mut cases = CASES.get_or_init(Default::default).lock().unwrap();
 +    cases.entry(steps).or_insert_with(|| {
-+        let (mut program, public_input) = chain(steps & !KECCAK_HEAVY);
++        let plain = steps & !(KECCAK_HEAVY | PADDED);
++        let (mut program, public_input) = chain(plain);
 +        if steps & KECCAK_HEAVY != 0 {
-+            program = keccak_heavy_program(steps & !KECCAK_HEAVY);
++            program = keccak_heavy_program(plain);
++        }
++        if steps & PADDED != 0 {
++            program = padded_program(plain);
 +        }
 +        Box::leak(Box::new(Case {
 +            public_input_bytes: lean_vm_core::cpu::public_input_bytes(&public_input),
@@ -8632,7 +8861,7 @@ index 0000000..3b63704
 +use rand::{Rng, SeedableRng, rngs::StdRng};
 +use verifier::bus::{BusLayout, N_TREES, bus_layout, framework_log_rows};
 +use verifier::hash::STATE_LANES;
-+use verifier::layout::{BUS_BITS, Layout, SEP_BYTECODE, SEP_MEM, SEP_STATE, gpow};
++use verifier::layout::{BUS_BITS, Layout, SEP_BYTECODE, SEP_MEM, SEP_STATE};
 +use verifier::layout::{
 +    BYTECODE_FINAL_COUNTERS, BusBlock, GLOBAL_COLUMN_BASES, KECCAK_OUT, MEMORY_0, MEMORY_1, MEMORY_FINAL_COUNTERS,
 +    N_TABLES, OP_KECCAK, QKECCAK,
@@ -8686,6 +8915,21 @@ index 0000000..3b63704
 +    guest::zk_constant(name)
 +}
 +
++/// The full stage's `main`: the program's IV and the public input hinted, as a node's statement carries them, the walk,
++/// and the claim it leaves met by the host's evaluation of the bytecode.
++const FULL_MAIN: &str = "    fsiv = HeapBuf(2)
++    hint_witness(fsiv[0:2], \"fiat_shamir_iv\")
++    pib = HeapBuf(2)
++    hint_witness(pib[0:2], \"public_input\")
++    claim = HeapBuf(const(BYTECODE_VARS + 1))
++    zk_verify_execution(fsiv, pib, claim)
++    expected = HeapBuf(const(BYTECODE_VARS + 1))
++    hint_witness(expected[0:BYTECODE_VARS + 1], \"bytecode_claim\")
++    for k in unroll(0, BYTECODE_VARS + 1):
++        assert claim[GEN ** k] == expected[GEN ** k]
++    return
++";
++
 +/// The markers around `zk_verify_execution` in `guests/zk.py`.
 +const WALK_BEGIN: &str =
 +    "# ---- zk_verify_execution: written by crates/zk/tests/walk_guest.rs (ZW_BLESS=1), held to it ----\n";
@@ -8694,7 +8938,7 @@ index 0000000..3b63704
 +/// Holds `guests/zk.py`'s `zk_verify_execution` to the full stage's generated walk, `body`: the generator is the
 +/// walk's spec, the guest file its deployed form. With `ZW_BLESS` set, rewrites the file's copy and stops the run.
 +fn held_walk(body: &str) {
-+    let block = format!("{WALK_BEGIN}def zk_verify_execution():\n{body}{WALK_END}");
++    let block = format!("{WALK_BEGIN}def zk_verify_execution(fsiv, pib, claim):\n{body}{WALK_END}");
 +    let (before, rest) = guest::ZK_SOURCE
 +        .split_once(WALK_BEGIN)
 +        .unwrap_or((guest::ZK_SOURCE, ""));
@@ -8859,9 +9103,7 @@ index 0000000..3b63704
 +    writeln!(w, "    mm = HeapBuf(7)").unwrap();
 +    writeln!(w, "    bcr = HeapBuf(2)").unwrap();
 +    writeln!(w, "    slot = HeapBuf({BUS_BITS})").unwrap();
-+    writeln!(w, "    kp = HeapBuf(const(ZK_SLOT_LOG + 1))").unwrap();
 +    writeln!(w, "    img = HeapBuf(const(ZK_NODE0 + ZK_NODES_CAP))").unwrap();
-+    writeln!(w, "    expect = HeapBuf(const(ZK_ROWS_CAP * 6 + 2 * ZW_OUTS))").unwrap();
 +    writeln!(w, "    outs = HeapBuf(const(2 * ZW_OUTS))").unwrap();
 +    writeln!(w, "    xp = HeapBuf(ZK_POWERS)").unwrap();
 +    writeln!(w, "    chs = HeapBuf(SIZE_BITS)").unwrap();
@@ -8878,19 +9120,29 @@ index 0000000..3b63704
 +    writeln!(w, "    tabs = g_squares * GEN ** WIN_TAB_AT").unwrap();
 +    writeln!(w, "    hint_witness(stream[0:ZK_STREAM_CAP], \"stream\")").unwrap();
 +    writeln!(w, "    hint_witness(auxc[0:ZK_AUX_CAP], \"aux\")").unwrap();
-+    writeln!(w, "    hint_witness(kp[0:ZK_SLOT_LOG + 1], \"kp\")").unwrap();
-+    writeln!(
-+        w,
-+        "    hint_witness(expect[0:ZK_ROWS_CAP * 6 + 2 * ZW_OUTS], \"expect\")"
-+    )
-+    .unwrap();
++    // The partial stages compare their ends against the host's (`expect`, under the key point `kp`); the full stage
++    // checks itself to the end and reads neither.
++    if stage != Stage::Full {
++        writeln!(w, "    kp = HeapBuf(const(ZK_SLOT_LOG + 1))").unwrap();
++        writeln!(w, "    expect = HeapBuf(const(ZK_ROWS_CAP * 6 + 2 * ZW_OUTS))").unwrap();
++        writeln!(w, "    hint_witness(kp[0:ZK_SLOT_LOG + 1], \"kp\")").unwrap();
++        writeln!(
++            w,
++            "    hint_witness(expect[0:ZK_ROWS_CAP * 6 + 2 * ZW_OUTS], \"expect\")"
++        )
++        .unwrap();
++    }
 +    // The zero-knowledge IV, derived from the program's (which rides a node's statement), seeds the sponge.
-+    writeln!(w, "    fsiv = HeapBuf(2)").unwrap();
-+    writeln!(w, "    hint_witness(fsiv[0:2], \"fiat_shamir_iv\")").unwrap();
++    if stage != Stage::Full {
++        writeln!(w, "    fsiv = HeapBuf(2)").unwrap();
++        writeln!(w, "    hint_witness(fsiv[0:2], \"fiat_shamir_iv\")").unwrap();
++    }
 +    writeln!(w, "    iv0, iv1 = zk_transcript_iv(fsiv[GEN ** 0], fsiv[GEN])").unwrap();
 +    // The statement's public input, as a node's statement carries it.
-+    writeln!(w, "    pib = HeapBuf(2)").unwrap();
-+    writeln!(w, "    hint_witness(pib[0:2], \"public_input\")").unwrap();
++    if stage != Stage::Full {
++        writeln!(w, "    pib = HeapBuf(2)").unwrap();
++        writeln!(w, "    hint_witness(pib[0:2], \"public_input\")").unwrap();
++    }
 +    writeln!(w, "    pi0 = pib[GEN ** 0]").unwrap();
 +    writeln!(w, "    pi1 = pib[GEN]").unwrap();
 +    writeln!(w, "    sp = StackBuf(KECCAK_STATE)").unwrap();
@@ -9039,9 +9291,9 @@ index 0000000..3b63704
 +        "    midx = match(log(g_log_mem), range(0, SIZE_BITS), lambda k: zk_index_mle(bp, k))"
 +    )
 +    .unwrap();
-+    writeln!(w, "    bidx = zk_index_mle(bp, {})", layout.log_bytecode).unwrap();
++    writeln!(w, "    bidx = zk_index_mle(bp, BYTECODE_LOG)").unwrap();
 +    let (sep_s, sep_m, sep_b) = (lit(SEP_STATE), lit(SEP_MEM), lit(SEP_BYTECODE));
-+    let final_pc = lit(gpow((1 << layout.log_bytecode) - 1));
++    let final_pc = "GEN ** const(2 ** BYTECODE_LOG - 1)";
 +    writeln!(w, "    m0 = mm[GEN ** 0]").unwrap();
 +    writeln!(w, "    m1 = mm[GEN ** 1]").unwrap();
 +    writeln!(w, "    mf = mm[GEN ** 2]").unwrap();
@@ -9531,6 +9783,11 @@ index 0000000..3b63704
 +    let compact = |column: usize| sources[..column].iter().flatten().count();
 +    let kappa = |column: usize| {
 +        let (src, adj) = sources[column].expect("a committed column");
++        // The bytecode's final counters sit at the bytecode's log above their block (col_kappa_sources).
++        if column == BYTECODE_FINAL_COUNTERS {
++            assert_eq!((src, adj), (0, layout.log_bytecode));
++            return format!("kbs[{src}] * GEN ** BYTECODE_LOG");
++        }
 +        format!("kbs[{src}] * GEN ** {adj}")
 +    };
 +    writeln!(w, "    zeta_chain = HeapBuf(const(SIZE_BITS + 1))").unwrap();
@@ -9624,22 +9881,13 @@ index 0000000..3b63704
 +    writeln!(w, "    assert_small_g_power(GEN ** ZK_AUX_CAP / na, g_squares)").unwrap();
 +    writeln!(w, "    assert_small_g_power(GEN ** ZK_ROWS_CAP / nr, g_squares)").unwrap();
 +    writeln!(w, "    assert_small_g_power(GEN ** ZK_NODES_CAP / nn, g_squares)").unwrap();
-+    // The fresh bytecode claim, exported as verify_sub's: the point, then the value. The parent batches it with the
-+    // other deferred claims; here it meets the program's bytecode evaluated by the host, as the parent's would.
-+    let lb = layout.log_bytecode;
-+    let n_defer = lb + BUS_BITS + 1;
-+    writeln!(w, "    defer = HeapBuf({n_defer})").unwrap();
-+    for k in 0..lb {
-+        writeln!(w, "    defer[GEN ** {k}] = bp[GEN ** {k}]").unwrap();
-+    }
-+    for k in 0..BUS_BITS {
-+        writeln!(w, "    defer[GEN ** {}] = slot[GEN ** {k}]", lb + k).unwrap();
-+    }
-+    writeln!(w, "    defer[GEN ** {}] = bcv", lb + BUS_BITS).unwrap();
-+    writeln!(w, "    claim = HeapBuf({n_defer})").unwrap();
-+    writeln!(w, "    hint_witness(claim[0:{n_defer}], \"bytecode_claim\")").unwrap();
-+    writeln!(w, "    for k in unroll(0, {n_defer}):").unwrap();
-+    writeln!(w, "        assert defer[GEN ** k] == claim[GEN ** k]").unwrap();
++    // The fresh bytecode claim, exported as verify_sub's into `claim`, BYTECODE_VARS + 1 cells: the point, then the
++    // value. A lift answers it from the program's rows; the test meets it with the bytecode evaluated by the host.
++    writeln!(w, "    for k in unroll(0, BYTECODE_LOG):").unwrap();
++    writeln!(w, "        claim[GEN ** k] = bp[GEN ** k]").unwrap();
++    writeln!(w, "    for k in unroll(0, BYTECODE_VARS - BYTECODE_LOG):").unwrap();
++    writeln!(w, "        claim[GEN ** (BYTECODE_LOG + k)] = slot[GEN ** k]").unwrap();
++    writeln!(w, "    claim[GEN ** BYTECODE_VARS] = bcv").unwrap();
 +}
 +
 +/// The guest walks to `stage`'s end; its rows and outputs must be the native walk's.
@@ -9790,7 +10038,7 @@ index 0000000..3b63704
 +                // The full stage's walk is guests/zk.py's zk_verify_execution, held to this text.
 +                let source = if stage == Stage::Full {
 +                    held_walk(&main);
-+                    "    zk_verify_execution()\n    return\n".to_string()
++                    FULL_MAIN.to_string()
 +                } else {
 +                    main.clone()
 +                };
@@ -9907,11 +10155,12 @@ index 0000000..3b63704
 +    }
 +    if let (Some(Tamper::Claim(_)), Err(e)) = (tamper, &execution) {
 +        // Refused at the exported bytecode claim.
-+        let line = guest::prelude_line("assert defer[GEN ** k] == claim[GEN ** k]");
-+        assert!(
-+            format!("{e:?}").contains(&format!("zk_verify_execution (line {line})")),
-+            "{e:?}"
-+        );
++        let at = FULL_MAIN
++            .lines()
++            .position(|l| l.contains("assert claim[GEN ** k] == expected[GEN ** k]"))
++            .unwrap();
++        let line = guest::main_offset() + 1 + at;
++        assert!(format!("{e:?}").contains(&format!("main (line {line})")), "{e:?}");
 +    }
 +    if let (Some(Tamper::StackAdvice), Err(e)) = (tamper, &execution) {
 +        // Refused where zk_stack_log checks the advice's inequality.
@@ -10109,6 +10358,40 @@ index 0000000..3b63704
 +    assert!(run_at(Stage::Full, None, KECCAK_HEAVY | FIXTURE_STEPS / 4));
 +}
 +
++/// The fixture padded to bytecode log 18, the hub's app size, verifies: the walk's text names the bytecode's log only
++/// as BYTECODE_LOG, so the one copy in guests/zk.py (which every full run is held to) serves every log.
++#[test]
++fn the_guest_verifies_at_the_hubs_bytecode_log() {
++    assert!(run_at(Stage::Full, None, PADDED | FIXTURE_STEPS / 4));
++}
++
++/// The walk as a lift calls it: `aggregation::zk_guest`'s program and the hints it makes from the proof alone, then
++/// the program's IV, the public input and the bytecode claim; at the fixture's bytecode log and at the hub's.
++#[test]
++fn the_guest_verifies_from_the_crates_hints() {
++    for steps in [FIXTURE_STEPS / 4, PADDED | FIXTURE_STEPS / 4] {
++        let f = case(steps);
++        let mut rng = StdRng::seed_from_u64(0x5B);
++        let (proof, _) = lean_vm_core::cpu::prove_zk(&f.program, &[], f.public_input, 1, &mut rng).unwrap();
++        let bytecode = f.program.bytecode();
++        let mut hints = aggregation::zk_guest::zk_hints(bytecode, &f.public_input_bytes, &proof).unwrap();
++        let (iv0, iv1) = Digest(bytecode.fiat_shamir_iv()).halves();
++        let (pi0, pi1) = Digest(f.public_input_bytes).halves();
++        hints.push(("fiat_shamir_iv".into(), vec![words(&[iv0, iv1])]));
++        hints.push(("public_input".into(), vec![words(&[pi0, pi1])]));
++        // The claim the walk leaves, as the host reads it from the proof and the program's bytecode answers it.
++        let n = native(Box::leak(proof.clone().into_boxed_slice()), Stage::Full, f);
++        let point = n.bus.bytecode_point.clone();
++        let mut claim = point.clone();
++        claim.push(n.layout.bytecode.evaluate(&point).unwrap());
++        hints.push(("bytecode_claim".into(), vec![words(&claim)]));
++        let kbc = n.layout.log_bytecode;
++        let program = aggregation::zk_guest::zk_program(FULL_MAIN, &[], kbc);
++        let execution = execute(&program, &hints, [F128::ZERO; 2]);
++        assert!(execution.is_ok(), "kbc {kbc}: {:?}", execution.err());
++    }
++}
++
 +/// Dumps `main` at several sizes for comparison (with `ZW_DUMP`).
 +#[test]
 +#[ignore]
@@ -10118,6 +10401,7 @@ index 0000000..3b63704
 +        17_000,
 +        FIXTURE_STEPS / 4,
 +        KECCAK_HEAVY | FIXTURE_STEPS / 4,
++        PADDED | FIXTURE_STEPS / 4,
 +    ] {
 +        assert!(run_at(Stage::Full, None, steps));
 +    }
@@ -10224,7 +10508,7 @@ index 0000000..3b63704
 +    }
 +}
 diff --git a/guests/lean_ethereum.py b/guests/lean_ethereum.py
-index d5cfdd4..3b6a18f 100644
+index d5cfdd414..3b6a18f34 100644
 --- a/guests/lean_ethereum.py
 +++ b/guests/lean_ethereum.py
 @@ -253,6 +253,14 @@ KR_CAP = 11
@@ -10350,10 +10634,10 @@ index d5cfdd4..3b6a18f 100644
          acc[GEN ** 3] = acc[GEN ** 1] + level_scales[GEN ** lvl] * level_after[GEN ** lvl] * h_high
 diff --git a/guests/zk.py b/guests/zk.py
 new file mode 100644
-index 0000000..50ae7ac
+index 000000000..74a4cbe0f
 --- /dev/null
 +++ b/guests/zk.py
-@@ -0,0 +1,3982 @@
+@@ -0,0 +1,3962 @@
 +# The zero-knowledge verifier's own pieces: zkDSL, spliced into the aggregation guest's
 +# helpers (lean_ethereum.py) by the host, its constants after theirs and its functions
 +# after theirs. It mirrors crates/zk:
@@ -11603,7 +11887,7 @@ index 0000000..50ae7ac
 +    return
 +
 +# ---- zk_verify_execution: written by crates/zk/tests/walk_guest.rs (ZW_BLESS=1), held to it ----
-+def zk_verify_execution():
++def zk_verify_execution(fsiv, pib, claim):
 +    stream = HeapBuf(ZK_STREAM_CAP)
 +    auxc = HeapBuf(ZK_AUX_CAP)
 +    tape = HeapBuf(const(ZK_NODES_CAP * ZK_NODE_CELLS))
@@ -11616,9 +11900,7 @@ index 0000000..50ae7ac
 +    mm = HeapBuf(7)
 +    bcr = HeapBuf(2)
 +    slot = HeapBuf(4)
-+    kp = HeapBuf(const(ZK_SLOT_LOG + 1))
 +    img = HeapBuf(const(ZK_NODE0 + ZK_NODES_CAP))
-+    expect = HeapBuf(const(ZK_ROWS_CAP * 6 + 2 * ZK_OUTS))
 +    outs = HeapBuf(const(2 * ZK_OUTS))
 +    xp = HeapBuf(ZK_POWERS)
 +    chs = HeapBuf(SIZE_BITS)
@@ -11635,13 +11917,7 @@ index 0000000..50ae7ac
 +    tabs = g_squares * GEN ** WIN_TAB_AT
 +    hint_witness(stream[0:ZK_STREAM_CAP], "stream")
 +    hint_witness(auxc[0:ZK_AUX_CAP], "aux")
-+    hint_witness(kp[0:ZK_SLOT_LOG + 1], "kp")
-+    hint_witness(expect[0:ZK_ROWS_CAP * 6 + 2 * ZK_OUTS], "expect")
-+    fsiv = HeapBuf(2)
-+    hint_witness(fsiv[0:2], "fiat_shamir_iv")
 +    iv0, iv1 = zk_transcript_iv(fsiv[GEN ** 0], fsiv[GEN])
-+    pib = HeapBuf(2)
-+    hint_witness(pib[0:2], "public_input")
 +    pi0 = pib[GEN ** 0]
 +    pi1 = pib[GEN]
 +    sp = StackBuf(KECCAK_STATE)
@@ -11730,7 +12006,7 @@ index 0000000..50ae7ac
 +    sw = sw + wts[GEN ** 15] * slot[GEN ** 0] * slot[GEN ** 1] * slot[GEN ** 2] * slot[GEN ** 3]
 +    assert bc == bcv * sw
 +    midx = match(log(g_log_mem), range(0, SIZE_BITS), lambda k: zk_index_mle(bp, k))
-+    bidx = zk_index_mle(bp, 7)
++    bidx = zk_index_mle(bp, BYTECODE_LOG)
 +    m0 = mm[GEN ** 0]
 +    m1 = mm[GEN ** 1]
 +    mf = mm[GEN ** 2]
@@ -11744,7 +12020,7 @@ index 0000000..50ae7ac
 +    fc1 = w0 * 2 + w1 * midx + w2 + w3 * m0 + w4 * m1
 +    fr1, nn = zk_node(tape, nn, w3, km, w4, km * GEN)
 +    fc2 = w0 * 4 + w1 * bidx + w2 + share
-+    gc0 = w0 * 1 + w1 * 9223372036854775983 + w2
++    gc0 = w0 * 1 + w1 * GEN ** const(2 ** BYTECODE_LOG - 1) + w2
 +    gc1 = w0 * 2 + w1 * midx + w2 * mf + w3 * m0 + w4 * m1
 +    gr1a, nn = zk_node(tape, nn, w2, km * GEN ** 2, w3, km)
 +    gr1, nn = zk_node(tape, nn, 1, gr1a, w4, km * GEN)
@@ -14176,7 +14452,7 @@ index 0000000..50ae7ac
 +    wt = wt + lp[GEN ** 1] * colsel[GEN ** 0] * zeta_chain[kbs[1] * GEN ** 0]
 +    wt = wt + lp[GEN ** 2] * colsel[GEN ** 1] * zeta_chain[kbs[1] * GEN ** 0]
 +    wt = wt + lp[GEN ** 3] * colsel[GEN ** 2] * zeta_chain[kbs[1] * GEN ** 0]
-+    wt = wt + lp[GEN ** 4] * colsel[GEN ** 3] * zeta_chain[kbs[0] * GEN ** 7]
++    wt = wt + lp[GEN ** 4] * colsel[GEN ** 3] * zeta_chain[kbs[0] * GEN ** BYTECODE_LOG]
 +    wt = wt + lp[GEN ** 5] * colsel[GEN ** 5] * chi_chain[kbs[2] * GEN ** 0]
 +    wt = wt + lp[GEN ** 6] * colsel[GEN ** 6] * chi_chain[kbs[2] * GEN ** 0]
 +    wt = wt + lp[GEN ** 7] * colsel[GEN ** 7] * chi_chain[kbs[2] * GEN ** 0]
@@ -14317,22 +14593,10 @@ index 0000000..50ae7ac
 +    assert_small_g_power(GEN ** ZK_AUX_CAP / na, g_squares)
 +    assert_small_g_power(GEN ** ZK_ROWS_CAP / nr, g_squares)
 +    assert_small_g_power(GEN ** ZK_NODES_CAP / nn, g_squares)
-+    defer = HeapBuf(12)
-+    defer[GEN ** 0] = bp[GEN ** 0]
-+    defer[GEN ** 1] = bp[GEN ** 1]
-+    defer[GEN ** 2] = bp[GEN ** 2]
-+    defer[GEN ** 3] = bp[GEN ** 3]
-+    defer[GEN ** 4] = bp[GEN ** 4]
-+    defer[GEN ** 5] = bp[GEN ** 5]
-+    defer[GEN ** 6] = bp[GEN ** 6]
-+    defer[GEN ** 7] = slot[GEN ** 0]
-+    defer[GEN ** 8] = slot[GEN ** 1]
-+    defer[GEN ** 9] = slot[GEN ** 2]
-+    defer[GEN ** 10] = slot[GEN ** 3]
-+    defer[GEN ** 11] = bcv
-+    claim = HeapBuf(12)
-+    hint_witness(claim[0:12], "bytecode_claim")
-+    for k in unroll(0, 12):
-+        assert defer[GEN ** k] == claim[GEN ** k]
++    for k in unroll(0, BYTECODE_LOG):
++        claim[GEN ** k] = bp[GEN ** k]
++    for k in unroll(0, BYTECODE_VARS - BYTECODE_LOG):
++        claim[GEN ** (BYTECODE_LOG + k)] = slot[GEN ** k]
++    claim[GEN ** BYTECODE_VARS] = bcv
 +    return
 +# ---- end of zk_verify_execution ----

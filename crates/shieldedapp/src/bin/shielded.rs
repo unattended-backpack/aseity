@@ -12,6 +12,7 @@
 //!     shielded balance <name>              the wallet's unspent notes
 //!     shielded chain                       what an observer sees, every proof verified
 //!     shielded respend <name>              try to spend the wallet's last spent note again
+//!     shielded lift [n]                    lift transaction n (the last by default) to a plain proof of its word
 
 use rand::Rng;
 use shielded::{Ledger, MINT, Note, Published, Spend, SpendingKey, Transaction, Word, address};
@@ -374,6 +375,40 @@ fn respend(name: &str) {
     }
 }
 
+/// Lift a transaction of the chain: the zero-knowledge lift verifies its proof in a program of its own, recomputes the
+/// app's id from the app's rows, and proves plainly that a valid proof of the app publishes the transaction's word.
+fn lift(n: Option<usize>) {
+    let chain = chain();
+    let n = n.unwrap_or(chain.len().checked_sub(1).expect("a transaction to lift"));
+    let leaf = chain
+        .get(n)
+        .unwrap_or_else(|| panic!("the chain has {} transactions", chain.len()));
+    let program = zklift::program();
+    println!(
+        "the zero-knowledge lift: {} instructions; it verifies transaction {n}'s proof and the app's rows",
+        program.code_len()
+    );
+    let started = Instant::now();
+    let lifted = zklift::prove(shieldedapp::app(), &leaf.domain, &leaf.ends, &leaf.proof)
+        .expect("the transaction lifts");
+    let proving = started.elapsed();
+    let started = Instant::now();
+    lifted.verify().expect("the lift's proof verifies");
+    println!(
+        "lifted in {:.2} s to a plain proof of {} KB, verified in {:.0} ms",
+        proving.as_secs_f64(),
+        lifted.proof.len() / 1000,
+        started.elapsed().as_secs_f64() * 1000.0
+    );
+    println!(
+        "it proves: a valid proof of app {} took the machine from {} to {} (word {})",
+        short(&shieldedapp::app().id()),
+        short(&leaf.ends.before),
+        short(&leaf.ends.after),
+        short(&lifted.word)
+    );
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
@@ -384,9 +419,11 @@ fn main() {
         ["balance", name] => balance(name),
         ["chain"] => show_chain(),
         ["respend", name] => respend(name),
+        ["lift"] => lift(None),
+        ["lift", n] => lift(Some(n.parse().expect("a transaction number"))),
         _ => {
             eprintln!(
-                "usage: shielded key|mint|balance|respend <name> | send <from> <to> <amount> | chain"
+                "usage: shielded key|mint|balance|respend <name> | send <from> <to> <amount> | chain | lift [n]"
             );
             std::process::exit(2);
         }
