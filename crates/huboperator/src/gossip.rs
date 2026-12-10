@@ -803,6 +803,8 @@ fn answer(shared: &Shared, request: Request) -> Response {
                 .filter(|p| p.machine == machine)
                 .map(|p| &p.taken)
                 .chain(carried)
+                // A shielded transaction's proof is more than a peer takes: it stays with this operator.
+                .filter(|t| t.first.len().max(t.second.len()) <= machine::MAX_BYTES)
                 .take(MAX_POOL_ANSWER)
                 .map(frame)
                 .collect();

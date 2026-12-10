@@ -11,6 +11,8 @@ hubsettle = { path = "../hubsettle" }
 hub = { path = "../hub" }
 coins = { path = "../coins" }
 coinsapp = { path = "../coinsapp" }
+shielded = { path = "../shielded" }
+shieldedapp = { path = "../shieldedapp" }
 machine = { path = "../machine" }
 keccak256 = { path = "../../vendor/leanVM/crates/keccak256" }
 serde_json = "1"

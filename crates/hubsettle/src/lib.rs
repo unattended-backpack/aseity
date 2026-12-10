@@ -64,7 +64,7 @@ pub struct Report {
 }
 
 impl Report {
-    fn add(&mut self, kind: &'static str, cycles: usize, bytes: usize, at: Instant) {
+    pub fn add(&mut self, kind: &'static str, cycles: usize, bytes: usize, at: Instant) {
         self.proofs.push((kind, cycles, bytes, at.elapsed().as_secs_f64()));
     }
 
