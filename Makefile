@@ -279,7 +279,8 @@ machine: build
 # settled through the verifier and the hub, two of them over all three apps;
 # every machine is then checked against the reference (HubSession.s.sol). The
 # roots are artifacts/hub's; PROVE=1 proves them again first (about a
-# minute). The chain is a container of its own with no volume, removed after.
+# minute), rewriting those tracked fixtures under fresh randomness. The chain
+# is a container of its own with no volume, removed after.
 SESSION_CHAIN ?= pcs-session
 SESSION_PORT ?= 18552
 # The session's roots were made for the hub a fresh development account's
@@ -291,7 +292,8 @@ hub-session: deps
 	@cd contracts && forge build >/dev/null
 	@if [ -n "$(PROVE)" ]; then \
 		echo "Proving the session's roots ..."; \
-		./target/release/hubsettle artifacts/hub $(LOCAL_CHAIN_ID) $(SESSION_HUB) | grep -E '^[a-z]+:'; \
+		out=$$(./target/release/hubsettle artifacts/hub $(LOCAL_CHAIN_ID) $(SESSION_HUB) 2>&1) || { echo "$$out" | tail -20 >&2; exit 1; }; \
+		echo "$$out" | grep -E '^[a-z]+:'; \
 		for name in first second third forged unposted otherhub; do \
 			./target/release/portgen committed artifacts/hub $$name > /dev/null || exit 1; \
 		done; \

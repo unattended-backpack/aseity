@@ -186,3 +186,20 @@ fn each_lift_refuses_the_other_kind() {
         Err(HubError::InvalidChild)
     ));
 }
+
+/// The largest message the hub's inbox takes, two streams of 32,767 bytes, still skips and still lifts: no post can
+/// stop the machine.
+#[test]
+fn the_join_lifts_a_skip_of_the_largest_message() {
+    let first: Vec<u8> = (0..32_767u32).map(|i| (i * 7) as u8).collect();
+    let second: Vec<u8> = (0..32_767u32).map(|i| (i * 13 + 1) as u8).collect();
+    let mut rng = StdRng::seed_from_u64(11);
+    let skip = prove_skip(&Ledger::default(), &first, &second, &DOMAIN, &mut rng);
+    assert_eq!(skip.verify(&mut Ledger::default()), Ok(false));
+    let lifted = hub::prove_zk_lift::<StableProver>(app(), &skip.leaf_proof(), 1);
+    assert!(
+        lifted.as_ref().is_ok_and(|(node, _)| node.verify()),
+        "{:?}",
+        lifted.err()
+    );
+}
