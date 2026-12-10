@@ -66,6 +66,9 @@ struct Settings {
     poll: Duration,
     log_range: u64,
     confirmations: u64,
+    /// How often the pool is sealed into the runs: a message's notes are in its machine's run, its leaf proven,
+    /// within that, and a settlement later lands whatever has gathered. None seals only when a settlement is asked.
+    seal: Option<Duration>,
     data: PathBuf,
     contracts: PathBuf,
     web: PathBuf,
@@ -252,8 +255,9 @@ struct State {
     landings: Vec<Value>,
     /// The root a page asked for, with its transactions, until the hub holds it or has moved elsewhere.
     prepared: Option<Prepared>,
-    /// Messages pages handed this operator, not posted to any queue: each waits for the next settlement asked
-    /// for, which takes them into its machine's run after its queued messages, sorted by `hash(S, commitment)`.
+    /// Messages pages handed this operator, not posted to any queue: each waits for the next seal (or settlement
+    /// asked for), which takes them into its machine's run after its queued messages, sorted by
+    /// `hash(T, commitment)` for the configuration `T` at the run's tip then.
     pool: Vec<Pending>,
     /// Whether the pool a previous run kept has been taken back: until then, the file is not written over.
     restored: bool,
@@ -327,7 +331,10 @@ fn sync(shared: &Shared, rpc: &Rpc) -> Result<(), String> {
         }
         // A settlement moved these machines: what their runs carried past it, never posted, goes back to the pool,
         // to be ordered again from where each now stands, as every other operator orders it.
-        let moved: std::collections::BTreeSet<u64> = state.replica.settlements[settlements..].iter().map(|s| s.machine).collect();
+        // A settlement that consumed what this run held there leaves its tail in place: that order was fixed when
+        // it was sealed, and the roots past it may be anchors already.
+        let moved: std::collections::BTreeSet<u64> =
+            state.replica.settlements[settlements..].iter().filter(|s| !s.agreed).map(|s| s.machine).collect();
         for &machine in &moved {
             let Some(followed) = state.replica.machines.get_mut(machine as usize) else { continue };
             let released = followed.release();
@@ -1440,36 +1447,8 @@ fn ask(shared: &Arc<Shared>) -> Result<Value, String> {
     if !state.synced {
         return Err("the chain is not read yet".to_string());
     }
-    // The pool is taken into the runs here, each machine's after the queued messages its run holds, sorted by
-    // `hash(S, commitment)` for the configuration `S` the machine is settled at: the poster of a message cannot
-    // choose its place before `S` is known.
-    let pool = std::mem::take(&mut state.pool);
-    let mut by_machine: std::collections::BTreeMap<u64, Vec<replica::Taken>> = std::collections::BTreeMap::new();
-    for pending in pool {
-        by_machine.entry(pending.machine).or_default().push(pending.taken);
-    }
-    for (machine, mut takens) in by_machine {
-        let Some(followed) = state.replica.machines.get_mut(machine as usize) else { continue };
-        takens.retain(|taken| !followed.holds_unsettled(&taken.commitment));
-        let settled = followed.settled;
-        takens.sort_by_key(|taken| coins::hash(&settled, &taken.commitment));
-        let offered = takens.len();
-        let left = followed.admit(takens);
-        if offered > left.len() {
-            say(&format!("machine {machine}: {} messages from the pool taken into its run", offered - left.len()));
-        }
-        for taken in left {
-            say(&format!("machine {machine}: message {} no longer applies where the run stands: it is dropped", taken.id()));
-        }
-    }
-    // Each machine's run from its settled configuration, told to the peers: an operator sees whether others
-    // settle what it does.
-    if let Some(gossip) = &shared.gossip {
-        for followed in state.replica.machines.iter().filter(|f| f.unsettled() > 0) {
-            let (settled, count, digest) = run_of(followed);
-            gossip.announce(gossip::Announce::Run { machine: followed.index, settled, count, digest });
-        }
-    }
+    // What waits in the pool is sealed into the runs now, so the batch takes it in.
+    seal(&mut state, shared.gossip.as_ref());
     // The batch is fixed here: for each machine with messages not settled, the end of its run now.
     let broken = |machine: u64| state.progress.get(machine as usize).is_some_and(|p| p.broken.is_some());
     let steps: Vec<(u64, u64)> = state
@@ -1480,7 +1459,12 @@ fn ask(shared: &Arc<Shared>) -> Result<Value, String> {
         .filter_map(|followed| Some((followed.index, followed.tip()?)))
         .take(MAX_STEPS)
         .collect();
-    let covers = |record: &Record| record.moves.iter().map(|m| (m.machine, m.target)).collect::<Vec<_>>() == steps;
+    // A root over the same machines, each settled no further than its run's tip: the runs grow between seals,
+    // and a root proven over less of them still lands, the rest settling with the next.
+    let covers = |record: &Record| {
+        record.moves.len() == steps.len()
+            && record.moves.iter().zip(&steps).all(|(m, (machine, tip))| m.machine == *machine && m.target <= *tip)
+    };
     let stands = |record: &Record| {
         record.moves.iter().all(|m| state.replica.machines.get(m.machine as usize).is_some_and(|f| f.settled == m.before))
     };
@@ -1519,6 +1503,63 @@ fn ask(shared: &Arc<Shared>) -> Result<Value, String> {
         id: None,
     });
     Ok(json!({ "machines": steps.iter().map(|s| s.0).collect::<Vec<_>>(), "messages": messages }))
+}
+
+/// Take the pool into the runs: each machine's after the queued messages its run holds, sorted by
+/// `hash(T, commitment)` for the configuration `T` at the run's tip, which no poster knows before the run before
+/// it is fixed. A shielded transaction that does not apply where the run stands is dropped. The peers are told
+/// each run that grew. Returns how many messages were taken in.
+fn seal(state: &mut State, gossip: Option<&gossip::Gossip>) -> usize {
+    let pool = std::mem::take(&mut state.pool);
+    let mut by_machine: std::collections::BTreeMap<u64, Vec<replica::Taken>> = std::collections::BTreeMap::new();
+    for pending in pool {
+        by_machine.entry(pending.machine).or_default().push(pending.taken);
+    }
+    let mut sealed = 0;
+    let mut grew = Vec::new();
+    for (machine, mut takens) in by_machine {
+        let Some(followed) = state.replica.machines.get_mut(machine as usize) else { continue };
+        takens.retain(|taken| !followed.holds_unsettled(&taken.commitment));
+        let tip = followed.tip_configuration().unwrap_or(followed.settled);
+        takens.sort_by_key(|taken| coins::hash(&tip, &taken.commitment));
+        let offered = takens.len();
+        let left = followed.admit(takens);
+        if offered > left.len() {
+            sealed += offered - left.len();
+            grew.push(machine);
+            say(&format!("machine {machine}: {} messages from the pool sealed into its run", offered - left.len()));
+        }
+        for taken in left {
+            say(&format!("machine {machine}: message {} no longer applies where the run stands: it is dropped", taken.id()));
+        }
+    }
+    // Each machine's run from its settled configuration, told to the peers: an operator sees whether others
+    // settle what it does.
+    if let Some(gossip) = gossip {
+        for followed in state.replica.machines.iter().filter(|f| grew.contains(&f.index) && f.unsettled() > 0) {
+            let (settled, count, digest) = run_of(followed);
+            gossip.announce(gossip::Announce::Run { machine: followed.index, settled, count, digest });
+        }
+    }
+    sealed
+}
+
+/// Seal the pool into the runs every `settings.seal`, once the chain is read and the kept pool taken back.
+fn sealer(shared: Arc<Shared>) {
+    let Some(every) = shared.settings.seal else { return };
+    loop {
+        std::thread::sleep(every);
+        let sealed = {
+            let mut state = lock(&shared);
+            if !state.synced || !state.restored || state.pool.is_empty() {
+                continue;
+            }
+            seal(&mut state, shared.gossip.as_ref())
+        };
+        if sealed > 0 {
+            keep_pool(&shared);
+        }
+    }
 }
 
 /// A machine's run past its last settlement, as an announcement carries it.
@@ -1721,7 +1762,10 @@ fn keep_pool(shared: &Shared) {
 /// taken back is passed to the peers, which may have pulled this operator's pool before it was restored.
 fn restore_pool(shared: &Shared) {
     let saved: Value = std::fs::read_to_string(pool_path(shared)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
-    let messages = saved["messages"].as_array().cloned().unwrap_or_default();
+    let mut messages = saved["messages"].as_array().cloned().unwrap_or_default();
+    // What a run carried (kept with no time it came) goes back first, in its order, each into the run before the
+    // next is checked: a spend may be anchored to a root that only the messages before it make.
+    messages.sort_by_key(|message| !message["came"].is_null());
     let (mut back, mut dropped) = (0, 0);
     for message in &messages {
         let bytes = |key: &str| message[key].as_str().and_then(|t| replica::unhex(t).ok());
@@ -1732,8 +1776,11 @@ fn restore_pool(shared: &Shared) {
         let witnessed = message["witnessed"].as_bool().unwrap_or(false);
         let origin = (message["came"].as_u64().unwrap_or_else(now), message["from"].as_u64().unwrap_or(0) as usize);
         match take_at(shared, machine, &first, &second, witnessed, Some(origin)) {
-            Ok((_, true)) => {
+            Ok((id, true)) => {
                 back += 1;
+                if message["came"].is_null() {
+                    carry_back(shared, machine, &id);
+                }
                 if let Some(gossip) = &shared.gossip {
                     gossip.publish(machine, &first, &second, witnessed);
                 }
@@ -1745,6 +1792,18 @@ fn restore_pool(shared: &Shared) {
         say(&format!("{back} messages a previous run kept are back in the pool; {dropped} were settled since, held elsewhere, or refused"));
     }
     lock(shared).restored = true;
+}
+
+/// Move message `id` of `machine` from the pool into the run, where a previous run of this operator carried it.
+fn carry_back(shared: &Shared, machine: u64, id: &str) {
+    let mut state = lock(shared);
+    let Some(at) = state.pool.iter().position(|p| p.machine == machine && p.taken.id() == id) else { return };
+    let pending = state.pool.remove(at);
+    if let Some(followed) = state.replica.machines.get_mut(machine as usize) {
+        for taken in followed.admit(vec![pending.taken]) {
+            say(&format!("machine {machine}: message {} no longer applies where the run stands: it is dropped", taken.id()));
+        }
+    }
 }
 
 /// Delete the spans no prover can use again: every span a settlement joins starts at its machine's settled
@@ -2013,6 +2072,7 @@ fn settings() -> Result<(Settings, replica::Settings), String> {
         poll: Duration::from_millis(number("--poll-ms", 700)?.max(50)),
         log_range: number("--log-range", 2000)?.max(1),
         confirmations: number("--confirmations", 0)?,
+        seal: Some(number("--seal-ms", 2000)?).filter(|&ms| ms > 0).map(Duration::from_millis),
         data: path("--data", "artifacts/hubop")?,
         contracts: path("--contracts", "contracts")?,
         web: path("--web", "artifacts/site-live")?,
@@ -2125,6 +2185,10 @@ fn main() {
     {
         let shared = shared.clone();
         std::thread::spawn(move || prove(shared));
+    }
+    {
+        let shared = shared.clone();
+        std::thread::spawn(move || sealer(shared));
     }
     let mut servers = Vec::new();
     for _ in 0..4 {

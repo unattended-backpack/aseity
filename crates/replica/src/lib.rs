@@ -315,6 +315,8 @@ pub struct Settlement {
     pub messages: usize,
     /// Where `after` is in the machine's run, if it was found.
     pub position: Option<u64>,
+    /// Whether what it consumed is what this replica's run held there: its unsettled tail still follows on.
+    pub agreed: bool,
 }
 
 /// A machine of the hub.
@@ -909,11 +911,13 @@ impl Replica {
         }
 
         // The projection's start is what was consumed, or the machine is run again over what was.
+        let mut agreed = false;
         if found && !skipped {
             let start = followed.settled_count;
             let run = followed.run();
             let agrees = run.len() >= start + consumed.len()
                 && run[start..start + consumed.len()].iter().zip(&consumed).all(|(a, b)| a.commitment == b.commitment);
+            agreed = agrees;
             if !agrees {
                 let mut carried: Vec<Word> = consumed.iter().filter(|t| t.source.queued().is_none()).map(|t| t.commitment).collect();
                 let mut rest = Vec::new();
@@ -970,6 +974,7 @@ impl Replica {
             batched,
             messages: consumed.len(),
             position,
+            agreed,
         });
         Some(())
     }

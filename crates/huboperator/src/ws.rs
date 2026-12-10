@@ -15,8 +15,8 @@
 //! A page sends:
 //! - `posted {tx}`: it sent `Hub.post` in that transaction. The operator looks at the chain now, and sends the
 //!   proof of each message that transaction posted when it has one.
-//! - `submit {machine, first, second, witnessed}`: take this message into the pool, for the next settlement to
-//!   carry. The operator answers `submitted {machine, id}`, or an error if the message fails the checks a relay
+//! - `submit {machine, first, second, witnessed}`: take this message into the pool, which the next seal takes into
+//!   its machine's run, for a settlement to carry. The operator answers `submitted {machine, id}`, or an error if the message fails the checks a relay
 //!   makes. A witnessed message's signature never reaches the chain: the proof answers for it. Nothing binds the
 //!   operator to settle it: `Hub.post` is the path no operator can refuse.
 //! - `proof {machine, id}`: send that message's proof (`id` is `q<index>` for a queued message, or the message's

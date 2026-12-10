@@ -5,6 +5,7 @@
 #   CONFIRMATIONS      blocks to stay behind the chain's head (default 2)
 #   POLL_MS            how often the chain is read (default 4000)
 #   LOG_RANGE          blocks of logs asked for at once (default 2000)
+#   SEAL_MS            how often the pool is sealed into the runs (default 2000; 0 only when a settlement is asked)
 #   WS_LISTEN          where pages ask (default 0.0.0.0:18591)
 #   HTTP_LISTEN        its own state, for this container alone (default 127.0.0.1:18590)
 #   P2P_PORT           the gossip network's port, TCP and UDP (default 18592; empty joins no network)
@@ -28,7 +29,8 @@ done
 set -- --hub "$HUB" --from-block "$HUB_BLOCK" \
   --listen "${HTTP_LISTEN:-127.0.0.1:18590}" --ws "${WS_LISTEN:-0.0.0.0:18591}" \
   --data /pcs/artifacts/operator --contracts /pcs/contracts --web /pcs/web \
-  --confirmations "${CONFIRMATIONS:-2}" --poll-ms "${POLL_MS:-4000}" --log-range "${LOG_RANGE:-2000}"
+  --confirmations "${CONFIRMATIONS:-2}" --poll-ms "${POLL_MS:-4000}" --log-range "${LOG_RANGE:-2000}" \
+  --seal-ms "${SEAL_MS:-2000}"
 port="${P2P_PORT-18592}"
 if [ -n "$port" ]; then
   set -- "$@" --p2p "/ip4/0.0.0.0/tcp/$port,/ip4/0.0.0.0/udp/$port/quic-v1"
