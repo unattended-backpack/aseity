@@ -74,7 +74,12 @@ pub struct Note {
 
 impl Note {
     pub fn commitment(&self) -> Word {
-        hash_cells(&[&self.owner, &cell(self.value.into()), &self.rho, &cell(TAG_NOTE)])
+        hash_cells(&[
+            &self.owner,
+            &cell(self.value.into()),
+            &self.rho,
+            &cell(TAG_NOTE),
+        ])
     }
 
     /// The note's nullifier, which only `key`'s holder can compute.
@@ -101,13 +106,19 @@ impl Default for NullifierTree {
         for height in 0..NF_DEPTH {
             empty[height + 1] = hash(&empty[height], &empty[height]);
         }
-        Self { nodes: BTreeMap::new(), empty }
+        Self {
+            nodes: BTreeMap::new(),
+            empty,
+        }
     }
 }
 
 impl NullifierTree {
     fn node(&self, height: usize, index: u64) -> Word {
-        self.nodes.get(&(height as u8, index)).copied().unwrap_or(self.empty[height])
+        self.nodes
+            .get(&(height as u8, index))
+            .copied()
+            .unwrap_or(self.empty[height])
     }
 
     pub fn root(&self) -> Word {
@@ -129,7 +140,10 @@ impl NullifierTree {
         let mut index = key;
         for height in 0..NF_DEPTH {
             index >>= 1;
-            let parent = hash(&self.node(height, 2 * index), &self.node(height, 2 * index + 1));
+            let parent = hash(
+                &self.node(height, 2 * index),
+                &self.node(height, 2 * index + 1),
+            );
             self.nodes.insert(((height + 1) as u8, index), parent);
         }
     }
@@ -169,7 +183,13 @@ impl Ledger {
     /// The configuration's hash: the two roots, `count` and `supply`.
     pub fn config(&self) -> Word {
         let (cm, nf) = (self.commitments.root(), self.nullifiers.root());
-        hash_cells(&[&cm, &cell(self.count), &nf, &cell(self.supply), &cell(TAG_CONFIG)])
+        hash_cells(&[
+            &cm,
+            &cell(self.count),
+            &nf,
+            &cell(self.supply),
+            &cell(TAG_CONFIG),
+        ])
     }
 
     /// Apply what a transaction published, as an observer does. Changes nothing if it is refused.
@@ -211,7 +231,15 @@ pub struct Spend {
 impl Spend {
     /// A dummy: a note of value zero under `key`, which spends nothing.
     pub fn dummy(key: SpendingKey, rho: Word) -> Self {
-        Self { note: Note { owner: address(&key), value: 0, rho }, key, slot: 0 }
+        Self {
+            note: Note {
+                owner: address(&key),
+                value: 0,
+                rho,
+            },
+            key,
+            slot: 0,
+        }
     }
 }
 
@@ -262,7 +290,10 @@ impl Transaction {
         if spent != self.outputs.iter().map(value).sum::<u64>() {
             return Err(Invalid::Unbalanced);
         }
-        ledger.clone().apply(&self.published()).map_err(Invalid::Refused)
+        ledger
+            .clone()
+            .apply(&self.published())
+            .map_err(Invalid::Refused)
     }
 }
 
@@ -278,20 +309,46 @@ mod tests {
     fn a_mint_then_a_transfer_then_a_double_spend() {
         let mut ledger = Ledger::default();
         let (alice, bob) = (word(1), word(2));
-        let minted = Note { owner: address(&alice), value: MINT, rho: word(10) };
+        let minted = Note {
+            owner: address(&alice),
+            value: MINT,
+            rho: word(10),
+        };
         let mint = Transaction {
             spends: [Spend::dummy(alice, word(20)), Spend::dummy(alice, word(21))],
-            outputs: [minted, Note { owner: address(&alice), value: 0, rho: word(11) }],
+            outputs: [
+                minted,
+                Note {
+                    owner: address(&alice),
+                    value: 0,
+                    rho: word(11),
+                },
+            ],
             mint: true,
         };
         mint.check(&ledger).unwrap();
         ledger.apply(&mint.published()).unwrap();
         assert_eq!((ledger.count, ledger.supply), (2, 100));
         let send = Transaction {
-            spends: [Spend { note: minted, key: alice, slot: 0 }, Spend::dummy(alice, word(22))],
+            spends: [
+                Spend {
+                    note: minted,
+                    key: alice,
+                    slot: 0,
+                },
+                Spend::dummy(alice, word(22)),
+            ],
             outputs: [
-                Note { owner: address(&bob), value: 30, rho: word(12) },
-                Note { owner: address(&alice), value: 70, rho: word(13) },
+                Note {
+                    owner: address(&bob),
+                    value: 30,
+                    rho: word(12),
+                },
+                Note {
+                    owner: address(&alice),
+                    value: 70,
+                    rho: word(13),
+                },
             ],
             mint: false,
         };
@@ -302,12 +359,40 @@ mod tests {
         // The same note again: its nullifier is in the tree.
         assert_eq!(send.check(&ledger), Err(Invalid::Refused(Refusal::Spent)));
         // Bob's key cannot spend Alice's note, and a note not in the tree spends nothing.
-        let theft = Transaction { spends: [Spend { note: minted, key: bob, slot: 0 }, Spend::dummy(bob, word(23))], ..send };
+        let theft = Transaction {
+            spends: [
+                Spend {
+                    note: minted,
+                    key: bob,
+                    slot: 0,
+                },
+                Spend::dummy(bob, word(23)),
+            ],
+            ..send
+        };
         assert_eq!(theft.check(&ledger), Err(Invalid::NotOwner));
-        let forged = Note { owner: address(&bob), value: 50, rho: word(14) };
+        let forged = Note {
+            owner: address(&bob),
+            value: 50,
+            rho: word(14),
+        };
         let fake = Transaction {
-            spends: [Spend { note: forged, key: bob, slot: 1 }, Spend::dummy(bob, word(24))],
-            outputs: [forged, Note { owner: address(&bob), value: 0, rho: word(15) }],
+            spends: [
+                Spend {
+                    note: forged,
+                    key: bob,
+                    slot: 1,
+                },
+                Spend::dummy(bob, word(24)),
+            ],
+            outputs: [
+                forged,
+                Note {
+                    owner: address(&bob),
+                    value: 0,
+                    rho: word(15),
+                },
+            ],
             mint: false,
         };
         assert_eq!(fake.check(&ledger), Err(Invalid::NotInTree));

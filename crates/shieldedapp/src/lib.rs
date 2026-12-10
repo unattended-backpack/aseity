@@ -25,7 +25,9 @@ pub const LOG_INV_RATE: usize = 1;
 /// The app: the leaf under the hub's wrapper, padded to the hub's bytecode size.
 pub fn app() -> &'static App {
     static APP: OnceLock<App> = OnceLock::new();
-    APP.get_or_init(|| App::with_upstream("", LEAF, &[]).expect("the shielded leaf compiles as an app"))
+    APP.get_or_init(|| {
+        App::with_upstream("", LEAF, &[]).expect("the shielded leaf compiles as an app")
+    })
 }
 
 /// Named hint streams, as the prover takes them.
@@ -77,7 +79,10 @@ pub fn witness_unchecked(ledger: &Ledger, tx: &Transaction) -> (Ends, Streams) {
     let (cm, nf) = (ledger.commitments.root(), ledger.nullifiers.root());
     let [c0, c1] = word_cells(&cm);
     let [f0, f1] = word_cells(&nf);
-    h.push("sh_config", vec![c0, c1, number(ledger.count), f0, f1, number(ledger.supply)]);
+    h.push(
+        "sh_config",
+        vec![c0, c1, number(ledger.count), f0, f1, number(ledger.supply)],
+    );
     h.push("sh_mint", vec![number(tx.mint.into())]);
     // The spends: each against the commitment tree before, each nullifier written in turn.
     let mut nullifiers = ledger.nullifiers.clone();
@@ -104,7 +109,11 @@ pub fn witness_unchecked(ledger: &Ledger, tx: &Transaction) -> (Ends, Streams) {
     }
     let mut after = ledger.clone();
     let _ = after.apply(&tx.published());
-    let ends = Ends { before: ledger.config(), after: after.config(), inbox: [0; 32] };
+    let ends = Ends {
+        before: ledger.config(),
+        after: after.config(),
+        inbox: [0; 32],
+    };
     (ends, h.0)
 }
 
@@ -124,10 +133,20 @@ fn public_input(domain: &Word, ends: &Ends) -> [F128; 2] {
 
 /// Prove `tx` against `ledger`, on the machine of `domain`, with randomness from `rng` (a fresh generator from the
 /// operating system for any proof that leaves the machine: two proofs under one seed share their keys).
-pub fn prove(ledger: &Ledger, tx: &Transaction, domain: &Word, rng: &mut impl rand::CryptoRng) -> ZkLeaf {
+pub fn prove(
+    ledger: &Ledger,
+    tx: &Transaction,
+    domain: &Word,
+    rng: &mut impl rand::CryptoRng,
+) -> ZkLeaf {
     let (ends, streams) = witness(ledger, tx);
     let proof = prove_streams(domain, &ends, streams, rng).expect("a valid transaction proves");
-    ZkLeaf { domain: *domain, ends, published: tx.published(), proof }
+    ZkLeaf {
+        domain: *domain,
+        ends,
+        published: tx.published(),
+        proof,
+    }
 }
 
 /// The zero-knowledge proof of the leaf told `streams`, claiming `ends`; the prover's refusal if the leaf fails.
@@ -137,10 +156,19 @@ pub fn prove_streams(
     streams: Streams,
     rng: &mut impl rand::CryptoRng,
 ) -> Result<Vec<u8>, lean_vm_core::cpu::ProveError> {
-    let mut witness: Streams = vec![("app_head".into(), vec![[word_cells(&app().id()), word_cells(domain)].concat()])];
+    let mut witness: Streams = vec![(
+        "app_head".into(),
+        vec![[word_cells(&app().id()), word_cells(domain)].concat()],
+    )];
     witness.extend(streams);
-    lean_vm_core::cpu::prove_zk(app().program(), &witness, public_input(domain, ends), LOG_INV_RATE, rng)
-        .map(|(proof, _)| proof)
+    lean_vm_core::cpu::prove_zk(
+        app().program(),
+        &witness,
+        public_input(domain, ends),
+        LOG_INV_RATE,
+        rng,
+    )
+    .map(|(proof, _)| proof)
 }
 
 /// Why a leaf is refused.
@@ -173,8 +201,12 @@ impl ZkLeaf {
         if after.config() != self.ends.after || self.ends.inbox != [0; 32] {
             return Err(Refused::Mismatch);
         }
-        zk::execution::verify_execution(app().program().bytecode(), &self.public_input(), &self.proof)
-            .map_err(|_| Refused::Proof)?;
+        zk::execution::verify_execution(
+            app().program().bytecode(),
+            &self.public_input(),
+            &self.proof,
+        )
+        .map_err(|_| Refused::Proof)?;
         *ledger = after;
         Ok(())
     }
@@ -187,5 +219,9 @@ pub fn program() -> &'static Program {
 
 /// A note for `key`'s holder.
 pub fn note_for(key: &shielded::SpendingKey, value: u32, rho: Word) -> Note {
-    Note { owner: address(key), value, rho }
+    Note {
+        owner: address(key),
+        value,
+        rho,
+    }
 }

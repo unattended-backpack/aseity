@@ -15,7 +15,10 @@ fn word(n: u8) -> Word {
 fn mint(key: Word, rho: u8) -> (Transaction, Note) {
     let minted = note_for(&key, MINT, word(rho));
     let tx = Transaction {
-        spends: [Spend::dummy(key, word(rho + 1)), Spend::dummy(key, word(rho + 2))],
+        spends: [
+            Spend::dummy(key, word(rho + 1)),
+            Spend::dummy(key, word(rho + 2)),
+        ],
         outputs: [minted, note_for(&key, 0, word(rho + 3))],
         mint: true,
     };
@@ -52,7 +55,14 @@ fn a_mint_and_transfers_verify_and_announce_one_shape() {
     let to_bob = note_for(&bob, 30, word(20));
     let change = note_for(&alice, 70, word(21));
     let tx = Transaction {
-        spends: [Spend { note: minted, key: alice, slot: 0 }, Spend::dummy(alice, word(22))],
+        spends: [
+            Spend {
+                note: minted,
+                key: alice,
+                slot: 0,
+            },
+            Spend::dummy(alice, word(22)),
+        ],
         outputs: [to_bob, change],
         mint: false,
     };
@@ -61,7 +71,14 @@ fn a_mint_and_transfers_verify_and_announce_one_shape() {
     leaf.verify(&mut ledger).unwrap();
     leaves.push(leaf);
     let tx = Transaction {
-        spends: [Spend::dummy(bob, word(30)), Spend { note: to_bob, key: bob, slot: 2 }],
+        spends: [
+            Spend::dummy(bob, word(30)),
+            Spend {
+                note: to_bob,
+                key: bob,
+                slot: 2,
+            },
+        ],
         outputs: [note_for(&alice, 30, word(31)), note_for(&bob, 0, word(32))],
         mint: false,
     };
@@ -77,7 +94,10 @@ fn a_mint_and_transfers_verify_and_announce_one_shape() {
     let lengths: Vec<usize> = leaves.iter().map(|l| l.proof.len()).collect();
     println!("proof bytes: {lengths:?}");
     // A spent transaction again: its before is gone.
-    assert_eq!(replay.clone().verify(&mut ledger.clone()), Err(Refused::Stale));
+    assert_eq!(
+        replay.clone().verify(&mut ledger.clone()),
+        Err(Refused::Stale)
+    );
 }
 
 #[test]
@@ -110,7 +130,9 @@ fn the_leaf_refuses_invalid_transactions() {
     let (alice, bob) = (word(1), word(2));
     let mut ledger = Ledger::default();
     let (tx, minted) = mint(alice, 10);
-    prove(&ledger, &tx, &DOMAIN, &mut rng).verify(&mut ledger).unwrap();
+    prove(&ledger, &tx, &DOMAIN, &mut rng)
+        .verify(&mut ledger)
+        .unwrap();
     let refuses = |ledger: &Ledger, tx: &Transaction, what: &str| {
         let (ends, streams) = witness_unchecked(ledger, tx);
         let mut rng = StdRng::seed_from_u64(4);
@@ -118,7 +140,14 @@ fn the_leaf_refuses_invalid_transactions() {
         assert!(refusal.is_err(), "{what} proved");
     };
     let honest = Transaction {
-        spends: [Spend { note: minted, key: alice, slot: 0 }, Spend::dummy(alice, word(22))],
+        spends: [
+            Spend {
+                note: minted,
+                key: alice,
+                slot: 0,
+            },
+            Spend::dummy(alice, word(22)),
+        ],
         outputs: [note_for(&bob, 30, word(20)), note_for(&alice, 70, word(21))],
         mint: false,
     };
@@ -136,16 +165,25 @@ fn the_leaf_refuses_invalid_transactions() {
     refuses(&ledger, &theft, "a theft");
     // A note that is not in the tree, of a value above zero.
     let mut forged = honest;
-    forged.spends[0].note = Note { owner: address(&alice), value: 100, rho: word(77) };
+    forged.spends[0].note = Note {
+        owner: address(&alice),
+        value: 100,
+        rho: word(77),
+    };
     refuses(&ledger, &forged, "a forged note");
     // The same note twice in one transaction: the second nullifier finds the first.
     let mut twice = honest;
     twice.spends[1] = twice.spends[0];
-    twice.outputs = [note_for(&bob, 130, word(20)), note_for(&alice, 70, word(21))];
+    twice.outputs = [
+        note_for(&bob, 130, word(20)),
+        note_for(&alice, 70, word(21)),
+    ];
     refuses(&ledger, &twice, "a double spend within a transaction");
     // A note spent before: its nullifier is in the tree.
     let mut l2 = ledger.clone();
-    prove(&l2, &honest, &DOMAIN, &mut rng).verify(&mut l2).unwrap();
+    prove(&l2, &honest, &DOMAIN, &mut rng)
+        .verify(&mut l2)
+        .unwrap();
     let mut again = honest;
     again.outputs = [note_for(&bob, 100, word(50)), note_for(&alice, 0, word(51))];
     refuses(&l2, &again, "a double spend");
