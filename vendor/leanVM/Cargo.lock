@@ -1041,6 +1041,7 @@ dependencies = [
  "stable_primitives",
  "tracing",
  "verifier",
+ "zk",
  "zkdsl_compiler",
 ]
 
@@ -1312,6 +1313,21 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn",
+]
+
+[[package]]
+name = "zk"
+version = "0.1.0"
+dependencies = [
+ "aggregation",
+ "fiat_shamir_prover",
+ "isa",
+ "rand",
+ "stable_lean_vm_core",
+ "stable_pcs",
+ "stable_primitives",
+ "verifier",
+ "zkdsl_compiler",
 ]
 
 [[package]]

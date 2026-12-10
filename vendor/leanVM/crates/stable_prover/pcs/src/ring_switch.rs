@@ -29,7 +29,7 @@ use primitives::field::{F64, F128};
 pub(crate) const DEGREE_E: usize = 128;
 
 /// The challenges of the batching map: `f_0..f_7`, then `g_0..g_7`.
-pub(crate) const MAP_CHALLENGES: usize = 16;
+pub const MAP_CHALLENGES: usize = 16;
 
 /// `Phi(b_w)` for every coordinate basis element `b_w = x^i y^j` of `E`, `w = 64 j + i` (the order of
 /// [`transpose_s_hat`]), where

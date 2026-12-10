@@ -17,13 +17,13 @@
 //! none is observed here. `W` stays factored (`basis`), and level 0's fold rounds run on its terms (`whir_lanes`).
 
 use primitives::field::{F64, F128, powers};
-use primitives::multilinear::mle_eval_par;
+use primitives::multilinear::{eq_table, mle_eval_par};
 use primitives::transcript::ProverState;
 
 use crate::ring_switch::{self, RingWeight};
-use crate::whir::{self, ProverData};
+use crate::whir::{self, Dense, Hiding, ProverData};
 use crate::whir_lanes::LaneRounds;
-use verifier::{BATCH_GRINDING_BITS, INITIAL_FOLDING_FACTOR, MAX_STACKED_CLAIMS, OOD_GRINDING_BITS};
+use verifier::{BATCH_GRINDING_BITS, HIDING_GROWTH_LOG, INITIAL_FOLDING_FACTOR, MAX_STACKED_CLAIMS, OOD_GRINDING_BITS};
 
 mod basis;
 
@@ -60,6 +60,8 @@ pub struct Committed {
     log_n: usize,
     log_inv_rate: usize,
     ood: StackClaim,
+    /// A zero-knowledge stack's committed stack and padding.
+    hiding: Option<Hiding>,
 }
 
 /// Commit to the `2^log_n`-word stack whose lane blocks that carry data are `stack` at rate `2^-log_inv_rate`, send
@@ -71,6 +73,18 @@ pub struct Committed {
 /// to bind with at most `C(L_0, 2) m / q`, and every later challenge faces one candidate.
 pub fn commit(ps: &mut ProverState, stack: &[F64], log_n: usize, log_inv_rate: usize) -> Committed {
     let prover_data = whir::commit(stack, log_n, log_inv_rate);
+    bind(ps, prover_data, stack, log_n, log_inv_rate, None)
+}
+
+/// Send the root, then the OOD sample over the committed stack.
+fn bind(
+    ps: &mut ProverState,
+    prover_data: ProverData,
+    stack: &[F64],
+    log_n: usize,
+    log_inv_rate: usize,
+    hiding: Option<Hiding>,
+) -> Committed {
     ps.add_root(&prover_data.root());
     ps.grind(OOD_GRINDING_BITS);
     let low_point = ps.sample_vec(log_n);
@@ -80,7 +94,255 @@ pub fn commit(ps: &mut ProverState, stack: &[F64], log_n: usize, log_inv_rate: u
         log_n,
         log_inv_rate,
         ood: StackClaim { offset: 0, low_point },
+        hiding,
     }
+}
+
+/// Commit to `2^data_log` words of `data` in a zero-knowledge stack `2^HIDING_GROWTH_LOG` times larger (layout K1 of
+/// `docs/zk-port-map.md` in the pcs repository): the data on a quarter of the lanes, every lane padded
+/// (`whir::commit_hiding`), every lane outside the data's quarter uniform, so that [`open_zk`] and [`open_keys`] may
+/// send level 0 in the clear. The root and the OOD sample over the whole stack follow, as for [`commit`].
+pub fn commit_zk(
+    ps: &mut ProverState,
+    slots: &[F64],
+    data_log: usize,
+    log_inv_rate: usize,
+    rng: &mut impl rand::CryptoRng,
+) -> Committed {
+    commit_hiding_with(ps, slots, data_log, log_inv_rate, &verifier::key_random_lanes(), rng)
+}
+
+fn commit_hiding_with(
+    ps: &mut ProverState,
+    data: &[F64],
+    data_log: usize,
+    log_inv_rate: usize,
+    random_lanes: &[usize],
+    rng: &mut impl rand::CryptoRng,
+) -> Committed {
+    let log_n = data_log + HIDING_GROWTH_LOG;
+    assert!(data.len() <= 1 << data_log);
+    let (_, _, npad) = verifier::derive_zk_config(log_n, log_inv_rate)
+        .unwrap_or_else(|e| panic!("zero-knowledge whir config for log_n={log_n}, log_inv_rate={log_inv_rate}: {e}"));
+    let (prover_data, hiding) = whir::commit_hiding(data, log_n, log_inv_rate, npad, random_lanes, rng);
+    let mut committed = bind(ps, prover_data, &hiding.stack, log_n, log_inv_rate, None);
+    committed.hiding = Some(hiding);
+    committed
+}
+
+#[cfg(test)]
+impl Committed {
+    pub(crate) fn hiding_stack(&self) -> &[F64] {
+        &self.hiding.as_ref().expect("a zero-knowledge commitment").stack
+    }
+
+    pub(crate) fn hiding_pads(&self) -> &[Vec<F64>] {
+        &self.hiding.as_ref().expect("a zero-knowledge commitment").pads
+    }
+
+    /// The OOD point and the committed stack's value there.
+    pub(crate) fn ood_sample(&self, stack: &[F64]) -> (Vec<F128>, F128) {
+        (self.ood.low_point.clone(), mle_eval_par(stack, &self.ood.low_point))
+    }
+}
+
+/// Open the key commitment at one dense claim `<weight, slots>` on its data, its value already bound by the caller.
+///
+/// Level 0's messages go out in the clear, so a mask weight on the random lanes rides with the claim (layout K1):
+/// after one grind, `zeta` (the lane's variables) and `gamma`; the mask `U = sum_u gamma^u [lane = u] eq(zeta, low)`
+/// over `verifier::key_random_lanes`; its sum `s = <U, stack>` sent; after a second grind, `lambda`. The weight is
+/// `claim + lambda U + lambda^2 eq(z_0, .)`, written out over the stack, which is small.
+pub fn open_keys(ps: &mut ProverState, mut committed: Committed, weight: &[F128]) {
+    let Hiding { stack, pads } = committed.hiding.take().expect("a zero-knowledge commitment");
+    let Committed {
+        prover_data,
+        log_n,
+        log_inv_rate,
+        ood,
+        hiding: _,
+    } = committed;
+    let (config, q0, _) = verifier::derive_zk_config(log_n, log_inv_rate)
+        .unwrap_or_else(|e| panic!("zero-knowledge whir config for log_n={log_n}, log_inv_rate={log_inv_rate}: {e}"));
+    let lanes = 1usize << INITIAL_FOLDING_FACTOR;
+    let mu = log_n - INITIAL_FOLDING_FACTOR;
+    let len = 1usize << mu;
+    let data_offset = 1usize << (log_n - HIDING_GROWTH_LOG);
+    assert!(weight.len() <= data_offset, "the claim lies in the data");
+
+    ps.grind(BATCH_GRINDING_BITS);
+    let zeta = ps.sample_vec(mu);
+    let gamma = ps.sample();
+    let low_eq = eq_table(&zeta);
+    let gamma_powers = powers(gamma, lanes);
+    let random = verifier::key_random_lanes();
+    let s: F128 = random
+        .iter()
+        .map(|&u| {
+            gamma_powers[u]
+                * stack[u * len..][..len]
+                    .iter()
+                    .zip(&low_eq)
+                    .map(|(&m, &e)| e.mul_base(m))
+                    .sum::<F128>()
+        })
+        .sum();
+    ps.add_scalar(s);
+    ps.grind(BATCH_GRINDING_BITS);
+    let lambda = ps.sample();
+
+    let ood_eq = eq_table(&ood.low_point);
+    let mut full: Vec<F128> = ood_eq.iter().map(|&e| lambda * lambda * e).collect();
+    for (w, &d) in full[data_offset..].iter_mut().zip(weight) {
+        *w += d;
+    }
+    for &u in &random {
+        for (w, &e) in full[u * len..][..len].iter_mut().zip(&low_eq) {
+            *w += lambda * gamma_powers[u] * e;
+        }
+    }
+    // The dense layout: coefficient `c` of lane `l` at `c * 64 + l`.
+    let mut f = vec![F128::ZERO; lanes * len];
+    let mut w = vec![F128::ZERO; lanes * len];
+    for l in 0..lanes {
+        for c in 0..len {
+            f[c * lanes + l] = F128::from(stack[l * len + c]);
+            w[c * lanes + l] = full[l * len + c];
+        }
+    }
+    whir::open(
+        ps,
+        &config,
+        Dense { f, w, stride: lanes },
+        prover_data,
+        Some((&pads, q0)),
+    );
+}
+
+/// The ring switch's map challenges, drawn under their grind: a zero-knowledge execution draws them in its hidden
+/// section, before the outer proof, and hands them to [`open_zk`].
+pub fn ring_challenges(ps: &mut ProverState) -> [F128; ring_switch::MAP_CHALLENGES] {
+    ps.grind(BATCH_GRINDING_BITS);
+    std::array::from_fn(|_| ps.sample())
+}
+
+/// A zero-knowledge execution's single opening (layout K1, in the clear, after the outer proof): `verifier`'s
+/// `verify_zk_opening`, whose messages and batching order it follows.
+///
+/// `point_claims` and `ring` (one ring-switched claim) lie on the data, offsets in the data; `ring_challenges` are the
+/// map's, drawn before the outer proof. `key_weight`, given the batch's powers of `lambda`, writes the key region's
+/// weight over its `2^ZK_KEY_LOG` words, which sit at `key_offset` in the data.
+pub fn open_zk(
+    ps: &mut ProverState,
+    mut committed: Committed,
+    point_claims: &[StackClaim],
+    ring: &RingSwitchOpen,
+    ring_challenges: &[F128; ring_switch::MAP_CHALLENGES],
+    key_offset: usize,
+    key_weight: impl FnOnce(&[F128]) -> Vec<F128>,
+) {
+    let Hiding { stack, pads } = committed.hiding.take().expect("a zero-knowledge commitment");
+    let Committed {
+        prover_data,
+        log_n,
+        log_inv_rate,
+        ood,
+        hiding: _,
+    } = committed;
+    let (config, q0, _) = verifier::derive_zk_config(log_n, log_inv_rate)
+        .unwrap_or_else(|e| panic!("zero-knowledge whir config for log_n={log_n}, log_inv_rate={log_inv_rate}: {e}"));
+    let lanes = 1usize << INITIAL_FOLDING_FACTOR;
+    let mu = log_n - INITIAL_FOLDING_FACTOR;
+    let len = 1usize << mu;
+    let data_offset = 1usize << (log_n - HIDING_GROWTH_LOG);
+    let key_len = 1usize << verifier::ZK_KEY_LOG;
+    assert_eq!(ring.points.len(), 1, "one ring-switched claim");
+    let in_data = |offset: usize, vars: usize| offset.is_multiple_of(1 << vars) && offset + (1 << vars) <= key_offset;
+    assert!(
+        in_data(ring.offset, ring.qkeccak_vars()),
+        "the ring claim lies before the keys"
+    );
+    assert!(
+        point_claims.iter().all(|c| in_data(c.offset, c.low_point.len())),
+        "every claim lies before the keys"
+    );
+    assert!(key_offset + key_len <= data_offset, "the keys lie in the data");
+    let n = point_claims.len();
+    assert!(n + 4 <= MAX_STACKED_CLAIMS);
+
+    ps.grind(BATCH_GRINDING_BITS);
+    let zeta = ps.sample_vec(mu);
+    let gamma = ps.sample();
+    let low_eq = eq_table(&zeta);
+    let gamma_powers = powers(gamma, lanes);
+    let random = verifier::key_random_lanes();
+    let s: F128 = random
+        .iter()
+        .map(|&u| {
+            gamma_powers[u]
+                * stack[u * len..][..len]
+                    .iter()
+                    .zip(&low_eq)
+                    .map(|(&m, &e)| e.mul_base(m))
+                    .sum::<F128>()
+        })
+        .sum();
+    ps.add_scalar(s);
+    ps.grind(BATCH_GRINDING_BITS);
+    let lambdas = powers(ps.sample(), n + 4);
+    let (lambda_ood, lambda_mask) = (lambdas[n + 1], lambdas[n + 3]);
+
+    // The point claims, the OOD, then the mask as one claim per random lane.
+    let mut claims: Vec<StackClaim> = point_claims
+        .iter()
+        .map(|c| StackClaim {
+            offset: data_offset + c.offset,
+            low_point: c.low_point.clone(),
+        })
+        .collect();
+    let mut claim_lambdas = lambdas[1..=n].to_vec();
+    claims.push(ood);
+    claim_lambdas.push(lambda_ood);
+    for &u in &random {
+        claims.push(StackClaim {
+            offset: u * len,
+            low_point: zeta.clone(),
+        });
+        claim_lambdas.push(lambda_mask * gamma_powers[u]);
+    }
+    let phi = ring_switch::coordinate_weights(ring_challenges);
+    let rings = [RingWeight {
+        phi: phi.map(|w| lambdas[0] * w),
+        point: ring.points[0].clone(),
+    }];
+    let weight = key_weight(&lambdas);
+    assert_eq!(weight.len(), key_len, "a weight per key word");
+    let dense: Vec<(usize, [F128; basis::BLOCK])> = weight
+        .as_chunks::<{ basis::BLOCK }>()
+        .0
+        .iter()
+        .enumerate()
+        .filter(|(_, w)| w.iter().any(|&x| x != F128::ZERO))
+        .map(|(b, w)| (data_offset + key_offset + b * basis::BLOCK, *w))
+        .collect();
+    let lane_vars = log_n - INITIAL_FOLDING_FACTOR;
+    let (terms, a) = tracing::info_span!("Basis").in_scope(|| {
+        basis::initial_basis(
+            log_n,
+            lane_vars,
+            &claims,
+            &claim_lambdas,
+            data_offset + ring.offset,
+            &rings,
+            &dense,
+        )
+    });
+    whir::open(
+        ps,
+        &config,
+        LaneRounds::new(stack, terms, a),
+        prover_data,
+        Some((&pads, q0)),
+    );
 }
 
 /// Open the committed stack at every point claim, then the OOD sample's, and every ring-switched claim, in one WHIR
@@ -95,11 +357,26 @@ pub fn open(
     point_claims: &[StackClaim],
     ring: &RingSwitchOpen,
 ) {
+    assert!(
+        committed.hiding.is_none(),
+        "a zero-knowledge stack opens with open_zk or open_keys"
+    );
+    open_with(ps, committed, stack, point_claims, ring);
+}
+
+fn open_with(
+    ps: &mut ProverState,
+    committed: Committed,
+    stack: Vec<F64>,
+    point_claims: &[StackClaim],
+    ring: &RingSwitchOpen,
+) {
     let Committed {
         prover_data,
         log_n,
         log_inv_rate,
         ood,
+        hiding: _,
     } = committed;
     let config = verifier::derive_config(log_n, log_inv_rate)
         .unwrap_or_else(|e| panic!("whir config for log_n={log_n}, log_inv_rate={log_inv_rate}: {e}"));
@@ -135,8 +412,8 @@ pub fn open(
 
     let lane_vars = log_n - INITIAL_FOLDING_FACTOR;
     let (terms, a) = tracing::info_span!("Basis")
-        .in_scope(|| basis::initial_basis(log_n, lane_vars, &point_claims, point_lambdas, ring.offset, &rings));
-    whir::open(ps, &config, LaneRounds::new(stack, terms, a), prover_data);
+        .in_scope(|| basis::initial_basis(log_n, lane_vars, &point_claims, point_lambdas, ring.offset, &rings, &[]));
+    whir::open(ps, &config, LaneRounds::new(stack, terms, a), prover_data, None);
 }
 
 #[cfg(test)]
@@ -241,10 +518,32 @@ mod tests {
                         low_point: point.unwrap_or_else(|| (0..vars).map(|_| rng.random()).collect()),
                     })
                     .collect();
-                let lambdas: Vec<F128> = (0..claims.len()).map(|_| rng.random()).collect();
+                let mut claims = claims;
+                let mut lambdas: Vec<F128> = (0..claims.len()).map(|_| rng.random()).collect();
+                // A mask spread over several lanes: one low point, a coefficient per lane.
+                let zeta: Vec<F128> = (0..lane_vars).map(|_| rng.random()).collect();
+                for l in (0..1usize << LANE_ROUNDS).step_by(5) {
+                    claims.push(StackClaim {
+                        offset: l * lane_block,
+                        low_point: zeta.clone(),
+                    });
+                    lambdas.push(rng.random());
+                }
+                // Dense blocks: a run in the last lane, and one past the committed lanes.
+                let blocks: Vec<(usize, [F128; basis::BLOCK])> =
+                    [last_lane, last_lane + basis::BLOCK, 2 * lane_block - basis::BLOCK]
+                        .into_iter()
+                        .filter(|&o| o + basis::BLOCK <= lane_block << LANE_ROUNDS)
+                        .map(|o| (o, core::array::from_fn(|_| rng.random())))
+                        .collect();
 
                 // Oracle: the dense weight written out naively, one eq entry at a time.
                 let mut dense = vec![F128::ZERO; lane_block << LANE_ROUNDS];
+                for (o, w) in &blocks {
+                    for (d, &x) in dense[*o..][..basis::BLOCK].iter_mut().zip(w) {
+                        *d += x;
+                    }
+                }
                 for ring in &rings {
                     let eq = eq_table_serial(&ring.point);
                     for (d, &e) in dense[offset..offset + qkeccak_len].iter_mut().zip(&eq) {
@@ -261,8 +560,15 @@ mod tests {
                     }
                 }
 
-                let (terms, a) =
-                    basis::initial_basis(lane_vars + LANE_ROUNDS, lane_vars, &claims, &lambdas, offset, &rings);
+                let (terms, a) = basis::initial_basis(
+                    lane_vars + LANE_ROUNDS,
+                    lane_vars,
+                    &claims,
+                    &lambdas,
+                    offset,
+                    &rings,
+                    &blocks,
+                );
                 let mut lanes = LaneRounds::new(stack.clone(), terms, a);
                 let context =
                     format!("lane_vars={lane_vars}, lanes={lanes_count}, qkeccak_vars={qkeccak_vars}, offset={offset}");

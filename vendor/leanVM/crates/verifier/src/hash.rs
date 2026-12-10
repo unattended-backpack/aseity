@@ -77,7 +77,11 @@ fn xor_block(state: &mut [u64; STATE_LANES], block: &[u8; RATE]) {
 /// Keccak-256 of `data`: 136-byte blocks, the last holding the remaining 0 to 135 bytes and the padding
 /// `0x01 ‖ 0^* ‖ 0x80`.
 pub fn keccak_hash(data: &[u8]) -> Digest {
-    count!(hash_calls += 1, hash_bytes += data.len(), hash_perms += data.len() / RATE + 1);
+    count!(
+        hash_calls += 1,
+        hash_bytes += data.len(),
+        hash_perms += data.len() / RATE + 1
+    );
     let mut state = [0u64; STATE_LANES];
     let (blocks, tail) = data.as_chunks::<RATE>();
     for block in blocks {

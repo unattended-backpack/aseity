@@ -401,7 +401,12 @@ fn public_columns<'a>(block: &Block, public: &[&'a [F64]]) -> impl Iterator<Item
 /// (§sec:e2e-bc), reduced to one evaluation of `P`. The proof carries: `S`, a sumcheck of [`BUS_BITS`] degree-two rounds
 /// over `x`, the low bit bound first, ending at `r⃗`, then `P(ζ_lo, r⃗)`, whose product with `α̃(r⃗)` the verifier
 /// checks against the last round.
+///
+/// Every message is a function of the public bytecode and the challenges, so a zero-knowledge proof sends them in the
+/// clear: an aggregate then defers `P(ζ_lo, r⃗)` as it does a plain proof's.
 fn prove_bytecode_share(push: &[Block], public: &[&[F64]], zeta: &[F128], alpha: &[F128], ps: &mut ProverState) {
+    let hidden = ps.is_hidden();
+    ps.set_hidden(false);
     let block = (push.iter())
         .find(|block| public_columns(block, public).next().is_some())
         .expect("the push side seeds the bytecode");
@@ -417,6 +422,7 @@ fn prove_bytecode_share(push: &[Block], public: &[&[F64]], zeta: &[F128], alpha:
     ps.add_scalar(alpha.iter().zip(&slots).map(|(&a, &p)| a * p).sum());
     let (_, slots, _) = product_sumcheck(ps, alpha.to_vec(), slots, 1, F128::ONE);
     ps.add_scalar(slots[0]);
+    ps.set_hidden(hidden);
 }
 
 #[cfg(test)]

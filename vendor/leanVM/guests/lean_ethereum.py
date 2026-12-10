@@ -253,6 +253,14 @@ KR_CAP = 11
 LIG_MIN_LOG_SIZE = LIG_MIN_LOG_SIZE_PLACEHOLDER
 LIG_N_LOG_SIZES = LIG_N_LOG_SIZES_PLACEHOLDER
 LIG_N_RATES = LIG_N_RATES_PLACEHOLDER
+# A zero-knowledge stack's level 0 (`open_stacked` with LIG_HIDING): the folded padding's length per candidate, its cap
+# and index bits, and its factor's constants s and What_mu(s).
+LIG_HIDING = LIG_HIDING_PLACEHOLDER
+LIG_PAD_CAP = LIG_PAD_CAP_PLACEHOLDER
+LIG_PAD_BITS = LIG_PAD_BITS_PLACEHOLDER
+LIG_PAD_LEN = LIG_PAD_LEN_PLACEHOLDER
+LIG_PAD_S = LIG_PAD_S_PLACEHOLDER
+LIG_PAD_WHAT_S = LIG_PAD_WHAT_S_PLACEHOLDER
 # Committed-column kappa sources (0 = const COL_KAPPA_ADJ, 1 = log_mem, 2+t = tau_t)
 # and the PCS floor for the stacked size.
 N_COMMITTED_COLS = N_COMMITTED_COLS_PLACEHOLDER
@@ -1439,8 +1447,14 @@ def novel_eval(coefs, ws, n: Const, nbits: Const):
         buf = StackBuf(32)
     elif const(nbits == 5):
         buf = StackBuf(64)
-    else:
+    elif const(nbits == 6):
         buf = StackBuf(128)
+    elif const(nbits == 7):
+        buf = StackBuf(256)
+    elif const(nbits == 8):
+        buf = StackBuf(512)
+    else:
+        buf = StackBuf(1024)
     if const(nbits == 0):
         out = coefs[GEN ** 0]
     else:
@@ -1857,6 +1871,38 @@ def positions_total(m_idx: Const, r: Const):
     return GEN ** LIG_POS_TOTAL[m_idx + r * LIG_N_LOG_SIZES]
 
 
+def zk_level0_message(fs0, fs1, fs2, fs3, fs4, cursor, out, head: Const, pad: Const):
+    # A zero-knowledge stack's level-0 message (verify_whir with `hiding`): the next root and the high part, `head`
+    # words, then the folded padding's `pad`, then the OOD grind's nonce; the padding's cells past `pad` zero.
+    a, b, f0, f1, f2, f3, f4, cur = opening_message(fs0, fs1, fs2, fs3, fs4, cursor, out, head + pad, 1)
+    for c in unroll(head + pad, head + LIG_PAD_CAP):
+        out[GEN ** c] = 0
+    return a, b, f0, f1, f2, f3, f4, cur
+
+
+def zk_pad_chain(queries, pad_norm, lam_inv, n_g, pad_s, pad_what_s, mu: Const):
+    # lam^-n sum_q lam^q What_mu(x_q + s) (x_q + s)^6 pf(x_q) over a level's n queries, n_g = g^n, x_q the query's
+    # position: the padding's share of the batched queries, chained as `level_residual` chains the rows'. What_mu is
+    # additive, so What_mu(x + s) = What_mu(x) + What_mu(s); pf's normalizers are in pad_norm.
+    chain = HeapBuf(n_g * GEN)
+    chain[GEN ** 0] = 0
+    for xq in mul_range(1, n_g):
+        x = queries[xq]
+        ws = StackBuf(16)  # LIG_PAD_BITS at most 15
+        ws[0] = x
+        w = x
+        for i in unroll(1, mu + 1):
+            w = w * (w + VANISH_BY_COLS[mu * (mu + 1) // 2 + i - 1])
+            if const(i // LIG_PAD_BITS == 0):
+                ws[i] = w
+        xs = x + pad_s
+        xs2 = xs * xs
+        xs6 = xs2 * xs2 * xs2
+        share = novel_eval(pad_norm, ws, LIG_PAD_CAP, LIG_PAD_BITS) * (w * VANISH_INVS_BY_COLS[mu * (mu + 1) // 2 + mu] + pad_what_s) * xs6
+        chain[xq * GEN] = (chain[xq] + share) * lam_inv
+    return chain[n_g]
+
+
 def open_stacked(m_idx: Const, rate_sel, fs0, fs1, fs2, fs3, fs4, target, commit_root_0, commit_root_1, g_total, cursor, tabs, g_squares):
     # The stacked WHIR opening, one specialization per committed log-size m_idx, the
     # rate g^rate_sel dispatched per level by a `match` into `level_rate` (query positions'
@@ -1921,6 +1967,16 @@ def open_stacked(m_idx: Const, rate_sel, fs0, fs1, fs2, fs3, fs4, target, commit
         pos_totals[GEN ** r] = positions_total(m_idx, r)
     pos_total = pos_totals[rate_sel]
     queries = HeapBuf(pos_total * GEN ** Q_FOLD)
+    if const(LIG_HIDING == 1):
+        # A zero-knowledge stack's level 0: its folded padding, normalized as the high part is, and its factor's
+        # constants at this rate (verify_whir with `hiding`).
+        pad_norm = HeapBuf(GEN ** LIG_PAD_CAP)
+        pad_consts = HeapBuf(GEN ** (2 * LIG_N_RATES))
+        for r in unroll(0, LIG_N_RATES):
+            pad_consts[GEN ** (2 * r)] = LIG_PAD_S[m_idx + r * LIG_N_LOG_SIZES]
+            pad_consts[GEN ** (2 * r + 1)] = LIG_PAD_WHAT_S[m_idx + r * LIG_N_LOG_SIZES]
+        pad_s = pad_consts[rate_sel * rate_sel]
+        pad_what_s = pad_consts[rate_sel * rate_sel * GEN]
     # n's pin, each side a small g-power: a range check's cells would scale with the child.
     assert_small_g_power(rest, g_squares)
     assert_small_g_power(spread / g_total, g_squares)
@@ -1945,8 +2001,19 @@ def open_stacked(m_idx: Const, rate_sel, fs0, fs1, fs2, fs3, fs4, target, commit
             # The next level's root and this level's high part, then the OOD nonce,
             # whose permutation draws the OOD point's first coordinate, then its value
             # and the query nonce.
-            sent = HeapBuf(GEN ** (2 + folds))
-            z_first, pow_ood, fs0, fs1, fs2, fs3, fs4, cursor = opening_message(fs0, fs1, fs2, fs3, fs4, cursor, sent, 2 + folds, 1)
+            if const(LIG_HIDING * (1 // (lvl + 1)) == 1):
+                # After the high part, the folded padding, as many coefficients as the rate's npad + 6.
+                sent = HeapBuf(GEN ** (2 + folds + LIG_PAD_CAP))
+                z_first, pow_ood, fs0, fs1, fs2, fs3, fs4, cursor = match(log(rate_sel), range(0, LIG_N_RATES), lambda r: zk_level0_message(fs0, fs1, fs2, fs3, fs4, cursor, sent, 2 + folds, LIG_PAD_LEN[m_idx + r * LIG_N_LOG_SIZES]))
+                for c in unroll(0, LIG_PAD_CAP):
+                    sc = 1
+                    for i in unroll(0, LIG_PAD_BITS):
+                        if const((c // 2 ** i) % 2 == 1):
+                            sc = sc * VANISH_INVS_BY_COLS[vanish + i]
+                    pad_norm[GEN ** c] = sent[GEN ** (2 + folds + c)] * sc
+            else:
+                sent = HeapBuf(GEN ** (2 + folds))
+                z_first, pow_ood, fs0, fs1, fs2, fs3, fs4, cursor = opening_message(fs0, fs1, fs2, fs3, fs4, cursor, sent, 2 + folds, 1)
             grind_check(pow_ood, tabs, OOD_GRIND_BITS)
             level_roots[GEN ** (2 * lvl + 2)] = sent[GEN ** 0]
             level_roots[GEN ** (2 * lvl + 3)] = sent[GEN ** 1]
@@ -2112,6 +2179,11 @@ def open_stacked(m_idx: Const, rate_sel, fs0, fs1, fs2, fs3, fs4, target, commit
         # the level) * (its chain of values) into the claim
         zero = is_zero(level_after[GEN ** lvl])
         slow = level_residual_slow(lvl_queries, fold_challenges * GEN ** LIG_RESIDUAL_FOLD_OFF[ml], tail_challenges, ood_scalars[GEN ** (lvl + 1)], zero, rates[4 * lvl + 2], rates[4 * lvl + 3], LIG_RESIDUAL_PREFIX_LEN[ml], yr_log, LIG_LOG_MSG_COLS[ml] * (LIG_LOG_MSG_COLS[ml] + 1) // 2)
+        if const(LIG_HIDING * (1 // (lvl + 1)) == 1):
+            # Each level-0 query's value also takes the padding's share, What_mu(x + s) (x + s)^6 pf(x), in the same
+            # chain of powers of lam.
+            n_q = rates[4 * lvl + 2] ** RES_BATCH * rates[4 * lvl + 3]
+            h_high = h_high + zk_pad_chain(lvl_queries, pad_norm, level_lam_invs[GEN ** lvl], n_q, pad_s, pad_what_s, LIG_LOG_MSG_COLS[ml])
         acc = inner_chain * GEN ** (2 * lvl)
         acc[GEN ** 2] = acc[GEN ** 0] + level_scale[GEN ** lvl] * h + slow
         acc[GEN ** 3] = acc[GEN ** 1] + level_scales[GEN ** lvl] * level_after[GEN ** lvl] * h_high

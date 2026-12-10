@@ -148,6 +148,104 @@ pub fn prove_then(
     log_inv_rate: usize,
     then: impl FnOnce(&mut ProverState),
 ) -> Result<(Vec<u8>, Stats), ProveError> {
+    prove_with::<rand::rngs::StdRng>(program, witness, public_input, log_inv_rate, None, None, then)
+}
+
+/// [`prove`], zero knowledge (`zk::execution`): the keys and the commitment's padding drawn from `rng`, the keys
+/// committed with the columns in one stack (layout K1), the section from the bus through the ring switch's challenges
+/// sent under the keys, then the outer proof, then the one opening in the clear. The committed stack is four times the
+/// plain one's, eight times when the columns leave no room for the keys.
+pub fn prove_zk(
+    program: &Program,
+    witness: &[(String, Vec<Vec<F128>>)],
+    public_input: [F128; 2],
+    log_inv_rate: usize,
+    rng: &mut impl rand::CryptoRng,
+) -> Result<(Vec<u8>, Stats), ProveError> {
+    prove_with(program, witness, public_input, log_inv_rate, Some(rng), None, |_| {})
+}
+
+/// [`prove_zk`] with the `lie`-th hidden scalar padded by a key other than the committed one: a consistent transcript
+/// whose hidden value is off by one, which only the outer proof can catch. For tests.
+#[doc(hidden)]
+pub fn prove_zk_lying(
+    program: &Program,
+    witness: &[(String, Vec<Vec<F128>>)],
+    public_input: [F128; 2],
+    log_inv_rate: usize,
+    rng: &mut impl rand::CryptoRng,
+    lie: usize,
+) -> Result<(Vec<u8>, Stats), ProveError> {
+    prove_with(
+        program,
+        witness,
+        public_input,
+        log_inv_rate,
+        Some(rng),
+        Some(ZkFault::Key(lie)), |_| {})
+}
+
+/// [`prove_zk`] with word `word` of the committed data flipped and every message computed from the true witness: an
+/// honest transcript over a commitment that disagrees with it, which only the opening can catch. For tests.
+#[doc(hidden)]
+pub fn prove_zk_corrupt(
+    program: &Program,
+    witness: &[(String, Vec<Vec<F128>>)],
+    public_input: [F128; 2],
+    log_inv_rate: usize,
+    rng: &mut impl rand::CryptoRng,
+    word: usize,
+) -> Result<(Vec<u8>, Stats), ProveError> {
+    prove_with(
+        program,
+        witness,
+        public_input,
+        log_inv_rate,
+        Some(rng),
+        Some(ZkFault::Word(word)), |_| {})
+}
+
+/// [`prove_zk`] of `program` under the Fiat-Shamir IV of the bytecode `iv` names: a proof of one program
+/// presented as another's, consistent everywhere but the deferred bytecode claim, which only the bytecode's own
+/// evaluation can catch. For tests.
+#[doc(hidden)]
+pub fn prove_zk_under_iv(
+    program: &Program,
+    witness: &[(String, Vec<Vec<F128>>)],
+    public_input: [F128; 2],
+    log_inv_rate: usize,
+    rng: &mut impl rand::CryptoRng,
+    iv: [u8; 32],
+) -> Result<(Vec<u8>, Stats), ProveError> {
+    prove_with(
+        program,
+        witness,
+        public_input,
+        log_inv_rate,
+        Some(rng),
+        Some(ZkFault::Iv(iv)), |_| {})
+}
+
+/// A test's fault in a zero-knowledge proof.
+#[derive(Clone, Copy)]
+enum ZkFault {
+    /// Another bytecode's Fiat-Shamir IV.
+    Iv([u8; 32]),
+    /// The hidden scalar padded by a key other than the committed one.
+    Key(usize),
+    /// A committed word other than the witness's.
+    Word(usize),
+}
+
+fn prove_with<R: rand::CryptoRng>(
+    program: &Program,
+    witness: &[(String, Vec<Vec<F128>>)],
+    public_input: [F128; 2],
+    log_inv_rate: usize,
+    zk: Option<&mut R>,
+    fault: Option<ZkFault>,
+    then: impl FnOnce(&mut ProverState),
+) -> Result<(Vec<u8>, Stats), ProveError> {
     if !(pcs::MIN_LOG_INV_RATE..=pcs::MAX_LOG_INV_RATE).contains(&log_inv_rate) {
         return Err(ProveError::InvalidRate { log_inv_rate });
     }
@@ -165,7 +263,13 @@ pub fn prove_then(
         log_mem,
         exec.trace.row_counts(),
     );
-    if layout.shape.mu > pcs::MAX_STACKED_LOG {
+    // A zero-knowledge stack holds the key region in its data, past the columns, and grows by HIDING_GROWTH_LOG.
+    let (data_log, key_offset) = zk::execution::data_layout(layout.shape.n_lanes, layout.shape.mu);
+    let committed_log = match zk {
+        Some(_) => data_log + verifier::HIDING_GROWTH_LOG,
+        None => layout.shape.mu,
+    };
+    if committed_log > pcs::MAX_STACKED_LOG {
         return Err(ProveError::WitnessOutOfRange {
             log_committed: layout.shape.mu,
         });
@@ -181,12 +285,42 @@ pub fn prove_then(
 
     // The statement, the program's IV and the public input, seeds the transcript; the sizes and the commitment come
     // before any challenge.
-    let mut ps = ProverState::new(
-        verifier::Digest(program.bytecode().fiat_shamir_iv()).words(),
-        verifier::Digest(public_input_bytes(&public_input)).words(),
-    );
+    let iv = match fault {
+        Some(ZkFault::Iv(other)) => verifier::Digest(other),
+        _ => verifier::Digest(program.bytecode().fiat_shamir_iv()),
+    };
+    let iv = if zk.is_some() {
+        zk::execution::transcript_iv(iv.0)
+    } else {
+        iv
+    };
+    let mut ps = ProverState::new(iv.words(), verifier::Digest(public_input_bytes(&public_input)).words());
     announce_public(&mut ps, log_mem, w.layout.rows, log_inv_rate);
-    let committed = crate::stage!("Commit", || pcs::commit(&mut ps, &w.q, w.layout.shape.mu, log_inv_rate));
+    let mut key_slots = None;
+    let committed = match zk {
+        None => crate::stage!("Commit", || pcs::commit(&mut ps, &w.q, w.layout.shape.mu, log_inv_rate)),
+        Some(rng) => {
+            // One commitment: the columns, then the key region in the data's last words (layout K1).
+            let slots = zk::keys::draw_slots(zk::execution::N_KEY_SLOTS, rng);
+            let mut pad: Vec<F128> = slots[zk::keys::KEY_SLOT..].iter().map(|&k| zk::to_f(k)).collect();
+            if let Some(ZkFault::Key(i)) = fault {
+                pad[i] += F128::ONE;
+            }
+            let committed = crate::stage!("Commit", || {
+                let mut data = w.q.clone();
+                data.resize(key_offset as usize, F64::ZERO);
+                data.extend(zk::keys::slot_words(&slots));
+                if let Some(ZkFault::Word(i)) = fault {
+                    data[i] += F64::ONE;
+                }
+                pcs::commit_zk(&mut ps, &data, data_log, log_inv_rate, rng)
+            });
+            ps.set_keys(pad);
+            ps.set_hidden(true);
+            key_slots = Some(slots);
+            committed
+        }
+    };
 
     let (bus, table_claims) = {
         let l = &w.layout;
@@ -219,7 +353,56 @@ pub fn prove_then(
     });
     let (ring, outputs) = openings.into_pcs_claims(offset);
     slots.extend(outputs);
-    crate::stage!("PCS open", || pcs::open(&mut ps, committed, w.q, &slots, &ring));
+    let Some(key_slots) = key_slots else {
+        crate::stage!("PCS open", || pcs::open(&mut ps, committed, w.q, &slots, &ring));
+        then(&mut ps);
+        return Ok((ps.into_proof(), stats));
+    };
+    drop(w.q);
+    // The ring switch's map challenges close the hidden section; the outer proof follows, then the one opening.
+    let ring_challenges = pcs::ring_challenges(&mut ps);
+    ps.set_hidden(false);
+    let snapshot = ps.snapshot();
+    let pi = public_input_bytes(&public_input);
+    let hidden =
+        zk::execution::record(program.bytecode(), &pi, &snapshot, false).expect("the prover's own transcript records");
+    assert_eq!(
+        hidden.key_offset, key_offset,
+        "the key region where the verifier puts it"
+    );
+    let (claims, sent, lambda) = crate::stage!("Outer proof", || zk::outer::prove_claims(
+        &mut ps,
+        &key_slots,
+        &hidden.record
+    ));
+    let values: Vec<zk::record::Value> = hidden.claims.iter().map(|(_, _, v)| *v).collect();
+    crate::stage!("PCS open", || {
+        pcs::open_zk(
+            &mut ps,
+            committed,
+            &slots,
+            &ring,
+            &ring_challenges,
+            key_offset as usize,
+            |lambdas| {
+                let lambdas: Vec<verifier::E> = lambdas.iter().map(|&l| zk::to_e(l)).collect();
+                let linear = zk::execution::linear_terms(hidden.ring_target, &values, &lambdas);
+                let beside = zk::outer::Beside {
+                    scale: lambdas[zk::execution::key_lambda_index(values.len())],
+                    linear: &linear,
+                };
+                let (weights, _) = zk::outer::opening_claim(
+                    &hidden.record,
+                    &claims,
+                    &sent,
+                    lambda,
+                    zk::execution::N_KEY_SLOTS,
+                    beside,
+                );
+                zk::keys::word_weights(&weights).into_iter().map(zk::to_f).collect()
+            },
+        )
+    });
     then(&mut ps);
     Ok((ps.into_proof(), stats))
 }

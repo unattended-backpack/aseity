@@ -53,6 +53,59 @@ pub struct WhirConfig {
     pub queries: &'static [usize],
 }
 
+/// A zero-knowledge stack (`docs/zk-port-map.md` in the pcs repository, layout K1) is this many times larger, in
+/// `log_2`, than the data it hides: the data fills the lanes from [`HIDING_DATA_LANE`], a quarter of them.
+pub const HIDING_GROWTH_LOG: usize = 2;
+/// The first of the zero-knowledge stack's data lanes: the data sits at offset `2^(log_n - HIDING_GROWTH_LOG)`.
+pub const HIDING_DATA_LANE: usize = 1 << (INITIAL_FOLDING_FACTOR - HIDING_GROWTH_LOG);
+/// The zero-knowledge stack's random lanes (layout K1): every lane outside the data's quarter. Its opening sends its
+/// level-0 messages in the clear, and only these random lanes, with the mask weight, hide them.
+pub fn key_random_lanes() -> Vec<usize> {
+    let data = HIDING_DATA_LANE..2 * HIDING_DATA_LANE;
+    (0..1 << INITIAL_FOLDING_FACTOR).filter(|u| !data.contains(u)).collect()
+}
+
+/// The cofactor's degree: every lane's padding is `What_mu(X + s) (X + s)^HIDING_COFACTOR_DEGREE S(X)`, the cofactor
+/// matching the degrees level 0's folds add, so the folded padding is the only one the correction accepts.
+pub const HIDING_COFACTOR_DEGREE: usize = INITIAL_FOLDING_FACTOR;
+
+/// Level 0's query count and padding length `(q_0, npad)` for a zero-knowledge stack, per rate, per stack size; `(0,
+/// 0)` where no padding clears the target. Each lane's padding has `npad = q_0 + 2` coefficients, which raises the
+/// honest degree by `npad + 6`, so `q_0` is the least fixed point of the search's level 0 at that degree
+/// (`tests/whir_table`, `zk_level0`).
+#[rustfmt::skip]
+const ZK_LEVEL0: [[(usize, usize); MAX_STACKED_LOG - MIN_STACKED_LOG + 1]; MAX_LOG_INV_RATE - MIN_LOG_INV_RATE + 1] = [
+    [(0,0), (278,280), (243,245), (230,232), (223,225), (220,222), (219,221), (218,220), (218,220), (218,220), (218,220), (218,220), (218,220), (218,220), (218,220)],
+    [(123,125), (116,118), (112,114), (111,113), (110,112), (109,111), (109,111), (109,111), (109,111), (109,111), (109,111), (109,111), (109,111), (109,111), (109,111)],
+    [(77,79), (75,77), (74,76), (73,75), (73,75), (73,75), (73,75), (73,75), (73,75), (73,75), (73,75), (73,75), (73,75), (73,75), (73,75)],
+    [(57,59), (56,58), (55,57), (55,57), (55,57), (55,57), (55,57), (55,57), (55,57), (55,57), (55,57), (55,57), (55,57), (55,57), (55,57)],
+];
+
+/// The tabulated `(q_0, npad)` of a zero-knowledge stack of `2^log_n` words, `None` outside the admitted shapes.
+#[doc(hidden)]
+pub fn zk_level0(log_n: usize, log_inv_rate: usize) -> Option<(usize, usize)> {
+    let entry = *ZK_LEVEL0
+        .get(log_inv_rate.checked_sub(MIN_LOG_INV_RATE)?)?
+        .get(log_n.checked_sub(MIN_STACKED_LOG)?)?;
+    (entry.0 > 0).then_some(entry)
+}
+
+/// The opening shape of a zero-knowledge stack: the plain ladder, whose level-0 query count `q_0` replaces, and the
+/// padding length, `(config, q_0, npad)`.
+pub fn derive_zk_config(log_n: usize, log_inv_rate: usize) -> Result<(WhirConfig, usize, usize), VerifierError> {
+    let (q0, npad) = zk_level0(log_n, log_inv_rate).ok_or(VerifierError::WhirShape)?;
+    Ok((derive_config(log_n, log_inv_rate)?, q0, npad))
+}
+
+/// The padding's factor at domain point `x`: `What_mu(x + s) (x + s)^6`, `s` the point `2^(mu + rate)` just past the
+/// domain, so the factor is nonzero at every domain point.
+pub fn pad_factor(subspace: &Subspace, what: &[K], x: K, mu: usize, log_inv_rate: usize) -> K {
+    let s = K(1 << (mu + log_inv_rate));
+    let shifted = what[mu] + subspace.at(s)[mu];
+    let xs = x + s;
+    (0..HIDING_COFACTOR_DEGREE).fold(shifted, |acc, _| acc * xs)
+}
+
 /// The tabulated query counts at stacked size `log_n` and rate, `None` outside the admitted shapes.
 #[doc(hidden)]
 pub fn whir_queries(log_n: usize, log_inv_rate: usize) -> Option<&'static [usize]> {
@@ -88,11 +141,11 @@ pub fn derive_config(log_n: usize, log_inv_rate: usize) -> Result<WhirConfig, Ve
 }
 
 /// Regroup a level's leaf words into the E values they encode, two per lane.
-fn ext_row(words: &[K]) -> Vec<E> {
+pub fn ext_row(words: &[K]) -> Vec<E> {
     words.as_chunks().0.iter().map(|&[c0, c1]| E::new(c0.0, c1.0)).collect()
 }
 
-fn sample_queries(transcript: &mut Transcript, block_length: u64, count: usize) -> Result<Vec<u64>, VerifierError> {
+pub fn sample_queries(transcript: &mut Transcript, block_length: u64, count: usize) -> Result<Vec<u64>, VerifierError> {
     let depth = log2_strict(block_length)?;
     let per_word = 128 / depth;
     let mut result = Vec::with_capacity(count);
@@ -164,21 +217,21 @@ fn novel_basis(what: &[K], count: usize) -> Vec<K> {
 }
 
 /// `P(x) = sum_c p_c X_c(x)`, `p` the coefficients in the novel basis.
-fn novel_eval(coefficients: &[E], what: &[K]) -> E {
+pub fn novel_eval(coefficients: &[E], what: &[K]) -> E {
     let basis = novel_basis(what, coefficients.len());
     coefficients.iter().zip(basis).map(|(&p, b)| p * b).sum()
 }
 
 /// The challenges of one fold round that act on the oracle: `P = G + (alpha + beta X) F`.
 #[derive(Clone, Copy)]
-struct FoldRound {
-    alpha: E,
-    beta: E,
+pub struct FoldRound {
+    pub alpha: E,
+    pub beta: E,
 }
 
 /// One opened row, its lanes in eq_kernel order, folded at its domain point `x` round by round as the prover folds
 /// the lanes, `F` and `G` the lanes `2m` and `2m + 1` (the pairing of \[CWYZ26\], Theorem 5.2).
-fn fold_row(mut values: Vec<E>, x: K, rounds: &[FoldRound]) -> E {
+pub fn fold_row(mut values: Vec<E>, x: K, rounds: &[FoldRound]) -> E {
     for round in rounds {
         let (affine, half) = (round.alpha + round.beta * x, values.len() / 2);
         for i in 0..half {
@@ -195,7 +248,12 @@ fn fold_row(mut values: Vec<E>, x: K, rounds: &[FoldRound]) -> E {
 /// Each query contributes the novel-basis column weight of doc annex D, Lemma
 /// lem:colweight, `prod_k (1 + p_k (1 + W-hat_k(x_q)))`, scaled by its power of
 /// the level's batching challenge.
-fn induced_weight(message_log: usize, queries: &[u64], query_weights: &[E], point: &[E]) -> Result<E, VerifierError> {
+pub fn induced_weight(
+    message_log: usize,
+    queries: &[u64],
+    query_weights: &[E],
+    point: &[E],
+) -> Result<E, VerifierError> {
     require(point.len() == message_log, VerifierError::InducedBasisDimensions)?;
     let subspace = Subspace::new(message_log);
     let mut total = E::ZERO;
@@ -231,6 +289,9 @@ struct GluedClaim {
 /// and its queries, each opened row folded as the lanes were and corrected by the high part. The final level sends
 /// the whole folded lane, checks the queries against it, and closes with a sumcheck over the low part. Level 0
 /// commits the first `lanes` of its lanes, the others zero.
+///
+/// A zero-knowledge stack (`hiding`) commits every lane padded: after the high part, level 0 sends the folded
+/// padding `pf`, `npad + 6` coefficients, and each opened row is corrected by `What_mu(x + s) (x + s)^6 pf(x)` too.
 pub fn verify_whir(
     transcript: &mut Transcript,
     log_n: usize,
@@ -239,8 +300,19 @@ pub fn verify_whir(
     target: E,
     root: Digest,
     evaluate_basis: &dyn Fn(&[E]) -> E,
+    hiding: bool,
 ) -> Result<(), VerifierError> {
-    let config = derive_config(log_n, log_inv_rate)?;
+    let (config, npad) = if hiding {
+        let (config, q0, npad) = derive_zk_config(log_n, log_inv_rate)?;
+        require(lanes == 1 << INITIAL_FOLDING_FACTOR, VerifierError::WhirShape)?;
+        (config, Some((q0, npad)))
+    } else {
+        (derive_config(log_n, log_inv_rate)?, None)
+    };
+    let queries_at = |level: usize| match npad {
+        Some((q0, _)) if level == 0 => q0,
+        _ => config.queries[level],
+    };
     let levels = config.folds.len();
 
     let mut claim = target;
@@ -284,7 +356,7 @@ pub fn verify_whir(
         if final_level {
             let folded = transcript.next_scalars((1 << mu) + fold_count)?;
             transcript.grind_check(QUERY_GRINDING_BITS)?;
-            let queries = sample_queries(transcript, block_length, config.queries[level])?;
+            let queries = sample_queries(transcript, block_length, queries_at(level))?;
             let words = transcript.merkle(current_root, block_length, &queries, row_words, leaf_words)?;
             if transcript.checked() {
                 for (&query, row) in queries.iter().zip(words) {
@@ -316,10 +388,14 @@ pub fn verify_whir(
         let halves = transcript.next_scalars(2)?;
         let next_root = Digest::from_halves(halves[0], halves[1]);
         let high = transcript.next_scalars(fold_count)?;
+        let padding = match npad {
+            Some((_, npad)) if level == 0 => Some(transcript.next_scalars(npad + HIDING_COFACTOR_DEGREE)?),
+            _ => None,
+        };
         let (ood_weight, ood_value) = crate::read_ood(transcript, mu, OOD_GRINDING_BITS)?;
         // The queries and lambda, one message.
         transcript.grind_check(QUERY_GRINDING_BITS)?;
-        let queries = sample_queries(transcript, block_length, config.queries[level])?;
+        let queries = sample_queries(transcript, block_length, queries_at(level))?;
         let lambda = transcript.sample();
         let query_weights = powers(lambda, queries.len());
         let words = transcript.merkle(current_root, block_length, &queries, row_words, leaf_words)?;
@@ -329,7 +405,10 @@ pub fn verify_whir(
         for ((&query, row), &query_weight) in queries.iter().zip(words).zip(&query_weights) {
             let x = K(query);
             let what = subspace.at(x);
-            let correction = novel_eval(&high, &what) * what[mu];
+            let mut correction = novel_eval(&high, &what) * what[mu];
+            if let Some(pf) = &padding {
+                correction += novel_eval(pf, &what) * pad_factor(&subspace, &what, x, mu, level_rate);
+            }
             batched += query_weight * (fold_row(lanes_of(&row), x, &rounds) + correction);
         }
         // The OOD claim takes lambda, the query batch lambda^2 times its own powers of lambda.

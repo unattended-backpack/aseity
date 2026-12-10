@@ -8,12 +8,12 @@ use crate::transcript::Transcript;
 use crate::whir::BATCH_GRINDING_BITS;
 
 /// Phi's challenges come in two rows of this many: `f_p` then `g_b`.
-const RING_MAP_WIDTH: usize = 8;
+pub const RING_MAP_WIDTH: usize = 8;
 /// The challenges the map is drawn from: two rows of [`RING_MAP_WIDTH`].
 pub(crate) const MAP_CHALLENGES: usize = 2 * RING_MAP_WIDTH;
 
 /// `value^(2^(8 p))`.
-fn frobenius_8(value: E, p: usize) -> E {
+pub fn frobenius_8(value: E, p: usize) -> E {
     (0..RING_MAP_WIDTH * p).fold(value, |v, _| v.square())
 }
 
@@ -30,7 +30,8 @@ fn ring_psi(value: E, g: &[E]) -> E {
 
 /// `T = sum_i x^i Phi(s_i) = sum_p f_p (sum_i z_p^i Psi(s_i))^(2^(8p))`, with `z_p = x^(2^(64 - 8p))` in K, so each
 /// slice takes `Psi` alone.
-fn ring_target(s: &[E], f: &[E], g: &[E]) -> E {
+#[doc(hidden)]
+pub fn ring_target(s: &[E], f: &[E], g: &[E]) -> E {
     let images: Vec<E> = s.iter().map(|&value| ring_psi(value, g)).collect();
     let mut target = E::ZERO;
     let mut z = E::GEN;
@@ -42,7 +43,7 @@ fn ring_target(s: &[E], f: &[E], g: &[E]) -> E {
 }
 
 /// The same map as a Frobenius sum, `Phi(v) = sum_k c_k v^(2^k)` for k < 64: `c_(8p+b) = f_p g_b^(2^(8p))`.
-fn ring_coefficients(f: &[E], g: &[E]) -> Vec<E> {
+pub fn ring_coefficients(f: &[E], g: &[E]) -> Vec<E> {
     let mut coefficients = Vec::with_capacity(K_BITS);
     let mut powers = g.to_vec();
     for &f_p in f {
@@ -54,7 +55,7 @@ fn ring_coefficients(f: &[E], g: &[E]) -> Vec<E> {
 
 /// The weight `W(u) = Phi(eq(r, u))`, extended and evaluated by the opening at
 /// `r_prime`: `sum_k c_k prod_n (1 + r_n^(2^k) + r'_n)`.
-fn ring_weight(r: &[E], r_prime: &[E], coefficients: &[E]) -> E {
+pub fn ring_weight(r: &[E], r_prime: &[E], coefficients: &[E]) -> E {
     assert_eq!(r.len(), r_prime.len());
     let mut total = E::ZERO;
     let mut frobenius = r.to_vec();

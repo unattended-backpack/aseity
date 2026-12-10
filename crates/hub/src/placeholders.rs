@@ -685,6 +685,14 @@ fn opening_placeholders(ph: &mut Placeholders, kbc: usize) {
     let cands: Vec<OpeningShape> = (MIN_LOG_INV_RATE..=MAX_LOG_INV_RATE)
         .flat_map(|r| (minm..=maxm).map(move |m| OpeningShape::new(m, r)))
         .collect();
+    // The guest opens no zero-knowledge stack (vendor patch 0007's `LIG_HIDING` is 0): one zero row of the folded
+    // padding's table per candidate, as upstream's map sets them for such a guest.
+    ph.set("LIG_HIDING", 0usize);
+    ph.set("LIG_PAD_CAP", 1usize);
+    ph.set("LIG_PAD_BITS", 0usize);
+    ph.list("LIG_PAD_LEN", cands.iter().map(|_| 0usize));
+    ph.list("LIG_PAD_S", cands.iter().map(|_| F128::ZERO));
+    ph.list("LIG_PAD_WHAT_S", cands.iter().map(|_| F128::ZERO));
     let maxlev = cands.iter().map(OpeningShape::levels).max().unwrap();
     // The guest rotates the terminal point by the lane-fold count to index it by
     // witness coordinate, and the residual segment is what it rotates the last

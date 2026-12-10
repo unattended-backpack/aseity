@@ -12,7 +12,8 @@ use primitives::field::F128;
 /// after its folds and its Merkle tree's depth. The hint builder needs it for the real opening and the placeholder map
 /// for every candidate size, so it lives here: a candidate whose shape differed from the real one would compile a
 /// guest that cannot open the proof it is handed. `None` for a shape no proof has.
-pub(super) fn whir_levels(mu: usize, log_inv_rate: usize) -> Option<(verifier::WhirConfig, Vec<usize>, Vec<usize>)> {
+#[doc(hidden)]
+pub fn whir_levels(mu: usize, log_inv_rate: usize) -> Option<(verifier::WhirConfig, Vec<usize>, Vec<usize>)> {
     let config = verifier::derive_config(mu, log_inv_rate).ok()?;
     let log_msg_cols: Vec<usize> = config
         .folds
@@ -80,14 +81,13 @@ pub(super) fn gen_verify(kbc: usize, summary: &verifier::Summary) -> Result<SubH
     let rows = std::array::from_fn(|t| summary.table_rows[t] as usize);
     let layout = layout_of(kbc, summary.log_memory, rows);
     let taus = layout.taus;
-    let sides = [layout.push, layout.pull, layout.count];
+    let sides = [&layout.push, &layout.pull, &layout.count];
     // The guest's buffers have fixed capacities, so its constants do not depend on a child's shape. A child that
     // verifies fits them.
     let fits = sides.iter().all(|blocks| leaf::layout(blocks).mu <= MU_CAP) && summary.read.scalars.len() <= STREAM_CAP;
     if !fits {
         return Err(AggregateError::InvalidChild);
     }
-    let column_offsets: Vec<usize> = layout.placements.iter().map(|p| p.offset).collect();
     let mu = layout.shape.mu;
     let mut stream: Vec<F128> = summary.read.scalars.iter().copied().map(from_scalar).collect();
     stream.resize(STREAM_CAP, F128::ZERO);
@@ -99,15 +99,39 @@ pub(super) fn gen_verify(kbc: usize, summary: &verifier::Summary) -> Result<SubH
         ("stream", stream),
         // The table sumcheck's round count, which the guest certifies is the largest of the taus.
         ("zc_tau_max", vec![count(rounds)]),
-        // Every table's log height, which the guest certifies against its row count.
-        ("table_logs", taus.iter().map(|&t| count(t)).collect()),
-        ("col_group_order", col_group_order(kbc, &column_offsets)),
-        ("block_group_order", block_group_order(kbc, &sides)),
     ];
+    hints.extend(placement_hints(kbc, &layout));
     let (config, _, depth) = whir_levels(mu, summary.log_inv_rate).ok_or(AggregateError::InvalidChild)?;
     let zeros = (1 << verifier::INITIAL_FOLDING_FACTOR) - layout.shape.n_lanes;
     hints.extend(merkle_hints(config.queries, &depth, zeros, &summary.read.openings));
     Ok(hints)
+}
+
+/// A layout's placement hints: every table's log height, which the guest certifies against its row count, then the
+/// committed columns' and the bus blocks' stacking orders.
+fn placement_hints(kbc: usize, layout: &lean_vm_core::cpu::Layout) -> SubHints {
+    let column_offsets: Vec<usize> = layout.placements.iter().map(|p| p.offset).collect();
+    let sides = [layout.push.clone(), layout.pull.clone(), layout.count.clone()];
+    vec![
+        ("table_logs", layout.taus.iter().map(|&t| count(t)).collect()),
+        ("col_group_order", col_group_order(kbc, &column_offsets)),
+        ("block_group_order", block_group_order(kbc, &sides)),
+    ]
+}
+
+/// [`placement_hints`] for an execution of a bytecode of log `kbc`, from its announced memory log and table rows, then
+/// the table sumcheck's round count.
+#[doc(hidden)]
+pub fn execution_placement_hints(
+    kbc: usize,
+    log_memory: usize,
+    table_rows: [usize; lean_vm_core::tables::N_TABLES],
+) -> Vec<(&'static str, Vec<F128>)> {
+    let layout = layout_of(kbc, log_memory, table_rows);
+    let mut hints = placement_hints(kbc, &layout);
+    // The table sumcheck's round count, which the guest certifies is the largest of the taus.
+    hints.push(("zc_tau_max", vec![count(*layout.taus.iter().max().unwrap())]));
+    hints
 }
 
 /// The committed columns in their stacking order (`column_offsets`, from `placements_of`: descending kappa, then
@@ -161,7 +185,13 @@ fn block_group_order(kbc: usize, sides: &[Vec<Block>; 3]) -> Vec<F128> {
 /// opened its position, the cap's nodes (zero where no query reaches) and which of them the queries reach. The guest
 /// leaves unconstrained what no path needs, harmlessly: node 0 and the children of a node it does not hash, and the
 /// flags of cells 0 and 1 and of an unreached cap leaf under a hashed parent, which nothing reads.
-fn merkle_hints(queries: &[usize], depth: &[usize], zeros: usize, openings: &[Vec<verifier::MerklePath>]) -> SubHints {
+#[doc(hidden)]
+pub fn merkle_hints(
+    queries: &[usize],
+    depth: &[usize],
+    zeros: usize,
+    openings: &[Vec<verifier::MerklePath>],
+) -> SubHints {
     let mut hints = Vec::new();
     let levels = queries.iter().zip(depth);
     for (level, ((&queries, &depth), paths)) in levels.zip(openings).enumerate() {

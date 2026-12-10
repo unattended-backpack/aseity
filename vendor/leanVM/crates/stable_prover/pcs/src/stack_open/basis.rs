@@ -27,7 +27,7 @@ use crate::ring_switch::{DEGREE_E, RingWeight, transpose_s_hat};
 
 /// Bits of a block's low part: a block is the 64 bit rows a ring claim folds at once.
 pub(crate) const LOW_VARS: usize = 6;
-const BLOCK: usize = 1 << LOW_VARS;
+pub(crate) const BLOCK: usize = 1 << LOW_VARS;
 /// A block in lanes of eight.
 const LANES: usize = BLOCK / 8;
 
@@ -299,6 +299,9 @@ impl<'a> Projection<'a> {
 ///
 /// `lane_vars` must be at least [`LOW_VARS`], and every claim must lie inside `2^log_n` words. The ring claims lie at
 /// `ring_offset`, a multiple of `2^vars` for a ring claim's point of `vars` variables.
+///
+/// `dense` adds a weight written out block by block: `(offset, w)` weighs the block at `offset`, a multiple of a block,
+/// by `w`. Each is one more claim term, its `pi` the block's weights and its `gamma` and lanes the block's place.
 pub(super) fn initial_basis(
     log_n: usize,
     lane_vars: usize,
@@ -306,8 +309,23 @@ pub(super) fn initial_basis(
     lambdas: &[F128],
     ring_offset: usize,
     rings: &[RingWeight],
+    dense: &[(usize, [F128; BLOCK])],
 ) -> (Terms, Vec<F128>) {
     assert_eq!(claims.len(), lambdas.len());
+    assert!(
+        dense.iter().all(|(offset, _)| offset.is_multiple_of(BLOCK)),
+        "a dense block is aligned"
+    );
+    let n_points = claims.len();
+    let block_claims: Vec<StackClaim> = dense
+        .iter()
+        .map(|&(offset, _)| StackClaim {
+            offset,
+            low_point: Vec::new(),
+        })
+        .collect();
+    let claims = &[claims, &block_claims].concat()[..];
+    let lambdas = &[lambdas, &vec![F128::ONE; dense.len()]].concat()[..];
     assert!(lane_vars >= LOW_VARS, "a lane block holds at least one block");
     assert!(
         rings
@@ -333,7 +351,7 @@ pub(super) fn initial_basis(
         patterns: Vec::new(),
         rings: Vec::new(),
     };
-    for (c, factors) in factors.iter().enumerate() {
+    for (c, factors) in factors.iter().enumerate().take(n_points) {
         let low = &factors[..LOW_VARS];
         match terms.patterns.iter_mut().find(|p| p.factors == low) {
             Some(pattern) => pattern.claims.push(c),
@@ -344,6 +362,15 @@ pub(super) fn initial_basis(
                 active: Vec::new(),
             }),
         }
+    }
+    // A dense block's pattern is its own: its factors say only where it is, and its weights are its `pi`.
+    for (b, (_, w)) in dense.iter().enumerate() {
+        terms.patterns.push(Pattern {
+            pi: in_lanes(w),
+            factors: Vec::new(),
+            claims: vec![n_points + b],
+            active: Vec::new(),
+        });
     }
     for pattern in &mut terms.patterns {
         pattern.active = vec![false; 1 << (lane_vars - LOW_VARS)];
