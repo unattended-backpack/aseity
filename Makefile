@@ -747,6 +747,44 @@ test-operator: wasm
 	exit $$code
 
 # ---------------------------------------------------------------------------
+# Shielded coins (crates/shielded, crates/shieldedapp)
+#
+# A machine of zero-knowledge transactions on this computer: wallets mint and
+# send notes, each transaction is proven by its sender with the zero-knowledge
+# prover, and the chain log is replayed with every proof verified. Nothing
+# touches a chain or the hub: settling these leaves needs a lift that runs the
+# zero-knowledge verifier, which is not built into the hub.
+# ---------------------------------------------------------------------------
+
+SHIELDED_DIR ?= artifacts/shielded
+
+# One command: make shielded CMD="send alice bob 30". The commands are key,
+# mint, send, balance, chain and respend (`shielded` with none lists them).
+.PHONY: shielded
+shielded:
+	@SHIELDED_DIR=$(SHIELDED_DIR) cargo run --release -q -p shieldedapp --bin shielded -- $(CMD)
+
+# A tour from nothing: two wallets, two mints, two transfers, an attempt to
+# spend a spent note, and the chain as an observer sees it.
+.PHONY: shielded-tour
+shielded-tour:
+	@rm -rf $(SHIELDED_DIR)
+	@$(MAKE) --no-print-directory shielded CMD="key alice"
+	@$(MAKE) --no-print-directory shielded CMD="key bob"
+	@$(MAKE) --no-print-directory shielded CMD="mint alice"
+	@$(MAKE) --no-print-directory shielded CMD="mint alice"
+	@$(MAKE) --no-print-directory shielded CMD="send alice bob 130"
+	@$(MAKE) --no-print-directory shielded CMD="send bob alice 5"
+	@$(MAKE) --no-print-directory shielded CMD="balance alice"
+	@$(MAKE) --no-print-directory shielded CMD="balance bob"
+	@$(MAKE) --no-print-directory shielded CMD="respend bob"
+	@$(MAKE) --no-print-directory shielded CMD="chain"
+
+.PHONY: test-shielded
+test-shielded:
+	cargo test --release -p shielded -p shieldedapp
+
+# ---------------------------------------------------------------------------
 # Global
 # ---------------------------------------------------------------------------
 
@@ -766,6 +804,10 @@ help:
 	@echo "  chain            Start the local chain alone."
 	@echo "  hub              Deploy a hub on the local chain (with CreateX) if it has none for this build."
 	@echo "  build            Build the operator and the contracts."
+	@echo ""
+	@echo "  shielded CMD=..  One shielded coins command (key, mint, send, balance, chain, respend), in SHIELDED_DIR."
+	@echo "  shielded-tour    Shielded coins from nothing: wallets, mints, transfers, a refused re-spend, the chain."
+	@echo "  test-shielded    The shielded coins tests."
 	@echo ""
 	@echo "  wasm             Build the page's WebAssembly module."
 	@echo "  site             Build the page into SITE_OUT (default site/dist)."
