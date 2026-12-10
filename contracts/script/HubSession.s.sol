@@ -109,14 +109,12 @@ contract HubSession is
       land(string.concat(_dir, _roots[k]));
     }
     bytes32[] memory _configurations =
-      vm.parseJsonBytes32Array(_session, ".configurations");
-    bytes32[] memory _fourths =
-      vm.parseJsonBytes32Array(_session, ".fourth_configurations");
+      vm.parseJsonBytes32Array(_session, ".final_configurations");
     bytes32[] memory _inboxes = vm.parseJsonBytes32Array(_session, ".inboxes");
     for (uint256 k = 0; k < _configurations.length; ++k) {
       (, bytes32 _configuration, bytes32 _inbox, , ) = hub.machines(k);
       require(
-        _configuration == (k % 2 == 0 ? _configurations[k] : _fourths[k / 2]),
+        _configuration == _configurations[k],
         "a machine settled elsewhere than the reference"
       );
       require(

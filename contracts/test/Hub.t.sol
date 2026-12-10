@@ -22,13 +22,15 @@ import { Test, console } from "forge-std/Test.sol";
   @author Tim Clancy <tim-clancy.gwei>
   @custom:terry "Is this too much voodoo for the next ten centuries?"
 
-  The hub with four machines of two kinds (two run Brainfuck, two hold coins):
-  messages posted to each, interleaved; the reference machines' runs proven as
-  roots of the hub's proof tree (`cargo run --release -p hubsettle`), a root
-  over two machines, one over all four and one over a single machine, each
-  consuming queued messages; then a root over two coins machines consuming
-  messages nobody posted, carried whole and witnessed by the runs staged for
-  them. Each root is verified through the coordinator in transactions under the
+  The hub with five machines of three kinds (two run Brainfuck, two hold coins,
+  one holds shielded coins): messages posted to each, interleaved; the reference
+  machines' runs proven as roots of the hub's proof tree (`cargo run --release
+  -p hubsettle`), a root over two machines, one over all five and one over a
+  single machine, each consuming queued messages; then a root over the two coins
+  machines and the shielded one consuming messages nobody posted, carried whole
+  and witnessed by the runs staged for them. The shielded machine passes the one
+  message posted to it, and applies two transactions whose zero-knowledge proofs
+  never reach the chain: the root answers for them. Each root is verified through the coordinator in transactions under the
   gas cap, and its machines settled by one call. Then what settles nothing: a run
   never staged, a root made for another hub, steps in another order, a machine
   of another kind; a step whose machine moved first, skipped while the rest
@@ -82,7 +84,7 @@ contract HubTest is
 
   /**
     Reads the session, deploys the verifier and its stages, puts the hub at the
-    chain and address the roots were made for, and creates the four machines.
+    chain and address the roots were made for, and creates the five machines.
   */
   function setUp () public {
     session = vm.readFile(string.concat(DIR, "session.json"));
@@ -105,8 +107,8 @@ contract HubTest is
     hub = Hub(_where);
 
     /*
-      Four machines of two kinds. Two of a kind start from the one genesis: what
-      tells them apart is where they settle.
+      Five machines of three kinds. Two of a kind start from the one genesis:
+      what tells them apart is where they settle.
     */
     bytes32[] memory _domains = vm.parseJsonBytes32Array(session, ".domains");
     bytes32[] memory _kinds = vm.parseJsonBytes32Array(session, ".apps");
@@ -115,10 +117,11 @@ contract HubTest is
       assertEq(hub.create(_kinds[k], _geneses[k], "machine"), k);
       assertEq(hub.domain(k), _domains[k]);
     }
-    assertEq(hub.count(), 4);
+    assertEq(hub.count(), 5);
     assertEq(_kinds[0], _kinds[2]);
     assertEq(_kinds[1], _kinds[3]);
     assertTrue(_kinds[0] != _kinds[1]);
+    assertTrue(_kinds[4] != _kinds[0] && _kinds[4] != _kinds[1]);
   }
 
   /**
@@ -300,28 +303,31 @@ contract HubTest is
     bytes32 _link,
     bytes4 _why
   ) private {
-    bytes32[4] memory _before =
-      [configuration(0), configuration(1), configuration(2), configuration(3)];
+    bytes32[5] memory _before = [
+      configuration(0), configuration(1), configuration(2), configuration(3),
+      configuration(4)
+    ];
     vm.expectRevert(_why);
     hub.settle(_steps, _claim, _link);
-    for (uint256 k = 0; k < 4; ++k) {
+    for (uint256 k = 0; k < 5; ++k) {
       assertEq(configuration(k), _before[k]);
     }
   }
 
   /**
-    Eleven messages, four machines of two kinds, three settlements of queued
+    Twelve messages, five machines of three kinds, three settlements of queued
     messages, each one root and one call: the first over a Brainfuck machine and
-    a coins machine, the second over all four, the third over one. Then a fourth
-    over the two coins machines, of messages carried by their runs.
+    a coins machine, the second over all five, the third over one. Then a fourth
+    over the two coins machines and the shielded one, of messages carried by
+    their runs.
   */
-  function test_machines_of_two_kinds_settle_under_one_root () public {
+  function test_machines_of_three_kinds_settle_under_one_root () public {
     post();
     Root memory _first = root("first");
     Root memory _second = root("second");
     Root memory _third = root("third");
     assertEq(_first.steps.length, 2);
-    assertEq(_second.steps.length, 4);
+    assertEq(_second.steps.length, 5);
     assertEq(_third.steps.length, 1);
 
     /*
@@ -369,8 +375,8 @@ contract HubTest is
       vm.parseJsonBytes32Array(session, ".configurations");
     bytes32[] memory _inboxes = vm.parseJsonBytes32Array(session, ".inboxes");
     uint256[] memory _queues = vm.parseJsonUintArray(session, ".queues");
-    uint256[4] memory _posted = [uint256(2), 3, 3, 3];
-    for (uint256 k = 0; k < 4; ++k) {
+    uint256[5] memory _posted = [uint256(2), 3, 3, 3, 1];
+    for (uint256 k = 0; k < 5; ++k) {
       (
         , bytes32 _settled, bytes32 _inbox, uint256 _messages, uint256 _taken
       ) = hub.machines(k);
@@ -378,7 +384,8 @@ contract HubTest is
         _settled, _configurations[k],
         "a machine settled where the reference stands"
       );
-      if (k % 2 == 0) {
+      // The Brainfuck machines are done; the others move again in the fourth.
+      if (k == 0 || k == 2) {
         assertEq(_inbox, _inboxes[k]);
         assertEq(_taken, _queues[k]);
       }
@@ -387,13 +394,19 @@ contract HubTest is
     }
 
     /*
-      The fourth: two coins machines, each consuming messages that were never
-      posted. Machine 1's run carries a witnessed transfer and a whole mint;
-      machine 3's a witnessed transfer. A witnessed transfer's signature is not
-      on the chain: the proof answers for it.
+      The fourth: two coins machines and the shielded one, each consuming
+      messages that were never posted. Machine 1's run carries a witnessed
+      transfer and a whole mint; machine 3's a witnessed transfer; machine 4's
+      two witnessed shielded transactions, a mint and a payment. A witnessed
+      transfer's signature is not on the chain, nor a shielded transaction's
+      proof: the root answers for both.
     */
     Root memory _fourth = root("fourth");
-    assertTrue(_fourth.steps[0].batched && _fourth.steps[1].batched);
+    assertEq(_fourth.steps.length, 3);
+    assertTrue(
+      _fourth.steps[0].batched && _fourth.steps[1].batched &&
+      _fourth.steps[2].batched
+    );
     (uint256 _gasStaged, uint256 _bytesStaged) = stage("fourth");
 
     /*
@@ -410,7 +423,7 @@ contract HubTest is
     assertEq(hub.hindrance(_lied), 2);
     _lied.batched = true;
     console.log(
-      "fourth: staging 3 off-chain messages, %d gas of execution, %d bytes",
+      "fourth: staging 5 off-chain messages, %d gas of execution, %d bytes",
       _gasStaged, _bytesStaged
     );
     _link = verify(_fourth);
@@ -419,10 +432,12 @@ contract HubTest is
       vm.parseJsonBytes32Array(session, ".fourth_configurations");
     assertEq(configuration(1), _fourths[0]);
     assertEq(configuration(3), _fourths[1]);
-    for (uint256 k = 1; k < 4; k += 2) {
-      (, , bytes32 _inbox, , uint256 _taken) = hub.machines(k);
-      assertEq(_inbox, _inboxes[k]);
-      assertEq(_taken, _queues[k]);
+    assertEq(configuration(4), _fourths[2]);
+    uint256[3] memory _moved = [uint256(1), 3, 4];
+    for (uint256 k = 0; k < 3; ++k) {
+      (, , bytes32 _inbox, , uint256 _taken) = hub.machines(_moved[k]);
+      assertEq(_inbox, _inboxes[_moved[k]]);
+      assertEq(_taken, _queues[_moved[k]]);
     }
   }
 
@@ -564,7 +579,7 @@ contract HubTest is
     refused(_renamed, _first.claim, _link, NotVerified.selector);
 
     // Steps that name no machine, none at all, and more than a root holds.
-    _renamed[0].machine = 5;
+    _renamed[0].machine = _other + 1;
     refused(_renamed, _first.claim, _link, UnknownMachine.selector);
     refused(new Move[](0), _first.claim, _link, StepCount.selector);
     Move[] memory _many = new Move[](17);
@@ -581,7 +596,7 @@ contract HubTest is
   /// What a post and a staging refuse, and what a run's labels do not bind.
   function test_posts_and_runs () public {
     vm.expectRevert(UnknownMachine.selector);
-    hub.post(4, "", "");
+    hub.post(5, "", "");
     bytes memory _over = new bytes(32768);
     vm.expectRevert(TooLong.selector);
     hub.post(0, _over, "");

@@ -230,49 +230,26 @@ pub fn coins_span_of(
     chain_down(level, plan, report, &mut |_| ())
 }
 
-/// A message of a shielded machine, as whoever proves its leaf holds it: a transaction, whose message is what it
-/// publishes and whose maker alone can prove it, or a message the machine skips.
-#[derive(Clone, Debug)]
-pub enum Shielded {
-    Transaction(shielded::Transaction),
-    Skip(Vec<u8>, Vec<u8>),
-}
-
-impl Shielded {
-    /// The message as posted: its two streams.
-    pub fn message(&self) -> (Vec<u8>, Vec<u8>) {
-        match self {
-            Shielded::Transaction(tx) => (tx.published().message(), Vec::new()),
-            Shielded::Skip(first, second) => (first.clone(), second.clone()),
-        }
-    }
-}
-
-/// Prove the shielded `ledger` over `messages` as one node for `domain`: a zero-knowledge leaf a message, each
-/// checked as an observer checks it and lifted by the join's zero-knowledge lift, chained.
+/// Prove the shielded `ledger` over `messages` as one node for `domain`: a leaf a message, each checked as an observer
+/// checks it, lifted beside its transaction's proof if it applies one and plainly if it passes a whole message,
+/// chained. A transaction's proof is its maker's, made once, before any leaf: `messages` carries it.
 pub fn shielded_span(
     ledger: &mut shielded::Ledger,
     domain: &Word,
-    messages: &[Shielded],
+    messages: &[(shieldedapp::Message, Option<shieldedapp::TxProof>)],
     plan: &Plan,
     report: &mut Report,
 ) -> NodeProof {
     assert!(!messages.is_empty(), "a shielded leaf consumes a message");
     let mut level = Vec::new();
-    for message in messages {
+    for (message, tx) in messages {
         let at = Instant::now();
-        let mut rng = rand::rng();
-        let leaf = match message {
-            Shielded::Transaction(tx) => shieldedapp::prove(ledger, tx, domain, &mut rng),
-            Shielded::Skip(first, second) => shieldedapp::prove_skip(ledger, first, second, domain, &mut rng),
-        };
-        report.add("zk leaf", 0, leaf.proof.len(), at);
-        let applied = leaf.verify(ledger).expect("an observer accepts the leaf");
-        assert_eq!(applied, matches!(message, Shielded::Transaction(_)));
+        let (leaf, stats) = shieldedapp::prove_leaf(ledger, message, domain).expect("the message applies");
+        report.add("shielded leaf", stats.cycles, leaf.proof.proof.len(), at);
+        leaf.verify(ledger).expect("an observer accepts the leaf");
         let at = Instant::now();
-        let (node, stats) = hub::prove_zk_lift::<StableProver>(shieldedapp::app(), &leaf.leaf_proof(), plan.inner_rate)
-            .expect("the leaf lifts");
-        report.add("zk lift", stats.cycles, node.proof.len(), at);
+        let (node, stats) = shieldedapp::lift(&leaf, tx.as_ref(), plan.inner_rate).expect("the leaf lifts");
+        report.add(if tx.is_some() { "claim lift" } else { "lift" }, stats.cycles, node.proof.len(), at);
         level.push(node);
     }
     chain_down(level, plan, report, &mut |_| ())
