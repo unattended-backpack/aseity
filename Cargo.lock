@@ -730,6 +730,31 @@ dependencies = [
 ]
 
 [[package]]
+name = "shielded"
+version = "0.0.0"
+dependencies = [
+ "coins",
+ "keccak256",
+]
+
+[[package]]
+name = "shieldedapp"
+version = "0.0.0"
+dependencies = [
+ "coins",
+ "fiat_shamir_prover",
+ "hub",
+ "isa",
+ "keccak256",
+ "rand 0.9.5",
+ "shielded",
+ "stable_lean_vm_core",
+ "stable_primitives",
+ "verifier",
+ "zk",
+]
+
+[[package]]
 name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

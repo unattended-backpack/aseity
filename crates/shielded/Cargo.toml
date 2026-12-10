@@ -1,0 +1,10 @@
+[package]
+name = "shielded"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "The shielded coins app's reference machine: notes under a Keccak commitment tree, spent by nullifier, in transactions whose secrets a zero-knowledge leaf hides. No prover in it."
+
+[dependencies]
+coins = { path = "../coins" }
+keccak256 = { path = "../../vendor/leanVM/crates/keccak256" }

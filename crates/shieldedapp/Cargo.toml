@@ -1,0 +1,19 @@
+[package]
+name = "shieldedapp"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "The shielded coins app as a program the hub lifts: its leaf, one transaction proven in zero knowledge by its maker, and the reference's transaction as the leaf's witness."
+
+[dependencies]
+shielded = { path = "../shielded" }
+coins = { path = "../coins" }
+hub = { path = "../hub" }
+keccak256 = { path = "../../vendor/leanVM/crates/keccak256" }
+verifier = { path = "../../vendor/leanVM/crates/verifier" }
+zk = { path = "../../vendor/leanVM/crates/zk" }
+lean_vm_core = { package = "stable_lean_vm_core", path = "../../vendor/leanVM/crates/stable_prover/lean_vm_core" }
+primitives = { package = "stable_primitives", path = "../../vendor/leanVM/crates/stable_prover/primitives" }
+fiat_shamir_prover = { path = "../../vendor/leanVM/crates/fiat_shamir_prover" }
+isa = { path = "../../vendor/leanVM/crates/isa" }
+rand = "0.9"
