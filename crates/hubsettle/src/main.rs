@@ -2,21 +2,25 @@
 //!
 //! `cargo run --release -p hubsettle -- <out_dir> <chain_id> <hub> [leaf_steps]`
 //!
-//! Four machines of two apps on one hub, each with its own inbox, state and domain: machines 0 and 2 run
-//! Brainfuck, machines 1 and 3 hold coins. Eleven messages are posted, the machines' interleaved. Three
-//! settlements, each one root: the first over machines 0 and 1 (machine 0 stopped inside Hello World, machine 1
-//! through its two mints); the second over all four (machine 2 through its first message only); the third over
-//! machine 2 alone. Beside them, roots that prove and that the contract must refuse: one over a message nobody
-//! posted, and the first step of machine 0 made for another hub.
+//! Five machines of three apps on one hub, each with its own inbox, state and domain: machines 0 and 2 run
+//! Brainfuck, machines 1 and 3 hold coins, machine 4 holds shielded coins. Fourteen messages are posted, the
+//! machines' interleaved. Three settlements, each one root: the first over machines 0, 1 and 4 (machine 0 stopped
+//! inside Hello World, machine 1 through its two mints, machine 4 through a shielded mint); the second over all five
+//! (machine 2 through its first message only, machine 4 past a message it skips and through a shielded transfer);
+//! the third over machine 2 alone. Beside them, roots that prove and that the contract must refuse: one over a
+//! message nobody posted, a shielded transaction nobody posted, and the first step of machine 0 made for another
+//! hub.
 //! Each root is written as `<name>.proof`, `<name>.settle` (`portgen committed` turns the pair into the fixture
 //! the tests read) and `<name>.land.json`; `session.json` holds what was posted and what each settlement must
 //! leave on chain.
 //!
 //! `hubsettle program` prints the hub guest's commitment, which a contract is deployed with, and the apps' ids.
 
-use hubsettle::*;
 use coins::{Ledger, Outcome, Transfer, Why};
+use hubsettle::*;
 use machine::{Inbox, Machine, Message};
+use shielded::{Consumed, MINT, Spend, Transaction};
+use shieldedapp::note_for;
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -26,6 +30,9 @@ const ECHO: &[u8] = b",[.,]";
 /// The secrets of the session's two keys.
 const ALICE: [u8; 32] = [0xa1; 32];
 const BOB: [u8; 32] = [0xb0; 32];
+/// The spending keys of the session's two shielded wallets.
+const CAROL: [u8; 32] = [0xc0; 32];
+const DAVE: [u8; 32] = [0xd0; 32];
 /// The micro-steps machine 0 takes in the first settlement: the message consumed, then part of Hello World.
 const FIRST: u64 = 1000;
 
@@ -53,7 +60,9 @@ fn write(out: &Path, name: &str, root: &RootProof, steps: &[Step], report: &Repo
 fn probe() {
     let peak = || {
         let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-        let kb = status.lines().find_map(|line| line.strip_prefix("VmHWM:")?.trim().strip_suffix("kB")?.trim().parse::<f64>().ok());
+        let kb = status
+            .lines()
+            .find_map(|line| line.strip_prefix("VmHWM:")?.trim().strip_suffix("kB")?.trim().parse::<f64>().ok());
         kb.map_or(String::from("?"), |kb| format!("{:.2} GiB", kb / 1024.0 / 1024.0))
     };
     let at = std::time::Instant::now();
@@ -109,11 +118,12 @@ fn main() {
         println!("instructions={}\npadded_log={}", guest.code_len(), guest.prog.len().trailing_zeros());
         // Where a machine of each app starts: what `Hub.create` is given beside the app's id.
         println!(
-            "brainfuck_genesis={}\ncoins_genesis={}",
+            "brainfuck_genesis={}\ncoins_genesis={}\nshielded_genesis={}",
             bare(&Machine::default().config.hash()),
-            bare(&Ledger::default().configuration())
+            bare(&Ledger::default().configuration()),
+            bare(&shielded::Ledger::default().config())
         );
-        for (name, app) in [("brainfuck", brainfuck()), ("coins", coinsapp::app())] {
+        for (name, app) in [("brainfuck", brainfuck()), ("coins", coinsapp::app()), ("shielded", shieldedapp::app())] {
             println!(
                 "{name}={}\n{name}_instructions={}\n{name}_pages={}",
                 bare(&app.id()),
@@ -143,8 +153,9 @@ fn main() {
         let (kind, genesis) = match args.get(2).map(String::as_str) {
             Some("brainfuck") => (brainfuck().id(), Machine::default().config.hash()),
             Some("coins") => (coinsapp::app().id(), Ledger::default().configuration()),
+            Some("shielded") => (shieldedapp::app().id(), shielded::Ledger::default().config()),
             _ => {
-                eprintln!("hubsettle: the kinds are brainfuck and coins");
+                eprintln!("hubsettle: the kinds are brainfuck, coins and shielded");
                 std::process::exit(1);
             }
         };
@@ -163,8 +174,25 @@ fn main() {
     let plan = Plan { leaf_steps, ..Plan::default() };
     std::fs::create_dir_all(out).unwrap();
     init();
-    let domains: [Word; 4] = std::array::from_fn(|index| domain(chain_id, &contract, index as u64));
+    let domains: [Word; 5] = std::array::from_fn(|index| domain(chain_id, &contract, index as u64));
     let (alice, bob) = (coins::public_key(&ALICE), coins::public_key(&BOB));
+
+    // The shielded machine's messages, as their makers hold them: Carol mints, a message no transaction stands
+    // behind, Carol sends Dave 40 of her 100.
+    let rho = |n: u8| -> Word { [n; 32] };
+    let minted = note_for(&CAROL, MINT, rho(1));
+    let carol_mints = Transaction {
+        spends: [Spend::dummy(CAROL, rho(2)), Spend::dummy(CAROL, rho(3))],
+        outputs: [minted, note_for(&CAROL, 0, rho(4))],
+        mint: true,
+    };
+    let to_dave = Transaction {
+        spends: [Spend { note: minted, key: CAROL, slot: 0 }, Spend::dummy(CAROL, rho(5))],
+        outputs: [note_for(&DAVE, 40, rho(6)), note_for(&CAROL, 60, rho(7))],
+        mint: false,
+    };
+    let junk = Shielded::Skip(b"no transaction stands behind this".to_vec(), b"posted by anyone".to_vec());
+    let shielded_messages = [Shielded::Transaction(carol_mints), junk, Shielded::Transaction(to_dave)];
 
     // What is posted, in the chain's order: the machine, and its two streams.
     let pay = Transfer { slots: [0, 1], owner: alice, to: bob, amount: 130 };
@@ -185,6 +213,12 @@ fn main() {
         (2, HELLO.to_vec(), vec![]),
         (2, b"+.".to_vec(), vec![]),
     ];
+    // The shielded machine's three, among the others'.
+    let mut posts = posts;
+    for (at, message) in [(2, &shielded_messages[0]), (8, &shielded_messages[1]), (11, &shielded_messages[2])] {
+        let (first, second) = message.message();
+        posts.insert(at, (4, first, second));
+    }
     let of = |index: usize| -> Vec<(Vec<u8>, Vec<u8>)> {
         posts.iter().filter(|post| post.0 == index).map(|post| (post.1.clone(), post.2.clone())).collect()
     };
@@ -192,17 +226,19 @@ fn main() {
     // The reference machines, and each machine's accumulator after each of its messages.
     let mut brainfuck_machines = [Machine::default(), Machine::default()];
     let mut ledgers = [Ledger::default(), Ledger::default()];
-    let geneses: [Word; 4] = [
+    let mut shielded_ledger = shielded::Ledger::default();
+    let geneses: [Word; 5] = [
         brainfuck_machines[0].config.hash(),
         ledgers[0].configuration(),
         brainfuck_machines[1].config.hash(),
         ledgers[1].configuration(),
+        shielded_ledger.config(),
     ];
     let mut inboxes = [Inbox::default(), Inbox::default()];
-    let mut heads = [[0u8; 32]; 4];
+    let mut heads = [[0u8; 32]; 5];
     let mut accumulators = Vec::new();
     for (index, first, second) in &posts {
-        heads[*index] = if index % 2 == 0 {
+        heads[*index] = if *index == 0 || *index == 2 {
             let message = Message::new(first, second).unwrap();
             let next = inboxes[index / 2].post(&message);
             brainfuck_machines[index / 2].post(message);
@@ -216,27 +252,41 @@ fn main() {
     let mut reference = [Ledger::default(), Ledger::default()];
     let outcomes: Vec<Outcome> = posts
         .iter()
-        .filter(|post| post.0 % 2 == 1)
+        .filter(|post| post.0 == 1 || post.0 == 3)
         .map(|(index, first, second)| reference[index / 2].consume(&domains[*index], first, second))
         .collect();
     assert_eq!(outcomes[2], Outcome::Minted { slot: 0 });
     assert_eq!(outcomes[3], Outcome::Sent { spent: vec![0, 1], paid: Some(2), change: Some(3) });
     assert_eq!(outcomes[4], Outcome::Nothing(Why::Signature));
     assert_eq!(outcomes[5], Outcome::Sent { spent: vec![0], paid: Some(1), change: None });
+    // What the shielded machine's do, by an observer's replay: applied, skipped, applied.
+    let mut shielded_reference = shielded::Ledger::default();
+    let consumed: Vec<Consumed> =
+        of(4).iter().map(|(first, second)| shielded_reference.consume(first, second)).collect();
+    assert!(matches!(consumed[..], [Consumed::Applied(_), Consumed::Skipped, Consumed::Applied(_)]));
 
-    // The first settlement: machine 0 part of the way into Hello World, machine 1 through its two mints.
+    // Each machine's accumulators, in its order.
+    let held = |index: usize| -> Vec<Word> {
+        posts.iter().zip(&accumulators).filter(|(post, _)| post.0 == index).map(|(_, word)| *word).collect()
+    };
+
+    // The first settlement: machine 0 part of the way into Hello World, machine 1 through its two mints, machine 4
+    // through Carol's mint.
     let mut report = Report::default();
     let nodes = [
         brainfuck_span(&mut brainfuck_machines[0], FIRST, &domains[0], &plan, &mut report),
         coins_span(&mut ledgers[0], &domains[1], &of(1)[..2], &plan, &mut report),
+        shielded_span(&mut shielded_ledger, &domains[4], &shielded_messages[..1], &plan, &mut report),
     ];
-    let first_steps = [step(0, &nodes[0]), step(1, &nodes[1])];
+    let first_steps = [step(0, &nodes[0]), step(1, &nodes[1]), step(4, &nodes[2])];
     let first = root(&nodes, &plan, &mut report);
     write(out, "first", &first, &first_steps, &report);
-    assert_eq!(first_steps[1].ends.inbox, accumulators[3]);
+    assert_eq!(first_steps[1].ends.inbox, held(1)[1]);
+    assert_eq!(first_steps[2].ends.inbox, held(4)[0]);
     assert_eq!(ledgers[0].owned(&alice), vec![(0, 100), (1, 100)]);
 
-    // The second: all four machines, machine 2 through its first message only, the machines listed out of order.
+    // The second: all five machines, machine 2 through its first message only, machine 4 past the message it skips
+    // and through Carol's transfer, the machines listed out of order.
     let mut echo = Machine::default();
     echo.post(Message::new(ECHO, b"lean").unwrap());
     let through = echo.run(u64::MAX);
@@ -246,8 +296,10 @@ fn main() {
         coins_span(&mut ledgers[0], &domains[1], &of(1)[2..], &plan, &mut report),
         brainfuck_span(&mut brainfuck_machines[1], through, &domains[2], &plan, &mut report),
         brainfuck_span(&mut brainfuck_machines[0], u64::MAX, &domains[0], &plan, &mut report),
+        shielded_span(&mut shielded_ledger, &domains[4], &shielded_messages[1..], &plan, &mut report),
     ];
-    let second_steps = [step(3, &nodes[0]), step(1, &nodes[1]), step(2, &nodes[2]), step(0, &nodes[3])];
+    let second_steps =
+        [step(3, &nodes[0]), step(1, &nodes[1]), step(2, &nodes[2]), step(0, &nodes[3]), step(4, &nodes[4])];
     let second = root(&nodes, &plan, &mut report);
     write(out, "second", &second, &second_steps, &report);
     assert_eq!(second_steps[1].ends.before, first_steps[1].ends.after);
@@ -260,6 +312,9 @@ fn main() {
     assert!(ledgers[1].owned(&bob).is_empty());
     assert_eq!(ledgers[0].configuration(), reference[0].configuration());
     assert_eq!(ledgers[1].configuration(), reference[1].configuration());
+    assert_eq!(second_steps[4].ends.before, first_steps[2].ends.after);
+    assert_eq!(shielded_ledger.config(), shielded_reference.config());
+    assert_eq!((shielded_ledger.count, shielded_ledger.supply), (4, 100));
 
     // The third: machine 2 alone, to the end.
     let mut report = Report::default();
@@ -278,12 +333,26 @@ fn main() {
     let forged_steps = [step(1, &node)];
     let forged = root(&[node], &plan, &mut report);
     write(out, "forged", &forged, &forged_steps, &report);
-    let held = |index: usize| -> Vec<Word> {
-        posts.iter().zip(&accumulators).filter(|(post, _)| post.0 == index).map(|(_, word)| *word).collect()
-    };
     assert!(!held(1).contains(&forged_steps[0].ends.inbox));
     assert!(held(3).contains(&forged_steps[0].ends.inbox));
     assert_eq!(forged_steps[0].ends.before, geneses[1]);
+
+    // A shielded transaction nobody posted, from machine 4's genesis: Dave mints. It proves, and its accumulator is
+    // none machine 4's inbox held.
+    let mut report = Report::default();
+    let dave_mints = Transaction {
+        spends: [Spend::dummy(DAVE, rho(8)), Spend::dummy(DAVE, rho(9))],
+        outputs: [note_for(&DAVE, MINT, rho(10)), note_for(&DAVE, 0, rho(11))],
+        mint: true,
+    };
+    let mut unposted_ledger = shielded::Ledger::default();
+    let node =
+        shielded_span(&mut unposted_ledger, &domains[4], &[Shielded::Transaction(dave_mints)], &plan, &mut report);
+    let unposted_steps = [step(4, &node)];
+    let unposted = root(&[node], &plan, &mut report);
+    write(out, "unposted", &unposted, &unposted_steps, &report);
+    assert_eq!(unposted_steps[0].ends.before, geneses[4]);
+    assert!(!held(4).contains(&unposted_steps[0].ends.inbox));
 
     // Machine 0's first step again, made for another hub.
     let mut other = contract;
@@ -298,12 +367,14 @@ fn main() {
     assert_eq!(elsewhere_steps[0].ends, first_steps[0].ends, "the same span, stated elsewhere");
 
     let list = |words: &[[u8; 32]]| format!("[{}]", words.iter().map(|w| hex(w)).collect::<Vec<_>>().join(", "));
-    let apps = [brainfuck().id(), coinsapp::app().id(), brainfuck().id(), coinsapp::app().id()];
+    let apps =
+        [brainfuck().id(), coinsapp::app().id(), brainfuck().id(), coinsapp::app().id(), shieldedapp::app().id()];
     let configurations = [
         brainfuck_machines[0].config.hash(),
         ledgers[0].configuration(),
         brainfuck_machines[1].config.hash(),
         ledgers[1].configuration(),
+        shielded_ledger.config(),
     ];
     let json = format!(
         "{{\n\"chain_id\": {chain_id},\n\"contract\": {},\n\"domains\": {},\n\"apps\": {},\n\"geneses\": {},\n\

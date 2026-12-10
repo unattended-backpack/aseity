@@ -1,5 +1,6 @@
-//! The replica over the hub session's logs (`cargo run --release -p hubsettle`): four machines of two apps, eleven
-//! messages interleaved, three settlements. What it rebuilds is what the provers' own reference machines hold.
+//! The replica over the hub session's logs (`cargo run --release -p hubsettle`): five machines of three apps,
+//! fourteen messages interleaved, three settlements. The replica follows the four of the two apps it knows, and
+//! rebuilds what the provers' own reference machines hold; the shielded machine is of an app it does not run.
 //! The logs and the state it rebuilds are written beside the session, for the same check in WebAssembly.
 use replica::{Replica, Settings, Word, hex, logs, unhex, unhex_word};
 use serde_json::Value;
@@ -15,7 +16,8 @@ fn streams(value: &Value) -> Vec<Vec<u8>> {
 #[test]
 fn the_session_is_rebuilt_from_its_logs() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../artifacts/hub");
-    let read = |name: &str| -> Value { serde_json::from_str(&std::fs::read_to_string(dir.join(name)).unwrap()).unwrap() };
+    let read =
+        |name: &str| -> Value { serde_json::from_str(&std::fs::read_to_string(dir.join(name)).unwrap()).unwrap() };
     let session = read("session.json");
     let hub: [u8; 20] = unhex(session["contract"].as_str().unwrap()).unwrap().try_into().unwrap();
     let (apps, geneses) = (words(&session["apps"]), words(&session["geneses"]));
@@ -28,18 +30,18 @@ fn the_session_is_rebuilt_from_its_logs() {
         all.push(logs::created(&hub, k as u64, app, genesis, "machine", 10, k as u64));
     }
     // A machine of an app nobody here runs, and one of a known app that starts elsewhere: neither is followed.
-    all.push(logs::created(&hub, 4, &[9; 32], &geneses[0], "unknown", 10, 4));
-    all.push(logs::created(&hub, 5, &apps[1], &geneses[0], "elsewhere", 10, 5));
+    all.push(logs::created(&hub, 5, &[9; 32], &geneses[0], "unknown", 10, 5));
+    all.push(logs::created(&hub, 6, &apps[1], &geneses[0], "elsewhere", 10, 6));
     let machines: Vec<u64> = session["post_machine"].as_array().unwrap().iter().map(|m| m.as_u64().unwrap()).collect();
     let (firsts, seconds) = (streams(&session["post_first"]), streams(&session["post_second"]));
     let accumulators = words(&session["accumulators"]);
-    let mut counts = [0u64; 6];
+    let mut counts = [0u64; 7];
     for (k, machine) in machines.iter().enumerate() {
         let index = counts[*machine as usize];
         counts[*machine as usize] += 1;
         all.push(logs::posted(&hub, *machine, index, &accumulators[k], &firsts[k], &seconds[k], 20 + k as u64, 0));
     }
-    all.push(logs::posted(&hub, 4, 0, &[1; 32], b"to nobody", b"", 31, 0));
+    all.push(logs::posted(&hub, 5, 0, &[1; 32], b"to nobody", b"", 31, 0));
     for (block, name) in [(40, "first"), (50, "second"), (60, "third")] {
         let land = read(&format!("{name}.land.json"));
         let (before, after, inbox) = (words(&land["before"]), words(&land["after"]), words(&land["inbox"]));
@@ -50,7 +52,7 @@ fn the_session_is_rebuilt_from_its_logs() {
 
     let mut replica = Replica::new(settings.clone());
     // Settled as far as the first settlement, then the rest: a page sees the chain in pieces.
-    let cut = all.len() - 5;
+    let cut = all.len() - 6;
     for log in &all[..cut] {
         replica.take_rpc_log(log).unwrap();
     }
@@ -81,12 +83,13 @@ fn the_session_is_rebuilt_from_its_logs() {
         let replica::Body::Brainfuck(body) = &replica.machines[machine].body else { panic!("a Brainfuck machine") };
         assert_eq!(body.machine.output, outputs[k]);
     }
-    assert_eq!(replica.machines[4].name, "unknown");
-    assert_eq!(replica.machines[4].kind(), None);
+    assert_eq!(replica.machines[4].kind(), None, "the shielded machine is of an app the replica does not run");
+    assert_eq!(replica.machines[5].name, "unknown");
     assert_eq!(replica.machines[5].kind(), None);
-    assert_eq!(replica.machines[4].posted, 1);
+    assert_eq!(replica.machines[6].kind(), None);
+    assert_eq!(replica.machines[5].posted, 1);
     assert_eq!(replica.timeline.len(), 11);
-    assert_eq!(replica.settlements.len(), 7);
+    assert_eq!(replica.settlements.len(), 9);
     assert_eq!(replica.strays, 0);
     assert!(state["timeline"].as_array().unwrap().iter().all(|entry| entry["settled"] == true));
     // The keys of the session hold what the session left them.

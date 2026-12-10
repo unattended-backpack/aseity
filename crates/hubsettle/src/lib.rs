@@ -1,7 +1,9 @@
 //! Roots of the hub (`crates/hub`), for the settlement contract `Hub.sol`: each machine's run cut into leaves of its
 //! app, each leaf lifted, a machine's lifts chained to one node, and the machines' nodes bundled as the root.
 //!
-//! Brainfuck (`crates/machine`) is an app here like any other: its step function, compiled on its own.
+//! Brainfuck (`crates/machine`) is an app here like any other: its step function, compiled on its own. Shielded coins
+//! (`crates/shieldedapp`) is one whose leaves are zero-knowledge proofs, each made by a transaction's maker and lifted
+//! by the join's zero-knowledge lift.
 
 pub use hub::{App, Claim, Ends, LeafProof, NodeProof, RootProof, Word};
 use isa::Prover;
@@ -69,7 +71,7 @@ impl Report {
     /// A line a kind of proof, for a reader.
     pub fn lines(&self) -> String {
         let mut out = String::new();
-        for kind in ["leaf", "lift", "chain", "bundle", "root"] {
+        for kind in ["leaf", "lift", "zk leaf", "zk lift", "chain", "bundle", "root"] {
             let of: Vec<_> = self.proofs.iter().filter(|proof| proof.0 == kind).collect();
             if of.is_empty() {
                 continue;
@@ -191,8 +193,7 @@ pub fn root(nodes: &[NodeProof], plan: &Plan, report: &mut Report) -> RootProof 
     let (bundle, stats) = hub::prove_bundle::<StableProver>(nodes, plan.inner_rate).expect("the spans bundle");
     report.add("bundle", stats.cycles, bundle.proof.len(), at);
     let at = Instant::now();
-    let (root, stats) =
-        hub::prove_root_bundle(&[bundle], plan.root_rate, plan.program_rate).expect("the root proves");
+    let (root, stats) = hub::prove_root_bundle(&[bundle], plan.root_rate, plan.program_rate).expect("the root proves");
     report.add("root", stats.cycles, root.proof.len(), at);
     root
 }
@@ -212,9 +213,55 @@ pub fn coins_span(
     for leaf_messages in leaves {
         let leaf = coinsapp::witness::leaf(ledger, domain, leaf_messages);
         let ends = Ends { before: leaf.before, after: leaf.after, inbox: leaf.inbox };
-        level.push(
-            lifted(coinsapp::app(), domain, ends, leaf.streams, plan, report).expect("a leaf proves and lifts"),
-        );
+        level.push(lifted(coinsapp::app(), domain, ends, leaf.streams, plan, report).expect("a leaf proves and lifts"));
+    }
+    chain_down(level, plan, report, &mut |_| ())
+}
+
+/// A message of a shielded machine, as whoever proves its leaf holds it: a transaction, whose message is what it
+/// publishes and whose maker alone can prove it, or a message the machine skips.
+#[derive(Clone, Debug)]
+pub enum Shielded {
+    Transaction(shielded::Transaction),
+    Skip(Vec<u8>, Vec<u8>),
+}
+
+impl Shielded {
+    /// The message as posted: its two streams.
+    pub fn message(&self) -> (Vec<u8>, Vec<u8>) {
+        match self {
+            Shielded::Transaction(tx) => (tx.published().message(), Vec::new()),
+            Shielded::Skip(first, second) => (first.clone(), second.clone()),
+        }
+    }
+}
+
+/// Prove the shielded `ledger` over `messages` as one node for `domain`: a zero-knowledge leaf a message, each
+/// checked as an observer checks it and lifted by the join's zero-knowledge lift, chained.
+pub fn shielded_span(
+    ledger: &mut shielded::Ledger,
+    domain: &Word,
+    messages: &[Shielded],
+    plan: &Plan,
+    report: &mut Report,
+) -> NodeProof {
+    assert!(!messages.is_empty(), "a shielded leaf consumes a message");
+    let mut level = Vec::new();
+    for message in messages {
+        let at = Instant::now();
+        let mut rng = rand::rng();
+        let leaf = match message {
+            Shielded::Transaction(tx) => shieldedapp::prove(ledger, tx, domain, &mut rng),
+            Shielded::Skip(first, second) => shieldedapp::prove_skip(ledger, first, second, domain, &mut rng),
+        };
+        report.add("zk leaf", 0, leaf.proof.len(), at);
+        let applied = leaf.verify(ledger).expect("an observer accepts the leaf");
+        assert_eq!(applied, matches!(message, Shielded::Transaction(_)));
+        let at = Instant::now();
+        let (node, stats) = hub::prove_zk_lift::<StableProver>(shieldedapp::app(), &leaf.leaf_proof(), plan.inner_rate)
+            .expect("the leaf lifts");
+        report.add("zk lift", stats.cycles, node.proof.len(), at);
+        level.push(node);
     }
     chain_down(level, plan, report, &mut |_| ())
 }

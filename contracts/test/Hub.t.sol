@@ -20,14 +20,16 @@ import { Test, console } from "forge-std/Test.sol";
   @author Tim Clancy <tim-clancy.gwei>
   @custom:terry "Is this too much voodoo for the next ten centuries?"
 
-  The hub with four machines of two kinds (two run Brainfuck, two hold coins):
-  messages posted to each, interleaved; the reference machines' runs proven as
-  roots of the hub's proof tree (`cargo run --release -p hubsettle`), a root
-  over two machines, one over all four and one over a single machine; each root
-  verified through the coordinator in transactions under the gas cap, and its
-  machines settled by one call. Then what must settle nothing: a root over a
-  message nobody posted to the machine, one made for another hub, steps in
-  another order, and a machine of another kind.
+  The hub with five machines of three kinds (two run Brainfuck, two hold coins,
+  one holds shielded coins, whose leaves are zero-knowledge proofs): messages
+  posted to each, interleaved; the reference machines' runs proven as roots of
+  the hub's proof tree (`cargo run --release -p hubsettle`), a root over three
+  machines of the three kinds, one over all five and one over a single machine;
+  each root verified through the coordinator in transactions under the gas cap,
+  and its machines settled by one call. Then what must settle nothing: a root
+  over a message nobody posted to the machine, a shielded transaction nobody
+  posted, one made for another hub, steps in another order, and a machine of
+  another kind.
 
   @custom:date December 9th, 2026.
 */
@@ -76,7 +78,7 @@ contract HubTest is
 
   /**
     Reads the session, deploys the verifier and its stages, puts the hub at the
-    chain and address the roots were made for, and creates the four machines.
+    chain and address the roots were made for, and creates the five machines.
   */
   function setUp () public {
     session = vm.readFile(string.concat(DIR, "session.json"));
@@ -99,8 +101,8 @@ contract HubTest is
     hub = Hub(_where);
 
     /*
-      Four machines of two kinds. Two of a kind start from the one genesis: what
-      tells them apart is where they settle.
+      Five machines of three kinds. Two of a kind start from the one genesis:
+      what tells them apart is where they settle.
     */
     bytes32[] memory _domains = vm.parseJsonBytes32Array(session, ".domains");
     bytes32[] memory _kinds = vm.parseJsonBytes32Array(session, ".apps");
@@ -109,10 +111,11 @@ contract HubTest is
       assertEq(hub.create(_kinds[k], _geneses[k], "machine"), k);
       assertEq(hub.domain(k), _domains[k]);
     }
-    assertEq(hub.count(), 4);
+    assertEq(hub.count(), 5);
     assertEq(_kinds[0], _kinds[2]);
     assertEq(_kinds[1], _kinds[3]);
     assertTrue(_kinds[0] != _kinds[1]);
+    assertTrue(_kinds[4] != _kinds[0] && _kinds[4] != _kinds[1]);
   }
 
   /**
@@ -242,27 +245,29 @@ contract HubTest is
     bytes32 _link,
     bytes4 _why
   ) private {
-    bytes32[4] memory _before =
-      [configuration(0), configuration(1), configuration(2), configuration(3)];
+    bytes32[5] memory _before = [
+      configuration(0), configuration(1), configuration(2), configuration(3),
+      configuration(4)
+    ];
     vm.expectRevert(_why);
     hub.settle(_steps, _claim, _link);
-    for (uint256 k = 0; k < 4; ++k) {
+    for (uint256 k = 0; k < 5; ++k) {
       assertEq(configuration(k), _before[k]);
     }
   }
 
   /**
-    Eleven messages, four machines of two kinds, three settlements, each one
-    root and one call: the first over a Brainfuck machine and a coins machine,
-    the second over all four, the third over one.
+    Fourteen messages, five machines of three kinds, three settlements, each one
+    root and one call: the first over a Brainfuck machine, a coins machine and
+    the shielded machine, the second over all five, the third over one.
   */
-  function test_machines_of_two_kinds_settle_under_one_root () public {
+  function test_machines_of_three_kinds_settle_under_one_root () public {
     post();
     Root memory _first = root("first");
     Root memory _second = root("second");
     Root memory _third = root("third");
-    assertEq(_first.steps.length, 2);
-    assertEq(_second.steps.length, 4);
+    assertEq(_first.steps.length, 3);
+    assertEq(_second.steps.length, 5);
     assertEq(_third.steps.length, 1);
 
     /*
@@ -275,15 +280,16 @@ contract HubTest is
     refused(
       _first.steps, _first.claim, bytes32(uint256(1)), NotVerified.selector
     );
-    console.log("first: two machines");
+    console.log("first: three machines of three kinds");
     bytes32 _link = verify(_first);
 
     /*
       The steps in another order are another root's, and so is one step of the
-      two.
+      three.
     */
-    Move[] memory _swapped = new Move[](2);
-    (_swapped[0], _swapped[1]) = (_first.steps[1], _first.steps[0]);
+    Move[] memory _swapped = new Move[](3);
+    (_swapped[0], _swapped[1], _swapped[2]) =
+      (_first.steps[1], _first.steps[0], _first.steps[2]);
     refused(_swapped, _first.claim, _link, NotVerified.selector);
     Move[] memory _half = new Move[](1);
     _half[0] = _first.steps[0];
@@ -293,6 +299,8 @@ contract HubTest is
     console.log("  settle: %d gas of execution", _gas - gasleft());
     assertEq(configuration(0), _first.steps[0].afterwards);
     assertEq(configuration(1), _first.steps[1].afterwards);
+    assertEq(_first.steps[2].machine, 4);
+    assertEq(configuration(4), _first.steps[2].afterwards);
 
     /*
       The same root does not settle twice: the configurations it starts from are
@@ -302,7 +310,7 @@ contract HubTest is
     assertEq(
       hub.publicInput(_second.steps, _second.claim), _second.publicInput
     );
-    console.log("second: four machines");
+    console.log("second: five machines");
     _link = verify(_second);
     _gas = gasleft();
     hub.settle(_second.steps, _second.claim, _link);
@@ -314,8 +322,8 @@ contract HubTest is
     bytes32[] memory _configurations =
       vm.parseJsonBytes32Array(session, ".configurations");
     bytes32[] memory _inboxes = vm.parseJsonBytes32Array(session, ".inboxes");
-    uint256[4] memory _posted = [uint256(2), 3, 3, 3];
-    for (uint256 k = 0; k < 4; ++k) {
+    uint256[5] memory _posted = [uint256(2), 3, 3, 3, 3];
+    for (uint256 k = 0; k < 5; ++k) {
       (, bytes32 _settled, bytes32 _inbox, uint256 _messages) = hub.machines(k);
       assertEq(
         _settled, _configurations[k],
@@ -342,6 +350,18 @@ contract HubTest is
     assertFalse(hub.held(1, _forged.steps[0].consumed));
     refused(
       _forged.steps, _forged.claim, bytes32(uint256(1)), UnknownInbox.selector
+    );
+
+    /*
+      A shielded transaction nobody posted to machine 4: its data is the message
+      its leaf consumed, so its accumulator is none that inbox held.
+    */
+    Root memory _unposted = root("unposted");
+    assertEq(_unposted.steps[0].machine, 4);
+    assertFalse(hub.held(4, _unposted.steps[0].consumed));
+    refused(
+      _unposted.steps, _unposted.claim, bytes32(uint256(1)),
+      UnknownInbox.selector
     );
 
     /*
@@ -397,7 +417,7 @@ contract HubTest is
     refused(_renamed, _first.claim, _link, NotVerified.selector);
 
     // Steps that name no machine, none at all, and more than a root holds.
-    _renamed[0].machine = 5;
+    _renamed[0].machine = _other + 1;
     refused(_renamed, _first.claim, _link, UnknownMachine.selector);
     refused(new Move[](0), _first.claim, _link, StepCount.selector);
     Move[] memory _many = new Move[](17);
@@ -417,7 +437,7 @@ contract HubTest is
   */
   function test_posts_and_repeated_steps () public {
     vm.expectRevert(UnknownMachine.selector);
-    hub.post(4, "", "");
+    hub.post(5, "", "");
     bytes memory _over = new bytes(32768);
     vm.expectRevert(TooLong.selector);
     hub.post(0, _over, "");

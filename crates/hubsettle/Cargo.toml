@@ -10,6 +10,9 @@ hub = { path = "../hub" }
 machine = { path = "../machine" }
 coins = { path = "../coins" }
 coinsapp = { path = "../coinsapp" }
+shielded = { path = "../shielded" }
+shieldedapp = { path = "../shieldedapp" }
+rand = "0.9"
 isa = { path = "../../vendor/leanVM/crates/isa" }
 verifier = { path = "../../vendor/leanVM/crates/verifier" }
 keccak256 = { path = "../../vendor/leanVM/crates/keccak256" }

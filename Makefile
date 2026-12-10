@@ -274,6 +274,40 @@ machine: build
 	ADMIN_PRIVATE_KEY=$$(cast wallet private-key "$(MNEMONIC)" 1); export ADMIN_PRIVATE_KEY; \
 	$(MACHINE_CREATE)
 
+# The hub session on a throwaway chain: five machines of three apps
+# (Brainfuck, coins, shielded coins), fourteen messages, and three roots
+# settled through the verifier and the hub, two of them over all three apps;
+# every machine is then checked against the reference (HubSession.s.sol). The
+# roots are artifacts/hub's; PROVE=1 proves them again first (about a
+# minute). The chain is a container of its own with no volume, removed after.
+SESSION_CHAIN ?= pcs-session
+SESSION_PORT ?= 18552
+# The session's roots were made for the hub a fresh development account's
+# eighth deployment lands at.
+SESSION_HUB = 0xa513e6e4b8f2a923d98304ec87f64353c4d5c853
+.PHONY: hub-session
+hub-session: deps
+	@cargo build --release -q -p hubsettle -p portgen
+	@cd contracts && forge build >/dev/null
+	@if [ -n "$(PROVE)" ]; then \
+		echo "Proving the session's roots ..."; \
+		./target/release/hubsettle artifacts/hub $(LOCAL_CHAIN_ID) $(SESSION_HUB) | grep -E '^[a-z]+:'; \
+		for name in first second third forged unposted otherhub; do \
+			./target/release/portgen committed artifacts/hub $$name > /dev/null || exit 1; \
+		done; \
+	fi
+	@docker rm -f '$(SESSION_CHAIN)' >/dev/null 2>&1 || true
+	@docker run -d --name '$(SESSION_CHAIN)' -p '127.0.0.1:$(SESSION_PORT):8545' $(RETH_IMAGE) \
+		node --dev --dev.block-time 1s --http --http.addr 0.0.0.0 --http.api eth,net,web3 >/dev/null
+	@for _ in $$(seq 60); do cast chain-id --rpc-url http://127.0.0.1:$(SESSION_PORT) >/dev/null 2>&1 && break; sleep 1; done
+	@echo "Landing the session on the chain $(SESSION_CHAIN) (a few minutes) ..."
+	@out=$$(cd contracts && FOUNDRY_SCRIPT_EXECUTION_PROTECTION=false forge script script/HubSession.s.sol:HubSession \
+		--rpc-url http://127.0.0.1:$(SESSION_PORT) --private-key "$$(cast wallet private-key "$(MNEMONIC)" 0)" \
+		--broadcast --slow --non-interactive --gas-estimate-multiplier 110 2>&1); status=$$?; \
+	docker rm -f '$(SESSION_CHAIN)' >/dev/null 2>&1 || true; \
+	echo "$$out" | grep -E '^ *(hub 0x|machines settled)|ONCHAIN EXECUTION'; \
+	[ $$status -eq 0 ] && echo "$$out" | grep -q 'ONCHAIN EXECUTION COMPLETE' || { echo "$$out" | tail -20 >&2; exit 1; }
+
 # The same operator in this terminal: Ctrl-C stops it, and the chain keeps
 # running.
 .PHONY: run
@@ -809,6 +843,7 @@ help:
 	@echo ""
 	@echo "  shielded CMD=..  One shielded coins command (key, mint, send, balance, chain, respend, lift), in SHIELDED_DIR."
 	@echo "  shielded-tour    Shielded coins from nothing: wallets, mints, transfers, a refused re-spend, the chain, a lift."
+	@echo "  hub-session      Five machines of three apps, shielded coins among them, settled on a throwaway chain (PROVE=1 reproves)."
 	@echo "  test-shielded    The shielded coins tests."
 	@echo ""
 	@echo "  wasm             Build the page's WebAssembly module."

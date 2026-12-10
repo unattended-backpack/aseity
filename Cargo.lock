@@ -283,6 +283,9 @@ dependencies = [
  "isa",
  "keccak256",
  "machine",
+ "rand 0.9.5",
+ "shielded",
+ "shieldedapp",
  "stable_lean_vm_core",
  "verifier",
 ]
