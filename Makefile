@@ -880,14 +880,16 @@ test-gossip: wasm
 # A machine of zero-knowledge transactions on this computer: wallets mint and
 # send notes, each transaction is proven by its sender with the zero-knowledge
 # prover, and the chain log is replayed with every proof verified. The hub's
-# join lifts a transaction with its zero-knowledge lift node (`lift`); a
-# shielded machine settles on a chain beside the others (hubsettle).
+# join lifts a transaction's leaf beside its proof with its claim lift
+# (`lift`); a shielded machine settles on a chain beside the others
+# (hubsettle).
 # ---------------------------------------------------------------------------
 
 SHIELDED_DIR ?= artifacts/shielded
 
 # One command: make shielded CMD="send alice bob 30". The commands are key,
-# mint, send, balance, chain, respend and lift (`shielded` with none lists them).
+# mint, send, balance, junk, chain, respend and lift (`shielded` with none
+# lists them).
 .PHONY: shielded
 shielded:
 	@SHIELDED_DIR=$(SHIELDED_DIR) cargo run --release -q -p shieldedapp --bin shielded -- $(CMD)

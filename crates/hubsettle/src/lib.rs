@@ -2,8 +2,8 @@
 //! app, each leaf lifted, a machine's lifts chained to one node, and the machines' nodes bundled as the root.
 //!
 //! Brainfuck (`crates/machine`) is an app here like any other: its step function, compiled on its own. Shielded coins
-//! (`crates/shieldedapp`) is one whose leaves are zero-knowledge proofs, each made by a transaction's maker and lifted
-//! by the join's zero-knowledge lift.
+//! (`crates/shieldedapp`) is one whose leaves each name a transaction's zero-knowledge proof, made by its maker, and
+//! are lifted beside it by the join's claim lift.
 
 pub use hub::{App, Claim, Ends, LeafProof, NodeProof, RootProof, Word};
 use isa::Prover;
