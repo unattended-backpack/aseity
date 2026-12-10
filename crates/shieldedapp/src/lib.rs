@@ -2,14 +2,15 @@
 //! zero knowledge by the transaction's maker, who alone holds its secrets.
 //!
 //! A leaf's proof is a zero-knowledge execution proof (`lean_vm_core::cpu::prove_zk`) of the app's program, whose
-//! public input is the hub's word for the leaf: the app's id, the machine's domain, and the configuration's hash
-//! before and after. What the transaction publishes beside it ([`shielded::Published`]) lets anyone check that the
-//! after hash is the state it rebuilds ([`ZkLeaf::verify`]).
+//! public input is the hub's word for the leaf: the app's id, the machine's domain, the configuration's hash before
+//! and after, and the inbox's accumulator after. A leaf consumes one message of the machine's inbox: a transaction's,
+//! which is what it publishes ([`shielded::Published::message`]), or any message at all, skipped ([`prove_skip`]).
+//! The message lets anyone check that the after hash is the state it rebuilds ([`ZkLeaf::verify`]).
 //!
-//! The hub's lift verifies plain proofs only. `crates/zklift` is the lift with the zero-knowledge verifier in its
-//! place: a program of its own that takes a leaf to a plain proof of its word. Taking those proofs into the hub's
-//! tree is a change to the join's bytecode and is not made here.
+//! The hub's join lifts a leaf with its zero-knowledge lift node (`hub::prove_zk_lift`): the leaf's proof verified
+//! inside the join, whose own proof is plain ([`ZkLeaf::leaf_proof`] is what it takes).
 
+use coins::CHUNK;
 use coins::{Word, cell};
 use fiat_shamir_prover::merkle::hash_to_scalars;
 use hub::{App, Ends, statement, word_one};
@@ -49,6 +50,23 @@ fn number(n: u64) -> F128 {
     cell_of(&cell(n))
 }
 
+fn config_cells(ledger: &Ledger) -> Vec<F128> {
+    let (cm, nf) = (ledger.commitments.root(), ledger.nullifiers.root());
+    let [c0, c1] = word_cells(&cm);
+    let [f0, f1] = word_cells(&nf);
+    let [i0, i1] = word_cells(&ledger.inbox);
+    vec![
+        c0,
+        c1,
+        number(ledger.count),
+        f0,
+        f1,
+        number(ledger.supply),
+        i0,
+        i1,
+    ]
+}
+
 fn path_cells(path: &[Word]) -> Vec<F128> {
     path.iter().flat_map(word_cells).collect()
 }
@@ -77,13 +95,8 @@ pub fn witness(ledger: &Ledger, tx: &Transaction) -> (Ends, Streams) {
 #[doc(hidden)]
 pub fn witness_unchecked(ledger: &Ledger, tx: &Transaction) -> (Ends, Streams) {
     let mut h = Hints::default();
-    let (cm, nf) = (ledger.commitments.root(), ledger.nullifiers.root());
-    let [c0, c1] = word_cells(&cm);
-    let [f0, f1] = word_cells(&nf);
-    h.push(
-        "sh_config",
-        vec![c0, c1, number(ledger.count), f0, f1, number(ledger.supply)],
-    );
+    h.push("sh_config", config_cells(ledger));
+    h.push("sh_kind", vec![F128::ONE]);
     h.push("sh_mint", vec![number(tx.mint.into())]);
     // The spends: each against the commitment tree before, each nullifier written in turn.
     let mut nullifiers = ledger.nullifiers.clone();
@@ -109,21 +122,53 @@ pub fn witness_unchecked(ledger: &Ledger, tx: &Transaction) -> (Ends, Streams) {
         commitments.set(slot, note.commitment());
     }
     let mut after = ledger.clone();
-    let _ = after.apply(&tx.published());
+    if after.apply(&tx.published()).is_err() {
+        // Refused: the ends claim the message consumed and nothing else, and the leaf is to fail on it, not the host.
+        after.inbox = coins::accumulate(&ledger.inbox, &tx.published().message(), &[]);
+    }
     let ends = Ends {
         before: ledger.config(),
         after: after.config(),
-        inbox: [0; 32],
+        inbox: after.inbox,
     };
     (ends, h.0)
 }
 
-/// A proven transaction: the leaf's ends, what it publishes, and the zero-knowledge proof.
+/// The leaf's hint streams for skipping the message (`first`, `second`) against `ledger`, and the ends it proves.
+pub fn skip_witness(ledger: &Ledger, first: &[u8], second: &[u8]) -> (Ends, Streams) {
+    let mut h = Hints::default();
+    h.push("sh_config", config_cells(ledger));
+    h.push("sh_kind", vec![F128::ZERO]);
+    for stream in [first, second] {
+        let chunks = stream.len().div_ceil(CHUNK);
+        h.push(
+            "sh_chunks",
+            vec![F128::from(primitives::field::g_pow(chunks))],
+        );
+        h.push("sh_length", vec![number(stream.len() as u64)]);
+        let mut padded = stream.to_vec();
+        padded.resize(chunks * CHUNK, 0);
+        for chunk in padded.chunks(CHUNK) {
+            h.push("sh_block", chunk.chunks(16).map(cell_of).collect());
+        }
+    }
+    let mut after = ledger.clone();
+    after.skip(first, second);
+    let ends = Ends {
+        before: ledger.config(),
+        after: after.config(),
+        inbox: after.inbox,
+    };
+    (ends, h.0)
+}
+
+/// A proven leaf: its ends, the message it consumes (its two streams), and the zero-knowledge proof.
 #[derive(Clone, Debug)]
 pub struct ZkLeaf {
     pub domain: Word,
     pub ends: Ends,
-    pub published: Published,
+    pub first: Vec<u8>,
+    pub second: Vec<u8>,
     pub proof: Vec<u8>,
 }
 
@@ -145,7 +190,28 @@ pub fn prove(
     ZkLeaf {
         domain: *domain,
         ends,
-        published: tx.published(),
+        first: tx.published().message(),
+        second: Vec::new(),
+        proof,
+    }
+}
+
+/// Prove a skip of the message (`first`, `second`) against `ledger`, on the machine of `domain`. Any message skips:
+/// the leaf holds no secret.
+pub fn prove_skip(
+    ledger: &Ledger,
+    first: &[u8],
+    second: &[u8],
+    domain: &Word,
+    rng: &mut impl rand::CryptoRng,
+) -> ZkLeaf {
+    let (ends, streams) = skip_witness(ledger, first, second);
+    let proof = prove_streams(domain, &ends, streams, rng).expect("a skip proves");
+    ZkLeaf {
+        domain: *domain,
+        ends,
+        first: first.to_vec(),
+        second: second.to_vec(),
         proof,
     }
 }
@@ -177,9 +243,7 @@ pub fn prove_streams(
 pub enum Refused {
     /// The leaf is not against the ledger's configuration.
     Stale,
-    /// What it publishes does not apply to the ledger.
-    Published(shielded::Refusal),
-    /// What it publishes does not lead to the configuration it proves.
+    /// Neither applying nor skipping its message leads to the configuration it proves.
     Mismatch,
     /// The zero-knowledge proof does not verify.
     Proof,
@@ -191,15 +255,40 @@ impl ZkLeaf {
         lean_vm_core::cpu::public_input_bytes(&public_input(&self.domain, &self.ends))
     }
 
+    /// What the leaf's message publishes, if it is a transaction's message.
+    pub fn published(&self) -> Option<Published> {
+        Published::from_message(&self.first, &self.second)
+    }
+
+    /// The leaf as the hub's zero-knowledge lift takes it.
+    pub fn leaf_proof(&self) -> hub::LeafProof {
+        hub::LeafProof {
+            program: app().id(),
+            domain: self.domain,
+            ends: self.ends,
+            proof: self.proof.clone(),
+        }
+    }
+
     /// Check the leaf against `ledger` as an observer does, and apply it: the proof, natively; that it starts at the
-    /// ledger's configuration; that what it publishes applies and ends at the configuration it proves.
-    pub fn verify(&self, ledger: &mut Ledger) -> Result<(), Refused> {
+    /// ledger's configuration; that its message, applied or skipped, ends at the configuration it proves. Returns
+    /// whether it was applied.
+    pub fn verify(&self, ledger: &mut Ledger) -> Result<bool, Refused> {
         if self.ends.before != ledger.config() {
             return Err(Refused::Stale);
         }
-        let mut after = ledger.clone();
-        after.apply(&self.published).map_err(Refused::Published)?;
-        if after.config() != self.ends.after || self.ends.inbox != [0; 32] {
+        let mut applied = ledger.clone();
+        let applies = self.published().is_some_and(|p| applied.apply(&p).is_ok());
+        let mut skipped = ledger.clone();
+        skipped.skip(&self.first, &self.second);
+        let (after, was_applied) = if applies && applied.config() == self.ends.after {
+            (applied, true)
+        } else if skipped.config() == self.ends.after {
+            (skipped, false)
+        } else {
+            return Err(Refused::Mismatch);
+        };
+        if after.inbox != self.ends.inbox {
             return Err(Refused::Mismatch);
         }
         zk::execution::verify_execution(
@@ -209,7 +298,7 @@ impl ZkLeaf {
         )
         .map_err(|_| Refused::Proof)?;
         *ledger = after;
-        Ok(())
+        Ok(was_applied)
     }
 }
 

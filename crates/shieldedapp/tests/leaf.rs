@@ -109,7 +109,7 @@ fn an_observer_refuses_what_the_proof_does_not_show() {
     let leaf = prove(&ledger, &tx, &DOMAIN, &mut rng);
     // Other published data: the state it rebuilds is not the one proven.
     let mut forged = leaf.clone();
-    forged.published.commitments[1] = word(99);
+    forged.first[100] ^= 1;
     assert_eq!(forged.verify(&mut ledger.clone()), Err(Refused::Mismatch));
     // A changed proof.
     let mut tampered = leaf.clone();
@@ -187,6 +187,20 @@ fn the_leaf_refuses_invalid_transactions() {
     let mut again = honest;
     again.outputs = [note_for(&bob, 100, word(50)), note_for(&alice, 0, word(51))];
     refuses(&l2, &again, "a double spend");
+    // The honest transaction, claiming to have consumed another message than its own: the leaf hashes the data it
+    // publishes into the accumulator, so the claimed one is not what it reaches.
+    let (mut ends, streams) = witness_unchecked(&ledger, &honest);
+    let mut other = honest.published().message();
+    other[0] ^= 1;
+    let mut claimed = ledger.clone();
+    claimed.apply(&honest.published()).unwrap();
+    claimed.inbox = coins::accumulate(&ledger.inbox, &other, &[]);
+    ends.after = claimed.config();
+    ends.inbox = claimed.inbox;
+    assert!(
+        prove_streams(&DOMAIN, &ends, streams, &mut rng).is_err(),
+        "a transaction consumed another's message"
+    );
     // The honest one proves.
     let (ends, streams) = witness_unchecked(&ledger, &honest);
     assert!(prove_streams(&DOMAIN, &ends, streams, &mut rng).is_ok());

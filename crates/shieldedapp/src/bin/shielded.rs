@@ -2,7 +2,7 @@
 //! knowledge by its sender, and a chain log that an observer replays, verifying every proof.
 //!
 //! State lives in a directory (`SHIELDED_DIR`, default `./shielded-demo`): `chain` holds one transaction a line as
-//! an observer receives it (the ends, what it publishes, the proof), and `wallets/<name>` a wallet's spending key
+//! an observer receives it (the ends, the message it posted, the proof), and `wallets/<name>` a wallet's spending key
 //! and the notes it was given. Notes are handed to their owner's wallet file directly: there is no note encryption
 //! yet, so a recipient on another computer would be told the note out of band.
 //!
@@ -12,10 +12,10 @@
 //!     shielded balance <name>              the wallet's unspent notes
 //!     shielded chain                       what an observer sees, every proof verified
 //!     shielded respend <name>              try to spend the wallet's last spent note again
-//!     shielded lift [n]                    lift transaction n (the last by default) to a plain proof of its word
+//!     shielded lift [n]                    lift transaction n (the last by default) in the hub's join
 
 use rand::Rng;
-use shielded::{Ledger, MINT, Note, Published, Spend, SpendingKey, Transaction, Word, address};
+use shielded::{Ledger, MINT, Note, Spend, SpendingKey, Transaction, Word, address};
 use shieldedapp::{ZkLeaf, note_for, prove, prove_streams, witness_unchecked};
 use std::path::PathBuf;
 use std::time::Instant;
@@ -55,16 +55,25 @@ fn random_word() -> Word {
 
 // ---------------------------------------------------------------- the chain
 
+fn stream(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        "-".into()
+    } else {
+        hex(bytes)
+    }
+}
+
+fn unstream(text: &str) -> Vec<u8> {
+    if text == "-" { Vec::new() } else { unhex(text) }
+}
+
 fn encode(leaf: &ZkLeaf) -> String {
-    let p = &leaf.published;
     [
         hex(&leaf.ends.before),
         hex(&leaf.ends.after),
-        hex(&p.nullifiers[0]),
-        hex(&p.nullifiers[1]),
-        hex(&p.commitments[0]),
-        hex(&p.commitments[1]),
-        u8::from(p.mint).to_string(),
+        hex(&leaf.ends.inbox),
+        stream(&leaf.first),
+        stream(&leaf.second),
         hex(&leaf.proof),
     ]
     .join(" ")
@@ -77,14 +86,11 @@ fn decode(line: &str) -> ZkLeaf {
         ends: hub::Ends {
             before: word(f[0]),
             after: word(f[1]),
-            inbox: [0; 32],
+            inbox: word(f[2]),
         },
-        published: Published {
-            nullifiers: [word(f[2]), word(f[3])],
-            commitments: [word(f[4]), word(f[5])],
-            mint: f[6] == "1",
-        },
-        proof: unhex(f[7]),
+        first: unstream(f[3]),
+        second: unstream(f[4]),
+        proof: unhex(f[5]),
     }
 }
 
@@ -217,13 +223,14 @@ fn submit(ledger: &Ledger, tx: &Transaction, owners: [&mut Wallet; 2]) {
         leaf.proof.len() / 1000,
         verifying.as_secs_f64() * 1000.0
     );
+    let published = tx.published();
     println!(
-        "published: nullifiers {} {}, commitments {} {}, mint {}",
-        short(&leaf.published.nullifiers[0]),
-        short(&leaf.published.nullifiers[1]),
-        short(&leaf.published.commitments[0]),
-        short(&leaf.published.commitments[1]),
-        leaf.published.mint
+        "posted: nullifiers {} {}, commitments {} {}, mint {}",
+        short(&published.nullifiers[0]),
+        short(&published.nullifiers[1]),
+        short(&published.commitments[0]),
+        short(&published.commitments[1]),
+        published.mint
     );
 }
 
@@ -308,18 +315,24 @@ fn show_chain() {
     for (i, leaf) in chain().iter().enumerate() {
         let started = Instant::now();
         let verdict = leaf.verify(&mut ledger);
-        let p = &leaf.published;
-        println!(
-            "{i:>3}  {}  nf {} {}  cm {} {}  {} KB  {:?} in {:.0} ms",
-            if p.mint { "mint" } else { "    " },
-            short(&p.nullifiers[0]),
-            short(&p.nullifiers[1]),
-            short(&p.commitments[0]),
-            short(&p.commitments[1]),
-            leaf.proof.len() / 1000,
-            verdict.map(|_| "verified"),
-            started.elapsed().as_secs_f64() * 1000.0
-        );
+        let elapsed = started.elapsed().as_secs_f64() * 1000.0;
+        match leaf.published() {
+            Some(p) if verdict == Ok(true) => println!(
+                "{i:>3}  {}  nf {} {}  cm {} {}  {} KB  verified in {elapsed:.0} ms",
+                if p.mint { "mint" } else { "    " },
+                short(&p.nullifiers[0]),
+                short(&p.nullifiers[1]),
+                short(&p.commitments[0]),
+                short(&p.commitments[1]),
+                leaf.proof.len() / 1000,
+            ),
+            _ => println!(
+                "{i:>3}  skip  a message of {} bytes  {} KB  {:?} in {elapsed:.0} ms",
+                leaf.first.len() + leaf.second.len(),
+                leaf.proof.len() / 1000,
+                verdict.map(|_| "verified"),
+            ),
+        }
         // What the proofs announce in the clear: the same for every transaction.
         if i == 0 {
             let sizes: Vec<u64> = (0..8)
@@ -375,32 +388,40 @@ fn respend(name: &str) {
     }
 }
 
-/// Lift a transaction of the chain: the zero-knowledge lift verifies its proof in a program of its own, recomputes the
-/// app's id from the app's rows, and proves plainly that a valid proof of the app publishes the transaction's word.
+/// Lift a transaction of the chain in the hub's join: its zero-knowledge lift node verifies the transaction's proof,
+/// recomputes the app's id from the app's rows, and proves plainly that a valid proof of the app publishes the
+/// transaction's word. The node is what a settlement's root is built from.
 fn lift(n: Option<usize>) {
     let chain = chain();
     let n = n.unwrap_or(chain.len().checked_sub(1).expect("a transaction to lift"));
     let leaf = chain
         .get(n)
         .unwrap_or_else(|| panic!("the chain has {} transactions", chain.len()));
-    let program = zklift::program();
+    let join = hub::unified_guest();
     println!(
-        "the zero-knowledge lift: {} instructions; it verifies transaction {n}'s proof and the app's rows",
-        program.code_len()
+        "the hub's join: {} instructions; its zero-knowledge lift verifies transaction {n}'s proof and the app's rows",
+        join.code_len()
     );
     let started = Instant::now();
-    let lifted = zklift::prove(shieldedapp::app(), &leaf.domain, &leaf.ends, &leaf.proof)
-        .expect("the transaction lifts");
+    let (node, _) =
+        hub::prove_zk_lift::<lean_vm_core::StableProver>(shieldedapp::app(), &leaf.leaf_proof(), 1)
+            .expect("the transaction lifts");
     let proving = started.elapsed();
     let started = Instant::now();
-    // The verifier's own statement: the app's id, the machine's domain, and the ends it read off the chain.
-    lifted
-        .verify_for(&shieldedapp::app().id(), &domain(), &leaf.ends)
-        .expect("the lift's proof verifies");
+    assert!(node.verify(), "the node verifies");
+    // What the node claims is the verifier's own statement: the app's id, the machine's domain, the ends.
+    assert_eq!(
+        node.claim,
+        hub::Claim::One {
+            program: shieldedapp::app().id(),
+            domain: domain(),
+            ends: leaf.ends
+        }
+    );
     println!(
         "lifted in {:.2} s to a plain proof of {} KB, verified in {:.0} ms",
         proving.as_secs_f64(),
-        lifted.proof.len() / 1000,
+        node.proof.len() / 1000,
         started.elapsed().as_secs_f64() * 1000.0
     );
     println!(
@@ -408,7 +429,7 @@ fn lift(n: Option<usize>) {
         short(&shieldedapp::app().id()),
         short(&leaf.ends.before),
         short(&leaf.ends.after),
-        short(&lifted.word)
+        short(&node.claim.word())
     );
 }
 

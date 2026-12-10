@@ -751,9 +751,9 @@ test-operator: wasm
 #
 # A machine of zero-knowledge transactions on this computer: wallets mint and
 # send notes, each transaction is proven by its sender with the zero-knowledge
-# prover, and the chain log is replayed with every proof verified. Nothing
-# touches a chain or the hub: settling these leaves needs a lift that runs the
-# zero-knowledge verifier, which is not built into the hub.
+# prover, and the chain log is replayed with every proof verified. The hub's
+# join lifts a transaction with its zero-knowledge lift node (`lift`); a
+# shielded machine settles on a chain beside the others (hubsettle).
 # ---------------------------------------------------------------------------
 
 SHIELDED_DIR ?= artifacts/shielded
@@ -766,7 +766,7 @@ shielded:
 
 # A tour from nothing: two wallets, two mints, two transfers, an attempt to
 # spend a spent note, the chain as an observer sees it, and the last
-# transaction lifted to a plain proof.
+# transaction lifted by the hub's join.
 .PHONY: shielded-tour
 shielded-tour:
 	@rm -rf $(SHIELDED_DIR)
@@ -784,7 +784,7 @@ shielded-tour:
 
 .PHONY: test-shielded
 test-shielded:
-	cargo test --release -p shielded -p shieldedapp -p zklift
+	cargo test --release -p shielded -p shieldedapp
 
 # ---------------------------------------------------------------------------
 # Global

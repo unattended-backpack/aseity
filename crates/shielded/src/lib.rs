@@ -28,12 +28,19 @@
 //! written there. The values balance: the two spent and [`MINT`] if the transaction mints, against the two made.
 //! A mint raises `supply` by [`MINT`], so mints are public; everything else a transaction knows is not.
 //!
-//! A transaction publishes its two nullifiers, its two commitments and whether it mints ([`Published`]), and its
-//! proof shows that the configuration they lead to is the one the published data rebuilds. A transaction is proven
+//! A transaction publishes its two nullifiers, its two commitments and whether it mints ([`Published`]), posted to
+//! the machine's inbox as one message ([`Published::message`]), and its proof shows that the configuration they lead
+//! to is the one the published data rebuilds and that the message it consumes is that data. A transaction is proven
 //! against one configuration, so transactions apply one at a time: a proof made against a state that has since
-//! moved is made again.
+//! moved is made again. Its message does not depend on the state, so it is posted first and proven when its turn
+//! comes.
+//!
+//! The configuration holds the inbox's accumulator: every message the machine has consumed. Anyone can post, so a
+//! message may be one no transaction stands behind; the machine skips it ([`Ledger::skip`]), moving the accumulator
+//! and nothing else. A skip needs no secret. An observer applies a message that applies and skips one that does not;
+//! a settled step that skipped a message that applies shows it in its configuration.
 
-use coins::{Tree, cell, hash};
+use coins::{Tree, accumulate, cell, hash};
 use std::collections::BTreeMap;
 
 pub use coins::{DEPTH, Word, ZERO};
@@ -157,6 +164,35 @@ pub struct Published {
     pub mint: bool,
 }
 
+/// The bytes of a transaction's message: two nullifiers, two commitments, a byte for the mint.
+pub const MESSAGE_BYTES: usize = 129;
+
+impl Published {
+    /// The message a transaction posts: its first stream (the nullifiers, the commitments, then a byte that is one
+    /// for a mint); its second stream is empty.
+    pub fn message(&self) -> Vec<u8> {
+        let mut bytes = Vec::with_capacity(MESSAGE_BYTES);
+        for word in self.nullifiers.iter().chain(&self.commitments) {
+            bytes.extend_from_slice(word);
+        }
+        bytes.push(self.mint.into());
+        bytes
+    }
+
+    /// What a posted message publishes, if it is a transaction's message.
+    pub fn from_message(first: &[u8], second: &[u8]) -> Option<Self> {
+        if first.len() != MESSAGE_BYTES || !second.is_empty() || first[128] > 1 {
+            return None;
+        }
+        let word = |i: usize| -> Word { first[32 * i..32 * i + 32].try_into().unwrap() };
+        Some(Self {
+            nullifiers: [word(0), word(1)],
+            commitments: [word(2), word(3)],
+            mint: first[128] == 1,
+        })
+    }
+}
+
 /// Why a transaction does not apply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
@@ -177,10 +213,21 @@ pub struct Ledger {
     pub count: u64,
     pub nullifiers: NullifierTree,
     pub supply: u64,
+    /// The inbox's accumulator over the messages consumed.
+    pub inbox: Word,
+}
+
+/// What consuming a message did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Consumed {
+    /// It was a transaction's message, and applied.
+    Applied(Published),
+    /// It was skipped: not a transaction's message, or one that does not apply.
+    Skipped,
 }
 
 impl Ledger {
-    /// The configuration's hash: the two roots, `count` and `supply`.
+    /// The configuration's hash: the two roots, `count`, `supply` and the inbox's accumulator.
     pub fn config(&self) -> Word {
         let (cm, nf) = (self.commitments.root(), self.nullifiers.root());
         hash_cells(&[
@@ -188,11 +235,30 @@ impl Ledger {
             &cell(self.count),
             &nf,
             &cell(self.supply),
+            &self.inbox,
             &cell(TAG_CONFIG),
         ])
     }
 
-    /// Apply what a transaction published, as an observer does. Changes nothing if it is refused.
+    /// Skip a message: the accumulator moves past it and nothing else changes.
+    pub fn skip(&mut self, first: &[u8], second: &[u8]) {
+        self.inbox = accumulate(&self.inbox, first, second);
+    }
+
+    /// Consume a posted message as an observer does: apply it if it is a transaction's message that applies, skip it
+    /// otherwise.
+    pub fn consume(&mut self, first: &[u8], second: &[u8]) -> Consumed {
+        if let Some(published) = Published::from_message(first, second) {
+            if self.apply(&published).is_ok() {
+                return Consumed::Applied(published);
+            }
+        }
+        self.skip(first, second);
+        Consumed::Skipped
+    }
+
+    /// Apply what a transaction published, its message consumed, as an observer does. Changes nothing if it is
+    /// refused.
     pub fn apply(&mut self, tx: &Published) -> Result<(), Refusal> {
         let keys = tx.nullifiers.map(|nf| nullifier_key(&nf));
         if keys[0] == keys[1] {
@@ -216,6 +282,7 @@ impl Ledger {
             self.count += 1;
         }
         self.supply = supply;
+        self.inbox = accumulate(&self.inbox, &tx.message(), &[]);
         Ok(())
     }
 }
@@ -396,5 +463,40 @@ mod tests {
             mint: false,
         };
         assert_eq!(fake.check(&ledger), Err(Invalid::NotInTree));
+    }
+
+    #[test]
+    fn a_message_is_consumed_or_skipped() {
+        let key = word(1);
+        let tx = Transaction {
+            spends: [Spend::dummy(key, word(20)), Spend::dummy(key, word(21))],
+            outputs: [
+                Note {
+                    owner: address(&key),
+                    value: MINT,
+                    rho: word(10),
+                },
+                Note {
+                    owner: address(&key),
+                    value: 0,
+                    rho: word(11),
+                },
+            ],
+            mint: true,
+        };
+        let published = tx.published();
+        let message = published.message();
+        assert_eq!(message.len(), MESSAGE_BYTES);
+        assert_eq!(Published::from_message(&message, &[]), Some(published));
+        assert_eq!(Published::from_message(&message, b"x"), None);
+        let mut ledger = Ledger::default();
+        assert_eq!(ledger.consume(&message, &[]), Consumed::Applied(published));
+        assert_eq!(ledger.inbox, accumulate(&[0; 32], &message, &[]));
+        // The same message again spends its nullifiers twice: skipped, the accumulator moved past it.
+        let before = ledger.clone();
+        assert_eq!(ledger.consume(&message, &[]), Consumed::Skipped);
+        assert_eq!((ledger.count, ledger.supply), (before.count, before.supply));
+        assert_eq!(ledger.inbox, accumulate(&before.inbox, &message, &[]));
+        assert_ne!(ledger.config(), before.config());
     }
 }

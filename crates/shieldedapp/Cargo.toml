@@ -9,7 +9,6 @@ description = "The shielded coins app as a program the hub lifts: its leaf, one 
 shielded = { path = "../shielded" }
 coins = { path = "../coins" }
 hub = { path = "../hub" }
-zklift = { path = "../zklift" }
 keccak256 = { path = "../../vendor/leanVM/crates/keccak256" }
 verifier = { path = "../../vendor/leanVM/crates/verifier" }
 zk = { path = "../../vendor/leanVM/crates/zk" }

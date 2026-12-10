@@ -241,6 +241,7 @@ checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
 name = "hub"
 version = "0.0.0"
 dependencies = [
+ "aggregation",
  "fiat_shamir_prover",
  "isa",
  "keccak256",
@@ -780,7 +781,6 @@ dependencies = [
  "stable_primitives",
  "verifier",
  "zk",
- "zklift",
 ]
 
 [[package]]
@@ -1364,24 +1364,6 @@ dependencies = [
  "isa",
  "keccak256",
  "verifier",
-]
-
-[[package]]
-name = "zklift"
-version = "0.0.0"
-dependencies = [
- "aggregation",
- "fiat_shamir_prover",
- "hub",
- "isa",
- "keccak256",
- "rand 0.9.5",
- "shielded",
- "shieldedapp",
- "stable_lean_vm_core",
- "stable_primitives",
- "verifier",
- "zkdsl_compiler",
 ]
 
 [[package]]

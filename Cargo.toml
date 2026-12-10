@@ -1,5 +1,5 @@
 # Our own crates. The vendored leanVM tree is its own workspace (vendor/leanVM/Cargo.toml) and is reached by path.
 [workspace]
-members = ["crates/coins", "crates/coinsapp", "crates/shielded", "crates/shieldedapp", "crates/zklift", "crates/hub", "crates/huboperator", "crates/hubsettle", "crates/machine", "crates/measure", "crates/operator", "crates/portgen", "crates/replica", "crates/replica-wasm", "crates/settle", "crates/tree"]
+members = ["crates/coins", "crates/coinsapp", "crates/shielded", "crates/shieldedapp", "crates/hub", "crates/huboperator", "crates/hubsettle", "crates/machine", "crates/measure", "crates/operator", "crates/portgen", "crates/replica", "crates/replica-wasm", "crates/settle", "crates/tree"]
 exclude = ["vendor"]
 resolver = "3"

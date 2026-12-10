@@ -1,7 +1,7 @@
 # The hub's node: zkDSL, appended to upstream's recursive verifier (vendor/leanVM/guests/lean_ethereum.py,
 # everything through `verify_sub`, and `aggregate_claims`). It holds no app: an app is a program of its own.
 #
-# One bytecode serves every node, in three kinds.
+# One bytecode serves every node, in four kinds.
 #
 # - A LIFT verifies one proof of an APP: another program, padded to this bytecode's size. Verifying a proof
 #   leaves one claim on the verified program's bytecode. For a child of this bytecode the claim is deferred and
@@ -9,6 +9,11 @@
 #   id, and evaluates them at the claim's point. The app published hash(id | statement | tag), so its transcript
 #   was seeded with the id of the rows evaluated here: its IV, which upstream derives from the bytecode, is a
 #   free hint.
+# - A ZERO-KNOWLEDGE LIFT is a lift of a zero-knowledge proof of an app: upstream's zero-knowledge verifier
+#   (guests/zk.py, `zk_verify_execution`) in place of `verify_sub`, and everything else the lift's. Its own proof
+#   is plain, as every node's is: all it reads of the leaf is a proof that hides the leaf's witness by itself.
+#   The two verifiers open their stacks by different tables, so the zero-knowledge one calls its own copy of the
+#   opening (`zh_` functions over `ZH_` tables, made when the guest is assembled).
 # - A CHAIN verifies up to MAX_RECURSIONS nodes OF THIS BYTECODE that are of one app and one machine and whose
 #   statements chain: each child starts where the one before it stopped.
 # - A BUNDLE verifies up to MAX_RECURSIONS nodes of this bytecode and publishes the list of their words, in
@@ -179,6 +184,35 @@ def hub_lift_node(word, defer_stmt):
     return
 
 
+def hub_zk_lift_node(word, defer_stmt):
+    # The app's page count in the exponent, its leaf's statement, and the IV its proof was made under.
+    lift = StackBuf(5)
+    hint_witness(lift, "lift_head")
+    assert log(lift[0]) < APP_PAGES_MAX + 1
+    pages = lift[0]
+    chunks = pages ** APP_PAGE_CHUNKS
+    image = HeapBuf(pages ** APP_PAGE_SPAN)
+    p_0, p_1 = app_identity(pages, chunks, image)
+    w_0, w_1 = hub_word(p_0, p_1, lift[1], lift[2])
+    fsiv = HeapBuf(2)
+    fsiv[1] = lift[3]
+    fsiv[GEN] = lift[4]
+    pib = HeapBuf(2)
+    pib[1] = w_0
+    pib[GEN] = w_1
+    claim = HeapBuf(const(BYTECODE_VARS + 1))
+    zk_verify_execution(fsiv, pib, claim)
+    app_evaluate(pages, image, claim)
+    # As the plain lift: nothing of this bytecode to batch, the bytecode deferred at the all-zeros point.
+    leaf_value = hint_witness("leaf_defer")
+    for k in unroll(0, BYTECODE_VARS):
+        defer_stmt[GEN ** k] = 0
+    defer_stmt[GEN ** DEFER_STMT_BC_VALUE] = leaf_value
+    word[1] = w_0
+    word[GEN] = w_1
+    return
+
+
 def hub_chain(n_children_g, iv_0, iv_1, word, defer_stmt):
     # Every HeapBuf's size is computed before the first call (zkDSL.md, where a buffer is reserved).
     child_pi_size = n_children_g * n_children_g
@@ -271,6 +305,8 @@ def main():
     defer_stmt = HeapBuf(DEFER_STMT_CELLS)
     if head[0] == 1:
         hub_lift_node(word, defer_stmt)
+    elif head[0] == GEN ** 3:
+        hub_zk_lift_node(word, defer_stmt)
     else:
         hub_join(head[0], head[1], head[2], head[3], word, defer_stmt)
     pi_0, pi_1 = hub_digest(head[2], head[3], word[GEN ** 0], word[GEN ** 1], defer_stmt)
