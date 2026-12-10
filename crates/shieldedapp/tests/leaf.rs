@@ -5,8 +5,8 @@
 use rand::{SeedableRng, rngs::StdRng};
 use shielded::{Ledger, MINT, Note, Spend, Transaction, Word, ZERO};
 use shieldedapp::{
-    Message, Refused, TxProof, app, leaf_streams, note_for, proof_streams, prove_claim, prove_leaf, prove_transaction,
-    to_witness,
+    Message, Refused, TxProof, app, leaf_streams, output_for, proof_streams, prove_claim, prove_leaf,
+    prove_transaction, to_witness,
 };
 
 const DOMAIN: Word = [7; 32];
@@ -17,23 +17,32 @@ fn word(n: u8) -> Word {
 
 /// A mint of [`MINT`] to `key`, anchored to the ledger's newest root: dummies spent, the minted note and a zero note
 /// made.
-fn mint(ledger: &Ledger, key: Word, rho: u8) -> Transaction {
-    Transaction {
-        anchor: ledger.root(),
-        spends: [Spend::dummy(key, word(rho + 1)), Spend::dummy(key, word(rho + 2))],
-        outputs: [note_for(&key, MINT, word(rho)), note_for(&key, 0, word(rho + 3))],
-        mint: true,
-    }
+fn mint(ledger: &Ledger, key: Word, seed: u8) -> Transaction {
+    Transaction::new(
+        ledger.root(),
+        [Spend::dummy(key, word(seed + 1)), Spend::dummy(key, word(seed + 2))],
+        [output_for(&key, MINT, word(seed)), output_for(&key, 0, word(seed + 3))],
+        true,
+        sealed(seed),
+    )
 }
 
 /// `from` sends all of `held`, in `slot`, to `to`, anchored to the ledger's newest root.
-fn send(ledger: &Ledger, held: Note, slot: u32, from: Word, to: Word, rho: u8) -> Transaction {
-    Transaction {
-        anchor: ledger.root(),
-        spends: [Spend::at(held, from, slot, &ledger.commitments), Spend::dummy(from, word(rho + 1))],
-        outputs: [note_for(&to, held.value, word(rho)), note_for(&from, 0, word(rho + 2))],
-        mint: false,
-    }
+fn send(ledger: &Ledger, held: Note, slot: u32, from: Word, to: Word, seed: u8) -> Transaction {
+    Transaction::new(
+        ledger.root(),
+        [Spend::at(held, from, slot, &ledger.commitments), Spend::dummy(from, word(seed + 1))],
+        [output_for(&to, held.value, word(seed)), output_for(&from, 0, word(seed + 2))],
+        false,
+        sealed(seed),
+    )
+}
+
+/// Note ciphertexts: bytes the proof binds and does not read.
+fn sealed(seed: u8) -> [shielded::Ciphertext; 2] {
+    let mut c = [[seed; shielded::NOTE_CIPHERTEXT]; 2];
+    c[1][0] ^= 0xa5;
+    c
 }
 
 fn proven(tx: &Transaction, seed: u64) -> TxProof {
@@ -93,13 +102,15 @@ fn alice_to_bob_to_carol() {
 fn transactions_proven_on_one_anchor_apply_in_turn() {
     let (alice, bob) = (word(1), word(2));
     let mut ledger = Ledger::default();
+    let mut minted = Vec::new();
     for (key, rho, seed) in [(alice, 10, 1), (bob, 14, 2)] {
         let tx = mint(&ledger, key, rho);
         apply(&mut ledger, &proven(&tx, seed));
+        minted.push(tx.outputs[0]);
     }
     // Both proven before either applies, against the same root.
-    let from_alice = proven(&send(&ledger, note_for(&alice, MINT, word(10)), 0, alice, bob, 20), 3);
-    let from_bob = proven(&send(&ledger, note_for(&bob, MINT, word(14)), 2, bob, alice, 30), 4);
+    let from_alice = proven(&send(&ledger, minted[0], 0, alice, bob, 20), 3);
+    let from_bob = proven(&send(&ledger, minted[1], 2, bob, alice, 30), 4);
     apply(&mut ledger, &from_alice);
     apply(&mut ledger, &from_bob);
     // Neither applies twice.
@@ -174,13 +185,14 @@ fn a_transaction_that_lies_is_refused() {
     let mut rng = StdRng::seed_from_u64(9);
     let claim_of = |tx: &Transaction| tx.published().claim(&DOMAIN);
     // A note of value under no anchor.
-    let forged = note_for(&bob, 50, word(40));
-    let fake = Transaction {
-        anchor: ledger.root(),
-        spends: [Spend::at(forged, bob, 0, &ledger.commitments), Spend::dummy(bob, word(41))],
-        outputs: [forged, note_for(&bob, 0, word(42))],
-        mint: false,
-    };
+    let forged = Note { owner: shielded::address(&bob), value: 50, rho: word(40), rcm: word(40) };
+    let fake = Transaction::new(
+        ledger.root(),
+        [Spend::at(forged, bob, 0, &ledger.commitments), Spend::dummy(bob, word(41))],
+        [output_for(&bob, 50, word(40)), output_for(&bob, 0, word(42))],
+        false,
+        sealed(40),
+    );
     let why = prove_claim(&DOMAIN, &claim_of(&fake), proof_streams(&fake), &mut rng).unwrap_err().to_string();
     assert!(why.contains("sh_spend"), "{why}");
     // Another key's note.
@@ -194,13 +206,31 @@ fn a_transaction_that_lies_is_refused() {
     assert!(prove_claim(&DOMAIN, &claim_of(&theft), proof_streams(&theft), &mut rng).is_err());
     // More out than in.
     let mut greedy = send(&ledger, minted.outputs[0], 0, alice, bob, 45);
-    greedy.outputs[1] = note_for(&alice, 1, word(46));
+    greedy.outputs[1].value = 1;
     let why = prove_claim(&DOMAIN, &claim_of(&greedy), proof_streams(&greedy), &mut rng).unwrap_err().to_string();
     assert!(why.contains("app_proof"), "{why}");
     // A proof that claims other data than the transaction publishes.
     let honest = send(&ledger, minted.outputs[0], 0, alice, bob, 47);
     assert!(prove_claim(&DOMAIN, &claim_of(&greedy), proof_streams(&honest), &mut rng).is_err());
+    // Faerie gold: a note made with a rho of the maker's choosing commits to what no proof can make.
+    let mut gold = honest;
+    gold.outputs[0].rho = word(48);
+    assert!(prove_claim(&DOMAIN, &claim_of(&gold), proof_streams(&gold), &mut rng).is_err());
     let _ = Refused::Stale;
+}
+
+#[test]
+fn a_proof_does_not_follow_its_ciphertexts_elsewhere() {
+    let proof = proven(&mint(&Ledger::default(), word(1), 10), 11);
+    // Another ciphertext beside the same proof: the claim it would need is not the one proven.
+    let mut swapped = proof.clone();
+    swapped.published.ciphertexts[0][700] ^= 1;
+    assert!(!swapped.verify());
+    swapped.proof.claim = swapped.published.claim(&DOMAIN);
+    assert!(!swapped.verify());
+    // The leaf of the swapped message names that other claim, which the proof does not make.
+    let (leaf, _) = prove_leaf(&Ledger::default(), &Message::Witnessed(swapped.published), &DOMAIN).unwrap();
+    assert_ne!(leaf.proof.claim, Some(proof.proof.claim));
 }
 
 /// Apply published data through a leaf, with no transaction's proof: a leaf applies whatever words it is given.

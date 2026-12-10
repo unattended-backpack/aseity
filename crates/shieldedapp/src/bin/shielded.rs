@@ -18,7 +18,7 @@
 
 use rand::Rng;
 use shielded::{Ledger, MINT, Note, Published, Spend, SpendingKey, Transaction, Word, address};
-use shieldedapp::{Leaf, Message, TxProof, app, leaf_streams, note_for, prove_leaf, prove_transaction, to_witness};
+use shieldedapp::{Leaf, Message, TxProof, app, leaf_streams, output_for, prove_leaf, prove_transaction, to_witness};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -166,8 +166,9 @@ impl Wallet {
                     owner: address(&key),
                     value: f[0].parse().unwrap(),
                     rho: word(f[1]),
+                    rcm: word(f[2]),
                 };
-                (note, f[2].parse().unwrap())
+                (note, f[3].parse().unwrap())
             })
             .collect();
         Self {
@@ -180,7 +181,7 @@ impl Wallet {
     fn save(&self) {
         let mut text = format!("{}\n", hex(&self.key));
         for (note, slot) in &self.notes {
-            text += &format!("{} {} {}\n", note.value, hex(&note.rho), slot);
+            text += &format!("{} {} {} {}\n", note.value, hex(&note.rho), hex(&note.rcm), slot);
         }
         std::fs::write(Self::path(&self.name), text).expect("write the wallet");
     }
@@ -196,6 +197,16 @@ impl Wallet {
 }
 
 // ---------------------------------------------------------------- commands
+
+/// Note ciphertexts for this demo, which hands each note to its wallet directly: random bytes, as long as real ones
+/// (`crates/shieldedwallet` encrypts).
+fn sealed() -> [shielded::Ciphertext; 2] {
+    let mut ciphertexts = [[0; shielded::NOTE_CIPHERTEXT]; 2];
+    for c in &mut ciphertexts {
+        rand::Rng::fill(&mut rand::rng(), &mut c[..]);
+    }
+    ciphertexts
+}
 
 /// Prove `tx` as its sender, apply it in a leaf as anyone may, verify both as an observer would, append it, and
 /// hand its two notes to their wallets.
@@ -245,16 +256,16 @@ fn key(name: &str) {
 fn mint(name: &str) {
     let ledger = replay();
     let mut wallet = Wallet::load(name);
-    let minted = note_for(&wallet.key, MINT, random_word());
-    let tx = Transaction {
-        anchor: ledger.root(),
-        spends: [
+    let tx = Transaction::new(
+        ledger.root(),
+        [
             Spend::dummy(random_word(), random_word()),
             Spend::dummy(random_word(), random_word()),
         ],
-        outputs: [minted, note_for(&random_word(), 0, random_word())],
-        mint: true,
-    };
+        [output_for(&wallet.key, MINT, random_word()), output_for(&random_word(), 0, random_word())],
+        true,
+        sealed(),
+    );
     let mut nobody = Wallet {
         name: String::new(),
         key: [0; 32],
@@ -282,15 +293,16 @@ fn send(from: &str, to: &str, amount: u32) {
     let second = spends
         .next()
         .unwrap_or_else(|| Spend::dummy(random_word(), random_word()));
-    let tx = Transaction {
-        anchor: ledger.root(),
-        spends: [first, second],
-        outputs: [
-            note_for(&recipient.key, amount, random_word()),
-            note_for(&sender.key, have - amount, random_word()),
+    let tx = Transaction::new(
+        ledger.root(),
+        [first, second],
+        [
+            output_for(&recipient.key, amount, random_word()),
+            output_for(&sender.key, have - amount, random_word()),
         ],
-        mint: false,
-    };
+        false,
+        sealed(),
+    );
     println!(
         "{from} sends {amount} to {to}, {} back as change",
         have - amount
@@ -364,12 +376,13 @@ fn respend(name: &str) {
         .copied()
         .collect();
     let &(note, slot) = spent.last().expect("a spent note");
-    let tx = Transaction {
-        anchor: ledger.root(),
-        spends: [wallet.spend(note, slot, &ledger), Spend::dummy(random_word(), random_word())],
-        outputs: [note_for(&wallet.key, note.value, random_word()), note_for(&wallet.key, 0, random_word())],
-        mint: false,
-    };
+    let tx = Transaction::new(
+        ledger.root(),
+        [wallet.spend(note, slot, &ledger), Spend::dummy(random_word(), random_word())],
+        [output_for(&wallet.key, note.value, random_word()), output_for(&wallet.key, 0, random_word())],
+        false,
+        sealed(),
+    );
     println!("{name} tries to spend its note of {} at slot {slot} again", note.value);
     // The transaction itself is valid: its proof can be made, for the note was in the tree.
     let proof = prove_transaction(&tx, &domain(), &mut rand::rng()).expect("its proof is made");

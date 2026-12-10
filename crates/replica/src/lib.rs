@@ -1135,11 +1135,13 @@ impl Replica {
             }
             Body::Shielded(body) => {
                 let m = body.messages.get(k)?;
-                // A transaction's whole published data: what a wallet rebuilds the machine from.
+                // A transaction's whole published data: what a wallet rebuilds the machine from, and the note
+                // ciphertexts it scans for its own notes.
                 let transaction = m.published.map(|p| {
                     json!({
                         "anchor": hex(&p.anchor), "nullifiers": [hex(&p.nullifiers[0]), hex(&p.nullifiers[1])],
                         "commitments": [hex(&p.commitments[0]), hex(&p.commitments[1])], "mint": p.mint,
+                        "ciphertexts": [hex(&p.ciphertexts[0]), hex(&p.ciphertexts[1])],
                     })
                 });
                 let mut out = Self::taken_json(&m.taken);

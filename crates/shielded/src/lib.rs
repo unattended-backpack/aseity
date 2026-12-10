@@ -9,9 +9,24 @@
 //! # Keys and notes
 //!
 //! A spending key is 32 secret bytes; its address is `keccak256(key | "shld/key")`. A note is an address, a value
-//! below 2^32 and 32 bytes `rho` its maker chooses at random. Its commitment is
-//! `keccak256(address | value | rho | "shld/not")` and its nullifier `keccak256(key | rho | "shld/nul")`, which
-//! only the key's holder can compute. Numbers and tags are cells: sixteen bytes, little-endian.
+//! below 2^32, 32 bytes `rho` that make its nullifier unique, and 32 bytes `rcm` its maker chooses at random, which
+//! hide what the commitment commits to. Its commitment is `keccak256(address | value | rho | rcm | "shld/not")` and
+//! its nullifier `keccak256(key | rho | "shld/nul")`, which only the key's holder can compute. Numbers and tags are
+//! cells: sixteen bytes, little-endian.
+//!
+//! A note's `rho` is no one's choice: the transaction that makes it derives it from the nullifiers it publishes,
+//! `keccak256(nullifier 0 | nullifier 1 | index | "shld/rho")` ([`output_rho`]). Nullifiers are never applied twice,
+//! so no two notes share a `rho`, and no two notes of one owner share a nullifier: a payer cannot hand a payee two
+//! notes of which only one can be spent. The `rho` of a note is public (anyone can compute it from the
+//! transaction), so the commitment's secrecy rests on `rcm`.
+//!
+//! # Note ciphertexts
+//!
+//! Each note made travels encrypted to its owner beside the transaction, [`NOTE_CIPHERTEXT`] bytes of it: an ML-KEM
+//! encapsulation to the owner's encryption key, then the note's value and `rcm` under the key it encapsulates
+//! (`crates/shieldedwallet`). The ciphertexts are part of the transaction's message, and its proof claims them
+//! with the rest, so no one can swap them between the payer and the chain. What a ciphertext holds is the payer's
+//! affair: the proof does not show that it decrypts to the note, as Zcash's does not.
 //!
 //! # State
 //!
@@ -80,6 +95,13 @@ pub const TAG_NULLIFIER: u64 = u64::from_le_bytes(*b"shld/nul");
 pub const TAG_NF_LEAF: u64 = u64::from_le_bytes(*b"shld/nfl");
 pub const TAG_CONFIG: u64 = u64::from_le_bytes(*b"shld/cfg");
 pub const TAG_CLAIM: u64 = u64::from_le_bytes(*b"shld/clm");
+pub const TAG_RHO: u64 = u64::from_le_bytes(*b"shld/rho");
+
+/// The bytes of a note's ciphertext: an ML-KEM-768 encapsulation (1088 bytes), then the note's value as a cell and
+/// its `rcm`, encrypted (48 bytes), then a tag (16 bytes).
+pub const NOTE_CIPHERTEXT: usize = 1152;
+/// A note's ciphertext.
+pub type Ciphertext = [u8; NOTE_CIPHERTEXT];
 
 /// A spending key: 32 secret bytes.
 pub type SpendingKey = Word;
@@ -101,6 +123,7 @@ pub struct Note {
     pub owner: Address,
     pub value: u32,
     pub rho: Word,
+    pub rcm: Word,
 }
 
 impl Note {
@@ -109,6 +132,7 @@ impl Note {
             &self.owner,
             &cell(self.value.into()),
             &self.rho,
+            &self.rcm,
             &cell(TAG_NOTE),
         ])
     }
@@ -117,6 +141,11 @@ impl Note {
     pub fn nullifier(&self, key: &SpendingKey) -> Word {
         hash_cells(&[key, &self.rho, &cell(TAG_NULLIFIER)])
     }
+}
+
+/// The `rho` of note `index` (0 or 1) that a transaction publishing `nullifiers` makes.
+pub fn output_rho(nullifiers: &[Word; 2], index: u64) -> Word {
+    hash_cells(&[&nullifiers[0], &nullifiers[1], &cell(index), &cell(TAG_RHO)])
 }
 
 /// A nullifier's place in the list's order: its first sixteen bytes as a number (little-endian), then its last.
@@ -236,14 +265,19 @@ pub struct Published {
     pub nullifiers: [Word; 2],
     pub commitments: [Word; 2],
     pub mint: bool,
+    /// The notes made, each encrypted to its owner.
+    pub ciphertexts: [Ciphertext; 2],
 }
 
-/// The bytes of a transaction's message: the anchor, two nullifiers, two commitments, a byte for the mint.
-pub const MESSAGE_BYTES: usize = 161;
+/// Where a transaction's message holds the note ciphertexts: after the anchor, two nullifiers, two commitments and
+/// a cell for the mint.
+pub const CIPHERTEXTS_AT: usize = 176;
+/// The bytes of a transaction's message.
+pub const MESSAGE_BYTES: usize = CIPHERTEXTS_AT + 2 * NOTE_CIPHERTEXT;
 
 impl Published {
     /// The first stream of the witnessed message a transaction travels as: the anchor, the nullifiers, the
-    /// commitments, then a byte that is one for a mint.
+    /// commitments, a cell that is one for a mint, then the two note ciphertexts.
     pub fn message(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(MESSAGE_BYTES);
         for word in [&self.anchor]
@@ -253,21 +287,32 @@ impl Published {
         {
             bytes.extend_from_slice(word);
         }
-        bytes.push(self.mint.into());
+        bytes.extend_from_slice(&cell(self.mint.into()));
+        for ciphertext in &self.ciphertexts {
+            bytes.extend_from_slice(ciphertext);
+        }
         bytes
     }
 
     /// What a witnessed message's first stream publishes, if it is a transaction's.
     pub fn from_message(first: &[u8]) -> Option<Self> {
-        if first.len() != MESSAGE_BYTES || first[160] > 1 {
+        if first.len() != MESSAGE_BYTES
+            || first[160] > 1
+            || first[161..CIPHERTEXTS_AT].iter().any(|b| *b != 0)
+        {
             return None;
         }
         let word = |i: usize| -> Word { first[32 * i..32 * i + 32].try_into().unwrap() };
+        let ciphertext = |i: usize| -> Ciphertext {
+            let at = CIPHERTEXTS_AT + i * NOTE_CIPHERTEXT;
+            first[at..at + NOTE_CIPHERTEXT].try_into().unwrap()
+        };
         Some(Self {
             anchor: word(0),
             nullifiers: [word(1), word(2)],
             commitments: [word(3), word(4)],
             mint: first[160] == 1,
+            ciphertexts: [ciphertext(0), ciphertext(1)],
         })
     }
 
@@ -276,24 +321,11 @@ impl Published {
         witnessed_commitment(&self.message())
     }
 
-    /// The claim the transaction's proof makes on the machine of `domain`: the hash of the domain, the anchor, the
-    /// nullifiers, the commitments, the mint and a tag. The domain in it keeps a proof to its one machine.
+    /// The claim the transaction's proof makes on the machine of `domain`: the hash of the domain, the digest of the
+    /// whole message (as the inbox digests a stream, [`coins::flat`]) and a tag. The domain keeps a proof to its one
+    /// machine; the message's digest binds every byte of it, the note ciphertexts among them.
     pub fn claim(&self, domain: &Word) -> Word {
-        let words = [
-            domain,
-            &self.anchor,
-            &self.nullifiers[0],
-            &self.nullifiers[1],
-        ];
-        let mut bytes: Vec<u8> = words
-            .into_iter()
-            .chain(&self.commitments)
-            .flatten()
-            .copied()
-            .collect();
-        bytes.extend_from_slice(&cell(self.mint.into()));
-        bytes.extend_from_slice(&cell(TAG_CLAIM));
-        keccak256::hash(&bytes)
+        hash_cells(&[domain, &coins::flat(&self.message()), &cell(TAG_CLAIM)])
     }
 }
 
@@ -454,12 +486,21 @@ impl Spend {
                 owner: address(&key),
                 value: 0,
                 rho,
+                rcm: ZERO,
             },
             key,
             slot: 0,
             path: [ZERO; DEPTH],
         }
     }
+}
+
+/// A note to be made, as its maker chooses it: its `rho` is the transaction's to derive.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Output {
+    pub owner: Address,
+    pub value: u32,
+    pub rcm: Word,
 }
 
 /// A transaction as its maker knows it.
@@ -469,6 +510,7 @@ pub struct Transaction {
     pub spends: [Spend; 2],
     pub outputs: [Note; 2],
     pub mint: bool,
+    pub ciphertexts: [Ciphertext; 2],
 }
 
 /// Why a transaction cannot be made.
@@ -480,6 +522,8 @@ pub enum Invalid {
     NotOwner,
     /// The values do not balance.
     Unbalanced,
+    /// A note made has another `rho` than the transaction derives.
+    Rho,
 }
 
 /// The root a leaf and its siblings climb to.
@@ -496,13 +540,47 @@ pub fn climb(leaf: &Word, slot: u32, path: &[Word; DEPTH]) -> Word {
 }
 
 impl Transaction {
+    /// The transaction spending `spends` and making `outputs`, each note made with the `rho` it derives.
+    pub fn new(
+        anchor: Word,
+        spends: [Spend; 2],
+        outputs: [Output; 2],
+        mint: bool,
+        ciphertexts: [Ciphertext; 2],
+    ) -> Self {
+        let nullifiers = spends.map(|s| s.note.nullifier(&s.key));
+        let mut index = 0;
+        let outputs = outputs.map(|o| {
+            index += 1;
+            Note {
+                owner: o.owner,
+                value: o.value,
+                rho: output_rho(&nullifiers, index - 1),
+                rcm: o.rcm,
+            }
+        });
+        Self {
+            anchor,
+            spends,
+            outputs,
+            mint,
+            ciphertexts,
+        }
+    }
+
+    /// The nullifiers it publishes.
+    pub fn nullifiers(&self) -> [Word; 2] {
+        self.spends.map(|s| s.note.nullifier(&s.key))
+    }
+
     /// What it publishes.
     pub fn published(&self) -> Published {
         Published {
             anchor: self.anchor,
-            nullifiers: self.spends.map(|s| s.note.nullifier(&s.key)),
+            nullifiers: self.nullifiers(),
             commitments: self.outputs.map(|n| n.commitment()),
             mint: self.mint,
+            ciphertexts: self.ciphertexts,
         }
     }
 
@@ -522,6 +600,10 @@ impl Transaction {
         let spent: u64 = self.spends.iter().map(|s| value(&s.note)).sum::<u64>() + mint;
         if spent != self.outputs.iter().map(value).sum::<u64>() {
             return Err(Invalid::Unbalanced);
+        }
+        let nullifiers = self.nullifiers();
+        if (0..2).any(|j| self.outputs[j].rho != output_rho(&nullifiers, j as u64)) {
+            return Err(Invalid::Rho);
         }
         Ok(())
     }
@@ -592,25 +674,30 @@ mod tests {
         [n; 32]
     }
 
-    fn note(key: &SpendingKey, value: u32, rho: u8) -> Note {
-        Note {
+    fn output(key: &SpendingKey, value: u32, seed: u8) -> Output {
+        Output {
             owner: address(key),
             value,
-            rho: word(rho),
+            rcm: word(seed),
         }
     }
 
+    fn ciphertexts(seed: u8) -> [Ciphertext; 2] {
+        [[seed; NOTE_CIPHERTEXT], [seed ^ 0xff; NOTE_CIPHERTEXT]]
+    }
+
     /// A mint of [`MINT`] to `key`, anchored to the ledger's newest root.
-    fn mint(ledger: &Ledger, key: SpendingKey, rho: u8) -> Transaction {
-        Transaction {
-            anchor: ledger.root(),
-            spends: [
-                Spend::dummy(key, word(rho + 100)),
-                Spend::dummy(key, word(rho + 101)),
+    fn mint(ledger: &Ledger, key: SpendingKey, seed: u8) -> Transaction {
+        Transaction::new(
+            ledger.root(),
+            [
+                Spend::dummy(key, word(seed + 100)),
+                Spend::dummy(key, word(seed + 101)),
             ],
-            outputs: [note(&key, MINT, rho), note(&key, 0, rho + 1)],
-            mint: true,
-        }
+            [output(&key, MINT, seed), output(&key, 0, seed + 1)],
+            true,
+            ciphertexts(seed),
+        )
     }
 
     /// `from` sends all of `held`, in `slot`, to `to`, anchored to the ledger's newest root.
@@ -620,17 +707,18 @@ mod tests {
         slot: u32,
         from: SpendingKey,
         to: SpendingKey,
-        rho: u8,
+        seed: u8,
     ) -> Transaction {
-        Transaction {
-            anchor: ledger.root(),
-            spends: [
+        Transaction::new(
+            ledger.root(),
+            [
                 Spend::at(held, from, slot, &ledger.commitments),
-                Spend::dummy(from, word(rho + 100)),
+                Spend::dummy(from, word(seed + 100)),
             ],
-            outputs: [note(&to, held.value, rho), note(&from, 0, rho + 1)],
-            mint: false,
-        }
+            [output(&to, held.value, seed), output(&from, 0, seed + 1)],
+            false,
+            ciphertexts(seed),
+        )
     }
 
     #[test]
@@ -659,16 +747,61 @@ mod tests {
             ..send(&ledger, to_carol.outputs[0], 4, carol, bob, 40)
         };
         assert_eq!(theft.check(), Err(Invalid::NotOwner));
-        let forged = note(&bob, 50, 50);
-        let fake = Transaction {
-            spends: [
+        let forged = Note {
+            owner: address(&bob),
+            value: 50,
+            rho: word(50),
+            rcm: word(50),
+        };
+        let fake = Transaction::new(
+            ledger.root(),
+            [
                 Spend::at(forged, bob, 1, &ledger.commitments),
                 Spend::dummy(bob, word(201)),
             ],
-            outputs: [forged, note(&bob, 0, 51)],
-            ..theft
-        };
+            [output(&bob, 50, 50), output(&bob, 0, 51)],
+            false,
+            ciphertexts(50),
+        );
         assert_eq!(fake.check(), Err(Invalid::NotInTree));
+    }
+
+    #[test]
+    fn a_payer_cannot_choose_a_notes_rho() {
+        // Faerie gold: two notes to Carol with one `rho` would share a nullifier, and only one could be spent.
+        let (alice, carol) = (word(1), word(3));
+        let mut ledger = Ledger::default();
+        let minted = mint(&ledger, alice, 10);
+        ledger.apply(&minted.published()).unwrap();
+        let honest = send(&ledger, minted.outputs[0], 0, alice, carol, 20);
+        honest.check().unwrap();
+        let mut gold = honest;
+        gold.outputs[0].rho = word(99);
+        assert_eq!(gold.check(), Err(Invalid::Rho));
+        // The two notes a transaction makes differ in `rho`, and so do two transactions' notes.
+        let other = send(&ledger, minted.outputs[0], 0, alice, carol, 30);
+        let rhos = [
+            honest.outputs[0].rho,
+            honest.outputs[1].rho,
+            other.outputs[0].rho,
+        ];
+        assert!(rhos[0] != rhos[1] && rhos[0] != rhos[2]);
+        // The value hides under `rcm`: the same note with another `rcm` commits otherwise.
+        let mut hidden = honest.outputs[0];
+        hidden.rcm = word(77);
+        assert_ne!(hidden.commitment(), honest.outputs[0].commitment());
+    }
+
+    #[test]
+    fn the_claim_binds_the_ciphertexts() {
+        let published = mint(&Ledger::default(), word(1), 10).published();
+        let mut swapped = published;
+        swapped.ciphertexts[1][500] ^= 1;
+        assert_ne!(published.claim(&word(7)), swapped.claim(&word(7)));
+        // The mint's cell holds the mint alone.
+        let mut bad = published.message();
+        bad[170] = 1;
+        assert_eq!(Published::from_message(&bad), None);
     }
 
     #[test]
@@ -680,8 +813,13 @@ mod tests {
         }
         // Both are made against the same root; the second applies after the first has moved the tree.
         let anchored = ledger.clone();
-        let from_alice = send(&anchored, note(&alice, MINT, 10), 0, alice, bob, 20);
-        let from_bob = send(&anchored, note(&bob, MINT, 12), 2, bob, alice, 30);
+        let (alices, bobs) = (mint(&Ledger::default(), alice, 10).outputs[0], {
+            let mut after = Ledger::default();
+            after.apply(&mint(&after, alice, 10).published()).unwrap();
+            mint(&after, bob, 12).outputs[0]
+        });
+        let from_alice = send(&anchored, alices, 0, alice, bob, 20);
+        let from_bob = send(&anchored, bobs, 2, bob, alice, 30);
         ledger.apply(&from_alice.published()).unwrap();
         ledger.apply(&from_bob.published()).unwrap();
         // An anchor however old still applies: thirty transactions later, Bob spends against the same root.
@@ -690,7 +828,7 @@ mod tests {
                 .apply(&mint(&ledger, word(9), 60 + 2 * i as u8).published())
                 .unwrap();
         }
-        let late = send(&anchored, note(&bob, 0, 20), 4, bob, alice, 140);
+        let late = send(&anchored, from_alice.outputs[1], 4, bob, alice, 140);
         let late = Transaction {
             spends: [Spend::dummy(bob, word(150)), late.spends[1]],
             ..late

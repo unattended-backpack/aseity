@@ -16,7 +16,7 @@ use hub::{App, ClaimProof, Ends, HubError, LeafProof, NodeProof};
 use isa::{Program, Stats};
 use lean_vm_core::StableProver;
 use primitives::field::F128;
-use shielded::{Ledger, Note, Published, Refusal, Transaction, address};
+use shielded::{Ledger, Published, Refusal, Transaction, address};
 use std::sync::OnceLock;
 
 const LEAF: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/guests/shielded.py"));
@@ -80,6 +80,11 @@ pub fn to_witness(streams: Streams) -> hub::Witness {
         .collect()
 }
 
+/// The note ciphertexts as the message's cells after its first eleven.
+fn ciphertext_cells(ciphertexts: &[shielded::Ciphertext; 2]) -> Vec<F128> {
+    ciphertexts.iter().flat_map(|c| c.chunks(16).map(cell_of)).collect()
+}
+
 /// The transaction's proof's hint streams, in the order its claim mode pops them.
 pub fn proof_streams(tx: &Transaction) -> Streams {
     let mut h = Hints::default();
@@ -88,15 +93,17 @@ pub fn proof_streams(tx: &Transaction) -> Streams {
     for s in &tx.spends {
         h.push("sh_key", word_cells(&s.key).to_vec());
         let [r0, r1] = word_cells(&s.note.rho);
-        h.push("sh_note", vec![number(s.note.value.into()), r0, r1]);
+        let [c0, c1] = word_cells(&s.note.rcm);
+        h.push("sh_note", vec![number(s.note.value.into()), r0, r1, c0, c1]);
         h.push("sh_slot", vec![number(s.slot.into())]);
         h.push("sh_cm_path", path_cells(&s.path));
     }
     for note in &tx.outputs {
         let [o0, o1] = word_cells(&note.owner);
-        let [r0, r1] = word_cells(&note.rho);
-        h.push("sh_out", vec![o0, o1, number(note.value.into()), r0, r1]);
+        let [c0, c1] = word_cells(&note.rcm);
+        h.push("sh_out", vec![o0, o1, number(note.value.into()), c0, c1]);
     }
+    h.push("sh_ct", ciphertext_cells(&tx.ciphertexts));
     h.0
 }
 
@@ -236,6 +243,7 @@ pub fn leaf_streams(ledger: &Ledger, message: &Message) -> Streams {
                 .collect();
             cells.push(number(published.mint.into()));
             h.push("sh_message", cells);
+            h.push("sh_ct", ciphertext_cells(&published.ciphertexts));
             // Where they cannot be had (an anchor never a root, a spent nullifier), what is told is the nearest, and
             // the leaf's assertion is what refuses.
             let [first, _] = word_cells(&published.anchor);
@@ -337,9 +345,9 @@ pub fn lift(leaf: &Leaf, tx: Option<&TxProof>, log_inv_rate: usize) -> Result<(N
     }
 }
 
-/// A note for `key`'s holder.
-pub fn note_for(key: &shielded::SpendingKey, value: u32, rho: Word) -> Note {
-    Note { owner: address(key), value, rho }
+/// A note to make for `key`'s holder, its commitment hidden by `rcm`.
+pub fn output_for(key: &shielded::SpendingKey, value: u32, rcm: Word) -> shielded::Output {
+    shielded::Output { owner: address(key), value, rcm }
 }
 
 /// The scalars a word is as a public input, for tests.

@@ -331,23 +331,28 @@ fn main() {
     // when the payment is applied.
     let mut rng = rand::rng();
     let (carol, dave) = (shielded::address(&CAROL), shielded::address(&DAVE));
-    let note = |owner: [u8; 32], value: u32, rho: u8| shielded::Note { owner, value, rho: [rho; 32] };
-    let mint = Transaction {
-        anchor: vault.root(),
-        spends: [Spend::dummy(CAROL, [1; 32]), Spend::dummy(CAROL, [2; 32])],
-        outputs: [note(carol, shielded::MINT, 3), note(carol, 0, 4)],
-        mint: true,
-    };
+    // Each note made is hidden by an `rcm` of its own; its ciphertext here is bytes no one reads, as long as a real
+    // one (the session encrypts nothing).
+    let output = |owner: [u8; 32], value: u32, rcm: u8| shielded::Output { owner, value, rcm: [rcm; 32] };
+    let sealed = |seed: u8| [[seed; shielded::NOTE_CIPHERTEXT], [seed ^ 0xff; shielded::NOTE_CIPHERTEXT]];
+    let mint = Transaction::new(
+        vault.root(),
+        [Spend::dummy(CAROL, [1; 32]), Spend::dummy(CAROL, [2; 32])],
+        [output(carol, shielded::MINT, 3), output(carol, 0, 4)],
+        true,
+        sealed(3),
+    );
     let mint_proof = shieldedapp::prove_transaction(&mint, &domains[4], &mut rng).expect("a valid mint");
     let mut minted = vault.clone();
     minted.apply(&mint_proof.published).expect("the mint applies");
     let slot = vault.count as u32;
-    let pay_dave = Transaction {
-        anchor: minted.root(),
-        spends: [Spend::at(mint.outputs[0], CAROL, slot, &minted.commitments), Spend::dummy(CAROL, [5; 32])],
-        outputs: [note(dave, 60, 6), note(carol, 40, 7)],
-        mint: false,
-    };
+    let pay_dave = Transaction::new(
+        minted.root(),
+        [Spend::at(mint.outputs[0], CAROL, slot, &minted.commitments), Spend::dummy(CAROL, [5; 32])],
+        [output(dave, 60, 6), output(carol, 40, 7)],
+        false,
+        sealed(6),
+    );
     let pay_proof = shieldedapp::prove_transaction(&pay_dave, &domains[4], &mut rng).expect("a valid payment");
     let fours: Vec<(Shielded, Option<TxProof>)> = [mint_proof, pay_proof]
         .into_iter()

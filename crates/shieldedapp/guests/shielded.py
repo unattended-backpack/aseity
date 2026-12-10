@@ -3,8 +3,10 @@
 # PROOF MODE (`app_proof`) is a transaction, proven in zero knowledge by its maker, who alone holds its secrets: the
 # spending keys, the notes, their slots and paths. It shows that each spent note is under the anchor it names (or
 # has value zero, a dummy), is its key's, and has the nullifier published; that the notes made have the commitments
-# published; and that the values balance. It claims the hash of the machine's domain and the published data. It
-# reads no state but the anchor, so it is made once, whatever the machine does meanwhile.
+# published, each with the rho derived from the two nullifiers and its index, never one the maker picks; and that
+# the values balance. It claims the hash of the machine's domain and the digest of the whole message, the note
+# ciphertexts (hinted, and otherwise unconstrained) among it. It reads no state but the anchor, so it is made once,
+# whatever the machine does meanwhile.
 #
 # A transaction branches on nothing: every check is an assertion or a product that vanishes, every loop has a fixed
 # count, so every transaction runs the same instructions and announces the same sizes. A spend of a dummy climbs the
@@ -13,8 +15,8 @@
 #
 # LEAF MODE (`app_leaf`) is anyone's to prove: it consumes one message of the machine's inbox, and holds no secret.
 #
-# - A witnessed message is a transaction's published data, 161 bytes (`Published::message`), whose witness is the
-#   transaction's proof. The leaf applies it: the anchor is a root in the history and its first cell is not zero;
+# - A witnessed message is a transaction's published data, SH_MESSAGE_BYTES bytes (`Published::message`): eleven
+#   cells, then the two note ciphertexts, whose witness is the transaction's proof. The leaf applies it: the anchor is a root in the history and its first cell is not zero;
 #   each nullifier goes into the sorted list after a leaf below it whose next is above it (or none), so it was not
 #   in the list; the two commitments take the next two slots; the supply rises by a mint and stays below 2^32; the
 #   history takes the new root. Every one of these is an assertion: a message that fails one is no message any leaf
@@ -40,13 +42,18 @@ SH_TAG_NULLIFIER = 7815273878198708339
 SH_TAG_NF_LEAF = 7811051753548048499
 SH_TAG_CONFIG = 7450751688730503283
 SH_TAG_CLAIM = 7884786102818334835
+# "shld/rho": what a note's derived rho ends with.
+SH_TAG_RHO = 8027791883661764723
 # What stands for a witnessed message's second stream in its commitment: "pcs/witn", then a zero cell.
 SH_TAG_WITNESS = 7959102402088625008
 # A stream is hashed in chunks of SH_CHUNK cells into a Keccak state of SH_STATE cells.
 SH_CHUNK = 17
 SH_STATE = 13
-# The bytes of a transaction's message: the anchor, two nullifiers, two commitments, the mint's byte.
-SH_MESSAGE_BYTES = 161
+# A transaction's message: the anchor, two nullifiers, two commitments and the mint's cell (eleven cells), then two
+# note ciphertexts of 72 cells each. SH_MESSAGE_CHUNKS chunks hold it, zeros after.
+SH_MESSAGE_BYTES = 2480
+SH_MESSAGE_CELLS = 155
+SH_MESSAGE_CHUNKS = 10
 
 
 # The 128 bits of a cell, any cell, each asserted a bit, and the cell's bits 0..32, 32..64 and 64..128 each as a
@@ -147,7 +154,7 @@ def sh_digest(data, chunks, word):
 def sh_spend(a0, a1, vbits):
     key = StackBuf(2)
     hint_witness(key, "sh_key")
-    note = StackBuf(3)
+    note = StackBuf(5)
     hint_witness(note, "sh_note")
     slot = StackBuf(1)
     hint_witness(slot, "sh_slot")
@@ -155,7 +162,7 @@ def sh_spend(a0, a1, vbits):
     owner = StackBuf(2)
     keccak_cells([key[0], key[1], SH_TAG_KEY], owner)
     cm = StackBuf(2)
-    keccak_cells([owner[0], owner[1], value, note[1], note[2], SH_TAG_NOTE], cm)
+    keccak_cells([owner[0], owner[1], value, note[1], note[2], note[3], note[4], SH_TAG_NOTE], cm)
     # Under the anchor, unless its value is zero.
     sbits, swide = sh_small(slot[0])
     sib = HeapBuf(2 * SH_DEPTH)
@@ -172,23 +179,36 @@ def sh_spend(a0, a1, vbits):
     return nf[0], nf[1]
 
 
-# A note made, hinted: writes its value's bits to `vbits`; returns its commitment.
-def sh_make(vbits):
+# A note made, with the rho (r0, r1) the transaction derives; its owner, value and rcm hinted. Writes its value's
+# bits to `vbits`; returns its commitment.
+def sh_make(vbits, r0, r1):
     note = StackBuf(5)
     hint_witness(note, "sh_out")
     cm = StackBuf(2)
-    keccak_cells([note[0], note[1], note[2], note[3], note[4], SH_TAG_NOTE], cm)
+    keccak_cells([note[0], note[1], note[2], r0, r1, note[3], note[4], SH_TAG_NOTE], cm)
     vb, vw = sh_small(note[2])
     for k in unroll(0, SH_SUM_BITS):
         vbits[GEN ** k] = vw[GEN ** k]
     return cm[0], cm[1]
 
 
-# The claim on the machine of (dom_0, dom_1): its domain, the published data (the anchor, the nullifiers, the
-# commitments, the mint), a tag. `crates/shielded`'s `Published::claim`.
-def sh_claim(dom_0, dom_1, msg, out):
-    keccak_cells([dom_0, dom_1, msg[GEN ** 0], msg[GEN ** 1], msg[GEN ** 2], msg[GEN ** 3], msg[GEN ** 4], msg[GEN ** 5], msg[GEN ** 6], msg[GEN ** 7], msg[GEN ** 8], msg[GEN ** 9], msg[GEN ** 10], SH_TAG_CLAIM], out[0:2])
+# The claim on the machine of (dom_0, dom_1): its domain, the digest (d0, d1) of the transaction's whole message, a
+# tag. `crates/shielded`'s `Published::claim`.
+def sh_claim(dom_0, dom_1, d0, d1, out):
+    keccak_cells([dom_0, dom_1, d0, d1, SH_TAG_CLAIM], out[0:2])
     return
+
+
+# The digest of a transaction's message whose eleven cells are at `msg`: the note ciphertexts are hinted after them.
+def sh_message_digest(msg):
+    blk = HeapBuf(SH_MESSAGE_CHUNKS * SH_CHUNK)
+    for k in unroll(0, 11):
+        blk[GEN ** k] = msg[GEN ** k]
+    hint_witness(blk[11:SH_MESSAGE_CELLS], "sh_ct")
+    for k in unroll(SH_MESSAGE_CELLS, SH_MESSAGE_CHUNKS * SH_CHUNK):
+        blk[GEN ** k] = 0
+    d0, d1 = sh_digest(blk, GEN ** SH_MESSAGE_CHUNKS, const(SH_MESSAGE_BYTES))
+    return d0, d1
 
 
 # Proof mode: one transaction, its claim into `out`.
@@ -203,10 +223,15 @@ def app_proof(out, dom_0, dom_1):
     vb = HeapBuf(SH_SUM_BITS)
     na0, na1 = sh_spend(anchor[0], anchor[1], va)
     nb0, nb1 = sh_spend(anchor[0], anchor[1], vb)
+    # Each note made takes the rho the nullifiers and its index derive.
+    ra = StackBuf(2)
+    keccak_cells([na0, na1, nb0, nb1, 0, SH_TAG_RHO], ra)
+    rb = StackBuf(2)
+    keccak_cells([na0, na1, nb0, nb1, 1, SH_TAG_RHO], rb)
     oa = HeapBuf(SH_SUM_BITS)
     ob = HeapBuf(SH_SUM_BITS)
-    ma0, ma1 = sh_make(oa)
-    mb0, mb1 = sh_make(ob)
+    ma0, ma1 = sh_make(oa, ra[0], ra[1])
+    mb0, mb1 = sh_make(ob, rb[0], rb[1])
     # The values balance: spent plus the mint against made.
     mbits = HeapBuf(SH_SUM_BITS)
     for k in unroll(0, SH_SUM_BITS):
@@ -231,7 +256,8 @@ def app_proof(out, dom_0, dom_1):
     msg[GEN ** 8] = mb0
     msg[GEN ** 9] = mb1
     msg[GEN ** 10] = m
-    sh_claim(dom_0, dom_1, msg, out)
+    d0, d1 = sh_message_digest(msg)
+    sh_claim(dom_0, dom_1, d0, d1, out)
     return
 
 
@@ -328,9 +354,9 @@ def sh_append(c0, c1, sbits, m0, m1):
 
 
 # Apply a transaction's witnessed message to the configuration `cfg`: into `res`, the configuration after (its
-# cells 0 to 5, 8 and 9; the inbox's are the caller's), and into `cm` the message's commitment; the published data
-# into `msg`.
-def sh_apply(cfg, res, cm, msg):
+# cells 0 to 5, 8 and 9; the inbox's are the caller's), into `cm` the message's commitment and into `dig` its
+# digest; the published data into `msg`.
+def sh_apply(cfg, res, cm, dig, msg):
     hint_witness(msg[0:11], "sh_message")
     m = msg[GEN ** 10]
     assert m * m == m
@@ -387,13 +413,10 @@ def sh_apply(cfg, res, cm, msg):
     assert y1 == cfg[GEN ** 9]
     path7 = HeapBuf(66)
     q0, q1 = sh_climb(w0, w1, next2 * GEN, asib, path7, SH_DEPTH)
-    # The message: the published data in one chunk, its witnessed commitment.
-    blk = HeapBuf(SH_CHUNK)
-    for k in unroll(0, 11):
-        blk[GEN ** k] = msg[GEN ** k]
-    for k in unroll(11, SH_CHUNK):
-        blk[GEN ** k] = 0
-    a0, a1 = sh_digest(blk, GEN, const(SH_MESSAGE_BYTES))
+    # The message: the published data and the note ciphertexts, its witnessed commitment.
+    a0, a1 = sh_message_digest(msg)
+    dig[GEN ** 0] = a0
+    dig[GEN ** 1] = a1
     keccak([a0, a1], [SH_TAG_WITNESS, 0], cm[0:2])
     res[GEN ** 0] = w0
     res[GEN ** 1] = w1
@@ -428,6 +451,7 @@ def app_leaf(out, dom_0, dom_1):
     cm = HeapBuf(2)
     res = HeapBuf(10)
     msg = HeapBuf(11)
+    dig = HeapBuf(2)
     hint_witness(cfg[0:10], "sh_config")
     sh_hash(cfg, cfg[GEN ** 6], cfg[GEN ** 7], out)
     kind = StackBuf(1)
@@ -435,8 +459,8 @@ def app_leaf(out, dom_0, dom_1):
     k = kind[0]
     assert k * k == k
     if k == 1:
-        sh_apply(cfg, res, cm, msg)
-        sh_claim(dom_0, dom_1, msg, out * GEN ** 7)
+        sh_apply(cfg, res, cm, dig, msg)
+        sh_claim(dom_0, dom_1, dig[GEN ** 0], dig[GEN ** 1], out * GEN ** 7)
     else:
         sh_pass(cm)
         for j in unroll(0, 6):

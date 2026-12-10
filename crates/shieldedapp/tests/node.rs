@@ -5,7 +5,7 @@ use hub::HubError;
 use lean_vm_core::StableProver;
 use rand::{SeedableRng, rngs::StdRng};
 use shielded::{Ledger, MINT, Spend, Transaction, Word};
-use shieldedapp::{Message, TxProof, app, lift, note_for, prove_leaf, prove_transaction};
+use shieldedapp::{Message, TxProof, app, lift, output_for, prove_leaf, prove_transaction};
 use std::sync::LazyLock;
 
 const DOMAIN: Word = [7; 32];
@@ -14,13 +14,14 @@ fn word(n: u8) -> Word {
     [n; 32]
 }
 
-fn mint(key: Word, rho: u8) -> Transaction {
-    Transaction {
-        anchor: Ledger::default().root(),
-        spends: [Spend::dummy(key, word(rho + 1)), Spend::dummy(key, word(rho + 2))],
-        outputs: [note_for(&key, MINT, word(rho)), note_for(&key, 0, word(rho + 3))],
-        mint: true,
-    }
+fn mint(key: Word, seed: u8) -> Transaction {
+    Transaction::new(
+        Ledger::default().root(),
+        [Spend::dummy(key, word(seed + 1)), Spend::dummy(key, word(seed + 2))],
+        [output_for(&key, MINT, word(seed)), output_for(&key, 0, word(seed + 3))],
+        true,
+        [[seed; shielded::NOTE_CIPHERTEXT]; 2],
+    )
 }
 
 static PROOF: LazyLock<TxProof> =
