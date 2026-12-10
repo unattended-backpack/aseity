@@ -171,6 +171,17 @@ pub fn prove_streams(word: Word, streams: &Streams) -> Result<LiftProof, LiftErr
 }
 
 impl LiftProof {
+    /// Verify that the proof says what a verifier holds: a valid proof of the app of id `app` took the machine of
+    /// `domain` across `ends`. The word is rebuilt here, not taken from the proof's maker.
+    pub fn verify_for(&self, app: &Word, domain: &Word, ends: &Ends) -> Result<(), VerifierError> {
+        let word = word_one(app, &statement(domain, ends));
+        LiftProof {
+            word,
+            proof: self.proof.clone(),
+        }
+        .verify()
+    }
+
     /// Verify the lift's proof: a plain execution proof of the lift that publishes `self.word`.
     pub fn verify(&self) -> Result<(), VerifierError> {
         let input = lean_vm_core::cpu::public_input_bytes(&public_input(&self.word));

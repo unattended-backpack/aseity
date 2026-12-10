@@ -393,7 +393,10 @@ fn lift(n: Option<usize>) {
         .expect("the transaction lifts");
     let proving = started.elapsed();
     let started = Instant::now();
-    lifted.verify().expect("the lift's proof verifies");
+    // The verifier's own statement: the app's id, the machine's domain, and the ends it read off the chain.
+    lifted
+        .verify_for(&shieldedapp::app().id(), &domain(), &leaf.ends)
+        .expect("the lift's proof verifies");
     println!(
         "lifted in {:.2} s to a plain proof of {} KB, verified in {:.0} ms",
         proving.as_secs_f64(),

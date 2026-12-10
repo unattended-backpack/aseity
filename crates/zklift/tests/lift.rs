@@ -75,6 +75,12 @@ fn a_shielded_leaf_lifts() {
     let t = Instant::now();
     lift.verify().unwrap();
     println!("zk lift: verified in {:.1?}", t.elapsed());
+    lift.verify_for(&app().id(), &DOMAIN, &leaf.ends).unwrap();
+    let lie = Ends {
+        after: word(9),
+        ..leaf.ends
+    };
+    assert!(lift.verify_for(&app().id(), &DOMAIN, &lie).is_err());
     let mut other = lift.clone();
     other.word[0] ^= 1;
     assert!(other.verify().is_err());
