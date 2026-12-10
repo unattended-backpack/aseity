@@ -9,11 +9,13 @@
 #   id, and evaluates them at the claim's point. The app published hash(id | statement | tag), so its transcript
 #   was seeded with the id of the rows evaluated here: its IV, which upstream derives from the bytecode, is a
 #   free hint.
-# - A ZERO-KNOWLEDGE LIFT is a lift of a zero-knowledge proof of an app: upstream's zero-knowledge verifier
-#   (guests/zk.py, `zk_verify_execution`) in place of `verify_sub`, and everything else the lift's. Its own proof
-#   is plain, as every node's is: all it reads of the leaf is a proof that hides the leaf's witness by itself.
-#   The two verifiers open their stacks by different tables, so the zero-knowledge one calls its own copy of the
-#   opening (`zh_` functions over `ZH_` tables, made when the guest is assembled).
+# - A CLAIM LIFT verifies two proofs of one app: a plain proof of a leaf that names a claim (guests/app_claim_main.py),
+#   and a zero-knowledge proof of the same program that makes that claim, verified by upstream's zero-knowledge
+#   verifier (guests/zk.py, `zk_verify_execution`). It answers both bytecode claims from the one image, so the
+#   claim is the app's own and no other program's. The leaf is anyone's to prove; the claim's proof is whoever
+#   holds its secrets', and the node's own proof is plain, as every node's is. The two verifiers open their stacks
+#   by different tables, so the zero-knowledge one calls its own copy of the opening (`zh_` functions over `ZH_`
+#   tables, made when the guest is assembled).
 # - A CHAIN verifies up to MAX_RECURSIONS nodes OF THIS BYTECODE that are of one app and one machine and whose
 #   statements chain: each child starts where the one before it stopped.
 # - A BUNDLE verifies up to MAX_RECURSIONS nodes of this bytecode and publishes the list of their words, in
@@ -34,6 +36,9 @@ HUB_LIST = 2 * MAX_RECURSIONS
 HUB_TAG_PROGRAM = 7453301734478345576
 HUB_TAG_ONE = 28550396463183208
 HUB_TAG_LIST = 8391166444093732200
+# "hub/prf" and "hub/clm": a claim's proof's word, and a leaf's that names one (guests/app_claim_main.py).
+HUB_TAG_PROOF = 28836273781372264
+HUB_TAG_CLAIM = 30799945714005352
 
 # An app's image: its rows in pages of APP_PAGE, a row the 13 words of a bytecode tuple (opcode, then twelve
 # operands) as seven cells, two words a cell and the last cell one word. A page is hashed as APP_PAGE_CHUNKS
@@ -184,29 +189,40 @@ def hub_lift_node(word, defer_stmt):
     return
 
 
-def hub_zk_lift_node(word, defer_stmt):
-    # The app's page count in the exponent, its leaf's statement, and the IV its proof was made under.
-    lift = StackBuf(5)
+def hub_claim_lift_node(word, defer_stmt):
+    # The app's page count in the exponent, its leaf's statement, the IV the leaf was proven under, the claim the
+    # leaf names, and the IV the claim's proof was made under. Each IV is a free hint, as a lift's is: the rows
+    # evaluated at each proof's claim are what bind it to this app.
+    lift = StackBuf(9)
     hint_witness(lift, "lift_head")
     assert log(lift[0]) < APP_PAGES_MAX + 1
     pages = lift[0]
     chunks = pages ** APP_PAGE_CHUNKS
     image = HeapBuf(pages ** APP_PAGE_SPAN)
+    fresh = HeapBuf(DEFER_SIZE)
+    g_squares = exponent_tables()
     p_0, p_1 = app_identity(pages, chunks, image)
     w_0, w_1 = hub_word(p_0, p_1, lift[1], lift[2])
+    # The proof's word, of this app's id and the claim, and the leaf's, which names it.
+    k = StackBuf(2)
+    keccak([p_0, p_1], [lift[5], lift[6]], k, tail=[HUB_TAG_PROOF, 0, 0, 0], len=80)
+    named = StackBuf(2)
+    keccak([w_0, w_1], [k[0], k[1]], named, tail=[HUB_TAG_CLAIM, 0, 0, 0], len=80)
+    verify_sub(named[0], named[1], lift[3], lift[4], g_squares, fresh)
+    app_evaluate(pages, image, fresh)
     fsiv = HeapBuf(2)
-    fsiv[1] = lift[3]
-    fsiv[GEN] = lift[4]
+    fsiv[1] = lift[7]
+    fsiv[GEN] = lift[8]
     pib = HeapBuf(2)
-    pib[1] = w_0
-    pib[GEN] = w_1
+    pib[1] = k[0]
+    pib[GEN] = k[1]
     claim = HeapBuf(const(BYTECODE_VARS + 1))
     zk_verify_execution(fsiv, pib, claim)
     app_evaluate(pages, image, claim)
     # As the plain lift: nothing of this bytecode to batch, the bytecode deferred at the all-zeros point.
     leaf_value = hint_witness("leaf_defer")
-    for k in unroll(0, BYTECODE_VARS):
-        defer_stmt[GEN ** k] = 0
+    for j in unroll(0, BYTECODE_VARS):
+        defer_stmt[GEN ** j] = 0
     defer_stmt[GEN ** DEFER_STMT_BC_VALUE] = leaf_value
     word[1] = w_0
     word[GEN] = w_1
@@ -306,7 +322,7 @@ def main():
     if head[0] == 1:
         hub_lift_node(word, defer_stmt)
     elif head[0] == GEN ** 3:
-        hub_zk_lift_node(word, defer_stmt)
+        hub_claim_lift_node(word, defer_stmt)
     else:
         hub_join(head[0], head[1], head[2], head[3], word, defer_stmt)
     pi_0, pi_1 = hub_digest(head[2], head[3], word[GEN ** 0], word[GEN ** 1], defer_stmt)

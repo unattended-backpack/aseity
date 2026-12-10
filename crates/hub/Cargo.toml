@@ -24,3 +24,4 @@ tracing = "0.1"
 aggregation = { path = "../../vendor/leanVM/crates/aggregation" }
 
 [dev-dependencies]
+rand = "0.9"

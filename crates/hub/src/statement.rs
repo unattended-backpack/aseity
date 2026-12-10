@@ -20,6 +20,9 @@ pub(super) const STATEMENT_HEADER: usize = 4;
 pub const TAG_PROGRAM: u64 = u64::from_le_bytes(*b"hub/prog");
 pub const TAG_ONE: u64 = u64::from_le_bytes(*b"hub/one\0");
 pub const TAG_LIST: u64 = u64::from_le_bytes(*b"hub/list");
+/// A claim's proof's word, and a leaf's that names a claim (`guests/app_claim_main.py`).
+pub const TAG_PROOF: u64 = u64::from_le_bytes(*b"hub/prf\0");
+pub const TAG_CLAIM: u64 = u64::from_le_bytes(*b"hub/clm\0");
 
 /// The span a proof covers: the configuration hash it starts from, the one it reaches, and the inbox accumulator the
 /// machine has consumed by then.
@@ -38,13 +41,29 @@ pub fn statement(domain: &Word, ends: &Ends) -> Word {
     keccak256::hash_pair(&left, &right)
 }
 
+/// `hash(left | right | tag as a 16-byte cell)`, eighty bytes.
+fn tagged(left: &Word, right: &Word, tag: u64) -> Word {
+    let mut bytes = Vec::with_capacity(80);
+    bytes.extend_from_slice(left);
+    bytes.extend_from_slice(right);
+    bytes.extend_from_slice(&u128::from(tag).to_le_bytes());
+    keccak256::hash(&bytes)
+}
+
 /// The word of one machine's span: `hash(app id | statement | TAG_ONE as a 16-byte cell)`, eighty bytes.
 pub fn word_one(program: &Word, statement: &Word) -> Word {
-    let mut bytes = Vec::with_capacity(80);
-    bytes.extend_from_slice(program);
-    bytes.extend_from_slice(statement);
-    bytes.extend_from_slice(&u128::from(TAG_ONE).to_le_bytes());
-    keccak256::hash(&bytes)
+    tagged(program, statement, TAG_ONE)
+}
+
+/// What a proof of `program` making `claim` publishes: `hash(app id | claim | TAG_PROOF)`.
+pub fn word_proof(program: &Word, claim: &Word) -> Word {
+    tagged(program, claim, TAG_PROOF)
+}
+
+/// What a leaf whose span's word is `word` publishes when it names the claim whose proof's word is `proof`:
+/// `hash(word | proof | TAG_CLAIM)`.
+pub fn word_claimed(word: &Word, proof: &Word) -> Word {
+    tagged(word, proof, TAG_CLAIM)
 }
 
 /// A bundle's word: its children's words in order, zero-filled to [`super::MAX_RECURSIONS`], then one cell, `TAG_LIST`

@@ -1,7 +1,7 @@
-//! Proving one node of the hub: a lift of an app's leaf (plain or zero-knowledge), a chain of one machine's nodes, or
-//! a bundle of nodes.
+//! Proving one node of the hub: a lift of an app's leaf, a claim lift of a leaf and the zero-knowledge proof of the
+//! claim it names, a chain of one machine's nodes, or a bundle of nodes.
 
-use super::app::{App, LeafProof};
+use super::app::{App, ClaimProof, LeafProof};
 use super::cells::count;
 use super::child::gen_verify;
 use super::deferred::{DeferredBytecodeClaim, aggregate_deferred_claims, bytecode_sums};
@@ -34,14 +34,14 @@ pub fn last_refusal() -> Option<String> {
 // Two proofs at once would share the pool and hold both proofs' memory.
 pub(super) static PROVING: Mutex<()> = Mutex::new(());
 
-/// A node's kind, as the guest's `main` reads it: one for a lift, `g^3` for a zero-knowledge lift, `g` for a chain,
+/// A node's kind, as the guest's `main` reads it: one for a lift, `g^3` for a claim lift, `g` for a chain,
 /// anything else for a bundle.
 #[derive(Clone, Copy)]
 enum Kind {
     Lift,
     Chain,
     Bundle,
-    ZkLift,
+    ClaimLift,
 }
 
 /// What every node is told first: its kind, its child count, then the proving environment.
@@ -50,7 +50,7 @@ fn head(kind: Kind, children: usize) -> Vec<F128> {
         Kind::Lift => 0,
         Kind::Chain => 1,
         Kind::Bundle => 2,
-        Kind::ZkLift => 3,
+        Kind::ClaimLift => 3,
     });
     let mut head = vec![kind, count(children)];
     head.extend(fiat_shamir_iv_scalars());
@@ -92,6 +92,9 @@ pub fn prove_lift<P: Prover>(
     leaf: &LeafProof,
     log_inv_rate: usize,
 ) -> Result<(NodeProof, Stats), AggregateError> {
+    if leaf.claim.is_some() {
+        return Err(AggregateError::InvalidInput("a leaf that names a claim is lifted beside its proof"));
+    }
     prove_lift_as::<P>(app, app, leaf, log_inv_rate, |_| {})
 }
 
@@ -145,54 +148,72 @@ pub(super) fn lift_witness(
     Ok((claim, defer, hints))
 }
 
-/// Prove a zero-knowledge lift: `leaf` is a zero-knowledge proof of `app` (`lean_vm_core::cpu::prove_zk`), so the
-/// node claims the leaf's span for the app's id. The node's own proof is plain.
+/// Prove a claim lift: `leaf` is a plain proof of `app` naming a claim, and `proof` a zero-knowledge proof of `app`
+/// making that claim (`lean_vm_core::cpu::prove_zk`, after [`App::claim_head`]). The node claims the leaf's span for
+/// the app's id, as a lift does; its own proof is plain.
 ///
-/// The leaf is verified natively first: a leaf that does not verify is [`AggregateError::InvalidChild`].
-pub fn prove_zk_lift<P: Prover>(
+/// The claim's proof is verified natively first: one that does not verify is [`AggregateError::InvalidChild`].
+pub fn prove_claim_lift<P: Prover>(
     app: &App,
     leaf: &LeafProof,
+    proof: &ClaimProof,
     log_inv_rate: usize,
 ) -> Result<(NodeProof, Stats), AggregateError> {
-    prove_zk_lift_as::<P>(app, app, leaf, log_inv_rate, |_| {})
+    if leaf.claim != Some(proof.claim) {
+        return Err(AggregateError::InvalidInput("the leaf names another claim than the proof makes"));
+    }
+    prove_claim_lift_as::<P>(app, app, app, leaf, proof, log_inv_rate, |_| {})
 }
 
-/// [`prove_zk_lift`] with the rows of `image` and a zero-knowledge proof of `proved`, and with an edit to the node's
-/// hints before it proves: how a test hands the guest a witness the honest host would not.
+/// [`prove_claim_lift`] with the rows of `image`, a leaf of `leaf_of` and a claim's proof of `proof_of`, and with an
+/// edit to the node's hints before it proves: how a test hands the guest a witness the honest host would not. The
+/// node is told the leaf's claim.
 #[doc(hidden)]
-pub fn prove_zk_lift_as<P: Prover>(
+pub fn prove_claim_lift_as<P: Prover>(
     image: &App,
-    proved: &App,
+    leaf_of: &App,
+    proof_of: &App,
     leaf: &LeafProof,
+    proof: &ClaimProof,
     log_inv_rate: usize,
     forge: impl FnOnce(&mut Hints),
 ) -> Result<(NodeProof, Stats), AggregateError> {
     let _proving = PROVING.lock().unwrap_or_else(PoisonError::into_inner);
     check_rate(log_inv_rate)?;
-    let (claim, defer, mut hints) = zk_lift_witness(image, proved, leaf)?;
+    let (claim, defer, mut hints) = claim_lift_witness(image, leaf_of, proof_of, leaf, proof)?;
     forge(&mut hints);
     prove::<P>(claim, defer, hints.witness(), log_inv_rate)
 }
 
-/// A zero-knowledge lift's claim, the claim it defers and its hints.
-pub(super) fn zk_lift_witness(
+/// A claim lift's claim, the claim it defers and its hints: the plain verifier's, then the zero-knowledge verifier's,
+/// in the order the node runs them (a stream both read is read by the plain one first).
+pub(super) fn claim_lift_witness(
     image: &App,
-    proved: &App,
+    leaf_of: &App,
+    proof_of: &App,
     leaf: &LeafProof,
+    proof: &ClaimProof,
 ) -> Result<(Claim, DeferredBytecodeClaim, Hints), AggregateError> {
-    // The zero-knowledge verifier's hints are made from the proof by verifying it natively.
-    let verified = aggregation::zk_guest::zk_hints(proved.program().bytecode(), &leaf.public_input(), &leaf.proof)
+    let named = leaf.claim.ok_or(AggregateError::InvalidInput("a claim lift's leaf names a claim"))?;
+    let summary = verifier::replay_unchecked(leaf_of.program().bytecode(), &leaf.public_input(), &leaf.proof)
         .map_err(|_| AggregateError::InvalidChild)?;
+    // The zero-knowledge verifier's hints are made from the proof by verifying it natively.
+    let verified = aggregation::zk_guest::zk_hints(proof_of.program().bytecode(), &proof.public_input(), &proof.proof)
+        .map_err(|_| AggregateError::InvalidChild)?;
+    let kbc = unified_guest().prog.len().trailing_zeros() as usize;
     let mut hints = Hints::default();
-    hints.push("hub_head", head(Kind::ZkLift, 1));
+    hints.push("hub_head", head(Kind::ClaimLift, 1));
     let statement = super::statement::statement(&leaf.domain, &leaf.ends);
     let mut lift = vec![count(image.pages())];
     lift.extend(hash_to_scalars::<F128>(&statement));
-    lift.extend(proved.iv());
+    lift.extend(leaf_of.iv());
+    lift.extend(hash_to_scalars::<F128>(&named));
+    lift.extend(proof_of.iv());
     hints.push("lift_head", lift);
     for block in image.blocks() {
         hints.push("app_block", block);
     }
+    hints.extend(gen_verify(kbc, &summary)?);
     for (name, entries) in verified {
         for entry in entries {
             hints.push(&name, entry);
