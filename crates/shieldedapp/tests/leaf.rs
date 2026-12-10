@@ -1,9 +1,10 @@
-//! The shielded leaf proves what the reference accepts, refuses what it refuses, and every transaction it proves
-//! announces the same sizes.
+//! The shielded app's two modes: a transaction's proof makes the claim of what the reference accepts and refuses
+//! what it refuses, every transaction announcing the same sizes; a leaf applies what a transaction published or
+//! passes a whole message, and nothing else.
 
 use rand::{SeedableRng, rngs::StdRng};
-use shielded::{Ledger, MINT, Note, Spend, Transaction, Word, address};
-use shieldedapp::{Refused, ZkLeaf, app, note_for, prove, prove_streams, witness_unchecked};
+use shielded::{Ledger, MINT, Note, Spend, Transaction, WINDOW, Word, ZERO};
+use shieldedapp::{Message, Refused, TxProof, app, leaf_streams, note_for, proof_streams, prove_claim, prove_leaf, prove_transaction, to_witness};
 
 const DOMAIN: Word = [7; 32];
 
@@ -11,23 +12,47 @@ fn word(n: u8) -> Word {
     [n; 32]
 }
 
-/// A mint for `key`: dummies spent, the minted note and a zero note made.
-fn mint(key: Word, rho: u8) -> (Transaction, Note) {
-    let minted = note_for(&key, MINT, word(rho));
-    let tx = Transaction {
-        spends: [
-            Spend::dummy(key, word(rho + 1)),
-            Spend::dummy(key, word(rho + 2)),
-        ],
-        outputs: [minted, note_for(&key, 0, word(rho + 3))],
+/// A mint of [`MINT`] to `key`, anchored to the ledger's newest root: dummies spent, the minted note and a zero note
+/// made.
+fn mint(ledger: &Ledger, key: Word, rho: u8) -> Transaction {
+    Transaction {
+        anchor: ledger.window[WINDOW - 1],
+        spends: [Spend::dummy(key, word(rho + 1)), Spend::dummy(key, word(rho + 2))],
+        outputs: [note_for(&key, MINT, word(rho)), note_for(&key, 0, word(rho + 3))],
         mint: true,
-    };
-    (tx, minted)
+    }
+}
+
+/// `from` sends all of `held`, in `slot`, to `to`, anchored to the ledger's newest root.
+fn send(ledger: &Ledger, held: Note, slot: u32, from: Word, to: Word, rho: u8) -> Transaction {
+    Transaction {
+        anchor: ledger.window[WINDOW - 1],
+        spends: [Spend::at(held, from, slot, &ledger.commitments), Spend::dummy(from, word(rho + 1))],
+        outputs: [note_for(&to, held.value, word(rho)), note_for(&from, 0, word(rho + 2))],
+        mint: false,
+    }
+}
+
+fn proven(tx: &Transaction, seed: u64) -> TxProof {
+    let started = std::time::Instant::now();
+    let proof = prove_transaction(tx, &DOMAIN, &mut StdRng::seed_from_u64(seed)).expect("a valid transaction");
+    println!("transaction proof: {} bytes, {:.2} s", proof.proof.proof.len(), started.elapsed().as_secs_f64());
+    assert!(proof.verify());
+    proof
+}
+
+/// Apply a transaction's message through a leaf, as an observer checks it.
+fn apply(ledger: &mut Ledger, proof: &TxProof) {
+    let started = std::time::Instant::now();
+    let (leaf, stats) = prove_leaf(ledger, &Message::Witnessed(proof.published), &DOMAIN).expect("it applies");
+    println!("leaf: {} cycles, {:.2} s", stats.cycles, started.elapsed().as_secs_f64());
+    assert_eq!(leaf.proof.claim, Some(proof.published.claim(&DOMAIN)));
+    leaf.verify(ledger).expect("the leaf verifies");
 }
 
 /// The announced sizes: the proof's first eight scalars (the memory's log, six tables' rows, the rate).
-fn announcement(leaf: &ZkLeaf) -> &[u8] {
-    &leaf.proof[..8 * 16]
+fn announcement(proof: &TxProof) -> &[u8] {
+    &proof.proof.proof[..8 * 16]
 }
 
 #[test]
@@ -43,165 +68,132 @@ fn the_app_fits_a_lift() {
 }
 
 #[test]
-fn a_mint_and_transfers_verify_and_announce_one_shape() {
-    let mut rng = StdRng::seed_from_u64(1);
+fn alice_to_bob_to_carol() {
+    let (alice, bob, carol) = (word(1), word(2), word(3));
+    let mut ledger = Ledger::default();
+    let minted = mint(&ledger, alice, 10);
+    let mint_proof = proven(&minted, 1);
+    apply(&mut ledger, &mint_proof);
+    let to_bob = send(&ledger, minted.outputs[0], 0, alice, bob, 20);
+    let bob_proof = proven(&to_bob, 2);
+    apply(&mut ledger, &bob_proof);
+    let to_carol = send(&ledger, to_bob.outputs[0], 2, bob, carol, 30);
+    let carol_proof = proven(&to_carol, 3);
+    apply(&mut ledger, &carol_proof);
+    assert_eq!((ledger.count, ledger.supply), (6, u64::from(MINT)));
+    // Every transaction announces the same sizes.
+    assert_eq!(announcement(&mint_proof), announcement(&bob_proof));
+    assert_eq!(announcement(&bob_proof), announcement(&carol_proof));
+}
+
+#[test]
+fn transactions_proven_on_one_anchor_apply_in_turn() {
     let (alice, bob) = (word(1), word(2));
     let mut ledger = Ledger::default();
-    let (tx, minted) = mint(alice, 10);
-    let leaf = prove(&ledger, &tx, &DOMAIN, &mut rng);
-    leaf.verify(&mut ledger).unwrap();
-    let mut leaves = vec![leaf];
-    // Alice sends Bob 30 and keeps 70; Bob sends 30 back with a dummy beside it, no change.
-    let to_bob = note_for(&bob, 30, word(20));
-    let change = note_for(&alice, 70, word(21));
-    let tx = Transaction {
-        spends: [
-            Spend {
-                note: minted,
-                key: alice,
-                slot: 0,
-            },
-            Spend::dummy(alice, word(22)),
-        ],
-        outputs: [to_bob, change],
-        mint: false,
-    };
-    let leaf = prove(&ledger, &tx, &DOMAIN, &mut rng);
-    let replay = leaf.clone();
-    leaf.verify(&mut ledger).unwrap();
-    leaves.push(leaf);
-    let tx = Transaction {
-        spends: [
-            Spend::dummy(bob, word(30)),
-            Spend {
-                note: to_bob,
-                key: bob,
-                slot: 2,
-            },
-        ],
-        outputs: [note_for(&alice, 30, word(31)), note_for(&bob, 0, word(32))],
-        mint: false,
-    };
-    let leaf = prove(&ledger, &tx, &DOMAIN, &mut rng);
-    leaf.verify(&mut ledger).unwrap();
-    leaves.push(leaf);
-    assert_eq!((ledger.count, ledger.supply), (6, 100));
-    // One shape: every transaction announces the same sizes. A proof's length varies only with how many of its
-    // random queries share Merkle nodes, which the challenges decide, not the witness.
-    for leaf in &leaves[1..] {
-        assert_eq!(announcement(leaf), announcement(&leaves[0]));
+    for (key, rho, seed) in [(alice, 10, 1), (bob, 14, 2)] {
+        let tx = mint(&ledger, key, rho);
+        apply(&mut ledger, &proven(&tx, seed));
     }
-    let lengths: Vec<usize> = leaves.iter().map(|l| l.proof.len()).collect();
-    println!("proof bytes: {lengths:?}");
-    // A spent transaction again: its before is gone.
-    assert_eq!(
-        replay.clone().verify(&mut ledger.clone()),
-        Err(Refused::Stale)
-    );
+    // Both proven before either applies, against the same root.
+    let from_alice = proven(&send(&ledger, note_for(&alice, MINT, word(10)), 0, alice, bob, 20), 3);
+    let from_bob = proven(&send(&ledger, note_for(&bob, MINT, word(14)), 2, bob, alice, 30), 4);
+    apply(&mut ledger, &from_alice);
+    apply(&mut ledger, &from_bob);
+    // Neither applies twice.
+    assert!(prove_leaf(&ledger, &Message::Witnessed(from_alice.published), &DOMAIN).is_err());
 }
 
 #[test]
-fn an_observer_refuses_what_the_proof_does_not_show() {
-    let mut rng = StdRng::seed_from_u64(2);
-    let alice = word(1);
-    let ledger = Ledger::default();
-    let (tx, _) = mint(alice, 10);
-    let leaf = prove(&ledger, &tx, &DOMAIN, &mut rng);
-    // Other published data: the state it rebuilds is not the one proven.
-    let mut forged = leaf.clone();
-    forged.first[100] ^= 1;
-    assert_eq!(forged.verify(&mut ledger.clone()), Err(Refused::Mismatch));
-    // A changed proof.
-    let mut tampered = leaf.clone();
-    let at = tampered.proof.len() / 2;
-    tampered.proof[at] ^= 1;
-    assert_eq!(tampered.verify(&mut ledger.clone()), Err(Refused::Proof));
-    // Another machine's domain: the proof is of another word.
-    let mut moved = leaf.clone();
-    moved.domain = word(8);
-    assert_eq!(moved.verify(&mut ledger.clone()), Err(Refused::Proof));
-    leaf.verify(&mut ledger.clone()).unwrap();
-}
-
-/// What the leaf itself refuses, past the reference's checks: each a transaction no proof exists for.
-#[test]
-fn the_leaf_refuses_invalid_transactions() {
-    let mut rng = StdRng::seed_from_u64(3);
-    let (alice, bob) = (word(1), word(2));
+fn a_whole_message_is_passed() {
     let mut ledger = Ledger::default();
-    let (tx, minted) = mint(alice, 10);
-    prove(&ledger, &tx, &DOMAIN, &mut rng)
-        .verify(&mut ledger)
-        .unwrap();
-    let refuses = |ledger: &Ledger, tx: &Transaction, what: &str| {
-        let (ends, streams) = witness_unchecked(ledger, tx);
-        let mut rng = StdRng::seed_from_u64(4);
-        let refusal = prove_streams(&DOMAIN, &ends, streams, &mut rng);
-        assert!(refusal.is_err(), "{what} proved");
-    };
-    let honest = Transaction {
-        spends: [
-            Spend {
-                note: minted,
-                key: alice,
-                slot: 0,
-            },
-            Spend::dummy(alice, word(22)),
-        ],
-        outputs: [note_for(&bob, 30, word(20)), note_for(&alice, 70, word(21))],
+    let message = Message::Whole { first: b"anything at all".to_vec(), second: vec![0xff; 300] };
+    let (leaf, _) = prove_leaf(&ledger, &message, &DOMAIN).expect("a whole message passes");
+    assert_eq!(leaf.proof.claim, None);
+    let before = ledger.clone();
+    leaf.verify(&mut ledger).unwrap();
+    assert_eq!(ledger.commitments.root(), before.commitments.root());
+    assert_eq!(ledger.inbox, coins::accumulate(&before.inbox, b"anything at all", &[0xff; 300]));
+}
+
+/// The leaf's refusal of `streams` claiming `ends` and naming `claim`, which must name `check`.
+fn refused(streams: shieldedapp::Streams, ends: hub::Ends, claim: Option<Word>, check: &str) {
+    let why = app()
+        .claim_leaf_refusal::<lean_vm_core::StableProver>(&DOMAIN, ends, claim, to_witness(streams))
+        .expect("the leaf refuses");
+    assert!(why.contains(check), "{why}");
+}
+
+#[test]
+fn a_transactions_message_cannot_be_passed() {
+    let ledger = Ledger::default();
+    let published = mint(&ledger, word(1), 10).published();
+    // A prover passing the witnessed message as if it were whole: its commitment's second half is the tag, which has
+    // no inverse to show it is not.
+    let mut streams = leaf_streams(&ledger, &Message::Whole { first: published.message(), second: vec![] });
+    let whole = &mut streams.iter_mut().find(|(name, _)| name == "sh_whole").unwrap().1[0];
+    whole[2] = primitives::field::F128::new(u64::from_le_bytes(*b"pcs/witn"), 0);
+    whole[3] = primitives::field::F128::ZERO;
+    let mut after = ledger.clone();
+    after.inbox = coins::hash(&ledger.inbox, &published.commitment());
+    let ends = hub::Ends { before: ledger.config(), after: after.config(), inbox: after.inbox };
+    refused(streams, ends, None, "sh_pass");
+}
+
+#[test]
+fn a_witnessed_message_that_does_not_apply_cannot_be_consumed() {
+    let mut ledger = Ledger::default();
+    let minted = mint(&ledger, word(1), 10);
+    let published = minted.published();
+    let fresh = ledger.clone();
+    ledger.apply(&published).unwrap();
+    let claim = Some(published.claim(&DOMAIN));
+    let ends = |ledger: &Ledger| hub::Ends { before: ledger.config(), after: ledger.config(), inbox: ledger.inbox };
+    // Again: its nullifiers are spent.
+    refused(leaf_streams(&ledger, &Message::Witnessed(published)), ends(&ledger), claim, "sh_nullify");
+    // Anchored to no root of the window.
+    let stray = shielded::Published { anchor: word(99), ..published };
+    refused(leaf_streams(&fresh, &Message::Witnessed(stray)), ends(&fresh), Some(stray.claim(&DOMAIN)), "sh_apply");
+    // A mint byte that is no bit.
+    let streams = leaf_streams(&fresh, &Message::Witnessed(published));
+    let mut streams = streams;
+    let msg = &mut streams.iter_mut().find(|(name, _)| name == "sh_message").unwrap().1[0];
+    msg[10] = primitives::field::F128::new(2, 0);
+    refused(streams, ends(&fresh), claim, "sh_apply");
+    let _ = ZERO;
+}
+
+#[test]
+fn a_transaction_that_lies_is_refused() {
+    let ledger = Ledger::default();
+    let (alice, bob) = (word(1), word(2));
+    let mut rng = StdRng::seed_from_u64(9);
+    let claim_of = |tx: &Transaction| tx.published().claim(&DOMAIN);
+    // A note of value under no anchor.
+    let forged = note_for(&bob, 50, word(40));
+    let fake = Transaction {
+        anchor: ledger.window[WINDOW - 1],
+        spends: [Spend::at(forged, bob, 0, &ledger.commitments), Spend::dummy(bob, word(41))],
+        outputs: [forged, note_for(&bob, 0, word(42))],
         mint: false,
     };
-    // More made than spent.
-    let mut more = honest;
-    more.outputs[1].value = 71;
-    refuses(&ledger, &more, "an unbalanced transaction");
-    // A mint that makes more than the mint.
-    let (mut greedy, _) = mint(alice, 40);
-    greedy.outputs[1].value = 1;
-    refuses(&ledger, &greedy, "an overminting transaction");
-    // Bob spending Alice's note: his key's address is not its owner.
-    let mut theft = honest;
-    theft.spends[0].key = bob;
-    refuses(&ledger, &theft, "a theft");
-    // A note that is not in the tree, of a value above zero.
-    let mut forged = honest;
-    forged.spends[0].note = Note {
-        owner: address(&alice),
-        value: 100,
-        rho: word(77),
+    let why = prove_claim(&DOMAIN, &claim_of(&fake), proof_streams(&fake), &mut rng).unwrap_err().to_string();
+    assert!(why.contains("sh_spend"), "{why}");
+    // Another key's note.
+    let mut ledger = ledger;
+    let minted = mint(&ledger, alice, 10);
+    ledger.apply(&minted.published()).unwrap();
+    let theft = Transaction {
+        spends: [Spend::at(minted.outputs[0], bob, 0, &ledger.commitments), Spend::dummy(bob, word(43))],
+        ..send(&ledger, minted.outputs[0], 0, alice, bob, 44)
     };
-    refuses(&ledger, &forged, "a forged note");
-    // The same note twice in one transaction: the second nullifier finds the first.
-    let mut twice = honest;
-    twice.spends[1] = twice.spends[0];
-    twice.outputs = [
-        note_for(&bob, 130, word(20)),
-        note_for(&alice, 70, word(21)),
-    ];
-    refuses(&ledger, &twice, "a double spend within a transaction");
-    // A note spent before: its nullifier is in the tree.
-    let mut l2 = ledger.clone();
-    prove(&l2, &honest, &DOMAIN, &mut rng)
-        .verify(&mut l2)
-        .unwrap();
-    let mut again = honest;
-    again.outputs = [note_for(&bob, 100, word(50)), note_for(&alice, 0, word(51))];
-    refuses(&l2, &again, "a double spend");
-    // The honest transaction, claiming to have consumed another message than its own: the leaf hashes the data it
-    // publishes into the accumulator, so the claimed one is not what it reaches.
-    let (mut ends, streams) = witness_unchecked(&ledger, &honest);
-    let mut other = honest.published().message();
-    other[0] ^= 1;
-    let mut claimed = ledger.clone();
-    claimed.apply(&honest.published()).unwrap();
-    claimed.inbox = coins::accumulate(&ledger.inbox, &other, &[]);
-    ends.after = claimed.config();
-    ends.inbox = claimed.inbox;
-    assert!(
-        prove_streams(&DOMAIN, &ends, streams, &mut rng).is_err(),
-        "a transaction consumed another's message"
-    );
-    // The honest one proves.
-    let (ends, streams) = witness_unchecked(&ledger, &honest);
-    assert!(prove_streams(&DOMAIN, &ends, streams, &mut rng).is_ok());
+    assert!(prove_claim(&DOMAIN, &claim_of(&theft), proof_streams(&theft), &mut rng).is_err());
+    // More out than in.
+    let mut greedy = send(&ledger, minted.outputs[0], 0, alice, bob, 45);
+    greedy.outputs[1] = note_for(&alice, 1, word(46));
+    let why = prove_claim(&DOMAIN, &claim_of(&greedy), proof_streams(&greedy), &mut rng).unwrap_err().to_string();
+    assert!(why.contains("app_proof"), "{why}");
+    // A proof that claims other data than the transaction publishes.
+    let honest = send(&ledger, minted.outputs[0], 0, alice, bob, 47);
+    assert!(prove_claim(&DOMAIN, &claim_of(&greedy), proof_streams(&honest), &mut rng).is_err());
+    let _ = Refused::Stale;
 }

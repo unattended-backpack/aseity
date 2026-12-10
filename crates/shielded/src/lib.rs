@@ -1,8 +1,10 @@
 //! The shielded coins app, as executable Rust: toy coins held as notes, spent by nullifier, in transactions whose
-//! every secret a zero-knowledge leaf hides.
+//! every secret a zero-knowledge proof hides.
 //!
-//! This is the specification. The guest (`crates/shieldedapp/guests/shielded.py`) proves the same transition, and an
-//! observer rebuilds the same state from what each transaction publishes, with this very code.
+//! This is the specification. The guest (`crates/shieldedapp/guests/shielded.py`) proves the same rules in two modes:
+//! a transaction's proof, made in zero knowledge by whoever holds its secrets, and a leaf, made by anyone, which
+//! applies what the transaction published to the state. An observer rebuilds the same state from what each settled
+//! leaf consumed, with this very code.
 //!
 //! # Keys and notes
 //!
@@ -13,52 +15,68 @@
 //!
 //! # State
 //!
-//! - The commitment tree: `coins`' tree of depth 32, whose leaf `i` is the `i`-th commitment made. `count` is how
-//!   many have been; a commitment is never removed.
+//! - The commitment tree: a tree of depth 32, whose leaf `i` is the `i`-th commitment made. `count` is how many have
+//!   been; a commitment is never removed.
 //! - The nullifier tree: a sparse tree of depth 64 whose leaf at a nullifier's first eight bytes (little-endian) is
 //!   the nullifier once its note is spent, and zero before.
 //! - `supply`, the coins minted so far.
+//! - The inbox's accumulator over every message the machine has consumed.
+//! - The window: the commitment tree's last [`WINDOW`] roots, the newest last. Before any transaction every one is
+//!   the empty tree's root.
 //!
-//! The configuration is the two roots, `count` and `supply`, hashed.
+//! The configuration is the hash of all of them ([`Ledger::config`]).
 //!
 //! # Transactions
 //!
-//! A transaction spends two notes and makes two. Each spent note is in the commitment tree, or has value zero (a
-//! dummy, which proves nothing about the tree); its nullifier must be absent from the nullifier tree and is
-//! written there. The values balance: the two spent and [`MINT`] if the transaction mints, against the two made.
-//! A mint raises `supply` by [`MINT`], so mints are public; everything else a transaction knows is not.
+//! A transaction spends two notes and makes two. It names an anchor, a root of the commitment tree, and each spent
+//! note is in the tree under that root or has value zero (a dummy, which proves nothing about the tree). The values
+//! balance: the two spent and [`MINT`] if the transaction mints, against the two made. A mint raises `supply` by
+//! [`MINT`], so mints are public; everything else a transaction knows is not.
 //!
-//! A transaction publishes its two nullifiers, its two commitments and whether it mints ([`Published`]), posted to
-//! the machine's inbox as one message ([`Published::message`]), and its proof shows that the configuration they lead
-//! to is the one the published data rebuilds and that the message it consumes is that data. A transaction is proven
-//! against one configuration, so transactions apply one at a time: a proof made against a state that has since
-//! moved is made again. Its message does not depend on the state, so it is posted first and proven when its turn
-//! comes.
+//! A transaction publishes its anchor, its two nullifiers, its two commitments and whether it mints ([`Published`]).
+//! Its proof makes one claim: the hash of the machine's domain and the published data ([`Published::claim`]). The
+//! proof depends on no state but the anchor, so it is made once and stays good while its anchor is in the window and
+//! its notes unspent: transactions need not wait on one another.
 //!
-//! The configuration holds the inbox's accumulator: every message the machine has consumed. Anyone can post, so a
-//! message may be one no transaction stands behind; the machine skips it ([`Ledger::skip`]), moving the accumulator
-//! and nothing else. A skip needs no secret. An observer applies a message that applies and skips one that does not;
-//! a settled step that skipped a message that applies shows it in its configuration.
+//! # Messages
+//!
+//! Every message a leaf consumes has exactly one outcome.
+//!
+//! - A witnessed message whose first stream is a transaction's published data ([`Published::message`]), and whose
+//!   witness, kept off chain, is the transaction's proof, is applied ([`Ledger::apply`]): its anchor must be in the
+//!   window, its nullifiers absent and apart, the tree must have room and the supply stay below 2^32. A leaf that
+//!   consumes it names its claim, and the hub settles that leaf only beside a proof of the claim. A witnessed
+//!   message that fails any of this, or whose proof is not to be had, cannot be consumed at all: an operator leaves
+//!   it out, as the hub lets it leave out any message that was not queued on L1.
+//! - A whole message, whatever its bytes, changes nothing but the accumulator ([`Ledger::pass`]). Every message
+//!   queued on L1 is whole, so none can stop the machine; a shielded transaction never travels that way. A leaf
+//!   passing a message proves it whole by opening its commitment: the second half is a stream's digest, never the
+//!   witnessed tag, so no transaction's message can be passed.
+//!
+//! The leaf has no choice to make: what it consumes, it consumes the one way. What an operator does choose is what
+//! to consume, as for every machine of the hub.
 
-use coins::{accumulate, cell, hash};
+use coins::{accumulate, cell, hash, witnessed_commitment};
 use std::collections::BTreeMap;
 
 pub use coins::{Word, ZERO};
 
 /// The depth of the commitment tree.
 pub const DEPTH: usize = 32;
-
 /// What a mint makes.
 pub const MINT: u32 = 100;
 /// The depth of the nullifier tree.
 pub const NF_DEPTH: usize = 64;
 /// The slots of the commitment tree.
 pub const CAPACITY: u64 = 1 << DEPTH;
-/// The tags: an address's preimage, a note's, a nullifier's and a configuration's end with them.
+/// The commitment roots a transaction may be anchored to: the newest this many.
+pub const WINDOW: usize = 16;
+/// The tags: an address's preimage, a note's, a nullifier's, a configuration's and a claim's end with them.
 pub const TAG_KEY: u64 = u64::from_le_bytes(*b"shld/key");
 pub const TAG_NOTE: u64 = u64::from_le_bytes(*b"shld/not");
 pub const TAG_NULLIFIER: u64 = u64::from_le_bytes(*b"shld/nul");
 pub const TAG_CONFIG: u64 = u64::from_le_bytes(*b"shld/cfg");
+pub const TAG_CLAIM: u64 = u64::from_le_bytes(*b"shld/clm");
 
 /// A spending key: 32 secret bytes.
 pub type SpendingKey = Word;
@@ -135,8 +153,14 @@ impl NullifierTree {
         self.node(NF_DEPTH, 0)
     }
 
-    pub fn contains(&self, nullifier: &Word) -> bool {
+    /// Whether the nullifier's place in the tree is taken, by it or by another sharing its key.
+    pub fn occupied(&self, nullifier: &Word) -> bool {
         self.node(0, nullifier_key(nullifier)) != ZERO
+    }
+
+    /// The leaf at `key`.
+    pub fn leaf(&self, key: u64) -> Word {
+        self.node(0, key)
     }
 
     /// The siblings on a key's way to the root, the lowest first.
@@ -162,43 +186,76 @@ impl NullifierTree {
 /// What a transaction publishes: all an observer needs to follow the state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Published {
+    pub anchor: Word,
     pub nullifiers: [Word; 2],
     pub commitments: [Word; 2],
     pub mint: bool,
 }
 
-/// The bytes of a transaction's message: two nullifiers, two commitments, a byte for the mint.
-pub const MESSAGE_BYTES: usize = 129;
+/// The bytes of a transaction's message: the anchor, two nullifiers, two commitments, a byte for the mint.
+pub const MESSAGE_BYTES: usize = 161;
 
 impl Published {
-    /// The message a transaction posts: its first stream (the nullifiers, the commitments, then a byte that is one
-    /// for a mint); its second stream is empty.
+    /// The first stream of the witnessed message a transaction travels as: the anchor, the nullifiers, the
+    /// commitments, then a byte that is one for a mint.
     pub fn message(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(MESSAGE_BYTES);
-        for word in self.nullifiers.iter().chain(&self.commitments) {
+        for word in [&self.anchor]
+            .into_iter()
+            .chain(&self.nullifiers)
+            .chain(&self.commitments)
+        {
             bytes.extend_from_slice(word);
         }
         bytes.push(self.mint.into());
         bytes
     }
 
-    /// What a posted message publishes, if it is a transaction's message.
-    pub fn from_message(first: &[u8], second: &[u8]) -> Option<Self> {
-        if first.len() != MESSAGE_BYTES || !second.is_empty() || first[128] > 1 {
+    /// What a witnessed message's first stream publishes, if it is a transaction's.
+    pub fn from_message(first: &[u8]) -> Option<Self> {
+        if first.len() != MESSAGE_BYTES || first[160] > 1 {
             return None;
         }
         let word = |i: usize| -> Word { first[32 * i..32 * i + 32].try_into().unwrap() };
         Some(Self {
-            nullifiers: [word(0), word(1)],
-            commitments: [word(2), word(3)],
-            mint: first[128] == 1,
+            anchor: word(0),
+            nullifiers: [word(1), word(2)],
+            commitments: [word(3), word(4)],
+            mint: first[160] == 1,
         })
+    }
+
+    /// What the inbox commits to of the transaction's message.
+    pub fn commitment(&self) -> Word {
+        witnessed_commitment(&self.message())
+    }
+
+    /// The claim the transaction's proof makes on the machine of `domain`: the hash of the domain, the anchor, the
+    /// nullifiers, the commitments, the mint and a tag. The domain in it keeps a proof to its one machine.
+    pub fn claim(&self, domain: &Word) -> Word {
+        let words = [
+            domain,
+            &self.anchor,
+            &self.nullifiers[0],
+            &self.nullifiers[1],
+        ];
+        let mut bytes: Vec<u8> = words
+            .into_iter()
+            .chain(&self.commitments)
+            .flatten()
+            .copied()
+            .collect();
+        bytes.extend_from_slice(&cell(self.mint.into()));
+        bytes.extend_from_slice(&cell(TAG_CLAIM));
+        keccak256::hash(&bytes)
     }
 }
 
-/// Why a transaction does not apply.
+/// Why published data does not apply.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Refusal {
+    /// The anchor is none of the window's roots.
+    Anchor,
     /// A nullifier is already in the tree: its note is spent.
     Spent,
     /// The two nullifiers share their place in the tree.
@@ -210,7 +267,7 @@ pub enum Refusal {
 }
 
 /// The machine's state.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Ledger {
     pub commitments: Tree,
     pub count: u64,
@@ -218,87 +275,120 @@ pub struct Ledger {
     pub supply: u64,
     /// The inbox's accumulator over the messages consumed.
     pub inbox: Word,
+    /// The commitment tree's last [`WINDOW`] roots, the newest last.
+    pub window: [Word; WINDOW],
 }
 
-/// What consuming a message did.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Consumed {
-    /// It was a transaction's message, and applied.
-    Applied(Published),
-    /// It was skipped: not a transaction's message, or one that does not apply.
-    Skipped,
+impl Default for Ledger {
+    fn default() -> Self {
+        let commitments = Tree::default();
+        let window = [commitments.root(); WINDOW];
+        Self {
+            commitments,
+            count: 0,
+            nullifiers: NullifierTree::default(),
+            supply: 0,
+            inbox: ZERO,
+            window,
+        }
+    }
 }
 
 impl Ledger {
-    /// The configuration's hash: the two roots, `count`, `supply` and the inbox's accumulator.
+    /// The hash of the window's roots, oldest first.
+    pub fn window_digest(&self) -> Word {
+        keccak256::hash(&self.window.concat())
+    }
+
+    /// The configuration's hash: the two roots, `count`, `supply`, the inbox's accumulator and the window's digest.
     pub fn config(&self) -> Word {
         let (cm, nf) = (self.commitments.root(), self.nullifiers.root());
-        hash_cells(&[
-            &cm,
-            &cell(self.count),
-            &nf,
-            &cell(self.supply),
-            &self.inbox,
-            &cell(TAG_CONFIG),
-        ])
+        keccak256::hash(
+            &[
+                &cm[..],
+                &cell(self.count),
+                &nf,
+                &cell(self.supply),
+                &self.inbox,
+                &self.window_digest(),
+                &cell(TAG_CONFIG),
+            ]
+            .concat(),
+        )
     }
 
-    /// Skip a message: the accumulator moves past it and nothing else changes.
-    pub fn skip(&mut self, first: &[u8], second: &[u8]) {
-        self.inbox = accumulate(&self.inbox, first, second);
-    }
-
-    /// Consume a posted message as an observer does: apply it if it is a transaction's message that applies, skip it
-    /// otherwise.
-    pub fn consume(&mut self, first: &[u8], second: &[u8]) -> Consumed {
-        if let Some(published) = Published::from_message(first, second) {
-            if self.apply(&published).is_ok() {
-                return Consumed::Applied(published);
-            }
+    /// Whether `published` would apply, and why not.
+    pub fn check(&self, published: &Published) -> Result<(), Refusal> {
+        if !self.window.contains(&published.anchor) {
+            return Err(Refusal::Anchor);
         }
-        self.skip(first, second);
-        Consumed::Skipped
-    }
-
-    /// Apply what a transaction published, its message consumed, as an observer does. Changes nothing if it is
-    /// refused.
-    pub fn apply(&mut self, tx: &Published) -> Result<(), Refusal> {
-        let keys = tx.nullifiers.map(|nf| nullifier_key(&nf));
+        let keys = published.nullifiers.map(|nf| nullifier_key(&nf));
         if keys[0] == keys[1] {
             return Err(Refusal::SameKey);
         }
-        if tx.nullifiers.iter().any(|nf| self.nullifiers.contains(nf)) {
+        if published
+            .nullifiers
+            .iter()
+            .any(|nf| self.nullifiers.occupied(nf))
+        {
             return Err(Refusal::Spent);
         }
         if self.count + 2 > CAPACITY {
             return Err(Refusal::Full);
         }
-        let supply = self.supply + if tx.mint { u64::from(MINT) } else { 0 };
-        if supply >= 1 << 32 {
+        if self.supply + if published.mint { u64::from(MINT) } else { 0 } >= 1 << 32 {
             return Err(Refusal::Supply);
         }
-        for (key, nf) in keys.into_iter().zip(tx.nullifiers) {
-            self.nullifiers.insert(key, nf);
+        Ok(())
+    }
+
+    /// Consume a transaction's witnessed message: apply what it published. Changes nothing if it is refused, and a
+    /// refused message is one no leaf can consume.
+    pub fn apply(&mut self, published: &Published) -> Result<(), Refusal> {
+        self.check(published)?;
+        for nf in published.nullifiers {
+            self.nullifiers.insert(nullifier_key(&nf), nf);
         }
-        for cm in tx.commitments {
+        for cm in published.commitments {
             self.commitments.set(self.count as u32, cm);
             self.count += 1;
         }
-        self.supply = supply;
-        self.inbox = accumulate(&self.inbox, &tx.message(), &[]);
+        if published.mint {
+            self.supply += u64::from(MINT);
+        }
+        self.window.rotate_left(1);
+        self.window[WINDOW - 1] = self.commitments.root();
+        self.inbox = hash(&self.inbox, &published.commitment());
         Ok(())
+    }
+
+    /// Consume a whole message, which changes nothing but the accumulator.
+    pub fn pass(&mut self, first: &[u8], second: &[u8]) {
+        self.inbox = accumulate(&self.inbox, first, second);
     }
 }
 
-/// A note being spent: the note, its owner's key, and its slot in the commitment tree (any slot for a dummy).
+/// A note being spent: the note, its owner's key, its slot in the commitment tree and the siblings on the slot's way
+/// to the anchor (any slot and siblings for a dummy).
 #[derive(Clone, Copy, Debug)]
 pub struct Spend {
     pub note: Note,
     pub key: SpendingKey,
     pub slot: u32,
+    pub path: [Word; DEPTH],
 }
 
 impl Spend {
+    /// Spend the note in `slot` of `tree`, whose root is to be the anchor.
+    pub fn at(note: Note, key: SpendingKey, slot: u32, tree: &Tree) -> Self {
+        Self {
+            note,
+            key,
+            slot,
+            path: tree.path(slot),
+        }
+    }
+
     /// A dummy: a note of value zero under `key`, which spends nothing.
     pub fn dummy(key: SpendingKey, rho: Word) -> Self {
         Self {
@@ -309,6 +399,7 @@ impl Spend {
             },
             key,
             slot: 0,
+            path: [ZERO; DEPTH],
         }
     }
 }
@@ -316,6 +407,7 @@ impl Spend {
 /// A transaction as its maker knows it.
 #[derive(Clone, Copy, Debug)]
 pub struct Transaction {
+    pub anchor: Word,
     pub spends: [Spend; 2],
     pub outputs: [Note; 2],
     pub mint: bool,
@@ -324,33 +416,46 @@ pub struct Transaction {
 /// Why a transaction cannot be made.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Invalid {
-    /// A spent note of value above zero is not the commitment in its slot.
+    /// A spent note of value above zero is not under the anchor in its slot.
     NotInTree,
     /// The note's owner is not the key's address.
     NotOwner,
     /// The values do not balance.
     Unbalanced,
-    /// It would not apply.
-    Refused(Refusal),
+}
+
+/// The root a leaf and its siblings climb to.
+pub fn climb(leaf: &Word, slot: u32, path: &[Word; DEPTH]) -> Word {
+    path.iter()
+        .enumerate()
+        .fold(*leaf, |node, (height, sibling)| {
+            if (slot >> height) & 1 == 0 {
+                hash(&node, sibling)
+            } else {
+                hash(sibling, &node)
+            }
+        })
 }
 
 impl Transaction {
     /// What it publishes.
     pub fn published(&self) -> Published {
         Published {
+            anchor: self.anchor,
             nullifiers: self.spends.map(|s| s.note.nullifier(&s.key)),
             commitments: self.outputs.map(|n| n.commitment()),
             mint: self.mint,
         }
     }
 
-    /// Whether the transaction is valid against `ledger`: what its proof shows.
-    pub fn check(&self, ledger: &Ledger) -> Result<(), Invalid> {
+    /// Whether the transaction is valid: what its proof shows. Whether it applies is the state's affair
+    /// ([`Ledger::check`]).
+    pub fn check(&self) -> Result<(), Invalid> {
         for s in &self.spends {
             if s.note.owner != address(&s.key) {
                 return Err(Invalid::NotOwner);
             }
-            if s.note.value > 0 && ledger.commitments.leaf(s.slot) != s.note.commitment() {
+            if s.note.value > 0 && climb(&s.note.commitment(), s.slot, &s.path) != self.anchor {
                 return Err(Invalid::NotInTree);
             }
         }
@@ -360,10 +465,7 @@ impl Transaction {
         if spent != self.outputs.iter().map(value).sum::<u64>() {
             return Err(Invalid::Unbalanced);
         }
-        ledger
-            .clone()
-            .apply(&self.published())
-            .map_err(Invalid::Refused)
+        Ok(())
     }
 }
 
@@ -382,13 +484,19 @@ impl Default for Tree {
         for height in 0..DEPTH {
             empty[height + 1] = hash(&empty[height], &empty[height]);
         }
-        Self { nodes: BTreeMap::new(), empty }
+        Self {
+            nodes: BTreeMap::new(),
+            empty,
+        }
     }
 }
 
 impl Tree {
     fn node(&self, height: usize, index: u32) -> Word {
-        self.nodes.get(&(height as u8, index)).copied().unwrap_or(self.empty[height])
+        self.nodes
+            .get(&(height as u8, index))
+            .copied()
+            .unwrap_or(self.empty[height])
     }
 
     pub fn root(&self) -> Word {
@@ -409,12 +517,14 @@ impl Tree {
         let mut index = slot;
         for height in 0..DEPTH {
             index >>= 1;
-            let parent = hash(&self.node(height, 2 * index), &self.node(height, 2 * index + 1));
+            let parent = hash(
+                &self.node(height, 2 * index),
+                &self.node(height, 2 * index + 1),
+            );
             self.nodes.insert(((height + 1) as u8, index), parent);
         }
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -424,131 +534,128 @@ mod tests {
         [n; 32]
     }
 
-    #[test]
-    fn a_mint_then_a_transfer_then_a_double_spend() {
-        let mut ledger = Ledger::default();
-        let (alice, bob) = (word(1), word(2));
-        let minted = Note {
-            owner: address(&alice),
-            value: MINT,
-            rho: word(10),
-        };
-        let mint = Transaction {
-            spends: [Spend::dummy(alice, word(20)), Spend::dummy(alice, word(21))],
-            outputs: [
-                minted,
-                Note {
-                    owner: address(&alice),
-                    value: 0,
-                    rho: word(11),
-                },
+    fn note(key: &SpendingKey, value: u32, rho: u8) -> Note {
+        Note {
+            owner: address(key),
+            value,
+            rho: word(rho),
+        }
+    }
+
+    /// A mint of [`MINT`] to `key`, anchored to the ledger's newest root.
+    fn mint(ledger: &Ledger, key: SpendingKey, rho: u8) -> Transaction {
+        Transaction {
+            anchor: ledger.window[WINDOW - 1],
+            spends: [
+                Spend::dummy(key, word(rho + 100)),
+                Spend::dummy(key, word(rho + 101)),
             ],
+            outputs: [note(&key, MINT, rho), note(&key, 0, rho + 1)],
             mint: true,
-        };
-        mint.check(&ledger).unwrap();
-        ledger.apply(&mint.published()).unwrap();
-        assert_eq!((ledger.count, ledger.supply), (2, 100));
-        let send = Transaction {
+        }
+    }
+
+    /// `from` sends all of `held`, in `slot`, to `to`, anchored to the ledger's newest root.
+    fn send(
+        ledger: &Ledger,
+        held: Note,
+        slot: u32,
+        from: SpendingKey,
+        to: SpendingKey,
+        rho: u8,
+    ) -> Transaction {
+        Transaction {
+            anchor: ledger.window[WINDOW - 1],
             spends: [
-                Spend {
-                    note: minted,
-                    key: alice,
-                    slot: 0,
-                },
-                Spend::dummy(alice, word(22)),
+                Spend::at(held, from, slot, &ledger.commitments),
+                Spend::dummy(from, word(rho + 100)),
             ],
-            outputs: [
-                Note {
-                    owner: address(&bob),
-                    value: 30,
-                    rho: word(12),
-                },
-                Note {
-                    owner: address(&alice),
-                    value: 70,
-                    rho: word(13),
-                },
-            ],
+            outputs: [note(&to, held.value, rho), note(&from, 0, rho + 1)],
             mint: false,
-        };
-        send.check(&ledger).unwrap();
-        let before = ledger.config();
-        ledger.apply(&send.published()).unwrap();
-        assert_ne!(before, ledger.config());
-        // The same note again: its nullifier is in the tree.
-        assert_eq!(send.check(&ledger), Err(Invalid::Refused(Refusal::Spent)));
-        // Bob's key cannot spend Alice's note, and a note not in the tree spends nothing.
-        let theft = Transaction {
-            spends: [
-                Spend {
-                    note: minted,
-                    key: bob,
-                    slot: 0,
-                },
-                Spend::dummy(bob, word(23)),
-            ],
-            ..send
-        };
-        assert_eq!(theft.check(&ledger), Err(Invalid::NotOwner));
-        let forged = Note {
-            owner: address(&bob),
-            value: 50,
-            rho: word(14),
-        };
-        let fake = Transaction {
-            spends: [
-                Spend {
-                    note: forged,
-                    key: bob,
-                    slot: 1,
-                },
-                Spend::dummy(bob, word(24)),
-            ],
-            outputs: [
-                forged,
-                Note {
-                    owner: address(&bob),
-                    value: 0,
-                    rho: word(15),
-                },
-            ],
-            mint: false,
-        };
-        assert_eq!(fake.check(&ledger), Err(Invalid::NotInTree));
+        }
     }
 
     #[test]
-    fn a_message_is_consumed_or_skipped() {
-        let key = word(1);
-        let tx = Transaction {
-            spends: [Spend::dummy(key, word(20)), Spend::dummy(key, word(21))],
-            outputs: [
-                Note {
-                    owner: address(&key),
-                    value: MINT,
-                    rho: word(10),
-                },
-                Note {
-                    owner: address(&key),
-                    value: 0,
-                    rho: word(11),
-                },
+    fn alice_to_bob_to_carol() {
+        let (alice, bob, carol) = (word(1), word(2), word(3));
+        let mut ledger = Ledger::default();
+        let minted = mint(&ledger, alice, 10);
+        minted.check().unwrap();
+        ledger.apply(&minted.published()).unwrap();
+        assert_eq!((ledger.count, ledger.supply), (2, u64::from(MINT)));
+        let to_bob = send(&ledger, minted.outputs[0], 0, alice, bob, 20);
+        to_bob.check().unwrap();
+        ledger.apply(&to_bob.published()).unwrap();
+        let to_carol = send(&ledger, to_bob.outputs[0], 2, bob, carol, 30);
+        to_carol.check().unwrap();
+        ledger.apply(&to_carol.published()).unwrap();
+        assert_eq!(ledger.count, 6);
+        // Bob's note again: its nullifier is in the tree.
+        assert_eq!(ledger.check(&to_carol.published()), Err(Refusal::Spent));
+        // Bob's key cannot spend Carol's note, and a note under no anchor spends nothing.
+        let theft = Transaction {
+            spends: [
+                Spend::at(to_carol.outputs[0], bob, 4, &ledger.commitments),
+                Spend::dummy(bob, word(200)),
             ],
-            mint: true,
+            ..send(&ledger, to_carol.outputs[0], 4, carol, bob, 40)
         };
-        let published = tx.published();
+        assert_eq!(theft.check(), Err(Invalid::NotOwner));
+        let forged = note(&bob, 50, 50);
+        let fake = Transaction {
+            spends: [
+                Spend::at(forged, bob, 1, &ledger.commitments),
+                Spend::dummy(bob, word(201)),
+            ],
+            outputs: [forged, note(&bob, 0, 51)],
+            ..theft
+        };
+        assert_eq!(fake.check(), Err(Invalid::NotInTree));
+    }
+
+    #[test]
+    fn transactions_on_one_anchor_apply_one_after_another() {
+        let (alice, bob) = (word(1), word(2));
+        let mut ledger = Ledger::default();
+        for (key, rho) in [(alice, 10), (bob, 12)] {
+            ledger.apply(&mint(&ledger, key, rho).published()).unwrap();
+        }
+        // Both are made against the same root; the second applies after the first has moved the tree.
+        let anchored = ledger.clone();
+        let from_alice = send(&anchored, note(&alice, MINT, 10), 0, alice, bob, 20);
+        let from_bob = send(&anchored, note(&bob, MINT, 12), 2, bob, alice, 30);
+        ledger.apply(&from_alice.published()).unwrap();
+        ledger.apply(&from_bob.published()).unwrap();
+        // An anchor the window has let go of is refused.
+        let old = send(&anchored, note(&alice, MINT, 10), 0, alice, bob, 40);
+        for i in 0..WINDOW {
+            ledger
+                .apply(&mint(&ledger, word(9), 60 + 2 * i as u8).published())
+                .unwrap();
+        }
+        assert_eq!(ledger.check(&old.published()), Err(Refusal::Anchor));
+    }
+
+    #[test]
+    fn a_whole_message_passes_and_a_transaction_travels_witnessed() {
+        let key = word(1);
+        let published = mint(&Ledger::default(), key, 10).published();
         let message = published.message();
         assert_eq!(message.len(), MESSAGE_BYTES);
-        assert_eq!(Published::from_message(&message, &[]), Some(published));
-        assert_eq!(Published::from_message(&message, b"x"), None);
+        assert_eq!(Published::from_message(&message), Some(published));
+        let mut bad = message.clone();
+        bad[160] = 2;
+        assert_eq!(Published::from_message(&bad), None);
         let mut ledger = Ledger::default();
-        assert_eq!(ledger.consume(&message, &[]), Consumed::Applied(published));
-        assert_eq!(ledger.inbox, accumulate(&[0; 32], &message, &[]));
-        // The same message again spends its nullifiers twice: skipped, the accumulator moved past it.
+        ledger.apply(&published).unwrap();
+        assert_eq!(ledger.inbox, hash(&ZERO, &witnessed_commitment(&message)));
+        // The same bytes posted whole change nothing but the accumulator.
         let before = ledger.clone();
-        assert_eq!(ledger.consume(&message, &[]), Consumed::Skipped);
+        ledger.pass(&message, &[]);
         assert_eq!((ledger.count, ledger.supply), (before.count, before.supply));
+        assert_eq!(ledger.commitments.root(), before.commitments.root());
         assert_eq!(ledger.inbox, accumulate(&before.inbox, &message, &[]));
-        assert_ne!(ledger.config(), before.config());
+        // A claim is of its machine.
+        assert_ne!(published.claim(&word(7)), published.claim(&word(8)));
     }
 }
