@@ -11,6 +11,10 @@
 //!   scoring counts it against the peer that sent it.
 //! - **announcements**, on gossipsub, one topic a machine: which leaf proofs an operator holds, and the run it
 //!   settles next. Both are hints: a proof is checked whole when it is used, and a run is compared, never followed.
+//! - **offers**, on the announcement topic: a message whose witness is more than a topic carries (a shielded
+//!   transaction's proof, about 280 KB) is announced by its id, and a peer that does not hold it asks the one
+//!   that offered it for the whole message, checks it as at the door, and offers it in turn. A peer's pool answer
+//!   names such messages the same way.
 //! - **pools, proofs and spans**, on request-response: an operator asks a peer for its pool when the peer joins
 //!   a machine's topic, so a message taken before any peer listened (or taken into a run on the far side of a
 //!   partition) still reaches every one; it asks for a leaf proof before proving the leaf itself; and a prover at
@@ -108,7 +112,8 @@ pub fn decode(bytes: &[u8]) -> Option<(Vec<u8>, Vec<u8>, bool)> {
     let length = u32::from_be_bytes(bytes.get(1..5)?.try_into().ok()?) as usize;
     let first = bytes.get(5..5usize.checked_add(length)?)?;
     let second = &bytes[5 + length..];
-    if first.len() > machine::MAX_BYTES || second.len() > machine::MAX_BYTES {
+    // A witness may be a shielded transaction's proof; what a machine takes is checked at its door.
+    if first.len() > machine::MAX_BYTES || second.len() > crate::MAX_SHIELDED_PROOF {
         return None;
     }
     Some((first.to_vec(), second.to_vec(), witnessed))
@@ -155,12 +160,14 @@ pub enum Announce {
     /// The run it settles next: from settled configuration `settled`, `count` messages whose commitments hash to
     /// `digest`.
     Run { machine: u64, settled: String, count: u64, digest: String },
+    /// It holds message `id`, more than a topic carries: ask it for the message.
+    Offered { machine: u64, id: String },
 }
 
 impl Announce {
     fn machine(&self) -> u64 {
         match self {
-            Announce::Proven { machine, .. } | Announce::Run { machine, .. } => *machine,
+            Announce::Proven { machine, .. } | Announce::Run { machine, .. } | Announce::Offered { machine, .. } => *machine,
         }
     }
 }
@@ -175,13 +182,23 @@ pub enum Request {
     /// A span the peer keeps from configuration `before` to whichever of `afters` comes last in that list: the
     /// asker's run reaches each of them, in order.
     Span { machine: u64, before: String, afters: Vec<String> },
+    /// The whole message `id` the peer offered.
+    Message { machine: u64, id: String },
 }
 
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Response {
-    /// A machine's messages as topics carry them, in hex.
-    Pool { machine: u64, messages: Vec<String> },
+    /// A machine's messages as topics carry them, in hex; and the ids of those more than a topic carries, to ask
+    /// for one by one.
+    Pool {
+        machine: u64,
+        messages: Vec<String>,
+        #[serde(default)]
+        offered: Vec<String>,
+    },
+    /// The message as a topic would carry it, in hex, or none.
+    Message { machine: u64, message: Option<String> },
     /// The proof's file in hex, or none.
     Proof { proof: Option<String> },
     /// The span's file in hex, or none.
@@ -245,6 +262,8 @@ struct View {
     served: u64,
     spans: u64,
     spans_served: u64,
+    /// Messages too large for a topic, asked of the peers that offered them and taken.
+    offers_taken: u64,
 }
 
 /// The operator's handle on the swarm.
@@ -266,6 +285,16 @@ impl Gossip {
     /// Send a message a page handed this operator to the operator's peers.
     pub fn publish(&self, machine: u64, first: &[u8], second: &[u8], witnessed: bool) {
         let _ = self.commands.send(Command::Publish { machine, data: encode(first, second, witnessed) });
+    }
+
+    /// Pass on a message just taken into the pool: on its topic, or, if it is more than a topic carries, as an offer
+    /// peers ask for.
+    pub fn spread(&self, machine: u64, id: &str, first: &[u8], second: &[u8], witnessed: bool) {
+        if first.len().max(second.len()) <= machine::MAX_BYTES {
+            self.publish(machine, first, second, witnessed);
+        } else {
+            self.announce(Announce::Offered { machine, id: id.to_string() });
+        }
     }
 
     pub fn announce(&self, announce: Announce) {
@@ -331,7 +360,7 @@ impl Gossip {
         let view = self.view.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         json!({
             "peers": view.peers.len(), "relayed": view.relayed, "refused": view.refused, "fetched": view.fetched,
-            "served": view.served, "spans": view.spans, "spans_served": view.spans_served,
+            "served": view.served, "spans": view.spans, "spans_served": view.spans_served, "offers_taken": view.offers_taken,
         })
     }
 
@@ -351,6 +380,7 @@ impl Gossip {
             "peer": view.peer, "listening": view.listening, "peers": view.peers.iter().collect::<Vec<_>>(),
             "runs": runs, "relayed": view.relayed, "refused": view.refused, "pulled": view.pulled,
             "fetched": view.fetched, "served": view.served, "spans": view.spans, "spans_served": view.spans_served,
+            "offers_taken": view.offers_taken,
         })
     }
 }
@@ -529,6 +559,8 @@ async fn swarm_loop(starter: Starter, shared: std::sync::Arc<Shared>) -> Result<
     let mut offers: HashMap<(u64, String), Vec<PeerId>> = HashMap::new();
     let mut distrusted: HashSet<PeerId> = HashSet::new();
     let mut fetching: HashMap<OutboundRequestId, Fetching> = HashMap::new();
+    // The messages asked of the peers that offered them, and not yet answered.
+    let mut asking: HashMap<OutboundRequestId, (u64, String)> = HashMap::new();
     let mut walk = tokio::time::interval(Duration::from_secs(30));
     let view = |f: &mut dyn FnMut(&mut View)| f(&mut gossip.view.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
 
@@ -654,6 +686,11 @@ async fn swarm_loop(starter: Starter, shared: std::sync::Arc<Shared>) -> Result<
                             }
                             Some((machine, false)) => {
                                 let verdict = match serde_json::from_slice::<Announce>(&message.data) {
+                                    Ok(Announce::Offered { machine: of, id }) if of == machine && is_id(&id) => {
+                                        let from = message.source.unwrap_or(propagation_source);
+                                        ask_message(&mut swarm, &mut asking, &shared, from, machine, id);
+                                        MessageAcceptance::Accept
+                                    }
                                     Ok(announce) if announce.machine() == machine => {
                                         let from = message.source.unwrap_or(propagation_source);
                                         heard(&mut offers, gossip, from, announce);
@@ -679,12 +716,24 @@ async fn swarm_loop(starter: Starter, shared: std::sync::Arc<Shared>) -> Result<
                             let _ = swarm.behaviour_mut().exchange.send_response(channel, response);
                         }
                         request_response::Message::Response { request_id, response } => match response {
-                            Response::Pool { machine, messages } => {
-                                let shared = shared.clone();
+                            Response::Pool { machine, messages, offered } => {
+                                let puller = shared.clone();
                                 let count = messages.len().min(MAX_POOL_ANSWER);
-                                tokio::task::spawn_blocking(move || pulled(&shared, peer, machine, messages));
+                                tokio::task::spawn_blocking(move || pulled(&puller, peer, machine, messages));
                                 if count > 0 {
                                     view(&mut |v| v.pulled += count as u64);
+                                }
+                                for id in offered.into_iter().filter(|id| is_id(id)).take(MAX_POOL_ANSWER) {
+                                    ask_message(&mut swarm, &mut asking, &shared, peer, machine, id);
+                                }
+                            }
+                            Response::Message { machine, message } => {
+                                if let Some((asked, id)) = asking.remove(&request_id)
+                                    && asked == machine
+                                    && let Some(text) = message
+                                {
+                                    let shared = shared.clone();
+                                    tokio::task::spawn_blocking(move || offered_message(&shared, peer, machine, &id, &text));
                                 }
                             }
                             Response::Proof { proof } | Response::Span { span: proof } => {
@@ -701,6 +750,7 @@ async fn swarm_loop(starter: Starter, shared: std::sync::Arc<Shared>) -> Result<
                         },
                     },
                     BehaviourEvent::Exchange(request_response::Event::OutboundFailure { request_id, .. }) => {
+                        asking.remove(&request_id);
                         if let Some(fetch) = fetching.remove(&request_id) {
                             next_peer(&mut swarm, &mut fetching, fetch);
                         }
@@ -724,6 +774,51 @@ fn next_peer(swarm: &mut Swarm<Behaviour>, fetching: &mut HashMap<OutboundReques
     fetching.insert(request, fetch);
 }
 
+/// Ask `peer` for message `id` of `machine`, which it offered, unless the pool or the run holds it already or it
+/// is asked for already. The table of what is asked is bounded.
+fn ask_message(
+    swarm: &mut Swarm<Behaviour>,
+    asking: &mut HashMap<OutboundRequestId, (u64, String)>,
+    shared: &Shared,
+    peer: PeerId,
+    machine: u64,
+    id: String,
+) {
+    if asking.len() >= MAX_OFFERS || asking.values().any(|(m, i)| *m == machine && *i == id) || holds(shared, machine, &id) {
+        return;
+    }
+    let request = swarm.behaviour_mut().exchange.send_request(&peer, Request::Message { machine, id: id.clone() });
+    asking.insert(request, (machine, id));
+}
+
+/// Whether the pool, or the machine's run, holds message `id`.
+fn holds(shared: &Shared, machine: u64, id: &str) -> bool {
+    let state = lock(shared);
+    state.pool.iter().any(|p| p.machine == machine && p.taken.id() == id)
+        || state.replica.machines.get(machine as usize).is_some_and(|f| f.run().iter().any(|t| t.id() == id))
+}
+
+/// Take a message a peer sent when asked for one it offered, checked as at the door, and offer it in turn.
+fn offered_message(shared: &Shared, peer: PeerId, machine: u64, id: &str, text: &str) {
+    let Some((first, second, witnessed)) = crate::unhex(text).ok().as_deref().and_then(decode) else {
+        say(&format!("gossip: peer {peer} answered for message {id} with bytes that are no message"));
+        return;
+    };
+    match crate::take(shared, machine, &first, &second, witnessed) {
+        Ok((taken, true)) if taken == id => {
+            crate::keep_pool(shared);
+            say(&format!("gossip: machine {machine}: message {id}, offered by peer {peer}, taken into the pool"));
+            if let Some(gossip) = &shared.gossip {
+                gossip.view.lock().unwrap_or_else(std::sync::PoisonError::into_inner).offers_taken += 1;
+                gossip.spread(machine, id, &first, &second, witnessed);
+            }
+        }
+        Ok((taken, _)) if taken != id => say(&format!("gossip: peer {peer} answered for message {id} with message {taken}")),
+        Ok(_) => {}
+        Err(refused) => say(&format!("gossip: machine {machine}: message {id} from peer {peer} refused: {}", refused.text())),
+    }
+}
+
 /// Take what an announcement says: a proof offered, or a run.
 fn heard(offers: &mut HashMap<(u64, String), Vec<PeerId>>, gossip: &Gossip, from: PeerId, announce: Announce) {
     match announce {
@@ -736,6 +831,7 @@ fn heard(offers: &mut HashMap<(u64, String), Vec<PeerId>>, gossip: &Gossip, from
                 }
             }
         }
+        Announce::Offered { .. } => {}
         Announce::Run { machine, settled, count, digest } => {
             let mut view = gossip.view.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if view.runs.len() < 4096 || view.runs.contains_key(&(from.to_string(), machine)) {
@@ -773,10 +869,10 @@ fn pulled(shared: &Shared, peer: PeerId, machine: u64, messages: Vec<String>) {
             continue;
         };
         match crate::take(shared, machine, &first, &second, witnessed) {
-            Ok((_, true)) => {
+            Ok((id, true)) => {
                 new += 1;
                 if let Some(gossip) = &shared.gossip {
-                    gossip.publish(machine, &first, &second, witnessed);
+                    gossip.spread(machine, &id, &first, &second, witnessed);
                 }
             }
             Ok(_) | Err(crate::Refused::Not(_)) => {}
@@ -803,12 +899,12 @@ fn answer(shared: &Shared, request: Request) -> Response {
                 .filter(|p| p.machine == machine)
                 .map(|p| &p.taken)
                 .chain(carried)
-                // A shielded transaction's proof is more than a peer takes: it stays with this operator.
-                .filter(|t| t.first.len().max(t.second.len()) <= machine::MAX_BYTES)
-                .take(MAX_POOL_ANSWER)
-                .map(frame)
-                .collect();
-            Response::Pool { machine, messages }
+                .collect::<Vec<_>>();
+            // A message more than a topic carries is named, to be asked for by itself.
+            let fits = |t: &&replica::Taken| t.first.len().max(t.second.len()) <= machine::MAX_BYTES;
+            let offered = messages.iter().filter(|t| !fits(t)).take(MAX_POOL_ANSWER).map(|t| t.id()).collect();
+            let messages = messages.into_iter().filter(fits).take(MAX_POOL_ANSWER).map(frame).collect();
+            Response::Pool { machine, messages, offered }
         }
         Request::Span { machine, before, afters } => {
             let word = |text: &String| crate::unhex(text).ok().and_then(|b| <[u8; 32]>::try_from(b).ok());
@@ -832,6 +928,19 @@ fn answer(shared: &Shared, request: Request) -> Response {
                 .and_then(|path| std::fs::read(path).ok())
                 .map(|bytes| crate::hex(&bytes));
             Response::Proof { proof }
+        }
+        Request::Message { machine, id } => {
+            let state = lock(shared);
+            let carried = state.replica.machines.get(machine as usize).map(|f| f.carried_unsettled()).unwrap_or_default();
+            let message = state
+                .pool
+                .iter()
+                .filter(|p| p.machine == machine)
+                .map(|p| &p.taken)
+                .chain(carried)
+                .find(|t| t.id() == id)
+                .map(|t| crate::hex(&encode(&t.first, &t.second, t.source == replica::Source::Witnessed)));
+            Response::Message { machine, message }
         }
     }
 }

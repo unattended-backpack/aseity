@@ -383,14 +383,28 @@ fn sync(shared: &Shared, rpc: &Rpc) -> Result<(), String> {
     let mut state = lock(shared);
     state.head = head;
     // A message a settlement consumed since it came, or one the queue now holds, leaves the pool: another
-    // operator's settlement may have carried what this one never asked to settle.
+    // operator's settlement may have carried what this one never asked to settle. So does a shielded transaction
+    // that no longer applies where the run stands (another spent a note of it first): no leaf will consume it.
     let state = &mut *state;
     let replica = &state.replica;
+    let mut dead = Vec::new();
     state.pool.retain(|pending| {
         replica.machines.get(pending.machine as usize).is_some_and(|followed| {
-            !followed.consumed_since(pending.from, &pending.taken.commitment) && !followed.holds_unsettled(&pending.taken.commitment)
+            let live = !followed.consumed_since(pending.from, &pending.taken.commitment)
+                && !followed.holds_unsettled(&pending.taken.commitment);
+            let applies = match &followed.body {
+                Body::Shielded(body) => body.consumes(&pending.taken),
+                _ => true,
+            };
+            if live && !applies {
+                dead.push((pending.machine, pending.taken.id()));
+            }
+            live && applies
         })
     });
+    for (machine, id) in dead {
+        say(&format!("machine {machine}: message {id} no longer applies where the run stands: it leaves the pool"));
+    }
     state.alarm = state.replica.machines.iter().find_map(|followed| {
         followed.alarm.as_ref().map(|alarm| format!("machine {}: {alarm}", followed.index))
     });
@@ -591,7 +605,7 @@ fn shielded_message(domain: &Word, posting: &coins::Posting) -> Result<(shielded
 }
 
 /// The most bytes a shielded transaction's proof may be, as the witness of its message.
-const MAX_SHIELDED_PROOF: usize = 1 << 20;
+pub(crate) const MAX_SHIELDED_PROOF: usize = 1 << 20;
 
 impl Prover {
     /// A prover standing where the hub is settled: the reference run that far, proving nothing.
@@ -1643,9 +1657,8 @@ fn submit(shared: &Shared, machine: u64, first: &[u8], second: &[u8], witnessed:
     if new {
         // On disk before the page is told it was taken: a restart does not lose it.
         keep_pool(shared);
-        // A shielded transaction's proof is more than a gossip message carries: it stays with this operator.
-        if let Some(gossip) = shared.gossip.as_ref().filter(|_| first.len().max(second.len()) <= machine::MAX_BYTES) {
-            gossip.publish(machine, first, second, witnessed);
+        if let Some(gossip) = &shared.gossip {
+            gossip.spread(machine, &id, first, second, witnessed);
         }
     }
     Ok(id)
@@ -1894,7 +1907,7 @@ fn handle(shared: &Arc<Shared>, mut request: tiny_http::Request) {
         }
         // `{machine, first, second, witnessed}`, the streams in hex: a message handed over for the pool, as a page's
         // `submit` hands one over the WebSocket. For a client that holds no WebSocket, such as the shielded wallet.
-        (_, true, "/api/submit") if local => {
+        (_, true, "/api/submit") => {
             let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
             let stream = |name: &str| body[name].as_str().and_then(|text| unhex(text).ok());
             let (status, answer) = match (body["machine"].as_u64(), stream("first"), stream("second")) {
