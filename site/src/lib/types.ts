@@ -11,7 +11,7 @@ export interface Config {
   rpc?: string | null;
   from: number;
   /** The id of each app the replica runs, by the name it gives the app. */
-  apps: { brainfuck: Hex; coins: Hex };
+  apps: { brainfuck: Hex; coins: Hex; shielded?: Hex | null };
   /** Whether an operator serves the page, which asks it nothing unless it is chosen. */
   operator: boolean;
   /** Where the operator answers over a WebSocket. */

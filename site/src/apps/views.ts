@@ -10,6 +10,9 @@ import CoinsView from './coins/View.svelte';
 import OtherGlance from './other/Glance.svelte';
 import OtherOpened from './other/Opened.svelte';
 import OtherView from './other/View.svelte';
+import ShieldedGlance from './shielded/Glance.svelte';
+import ShieldedOpened from './shielded/Opened.svelte';
+import ShieldedView from './shielded/View.svelte';
 
 export interface Views {
   /** A machine's own sections, above its messages. */
@@ -23,6 +26,7 @@ export interface Views {
 const VIEWS: Record<string, Views> = {
   brainfuck: { View: BrainfuckView, Glance: BrainfuckGlance, Opened: BrainfuckOpened },
   coins: { View: CoinsView, Glance: CoinsGlance, Opened: CoinsOpened },
+  shielded: { View: ShieldedView, Glance: ShieldedGlance, Opened: ShieldedOpened },
 };
 const other: Views = { View: OtherView, Glance: OtherGlance, Opened: OtherOpened };
 export const viewsOf = (kind: string | null): Views => (kind && VIEWS[kind]) || other;

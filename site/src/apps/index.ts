@@ -4,6 +4,7 @@ import type { App } from './app';
 import { brainfuck } from './brainfuck/app.ts';
 import { coins } from './coins/app.ts';
 import { other } from './other/app.ts';
+import { shielded } from './shielded/app.ts';
 
-export const APPS: Record<string, App> = { brainfuck, coins };
+export const APPS: Record<string, App> = { brainfuck, coins, shielded };
 export const appOf = (kind: string | null): App => (kind && APPS[kind]) || other;
