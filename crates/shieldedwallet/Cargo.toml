@@ -13,4 +13,4 @@ keccak256 = { path = "../../vendor/leanVM/crates/keccak256" }
 ml-kem = "0.3.7"
 rand = "0.9"
 serde_json = "1"
-ureq = { version = "2", default-features = false, features = ["json"] }
+ureq = { version = "2", default-features = false, features = ["json", "tls"] }

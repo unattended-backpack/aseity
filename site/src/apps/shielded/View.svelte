@@ -41,13 +41,15 @@
     </p>
     <pre class="howto">export {env}
 make wallet CMD="key alice"
+make wallet CMD="key bob"
 make wallet CMD="mint alice"
 make wallet CMD="balance alice"
-make wallet CMD="send alice $(cat friend.address) 30"
+make wallet CMD="send alice bob 30"
+make wallet CMD="balance bob"
 make wallet CMD="status"</pre>
     <p class="note">
-      A mint waits in the pool until a settlement takes it in; settle it here, then spend it. A wallet is a file in <code>artifacts/shielded-wallets</code> holding its spending key; beside it, <code>alice.address</code> holds the
-      address to give a payer. A payee on another computer runs the same wallet against an operator it can reach, and finds the note in the run once it settles. Name several operators, comma-separated, and each transaction goes to
+      A mint waits in the pool until a settlement takes it in; settle it here, then spend it. A wallet is a file in <code>artifacts/shielded-wallets</code> holding its spending key; beside it, <code>bob.address</code> holds the
+      address to give a payer, and <code>send</code> takes a wallet's name, an address, or an address file. A payee on another computer runs the same wallet against an operator it can reach, and finds the note in the run once it settles. Name several operators, comma-separated, and each transaction goes to
       all of them; <code>resubmit</code> hands over again whatever no settlement has taken in.
     </p>
   </section>
