@@ -436,11 +436,11 @@ else
 	@[ -f $(HUB_DATA)/deployment ] || { echo "Error: no hub is deployed. Run 'make up' first." >&2; exit 1; }
 	@$(MAKE) --no-print-directory site SITE_OUT=artifacts/site-static
 	@read -r hub block _ < $(HUB_DATA)/deployment; \
-	APPS=$$(./target/release/hubsettle kind brainfuck | cut -d" " -f1),$$(./target/release/hubsettle kind coins | cut -d" " -f1); \
+	APPS=$$(./target/release/hubsettle kind brainfuck | cut -d" " -f1),$$(./target/release/hubsettle kind coins | cut -d" " -f1),$$(./target/release/hubsettle kind shielded | cut -d" " -f1); \
 	mkdir -p "$(OUT)"; cp -r artifacts/site-static/. "$(OUT)"/; \
 	jq -n --argjson chain "$$(cast chain-id --rpc-url $(LOCAL_RPC))" --arg hub "$$(echo "$$hub" | tr 'A-F' 'a-f')" \
 		--argjson from "$$block" --arg rpc "$(LOCAL_RPC)" --arg apps "$$APPS" \
-		'{chain: $$chain, hub: $$hub, from: $$from, rpc: $$rpc, ws: null, operator: false, apps: ($$apps | split(",") | {brainfuck: .[0], coins: .[1]})}' \
+		'{chain: $$chain, hub: $$hub, from: $$from, rpc: $$rpc, ws: null, operator: false, apps: ($$apps | split(",") | {brainfuck: .[0], coins: .[1], shielded: .[2]})}' \
 		> "$(OUT)/config.json"; \
 	echo "Static page for the hub $$hub written to $(OUT)."
 endif
@@ -609,10 +609,10 @@ ifndef OUT
 else
 	@$(MAKE) --no-print-directory site SITE_OUT=artifacts/site-static
 	@$(PUBLIC_HUB); \
-	APPS=$$(./target/release/hubsettle kind brainfuck | cut -d" " -f1),$$(./target/release/hubsettle kind coins | cut -d" " -f1); \
+	APPS=$$(./target/release/hubsettle kind brainfuck | cut -d" " -f1),$$(./target/release/hubsettle kind coins | cut -d" " -f1),$$(./target/release/hubsettle kind shielded | cut -d" " -f1); \
 	mkdir -p "$(OUT)"; cp -r artifacts/site-static/. "$(OUT)"/; \
 	jq -n --argjson chain "$$chain" --arg hub "$$(echo "$$hub" | tr 'A-F' 'a-f')" --argjson from "$$block" --arg apps "$$APPS" \
-		'{chain: $$chain, hub: $$hub, from: $$from, operator: false, apps: ($$apps | split(",") | {brainfuck: .[0], coins: .[1]})}' \
+		'{chain: $$chain, hub: $$hub, from: $$from, operator: false, apps: ($$apps | split(",") | {brainfuck: .[0], coins: .[1], shielded: .[2]})}' \
 		> "$(OUT)/config.json"; \
 	jq -n --arg rpc "$(PUBLIC_RPC)" --arg range "$(PUBLIC_RPC_LOG_RANGE)" --arg rate "$(PUBLIC_RPC_RATE)" \
 		--arg ws "$(if $(OPERATOR_DOMAIN),wss://$(OPERATOR_DOMAIN))" \
@@ -820,19 +820,29 @@ test-operator: wasm
 	$(MAKE) --no-print-directory clean $(TEST_INSTANCE); \
 	exit $$code
 
-# A shielded coins machine on an instance of its own, driven by its wallet:
-# mints, payments, a note spent twice (one dropped, the settlement lands), an
-# operator restart with a transaction in its pool, the hub against the wallet.
+# A shielded coins machine on an instance of its own and two operators of it,
+# joined over the gossip network, driven by two wallets kept apart: a mint
+# offered from one operator to the other (a proof is more than gossip
+# carries), a payment to an address handed to both, a note spent twice (one
+# dropped, the settlement lands), a restart with a transaction in the pool,
+# and each wallet's machine against its operator's and the hub.
 .PHONY: test-shielded-operator
 test-shielded-operator: wasm
 	@$(TEST_FREE)
 	@cargo build --release -q -p shieldedwallet
-	@$(MAKE) --no-print-directory up $(TEST_INSTANCE)
+	@$(MAKE) --no-print-directory up $(TEST_INSTANCE) HUB_P2P=/ip4/127.0.0.1/tcp/$(call GOSSIP_PORT,4)
 	@$(MAKE) --no-print-directory machine $(TEST_INSTANCE) KIND=shielded NAME=Shielded
-	@code=0; \
-	EXPECT_HUB=$$(cut -d' ' -f1 $(TEST_DATA)/deployment) SHIELDED_WALLETS=$(TEST_DATA)/wallets \
-	RESTART='$(MAKE) --no-print-directory up $(TEST_INSTANCE)' \
-	node scripts/shielded_check.cjs http://127.0.0.1:$(TEST_PAGE_PORT) || code=$$?; \
+	@code=0; hub=$$(cut -d' ' -f1 $(TEST_DATA)/deployment); first=""; \
+	for _ in $$(seq 30); do \
+		first=$$(curl -s -m 2 http://127.0.0.1:$(TEST_PAGE_PORT)/api/state | jq -r '.gossip.listening[0] // empty'); \
+		[ -z "$$first" ] || break; sleep 1; \
+	done; \
+	{ [ -n "$$first" ] || { echo "FAIL the first operator names no gossip address"; false; }; } && \
+	$(MAKE) --no-print-directory peer $(call GOSSIP_PEER,b,6,8) && \
+	EXPECT_HUB=$$hub SHIELDED_WALLETS=$(TEST_DATA)/wallets \
+	RESTART='$(MAKE) --no-print-directory up $(TEST_INSTANCE) HUB_P2P=/ip4/127.0.0.1/tcp/$(call GOSSIP_PORT,4)' \
+	node scripts/shielded_check.cjs http://127.0.0.1:$(TEST_PAGE_PORT) http://127.0.0.1:$(call GOSSIP_PORT,6) || code=1; \
+	$(MAKE) --no-print-directory stop HUB_CHAIN=$(TEST_CHAIN) HUB_CHAIN_PORT=$(TEST_CHAIN_PORT) HUB_DATA=$(TEST_DATA)/peer-b >/dev/null; \
 	$(MAKE) --no-print-directory clean $(TEST_INSTANCE); \
 	exit $$code
 
@@ -931,13 +941,15 @@ shielded-tour:
 # The wallet of a shielded machine on a running hub: make wallet CMD="mint alice".
 # It rebuilds the machine from the operator's state, proves on this computer,
 # and hands each transaction to the operator. Commands: key, mint, send,
-# balance, status. SHIELDED_MACHINE picks the machine (default: the first).
+# balance, address, resubmit, status. SHIELDED_OPERATOR may name several
+# operators, comma-separated: each transaction goes to all of them.
+# SHIELDED_MACHINE picks the machine (default: the first).
 SHIELDED_OPERATOR ?= http://127.0.0.1:$(HUB_PAGE_PORT)
 SHIELDED_WALLETS ?= artifacts/shielded-wallets
 
 .PHONY: wallet
 wallet:
-	@[ -n "$(CMD)" ] || { echo 'Usage: make wallet CMD="key|mint|balance <name> | send <from> <to> <amount> | status"' >&2; exit 1; }
+	@[ -n "$(CMD)" ] || { echo 'Usage: make wallet CMD="key|address|mint|balance|resubmit <name> | send <from> <to> <amount> | status"' >&2; exit 1; }
 	@SHIELDED_OPERATOR=$(SHIELDED_OPERATOR) SHIELDED_WALLETS=$(SHIELDED_WALLETS) \
 		cargo run --release -q -p shieldedwallet -- $(CMD)
 

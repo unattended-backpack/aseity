@@ -27,8 +27,9 @@
     <Fact label="Nullifier tree root" value={tip.nullifier_root} />
   </div>
   <p class="note">
-    The machine holds commitments, never notes. A transaction spends two notes and makes two, and publishes only their nullifiers, the new commitments, and the root it was proven against. Who paid whom, and how much, stays on the payer's
-    computer. The proof travels to the operator beside the message, the operator checks it, and the settlement that takes the transaction in proves the check again; no proof of a transaction ever reaches the chain.
+    The machine holds commitments, never notes. A transaction spends two notes and makes two, and publishes their nullifiers, the new commitments, the root it was proven against, and each new note sealed to its owner with ML-KEM-768.
+    Who paid whom, and how much, only the payer and the payee learn. The proof travels to the operators beside the message, each checks it, and the settlement that takes the transaction in proves the check again; no proof of a
+    transaction ever reaches the chain.
   </p>
 </section>
 <div class="actions">
@@ -40,14 +41,14 @@
     </p>
     <pre class="howto">export {env}
 make wallet CMD="key alice"
-make wallet CMD="key bob"
 make wallet CMD="mint alice"
 make wallet CMD="balance alice"
-make wallet CMD="send alice bob 30"
+make wallet CMD="send alice $(cat friend.address) 30"
 make wallet CMD="status"</pre>
     <p class="note">
-      A mint waits in the pool until a settlement takes it in; settle it here, then spend it. The wallets are files in <code>artifacts/shielded-wallets</code>. Notes are not yet encrypted to their recipients, so a payment writes the
-      recipient's note into the recipient's wallet file directly.
+      A mint waits in the pool until a settlement takes it in; settle it here, then spend it. A wallet is a file in <code>artifacts/shielded-wallets</code> holding its spending key; beside it, <code>alice.address</code> holds the
+      address to give a payer. A payee on another computer runs the same wallet against an operator it can reach, and finds the note in the run once it settles. Name several operators, comma-separated, and each transaction goes to
+      all of them; <code>resubmit</code> hands over again whatever no settlement has taken in.
     </p>
   </section>
   <Settle {model} />

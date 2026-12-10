@@ -9,6 +9,8 @@ export interface Published {
   nullifiers: [Hex, Hex];
   commitments: [Hex, Hex];
   mint: boolean;
+  /** Each note made, sealed to its owner with ML-KEM-768: only the owner learns its value. */
+  ciphertexts: [Hex, Hex];
 }
 
 /** A message to a shielded machine: a transaction it applied, or anything else, which it passed. */

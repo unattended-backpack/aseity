@@ -14,6 +14,7 @@
   <Fact label={t.mint ? 'Nullifiers (a mint spends nothing; they are fresh)' : 'Nullifiers, which mark the spent notes'} value={t.nullifiers.join(' ')} />
   <Fact label="Commitments to the notes made" value={t.commitments.join(' ')} />
   <Fact label="Mint" value={t.mint ? 'yes' : 'no'} />
+  <Fact label="Notes, sealed to their owners" value={t.ciphertexts.map((c) => plural((c.length - 2) / 2, 'byte') + ' (an ML-KEM-768 encapsulation, then the sealed note)').join('; ')} />
   <Fact label="Proof" value={e.second_len ? 'held by the operator, ' + plural(e.second_len, 'byte') + '; never on the chain' : 'never on the chain: the settlement that consumed it answered for it'} />
 {:else}
   <Fact label={'First part, ' + plural(e.first_len, 'byte')} value={e.first} />

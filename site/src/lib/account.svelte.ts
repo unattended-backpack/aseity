@@ -196,7 +196,7 @@ class Account {
     const add = async () => {
       if (!node) throw new Error(name + ' does not have chain ' + cfg.chain + '. Add it there first.');
       await this.#ask(provider, 'wallet_addEthereumChain', [
-      { chainId: id, chainName: 'Chain ' + cfg.chain, rpcUrls: [node], nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 } },
+      { chainId: id, chainName: chainName(cfg.chain), rpcUrls: [node], nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 } },
       ]);
     };
     const on = async () => Number(await this.#ask(provider, 'eth_chainId', [])) === cfg.chain;
@@ -232,3 +232,8 @@ class Account {
   }
 }
 export const account = new Account();
+
+/** What a wallet is told to call a chain it is asked to add: the public ones by name. */
+function chainName(chain: number): string {
+  return ({ 1: 'Ethereum', 11155111: 'Sepolia', 17000: 'Holesky', 560048: 'Hoodi' } as Record<number, string>)[chain] ?? 'Chain ' + chain;
+}
