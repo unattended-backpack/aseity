@@ -174,9 +174,14 @@ build: deps
 	@cargo build --release -p huboperator -p hubsettle
 	@cd contracts && forge build >/dev/null
 
+# Forge's cache is off wherever a salt is checked or mined: with via_ir, an
+# incremental compile can give StageBus other creation code than a full one,
+# so a salt mined against one build reads as stale against the next.
+
 # Deploys a verifier and a hub on the local chain, unless the one recorded
 # there pins the current join and was made from the current contracts.
 .PHONY: hub
+hub: export FOUNDRY_CACHE := false
 hub: chain build
 	@mkdir -p $(HUB_DATA)
 	@id=$$(cast chain-id --rpc-url $(LOCAL_RPC) 2>/dev/null) || { echo "Error: the chain at $(LOCAL_RPC) does not answer." >&2; exit 1; }; \
@@ -217,6 +222,7 @@ hub: chain build
 # an address starts with: `make salts SALT_ZEROS=1` is instant, for a local
 # try; a public deployment wants the default.
 .PHONY: salts
+salts: export FOUNDRY_CACHE := false
 salts: build
 	@[ -x "$(CREATEXCRUNCH)" ] || { echo "Error: there is no createxcrunch at $(CREATEXCRUNCH) (set CREATEXCRUNCH)." >&2; exit 1; }
 	@settings=$$(./target/release/hubsettle deployment); eval "$$settings"; \
@@ -501,6 +507,7 @@ l1-ready:
 
 # Works out what deploying the verifier and a hub costs there. Sends nothing.
 .PHONY: deploy-plan
+deploy-plan: export FOUNDRY_CACHE := false
 deploy-plan: l1-ready build
 	@chain=$$(cast chain-id); mkdir -p artifacts/public/$$chain; \
 	settings=$$(./target/release/hubsettle deployment); eval "$$settings"; \
@@ -515,6 +522,7 @@ deploy-plan: l1-ready build
 .PHONY: deploy-hub
 deploy-hub: export ADMIN_PRIVATE_KEY := $(ADMIN_PRIVATE_KEY)
 deploy-hub: export ETHERSCAN_API_KEY := $(ETHERSCAN_API_KEY)
+deploy-hub: export FOUNDRY_CACHE := false
 deploy-hub: l1-ready build
 	@[ -n "$$ADMIN_PRIVATE_KEY" ] || [ -n "$(DEPLOY_WALLET)" ] || { \
 		echo "Error: neither ADMIN_PRIVATE_KEY nor DEPLOY_WALLET is set (check .env)." >&2; exit 1; }
