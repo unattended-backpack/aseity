@@ -158,6 +158,43 @@ pub fn fact(configuration: &Word, statement: &Word) -> Word {
     h(configuration, statement)
 }
 
+/// The tag of a running word, "pcs/runs", and of a segment's claim, "pcs/segm", each the low half of a cell.
+pub const TAG_RUNS: u64 = u64::from_le_bytes(*b"pcs/runs");
+pub const TAG_SEGMENT: u64 = u64::from_le_bytes(*b"pcs/segm");
+
+/// A cell of `n`: sixteen bytes, `n` little-endian in the first eight.
+pub fn tag_cell(n: u64) -> [u8; 16] {
+    let mut cell = [0; 16];
+    cell[..8].copy_from_slice(&n.to_le_bytes());
+    cell
+}
+
+/// The kind's word of a machine partway through a message run in segments (`as_running`): `H(public | hidden |
+/// "pcs/runs")` over cells, of the word it took the message at and the run's blinded commitment.
+pub fn running(public: &Word, hidden: &Word) -> Word {
+    keccak256::hash(&[&public[..], hidden, &tag_cell(TAG_RUNS)].concat())
+}
+
+/// The role of a segment: whether it takes the message and whether it ends it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Role {
+    pub first: bool,
+    pub last: bool,
+}
+
+impl Role {
+    /// As the claim holds it: 1 if it takes the message, plus 2 if it ends it.
+    pub fn number(&self) -> u64 {
+        self.first as u64 + 2 * self.last as u64
+    }
+}
+
+/// The claim a segment names (`as_segment`): of the machine's `domain`, the kind's words `before` and `after` it, the
+/// message's `first` digest, the word the kind `carries` through the run, and its `role`.
+pub fn segment(domain: &Word, before: &Word, after: &Word, first: &Word, carries: &Word, role: Role) -> Word {
+    keccak256::hash(&[&domain[..], before, after, first, carries, &tag_cell(role.number()), &tag_cell(TAG_SEGMENT)].concat())
+}
+
 /// The leaf of an exit of `value` wei to `to`: `H(to, value)`.
 pub fn exit_leaf(to: &Word, value: &Word) -> Word {
     h(to, value)

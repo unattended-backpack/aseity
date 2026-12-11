@@ -7,7 +7,7 @@
 # The kind's word is the root of the configuration's eight words (`bf_hash`), whose inbox word stays zero here: the
 # inbox is the standard's. A message is taken as the standard takes it (`as_take`), queued or staged whole, and
 # whatever wei it holds goes straight back to its account (`as_exit`): Brainfuck keeps no value. A witnessed entry
-# is no message Brainfuck takes yet, so no proof includes one.
+# is a private message, run in segments (guests/private.py), which a micro-step never takes.
 
 
 # An idle machine takes the next message: `bf_consume`, with the inbox the standard's, the ledger going from `led`
@@ -51,8 +51,9 @@ def bf_std_step(cfg, nxt):
 
 
 # The machine goes, in the number of micro-steps the prover gives, from the configuration the prover gives, and
-# the ledger the wrapper reads, to another. Into `out` the kind's word before and after; returns the ledger after.
-def app_leaf(out, led, dom_0, dom_1):
+# the ledger the wrapper reads, to another. Into `out` the kind's word before and after, and no claim; the ledger after
+# into `nled`.
+def bf_steps_leaf(out, led, nled):
     count = hint_witness("bf_steps")
     assert log(count) < BF_MAX_STEPS
     run = HeapBuf(count ** (BF_CELLS + AS_CELLS) * GEN ** (BF_CELLS + AS_CELLS))
@@ -65,4 +66,18 @@ def app_leaf(out, led, dom_0, dom_1):
         bf_std_step(cfg, cfg * GEN ** (BF_CELLS + AS_CELLS))
     last = run * count ** (BF_CELLS + AS_CELLS)
     bf_hash(last, out * GEN ** 2)
-    return last * GEN ** BF_CELLS
+    out[GEN ** 4] = 0
+    out[GEN ** 5] = 0
+    out[GEN ** 6] = 0
+    as_keep(last * GEN ** BF_CELLS, nled)
+    return 1
+
+
+# A leaf of the claim wrapper (crates/hub/guests/app_claim_main.py): micro-steps (`bf_leaf` 1), a segment of a
+# private message (`GEN`, guests/private.py) or an abort of one (`GEN ** 2`). Returns the ledger after.
+def app_leaf(out, led, dom_0, dom_1):
+    kind = hint_witness("bf_leaf")
+    assert log(kind) < 3
+    nled = HeapBuf(AS_CELLS)
+    done = match(log(kind), range(0, 1), lambda k: bf_steps_leaf(out, led, nled), range(1, 2), lambda k: bf_segment(out, led, nled, dom_0, dom_1), range(2, 3), lambda k: bf_abort(out, led, nled))
+    return nled

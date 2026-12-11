@@ -25,6 +25,9 @@ AS_DEPTH = 32
 AS_MAX_EXITS = 4294967295
 # What stands for a witnessed message's second stream in its commitment: "pcs/witn", then a zero cell.
 AS_TAG_WITNESS = 7959102402088625008
+# A running word's tag, "pcs/runs", and a segment claim's, "pcs/segm" (`as_running`, `as_segment`).
+AS_TAG_RUNS = 8317714695082697584
+AS_TAG_SEGMENT = 7883381218127078256
 # The tower element `y`: a cell is `c0 + y * c1` for its limbs.
 AS_Y = 18446744073709551616
 
@@ -123,6 +126,30 @@ def as_count(n):
         acc = acc * (1 + b * (GEN ** (2 ** k) + 1))
     assert acc == n
     return bits
+
+
+# A message whose private part is too long for one zero-knowledge proof is run in segments. A segment is a leaf that
+# names a claim and a zero-knowledge proof of the kind's program that makes it, which the hub's claim lift verifies
+# together; the segments of one message are leaves of one machine, and the hub's chain links them as it links any.
+# Between two segments the kind's word is a running word,
+#
+#   H(public | hidden | "pcs/runs")
+#
+# of the word the machine stood at when it took the message and a commitment to the run's state so far, blinded by
+# whoever runs it. No proof but the next segment's opens it. A kind lets any leaf abort a running word back to its
+# public word, the message taken and done nothing: whoever stops halfway stops nobody.
+def as_running(p0, p1, h0, h1):
+    w = StackBuf(2)
+    keccak_cells([p0, p1, h0, h1, AS_TAG_RUNS], w)
+    return w[0], w[1]
+
+
+# The claim a segment names, into `out` (two cells): of the machine's domain, the kind's words before and after it,
+# the message's first digest `f`, a word `x` the kind carries through the run, and the segment's role, 1 if it takes
+# the message plus 2 if it ends it. The leaf acts on the role; the proof holds each word to the form the role says.
+def as_segment(dom_0, dom_1, b0, b1, a0, a1, f0, f1, x0, x1, role, out):
+    keccak_cells([dom_0, dom_1, b0, b1, a0, a1, f0, f1, x0, x1, role, AS_TAG_SEGMENT], out[0:2])
+    return
 
 
 # The hash of the configuration whose kind's word is `(a0, a1)` and whose ledger is at `led`.

@@ -161,6 +161,7 @@ pub fn leaf_cut(machine: &mut Machine, n: u64, weight: u64, per_message: bool) -
         }
     }
     let mut streams = vec![
+        ("bf_leaf".to_string(), vec![vec![E::from(crate::gpow(0))]]),
         ("bf_steps".to_string(), vec![vec![E::from(crate::gpow(steps))]]),
         ("bf_config".to_string(), vec![cells(&before.words())]),
         ("bf_len".to_string(), lens),

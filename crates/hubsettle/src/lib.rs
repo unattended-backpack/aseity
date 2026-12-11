@@ -17,13 +17,14 @@ use std::time::Instant;
 /// (`guests/standard.py`), which defines the name an app's wrapper calls.
 const BRAINFUCK: &str = concat!(
     include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../machine/guests/machine.py")),
+    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../machine/guests/private.py")),
     include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../machine/guests/standard.py")),
 );
 
 /// Brainfuck, compiled as an app of the hub.
 pub fn brainfuck() -> &'static App {
     static APP: OnceLock<App> = OnceLock::new();
-    APP.get_or_init(|| App::new(BRAINFUCK).expect("the step function compiles as an app"))
+    APP.get_or_init(|| App::with_upstream_claims("", BRAINFUCK, &[]).expect("the step function compiles as an app"))
 }
 
 /// The hash lock, a fact program: whoever knows the secret states `hash(hash(secret, secret), payload)`.
@@ -135,7 +136,7 @@ impl Report {
     /// A line a kind of proof, for a reader.
     pub fn lines(&self) -> String {
         let mut out = String::new();
-        for kind in ["leaf", "lift", "zk leaf", "zk lift", "fact", "chain", "bundle", "root"] {
+        for kind in ["leaf", "lift", "zk segment", "claim lift", "zk leaf", "zk lift", "fact", "chain", "bundle", "root"] {
             let of: Vec<_> = self.proofs.iter().filter(|proof| proof.0 == kind).collect();
             if of.is_empty() {
                 continue;
@@ -202,6 +203,53 @@ pub fn lifted(
 pub fn brainfuck_node(domain: &Word, leaf: Leaf, plan: &Plan, report: &mut Report) -> Result<NodeProof, String> {
     let ends = leaf_span(&leaf);
     lifted(brainfuck(), domain, ends, leaf.streams, plan, report)
+}
+
+/// The zero-knowledge proof of a segment of a private Brainfuck message (`guests/private.py`, `app_proof`), on the
+/// machine of `domain`, making `claim` from the segment's `streams`.
+pub fn brainfuck_claim(
+    domain: &Word,
+    claim: &Word,
+    streams: machine::witness::Streams,
+    log_inv_rate: usize,
+) -> Result<(hub::ClaimProof, usize), String> {
+    let made = hub::ClaimProof { program: brainfuck().id(), claim: *claim, proof: Vec::new() };
+    let mut witness = brainfuck().claim_head(domain);
+    for (name, entries) in streams {
+        let entries =
+            entries.into_iter().map(|entry| entry.into_iter().map(lean_vm_core::cpu::from_scalar).collect()).collect();
+        witness.push((name, entries));
+    }
+    let mut rng = rand::rng();
+    let (proof, stats) =
+        lean_vm_core::cpu::prove_zk(brainfuck().program(), &witness, made.public_input_scalars(), log_inv_rate, &mut rng)
+            .map_err(|error| format!("{error:?}"))?;
+    Ok((hub::ClaimProof { proof, ..made }, stats.cycles))
+}
+
+/// A segment of a private Brainfuck message, proven: its zero-knowledge proof, made here as its poster would make it,
+/// and its leaf, lifted together by the hub's claim lift into a node for the segment's span.
+pub fn brainfuck_segment(
+    domain: &Word,
+    segment: &machine::private::Segment,
+    plan: &Plan,
+    report: &mut Report,
+) -> Result<NodeProof, String> {
+    let app = brainfuck();
+    let at = Instant::now();
+    let (claim, cycles) = brainfuck_claim(domain, &segment.claim, segment.proof.clone(), plan.inner_rate)?;
+    report.add("zk segment", cycles, claim.proof.len(), at);
+    let ends = Ends::of(&segment.before, &segment.ledgers.0, &segment.after, &segment.ledgers.1);
+    let at = Instant::now();
+    let (leaf, stats) = app
+        .prove_claim_leaf::<StableProver>(domain, ends, Some(segment.claim), segment.leaf.clone(), plan.inner_rate)
+        .map_err(|error| format!("{error:?}"))?;
+    report.add("leaf", stats.cycles, leaf.proof.len(), at);
+    let at = Instant::now();
+    let (node, stats) = hub::prove_claim_lift::<StableProver>(app, &leaf, &claim, plan.inner_rate)
+        .map_err(|error| format!("{error:?}"))?;
+    report.add("claim lift", stats.cycles, node.proof.len(), at);
+    Ok(node)
 }
 
 /// Chain nodes of one machine whose spans chain down to one node: chains, a level at a time. One node is itself.

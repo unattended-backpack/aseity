@@ -59,6 +59,7 @@
 use std::collections::VecDeque;
 use verifier::{Digest, E, K};
 
+pub mod private;
 pub mod witness;
 
 /// The depth of every tree.
@@ -532,6 +533,8 @@ impl Machine {
                     ledger.exit(taken.paid, &taken.origin, &taken.value, &mut hints);
                     step.standard = Some(hints);
                 }
+                // A private message's run ([`private`]): the standard's inbox took it, and the run's own word stays.
+                None if message.entry == aseity::Entry::Witnessed => {}
                 None => self.config.inbox = hash(&self.config.inbox, &message.commitment()),
             }
             let c = &mut self.config;
