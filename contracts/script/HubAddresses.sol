@@ -137,14 +137,14 @@ abstract contract HubAddresses is
 
   /// The hub's salt, written by `make salts`.
   bytes32 internal constant HUB_SALT =
-    0x031ec6e5a902a0007e6c07000000000000000000000000000000000000000000;
+    0x95118954960bc4018f4eed000000000000000000000000000000000000000000;
 
   /// The address the hub's salt gives.
-  address internal constant HUB = 0x000000001CCd31C0FA8D792fDCe7422823779A28;
+  address internal constant HUB = 0x00000000e73482d07F67250F5C47Ef4E9312E6be;
 
   /// The hash of the creation code the hub's salt was mined for.
   bytes32 internal constant HUB_MINED =
-    0x77c640521e2688fcdb608f5f8a6828632d903ab45591a442eb882cc6c28bd509;
+    0xa1c09419e26663221977b58d697abb7ff887ea75af5a7dfa0fe552c7b53532fc;
 
   /**
     The program commitment the hub pins, as `hubsettle deployment` prints it
