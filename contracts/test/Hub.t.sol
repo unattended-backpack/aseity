@@ -202,19 +202,25 @@ contract HubTest is
   }
 
   /**
-    Posts the session's eleven messages, in order, and checks each commitment
-    against the reference.
+    Posts the session's messages, in order, each from the account and with the
+    value the session gave it, and checks each commitment against the
+    reference.
   */
   function post () private {
     uint256[] memory _machines =
       vm.parseJsonUintArray(session, ".post_machine");
     bytes[] memory _former = vm.parseJsonBytesArray(session, ".post_first");
     bytes[] memory _latter = vm.parseJsonBytesArray(session, ".post_second");
+    address[] memory _origins = vm.parseJsonAddressArray(session, ".post_origin");
+    bytes32[] memory _values = vm.parseJsonBytes32Array(session, ".post_value");
     bytes32[] memory _commitments =
       vm.parseJsonBytes32Array(session, ".commitments");
     for (uint256 k = 0; k < _machines.length; ++k) {
       assertEq(
-        hub.post(_machines[k], address(0), 0, _former[k], _latter[k]), _commitments[k],
+        hub.post(
+          _machines[k], _origins[k], uint256(_values[k]), _former[k], _latter[k]
+        ),
+        _commitments[k],
         "a message commits as the reference"
       );
     }
@@ -413,7 +419,7 @@ contract HubTest is
       vm.parseJsonBytes32Array(session, ".configurations");
     bytes32[] memory _inboxes = vm.parseJsonBytes32Array(session, ".inboxes");
     uint256[] memory _queues = vm.parseJsonUintArray(session, ".queues");
-    uint256[5] memory _posted = [uint256(2), 3, 3, 3, 1];
+    uint256[5] memory _posted = [uint256(2), 3, 3, 3, 2];
     for (uint256 k = 0; k < 5; ++k) {
       (
         , bytes32 _settled, bytes32 _inbox, uint256 _messages, uint256 _taken
@@ -594,9 +600,13 @@ contract HubTest is
       vm.parseJsonUintArray(session, ".post_machine");
     bytes[] memory _former = vm.parseJsonBytesArray(session, ".post_first");
     bytes[] memory _latter = vm.parseJsonBytesArray(session, ".post_second");
+    address[] memory _origins = vm.parseJsonAddressArray(session, ".post_origin");
+    bytes32[] memory _values = vm.parseJsonBytes32Array(session, ".post_value");
     for (uint256 k = 0; k < _machines.length; ++k) {
       if (_machines[k] == 0) {
-        hub.post(_other, address(0), 0, _former[k], _latter[k]);
+        hub.post(
+          _other, _origins[k], uint256(_values[k]), _former[k], _latter[k]
+        );
       }
     }
     stage("first");
@@ -676,10 +686,10 @@ contract HubTest is
     hub.stage(1, 0, 0, 0, 0, false, _one);
 
     /*
-      Machine 1's first queued message, and the same bytes carried whole: one
-      accumulator, two runs. The labels are not what a proof binds: the queued
-      copy is still the queue's, for a later run to consume again, which is the
-      app's to make nothing of.
+      Machine 1's first queued message, and the same bytes carried whole: two
+      accumulators, two runs. The queued copy commits its origin and its
+      value; the whole copy commits neither, and is an ordinary message of no
+      origin and no value.
     */
     _one[0] = Entry({ kind: 0, first: "", second: "" });
     (bytes32 _queuedAt, uint256 _queuedQueue, bool _queuedBatched) =
@@ -687,7 +697,7 @@ contract HubTest is
     _one[0] = Entry({ kind: 1, first: _former[1], second: _latter[1] });
     (bytes32 _wholeAt, uint256 _wholeQueue, bool _wholeBatched) =
       hub.stage(1, 0, 0, 0, 0, false, _one);
-    assertEq(_queuedAt, _wholeAt);
+    assertTrue(_queuedAt != _wholeAt);
     assertEq(_queuedQueue, 1);
     assertEq(_wholeQueue, 0);
     assertFalse(_queuedBatched);

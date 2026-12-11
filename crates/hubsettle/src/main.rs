@@ -194,12 +194,13 @@ fn parity(args: &[String]) {
     let plan = Plan::default();
     let domains: Vec<Word> = (0..N).map(|i| domain(chain_id, &contract, i as u64)).collect();
     let posts: Vec<(Vec<u8>, Vec<u8>)> = (0..N).map(|i| (ECHO.to_vec(), vec![b'a' + i as u8])).collect();
-    let genesis = Machine::default().config.hash();
+    // Each machine on the standard, its message posted from no account with no wei, as `Parity.t.sol` posts it.
+    let genesis = Machine::on_standard().configuration();
     let mut machines: Vec<Machine> = posts
         .iter()
         .map(|(first, second)| {
-            let mut machine = Machine::default();
-            machine.post(Message::new(first, second).unwrap());
+            let mut machine = Machine::on_standard();
+            machine.post(Message::queued(first, second, [0; 32], [0; 32]).unwrap());
             machine
         })
         .collect();
@@ -208,7 +209,8 @@ fn parity(args: &[String]) {
         (0..N).map(|i| brainfuck_span(&mut machines[i], u64::MAX, &domains[i], &plan, &mut report)).collect();
     let steps: Vec<Step> = (0..N)
         .map(|i| {
-            let commitment = coins::commitment(&posts[i].0, &posts[i].1);
+            let posted = aseity::Entry::Queued { origin: [0; 32], value: [0; 32] };
+            let commitment = posted.commitment(&coins::flat(&posts[i].0), &coins::flat(&posts[i].1));
             step(i as u64, &nodes[i], Point::start([0; 32], 0), &[(Entry::queued(), commitment)])
         })
         .collect();
@@ -260,7 +262,7 @@ fn parity(args: &[String]) {
         hex(&genesis),
         posts.iter().map(|post| hex(&post.0)).collect::<Vec<_>>().join(", "),
         posts.iter().map(|post| hex(&post.1)).collect::<Vec<_>>().join(", "),
-        list(&machines.iter().map(|machine| machine.config.hash()).collect::<Vec<_>>()),
+        list(&machines.iter().map(|machine| machine.configuration()).collect::<Vec<_>>()),
         hex(&lock().id()),
         hex(&lock_of(&SECRET)),
         hex(&TO),
@@ -292,7 +294,7 @@ fn main() {
         // Where a machine of each app starts: what `Hub.create` is given beside the app's id.
         println!(
             "brainfuck_genesis={}\ncoins_genesis={}\nshielded_genesis={}",
-            bare(&Machine::default().config.hash()),
+            bare(&Machine::on_standard().configuration()),
             bare(&Ledger::default().configuration()),
             bare(&shielded::Ledger::default().config())
         );

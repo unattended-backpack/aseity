@@ -141,23 +141,25 @@ fn the_session_is_rebuilt_from_its_logs() {
         let replica::Body::Brainfuck(body) = &replica.machines[machine].body else { panic!("a Brainfuck machine") };
         assert_eq!(body.machine.output, outputs[k]);
     }
-    // The shielded machine: the junk posted to it passed, Carol's mint and her payment to Dave applied.
+    // The shielded machine: the junk posted to it passed, Carol's deposit made her note, and her payment to Dave,
+    // which pays 10 wei out to her L1 account, applied.
     let shielding = &replica.machines[4];
     let finals = words(&session["final_configurations"]);
     assert_eq!(shielding.kind(), Some("shielded"));
-    assert_eq!(shielding.posted, 1);
+    assert_eq!(shielding.posted, 2);
     assert_eq!(shielding.settled, finals[4]);
     assert_eq!(shielding.tip_configuration(), Some(finals[4]));
     assert_eq!((shielding.alarm.clone(), shielding.unsettled()), (None, 0));
     let sources: Vec<&str> = shielding.run().iter().map(|taken| taken.source.kind().name()).collect();
-    assert_eq!(sources, ["queued", "witnessed", "witnessed"]);
+    assert_eq!(sources, ["queued", "queued", "witnessed"]);
     let tip = &state["machines"][4]["tip"];
-    assert_eq!((tip["notes"].as_u64(), tip["spent"].as_u64(), tip["supply"].as_u64()), (Some(4), Some(4), Some(100)));
+    assert_eq!((tip["notes"].as_u64(), tip["spent"].as_u64(), tip["exits"].as_u64()), (Some(4), Some(2), Some(1)));
+    assert_eq!(tip["held"], "90");
     assert_eq!(replica.machines[5].name, "unknown");
     assert_eq!(replica.machines[5].kind(), None);
     assert_eq!(replica.machines[6].kind(), None);
     assert_eq!(replica.machines[5].posted, 1);
-    assert_eq!(replica.timeline.len(), 13);
+    assert_eq!(replica.timeline.len(), 14);
     assert_eq!(replica.settlements.len(), 11, "nine of the followed machines, two of the shielded one");
     assert_eq!(replica.strays, 0);
     let timeline = state["timeline"].as_array().unwrap();
