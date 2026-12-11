@@ -159,12 +159,13 @@ export interface Operator {
   };
 }
 
-/** A log as eth_getLogs gives it. */
+/** A log as eth_getLogs gives it; a `Staged` log with the `Hub.stage` calls of its transaction, which hold its entries. */
 export interface Log {
   topics: Hex[];
   data: Hex;
   blockNumber: Hex;
   transactionHash: Hex;
+  stageCalls?: Hex[];
 }
 
 /** A leanSPHINCS key made and kept in this browser. */

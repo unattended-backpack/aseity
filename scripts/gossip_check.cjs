@@ -88,6 +88,23 @@ class Operator {
     if (j.error) throw new Error(`${method}: ${JSON.stringify(j.error)}`);
     return j.result;
   };
+  // A reader of the chain alone: the hub's logs, each Staged log with the Hub.stage calls of its transaction, which
+  // hold the entries the log does not (the transaction's input, or a trace when a contract made the call).
+  const chainLogs = async (replica) => {
+    const logs = await rpc("eth_getLogs", [{ address: cfg.hub, fromBlock: "0x" + cfg.from.toString(16), toBlock: "latest" }]);
+    const staged = JSON.parse(replica.topics())[3].toLowerCase();
+    const seen = new Map();
+    for (const log of logs) {
+      if ((log.topics[0] || "").toLowerCase() !== staged) continue;
+      if (!seen.has(log.transactionHash)) {
+        const tx = JSON.stringify(await rpc("eth_getTransactionByHash", [log.transactionHash]));
+        const trace = replica.stagesDirectly(tx) ? undefined : JSON.stringify(await rpc("debug_traceTransaction", [log.transactionHash, { tracer: "callTracer" }]));
+        seen.set(log.transactionHash, JSON.parse(replica.stageCalls(tx, trace)));
+      }
+      log.stageCalls = seen.get(log.transactionHash);
+    }
+    return logs;
+  };
   const account = (await rpc("eth_accounts", []))[5];
   const sendTx = async (tx) => {
     const gas = tx.gas ?? "0x" + Math.ceil(Number(await rpc("eth_estimateGas", [{ from: account, to: tx.to, data: tx.data }])) * 1.2).toString(16);
@@ -110,9 +127,8 @@ class Operator {
     return sent;
   };
   const reader = async () => {
-    const logs = await rpc("eth_getLogs", [{ address: cfg.hub, fromBlock: "0x" + cfg.from.toString(16), toBlock: "latest" }]);
     const r = new W.Replica(cfg.chain, cfg.hub, cfg.apps.brainfuck, cfg.apps.coins);
-    r.takeLogs(JSON.stringify(logs));
+    r.takeLogs(JSON.stringify(await chainLogs(r)));
     return r;
   };
   const both = (f) => ["brainfuck", "coins"].every((k) => f.machines.some((m) => m.kind === k));

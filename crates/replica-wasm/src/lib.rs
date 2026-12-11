@@ -46,8 +46,27 @@ impl Replica {
         serde_json::to_string(&self.0.topics().map(|topic| replica::hex(&topic))).unwrap()
     }
 
-    /// Take logs: the JSON text of the array `eth_getLogs` returns. They must come in the chain's order, each
-    /// once. Returns how many were taken.
+    /// Whether a transaction (as `eth_getTransactionByHash` gives it, in JSON) is itself a call of `Hub.stage` to
+    /// this hub: if not, the calls its `Staged` logs are of are inside it, and only a trace shows them.
+    #[wasm_bindgen(js_name = stagesDirectly)]
+    pub fn stages_directly(&self, transaction: &str) -> Result<bool, JsError> {
+        let transaction: serde_json::Value = serde_json::from_str(transaction).map_err(fail)?;
+        Ok(replica::run::stages_directly(&self.0.settings.hub, &transaction))
+    }
+
+    /// The `Hub.stage` calls to this hub in a transaction, as a JSON array of hex: its own input, or what a trace
+    /// of it (`debug_traceTransaction` with the call tracer, in JSON) shows. A `Staged` log is taken with these
+    /// beside it, as its `stageCalls`.
+    #[wasm_bindgen(js_name = stageCalls)]
+    pub fn stage_calls(&self, transaction: &str, trace: Option<String>) -> Result<String, JsError> {
+        let transaction: serde_json::Value = serde_json::from_str(transaction).map_err(fail)?;
+        let trace: Option<serde_json::Value> = trace.map(|t| serde_json::from_str(&t)).transpose().map_err(fail)?;
+        let calls = replica::run::stage_calls(&self.0.settings.hub, &transaction, trace.as_ref());
+        Ok(serde_json::to_string(&calls.iter().map(|c| replica::hex(c)).collect::<Vec<_>>()).unwrap())
+    }
+
+    /// Take logs: the JSON text of the array `eth_getLogs` returns, each `Staged` log with its `stageCalls`
+    /// ([`Replica::stage_calls`]). They must come in the chain's order, each once. Returns how many were taken.
     #[wasm_bindgen(js_name = takeLogs)]
     pub fn take_logs(&mut self, logs: &str) -> Result<u32, JsError> {
         let logs: Vec<serde_json::Value> = serde_json::from_str(logs).map_err(fail)?;

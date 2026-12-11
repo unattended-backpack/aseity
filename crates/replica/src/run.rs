@@ -1,16 +1,25 @@
-//! Runs: the messages a settlement consumes, as `Hub.stage` takes them and its `Staged` log gives them back.
+//! Runs: the messages a settlement consumes, as `Hub.stage` takes them. Its `Staged` log says where a call took a
+//! run; the entries are in the call's calldata, which a reader fetches beside the log ([`stage_calls`]) and knows
+//! for the call's by the accumulator they reach ([`entries_of`]).
 //!
 //! A run starts where a machine's last settled run ended (its accumulator and queue position) and chains the
 //! commitment of each entry: a queued message's from the queue, a whole or witnessed one's from the bytes the
 //! run carries. [`stages`] cuts a run into `Hub.stage` calls, each under a calldata limit, each extending the key
-//! the last one recorded; [`decode_staged`] reads one call's log back.
+//! the last one recorded; [`decode_staged`] reads one call's log back, without its entries.
 
 use crate::Word;
+use serde_json::Value;
 
 /// `Hub.stage`.
 pub const STAGE: &str = "stage(uint256,bytes32,uint256,bytes32,uint256,bool,(uint8,bytes,bytes)[])";
 /// `Hub.Staged`.
-pub const STAGED: &str = "Staged(uint256,bytes32,uint256,bytes32,uint256,bool,bytes32,uint256,bool,(uint8,bytes,bytes)[])";
+pub const STAGED: &str = "Staged(uint256,bytes32,uint256,bytes32,uint256,bool,bytes32,uint256,bool)";
+
+/// The selector of `Hub.stage`.
+pub fn stage_selector() -> [u8; 4] {
+    crate::topic(STAGE)[..4].try_into().unwrap()
+}
+
 /// `Hub.Skipped`.
 pub const SKIPPED: &str = "Skipped(uint256,bytes32,uint256)";
 
@@ -202,7 +211,8 @@ pub fn stages(machine: u64, from: Point, entries: &[(Entry, Word)], limit: usize
     (calls, at)
 }
 
-/// One `Staged` log: the run's start, where it stood before the call, where the call took it, and its entries.
+/// One `Staged` log: the run's start, where it stood before the call, where the call took it, and its entries (none,
+/// as the log gives it: they come from the call).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Staged {
     pub machine: u64,
@@ -251,16 +261,72 @@ fn decode_entries(data: &[u8], array: usize) -> Option<Vec<Entry>> {
         .collect()
 }
 
-/// A `Staged` log of `machine`, from its data.
+/// A `Staged` log of `machine`, from its data: where the run starts, stood and reached, with no entries.
 pub fn decode_staged(machine: u64, data: &[u8]) -> Option<Staged> {
+    if data.len() != 32 * 8 {
+        return None;
+    }
     let point = |k: usize| -> Option<Point> {
         Some(Point { accumulator: word_at(data, 32 * k)?, queue: number_at(data, 32 * k + 32)?, batched: false })
     };
     let from = point(0)?;
     let at = Point { batched: flag_at(data, 32 * 4)?, ..point(2)? };
     let reached = Point { batched: flag_at(data, 32 * 7)?, ..point(5)? };
-    let array = usize::try_from(number_at(data, 32 * 8)?).ok()?;
-    Some(Staged { machine, from, at, reached, entries: decode_entries(data, array)? })
+    Some(Staged { machine, from, at, reached, entries: Vec::new() })
+}
+
+/// The entries of the `Hub.stage` call a `Staged` log is of, among the calls `calls` of its transaction: the call
+/// of the log's machine that starts where the log does and whose entries reach where it says. `queued` gives the
+/// commitment of the queue's message at a position.
+pub fn entries_of(staged: &Staged, calls: &[Vec<u8>], queued: impl Fn(u64) -> Option<Word>) -> Option<Vec<Entry>> {
+    calls.iter().find_map(|call| {
+        let (machine, candidate) = decode_stage_call(call)?;
+        if machine != staged.machine || candidate.from != staged.from || candidate.at != staged.at {
+            return None;
+        }
+        let mut reached = candidate.at;
+        for entry in &candidate.entries {
+            let commitment = match entry.kind {
+                Kind::Queued => queued(reached.queue)?,
+                Kind::Whole => coins::commitment(&entry.first, &entry.second),
+                Kind::Witnessed => coins::witnessed_commitment(&entry.first),
+            };
+            reached = reached.after(entry.kind, &commitment);
+        }
+        (reached == staged.reached).then_some(candidate.entries)
+    })
+}
+
+/// The `Hub.stage` calls to `hub` in a transaction: its own input if it is one, else every such call a trace of it
+/// (`debug_traceTransaction` with the call tracer) shows, made from inside other contracts. Calldata in hex.
+pub fn stage_calls(hub: &[u8; 20], transaction: &Value, trace: Option<&Value>) -> Vec<Vec<u8>> {
+    let selector = stage_selector();
+    let to_hub = |call: &Value| call["to"].as_str().and_then(|to| crate::unhex(to).ok()).is_some_and(|to| to == hub);
+    let input = |call: &Value, key: &str| -> Option<Vec<u8>> {
+        call[key].as_str().and_then(|text| crate::unhex(text).ok()).filter(|bytes| bytes.starts_with(&selector))
+    };
+    if to_hub(transaction)
+        && let Some(own) = input(transaction, "input")
+    {
+        return vec![own];
+    }
+    let mut found = Vec::new();
+    let mut stack: Vec<&Value> = trace.into_iter().collect();
+    while let Some(call) = stack.pop() {
+        if to_hub(call)
+            && let Some(bytes) = input(call, "input")
+        {
+            found.push(bytes);
+        }
+        stack.extend(call["calls"].as_array().into_iter().flatten());
+    }
+    found
+}
+
+/// Whether a transaction's own input is a call of `Hub.stage` to `hub`: if not, its stage calls are inside it, and
+/// only a trace shows them.
+pub fn stages_directly(hub: &[u8; 20], transaction: &Value) -> bool {
+    !stage_calls(hub, transaction, None).is_empty()
 }
 
 /// The entries of a `Hub.stage` call, from its calldata: what a page that sent one shows of it.
@@ -300,5 +366,43 @@ mod tests {
             at = call.reached;
         }
         assert_eq!(read, entries.iter().map(|(entry, _)| entry.clone()).collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn a_staged_log_takes_its_entries_from_its_call() {
+        let entries = vec![
+            (Entry::queued(), [7u8; 32]),
+            (Entry::witnessed(&[3u8; 160]), coins::witnessed_commitment(&[3u8; 160])),
+        ];
+        let from = Point::start([1u8; 32], 4);
+        let (calls, reached) = stages(2, from, &entries, 100_000);
+        let call = calls[0].data.clone();
+        let log = Staged { machine: 2, from, at: from, reached, entries: Vec::new() };
+        let queued = |position: u64| (position == 4).then_some([7u8; 32]);
+        // The call among others of its transaction; one of another machine, and one that reaches elsewhere, are not.
+        let (other, _) = stages(3, from, &entries, 100_000);
+        let mut wrong = call.clone();
+        let last = wrong.len() - 1;
+        wrong[last] ^= 1;
+        let found = entries_of(&log, &[other[0].data.clone(), wrong, call.clone()], queued).unwrap();
+        assert_eq!(found, entries.iter().map(|(entry, _)| entry.clone()).collect::<Vec<_>>());
+        assert_eq!(entries_of(&log, &[], queued), None);
+        assert_eq!(entries_of(&log, &[call.clone()], |_| Some([8u8; 32])), None, "the queue's commitment is the log's");
+
+        // Read from the transaction's input, or from a trace when a contract made the call.
+        let hub = [0x11u8; 20];
+        let direct = serde_json::json!({ "to": crate::hex(&hub), "input": crate::hex(&call) });
+        assert_eq!(stage_calls(&hub, &direct, None), vec![call.clone()]);
+        assert!(stages_directly(&hub, &direct));
+        let account = serde_json::json!({ "to": crate::hex(&[0x22u8; 20]), "input": "0x1234" });
+        assert!(!stages_directly(&hub, &account));
+        let trace = serde_json::json!({
+            "to": crate::hex(&[0x22u8; 20]), "input": "0x1234",
+            "calls": [
+                { "to": crate::hex(&[0x33u8; 20]), "input": crate::hex(&call) },
+                { "to": crate::hex(&[0x44u8; 20]), "input": "0x", "calls": [{ "to": crate::hex(&hub), "input": crate::hex(&call) }] }
+            ]
+        });
+        assert_eq!(stage_calls(&hub, &account, Some(&trace)), vec![call]);
     }
 }

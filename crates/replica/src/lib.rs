@@ -739,18 +739,31 @@ impl Replica {
             .collect::<Result<_, _>>()?;
         let data = unhex(field("data")?)?;
         let at = At { block: count("blockNumber")?, tx: field("transactionHash")?.to_string(), log: count("logIndex")? };
-        self.take(&topics, &data, at);
+        // A `Staged` log comes with the `Hub.stage` calls of its transaction, which hold its entries: whoever
+        // fetched the log fetched them (`run::stage_calls`).
+        let calls: Vec<Vec<u8>> = log["stageCalls"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|call| call.as_str().and_then(|text| unhex(text).ok()))
+            .collect();
+        self.take_with(&topics, &data, at, &calls);
         Ok(())
     }
 
     /// Take a log of the hub: its topics, its data, where it is.
     pub fn take(&mut self, topics: &[Word], data: &[u8], at: At) {
+        self.take_with(topics, data, at, &[]);
+    }
+
+    /// Take a log of the hub, with the `Hub.stage` calls of its transaction.
+    pub fn take_with(&mut self, topics: &[Word], data: &[u8], at: At, calls: &[Vec<u8>]) {
         self.next_block = self.next_block.max(at.block + 1);
         let taken = match topics.first() {
             Some(first) if *first == self.topics[0] => self.created(topics, data, at),
             Some(first) if *first == self.topics[1] => self.posted(topics, data, at),
             Some(first) if *first == self.topics[2] => self.settled(topics, data, at),
-            Some(first) if *first == self.topics[3] => self.staged(topics, data, at),
+            Some(first) if *first == self.topics[3] => self.staged(topics, data, at, calls),
             Some(first) if *first == self.topics[4] => self.skip(topics, data, at),
             _ => None,
         };
@@ -826,10 +839,16 @@ impl Replica {
         Some(())
     }
 
-    fn staged(&mut self, topics: &[Word], data: &[u8], at: At) -> Option<()> {
+    fn staged(&mut self, topics: &[Word], data: &[u8], at: At, calls: &[Vec<u8>]) -> Option<()> {
         let machine = number(topics.get(1)?)?;
-        let staged = run::decode_staged(machine, data)?;
+        let mut staged = run::decode_staged(machine, data)?;
         let followed = self.machines.get_mut(usize::try_from(machine).ok()?)?;
+        // Its entries, from the call it is of. A log whose call was not fetched (made inside another contract, by a
+        // reader that cannot trace) stages nothing here: a settlement that consumes its run raises an alarm.
+        let queue = &followed.queue;
+        staged.entries = run::entries_of(&staged, calls, |position| {
+            queue.iter().find(|q| q.index == position).map(|q| q.commitment)
+        })?;
         // A run that starts before the machine's next is of no use to any settlement to come. One that starts
         // further on may be of use once the settlements before it land.
         if staged.from.queue >= followed.taken {
@@ -1283,7 +1302,8 @@ pub mod logs {
         log(hub, &[topic(SETTLED), number(machine)], &data, block, index)
     }
 
-    /// The `Staged` log of a `Hub.stage` call, from its calldata and where it reached.
+    /// The `Staged` log of a `Hub.stage` call, from its calldata and where it reached, with the call beside it as a
+    /// reader fetches it (`stageCalls`).
     pub fn staged(hub: &[u8; 20], calldata: &[u8], reached: &run::Point, block: u64, index: u64) -> Value {
         let body = &calldata[4..];
         let machine = number(u64::from_be_bytes(body[24..32].try_into().unwrap()));
@@ -1292,9 +1312,9 @@ pub mod logs {
         data.extend(reached.accumulator);
         data.extend(number(reached.queue));
         data.extend(number(u64::from(reached.batched)));
-        data.extend(number(9 * 32));
-        data.extend(&body[32 * 7..]);
-        log(hub, &[topic(run::STAGED), machine], &data, block, index)
+        let mut log = log(hub, &[topic(run::STAGED), machine], &data, block, index);
+        log["stageCalls"] = serde_json::json!([hex(calldata)]);
+        log
     }
 }
 

@@ -33,6 +33,23 @@ const text = (s) => new TextEncoder().encode(s);
     if (j.error) throw new Error(`${method}: ${JSON.stringify(j.error)}`);
     return j.result;
   };
+  // A reader of the chain alone: the hub's logs, each Staged log with the Hub.stage calls of its transaction, which
+  // hold the entries the log does not (the transaction's input, or a trace when a contract made the call).
+  const chainLogs = async (replica) => {
+    const logs = await rpc("eth_getLogs", [{ address: cfg.hub, fromBlock: "0x" + cfg.from.toString(16), toBlock: "latest" }]);
+    const staged = JSON.parse(replica.topics())[3].toLowerCase();
+    const seen = new Map();
+    for (const log of logs) {
+      if ((log.topics[0] || "").toLowerCase() !== staged) continue;
+      if (!seen.has(log.transactionHash)) {
+        const tx = JSON.stringify(await rpc("eth_getTransactionByHash", [log.transactionHash]));
+        const trace = replica.stagesDirectly(tx) ? undefined : JSON.stringify(await rpc("debug_traceTransaction", [log.transactionHash, { tracer: "callTracer" }]));
+        seen.set(log.transactionHash, JSON.parse(replica.stageCalls(tx, trace)));
+      }
+      log.stageCalls = seen.get(log.transactionHash);
+    }
+    return logs;
+  };
   // The wallet: an account the dev node holds. Account 5, which the operator's own keys are not.
   const account = (await rpc("eth_accounts", []))[5];
   // A wallet fills in the gas and the fee itself; the dev node's own sending wants them given.
@@ -130,7 +147,7 @@ const text = (s) => new TextEncoder().encode(s);
   gas.push((await post(bf, text(",[.,]"), text("keyless"))).gas);
   gas.push((await post(cs, W.mintMessage(alice, crypto.getRandomValues(new Uint8Array(16))), new Uint8Array(0))).gas);
   // The transfer is signed for this machine's domain, which the page's replica computes from the chain.
-  const logs = await rpc("eth_getLogs", [{ address: cfg.hub, fromBlock: "0x" + cfg.from.toString(16), toBlock: "latest" }]);
+  const logs = await chainLogs(replica);
   replica.takeLogs(JSON.stringify(logs));
   const mine = JSON.parse(replica.owned(cs, alice));
   const coin = mine[mine.length - 1][0];
@@ -182,8 +199,8 @@ const text = (s) => new TextEncoder().encode(s);
     say({ type: "submit", machine, first: W.toHex(first), second: W.toHex(second), witnessed });
     return next("an answer to submit", (f) => frames.indexOf(f) >= mark && (f.type === "submitted" || (f.type === "error" && f.about === "submit")), 30);
   };
-  const logs2 = await rpc("eth_getLogs", [{ address: cfg.hub, fromBlock: "0x" + cfg.from.toString(16), toBlock: "latest" }]);
   const reader = new W.Replica(cfg.chain, cfg.hub, cfg.apps.brainfuck, cfg.apps.coins);
+  const logs2 = await chainLogs(reader);
   reader.takeLogs(JSON.stringify(logs2));
   const bobs = JSON.parse(reader.owned(cs, bob));
   check(bobs.length === 1 && bobs[0][1] === 30, "Bob holds the 30 the posted transfer paid him");
@@ -214,8 +231,8 @@ const text = (s) => new TextEncoder().encode(s);
   }
   console.log(`the wallet sent ${second.transactions.length} transactions, ${spent2} gas; staging the run took ${stageGas.join(", ")} gas, against ${gas[2]} for the posted transfer`);
   for (const s of second.steps) check((await held(s.machine)) === s.after, `machine ${s.machine}: the hub holds what the second root proved`);
-  const logs3 = await rpc("eth_getLogs", [{ address: cfg.hub, fromBlock: "0x" + cfg.from.toString(16), toBlock: "latest" }]);
   const later = new W.Replica(cfg.chain, cfg.hub, cfg.apps.brainfuck, cfg.apps.coins);
+  const logs3 = await chainLogs(later);
   later.takeLogs(JSON.stringify(logs3));
   const state = JSON.parse(later.state());
   const carried = state.timeline.filter((e) => e.machine === cs && e.source !== "queued");

@@ -185,10 +185,13 @@ contract Hub {
 
   /**
     A run of `machine` was extended: from where it stood (`at`, `atQueue`,
-    `atBatched`), by `entries`, to `reached`, `reachedQueue` and
-    `reachedBatched`. The run starts at `from` and `fromQueue`. The log is where
-    a settled run's messages are read from: a queued entry is the queue's next
-    message, and the bytes of every other are here.
+    `atBatched`), by the entries of the `stage` call, to `reached`,
+    `reachedQueue` and `reachedBatched`. The run starts at `from` and
+    `fromQueue`. The entries' bytes are in the call's calldata, not here: a
+    reader takes them from the transaction's input, or from a trace of it when
+    the call was made from inside another contract, and knows them for the
+    call's by the accumulator they reach. A queued entry is the queue's next
+    message.
 
     @param machine The machine's index.
     @param from The accumulator the run starts from.
@@ -199,7 +202,6 @@ contract Hub {
     @param reached The accumulator after these entries.
     @param reachedQueue The queue position after them.
     @param reachedBatched Whether the run now holds one that was not queued.
-    @param entries The entries, in order.
   */
   event Staged (
     uint256 indexed machine,
@@ -210,8 +212,7 @@ contract Hub {
     bool atBatched,
     bytes32 reached,
     uint256 reachedQueue,
-    bool reachedBatched,
-    Entry[] entries
+    bool reachedBatched
   );
 
   /**
@@ -527,7 +528,7 @@ contract Hub {
     ] = true;
     emit Staged(
       _machine, _from, _fromQueue, _at, _atQueue, _atBatched, _reached,
-      _reachedQueue, _batched, _entries
+      _reachedQueue, _batched
     );
   }
 

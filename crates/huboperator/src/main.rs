@@ -322,7 +322,7 @@ fn sync(shared: &Shared, rpc: &Rpc) -> Result<(), String> {
     let mut from = lock(shared).replica.next_block.max(shared.settings.from_block);
     while from <= read_to {
         let to = (from + shared.settings.log_range - 1).min(read_to);
-        let logs = rpc.logs(&shared.settings.hub, from, to)?;
+        let logs = rpc.with_stage_calls(&shared.settings.hub, rpc.logs(&shared.settings.hub, from, to)?)?;
         let mut state = lock(shared);
         let (machines, messages) = (state.replica.machines.len(), state.replica.timeline.len());
         let settlements = state.replica.settlements.len();

@@ -9,7 +9,7 @@ import { link } from './link.svelte';
 import { reads } from './reads.svelte';
 import { tooWide } from './refusals';
 import { posted, survey, type Model, type RawEntry } from './survey';
-import type { Config, Log, Operator, Prover, ReplicaState } from './types';
+import type { Config, Hex, Log, Operator, Prover, ReplicaState } from './types';
 import { wallets } from './wallets.svelte';
 import { load, Replica, selftest } from './wasm';
 
@@ -151,6 +151,34 @@ class Hub {
     return reads.ask<T>(method, params);
   }
 
+  /**
+   * Put beside each `Staged` log the `Hub.stage` calls of its transaction, which hold the entries the log does not:
+   * the transaction's input, or a trace of it when a contract made the call. A node that cannot trace leaves those
+   * unread, and a settlement that consumes such a run raises the machine's alarm.
+   */
+  async #stageCalls(replica: Replica, logs: Log[]) {
+    const staged = (JSON.parse(replica.topics()) as Hex[])[3].toLowerCase();
+    const seen = new Map<string, Hex[]>();
+    for (const log of logs) {
+      if (log.topics[0]?.toLowerCase() !== staged) continue;
+      let calls = seen.get(log.transactionHash);
+      if (!calls) {
+        const transaction = JSON.stringify(await this.rpc<unknown>('eth_getTransactionByHash', [log.transactionHash]));
+        let trace: string | undefined;
+        if (!replica.stagesDirectly(transaction)) {
+          try {
+            trace = JSON.stringify(await this.rpc<unknown>('debug_traceTransaction', [log.transactionHash, { tracer: 'callTracer' }]));
+          } catch {
+            trace = undefined;
+          }
+        }
+        calls = JSON.parse(replica.stageCalls(transaction, trace)) as Hex[];
+        seen.set(log.transactionHash, calls);
+      }
+      log.stageCalls = calls;
+    }
+  }
+
   /** Take the logs there are since the last turn. False if the chain is not the one read before. */
   async #sync(replica: Replica, cfg: Config): Promise<boolean> {
     const last = Number(await this.rpc<string>('eth_blockNumber', []));
@@ -170,6 +198,7 @@ class Hub {
         reads.narrow(allowed > 0 && allowed < range ? allowed : range / 2);
         continue;
       }
+      await this.#stageCalls(replica, logs);
       replica.takeLogs(JSON.stringify(logs));
       replica.scannedTo(to + 1);
       this.#keep(replica, logs);
