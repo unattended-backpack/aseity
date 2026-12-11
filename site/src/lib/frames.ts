@@ -91,6 +91,8 @@ export interface Transaction {
 export interface Root {
   id: string;
   steps: { machine: number; before: Hex; after: Hex }[];
+  /** The facts it states: each its fact program and its fact. */
+  facts: { program: Hex; fact: Hex }[];
   transactions: Transaction[];
   stats: Stats;
 }
@@ -102,13 +104,18 @@ export function readRoot(frame: Record<string, unknown>): Root {
   return {
     id: words(frame.id) ?? '',
     steps: list(frame.steps).map((s) => ({ machine: count(s.machine), before: hex(s.before), after: hex(s.after) })),
+    facts: list(frame.facts).map((f) => ({ program: hex(f.program), fact: hex(f.fact) })),
     transactions: list(frame.transactions).map((t) => ({ to: hex(t.to), data: hex(t.data) })),
     stats,
   };
 }
 
-/** Hub.settle, and Hub.stage: the calls to the hub a settlement makes, the second for each run it consumes. */
+/**
+ * Hub.settle, Hub.settleTree and Hub.stage: the calls to the hub a settlement makes, the second for a root that states
+ * facts or is no canonical tree, the third for each run it consumes.
+ */
 const SETTLE = '0x790b2154';
+const SETTLE_TREE = '0x1f6e1f9c';
 const STAGE = '0x85fd63cd';
 
 /**
@@ -119,12 +126,12 @@ const STAGE = '0x85fd63cd';
  */
 export function refusal(root: Root, hub: Hex, verifier: Hex): string | null {
   const bad = (why: string) => 'The operator asked for something that is no settlement, so nothing was sent: ' + why + '.';
-  if (!root.id || !root.steps.length || !root.transactions.length) return bad('it named no step or no transaction');
+  if (!root.id || !(root.steps.length || root.facts.length) || !root.transactions.length) return bad('it named no step, no fact or no transaction');
   if (root.transactions.length > 64) return bad(root.transactions.length + ' transactions');
   for (const t of root.transactions) {
     const toHub = t.to === hub.toLowerCase();
     if (!toHub && t.to !== verifier.toLowerCase()) return bad('a transaction to ' + t.to);
-    if (toHub && !t.data.startsWith(SETTLE) && !t.data.startsWith(STAGE)) return bad('a call to the hub that neither stages nor settles');
+    if (toHub && ![SETTLE, SETTLE_TREE, STAGE].some((call) => t.data.startsWith(call))) return bad('a call to the hub that neither stages nor settles');
     if (t.data.length < 10 || t.data.length % 2) return bad('a call that is none');
   }
   return null;
