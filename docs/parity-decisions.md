@@ -443,7 +443,11 @@ change. What the standard adds (`as_running`, `as_segment`, and `aseity::running
   `H(inbox, "pcs/runs")` (`aseity::unsettled`). The chain carries the last child's inbox up, so any span that ends
   partway through a run states it. The contract applies a step only if a run staged from where the machine stands
   consumed exactly the inbox the step states, and no run consumes that one: the run settles whole or not at all. The
-  join and `Hub.sol` did not change.
+  join and `Hub.sol` did not change. The guarantee rests on two things a later path must keep: every write of a
+  machine's configuration goes through `_apply`, which checks the staged run (`_hindrance`); and every word folded into
+  a run's accumulator is a commitment the contract hashes from bytes, so none is the tag word `"pcs/runs"`. A step
+  that ends partway is skipped while the rest of its root settles; a new tag carried by the join would have made the
+  whole root fail to verify instead.
 - **An abort, first built and then dropped.** A leaf that took a running word back to its public word needed the
   hidden commitment, which only the run's maker knows, so it guarded nothing. A review caught it before Tim chose; it
   is gone. The other repair, publishing every commitment on chain so anyone could abort, was not taken.
@@ -464,7 +468,8 @@ Brainfuck now compiles under the claim wrapper, so its program id moved and ever
 - **The chain's view.** On the standard a witnessed message to the reference machine is taken in one micro-step: the
   residue's tape, at once (`Machine::take_residue`). The replica follows it so, and `run_private` checks that the run
   it proves ends where that one micro-step does. Since a run settles whole, a settled witnessed message is always one
-  that finished.
+  that finished. Before settlement the replica still takes a staged witnessed message as finished, though no one may
+  ever prove it; the operator step must tell staged from settled there.
 - **A limit.** A stream holds 32,767 bytes, so a run that leaves the tape's last cell not zero has no residue and is
   refused before it is proven.
 
@@ -481,7 +486,8 @@ lifting is where the work goes. Only when the poster also proves the lifts and t
 does the operator's cost stop following the run's length: it then verifies one node.
 
 **Tests.** `crates/hubsettle/tests/private_brainfuck.rs` proves a run of three segments, chains it to the machine's
-own span, and goes on from its residue with a public message; and a run of one segment. It refuses, each beside a
+own span, and goes on from its residue with a public message; a run of one segment; and residues empty and past one
+chunk. It refuses, each beside a
 control that proves: a state that is not the one sealed, a middle segment taken first, a run ended before it is over
 (the idle check alone stops it), a residue that is not the tape, a segment twice, and a leaf that ends partway yet
 states the inbox itself. Removing the idle check or the tape check makes its test fail. The session's fourth root

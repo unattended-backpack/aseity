@@ -182,3 +182,21 @@ fn a_private_message_of_one_segment() {
     );
     assert_eq!(run.residue, [b'!' + 10]);
 }
+
+/// The residue's edges: a run that leaves the tape blank has an empty residue, and one that writes past the first
+/// chunk of a stream (272 bytes) has a residue of two.
+#[test]
+fn residues_blank_and_past_a_chunk() {
+    let far = [vec![b'>'; 300], vec![b'+']].concat();
+    for (program, length) in [(b"+-".to_vec(), 0), (far, 301)] {
+        let mut machine = Machine::on_standard();
+        let before = machine.configuration();
+        let run = machine.run_private(&program, b"", 4_096, &DOMAIN, &SEED).unwrap();
+        assert_eq!(run.residue.len(), length);
+        let plan = Plan::default();
+        let mut report = Report::default();
+        let node = brainfuck_segment(&DOMAIN, &run.segments[0], &plan, &mut report).expect("the segment proves");
+        let Claim::One { ends, .. } = node.claim else { panic!() };
+        assert_eq!((ends.before, ends.after), (before, machine.configuration()));
+    }
+}
