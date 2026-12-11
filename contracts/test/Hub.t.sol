@@ -214,7 +214,7 @@ contract HubTest is
       vm.parseJsonBytes32Array(session, ".commitments");
     for (uint256 k = 0; k < _machines.length; ++k) {
       assertEq(
-        hub.post(_machines[k], _former[k], _latter[k]), _commitments[k],
+        hub.post(_machines[k], address(0), 0, _former[k], _latter[k]), _commitments[k],
         "a message commits as the reference"
       );
     }
@@ -513,7 +513,7 @@ contract HubTest is
     Root memory _fourth = root("fourth");
     stage("fourth");
     bytes32 _link = verify(_fourth);
-    bytes32 _waiting = hub.post(1, hex"77", "");
+    bytes32 _waiting = hub.post(1, address(0), 0, hex"77", "");
     uint256 _state = vm.snapshotState();
 
     // Within the deadline: both steps apply.
@@ -596,7 +596,7 @@ contract HubTest is
     bytes[] memory _latter = vm.parseJsonBytesArray(session, ".post_second");
     for (uint256 k = 0; k < _machines.length; ++k) {
       if (_machines[k] == 0) {
-        hub.post(_other, _former[k], _latter[k]);
+        hub.post(_other, address(0), 0, _former[k], _latter[k]);
       }
     }
     stage("first");
@@ -637,12 +637,12 @@ contract HubTest is
   /// What a post and a staging refuse, and what a run's labels do not bind.
   function test_posts_and_runs () public {
     vm.expectRevert(UnknownMachine.selector);
-    hub.post(5, "", "");
+    hub.post(5, address(0), 0, "", "");
     bytes memory _over = new bytes(32768);
     vm.expectRevert(TooLong.selector);
-    hub.post(0, _over, "");
+    hub.post(0, address(0), 0, _over, "");
     vm.expectRevert(TooLong.selector);
-    hub.post(1, "", _over);
+    hub.post(1, address(0), 0, "", _over);
     post();
     bytes[] memory _former = vm.parseJsonBytesArray(session, ".post_first");
     bytes[] memory _latter = vm.parseJsonBytesArray(session, ".post_second");

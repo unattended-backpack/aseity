@@ -127,7 +127,7 @@ contract ParityTest is
     bytes[] memory _former = vm.parseJsonBytesArray(session, ".post_first");
     bytes[] memory _latter = vm.parseJsonBytesArray(session, ".post_second");
     for (uint256 k = 0; k < _former.length; ++k) {
-      hub.post(k, _former[k], _latter[k]);
+      hub.post(k, address(0), 0, _former[k], _latter[k]);
     }
   }
 

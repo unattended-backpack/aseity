@@ -99,7 +99,7 @@ contract HubSession is
       vm.parseJsonBytes32Array(_session, ".commitments");
     for (uint256 k = 0; k < _machines.length; ++k) {
       vm.broadcast();
-      bytes32 _commitment = hub.post(_machines[k], _former[k], _latter[k]);
+      bytes32 _commitment = hub.post(_machines[k], address(0), 0, _former[k], _latter[k]);
       require(
         _commitment == _commitments[k],
         "a message commits otherwise than the reference"

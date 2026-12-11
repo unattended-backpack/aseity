@@ -110,6 +110,9 @@ error UnknownFacts ();
 */
 error NotLanded ();
 
+/// A message is posted to a machine by an account that did not create it.
+error NotCreator ();
+
 /**
   @custom:benediction DEVS BENEDICAT ET PROTEGAT CONTRACTVM MEVM
   @title Hub
@@ -122,14 +125,17 @@ error NotLanded ();
   A machine's kind is the leanVM program it runs, known here by its id alone:
   the hash of its instruction rows (`crates/hub`, `app`). Anyone creates a
   machine: a kind, the hash of the configuration the machine starts from, and a
-  name for people to know it by, which only the `Created` log keeps. Anyone
-  posts a message to a machine: two byte strings, whose meaning is its kind's,
-  as calldata. The machine's inbox hashes each as the bytes they are
-  (`Codec.flat`) and chains the hash of the two digests into its accumulator:
-  the order of posting is the order the machine consumes its messages in.
+  name for people to know it by, which only the `Created` log keeps. Its
+  creator alone posts a message to it: two byte strings, whose meaning is its
+  kind's, as calldata, with the L1 account it is from and the wei the creator
+  holds for it. A machine of the standard is created by its vault
+  (`MachineVault`), which anyone calls, with ether or without. The machine's
+  inbox hashes each stream as the bytes they are (`Codec.flat`) and chains a
+  commitment to the message into its accumulator: the order of posting is the
+  order the machine consumes its messages in.
 
-  Messages reach a machine two ways. Anyone posts one to its queue, on L1; anyone
-  stages a run of messages for it (`stage`): queued ones in the queue's order,
+  Messages reach a machine two ways. Its creator posts one to its queue, on L1;
+  anyone stages a run of messages for it (`stage`): queued ones in the queue's order,
   and others carried whole or witnessed, whose bytes the run's log keeps. A
   settlement consumes a run that starts where the machine's last one ended. A
   run that holds anything but queued messages settles only while no message has
@@ -237,6 +243,8 @@ contract Hub {
     @param machine The machine's index.
     @param index The message's position in the machine's queue, from zero.
     @param commitment What the inbox commits to of the message.
+    @param origin The L1 account the creator posted the message for.
+    @param value The wei the creator holds for the message.
     @param first The message's first byte string, as posted.
     @param second The message's second byte string, as posted.
   */
@@ -244,6 +252,8 @@ contract Hub {
     uint256 indexed machine,
     uint256 index,
     bytes32 commitment,
+    address origin,
+    uint256 value,
     bytes first,
     bytes second
   );
@@ -327,6 +337,17 @@ contract Hub {
   */
   event Landed (
     bytes32 indexed top
+  );
+
+  /**
+    The configuration `configuration` of `machine` was pinned (`pin`).
+
+    @param machine The machine's index.
+    @param configuration The configuration's hash.
+  */
+  event Pinned (
+    uint256 indexed machine,
+    bytes32 configuration
   );
 
   /**
@@ -463,6 +484,21 @@ contract Hub {
     bytes32 _top => bool _landed
   ) public landed;
 
+  /// Every machine's creator, by index: the one account that posts to it.
+  mapping (
+    uint256 _machine => address _creator
+  ) public creators;
+
+  /**
+    The configurations pinned (`pin`): a machine stood at each when it was
+    pinned.
+  */
+  mapping (
+    uint256 _machine => mapping (
+      bytes32 _configuration => bool _pinned
+    )
+  ) public pinned;
+
   /**
     Binds the hub to `verifier_` and the join, and computes `programId` and
     `base`.
@@ -508,6 +544,7 @@ contract Hub {
       revert BadName();
     }
     uint256 _machine = machines.length;
+    creators[_machine] = msg.sender;
     machines.push(Machine({
         kind: _kind,
         configuration: _genesis,
@@ -530,11 +567,20 @@ contract Hub {
   }
 
   /**
-    Post a message to `machine`: two byte strings, each at most
-    `Codec.MAX_BYTES` long.
+    Post a message to `machine` for `origin`, holding `value` wei for it: two
+    byte strings, each at most `Codec.MAX_BYTES` long. Only the machine's
+    creator posts, which for a machine of the standard is its vault
+    (`MachineVault`): the hub believes the origin and the value the creator
+    gives, and holds no ether itself. The inbox commits to
+
+      H(H(flat(first), flat(second)), H(origin, value))
+
+    which no staged entry can be (see `stage`).
 
     @param _machine The machine's index; reverts with `UnknownMachine` unless it
-      was created.
+      was created, and with `NotCreator` unless the caller created it.
+    @param _origin The L1 account the message is from.
+    @param _value The wei held for the message.
     @param _first The message's first byte string.
     @param _second The message's second byte string.
 
@@ -542,19 +588,72 @@ contract Hub {
   */
   function post (
     uint256 _machine,
+    address _origin,
+    uint256 _value,
     bytes calldata _first,
     bytes calldata _second
   ) public returns (bytes32) {
     if (_machine >= machines.length) {
       revert UnknownMachine();
     }
+    if (msg.sender != creators[_machine]) {
+      revert NotCreator();
+    }
     Machine storage m = machines[_machine];
-    bytes32 _commitment = Codec.hash(Codec.flat(_first), Codec.flat(_second));
+    bytes32 _commitment = queued(_origin, _value, _first, _second);
     uint256 _index = m.messages++;
     queue[_machine][_index] =
       Queued({ commitment: _commitment, time: uint64(block.timestamp) });
-    emit Posted(_machine, _index, _commitment, _first, _second);
+    emit Posted(
+      _machine, _index, _commitment, _origin, _value, _first, _second
+    );
     return _commitment;
+  }
+
+  /**
+    What the inbox commits to of a queued message.
+
+    @param _origin The L1 account the message is from.
+    @param _value The wei held for it.
+    @param _first The message's first byte string.
+    @param _second The message's second byte string.
+
+    @return _ `H(H(flat(first), flat(second)), H(origin, value))`.
+  */
+  function queued (
+    address _origin,
+    uint256 _value,
+    bytes calldata _first,
+    bytes calldata _second
+  ) public pure returns (bytes32) {
+    return Codec.hash(
+      Codec.hash(Codec.flat(_first), Codec.flat(_second)),
+      Codec.hash(bytes32(uint256(uint160(_origin))), bytes32(_value))
+    );
+  }
+
+  /**
+    Pin `machine`'s current configuration, so that what is read from it (an
+    exit, a fact about the machine) can be checked after the machine moves on.
+    Anyone pins.
+
+    @param _machine The machine's index; reverts with `UnknownMachine` unless it
+      was created.
+
+    @return _ The configuration pinned.
+  */
+  function pin (
+    uint256 _machine
+  ) external returns (bytes32) {
+    if (_machine >= machines.length) {
+      revert UnknownMachine();
+    }
+    bytes32 _configuration = machines[_machine].configuration;
+    if (!pinned[_machine][_configuration]) {
+      pinned[_machine][_configuration] = true;
+      emit Pinned(_machine, _configuration);
+    }
+    return _configuration;
   }
 
   /**
@@ -601,7 +700,12 @@ contract Hub {
       with `UnknownRun` unless the run so far was recorded.
     @param _entries The messages, in order; reverts with `EmptyQueue` on a
       queued one beyond the queue, `BadEntry` on an entry of no kind or with
-      bytes its kind has none of, and `TooLong` on a stream too long.
+      bytes its kind has none of, and `TooLong` on a stream too long. A whole
+      entry commits to `H(flat(first), flat(second))` and a witnessed one to
+      `H(flat(first), WITNESSED)`. Neither is ever a queued message's
+      commitment (`post`): its left half hashes 64 bytes where `flat` hashes
+      at least 304, and its right half is no tag. So a whole copy of a queued
+      message's bytes is a message of no origin and no value.
 
     @return _reached The accumulator the run reaches.
     @return _reachedQueue The queue position it reaches.

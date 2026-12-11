@@ -251,3 +251,84 @@ of the pool waiting rather than refuse new facts. D17 made that moot: a settleme
 pooled fact and splits into parts as they require, and a full pool drains at each landing. `MAX_FACTS = 256` stays as
 the pool's own bound (D10). Raising it costs only disk, memory and bundling time; nothing on L1 bounds it.
 
+
+## D20. One standard for every machine (Tim)
+
+Tim asked on 2026-12-11 for value to flow into machines and out of them, and for the way it does to be general: a
+standard any future kind adopts by supplying leanVM code, private or public, so that every machine keeps a trustless
+inbox and outbox and shares the hub's post-quantum proving. Brainfuck, coins and shielded coins all move onto it, and
+all three take the same entries: posted on chain or aggregated off it, public or private. Facts, transparent or
+zero-knowledge, can be stated about any machine. He decided:
+
+- **One vault per machine.** A shared escrow adds no privacy: deposits and exits are labelled by machine on L1, and a
+  machine's solvency must not rest on another's. Privacy lives inside a shielded machine.
+- **Posting goes through the vault alone.** The machine's creator is its only poster, and the standard creator is a
+  vault that anyone may call, with or without ether. Every queued message commits to the L1 account that sent it
+  (its origin) and the value it carried; a message with no value is an ordinary message. There is no second path.
+- **Any contract may create a machine.** The hub believes the origin and value its creator gives, and a creator that
+  lies does so only to its own machine about money it alone holds. A user, or the page, trusts a machine whose creator
+  is the standard vault's code.
+- **Exits are an append-only outbox inside the configuration**, and a permissionless `pin(machine)` keeps a
+  configuration on chain for the vault, and for facts, to read.
+- **Values are wei, as `uint256`.** Exact Ethereum values in commitments, exit leaves and the machine's `held`. Each
+  kind chooses how wide its own arithmetic is.
+- **Brainfuck refunds every deposit.** It takes no value, which makes it the plainest example of the standard.
+- **Availability is not part of the standard.** What a kind publishes so that others can keep driving it is the
+  kind's own business, enforced by its own proof. Nothing checks it generally, and a prividium is an acceptable kind.
+- **A private message may span several zero-knowledge proofs**, joined by commitments to hidden intermediate states,
+  so that a private Brainfuck message keeps the public budget. This is general for every kind and is built last.
+- **The operator and the page follow later.** Until then their end-to-end tests fail on this branch, by Tim's leave.
+
+## D21. The standard, byte by byte
+
+A word is 32 bytes, and in a guest two cells of sixteen bytes, each little-endian. A number on L1 is a `uint256`
+written big-endian (`bytes32(n)`), an address is `bytes32(uint256(uint160(a)))`, and `H(a, b)` is `Codec.hash`, the
+Keccak-256 of two words. A guest that does arithmetic on a number reads its bits from the two cells in that byte order.
+
+**Queued messages.** `Hub.create` records the caller as the machine's creator. `Hub.post(machine, origin, value,
+first, second)` reverts with `NotCreator` unless the creator calls it, and commits to
+
+    H(H(flat(first), flat(second)), H(origin, value))
+
+`Posted` logs the origin and the value beside the streams. The hub holds no ether: the value is what the creator says
+it holds for the message. A message staged whole is still `H(flat(first), flat(second))` and a witnessed one
+`H(flat(first), WITNESSED)`. Neither can pass for a queued one: the queued commitment's left half is the hash of 64
+bytes where a whole entry's is `flat` of at least 304, and its right half would have to equal the tag. So a staged copy
+of a deposit's bytes is an ordinary message of no origin and no value, and no kind needs a rule for it.
+
+**The envelope.** Every kind's configuration hash is
+
+    H(H(app, inbox), H(held, H(outbox, exits)))
+
+where `app` is the kind's own word, `inbox` the accumulator the hub already checks, `held` the wei deposited and not
+paid out, `outbox` the root of the outbox and `exits` how many exits it holds. A kind decides what `app` is; the rest
+is the library's.
+
+**The outbox.** A Merkle tree of depth 32. Exit `i` is the leaf at index `i`, `H(to, value)`, where `to` is the address
+paid. An empty leaf is the zero word, and an empty node at height `k + 1` is `H(z_k, z_k)`. A machine starts with
+`outbox = z_32` and `exits = 0`.
+
+**The library.** A kind computes the digests of a message's two streams, as each does now, and hands them to the
+library, which:
+
+- reads from the prover whether the entry is queued, whole or witnessed, and for a queued entry its origin and value;
+- computes the commitment above and folds it into `inbox`, so that the hub's check of the accumulator binds what the
+  prover said;
+- adds a queued entry's value to `held`, and gives the kind the entry's kind, origin and value;
+- on a kind's request for an exit of `value` to `to`, appends `H(to, value)` at index `exits` if `value` is at most
+  `held`, and subtracts it; otherwise it makes no exit and tells the kind so.
+
+The library asserts nothing a poster controls, so no message halts a machine. It promises two things to every vault:
+the exits of a machine never add up to more than was deposited into it, and each exit is at a fresh index. What a kind
+does with a deposit is the kind's.
+
+**The hub's other new call.** `Hub.pin(machine)` sets `pinned[machine][configuration]` for the machine's current
+configuration and logs `Pinned`. Anyone calls it, and a vault or a fact reads only pinned configurations, since the
+current one moves with every settlement.
+
+**The vault.** `MachineVault`'s constructor creates its machine of the kind given, from the envelope of the kind's
+genesis word with an empty inbox, outbox and `held`, so the machine's creator is the vault. `post(first, second)` is
+payable and posts with `msg.sender` as the origin and `msg.value` as the value. `withdraw` takes a pinned
+configuration's preimage, an exit's index, `to`, `value` and path; it checks the path to the outbox root and that the
+index is below `exits`, marks the exit spent and pays it. It pays `to`, or whoever `to` names when `to` itself calls,
+so a contract that cannot take ether is not stranded. A payment that fails reverts and leaves the exit unspent.
