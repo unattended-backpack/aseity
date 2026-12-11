@@ -70,3 +70,68 @@ fn a_paid_load_weighs_no_more_than_its_weight() {
         assert_eq!(ledger.outbox.leaves, [aseity::exit_leaf(&alice, &number(1_000_000_007))], "{name}: paid back");
     }
 }
+
+/// Every cell the standard tells a Brainfuck leaf (`as_ledger`, `as_entry`, `as_from`, `as_path`), changed one at a
+/// time, is refused by a guest check: the prover has no say in the ledger the leaf starts from, which entry a
+/// message is, whom it is from, what it brings, or where its refund goes in the outbox. Tried on a consume that pays
+/// wei back, and on one of a whole message.
+#[test]
+fn every_cell_the_standard_tells_is_bound() {
+    use verifier::E;
+    let alice = address(&[0xa1; 20]);
+    let mut kinds = std::collections::BTreeMap::<String, usize>::new();
+    let mut tried = 0;
+    for message in [Message::queued(b"+.", b"x", alice, number(77)).unwrap(), Message::new(b"+.", b"x").unwrap()] {
+        let mut machine = Machine::on_standard();
+        // A refund already in the outbox, so the path climbs past a leaf that is not empty.
+        machine.post(Message::queued(b"", b"", alice, number(5)).unwrap());
+        machine.run(u64::MAX);
+        machine.post(message);
+        assert!(machine.next_load().is_some(), "the next micro-step consumes the message");
+        let leaf = machine::witness::leaf_within(&mut machine, 1, u64::MAX);
+        assert!(leaf.streams.iter().any(|(name, held)| name == "as_entry" && !held.is_empty()));
+        let ends = leaf_span(&leaf);
+        let refusal = |streams: &machine::witness::Streams| {
+            brainfuck().leaf_refusal::<StableProver>(&DOMAIN, ends, streams.clone())
+        };
+        assert_eq!(refusal(&leaf.streams), None, "the honest leaf proves");
+        for (stream, (name, held)) in leaf.streams.iter().enumerate() {
+            if !name.starts_with("as_") {
+                continue;
+            }
+            for entry in 0..held.len() {
+                for cell in 0..held[entry].len() {
+                    // The next value up, and the next power of the generator (an entry's kind, a count).
+                    for change in 0..2 {
+                        let mut streams = leaf.streams.clone();
+                        let slot = &mut streams[stream].1[entry][cell];
+                        let was = *slot;
+                        *slot = if change == 0 { was + E::new(1, 0) } else { was * E::from(machine::gpow(1)) };
+                        // The count of exits is a power of the generator: one up is none, which the prover's bit
+                        // decomposition refuses before any check, no evidence either way. The next power is tried.
+                        if *slot == was || (name == "as_ledger" && cell == 6 && change == 0) {
+                            continue;
+                        }
+                        let what = format!("{name} entry {entry} cell {cell}");
+                        let said = refusal(&streams).unwrap_or_else(|| panic!("{what}: it proved"));
+                        assert!(!said.contains("witness stream"), "{what}: stopped for want of a witness: {said}");
+                        let kind = if said.contains("write-once conflict") {
+                            "equal"
+                        } else if said.contains("is not a K-valued word") {
+                            "in K"
+                        } else if said.contains("DEREF address is not a g-power") {
+                            "range"
+                        } else {
+                            panic!("{what}: stopped otherwise than by a check: {said}")
+                        };
+                        let place = said.rsplit(" (in ").next().unwrap_or("").split(' ').next().unwrap_or("");
+                        *kinds.entry(format!("{place} ({kind})")).or_default() += 1;
+                        tried += 1;
+                    }
+                }
+            }
+        }
+    }
+    println!("{tried} changes refused: {kinds:?}");
+    assert!(tried > 100);
+}
