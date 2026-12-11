@@ -19,6 +19,12 @@ pub struct Form {
 }
 
 impl Form {
+    /// Its monomials and their coefficients: `[]` is 1, `[i]` is `x_i`, `[i, j]` is `x_i x_j`.
+    #[doc(hidden)]
+    pub fn terms(&self) -> impl Iterator<Item = (&[usize], E)> {
+        self.terms.iter().map(|(m, &c)| (m.as_slice(), c))
+    }
+
     fn term(monomial: Vec<usize>, coefficient: E) -> Self {
         Self {
             terms: BTreeMap::from([(monomial, coefficient)]),
@@ -34,11 +40,6 @@ impl Form {
     /// `Σ forms`, the empty sum being the zero polynomial.
     fn sum(forms: impl IntoIterator<Item = Form>) -> Form {
         forms.into_iter().fold(Form::default(), |acc, form| acc + form)
-    }
-
-    /// Every term: its monomial, as column indices, and its coefficient. For a port that tabulates the forms.
-    pub fn terms(&self) -> impl Iterator<Item = (&[usize], E)> {
-        self.terms.iter().map(|(monomial, &coefficient)| (monomial.as_slice(), coefficient))
     }
 
     pub fn evaluate(&self, column: &[E]) -> E {
@@ -613,6 +614,19 @@ pub fn min_execution_stacked_log(log_bytecode: usize) -> usize {
         &TABLE_LOG_FLOORS,
     ))
     .1
+}
+
+/// The zero-knowledge stack of the same smallest execution: its data, the key region beside it, grown by the hiding
+/// factor (`zk_data_layout`). A zero-knowledge guest for this bytecode need open no smaller one.
+pub fn min_execution_zk_stacked_log(log_bytecode: usize) -> usize {
+    let (_, stack_log, lanes) = stack(&column_kappas(
+        &tables(),
+        MIN_LOG_MEMORY,
+        log_bytecode,
+        &TABLE_LOG_FLOORS,
+    ));
+    let committed_end = (lanes as u64) << (stack_log - INITIAL_FOLDING_FACTOR);
+    crate::zk_data_layout(committed_end, stack_log).0 + crate::whir::HIDING_GROWTH_LOG
 }
 
 pub fn build_layout<'a>(

@@ -19,6 +19,11 @@
 
 # What operators keep: their proofs and state, by instance.
 /artifacts/hubop*/
+/artifacts/shielded/
+/artifacts/shielded-wallets/
+/artifacts/public-wallets/
+/artifacts/sepolia/
+/artifacts/static-*/
 /artifacts/operator/
 
 # Pages built from site/ for a preview, a static host or IPFS.

@@ -1,4 +1,5 @@
 import { listed, number, plural } from '../../lib/format.ts';
+import { tag } from './held.ts';
 import type { Entry, Hex, Tip } from '../../lib/types';
 import type { App, Column } from '../app';
 
@@ -8,39 +9,43 @@ export interface Payment extends Entry {
   first_len: number;
   second_len: number;
   asks:
-    | { what: 'mint'; owner: Hex }
-    | { what: 'transfer'; slots: (number | null)[]; owner: Hex; to: Hex; amount: number | null }
+    | { what: 'mint'; owner: Hex; salt: Hex; id: Hex }
+    | { what: 'transfer'; coins: Hex[]; owner: Hex; to: Hex; amount: number | null }
     | { what: 'neither' };
   outcome:
-    | { did: 'minted'; slot: number; value: number }
-    | { did: 'sent'; spent: number[]; paid: number | null; change: number | null }
+    | { did: 'minted'; id: Hex; value: number }
+    | { did: 'sent'; spent: Hex[]; paid: Hex | null; change: Hex | null }
     | { did: 'nothing'; why: string };
 }
 
 export interface Coin {
-  slot: number;
+  id: Hex;
   owner: Hex;
   value: number;
 }
 
 export interface CoinsTip extends Tip {
-  /** The slots used so far, the coins in them not spent, and what those are worth. */
-  count: number;
+  /** The coins not spent, and what they are worth. */
   live: number;
   supply: number;
-  /** The first of those coins, by slot. */
+  /** The first of those coins, by id. */
   coins: Coin[];
 }
 
-const asks: App<Payment>['asks'] = ({ asks: a }, who) =>
+// A message a run carried, not posted, says how: witnessed (its signature never on the chain) or whole.
+const via = (e: Payment) => (e.source === 'witnessed' ? ', witnessed' : e.source === 'whole' ? ', carried whole' : '');
+
+const asks: App<Payment>['asks'] = (e, who) => what(e, who) + via(e);
+
+const what: App<Payment>['asks'] = ({ asks: a }, who) =>
   a.what === 'mint' ? 'mint to ' + who(a.owner)
   : a.what === 'transfer' ? who(a.owner) + ' sends ' + (a.amount === null ? '?' : number(a.amount)) + ' to ' + (a.to === a.owner ? 'itself' : who(a.to))
   : 'bytes that are neither a mint nor a transfer';
 
 const did: App<Payment>['did'] = ({ outcome: o }) =>
-  o.did === 'minted' ? 'a coin of ' + number(o.value) + ' in slot ' + number(o.slot)
+  o.did === 'minted' ? 'a coin of ' + number(o.value) + ', ' + tag(o.id)
   : o.did === 'nothing' ? 'nothing: ' + o.why
-  : listed(['spent slot' + (o.spent.length > 1 ? 's ' : ' ') + listed(o.spent.map(number)), o.paid === null ? '' : 'paid into slot ' + number(o.paid), o.change === null ? '' : 'change into slot ' + number(o.change)].filter(Boolean));
+  : listed(['spent ' + listed(o.spent.map(tag)), o.paid === null ? '' : 'paid ' + tag(o.paid), o.change === null ? '' : 'change ' + tag(o.change)].filter(Boolean));
 
 const columns: Column<Payment>[] = [
   { head: '#', kind: 'num', text: (e) => number(e.index) },

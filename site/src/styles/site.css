@@ -297,9 +297,9 @@ a.card:hover { border-color: var(--hover); text-decoration: none; }
 .glance .coin { position: static; flex: 0 0 84px; height: auto; }
 .glance p { margin: auto; color: var(--soft); font-size: 12.5px; text-align: center; }
 
-/* The slots of a coins machine: the same strip as a tape, a coin to a cell. */
-.slots { display: flex; gap: 4px; overflow-x: auto; background: var(--well); border: 1px solid var(--line); padding: 10px; outline: none; }
-.slots:focus-visible { border-color: var(--hover); }
+/* The coins of a coins machine: the same strip as a tape, a coin to a cell. */
+.coinstrip { display: flex; gap: 4px; overflow-x: auto; background: var(--well); border: 1px solid var(--line); padding: 10px; outline: none; }
+.coinstrip:focus-visible { border-color: var(--hover); }
 .coin { flex: 0 0 92px; height: 62px; border: 1px solid var(--rule); text-align: center; padding: 3px 4px 4px; overflow: hidden; }
 .coin i, .coin b, .coin u { display: block; font-style: normal; font-weight: 400; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .coin i { font-size: 10px; line-height: 14px; color: var(--soft); }

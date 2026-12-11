@@ -10,3 +10,7 @@ workspace = true
 [dependencies]
 verifier.workspace = true
 keccak256.workspace = true
+
+[features]
+# The grind fault (`fault`), for tests of a verifier's grind checks.
+test-util = []

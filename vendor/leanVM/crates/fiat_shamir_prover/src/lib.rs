@@ -194,6 +194,10 @@ impl<F: Scalar> FiatShamirState<F> {
         if bits == 0 {
             return None;
         }
+        #[cfg(feature = "test-util")]
+        if fault::fires() {
+            return Some(self.grind_failing(bits));
+        }
         // Every candidate's block is this one with a zero nonce absorbed, its nonce written into that scalar's
         // first lane.
         let mut base = self.clone();
@@ -224,6 +228,58 @@ impl<F: Scalar> FiatShamirState<F> {
         self.absorb(F::from_limbs([nonce, 0]), DS_POW_NONCE);
         self.ground = Some(self.duplex());
         Some(nonce)
+    }
+}
+
+#[cfg(feature = "test-util")]
+impl<F: Scalar> FiatShamirState<F> {
+    /// A faulty grind: bind the smallest nonce that passes `bits - 1` bits and fails `bits`, so a check of too few
+    /// bits would accept it; keep its challenge as a passing one is kept.
+    fn grind_failing(&mut self, bits: u32) -> u64 {
+        let fails = |nonce: u64| {
+            let mut probe = self.clone();
+            probe.absorb(F::from_limbs([nonce, 0]), DS_POW_NONCE);
+            let mut block = probe.block();
+            keccak256::keccak_f(&mut block);
+            block[2] & ((1u64 << bits) - 1) == 1 << (bits - 1)
+        };
+        let nonce = (0..).find(|&n| fails(n)).expect("a failing nonce exists");
+        self.absorb(F::from_limbs([nonce, 0]), DS_POW_NONCE);
+        self.ground = Some(self.duplex());
+        nonce
+    }
+}
+
+/// A test-only grind fault: a prover that sends one failing nonce and is honest everywhere else, so the grind check
+/// alone stands between it and acceptance.
+#[cfg(feature = "test-util")]
+#[doc(hidden)]
+pub mod fault {
+    use std::cell::Cell;
+
+    thread_local! {
+        static GRIND: Cell<Option<usize>> = const { Cell::new(None) };
+    }
+
+    /// This thread's provers send a failing nonce at their `k`-th grind of nonzero bits, counted from 0; `None` clears
+    /// the fault.
+    pub fn fail_grind(k: Option<usize>) {
+        GRIND.set(k);
+    }
+
+    /// Whether this grind is the faulty one; counts it down.
+    pub(crate) fn fires() -> bool {
+        GRIND.with(|g| match g.get() {
+            Some(0) => {
+                g.set(None);
+                true
+            }
+            Some(k) => {
+                g.set(Some(k - 1));
+                false
+            }
+            None => false,
+        })
     }
 }
 

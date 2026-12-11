@@ -53,12 +53,21 @@ pub mod signers_cache;
 mod statement;
 #[cfg(test)]
 mod tests;
+pub mod zk_guest;
 
 pub use claims::{AggregateClaims, LeanSphincsClaim, LeanXmssClaim, OutputClaims};
 pub use error::AggregateError;
 pub use guest::unified_guest;
 pub use node::aggregate;
 pub use proof::AggregateProof;
+
+#[doc(hidden)]
+pub use child::{execution_placement_hints, merkle_hints, whir_levels};
+/// The guest's source and its placeholders, for programs built from its helpers (the zero-knowledge verifier's).
+#[doc(hidden)]
+pub use guest::GUEST_SOURCE;
+#[doc(hidden)]
+pub use placeholders::{placeholder_map, placeholder_map_zk};
 
 /// The maximum number of child proofs one [`aggregate`] call can take.
 pub const MAX_RECURSIONS: usize = 16;

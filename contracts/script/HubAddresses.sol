@@ -137,14 +137,14 @@ abstract contract HubAddresses is
 
   /// The hub's salt, written by `make salts`.
   bytes32 internal constant HUB_SALT =
-    0x939502f270563b01855113000000000000000000000000000000000000000000;
+    0x95118954960bc4018f4eed000000000000000000000000000000000000000000;
 
   /// The address the hub's salt gives.
-  address internal constant HUB = 0x00000000E1dC444350caC1d4Ba4fB7346a6C5cD7;
+  address internal constant HUB = 0x00000000e73482d07F67250F5C47Ef4E9312E6be;
 
   /// The hash of the creation code the hub's salt was mined for.
   bytes32 internal constant HUB_MINED =
-    0x95a4509cc81af810e6c9a2abd9c651cb528895030b310ef0c4c4f0b474f65576;
+    0xa1c09419e26663221977b58d697abb7ff887ea75af5a7dfa0fe552c7b53532fc;
 
   /**
     The program commitment the hub pins, as `hubsettle deployment` prints it
@@ -162,6 +162,23 @@ abstract contract HubAddresses is
   }
 
   /**
+    A contract's creation code, from its artifact in `out`: the build of the
+    contract itself, which salts are mined for and which is deployed. A copy
+    embedded with `type(X).creationCode` is compiled again inside each
+    script's own compilation, and how forge groups that compilation can change
+    its bytes from one build to the next; the artifact's do not change.
+
+    @param _name The contract's name, which is also its file's.
+
+    @return _ Its creation code.
+  */
+  function code (
+    string memory _name
+  ) internal view returns (bytes memory) {
+    return vm.getCode(string.concat(_name, ".sol:", _name));
+  }
+
+  /**
     The eight contracts, in the order they are deployed and mined: the six
     stages, the verifier, the hub.
 
@@ -171,37 +188,37 @@ abstract contract HubAddresses is
   */
   function deployments (
     Program memory _program
-  ) internal pure returns (Deployment[8] memory) {
+  ) internal view returns (Deployment[8] memory) {
     return [Deployment(
-      "StageBus", BUS_SALT, BUS, BUS_MINED, type(StageBus).creationCode
+      "StageBus", BUS_SALT, BUS, BUS_MINED, code("StageBus")
     ),
     Deployment(
       "StageTables", TABLES_SALT, TABLES, TABLES_MINED,
-      type(StageTables).creationCode
+      code("StageTables")
     ),
     Deployment(
       "StageKeccak", KECCAK_SALT, KECCAK, KECCAK_MINED,
-      type(StageKeccak).creationCode
+      code("StageKeccak")
     ),
     Deployment(
-      "StageRing", RING_SALT, RING, RING_MINED, type(StageRing).creationCode
+      "StageRing", RING_SALT, RING, RING_MINED, code("StageRing")
     ),
     Deployment(
-      "StageWhir", WHIR_SALT, WHIR, WHIR_MINED, type(StageWhir).creationCode
+      "StageWhir", WHIR_SALT, WHIR, WHIR_MINED, code("StageWhir")
     ),
     Deployment(
-      "StageEnd", END_SALT, END, END_MINED, type(StageEnd).creationCode
+      "StageEnd", END_SALT, END, END_MINED, code("StageEnd")
     ),
     Deployment(
       "Verifier", VERIFIER_SALT, VERIFIER, VERIFIER_MINED,
       abi.encodePacked(
-        type(Verifier).creationCode,
+        code("Verifier"),
         abi.encode(BUS, TABLES, KECCAK, RING, WHIR, END)
       )
     ),
     Deployment(
       "Hub", HUB_SALT, HUB, HUB_MINED,
-      abi.encodePacked(type(Hub).creationCode, abi.encode(VERIFIER, _program))
+      abi.encodePacked(code("Hub"), abi.encode(VERIFIER, _program))
     )];
   }
 }

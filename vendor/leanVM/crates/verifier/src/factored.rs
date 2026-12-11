@@ -23,7 +23,11 @@ pub(crate) enum Weights {
     /// The first claim's: bit `z` of lane `l` weighs `lanes[l] * x^z`.
     Words { lanes: Vec<E> },
     /// A later claim's: the transpose of theta, rho and pi on `lanes[l] * eq(point, z)`. `eq_z` is that kernel.
-    Rounds { lanes: [E; STATE_LANES], point: [E; Z_BITS], eq_z: Vec<E> },
+    Rounds {
+        lanes: [E; STATE_LANES],
+        point: [E; Z_BITS],
+        eq_z: Vec<E>,
+    },
 }
 
 /// `c[k] = sum_z eq(fresh, z) * eq(held, (z + k) mod 64)`, for every rotation `k`.
@@ -74,7 +78,11 @@ impl Weights {
     /// `eq_z` must be the kernel of `point`.
     pub(crate) fn rounds(lanes: [E; STATE_LANES], point: &[E], eq_z: Vec<E>) -> Self {
         assert!(point.len() == Z_BITS && eq_z.len() == 64);
-        Self::Rounds { lanes, point: std::array::from_fn(|k| point[k]), eq_z }
+        Self::Rounds {
+            lanes,
+            point: std::array::from_fn(|k| point[k]),
+            eq_z,
+        }
     }
 
     /// The sum of lane 0's weights over the bits of `constant`: what iota's flips of a round constant weigh.
@@ -121,7 +129,9 @@ impl Weights {
                     column_on[lane % 5] += weight * c[(rotation + 1) % 64];
                 }
                 (0..STATE_LANES)
-                    .map(|lane| eq_lane[lane] * (own[lane] + column[(lane % 5 + 1) % 5] + column_on[(lane % 5 + 4) % 5]))
+                    .map(|lane| {
+                        eq_lane[lane] * (own[lane] + column[(lane % 5 + 1) % 5] + column_on[(lane % 5 + 4) % 5])
+                    })
                     .sum()
             }
         }
@@ -178,7 +188,10 @@ mod tests {
 
     impl Random {
         fn word(&mut self) -> u64 {
-            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            self.0 = self
+                .0
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
             let mut x = self.0;
             x ^= x >> 33;
             x = x.wrapping_mul(0xff51afd7ed558ccd);
@@ -200,7 +213,11 @@ mod tests {
     }
 
     fn at(table: &[E], eq_z: &[E], eq_lane: &[E]) -> E {
-        table.chunks(64).zip(eq_lane).map(|(lane, &e)| e * dot(eq_z, lane)).sum()
+        table
+            .chunks(64)
+            .zip(eq_lane)
+            .map(|(lane, &e)| e * dot(eq_z, lane))
+            .sum()
     }
 
     fn row(table: &[E], scale: &[E; STATE_LANES]) -> [E; 64] {
@@ -216,7 +233,11 @@ mod tests {
     fn check(weights: &Weights, table: &[E], random: &mut Random) {
         assert_eq!(table.len(), BITS);
         for constant in KECCAK_RC.into_iter().chain([0, u64::MAX, 1 << 63]) {
-            assert_eq!(weights.constant_sum(constant), constant_sum(table, constant), "constant {constant:#x}");
+            assert_eq!(
+                weights.constant_sum(constant),
+                constant_sum(table, constant),
+                "constant {constant:#x}"
+            );
         }
         for _ in 0..8 {
             let local = random.elements(11);
@@ -231,7 +252,11 @@ mod tests {
         for position in [0, 1, 63, 64, 65, 64 * 24 + 63, 777] {
             let local: Vec<E> = (0..11).map(|k| E::new(position as u64 >> k & 1, 0)).collect();
             let eq_lane = eq_kernel(&local[6..]);
-            assert_eq!(weights.at(&local[..6], &eq_lane), table[position], "position {position}");
+            assert_eq!(
+                weights.at(&local[..6], &eq_lane),
+                table[position],
+                "position {position}"
+            );
         }
     }
 
@@ -276,7 +301,8 @@ mod tests {
     fn sparse_weights_answer_as_their_tables() {
         let mut random = Random(4);
         for case in 0..25 {
-            let lanes: [E; STATE_LANES] = std::array::from_fn(|lane| if lane == case { random.element() } else { E::ZERO });
+            let lanes: [E; STATE_LANES] =
+                std::array::from_fn(|lane| if lane == case { random.element() } else { E::ZERO });
             let point: Vec<E> = (0..6).map(|k| E::new(case as u64 >> k & 1, 0)).collect();
             let eq_z = eq_kernel(&point);
             let table = linear_transpose(&(0..BITS).map(|j| lanes[j / 64] * eq_z[j % 64]).collect::<Vec<E>>());

@@ -63,7 +63,7 @@ export interface Sources {
 }
 
 export function survey({ cfg, state, stamp, op, raw, ethereum, proverOf, landings = [] }: Sources): Model {
-  const status = new Map((op?.hub.timeline ?? []).map((e) => [e.machine + '/' + e.index, e.status]));
+  const status = new Map((op?.hub.timeline ?? []).map((e) => [e.machine + '/' + e.id, e.status]));
   const ids = Object.entries(cfg.apps);
   const machines: Machine[] = state.machines.map(({ app: id, ...m }) => {
     const app = appOf(m.kind);
@@ -74,7 +74,7 @@ export function survey({ cfg, state, stamp, op, raw, ethereum, proverOf, landing
 
   const all: Message[] = [];
   const place = (m: Machine, e: Entry, landed: Settlement | null) => {
-    const said = status.get(e.machine + '/' + e.index);
+    const said = status.get(e.machine + '/' + e.id);
     const rung = e.settled ? (landed ? rungAt(landed.at.block, ethereum) : 'landed') : said ? REACHED[said] : 'posted';
     const message = { ...e, landed, rung, badge: !e.settled && (said === 'proving' || said === 'settling') ? said : rung };
     m.messages.push(message);
@@ -87,12 +87,12 @@ export function survey({ cfg, state, stamp, op, raw, ethereum, proverOf, landing
     const end = m.app.end(e);
     place(m, e, e.settled ? (m.settlements.find((x) => x.position !== null && x.position >= end) ?? null) : null);
   }
-  // Of a machine not followed, a settlement says which messages it took by the inbox it names.
+  // Of a machine not followed, a settlement says how far into the queue it consumed.
   for (const m of machines) {
     if (m.kind) continue;
     const posts = raw.get(m.index) ?? [];
     for (const e of posts) {
-      const landed = m.settlements.find((x) => posts.findIndex((p) => p.accumulator === x.inbox) >= e.index) ?? null;
+      const landed = m.settlements.find((x) => x.queue > (e.queued ?? 0)) ?? null;
       place(m, { ...e, settled: landed !== null }, landed);
     }
   }
@@ -123,5 +123,9 @@ export function posted(log: Log): RawEntry {
   const word = (at: number) => parseInt(take(at, 32), 16);
   const stream = (at: number): Hex => '0x' + take(word(at) + 32, word(word(at)));
   const at: At = { block: Number(log.blockNumber), tx: log.transactionHash };
-  return { machine: Number(BigInt(log.topics[1])), kind: null, index: word(0), accumulator: '0x' + take(32, 32), first: stream(64), second: stream(96), at, settled: false };
+  const index = word(0);
+  return {
+    machine: Number(BigInt(log.topics[1])), kind: null, index, id: 'q' + index, queued: index, source: 'queued',
+    accumulator: '0x' + take(32, 32), first: stream(64), second: stream(96), at, settled: false,
+  };
 }

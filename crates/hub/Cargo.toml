@@ -20,5 +20,8 @@ lean_vm_core = { package = "stable_lean_vm_core", path = "../../vendor/leanVM/cr
 pcs = { package = "stable_pcs", path = "../../vendor/leanVM/crates/stable_prover/pcs" }
 primitives = { package = "stable_primitives", path = "../../vendor/leanVM/crates/stable_prover/primitives" }
 tracing = "0.1"
+# The zero-knowledge verifier's guest source, placeholders and hints (vendor patch 0007).
+aggregation = { path = "../../vendor/leanVM/crates/aggregation" }
 
 [dev-dependencies]
+rand = "0.9"

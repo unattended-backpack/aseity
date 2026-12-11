@@ -2,10 +2,12 @@
 //!
 //! `crates/tree` put one machine's leaf inside the join's bytecode, so the tree served one program. Here the join
 //! holds no app. An app is a leanVM program of its own (`app`), padded to the join's bytecode size, and the join's
-//! three kinds of node are:
+//! four kinds of node are:
 //!
 //! - a lift, which verifies one proof of an app and answers the claim that verification leaves on the app's bytecode
 //!   from the app's rows, which it is given and hashes to the app's id;
+//! - a claim lift, which verifies a plain proof of an app's leaf that names a claim and a zero-knowledge proof of the
+//!   same app that makes it, with upstream's zero-knowledge verifier;
 //! - a chain, which joins nodes of one app and one machine whose spans chain;
 //! - a bundle, which joins nodes of any machines and claims the list of their words.
 //!
@@ -17,7 +19,8 @@
 //! - upstream's, unchanged: the in-guest verifier (`verify_sub` and everything it calls), the batching of deferred
 //!   bytecode claims (`aggregate_claims`), and the host files `cells`, `child`, `claim_pool`, `deferred`,
 //!   `placeholders` and the stream container in `hints`;
-//! - ours: the node (`guests/hub.py`), the app's wrapper (`guests/app_main.py`), and this crate's `app`, `guest`,
+//! - ours: the node (`guests/hub.py`), the app's wrappers (`guests/app_main.py`, `guests/app_claim_main.py`), and
+//!   this crate's `app`, `guest`,
 //!   `node`, `proof`, `statement` and `program`.
 
 mod app;
@@ -34,16 +37,20 @@ mod program;
 mod proof;
 mod statement;
 
-pub use app::{App, LeafProof, MAX_PAGES, PAGE_CHUNKS, PAGE_ROWS, STUB_LEAF};
+pub use app::{App, ClaimProof, LeafProof, MAX_PAGES, PAGE_CHUNKS, PAGE_ROWS, STUB_CLAIM_LEAF, STUB_LEAF};
 pub use error::AggregateError as HubError;
 pub use guest::{unified_guest, upstream_constants, upstream_function, upstream_replacements};
 pub use hints::Hints;
 pub use node::{
-    Witness, prove_bundle, prove_bundle_forged, prove_chain, prove_chain_forged, prove_lift, prove_lift_as,
+    Witness, last_refusal, prove_bundle, prove_bundle_forged, prove_chain, prove_chain_forged, prove_lift,
+    prove_claim_lift, prove_claim_lift_as, prove_lift_as,
 };
 pub use program::{RootProof, commitment, prove_root_bundle};
 pub use proof::{Claim, NodeProof};
-pub use statement::{Ends, TAG_LIST, TAG_ONE, TAG_PROGRAM, Word, statement, statement_digest_bytes, word_list, word_one};
+pub use statement::{
+    Ends, TAG_CLAIM, TAG_LIST, TAG_ONE, TAG_PROGRAM, TAG_PROOF, Word, statement, statement_digest_bytes, word_claimed,
+    word_list, word_one, word_proof,
+};
 
 /// The maximum number of child proofs one chain or bundle takes.
 pub const MAX_RECURSIONS: usize = 16;

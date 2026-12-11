@@ -10,9 +10,17 @@ services:
     # `make setup-operator`. The node's address can hold a provider's key.
     env_file:
       - operator.env
+    # Its own server, for Caddy on the private network (which passes on a
+    # wallet's /api/state and /api/submit alone); no port of the host's.
+    environment:
+      HTTP_LISTEN: 0.0.0.0:18590
+    # The gossip network between operators: TCP, and UDP for QUIC.
+    ports:
+      - "${P2P_PORT:-18592}:${P2P_PORT:-18592}"
+      - "${P2P_PORT:-18592}:${P2P_PORT:-18592}/udp"
     volumes:
       # Every proof the operator has made, and the roots asked of it: a page
-      # that comes later finds them here.
+      # that comes later finds them here. Its libp2p key is kept here too.
       - operator-data:/pcs/artifacts
     networks:
       - network

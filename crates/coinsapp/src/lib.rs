@@ -206,6 +206,9 @@ mod tests {
         assert_eq!(constant("CS_SIG_CHUNKS"), coins::SIGNATURE_BYTES.div_ceil(coins::CHUNK) as u64);
         assert_eq!(constant("CS_TAG_SPEND"), coins::TAG_SPEND);
         assert_eq!(constant("CS_TAG_CONFIG"), coins::TAG_CONFIG);
+        assert_eq!(constant("CS_TAG_MINT"), coins::TAG_MINT);
+        assert_eq!(constant("CS_TAG_OUT"), coins::TAG_OUT);
+        assert_eq!(constant("CS_TAG_WITNESS"), coins::TAG_WITNESS);
         assert_eq!(constant("CS_MESSAGES"), witness::MAX_MESSAGES as u64 + 1);
     }
 

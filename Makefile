@@ -53,6 +53,15 @@ HUB_DATA ?= artifacts/hubop
 # builds into this folder: `make publish-site` alone replaces it.
 SITE_LIVE ?= artifacts/site-live
 HUB_WEB ?= $(SITE_LIVE)
+# The gossip network between operators: where this one listens (a multiaddr,
+# such as /ip4/0.0.0.0/tcp/18560; empty joins none), the peers it asks first,
+# and HUB_MDNS=1 to look for peers on the local network.
+HUB_P2P ?=
+HUB_BOOTSTRAP ?=
+HUB_MDNS ?=
+# The deployment an operator follows: its own instance's, or another's for a
+# second operator of the same hub (make peer).
+HUB_DEPLOYMENT ?= $(HUB_DATA)/deployment
 
 # An instance is a chain and a data directory together. The preview's chain
 # with another's data directory, or the reverse, would stop the preview's
@@ -116,9 +125,11 @@ OPERATOR_DOWN = if [ -f $(HUB_DATA)/operator.pid ] && kill -0 "$$(cat $(HUB_DATA
 	done
 
 # The operator of this instance's recorded hub, as a command.
-OPERATOR_LOCAL = read -r hub block _ < $(HUB_DATA)/deployment; \
+OPERATOR_LOCAL = read -r hub block _ < $(HUB_DEPLOYMENT); \
 	set -- ./target/release/huboperator --rpc $(LOCAL_RPC) --hub "$$hub" --from-block "$$block" \
-		--listen 127.0.0.1:$(HUB_PAGE_PORT) --data "$(HUB_DATA)/$$hub" --contracts contracts --web "$(HUB_WEB)"
+		--listen 127.0.0.1:$(HUB_PAGE_PORT) --data "$(HUB_DATA)/$$hub" --contracts contracts --web "$(HUB_WEB)" \
+		--seal-ms $(SEAL_MS) \
+		$(if $(HUB_P2P),--p2p "$(HUB_P2P)") $(if $(HUB_BOOTSTRAP),--bootstrap "$(HUB_BOOTSTRAP)") $(if $(HUB_MDNS),--mdns)
 
 .PHONY: init
 init:
@@ -208,6 +219,7 @@ hub: chain build
 .PHONY: salts
 salts: build
 	@[ -x "$(CREATEXCRUNCH)" ] || { echo "Error: there is no createxcrunch at $(CREATEXCRUNCH) (set CREATEXCRUNCH)." >&2; exit 1; }
+	@echo "Checking which salts are stale ..."
 	@settings=$$(./target/release/hubsettle deployment); eval "$$settings"; \
 	mined=$$(mktemp); pid=""; trap '[ -z "$$pid" ] || kill $$pid 2>/dev/null || true; rm -f "$$mined"' EXIT; \
 	while :; do \
@@ -236,18 +248,12 @@ salts: build
 # The operator is started detached from this terminal, so it outlives the
 # shell and the session that started it. An operator this instance already
 # runs is stopped first.
-.PHONY: up
-up: hub
-	@[ -f "$(HUB_WEB)/index.html" ] || { \
-		echo "Error: there is no page in $(HUB_WEB). Build and publish one: make site publish-site." >&2; \
-		exit 1; }
-	@$(OPERATOR_DOWN)
-	@$(OPERATOR_LOCAL); \
+OPERATOR_START = $(OPERATOR_LOCAL); \
 	echo "Starting the operator for the hub $$hub ..."; \
 	setsid nohup "$$@" > $(HUB_DATA)/operator.log 2>&1 < /dev/null & \
 	echo $$! > $(HUB_DATA)/operator.pid; \
 	for _ in $$(seq 180); do \
-		if curl -s -m 2 http://127.0.0.1:$(HUB_PAGE_PORT)/config.json 2>/dev/null | grep -i "$${hub#0x}" >/dev/null; then \
+		if curl -s -m 2 http://127.0.0.1:$(HUB_PAGE_PORT)/config.json 2>/dev/null | grep -i "$${hub:2}" >/dev/null; then \
 			echo "  Page: http://127.0.0.1:$(HUB_PAGE_PORT)/"; \
 			echo "  Log:  $(HUB_DATA)/operator.log (make logs)"; \
 			exit 0; \
@@ -258,21 +264,81 @@ up: hub
 	done; \
 	echo "Error: the operator did not answer on port $(HUB_PAGE_PORT) (see $(HUB_DATA)/operator.log)." >&2; exit 1
 
+PAGE_THERE = [ -f "$(HUB_WEB)/index.html" ] || { \
+		echo "Error: there is no page in $(HUB_WEB). Build and publish one: make site publish-site." >&2; \
+		exit 1; }
+
+.PHONY: up
+up: hub
+	@$(PAGE_THERE)
+	@$(OPERATOR_DOWN)
+	@$(OPERATOR_START)
+
+# A second operator of an instance's hub, on the same chain, with a data
+# directory and ports of its own, joined to the first over the gossip
+# network: make peer HUB_CHAIN=... HUB_CHAIN_PORT=... HUB_PAGE_PORT=...
+# HUB_DATA=<its own> HUB_DEPLOYMENT=<the first's>/deployment HUB_P2P=...
+# HUB_BOOTSTRAP=<the first's address>. It deploys nothing.
+.PHONY: peer
+peer: build
+	@$(PAGE_THERE)
+	@[ -f "$(HUB_DEPLOYMENT)" ] || { echo "Error: there is no deployment at $(HUB_DEPLOYMENT)." >&2; exit 1; }
+	@[ "$(HUB_DEPLOYMENT)" != "$(HUB_DATA)/deployment" ] || { echo "Error: a peer follows another instance's deployment (HUB_DEPLOYMENT)." >&2; exit 1; }
+	@mkdir -p $(HUB_DATA)
+	@$(OPERATOR_DOWN)
+	@$(OPERATOR_START)
+
 # A machine on this instance's hub: make machine KIND=coins NAME="Coins". The
 # same route as on a public chain (deploy-machine): HubCreate, one machine a
 # call. A new hub has none until one is made.
 MACHINE_CREATE = read -r kind genesis < <(./target/release/hubsettle kind "$(KIND)"); \
 	echo "Creating the machine \"$(NAME)\" ($(KIND)) on the hub $$hub ..."; \
 	(cd contracts && HUB="$$hub" KIND="$$kind" GENESIS="$$genesis" NAME="$(NAME)" FOUNDRY_SCRIPT_EXECUTION_PROTECTION=false \
-		forge script script/HubCreate.s.sol:HubCreate --rpc-url "$$rpc" --broadcast --slow --non-interactive $$wallet 2>&1) | \
+		forge script script/HubCreate.s.sol:HubCreate --rpc-url "$$rpc" --broadcast --slow --skip-simulation --non-interactive $$wallet 2>&1) | \
 		sed -n 's/^ *machine \([0-9]*\)$$/  Machine \1 created./p; /rror/p'
 .PHONY: machine
 machine: build
-	@[ -n "$(KIND)" ] && [ -n "$(NAME)" ] || { echo 'Usage: make machine KIND=brainfuck|coins NAME="a name"' >&2; exit 1; }
+	@[ -n "$(KIND)" ] && [ -n "$(NAME)" ] || { echo 'Usage: make machine KIND=brainfuck|coins|shielded NAME="a name"' >&2; exit 1; }
 	@[ -f $(HUB_DATA)/deployment ] || { echo "Error: no hub is deployed here. Run 'make up' first." >&2; exit 1; }
 	@read -r hub _ < $(HUB_DATA)/deployment; rpc=$(LOCAL_RPC); wallet=""; \
 	ADMIN_PRIVATE_KEY=$$(cast wallet private-key "$(MNEMONIC)" 1); export ADMIN_PRIVATE_KEY; \
 	$(MACHINE_CREATE)
+
+# The hub session on a throwaway chain: five machines of three apps
+# (Brainfuck, coins, shielded coins), fourteen messages, and three roots
+# settled through the verifier and the hub, two of them over all three apps;
+# every machine is then checked against the reference (HubSession.s.sol). The
+# roots are artifacts/hub's; PROVE=1 proves them again first (about a
+# minute), rewriting those tracked fixtures under fresh randomness. The chain
+# is a container of its own with no volume, removed after.
+SESSION_CHAIN ?= pcs-session
+SESSION_PORT ?= 18552
+# The session's roots were made for the hub a fresh development account's
+# eighth deployment lands at.
+SESSION_HUB = 0xa513e6e4b8f2a923d98304ec87f64353c4d5c853
+.PHONY: hub-session
+hub-session: deps
+	@cargo build --release -q -p hubsettle -p portgen
+	@cd contracts && forge build >/dev/null
+	@if [ -n "$(PROVE)" ]; then \
+		echo "Proving the session's roots ..."; \
+		out=$$(./target/release/hubsettle artifacts/hub $(LOCAL_CHAIN_ID) $(SESSION_HUB) 2>&1) || { echo "$$out" | tail -20 >&2; exit 1; }; \
+		echo "$$out" | grep -E '^[a-z]+:'; \
+		for name in first second third fourth fourth3 forged otherhub; do \
+			./target/release/portgen committed artifacts/hub $$name > /dev/null || exit 1; \
+		done; \
+	fi
+	@docker rm -f '$(SESSION_CHAIN)' >/dev/null 2>&1 || true
+	@docker run -d --name '$(SESSION_CHAIN)' -p '127.0.0.1:$(SESSION_PORT):8545' $(RETH_IMAGE) \
+		node --dev --dev.block-time 1s --http --http.addr 0.0.0.0 --http.api eth,net,web3 >/dev/null
+	@for _ in $$(seq 60); do cast chain-id --rpc-url http://127.0.0.1:$(SESSION_PORT) >/dev/null 2>&1 && break; sleep 1; done
+	@echo "Landing the session on the chain $(SESSION_CHAIN) (a few minutes) ..."
+	@out=$$(cd contracts && FOUNDRY_SCRIPT_EXECUTION_PROTECTION=false forge script script/HubSession.s.sol:HubSession \
+		--rpc-url http://127.0.0.1:$(SESSION_PORT) --private-key "$$(cast wallet private-key "$(MNEMONIC)" 0)" \
+		--broadcast --slow --non-interactive --gas-estimate-multiplier 110 2>&1); status=$$?; \
+	docker rm -f '$(SESSION_CHAIN)' >/dev/null 2>&1 || true; \
+	echo "$$out" | grep -E '^ *(hub 0x|machines settled)|ONCHAIN EXECUTION'; \
+	[ $$status -eq 0 ] && echo "$$out" | grep -q 'ONCHAIN EXECUTION COMPLETE' || { echo "$$out" | tail -20 >&2; exit 1; }
 
 # The same operator in this terminal: Ctrl-C stops it, and the chain keeps
 # running.
@@ -372,11 +438,11 @@ else
 	@[ -f $(HUB_DATA)/deployment ] || { echo "Error: no hub is deployed. Run 'make up' first." >&2; exit 1; }
 	@$(MAKE) --no-print-directory site SITE_OUT=artifacts/site-static
 	@read -r hub block _ < $(HUB_DATA)/deployment; \
-	APPS=$$(./target/release/hubsettle kind brainfuck | cut -d" " -f1),$$(./target/release/hubsettle kind coins | cut -d" " -f1); \
+	APPS=$$(./target/release/hubsettle kind brainfuck | cut -d" " -f1),$$(./target/release/hubsettle kind coins | cut -d" " -f1),$$(./target/release/hubsettle kind shielded | cut -d" " -f1); \
 	mkdir -p "$(OUT)"; cp -r artifacts/site-static/. "$(OUT)"/; \
 	jq -n --argjson chain "$$(cast chain-id --rpc-url $(LOCAL_RPC))" --arg hub "$$(echo "$$hub" | tr 'A-F' 'a-f')" \
 		--argjson from "$$block" --arg rpc "$(LOCAL_RPC)" --arg apps "$$APPS" \
-		'{chain: $$chain, hub: $$hub, from: $$from, rpc: $$rpc, ws: null, operator: false, apps: ($$apps | split(",") | {brainfuck: .[0], coins: .[1]})}' \
+		'{chain: $$chain, hub: $$hub, from: $$from, rpc: $$rpc, ws: null, operator: false, apps: ($$apps | split(",") | {brainfuck: .[0], coins: .[1], shielded: .[2]})}' \
 		> "$(OUT)/config.json"; \
 	echo "Static page for the hub $$hub written to $(OUT)."
 endif
@@ -399,10 +465,20 @@ endif
 CONFIRMATIONS ?= 2
 POLL_MS ?= 4000
 LOG_RANGE ?= 2000
+# How often the operator seals its pool into the machines' runs (ms): a
+# message is in its run, spendable on, and its leaf proven within that, and a
+# settlement lands whatever has gathered whenever one is asked for. 0 seals
+# only when a settlement is asked for.
+SEAL_MS ?= 2000
 # Where a public operator listens on this machine: its own page and state
 # (never exposed), and the WebSocket that pages reach.
 OPERATOR_HTTP_PORT ?= 18590
 OPERATOR_WS_PORT ?= 18591
+# The gossip network between operators: the port it listens on (TCP, and UDP
+# for QUIC), and the peers it asks first (multiaddrs, comma separated; empty
+# for the first operator of a hub, whom the others are told of).
+OPERATOR_P2P_PORT ?= 18592
+OPERATOR_BOOTSTRAP ?=
 
 PUBLIC_GOALS = l1-ready deploy-plan deploy-hub verify-hub deploy-machine info operator static ipfs run-image setup-operator deploy-operator
 $(PUBLIC_GOALS): export ETH_RPC_URL := $(L1_RPC)
@@ -434,6 +510,11 @@ deploy-plan: l1-ready build
 		forge script script/HubDeploy.s.sol:HubDeploy --rpc-url node --slow --gas-estimate-multiplier 110 2>&1 || true) | \
 		tee artifacts/public/$$chain/deploy-plan.log | grep -E 'hub 0x|Estimated|SIMULATION COMPLETE|rror' || true
 
+# Gas for what is sent is the node's own estimate (--skip-simulation), not
+# forge's: forge's EVM can lag the chain's rules, and a chain that has
+# repriced creating state (as Sepolia has) charges far more than forge's
+# simulation counts, so a transaction sized by forge runs out of gas.
+#
 # Deploys the verifier and a hub there, signed with ADMIN_PRIVATE_KEY, or
 # with DEPLOY_WALLET (forge's wallet flags) when that key is empty. Forge's
 # whole output is shown: a keystore's or a hardware wallet's prompt is in it.
@@ -453,7 +534,7 @@ deploy-hub: l1-ready build
 	block=$$(cast block-number); \
 	echo "Deploying the verifier and a hub for the join $$PROGRAM_ROOT on chain $$chain ..."; \
 	(cd contracts && FOUNDRY_SCRIPT_EXECUTION_PROTECTION=false \
-		forge script script/HubDeploy.s.sol:HubDeploy --rpc-url node --slow --gas-estimate-multiplier 110 \
+		forge script script/HubDeploy.s.sol:HubDeploy --rpc-url node --slow --skip-simulation --gas-estimate-multiplier 110 \
 		--broadcast $(DEPLOY_WALLET) 2>&1 || true) | tee artifacts/public/$$chain/deploy.log; \
 	hub=$$(sed -n 's/^ *hub \(0x[0-9a-fA-F]\{40\}\)$$/\1/p' artifacts/public/$$chain/deploy.log | tail -n 1); \
 	[ -n "$$hub" ] || { echo "Error: the deployment logged no hub (see artifacts/public/$$chain/deploy.log)." >&2; exit 1; }; \
@@ -503,7 +584,7 @@ verify-hub: l1-ready build
 .PHONY: deploy-machine
 deploy-machine: export ADMIN_PRIVATE_KEY := $(ADMIN_PRIVATE_KEY)
 deploy-machine: l1-ready build
-	@[ -n "$(KIND)" ] && [ -n "$(NAME)" ] || { echo 'Usage: make deploy-machine KIND=brainfuck|coins NAME="a name"' >&2; exit 1; }
+	@[ -n "$(KIND)" ] && [ -n "$(NAME)" ] || { echo 'Usage: make deploy-machine KIND=brainfuck|coins|shielded NAME="a name"' >&2; exit 1; }
 	@[ -n "$$ADMIN_PRIVATE_KEY" ] || [ -n "$(DEPLOY_WALLET)" ] || { \
 		echo "Error: neither ADMIN_PRIVATE_KEY nor DEPLOY_WALLET is set (check .env)." >&2; exit 1; }
 	@[ -n "$$ADMIN_PRIVATE_KEY" ] || unset ADMIN_PRIVATE_KEY; \
@@ -526,7 +607,9 @@ operator: l1-ready build
 	exec ./target/release/huboperator --hub "$$hub" --from-block "$$block" \
 		--listen 127.0.0.1:$(OPERATOR_HTTP_PORT) --ws 127.0.0.1:$(OPERATOR_WS_PORT) \
 		--data "artifacts/public/$$chain/$$hub" --contracts contracts --web "$(SITE_LIVE)" \
-		--confirmations $(CONFIRMATIONS) --poll-ms $(POLL_MS) --log-range $(LOG_RANGE)
+		--confirmations $(CONFIRMATIONS) --poll-ms $(POLL_MS) --log-range $(LOG_RANGE) --seal-ms $(SEAL_MS) \
+		--p2p /ip4/0.0.0.0/tcp/$(OPERATOR_P2P_PORT),/ip4/0.0.0.0/udp/$(OPERATOR_P2P_PORT)/quic-v1 \
+		$(if $(OPERATOR_BOOTSTRAP),--bootstrap "$(OPERATOR_BOOTSTRAP)")
 
 # The page for that hub, as a folder any static host can serve. PUBLIC_RPC
 # is a node address a browser may ask (empty leaves reads to the user's
@@ -538,10 +621,10 @@ ifndef OUT
 else
 	@$(MAKE) --no-print-directory site SITE_OUT=artifacts/site-static
 	@$(PUBLIC_HUB); \
-	APPS=$$(./target/release/hubsettle kind brainfuck | cut -d" " -f1),$$(./target/release/hubsettle kind coins | cut -d" " -f1); \
+	APPS=$$(./target/release/hubsettle kind brainfuck | cut -d" " -f1),$$(./target/release/hubsettle kind coins | cut -d" " -f1),$$(./target/release/hubsettle kind shielded | cut -d" " -f1); \
 	mkdir -p "$(OUT)"; cp -r artifacts/site-static/. "$(OUT)"/; \
 	jq -n --argjson chain "$$chain" --arg hub "$$(echo "$$hub" | tr 'A-F' 'a-f')" --argjson from "$$block" --arg apps "$$APPS" \
-		'{chain: $$chain, hub: $$hub, from: $$from, operator: false, apps: ($$apps | split(",") | {brainfuck: .[0], coins: .[1]})}' \
+		'{chain: $$chain, hub: $$hub, from: $$from, operator: false, apps: ($$apps | split(",") | {brainfuck: .[0], coins: .[1], shielded: .[2]})}' \
 		> "$(OUT)/config.json"; \
 	jq -n --arg rpc "$(PUBLIC_RPC)" --arg range "$(PUBLIC_RPC_LOG_RANGE)" --arg rate "$(PUBLIC_RPC_RATE)" \
 		--arg ws "$(if $(OPERATOR_DOMAIN),wss://$(OPERATOR_DOMAIN))" \
@@ -625,8 +708,9 @@ run-image: l1-ready
 	echo "  Pages ask at ws://127.0.0.1:$(OPERATOR_WS_PORT)"; \
 	docker run --rm --name $(OPERATOR_NAME) --network host \
 		-e ETH_RPC_URL -e HUB="$$hub" -e HUB_BLOCK="$$block" \
-		-e CONFIRMATIONS=$(CONFIRMATIONS) -e POLL_MS=$(POLL_MS) -e LOG_RANGE=$(LOG_RANGE) \
+		-e CONFIRMATIONS=$(CONFIRMATIONS) -e POLL_MS=$(POLL_MS) -e LOG_RANGE=$(LOG_RANGE) -e SEAL_MS=$(SEAL_MS) \
 		-e HTTP_LISTEN=127.0.0.1:$(OPERATOR_HTTP_PORT) -e WS_LISTEN=127.0.0.1:$(OPERATOR_WS_PORT) \
+		-e P2P_PORT=$(OPERATOR_P2P_PORT) -e P2P_BOOTSTRAP="$(OPERATOR_BOOTSTRAP)" \
 		-v $(OPERATOR_VOLUME):/pcs/artifacts \
 		$(OPERATOR_IMAGE)
 
@@ -679,11 +763,13 @@ setup-operator: l1-ready droplet-ready
 	@$(SCP) deploy/docker-compose.yml $(DROPLET):$(DROPLET_DIR)/docker-compose.yml
 	@$(SCP) deploy/Caddyfile $(DROPLET):$(DROPLET_DIR)/Caddyfile
 	@printf '%s\n' "OPERATOR_IMAGE=$(OPERATOR_IMAGE)" "CADDY_IMAGE=$(CADDY_IMAGE)" \
-		"OPERATOR_DOMAIN=$(OPERATOR_DOMAIN)" | $(SEND) 'cat > $(DROPLET_DIR)/.env'
+		"OPERATOR_DOMAIN=$(OPERATOR_DOMAIN)" "P2P_PORT=$(OPERATOR_P2P_PORT)" | $(SEND) 'cat > $(DROPLET_DIR)/.env'
 	@$(PUBLIC_HUB); \
 	echo "  Hub $$hub on chain $$chain, from block $$block."; \
 	printf '%s\n' "ETH_RPC_URL=$$ETH_RPC_URL" "HUB=$$hub" "HUB_BLOCK=$$block" \
-		"CONFIRMATIONS=$(CONFIRMATIONS)" "POLL_MS=$(POLL_MS)" "LOG_RANGE=$(LOG_RANGE)" | \
+		"CONFIRMATIONS=$(CONFIRMATIONS)" "POLL_MS=$(POLL_MS)" "LOG_RANGE=$(LOG_RANGE)" "SEAL_MS=$(SEAL_MS)" \
+		"P2P_PORT=$(OPERATOR_P2P_PORT)" "P2P_EXTERNAL=/dns4/$(OPERATOR_DOMAIN)/tcp/$(OPERATOR_P2P_PORT)" \
+		"P2P_BOOTSTRAP=$(OPERATOR_BOOTSTRAP)" | \
 		$(SEND) 'umask 077 && cat > $(DROPLET_DIR)/operator.env'
 
 # Builds the image, checks it, sends it, and starts it on the droplet behind
@@ -746,6 +832,187 @@ test-operator: wasm
 	$(MAKE) --no-print-directory clean $(TEST_INSTANCE); \
 	exit $$code
 
+# A shielded coins machine on an instance of its own and two operators of it,
+# joined over the gossip network, driven by two wallets kept apart: a mint
+# offered from one operator to the other (a proof is more than gossip
+# carries), a payment to an address handed to both, a note spent twice (one
+# dropped, the settlement lands), a restart with a transaction in the pool,
+# and each wallet's machine against its operator's and the hub.
+.PHONY: test-shielded-operator
+test-shielded-operator: wasm
+	@$(TEST_FREE)
+	@cargo build --release -q -p shieldedwallet
+	@$(MAKE) --no-print-directory up $(TEST_INSTANCE) HUB_P2P=/ip4/127.0.0.1/tcp/$(call GOSSIP_PORT,4)
+	@$(MAKE) --no-print-directory machine $(TEST_INSTANCE) KIND=shielded NAME=Shielded
+	@code=0; hub=$$(cut -d' ' -f1 $(TEST_DATA)/deployment); first=""; \
+	for _ in $$(seq 30); do \
+		first=$$(curl -s -m 2 http://127.0.0.1:$(TEST_PAGE_PORT)/api/state | jq -r '.gossip.listening[0] // empty'); \
+		[ -z "$$first" ] || break; sleep 1; \
+	done; \
+	{ [ -n "$$first" ] || { echo "FAIL the first operator names no gossip address"; false; }; } && \
+	$(MAKE) --no-print-directory peer $(call GOSSIP_PEER,b,6,8) && \
+	EXPECT_HUB=$$hub SHIELDED_WALLETS=$(TEST_DATA)/wallets A_LOG=$(TEST_DATA)/operator.log \
+	RESTART='$(MAKE) --no-print-directory up $(TEST_INSTANCE) HUB_P2P=/ip4/127.0.0.1/tcp/$(call GOSSIP_PORT,4)' \
+	node scripts/shielded_check.cjs http://127.0.0.1:$(TEST_PAGE_PORT) http://127.0.0.1:$(call GOSSIP_PORT,6) || code=1; \
+	$(MAKE) --no-print-directory stop HUB_CHAIN=$(TEST_CHAIN) HUB_CHAIN_PORT=$(TEST_CHAIN_PORT) HUB_DATA=$(TEST_DATA)/peer-b >/dev/null; \
+	$(MAKE) --no-print-directory clean $(TEST_INSTANCE); \
+	exit $$code
+
+# Four operators of one hub on the test chain, over the gossip network: a
+# message handed to one reaches the others, one settles what all hold, the
+# others follow; a fourth that comes late takes its peers' proofs, and
+# survives peers that send a bad one. Then a fifth, told of no one, works
+# alone as a network of its own (restarted midway: its pool comes back from
+# its disk), and a sixth, told of the first and the
+# fifth, joins the two: the first takes the fifth's span of its side's work
+# and lands one root over both sides (SPOIL_SPAN=1 spoils that span, to be
+# refused). Peers find each other through the
+# first alone (Kademlia), on 127.0.0.1, never by mDNS. Each peer keeps its
+# data inside the test instance's, so the instance's clean takes it too.
+GOSSIP_PORT = $(shell echo $$(($(TEST_PAGE_PORT) + $(1))))
+GOSSIP_PEER = HUB_CHAIN=$(TEST_CHAIN) HUB_CHAIN_PORT=$(TEST_CHAIN_PORT) HUB_DATA=$(TEST_DATA)/peer-$(1) \
+	HUB_PAGE_PORT=$(call GOSSIP_PORT,$(2)) HUB_P2P=/ip4/127.0.0.1/tcp/$(call GOSSIP_PORT,$(3)) \
+	HUB_DEPLOYMENT=$(TEST_DATA)/deployment HUB_BOOTSTRAP=$$first
+# A peer told of no one: a network of its own, until another is told of it.
+GOSSIP_LONE = HUB_CHAIN=$(TEST_CHAIN) HUB_CHAIN_PORT=$(TEST_CHAIN_PORT) HUB_DATA=$(TEST_DATA)/peer-$(1) \
+	HUB_PAGE_PORT=$(call GOSSIP_PORT,$(2)) HUB_P2P=/ip4/127.0.0.1/tcp/$(call GOSSIP_PORT,$(3)) \
+	HUB_DEPLOYMENT=$(TEST_DATA)/deployment
+.PHONY: test-gossip
+# Its operators seal only when a settlement is asked for: what it checks of
+# pools, races and partitions is that mode. How several operators keep their
+# unsettled runs alike while each seals on its own clock is open (docs/zk-join.md).
+test-gossip: export SEAL_MS := 0
+test-gossip: wasm
+	@$(TEST_FREE)
+	@$(MAKE) --no-print-directory up $(TEST_INSTANCE) HUB_P2P=/ip4/127.0.0.1/tcp/$(call GOSSIP_PORT,4)
+	@$(MAKE) --no-print-directory machine $(TEST_INSTANCE) KIND=brainfuck NAME=Brainfuck
+	@$(MAKE) --no-print-directory machine $(TEST_INSTANCE) KIND=coins NAME=Coins
+	@code=0; hub=$$(cut -d' ' -f1 $(TEST_DATA)/deployment); first=""; \
+	for _ in $$(seq 30); do \
+		first=$$(curl -s -m 2 http://127.0.0.1:$(TEST_PAGE_PORT)/api/state | jq -r '.gossip.listening[0] // empty'); \
+		[ -z "$$first" ] || break; sleep 1; \
+	done; \
+	pages="http://127.0.0.1:$(TEST_PAGE_PORT) http://127.0.0.1:$(call GOSSIP_PORT,6) http://127.0.0.1:$(call GOSSIP_PORT,10)"; \
+	dirs="$(TEST_DATA)/$$hub,$(TEST_DATA)/peer-b/$$hub,$(TEST_DATA)/peer-c/$$hub"; \
+	{ [ -n "$$first" ] || { echo "FAIL the first operator names no gossip address"; false; }; } && \
+	$(MAKE) --no-print-directory peer $(call GOSSIP_PEER,b,6,8) && \
+	$(MAKE) --no-print-directory peer $(call GOSSIP_PEER,c,10,12) && \
+	EXPECT_HUB=$$hub PROOF_DIRS=$$dirs node scripts/gossip_check.cjs net $(TEST_DATA)/gossip.json $$pages && \
+	$(MAKE) --no-print-directory peer $(call GOSSIP_PEER,d,14,16) && \
+	EXPECT_HUB=$$hub LATE_LOG=$(TEST_DATA)/peer-d/operator.log node scripts/gossip_check.cjs late $(TEST_DATA)/gossip.json $$pages http://127.0.0.1:$(call GOSSIP_PORT,14) && \
+	$(MAKE) --no-print-directory peer $(call GOSSIP_LONE,e,18,20) && \
+	{ lone=""; for _ in $$(seq 30); do \
+		lone=$$(curl -s -m 2 http://127.0.0.1:$(call GOSSIP_PORT,18)/api/state | jq -r '.gossip.listening[0] // empty' || true); \
+		[ -z "$$lone" ] || break; sleep 1; \
+	done; [ -n "$$lone" ]; } && \
+	EXPECT_HUB=$$hub node scripts/gossip_check.cjs fold1 $(TEST_DATA)/gossip.json $$pages http://127.0.0.1:$(call GOSSIP_PORT,14) http://127.0.0.1:$(call GOSSIP_PORT,18) && \
+	$(MAKE) --no-print-directory peer $(call GOSSIP_LONE,e,18,20) && \
+	EXPECT_HUB=$$hub SPAN_DIR=$(TEST_DATA)/peer-e/$$hub E_LOG=$(TEST_DATA)/peer-e/operator.log node scripts/gossip_check.cjs restart $(TEST_DATA)/gossip.json $$pages http://127.0.0.1:$(call GOSSIP_PORT,14) http://127.0.0.1:$(call GOSSIP_PORT,18) && \
+	$(MAKE) --no-print-directory peer $(call GOSSIP_LONE,f,22,24) HUB_BOOTSTRAP=$$first,$$lone && \
+	EXPECT_HUB=$$hub FOLD_LOG=$(TEST_DATA)/operator.log SPAN_DIR=$(TEST_DATA)/peer-e/$$hub E_LOG=$(TEST_DATA)/peer-e/operator.log node scripts/gossip_check.cjs fold2 $(TEST_DATA)/gossip.json $$pages http://127.0.0.1:$(call GOSSIP_PORT,14) http://127.0.0.1:$(call GOSSIP_PORT,18) http://127.0.0.1:$(call GOSSIP_PORT,22) || code=1; \
+	for peer in b c d e f; do \
+		$(MAKE) --no-print-directory stop HUB_CHAIN=$(TEST_CHAIN) HUB_CHAIN_PORT=$(TEST_CHAIN_PORT) HUB_DATA=$(TEST_DATA)/peer-$$peer >/dev/null; \
+	done; \
+	$(MAKE) --no-print-directory clean $(TEST_INSTANCE); \
+	exit $$code
+
+# ---------------------------------------------------------------------------
+# Shielded coins (crates/shielded, crates/shieldedapp)
+#
+# A machine of zero-knowledge transactions on this computer: wallets mint and
+# send notes, each transaction is proven by its sender with the zero-knowledge
+# prover, and the chain log is replayed with every proof verified. The hub's
+# join lifts a transaction's leaf beside its proof with its claim lift
+# (`lift`); a shielded machine settles on a chain beside the others
+# (hubsettle).
+# ---------------------------------------------------------------------------
+
+SHIELDED_DIR ?= artifacts/shielded
+
+# One command: make shielded CMD="send alice bob 30". The commands are key,
+# mint, send, balance, junk, chain, respend and lift (`shielded` with none
+# lists them).
+.PHONY: shielded
+shielded:
+	@SHIELDED_DIR=$(SHIELDED_DIR) cargo run --release -q -p shieldedapp --bin shielded -- $(CMD)
+
+# A tour from nothing: two wallets, two mints, two transfers, an attempt to
+# spend a spent note, the chain as an observer sees it, and the last
+# transaction lifted by the hub's join.
+.PHONY: shielded-tour
+shielded-tour:
+	@rm -rf $(SHIELDED_DIR)
+	@$(MAKE) --no-print-directory shielded CMD="key alice"
+	@$(MAKE) --no-print-directory shielded CMD="key bob"
+	@$(MAKE) --no-print-directory shielded CMD="mint alice"
+	@$(MAKE) --no-print-directory shielded CMD="mint alice"
+	@$(MAKE) --no-print-directory shielded CMD="send alice bob 130"
+	@$(MAKE) --no-print-directory shielded CMD="send bob alice 5"
+	@$(MAKE) --no-print-directory shielded CMD="balance alice"
+	@$(MAKE) --no-print-directory shielded CMD="balance bob"
+	@$(MAKE) --no-print-directory shielded CMD="respend bob"
+	@$(MAKE) --no-print-directory shielded CMD="chain"
+	@$(MAKE) --no-print-directory shielded CMD="lift"
+
+# The wallet of a shielded machine on a running hub: make wallet CMD="mint alice".
+# It rebuilds the machine from the operator's state, proves on this computer,
+# and hands each transaction to the operator. Commands: key, mint, send,
+# balance, address, resubmit, status. SHIELDED_OPERATOR may name several
+# operators, comma-separated: each transaction goes to all of them.
+# SHIELDED_MACHINE picks the machine (default: the first).
+# Either may be set in .env; empty there means the default.
+SHIELDED_OPERATOR_GIVEN := $(strip $(SHIELDED_OPERATOR))
+ifeq ($(strip $(SHIELDED_OPERATOR)),)
+SHIELDED_OPERATOR = http://127.0.0.1:$(HUB_PAGE_PORT)
+endif
+ifeq ($(strip $(SHIELDED_WALLETS)),)
+SHIELDED_WALLETS = artifacts/shielded-wallets
+endif
+
+.PHONY: wallet
+wallet:
+	@[ -n "$(CMD)" ] || { echo 'Usage: make wallet CMD="key|address|mint|balance|resubmit <name> | send <from> <to> <amount> | status"' >&2; exit 1; }
+	@SHIELDED_OPERATOR=$(SHIELDED_OPERATOR) SHIELDED_WALLETS=$(SHIELDED_WALLETS) \
+		cargo run --release -q -p shieldedwallet -- $(CMD)
+
+# The wallet in Docker, for someone who clones this tree and has no Rust:
+# `make wallet-image` once, then `make wallet-docker CMD="key bob"` and the
+# rest as above. Its wallets live in PUBLIC_WALLETS, apart from the local
+# preview's, and it asks the public network's operator (PUBLIC_OPERATOR)
+# unless SHIELDED_OPERATOR is set (on the command line or in .env).
+# An address file to pay goes in PUBLIC_WALLETS, and is named
+# by its file name.
+WALLET_IMAGE = $(WALLET_NAME):latest
+PUBLIC_WALLETS ?= artifacts/public-wallets
+WALLET_OPERATOR = $(or $(SHIELDED_OPERATOR_GIVEN),$(PUBLIC_OPERATOR))
+
+.PHONY: wallet-image
+wallet-image: deps
+	@echo "Building $(WALLET_IMAGE) for this computer's CPU ..."
+	docker build \
+		--build-arg BUILD_IMAGE=$(BUILD_IMAGE) \
+		--build-arg RUNTIME_IMAGE=$(RUNTIME_IMAGE) \
+		-f Dockerfile.wallet \
+		-t $(WALLET_IMAGE) \
+		.
+	@echo "Build complete: $(WALLET_IMAGE). Next: make wallet-docker CMD=\"key <name>\""
+
+.PHONY: wallet-docker
+wallet-docker:
+	@[ -n "$(CMD)" ] || { echo 'Usage: make wallet-docker CMD="key|address|mint|balance|resubmit <name> | send <from> <to> <amount> | status"' >&2; exit 1; }
+	@[ -n "$(WALLET_OPERATOR)" ] || { echo "Error: no operator to ask: set PUBLIC_OPERATOR or SHIELDED_OPERATOR." >&2; exit 1; }
+	@docker image inspect $(WALLET_IMAGE) >/dev/null 2>&1 || { echo "Error: there is no $(WALLET_IMAGE): run make wallet-image first." >&2; exit 1; }
+	@mkdir -p $(PUBLIC_WALLETS)
+	@docker run --rm --user "$$(id -u):$$(id -g)" \
+		-v "$(abspath $(PUBLIC_WALLETS)):/wallets" \
+		-e SHIELDED_OPERATOR="$(WALLET_OPERATOR)" \
+		$(if $(SHIELDED_MACHINE),-e SHIELDED_MACHINE="$(SHIELDED_MACHINE)") \
+		$(WALLET_IMAGE) $(CMD)
+
+.PHONY: test-shielded
+test-shielded:
+	cargo test --release -p shielded -p shieldedapp
+
 # ---------------------------------------------------------------------------
 # Global
 # ---------------------------------------------------------------------------
@@ -758,6 +1025,7 @@ help:
 	@echo ""
 	@echo "  up               Start the local preview: chain, hub, operator (detached), page."
 	@echo "  run              The same, with the operator in this terminal."
+	@echo "  peer             A second operator of an instance's hub, joined over the gossip network."
 	@echo "  stop             Stop the operator. The chain keeps running."
 	@echo "  down             Stop the operator and the chain. Their state is kept."
 	@echo "  logs             Follow the operator's log."
@@ -766,6 +1034,14 @@ help:
 	@echo "  chain            Start the local chain alone."
 	@echo "  hub              Deploy a hub on the local chain (with CreateX) if it has none for this build."
 	@echo "  build            Build the operator and the contracts."
+	@echo ""
+	@echo "  shielded CMD=..  One shielded coins command (key, mint, send, balance, chain, respend, lift), in SHIELDED_DIR."
+	@echo "  wallet CMD=..    A shielded machine's wallet on the running hub (key, mint, send, balance, status)."
+	@echo "  wallet-image     Build the wallet's Docker image, for this computer (no Rust needed)."
+	@echo "  wallet-docker CMD=..  The wallet in that image, on the public network (PUBLIC_OPERATOR)."
+	@echo "  shielded-tour    Shielded coins from nothing: wallets, mints, transfers, a refused re-spend, the chain, a lift."
+	@echo "  hub-session      Five machines of three apps, shielded coins among them, settled on a throwaway chain (PROVE=1 reproves)."
+	@echo "  test-shielded    The shielded coins tests."
 	@echo ""
 	@echo "  wasm             Build the page's WebAssembly module."
 	@echo "  site             Build the page into SITE_OUT (default site/dist)."
@@ -794,11 +1070,13 @@ help:
 	@echo ""
 	@echo "  test             The Rust and contract tests."
 	@echo "  test-operator    An instance of its own, driven as a page with a wallet would."
+	@echo "  test-shielded-operator  A shielded machine on an instance of its own, driven by its wallet."
 	@echo "  help             Show this help message."
 	@echo ""
 	@echo "Local workflow:"
 	@echo "  make up            # Chain, hub and operator; the page at http://127.0.0.1:$(HUB_PAGE_PORT)/."
 	@echo "  make machine KIND=coins NAME=Coins   # Create a machine on the hub."
+	@echo "  make machine KIND=shielded NAME=Shielded   # A shielded coins machine; then: make wallet CMD=\"key alice\"."
 	@echo "  make site          # Build the page from site/."
 	@echo "  make publish-site  # Put that build on the page the operator serves."
 	@echo ""

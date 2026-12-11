@@ -8,12 +8,47 @@ use crate::{FiatShamirState, Scalar, Search, grinding_bits};
 /// Writes the proof's bytes, a scalar as the verifier's field element's two words and a Merkle opening as
 /// [`crate::merkle::open`] gives it. The verifier reads the scalars from the front and the openings from the back, so
 /// the openings follow the scalars, the last one first. A long grind searches on `S`.
+///
+/// # Hidden scalars
+///
+/// A zero-knowledge prover sends some scalars under a one-time pad (upstream's #620, ported to `main`).
+///
+/// - While hiding is on, each scalar travels as `x + key`, the pad's next key, used once. A key is one element of
+///   `E`, so it pads one scalar: in `E`, addition is XOR of the two words.
+/// - The state binds the padded value, which is all the proof carries.
+/// - A grind's nonce is public and travels in the clear. A root is no scalar of the protocol: sending one while hiding
+///   is on panics, as do running out of keys and hiding without keys.
 pub struct ProverState<F, S> {
     fs: FiatShamirState<F>,
     proof: Vec<u8>,
     /// The openings so far, in protocol order.
     openings: Vec<Vec<u8>>,
+    /// The one-time pad of a zero-knowledge prover.
+    pad: Option<OneTimePad<F>>,
     search: PhantomData<S>,
+}
+
+/// One-time-pad keys, each used once, in order, while hiding is on.
+struct OneTimePad<F> {
+    keys: Vec<F>,
+    /// Keys used so far.
+    used: usize,
+    /// Whether the next scalar travels under a key.
+    hiding: bool,
+}
+
+impl<F: Scalar> OneTimePad<F> {
+    /// `x + key`, the next key, used up.
+    ///
+    /// # Panics
+    ///
+    /// Panics when the keys run out.
+    fn apply(&mut self, x: F) -> F {
+        let key = *self.keys.get(self.used).expect("a key for every hidden scalar");
+        self.used += 1;
+        let ([x0, x1], [k0, k1]) = (x.to_limbs(), key.to_limbs());
+        F::from_limbs([x0 ^ k0, x1 ^ k1])
+    }
 }
 
 impl<F: Scalar, S: Search> ProverState<F, S> {
@@ -32,16 +67,64 @@ impl<F: Scalar, S: Search> ProverState<F, S> {
             fs,
             proof: Vec::new(),
             openings: Vec::new(),
+            pad: None,
             search: PhantomData,
         }
+    }
+
+    /// Take the one-time-pad keys of a zero-knowledge proof: the `i`-th scalar sent hidden is padded by `keys[i]`.
+    ///
+    /// # Panics
+    ///
+    /// Panics if keys were already given, which would reuse them.
+    pub fn set_keys(&mut self, keys: Vec<F>) {
+        assert!(self.pad.is_none(), "a prover takes its keys once");
+        self.pad = Some(OneTimePad {
+            keys,
+            used: 0,
+            hiding: false,
+        });
+    }
+
+    /// Turn hiding on or off for the scalars sent next.
+    ///
+    /// # Panics
+    ///
+    /// Panics on turning hiding on without keys: no scalar may go out in the clear by mistake.
+    pub fn set_hidden(&mut self, hidden: bool) {
+        match &mut self.pad {
+            Some(pad) => pad.hiding = hidden,
+            None => assert!(!hidden, "hiding needs keys"),
+        }
+    }
+
+    /// Whether the scalars sent next are hidden.
+    pub fn is_hidden(&self) -> bool {
+        self.pad.as_ref().is_some_and(|pad| pad.hiding)
+    }
+
+    /// Keys used so far.
+    pub fn keys_used(&self) -> usize {
+        self.pad.as_ref().map_or(0, |pad| pad.used)
+    }
+
+    /// The scalars written so far, which a verifier may replay. The openings come at the end, in [`Self::into_proof`].
+    pub fn proof(&self) -> &[u8] {
+        &self.proof
+    }
+
+    /// The proof as it would end here, openings included: what a zero-knowledge prover replays to record its own
+    /// hidden section before the outer proof follows.
+    pub fn snapshot(&self) -> Vec<u8> {
+        let mut proof = self.proof.clone();
+        proof.extend(self.openings.iter().rev().flatten());
+        proof
     }
 
     /// The proof as it stands: what [`Self::into_proof`] would return now. For a protocol that goes on past a proof
     /// it must first read back (a program opening, whose claim the verifier's own walk of the proof names).
     pub fn proof_so_far(&self) -> Vec<u8> {
-        let mut proof = self.proof.clone();
-        proof.extend(self.openings.iter().rev().flatten());
-        proof
+        self.snapshot()
     }
 
     pub fn into_proof(mut self) -> Vec<u8> {
@@ -69,7 +152,13 @@ impl<F: Scalar, S: Search> ProverState<F, S> {
     /// Transmit a scalar into the proof AND bind it into the state (the two are
     /// inseparable: you cannot send without binding).
     #[inline]
+    ///
+    /// While hiding is on, `x` travels, and is bound, as `x + key`.
     pub fn add_scalar(&mut self, x: F) {
+        let x = match self.pad.as_mut().filter(|pad| pad.hiding) {
+            Some(pad) => pad.apply(x),
+            None => x,
+        };
         self.fs.observe(x);
         self.send(x.to_limbs());
     }
@@ -83,7 +172,12 @@ impl<F: Scalar, S: Search> ProverState<F, S> {
     /// Transmit a root as its two scalars, not as a byte string, so the recursion guest replays
     /// one shape for every digest. Sending it is what binds it: no verifier absorbs a root
     /// separately.
+    ///
+    /// # Panics
+    ///
+    /// Panics while hiding is on: a padded root would bind nothing the verifier can check.
     pub fn add_root(&mut self, root: &Hash) {
+        assert!(!self.is_hidden(), "a root travels in the clear");
         self.add_scalars(&hash_to_scalars(root));
     }
 
@@ -136,5 +230,77 @@ impl<F: Scalar, S: Search> ProverState<F, S> {
             }
             from = nonce + 1;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::panic::{AssertUnwindSafe, catch_unwind};
+    use verifier::{Digest, E, Transcript};
+
+    type Prover = ProverState<E, crate::Sequential>;
+
+    #[test]
+    fn a_hidden_scalar_travels_padded_and_is_bound_as_sent() {
+        // Two keys; one scalar clear, two hidden around a grind and its challenge, one clear again.
+        //
+        //     sent:   a        b + k0    nonce    c + k1    d
+        //     hidden: no       yes       clear    yes       no
+        let keys = [E::new(10, 20), E::new(40, 50)];
+        let [a, b, c, d] = [1, 2, 3, 4].map(|i| E::new(i, 0));
+        let mut ps = Prover::new([0; 4], [0; 4]);
+        ps.set_keys(keys.to_vec());
+        ps.add_scalar(a);
+        ps.set_hidden(true);
+        ps.add_scalar(b);
+        ps.grind(4);
+        let between = ps.sample();
+        ps.add_scalar(c);
+        ps.set_hidden(false);
+        ps.add_scalar(d);
+        let challenge = ps.sample();
+        assert_eq!(ps.keys_used(), 2);
+        let proof = ps.into_proof();
+
+        // The verifier reads the padded values as they are, and draws the prover's challenge from them.
+        let mut t = Transcript::new(&proof, Digest([0; 32]), Digest([0; 32]), true);
+        t.set_hidden(true);
+        assert_eq!(t.next_scalars(2).unwrap(), [a, b + keys[0]]);
+        t.grind_check(4).unwrap();
+        assert_eq!(t.sample(), between);
+        assert_eq!(t.next_scalar().unwrap(), c + keys[1]);
+        t.set_hidden(false);
+        assert_eq!(t.next_scalar().unwrap(), d);
+        assert_eq!(t.sample(), challenge);
+        t.finish().unwrap();
+    }
+
+    #[test]
+    fn hiding_refuses_what_it_cannot_pad() {
+        let refused = |run: fn(&mut Prover)| {
+            let mut ps = Prover::new([0; 4], [0; 4]);
+            catch_unwind(AssertUnwindSafe(|| run(&mut ps))).is_err()
+        };
+        // A root sent while hiding is on would bind a value the verifier cannot check.
+        assert!(refused(|ps| {
+            ps.set_keys(vec![E::ONE; 2]);
+            ps.set_hidden(true);
+            ps.add_root(&[0u8; 32]);
+        }));
+        // One key, two hidden scalars: the second has no key and must not go out in the clear.
+        assert!(refused(|ps| {
+            ps.set_keys(vec![E::ONE]);
+            ps.set_hidden(true);
+            ps.add_scalar(E::ONE);
+            ps.add_scalar(E::ONE);
+        }));
+        // No keys at all: hiding cannot be turned on.
+        assert!(refused(|ps| ps.set_hidden(true)));
+        // Keys are given once, so no key is ever reused.
+        assert!(refused(|ps| {
+            ps.set_keys(vec![E::ONE]);
+            ps.set_keys(vec![E::ONE]);
+        }));
     }
 }

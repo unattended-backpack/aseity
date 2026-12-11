@@ -1,0 +1,357 @@
+//! The shielded coins app as a program the hub lifts (`guests/shielded.py`), under the hub's claim wrapper.
+//!
+//! A transaction is proven once, in zero knowledge, by whoever holds its secrets ([`prove_transaction`]): the proof
+//! of the app in its claim mode, claiming the machine's domain and what the transaction publishes. It travels as a
+//! witnessed message: its published data ([`shielded::Published::message`]) is the message's first stream, and the
+//! proof its witness, which the hub's contract never sees.
+//!
+//! A leaf consumes one message, and anyone can prove it ([`prove_leaf`]): a witnessed transaction's message, which
+//! it applies and whose claim it names, or a whole message, which it passes. The hub lifts a leaf that names a claim
+//! with its claim lift, beside the transaction's proof ([`lift`]); a leaf that passes a message lifts plainly.
+//! Anyone holding the leaf's message can check that it ends at the state the message leads to ([`Leaf::verify`]).
+
+use coins::{Word, cell};
+use fiat_shamir_prover::merkle::hash_to_scalars;
+use hub::{App, ClaimProof, Ends, HubError, LeafProof, NodeProof};
+use isa::{Program, Stats};
+use lean_vm_core::StableProver;
+use primitives::field::F128;
+use shielded::{Ledger, Published, Refusal, Transaction, address};
+use std::sync::OnceLock;
+
+const LEAF: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/guests/shielded.py"));
+
+/// The rate the leaves and the transactions' proofs are proven at.
+pub const LOG_INV_RATE: usize = 1;
+
+/// "pcs/witn": what stands for a witnessed message's second stream in its commitment (`Codec.WITNESSED`).
+const TAG_WITNESS: u64 = u64::from_le_bytes(*b"pcs/witn");
+
+/// The app: the guest under the hub's claim wrapper, padded to the hub's bytecode size.
+pub fn app() -> &'static App {
+    static APP: OnceLock<App> = OnceLock::new();
+    APP.get_or_init(|| App::with_upstream_claims("", LEAF, &[]).expect("the shielded guest compiles as an app"))
+}
+
+/// The program, for its sizes.
+pub fn program() -> &'static Program {
+    app().program()
+}
+
+/// Named hint streams, as the prover takes them.
+pub type Streams = Vec<(String, Vec<Vec<F128>>)>;
+
+fn cell_of(bytes: &[u8]) -> F128 {
+    F128::new(u64::from_le_bytes(bytes[..8].try_into().unwrap()), u64::from_le_bytes(bytes[8..16].try_into().unwrap()))
+}
+
+fn word_cells(word: &Word) -> [F128; 2] {
+    [cell_of(&word[..16]), cell_of(&word[16..])]
+}
+
+fn number(n: u64) -> F128 {
+    cell_of(&cell(n))
+}
+
+fn path_cells(path: &[Word]) -> Vec<F128> {
+    path.iter().flat_map(word_cells).collect()
+}
+
+#[derive(Default)]
+struct Hints(Streams);
+
+impl Hints {
+    fn push(&mut self, name: &str, entry: Vec<F128>) {
+        match self.0.iter_mut().find(|(n, _)| n == name) {
+            Some((_, entries)) => entries.push(entry),
+            None => self.0.push((name.to_string(), vec![entry])),
+        }
+    }
+}
+
+/// Streams as the hub's provers take them.
+pub fn to_witness(streams: Streams) -> hub::Witness {
+    streams
+        .into_iter()
+        .map(|(name, entries)| {
+            let entries = entries.into_iter().map(|e| e.into_iter().map(|x| verifier::E::new(x.c0, x.c1)).collect());
+            (name, entries.collect())
+        })
+        .collect()
+}
+
+/// The note ciphertexts as the message's cells after its first eleven: the note's, then the change's.
+fn ciphertext_cells(sealed: &shielded::Sealed) -> Vec<F128> {
+    sealed.note.chunks(16).chain(sealed.change.chunks(16)).map(cell_of).collect()
+}
+
+/// The transaction's proof's hint streams, in the order its claim mode pops them.
+pub fn proof_streams(tx: &Transaction) -> Streams {
+    let mut h = Hints::default();
+    h.push("sh_anchor", word_cells(&tx.anchor).to_vec());
+    h.push("sh_mint", vec![number(tx.mint.into())]);
+    for s in &tx.spends {
+        h.push("sh_key", word_cells(&s.key).to_vec());
+        let [r0, r1] = word_cells(&s.note.rho);
+        let [c0, c1] = word_cells(&s.note.rcm);
+        h.push("sh_note", vec![number(s.note.value.into()), r0, r1, c0, c1]);
+        h.push("sh_slot", vec![number(s.slot.into())]);
+        h.push("sh_cm_path", path_cells(&s.path));
+    }
+    for note in &tx.outputs {
+        let [o0, o1] = word_cells(&note.owner);
+        let [c0, c1] = word_cells(&note.rcm);
+        h.push("sh_out", vec![o0, o1, number(note.value.into()), c0, c1]);
+    }
+    h.push("sh_ct", ciphertext_cells(&tx.sealed));
+    h.0
+}
+
+/// A transaction's proof: what it published, on the machine of `domain`, and the zero-knowledge proof of its claim.
+#[derive(Clone, Debug)]
+pub struct TxProof {
+    pub domain: Word,
+    pub published: Published,
+    pub proof: ClaimProof,
+}
+
+impl TxProof {
+    /// Whether the proof makes the claim of what was published on this machine, verified natively.
+    pub fn verify(&self) -> bool {
+        self.proof.claim == self.published.claim(&self.domain) && self.proof.verify(app())
+    }
+
+    /// The witnessed message the transaction travels as: its first stream. Its witness is [`Self::proof`]'s bytes.
+    pub fn message(&self) -> Vec<u8> {
+        self.published.message()
+    }
+}
+
+/// Prove `tx` for the machine of `domain`, with randomness from `rng` (a fresh generator from the operating system for
+/// any proof that leaves the machine: two proofs under one seed share their keys). Fails if `tx` is not valid.
+pub fn prove_transaction(
+    tx: &Transaction,
+    domain: &Word,
+    rng: &mut impl rand::CryptoRng,
+) -> Result<TxProof, shielded::Invalid> {
+    tx.check()?;
+    let published = tx.published();
+    let proof =
+        prove_claim(domain, &published.claim(domain), proof_streams(tx), rng).expect("a valid transaction proves");
+    Ok(TxProof { domain: *domain, published, proof })
+}
+
+/// The zero-knowledge proof of the app's claim mode told `streams`, claiming `claim`; the prover's refusal if the
+/// program fails. For tests that hand it what an honest maker would not.
+#[doc(hidden)]
+pub fn prove_claim(
+    domain: &Word,
+    claim: &Word,
+    streams: Streams,
+    rng: &mut impl rand::CryptoRng,
+) -> Result<ClaimProof, lean_vm_core::cpu::ProveError> {
+    let made = ClaimProof { program: app().id(), claim: *claim, proof: Vec::new() };
+    let mut witness = app().claim_head(domain);
+    witness.extend(streams);
+    let (proof, _) =
+        lean_vm_core::cpu::prove_zk(app().program(), &witness, made.public_input_scalars(), LOG_INV_RATE, rng)?;
+    Ok(ClaimProof { proof, ..made })
+}
+
+/// A message as a leaf consumes it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Message {
+    /// A transaction's witnessed message, by what it published.
+    Witnessed(Published),
+    /// A message posted or staged whole: its two streams.
+    Whole { first: Vec<u8>, second: Vec<u8> },
+}
+
+impl Message {
+    /// What the inbox commits to of it.
+    pub fn commitment(&self) -> Word {
+        match self {
+            Message::Witnessed(published) => published.commitment(),
+            Message::Whole { first, second } => coins::commitment(first, second),
+        }
+    }
+
+    /// Consume it as the leaf does: what it changes, and the claim the leaf names. A witnessed message that does not
+    /// apply is one no leaf consumes.
+    pub fn consume(&self, ledger: &mut Ledger, domain: &Word) -> Result<Option<Word>, Refusal> {
+        match self {
+            Message::Witnessed(published) => {
+                ledger.apply(published)?;
+                Ok(Some(published.claim(domain)))
+            }
+            Message::Whole { first, second } => {
+                ledger.pass(first, second);
+                Ok(None)
+            }
+        }
+    }
+}
+
+fn config_cells(ledger: &Ledger) -> Vec<F128> {
+    let (cm, nf) = (ledger.commitments.root(), ledger.nullifiers.root());
+    let mut cells = word_cells(&cm).to_vec();
+    cells.push(number(ledger.count));
+    cells.extend(word_cells(&nf));
+    cells.push(number(ledger.supply));
+    cells.extend(word_cells(&ledger.inbox));
+    cells.extend(word_cells(&ledger.history.root()));
+    cells
+}
+
+/// The leaf's hint streams for consuming `message` against `ledger`, the ends it proves and the claim it names.
+/// A witnessed message that does not apply is refused.
+pub fn leaf_witness(
+    ledger: &Ledger,
+    message: &Message,
+    domain: &Word,
+) -> Result<(Ends, Option<Word>, Streams), Refusal> {
+    let mut after = ledger.clone();
+    let claim = message.consume(&mut after, domain)?;
+    let ends = Ends { before: ledger.config(), after: after.config(), inbox: after.inbox };
+    Ok((ends, claim, leaf_streams(ledger, message)))
+}
+
+/// The leaf's hint streams for `message` against `ledger`, whether or not it applies: what a cheating prover would
+/// tell the leaf.
+#[doc(hidden)]
+pub fn leaf_streams(ledger: &Ledger, message: &Message) -> Streams {
+    let mut h = Hints::default();
+    h.push("sh_config", config_cells(ledger));
+    match message {
+        Message::Whole { first, second } => {
+            h.push("sh_kind", vec![F128::ZERO]);
+            let [a0, a1] = word_cells(&coins::flat(first));
+            let [b0, b1] = word_cells(&coins::flat(second));
+            // The cell that differs from a witnessed message's, and the inverse of its difference.
+            let tag = F128::new(TAG_WITNESS, 0);
+            let (pick, differs) = if b0 != tag { (F128::ONE, b0 + tag) } else { (F128::ZERO, b1) };
+            let inverse = if differs == F128::ZERO { F128::ZERO } else { differs.inv() };
+            h.push("sh_whole", vec![a0, a1, b0, b1, pick, inverse]);
+        }
+        Message::Witnessed(published) => {
+            h.push("sh_kind", vec![F128::ONE]);
+            let mut cells: Vec<F128> = [&published.anchor]
+                .into_iter()
+                .chain(&published.nullifiers)
+                .chain(&published.commitments)
+                .flat_map(word_cells)
+                .collect();
+            cells.push(number(published.mint.into()));
+            h.push("sh_message", cells);
+            h.push("sh_ct", ciphertext_cells(&published.sealed));
+            // Where they cannot be had (an anchor never a root, a spent nullifier), what is told is the nearest, and
+            // the leaf's assertion is what refuses.
+            let [first, _] = word_cells(&published.anchor);
+            h.push("sh_anchor_inv", vec![if first == F128::ZERO { F128::ZERO } else { first.inv() }]);
+            let at = ledger.anchors.get(&published.anchor).copied().unwrap_or(0);
+            h.push("sh_anchor_at", vec![number(at.into())]);
+            h.push("sh_hist_path", path_cells(&ledger.history.path(at)));
+            let mut nullifiers = ledger.nullifiers.clone();
+            for (i, nf) in published.nullifiers.iter().enumerate() {
+                let insertion = if nullifiers.contains(nf) {
+                    let low_slot = nullifiers.low(nf);
+                    let slot = (ledger.count + 1 + i as u64) as u32;
+                    shielded::Insertion {
+                        low: nullifiers.leaves[low_slot as usize],
+                        low_slot,
+                        low_path: nullifiers.tree.path(low_slot),
+                        slot,
+                        path: nullifiers.tree.path(slot),
+                    }
+                } else {
+                    nullifiers.insert(nf)
+                };
+                let low = insertion.low;
+                h.push("sh_low", [&low.value, &low.next].into_iter().flat_map(word_cells).collect());
+                h.push("sh_low_slot", vec![number(insertion.low_slot.into())]);
+                h.push("sh_low_path", path_cells(&insertion.low_path));
+                h.push("sh_nf_path", path_cells(&insertion.path));
+            }
+            let mut commitments = ledger.commitments.clone();
+            for (i, cm) in published.commitments.iter().enumerate() {
+                let slot = (ledger.count + i as u64) as u32;
+                h.push("sh_cm_path", path_cells(&commitments.path(slot)));
+                commitments.set(slot, *cm);
+            }
+            h.push("sh_hist_append", path_cells(&ledger.history.path((ledger.count / 2 + 1) as u32)));
+        }
+    }
+    h.0
+}
+
+/// A proven leaf: the message it consumes and its plain proof.
+#[derive(Clone, Debug)]
+pub struct Leaf {
+    pub message: Message,
+    pub proof: LeafProof,
+}
+
+/// Prove a leaf consuming `message` against `ledger` on the machine of `domain`. A witnessed message that does not
+/// apply is refused.
+pub fn prove_leaf(ledger: &Ledger, message: &Message, domain: &Word) -> Result<(Leaf, Stats), Refusal> {
+    let (ends, claim, streams) = leaf_witness(ledger, message, domain)?;
+    let (proof, stats) = app()
+        .prove_claim_leaf::<StableProver>(domain, ends, claim, to_witness(streams), LOG_INV_RATE)
+        .expect("a leaf of a message that applies proves");
+    Ok((Leaf { message: message.clone(), proof }, stats))
+}
+
+/// Why a leaf is refused.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refused {
+    /// The leaf is not against the ledger's configuration.
+    Stale,
+    /// Its message does not apply.
+    Refusal(Refusal),
+    /// Its message leads elsewhere than it proves, or it names another claim.
+    Mismatch,
+    /// The proof does not verify.
+    Proof,
+}
+
+impl Leaf {
+    /// Check the leaf against `ledger` as an observer does, and apply it: that it starts at the ledger's
+    /// configuration, that its message ends at the configuration it proves and names the claim it names, and the
+    /// proof, natively.
+    pub fn verify(&self, ledger: &mut Ledger) -> Result<(), Refused> {
+        if self.proof.ends.before != ledger.config() {
+            return Err(Refused::Stale);
+        }
+        let mut after = ledger.clone();
+        let claim = self.message.consume(&mut after, &self.proof.domain).map_err(Refused::Refusal)?;
+        if after.config() != self.proof.ends.after || after.inbox != self.proof.ends.inbox || claim != self.proof.claim
+        {
+            return Err(Refused::Mismatch);
+        }
+        if !self.proof.verify(app()) {
+            return Err(Refused::Proof);
+        }
+        *ledger = after;
+        Ok(())
+    }
+}
+
+/// Lift a leaf: beside the transaction's proof if it names a claim, plainly if it passes a message.
+pub fn lift(leaf: &Leaf, tx: Option<&TxProof>, log_inv_rate: usize) -> Result<(NodeProof, Stats), HubError> {
+    match (&leaf.proof.claim, tx) {
+        (Some(_), Some(tx)) => hub::prove_claim_lift::<StableProver>(app(), &leaf.proof, &tx.proof, log_inv_rate),
+        (Some(_), None) => Err(HubError::InvalidInput("a leaf that names a claim lifts beside its proof")),
+        (None, _) => hub::prove_lift::<StableProver>(app(), &leaf.proof, log_inv_rate),
+    }
+}
+
+/// A note to make for `key`'s holder, its commitment hidden by `rcm`.
+pub fn output_for(key: &shielded::SpendingKey, value: u32, rcm: Word) -> shielded::Output {
+    shielded::Output { owner: address(key), value, rcm }
+}
+
+/// The scalars a word is as a public input, for tests.
+#[doc(hidden)]
+pub fn word_scalars(word: &Word) -> [F128; 2] {
+    hash_to_scalars::<F128>(word)
+}

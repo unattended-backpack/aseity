@@ -9,7 +9,7 @@ import { link } from './link.svelte';
 import { reads } from './reads.svelte';
 import { tooWide } from './refusals';
 import { posted, survey, type Model, type RawEntry } from './survey';
-import type { Config, Log, Operator, Prover, ReplicaState } from './types';
+import type { Config, Hex, Log, Operator, Prover, ReplicaState } from './types';
 import { wallets } from './wallets.svelte';
 import { load, Replica, selftest } from './wasm';
 
@@ -83,7 +83,7 @@ class Hub {
       } else if (reads.from && chain) {
         this.#read = Date.now();
         if (!this.replica) {
-          this.replica = new Replica(cfg.chain, cfg.hub, cfg.apps.brainfuck, cfg.apps.coins);
+          this.replica = new Replica(cfg.chain, cfg.hub, cfg.apps.brainfuck, cfg.apps.coins, cfg.apps.shielded ?? undefined);
           this.replica.scannedTo(cfg.from);
         }
         if (await this.#sync(this.replica, cfg)) this.#askEthereum();
@@ -115,15 +115,15 @@ class Hub {
   /** How far a machine's proving is: the operator's word. A prover in the page would answer here too. */
   proverOf = (machine: number): Prover | null => this.op?.hub.machines.find((m) => m.index === machine)?.prover ?? null;
 
-  /** The coins a key holds on a machine: each one's slot and value. */
-  coinsOf(machine: number, key: string): [slot: number, value: number][] {
+  /** The coins a key holds on a machine: each one's id and value. */
+  coinsOf(machine: number, key: string): [id: string, value: number][] {
     // (Whoever asks is asked again when the state changes.)
     return this.state && this.replica ? JSON.parse(this.replica.owned(machine, bytes(key))) : [];
   }
 
   /** A message whole: the lists hold only the first bytes of a long one. */
-  whole(machine: number, index: number): { first: string; second: string; output?: string } | null {
-    const found = this.replica?.message(machine, index);
+  whole(machine: number, id: string): { first: string; second: string; output?: string } | null {
+    const found = this.replica?.message(machine, id);
     return found ? JSON.parse(found) : null;
   }
 
@@ -151,6 +151,34 @@ class Hub {
     return reads.ask<T>(method, params);
   }
 
+  /**
+   * Put beside each `Staged` log the `Hub.stage` calls of its transaction, which hold the entries the log does not:
+   * the transaction's input, or a trace of it when a contract made the call. A node that cannot trace leaves those
+   * unread, and a settlement that consumes such a run raises the machine's alarm.
+   */
+  async #stageCalls(replica: Replica, logs: Log[]) {
+    const staged = (JSON.parse(replica.topics()) as Hex[])[3].toLowerCase();
+    const seen = new Map<string, Hex[]>();
+    for (const log of logs) {
+      if (log.topics[0]?.toLowerCase() !== staged) continue;
+      let calls = seen.get(log.transactionHash);
+      if (!calls) {
+        const transaction = JSON.stringify(await this.rpc<unknown>('eth_getTransactionByHash', [log.transactionHash]));
+        let trace: string | undefined;
+        if (!replica.stagesDirectly(transaction)) {
+          try {
+            trace = JSON.stringify(await this.rpc<unknown>('debug_traceTransaction', [log.transactionHash, { tracer: 'callTracer' }]));
+          } catch {
+            trace = undefined;
+          }
+        }
+        calls = JSON.parse(replica.stageCalls(transaction, trace)) as Hex[];
+        seen.set(log.transactionHash, calls);
+      }
+      log.stageCalls = calls;
+    }
+  }
+
   /** Take the logs there are since the last turn. False if the chain is not the one read before. */
   async #sync(replica: Replica, cfg: Config): Promise<boolean> {
     const last = Number(await this.rpc<string>('eth_blockNumber', []));
@@ -170,6 +198,7 @@ class Hub {
         reads.narrow(allowed > 0 && allowed < range ? allowed : range / 2);
         continue;
       }
+      await this.#stageCalls(replica, logs);
       replica.takeLogs(JSON.stringify(logs));
       replica.scannedTo(to + 1);
       this.#keep(replica, logs);

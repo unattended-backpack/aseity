@@ -3,6 +3,10 @@
 //! stacked WHIR opening. A stack of `K = GF(2^64)` words, each packing 64 witness bits, is committed and opened over
 //! `E = GF(2^128)`.
 
+#[cfg(test)]
+mod hiding;
+#[cfg(test)]
+mod hiding_model;
 mod merkle;
 pub mod ntt;
 mod ring_switch;
@@ -16,6 +20,10 @@ mod xmul;
 const _: () = assert!(cfg!(target_endian = "little"));
 
 pub use stack_open::{Committed, RingSwitchOpen, StackClaim, commit, open};
+// The zero-knowledge stack's prototype interface (`docs/zk-port-map.md` in the pcs repository).
+pub use ring_switch::MAP_CHALLENGES;
+#[doc(hidden)]
+pub use stack_open::{commit_zk, open_keys, open_zk, ring_challenges};
 
 /// `len` values written by the pool `N` at a time, `chunk(k)` giving values `N k..N k + N`, those past `len` dropped.
 fn collect_chunks<T: Send, const N: usize>(len: usize, chunk: impl Fn(usize) -> [T; N] + Sync) -> Vec<T> {

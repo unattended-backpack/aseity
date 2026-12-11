@@ -1,7 +1,9 @@
 //! Roots of the hub (`crates/hub`), for the settlement contract `Hub.sol`: each machine's run cut into leaves of its
 //! app, each leaf lifted, a machine's lifts chained to one node, and the machines' nodes bundled as the root.
 //!
-//! Brainfuck (`crates/machine`) is an app here like any other: its step function, compiled on its own.
+//! Brainfuck (`crates/machine`) is an app here like any other: its step function, compiled on its own. Shielded coins
+//! (`crates/shieldedapp`) is one whose leaves each name a transaction's zero-knowledge proof, made by its maker, and
+//! are lifted beside it by the join's claim lift.
 
 pub use hub::{App, Claim, Ends, LeafProof, NodeProof, RootProof, Word};
 use isa::Prover;
@@ -62,14 +64,14 @@ pub struct Report {
 }
 
 impl Report {
-    fn add(&mut self, kind: &'static str, cycles: usize, bytes: usize, at: Instant) {
+    pub fn add(&mut self, kind: &'static str, cycles: usize, bytes: usize, at: Instant) {
         self.proofs.push((kind, cycles, bytes, at.elapsed().as_secs_f64()));
     }
 
     /// A line a kind of proof, for a reader.
     pub fn lines(&self) -> String {
         let mut out = String::new();
-        for kind in ["leaf", "lift", "chain", "bundle", "root"] {
+        for kind in ["leaf", "lift", "zk leaf", "zk lift", "chain", "bundle", "root"] {
             let of: Vec<_> = self.proofs.iter().filter(|proof| proof.0 == kind).collect();
             if of.is_empty() {
                 continue;
@@ -191,8 +193,7 @@ pub fn root(nodes: &[NodeProof], plan: &Plan, report: &mut Report) -> RootProof 
     let (bundle, stats) = hub::prove_bundle::<StableProver>(nodes, plan.inner_rate).expect("the spans bundle");
     report.add("bundle", stats.cycles, bundle.proof.len(), at);
     let at = Instant::now();
-    let (root, stats) =
-        hub::prove_root_bundle(&[bundle], plan.root_rate, plan.program_rate).expect("the root proves");
+    let (root, stats) = hub::prove_root_bundle(&[bundle], plan.root_rate, plan.program_rate).expect("the root proves");
     report.add("root", stats.cycles, root.proof.len(), at);
     root
 }
@@ -206,32 +207,77 @@ pub fn coins_span(
     plan: &Plan,
     report: &mut Report,
 ) -> NodeProof {
-    let leaves: Vec<&[(Vec<u8>, Vec<u8>)]> =
+    let postings: Vec<coins::Posting> = messages.iter().map(|(first, second)| coins::Posting::whole(first, second)).collect();
+    coins_span_of(ledger, domain, &postings, plan, report)
+}
+
+/// [`coins_span`] over postings, whole or witnessed.
+pub fn coins_span_of(
+    ledger: &mut coins::Ledger,
+    domain: &Word,
+    messages: &[coins::Posting],
+    plan: &Plan,
+    report: &mut Report,
+) -> NodeProof {
+    let leaves: Vec<&[coins::Posting]> =
         if messages.is_empty() { vec![messages] } else { messages.chunks(plan.coins_leaf).collect() };
     let mut level = Vec::new();
     for leaf_messages in leaves {
-        let leaf = coinsapp::witness::leaf(ledger, domain, leaf_messages);
+        let leaf = coinsapp::witness::leaf_of(ledger, domain, leaf_messages);
         let ends = Ends { before: leaf.before, after: leaf.after, inbox: leaf.inbox };
-        level.push(
-            lifted(coinsapp::app(), domain, ends, leaf.streams, plan, report).expect("a leaf proves and lifts"),
-        );
+        level.push(lifted(coinsapp::app(), domain, ends, leaf.streams, plan, report).expect("a leaf proves and lifts"));
     }
     chain_down(level, plan, report, &mut |_| ())
 }
 
-/// One machine's step in a settlement: its index in the hub, and the span the root proves for it.
-#[derive(Clone, Copy, Debug)]
+/// Prove the shielded `ledger` over `messages` as one node for `domain`: a leaf a message, each checked as an observer
+/// checks it, lifted beside its transaction's proof if it applies one and plainly if it passes a whole message,
+/// chained. A transaction's proof is its maker's, made once, before any leaf: `messages` carries it.
+pub fn shielded_span(
+    ledger: &mut shielded::Ledger,
+    domain: &Word,
+    messages: &[(shieldedapp::Message, Option<shieldedapp::TxProof>)],
+    plan: &Plan,
+    report: &mut Report,
+) -> NodeProof {
+    assert!(!messages.is_empty(), "a shielded leaf consumes a message");
+    let mut level = Vec::new();
+    for (message, tx) in messages {
+        let at = Instant::now();
+        let (leaf, stats) = shieldedapp::prove_leaf(ledger, message, domain).expect("the message applies");
+        report.add("shielded leaf", stats.cycles, leaf.proof.proof.len(), at);
+        leaf.verify(ledger).expect("an observer accepts the leaf");
+        let at = Instant::now();
+        let (node, stats) = shieldedapp::lift(&leaf, tx.as_ref(), plan.inner_rate).expect("the leaf lifts");
+        report.add(if tx.is_some() { "claim lift" } else { "lift" }, stats.cycles, node.proof.len(), at);
+        level.push(node);
+    }
+    chain_down(level, plan, report, &mut |_| ())
+}
+
+/// The calldata a `Hub.stage` call takes at most, by this crate's cut: well under a node's 131,072-byte limit on a
+/// transaction.
+pub const STAGE_BYTES: usize = 96_000;
+
+/// One machine's step in a settlement: its index in the hub, the span the root proves for it, and the run it
+/// consumes: where the run ends, and the `Hub.stage` calls that record it.
+#[derive(Clone, Debug)]
 pub struct Step {
     pub machine: u64,
     pub ends: Ends,
+    pub reached: replica::run::Point,
+    pub stages: Vec<replica::run::Staging>,
 }
 
-/// The step a node of one machine proves.
-pub fn step(machine: u64, node: &NodeProof) -> Step {
-    match &node.claim {
-        Claim::One { ends, .. } => Step { machine, ends: *ends },
+/// The step a node of one machine proves, over the run of `entries` (each with its commitment) from `from`.
+pub fn step(machine: u64, node: &NodeProof, from: replica::run::Point, entries: &[(replica::run::Entry, Word)]) -> Step {
+    let ends = match &node.claim {
+        Claim::One { ends, .. } => *ends,
         Claim::List(_) => panic!("a node of one machine"),
-    }
+    };
+    let (stages, reached) = replica::run::stages(machine, from, entries, STAGE_BYTES);
+    assert_eq!(reached.accumulator, ends.inbox, "the run chains to the inbox the node consumes");
+    Step { machine, ends, reached, stages }
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -249,11 +295,15 @@ pub fn landing_json(root: &RootProof, steps: &[Step]) -> String {
         .collect();
     let list = |of: &dyn Fn(&Step) -> String| steps.iter().map(of).collect::<Vec<_>>().join(", ");
     format!(
-        "{{\n\"machines\": [{}],\n\"before\": [{}],\n\"after\": [{}],\n\"inbox\": [{}],\n\"public_input\": \"0x{}\",\n\"claim\": [{}]\n}}\n",
+        "{{\n\"machines\": [{}],\n\"before\": [{}],\n\"after\": [{}],\n\"inbox\": [{}],\n\"queue\": [{}],\n\"batched\": [{}],\n\"stage_data\": [{}],\n\"stage_keys\": [{}],\n\"public_input\": \"0x{}\",\n\"claim\": [{}]\n}}\n",
         list(&|step| step.machine.to_string()),
         list(&|step| format!("\"0x{}\"", hex(&step.ends.before))),
         list(&|step| format!("\"0x{}\"", hex(&step.ends.after))),
         list(&|step| format!("\"0x{}\"", hex(&step.ends.inbox))),
+        list(&|step| step.reached.queue.to_string()),
+        list(&|step| step.reached.batched.to_string()),
+        steps.iter().flat_map(|step| &step.stages).map(|s| format!("\"0x{}\"", hex(&s.data))).collect::<Vec<_>>().join(", "),
+        steps.iter().flat_map(|step| &step.stages).map(|s| format!("\"0x{}\"", hex(&s.key))).collect::<Vec<_>>().join(", "),
         hex(&root.public_input()),
         claim.join(", ")
     )

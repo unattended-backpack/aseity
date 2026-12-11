@@ -143,6 +143,8 @@ pub struct Transcript<'a> {
     sponge: Sponge,
     read: Read,
     checked: bool, // false for a replay, which walks the proof and checks none of it
+    /// Whether the scalars read next were sent under one-time-pad keys.
+    hidden: bool,
 }
 
 impl<'a> Transcript<'a> {
@@ -152,7 +154,22 @@ impl<'a> Transcript<'a> {
             sponge: Sponge::new(fiat_shamir_iv, public_input),
             read: Read::default(),
             checked,
+            hidden: false,
         }
+    }
+
+    /// Mark the scalars read next as sent under one-time-pad keys, or not. A verifier of values reads a padded scalar
+    /// as it is: this only tracks the transcript's section, for a verifier that records a zero-knowledge proof's
+    /// checks (upstream's #620).
+    #[doc(hidden)]
+    pub fn set_hidden(&mut self, hidden: bool) {
+        self.hidden = hidden;
+    }
+
+    /// Whether the scalars read next were sent under one-time-pad keys.
+    #[doc(hidden)]
+    pub fn is_hidden(&self) -> bool {
+        self.hidden
     }
 
     /// Whether the proof's checks run. Every one a replay skips is behind this, and nothing else is but

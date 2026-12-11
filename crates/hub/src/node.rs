@@ -1,6 +1,7 @@
-//! Proving one node of the hub: a lift of an app's leaf, a chain of one machine's nodes, or a bundle of nodes.
+//! Proving one node of the hub: a lift of an app's leaf, a claim lift of a leaf and the zero-knowledge proof of the
+//! claim it names, a chain of one machine's nodes, or a bundle of nodes.
 
-use super::app::{App, LeafProof};
+use super::app::{App, ClaimProof, LeafProof};
 use super::cells::count;
 use super::child::gen_verify;
 use super::deferred::{DeferredBytecodeClaim, aggregate_deferred_claims, bytecode_sums};
@@ -19,15 +20,28 @@ use std::sync::{Mutex, PoisonError};
 /// Hint streams as a prover takes them: an app leaf's own.
 pub type Witness = Vec<(String, Vec<Vec<verifier::E>>)>;
 
+thread_local! {
+    static LAST_REFUSAL: std::cell::RefCell<Option<String>> = const { std::cell::RefCell::new(None) };
+}
+
+/// Why the last node this thread tried to prove did not run to its end: the execution's error, which names the
+/// guest's function. For a test that wants to know which check refused.
+#[doc(hidden)]
+pub fn last_refusal() -> Option<String> {
+    LAST_REFUSAL.with(|last| last.borrow().clone())
+}
+
 // Two proofs at once would share the pool and hold both proofs' memory.
 pub(super) static PROVING: Mutex<()> = Mutex::new(());
 
-/// A node's kind, as the guest's `main` reads it: one for a lift, `g` for a chain, anything else for a bundle.
+/// A node's kind, as the guest's `main` reads it: one for a lift, `g^3` for a claim lift, `g` for a chain,
+/// anything else for a bundle.
 #[derive(Clone, Copy)]
 enum Kind {
     Lift,
     Chain,
     Bundle,
+    ClaimLift,
 }
 
 /// What every node is told first: its kind, its child count, then the proving environment.
@@ -36,6 +50,7 @@ fn head(kind: Kind, children: usize) -> Vec<F128> {
         Kind::Lift => 0,
         Kind::Chain => 1,
         Kind::Bundle => 2,
+        Kind::ClaimLift => 3,
     });
     let mut head = vec![kind, count(children)];
     head.extend(fiat_shamir_iv_scalars());
@@ -55,6 +70,7 @@ fn prove<P: Prover>(
         if std::env::var_os("HUB_WHY").is_some() {
             eprintln!("node refused: {error}");
         }
+        LAST_REFUSAL.with(|last| *last.borrow_mut() = Some(error.to_string()));
         AggregateError::ProvingFailed
     })?;
     Ok((NodeProof { claim, defer, proof }, stats))
@@ -76,6 +92,9 @@ pub fn prove_lift<P: Prover>(
     leaf: &LeafProof,
     log_inv_rate: usize,
 ) -> Result<(NodeProof, Stats), AggregateError> {
+    if leaf.claim.is_some() {
+        return Err(AggregateError::InvalidInput("a leaf that names a claim is lifted beside its proof"));
+    }
     prove_lift_as::<P>(app, app, leaf, log_inv_rate, |_| {})
 }
 
@@ -129,11 +148,95 @@ pub(super) fn lift_witness(
     Ok((claim, defer, hints))
 }
 
+/// Prove a claim lift: `leaf` is a plain proof of `app` naming a claim, and `proof` a zero-knowledge proof of `app`
+/// making that claim (`lean_vm_core::cpu::prove_zk`, after [`App::claim_head`]). The node claims the leaf's span for
+/// the app's id, as a lift does; its own proof is plain.
+///
+/// The claim's proof is verified natively first: one that does not verify is [`AggregateError::InvalidChild`].
+pub fn prove_claim_lift<P: Prover>(
+    app: &App,
+    leaf: &LeafProof,
+    proof: &ClaimProof,
+    log_inv_rate: usize,
+) -> Result<(NodeProof, Stats), AggregateError> {
+    if leaf.claim != Some(proof.claim) {
+        return Err(AggregateError::InvalidInput("the leaf names another claim than the proof makes"));
+    }
+    prove_claim_lift_as::<P>(app, app, app, leaf, proof, log_inv_rate, |_| {})
+}
+
+/// [`prove_claim_lift`] with the rows of `image`, a leaf of `leaf_of` and a claim's proof of `proof_of`, and with an
+/// edit to the node's hints before it proves: how a test hands the guest a witness the honest host would not. The
+/// node is told the leaf's claim.
+#[doc(hidden)]
+pub fn prove_claim_lift_as<P: Prover>(
+    image: &App,
+    leaf_of: &App,
+    proof_of: &App,
+    leaf: &LeafProof,
+    proof: &ClaimProof,
+    log_inv_rate: usize,
+    forge: impl FnOnce(&mut Hints),
+) -> Result<(NodeProof, Stats), AggregateError> {
+    let _proving = PROVING.lock().unwrap_or_else(PoisonError::into_inner);
+    check_rate(log_inv_rate)?;
+    let (claim, defer, mut hints) = claim_lift_witness(image, leaf_of, proof_of, leaf, proof)?;
+    forge(&mut hints);
+    prove::<P>(claim, defer, hints.witness(), log_inv_rate)
+}
+
+/// A claim lift's claim, the claim it defers and its hints: the plain verifier's, then the zero-knowledge verifier's,
+/// in the order the node runs them (a stream both read is read by the plain one first).
+pub(super) fn claim_lift_witness(
+    image: &App,
+    leaf_of: &App,
+    proof_of: &App,
+    leaf: &LeafProof,
+    proof: &ClaimProof,
+) -> Result<(Claim, DeferredBytecodeClaim, Hints), AggregateError> {
+    let named = leaf.claim.ok_or(AggregateError::InvalidInput("a claim lift's leaf names a claim"))?;
+    let summary = verifier::replay_unchecked(leaf_of.program().bytecode(), &leaf.public_input(), &leaf.proof)
+        .map_err(|_| AggregateError::InvalidChild)?;
+    // The zero-knowledge verifier's hints are made from the proof by verifying it natively.
+    let verified = aggregation::zk_guest::zk_hints(proof_of.program().bytecode(), &proof.public_input(), &proof.proof)
+        .map_err(|_| AggregateError::InvalidChild)?;
+    let kbc = unified_guest().prog.len().trailing_zeros() as usize;
+    let mut hints = Hints::default();
+    hints.push("hub_head", head(Kind::ClaimLift, 1));
+    let statement = super::statement::statement(&leaf.domain, &leaf.ends);
+    let mut lift = vec![count(image.pages())];
+    lift.extend(hash_to_scalars::<F128>(&statement));
+    lift.extend(leaf_of.iv());
+    lift.extend(hash_to_scalars::<F128>(&named));
+    lift.extend(proof_of.iv());
+    hints.push("lift_head", lift);
+    for block in image.blocks() {
+        hints.push("app_block", block);
+    }
+    hints.extend(gen_verify(kbc, &summary)?);
+    for (name, entries) in verified {
+        for entry in entries {
+            hints.push(&name, entry);
+        }
+    }
+    let defer = DeferredBytecodeClaim::leaf();
+    hints.push("leaf_defer", vec![defer.bytecode_value]);
+    let claim = Claim::One {
+        program: leaf.program,
+        domain: leaf.domain,
+        ends: leaf.ends,
+    };
+    Ok((claim, defer, hints))
+}
+
 /// Prove a chain: `children`, in order, are nodes of one app and one machine, each starting where the one before it
 /// stopped. The node's span runs from the first child's start to the last child's end.
 ///
 /// Children must be valid (checked with [`NodeProof::verify`]): otherwise proving fails.
-pub fn prove_chain<P: Prover>(children: &[NodeProof], log_inv_rate: usize) -> Result<(NodeProof, Stats), AggregateError> {
+pub fn prove_chain<P: Prover>(
+    children: &[NodeProof],
+    log_inv_rate: usize,
+) -> Result<(NodeProof, Stats), AggregateError> {
     check_chain(children)?;
     prove_chain_forged::<P>(children, log_inv_rate, |_| {})
 }
@@ -146,8 +249,13 @@ fn check_chain(children: &[NodeProof]) -> Result<(), AggregateError> {
             Claim::List(_) => None,
         })
         .collect();
-    let spans = spans.ok_or(AggregateError::InvalidInput("a chain's children are of one machine each"))?;
-    if !spans.windows(2).all(|pair| pair[0].0 == pair[1].0 && pair[0].1 == pair[1].1) {
+    let spans = spans.ok_or(AggregateError::InvalidInput(
+        "a chain's children are of one machine each",
+    ))?;
+    if !spans
+        .windows(2)
+        .all(|pair| pair[0].0 == pair[1].0 && pair[0].1 == pair[1].1)
+    {
         return Err(AggregateError::InvalidInput("a chain is of one app and one machine"));
     }
     if !spans.windows(2).all(|pair| pair[0].2.after == pair[1].2.before) {
@@ -175,7 +283,10 @@ pub fn prove_chain_forged<P: Prover>(
 /// bundle, whose word is then one entry of this one's list (a settlement's root is a bundle of one bundle).
 ///
 /// Children must be valid (checked with [`NodeProof::verify`]): otherwise proving fails.
-pub fn prove_bundle<P: Prover>(children: &[NodeProof], log_inv_rate: usize) -> Result<(NodeProof, Stats), AggregateError> {
+pub fn prove_bundle<P: Prover>(
+    children: &[NodeProof],
+    log_inv_rate: usize,
+) -> Result<(NodeProof, Stats), AggregateError> {
     prove_bundle_forged::<P>(children, log_inv_rate, |_| {})
 }
 
@@ -246,8 +357,8 @@ fn verify_children<P: Prover>(
     }
 
     // Each child's fresh claim, then its carried one: the batch's order.
-    let fresh = (fresh_points.into_iter().zip(&fresh_sums))
-        .map(|(point, sums)| DeferredBytecodeClaim::from_sums(point, sums));
+    let fresh =
+        (fresh_points.into_iter().zip(&fresh_sums)).map(|(point, sums)| DeferredBytecodeClaim::from_sums(point, sums));
     let claims: Vec<_> = fresh
         .zip(carried)
         .flat_map(|(fresh, carried)| [fresh, carried])
@@ -269,7 +380,9 @@ pub(super) fn chain_witness<P: Prover>(
     let defer = verify_children::<P>(Kind::Chain, children, &mut hints)?;
     let span = |child: &NodeProof| match &child.claim {
         Claim::One { program, domain, ends } => Ok((*program, *domain, *ends)),
-        Claim::List(_) => Err(AggregateError::InvalidInput("a chain's children are of one machine each")),
+        Claim::List(_) => Err(AggregateError::InvalidInput(
+            "a chain's children are of one machine each",
+        )),
     };
     let (program, domain, first) = span(&children[0])?;
     let meta = [hash_to_scalars::<F128>(&program), hash_to_scalars::<F128>(&domain)];

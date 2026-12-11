@@ -189,7 +189,18 @@ fn poly_factors(mut p: u64) -> Vec<u64> {
 
 /// The recursion program's placeholder map depends on table structure and bytecode
 /// size, so one compiled guest serves every proof layout.
-pub(super) fn placeholder_map(kbc: usize) -> BTreeMap<String, String> {
+pub fn placeholder_map(kbc: usize) -> BTreeMap<String, String> {
+    placeholder_map_with(kbc, false)
+}
+
+/// [`placeholder_map`] for a guest that opens zero-knowledge stacks (`LIG_HIDING`): level 0's query count is each
+/// candidate's `q_0`, and the folded padding's length and factor are tabled beside the opening's tables.
+#[doc(hidden)]
+pub fn placeholder_map_zk(kbc: usize) -> BTreeMap<String, String> {
+    placeholder_map_with(kbc, true)
+}
+
+fn placeholder_map_with(kbc: usize, hiding: bool) -> BTreeMap<String, String> {
     // Only block and coordinate structure is used here; stand-in sizes let us derive it before the guest's
     // bytecode exists.
     let layout = layout_of(kbc, 20, [1 << 10; N_TABLES]);
@@ -207,7 +218,7 @@ pub(super) fn placeholder_map(kbc: usize) -> BTreeMap<String, String> {
     assert!(bus_grinding_bits(bus_min_mu) > 0 && bus_min_mu > 2);
     ph.set("BUS_MIN_MU", bus_min_mu);
     field_placeholders(&mut ph);
-    opening_placeholders(&mut ph, kbc);
+    opening_placeholders(&mut ph, kbc, hiding);
     bytecode_placeholders(&mut ph, &sides, kbc);
     da_placeholders(&mut ph);
     signature_placeholders(&mut ph);
@@ -592,7 +603,7 @@ fn field_placeholders(ph: &mut Placeholders) {
 /// One candidate of the stacked opening: the WHIR ladder of one size at one rate.
 struct OpeningShape {
     folds: Vec<usize>,
-    queries: &'static [usize],
+    queries: Vec<usize>,
     /// The message's columns after each level's folds.
     log_message_columns: Vec<usize>,
     tree_depths: Vec<usize>,
@@ -603,12 +614,19 @@ type Scalar = fn(&OpeningShape) -> usize;
 type Level = fn(&OpeningShape, usize) -> usize;
 
 impl OpeningShape {
-    fn new(mu: usize, log_inv_rate: usize) -> Self {
+    /// The ladder at stacked size `mu` and rate; a zero-knowledge stack's (`hiding`) queries level 0 `q_0` times.
+    fn new(mu: usize, log_inv_rate: usize, hiding: bool) -> Self {
         let (config, log_message_columns, tree_depths) =
             whir_levels(mu, log_inv_rate).expect("every candidate stack has a WHIR config");
+        let mut queries = config.queries.to_vec();
+        if hiding {
+            queries[0] = verifier::zk_level0(mu, log_inv_rate)
+                .expect("every candidate stack has a q_0")
+                .0;
+        }
         let shape = Self {
             folds: config.folds,
-            queries: config.queries,
+            queries,
             log_message_columns,
             tree_depths,
         };
@@ -670,8 +688,14 @@ impl OpeningShape {
 
 /// The stacked opening's candidate tables, one per committed size and rate: every size the native verifier accepts of
 /// an execution of the guest's bytecode, `min_execution_stacked_log(kbc)..=MAX_STACKED_LOG`.
-fn opening_placeholders(ph: &mut Placeholders, kbc: usize) {
-    let (minm, maxm) = (verifier::min_execution_stacked_log(kbc), verifier::MAX_STACKED_LOG);
+fn opening_placeholders(ph: &mut Placeholders, kbc: usize, hiding: bool) {
+    // A zero-knowledge stack holds the data, the key region and the hiding growth, so its least is larger.
+    let minm = if hiding {
+        verifier::layout::min_execution_zk_stacked_log(kbc)
+    } else {
+        verifier::min_execution_stacked_log(kbc)
+    };
+    let maxm = verifier::MAX_STACKED_LOG;
     let n_log_sizes = maxm - minm + 1;
     // Every execution stacks above the PCS floor, so its placed words fill more than half the stack, and more than half
     // the level-0 lanes: the zero lanes a level-0 leaf leads with are fewer than half.
@@ -683,7 +707,7 @@ fn opening_placeholders(ph: &mut Placeholders, kbc: usize) {
     // The guest's rate selector is `g^rate / g`.
     const _: () = assert!(MIN_LOG_INV_RATE == 1);
     let cands: Vec<OpeningShape> = (MIN_LOG_INV_RATE..=MAX_LOG_INV_RATE)
-        .flat_map(|r| (minm..=maxm).map(move |m| OpeningShape::new(m, r)))
+        .flat_map(|r| (minm..=maxm).map(move |m| OpeningShape::new(m, r, hiding)))
         .collect();
     let maxlev = cands.iter().map(OpeningShape::levels).max().unwrap();
     // The guest rotates the terminal point by the lane-fold count to index it by
@@ -796,6 +820,34 @@ fn opening_placeholders(ph: &mut Placeholders, kbc: usize) {
     ph.set("LIG_MIN_LOG_SIZE", minm);
     ph.set("LIG_N_LOG_SIZES", n_log_sizes);
     ph.set("LIG_MIN_SHIFT_INV", F128::from(g_pow(minm).inv()));
+    // A zero-knowledge stack's level 0 (`verify_whir` with `hiding`): its folded padding's coefficients, `npad + 6`,
+    // and its factor's constants at `s = 2^(mu + rate)`, `mu` the level's message columns: `s` itself and
+    // `What_mu(s)`. Per candidate, rates outer; one zero row in a guest that opens no such stack.
+    ph.set("LIG_HIDING", usize::from(hiding));
+    let rates = MIN_LOG_INV_RATE..=MAX_LOG_INV_RATE;
+    let pads: Vec<(usize, F128, F128)> = rates
+        .flat_map(|r| (minm..=maxm).map(move |m| (m, r)))
+        .map(|(m, r)| {
+            if !hiding {
+                return (0, F128::ZERO, F128::ZERO);
+            }
+            let (_, npad) = verifier::zk_level0(m, r).expect("every candidate stack has a q_0");
+            let mu = m - verifier::INITIAL_FOLDING_FACTOR;
+            let s = verifier::K(1 << (mu + r));
+            let what_s = verifier::Subspace::new(mu).at(s)[mu];
+            (
+                npad + verifier::HIDING_COFACTOR_DEGREE,
+                F128::new(s.0, 0),
+                F128::new(what_s.0, 0),
+            )
+        })
+        .collect();
+    let pad_cap = pads.iter().map(|p| p.0).max().unwrap().max(1);
+    ph.set("LIG_PAD_CAP", pad_cap);
+    ph.set("LIG_PAD_BITS", pad_cap.next_power_of_two().trailing_zeros() as usize);
+    ph.list("LIG_PAD_LEN", pads.iter().map(|p| p.0));
+    ph.list("LIG_PAD_S", pads.iter().map(|p| p.1));
+    ph.list("LIG_PAD_WHAT_S", pads.iter().map(|p| p.2));
     let cks: Vec<(usize, usize)> = col_kappa_sources(kbc).into_iter().flatten().collect();
     ph.set("N_COMMITTED_COLS", cks.len());
     ph.list("COL_KAPPA_SRC", cks.iter().map(|&(s, _)| s));

@@ -73,17 +73,17 @@ fn verify_gkr_grand_products(depth: usize, transcript: &mut Transcript) -> Resul
 
 /// Where a side's blocks sit in the stacked leaf cube. Split by kind because framework coordinates are
 /// public, so the verifier evaluates their fingerprints outright, while a table's stay symbolic until its sumcheck.
-struct BusLayout {
-    depth: usize,              // log2 of the padded cube, so how many layers the side's GKR walks
-    framework: Vec<Placement>, // the blocks no table owns, stacked first: boundary state, memory, bytecode (none on the count side)
-    tables: Vec<Placement>,    // one per block a table owns, in the side's own block order
+pub struct BusLayout {
+    pub depth: usize,              // log2 of the padded cube, so how many layers the side's GKR walks
+    pub framework: Vec<Placement>, // the blocks no table owns, stacked first: boundary state, memory, bytecode (none on the count side)
+    pub tables: Vec<Placement>,    // one per block a table owns, in the side's own block order
 }
 
-pub(crate) fn framework_log_rows(log_memory: usize, log_bytecode: usize) -> [usize; 3] {
+pub fn framework_log_rows(log_memory: usize, log_bytecode: usize) -> [usize; 3] {
     [0, log_memory, log_bytecode] // state, memory, bytecode
 }
 
-pub(crate) fn bus_block_sizes(framework_log_rows: &[usize], blocks: &[BusBlock]) -> Vec<usize> {
+pub fn bus_block_sizes(framework_log_rows: &[usize], blocks: &[BusBlock]) -> Vec<usize> {
     framework_log_rows
         .iter()
         .copied()
@@ -91,7 +91,7 @@ pub(crate) fn bus_block_sizes(framework_log_rows: &[usize], blocks: &[BusBlock])
         .collect()
 }
 
-fn bus_layout(framework_log_rows: &[usize], blocks: &[BusBlock]) -> BusLayout {
+pub fn bus_layout(framework_log_rows: &[usize], blocks: &[BusBlock]) -> BusLayout {
     let sizes = bus_block_sizes(framework_log_rows, blocks);
     let (offsets, depth) = stack_offsets(&sizes);
     let mut framework: Vec<Placement> = sizes

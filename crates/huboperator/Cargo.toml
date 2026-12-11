@@ -11,6 +11,8 @@ hubsettle = { path = "../hubsettle" }
 hub = { path = "../hub" }
 coins = { path = "../coins" }
 coinsapp = { path = "../coinsapp" }
+shielded = { path = "../shielded" }
+shieldedapp = { path = "../shieldedapp" }
 machine = { path = "../machine" }
 keccak256 = { path = "../../vendor/leanVM/crates/keccak256" }
 serde_json = "1"
@@ -18,3 +20,10 @@ tiny_http = "0.12"
 tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }
 # `tls`: a node that is not on this machine is asked over https.
 ureq = { version = "2", default-features = false, features = ["json", "tls"] }
+# libp2p 0.56, not 0.57: the swarm of 0.57 pins a wasm-bindgen other than the page module's.
+# The gossip network between operators (`gossip.rs`): gossipsub for messages and announcements, Kademlia and mDNS
+# to find peers, request-response for proofs, on its own tokio runtime.
+libp2p = { version = "0.56", features = ["tokio", "gossipsub", "kad", "identify", "mdns", "request-response", "json", "noise", "yamux", "tcp", "quic", "macros", "dns"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"] }
+futures = "0.3"
+serde = { version = "1", features = ["derive"] }

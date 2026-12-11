@@ -9,14 +9,16 @@
   let { message: e }: { message: Message<Payment> } = $props();
 
   const a = $derived(e.asks);
-  const all = $derived(hub.whole(e.machine, e.index));
+  const all = $derived(hub.whole(e.machine, e.id));
   const named = (key: string) => wallets.of(key)?.name ?? '';
 </script>
 
 {#if a.what === 'mint'}
   <Fact label={'Mint to ' + named(a.owner)} value={a.owner} />
+  <Fact label="Coin" value={a.id} />
 {:else if a.what === 'transfer'}
   <Fact label={'From ' + named(a.owner)} value={a.owner} />
+  <Fact label={a.coins[0] === a.coins[1] ? 'Coin spent' : 'Coins spent'} value={a.coins[0] === a.coins[1] ? a.coins[0] : a.coins.join(' ')} />
   <Fact label={'To ' + named(a.to)} value={a.to} />
   <Fact label="Amount" value={a.amount === null ? 'not a number' : number(a.amount)} />
 {/if}

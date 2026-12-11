@@ -29,7 +29,8 @@ use crate::ntt::AdditiveNttF64;
 use crate::whir_induce::induce_basis;
 use crate::whir_lanes::LaneRounds;
 use verifier::{
-    FOLD_GRINDING_BITS, INITIAL_FOLDING_FACTOR, MIN_LOG_INV_RATE, OOD_GRINDING_BITS, QUERY_GRINDING_BITS, WhirConfig,
+    FOLD_GRINDING_BITS, HIDING_COFACTOR_DEGREE, HIDING_DATA_LANE, HIDING_GROWTH_LOG, INITIAL_FOLDING_FACTOR,
+    MIN_LOG_INV_RATE, OOD_GRINDING_BITS, QUERY_GRINDING_BITS, Subspace, WhirConfig,
 };
 
 /// Elements a task of a parallel pass takes.
@@ -128,6 +129,144 @@ pub(crate) fn commit(message: &[F64], log_n: usize, log_inv_rate: usize) -> Prov
     }
 }
 
+/// The point `s = 2^(mu + rate)` just past a level-0 domain, and `What_mu(s)`.
+fn shift(mu: usize, log_inv_rate: usize) -> (F64, F64) {
+    let s = 1u64 << (mu + log_inv_rate);
+    (F64(s), F64(Subspace::new(mu).at(verifier::K(s))[mu].0))
+}
+
+/// `(X + s)^6 S(X)` in the novel basis, `HIDING_COFACTOR_DEGREE` coefficients longer than `S`.
+pub(crate) fn times_cofactor(pad: &[F64], s: F64) -> Vec<F64> {
+    let mut out = pad.to_vec();
+    for _ in 0..HIDING_COFACTOR_DEGREE {
+        let mut next: Vec<F64> = (0..=out.len()).map(|c| crate::xmul::x_at(&out, c)).collect();
+        for (n, &o) in next.iter_mut().zip(&out) {
+            *n += s * o;
+        }
+        out = next;
+    }
+    out
+}
+
+/// A zero-knowledge stack's level-0 commitment (layout H1 of `docs/zk-port-map.md` in the pcs repository): the
+/// committed stack, its codeword and tree, and every lane's padding.
+pub(crate) struct Hiding {
+    pub(crate) stack: Vec<F64>,
+    pub(crate) pads: Vec<Vec<F64>>,
+}
+
+/// Commit to `data` hidden in a `2^log_n`-word stack: the data from lane [`HIDING_DATA_LANE`], uniform words on
+/// `random_lanes` (`verifier::key_random_lanes`), zero
+/// elsewhere, and every one of the 64 lanes `M_u` committed as
+/// `M_u(X) + What_mu(X + s) (X + s)^6 S_u(X)`, `S_u` uniform of `npad` coefficients.
+///
+/// With `T_u = (X + s)^6 S_u` and `What_mu(X + s) = What_mu(X) + What_mu(s)`, a padded lane's novel coefficients are
+/// `M_u + What_mu(s) T_u` below `2^mu` and `T_u` from `2^mu`: `2^(mu + 1)` coefficients, encoded at one rate bit less
+/// onto the same domain.
+pub(crate) fn commit_hiding(
+    data: &[F64],
+    log_n: usize,
+    log_inv_rate: usize,
+    npad: usize,
+    random_lanes: &[usize],
+    rng: &mut impl rand::RngCore,
+) -> (ProverData, Hiding) {
+    let lanes = 1usize << INITIAL_FOLDING_FACTOR;
+    let mu = log_n - INITIAL_FOLDING_FACTOR;
+    let len = 1usize << mu;
+    assert!(log_inv_rate >= MIN_LOG_INV_RATE && data.len() <= 1 << (log_n - HIDING_GROWTH_LOG));
+    assert!(npad + HIDING_COFACTOR_DEGREE <= len, "the padding fits below 2^mu");
+    let mut stack = vec![F64::ZERO; 1 << log_n];
+    stack[HIDING_DATA_LANE * len..][..data.len()].copy_from_slice(data);
+    for &u in random_lanes {
+        stack[u * len..][..len]
+            .iter_mut()
+            .for_each(|w| *w = F64(rng.next_u64()));
+    }
+    let pads: Vec<Vec<F64>> = (0..lanes)
+        .map(|_| (0..npad).map(|_| F64(rng.next_u64())).collect())
+        .collect();
+    let (s, what_s) = shift(mu, log_inv_rate);
+    let mut message = vec![F64::ZERO; lanes << (mu + 1)];
+    for (u, lane) in message.chunks_exact_mut(2 * len).enumerate() {
+        lane[..len].copy_from_slice(&stack[u * len..][..len]);
+        for (j, t) in times_cofactor(&pads[u], s).into_iter().enumerate() {
+            lane[j] += what_s * t;
+            lane[len + j] = t;
+        }
+    }
+    let log_domain = mu + log_inv_rate;
+    let hasher = LeafHasher::new(lanes, lanes);
+    let mut leaves = parallel::filled(1 << log_domain, [0u8; OUT_LEN]);
+    let codeword = tracing::info_span!("NTT", kind = "hiding encode", log_domain, lanes).in_scope(|| {
+        AdditiveNttF64::standard(log_domain).encode_lane_major(
+            &message,
+            lanes,
+            log_inv_rate - 1,
+            &mut leaves,
+            |rows, out| hasher.hash(rows, out),
+        )
+    });
+    let tree = tracing::info_span!("Merkle").in_scope(|| MerkleTree::from_leaves(leaves));
+    let data = ProverData {
+        codeword,
+        row_words: lanes,
+        tree,
+    };
+    (data, Hiding { stack, pads })
+}
+
+/// The padding folded as level 0 folds the lanes, lanes `2m` (`F`) and `2m + 1` (`G`) into `G + (alpha + beta X) F`,
+/// lowest bit first: `fold(S)`, `npad + 6` coefficients, which the verifier's correction multiplies back by the factor.
+fn fold_padding(pads: &[Vec<F64>], rounds: &[FoldChallenges]) -> Vec<F128> {
+    let mut lanes: Vec<Vec<F128>> = pads
+        .iter()
+        .map(|p| p.iter().map(|&k| F128::from(k)).collect())
+        .collect();
+    for ch in rounds {
+        lanes = lanes
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|[f, g]| {
+                (0..f.len().max(g.len()) + 1)
+                    .map(|c| {
+                        let at = |v: &[F128]| v.get(c).copied().unwrap_or(F128::ZERO);
+                        at(g) + ch.alpha * at(f) + ch.beta * crate::xmul::x_at(f, c)
+                    })
+                    .collect()
+            })
+            .collect();
+    }
+    assert_eq!(lanes.len(), 1, "one round per lane bit");
+    lanes.pop().unwrap()
+}
+
+/// Test hooks into a zero-knowledge opening's level 0: what it revealed, and a tamperer for its high part and folded
+/// padding.
+#[cfg(test)]
+pub(crate) mod record {
+    use super::{F64, F128, FoldChallenges};
+    use std::cell::{Cell, RefCell};
+
+    #[derive(Clone, Default)]
+    pub(crate) struct Level0 {
+        pub(crate) rounds: Vec<FoldChallenges>,
+        /// The folded lane, its low part then its high part.
+        pub(crate) folded: Vec<F128>,
+        pub(crate) pf: Vec<F128>,
+        pub(crate) queries: Vec<usize>,
+        pub(crate) rows: Vec<Vec<F64>>,
+    }
+
+    pub(crate) type Tamper = fn(&mut Vec<F128>, &mut Vec<F128>);
+
+    thread_local! {
+        pub(crate) static LEVEL0: RefCell<Option<Level0>> = const { RefCell::new(None) };
+        pub(crate) static TAMPER: Cell<Option<Tamper>> = const { Cell::new(None) };
+    }
+}
+
 /// Commit to a deeper level's `E` message, `2^log_msg_cols` rows of `2^log_lanes` lanes.
 fn commit_ext(message: &[F128], log_msg_cols: usize, log_lanes: usize, log_inv_rate: usize) -> ProverData {
     assert_eq!(message.len(), 1 << (log_msg_cols + log_lanes));
@@ -173,8 +312,29 @@ pub(crate) trait FoldRounds {
     fn fold(&mut self, ch: &FoldChallenges);
 }
 
-/// Level `level`'s `k` fold rounds: each round's table, then `(alpha, beta)` after a grind.
-fn fold_rounds(ps: &mut ProverState, lanes: &mut impl FoldRounds, level: usize, k: usize) {
+/// Level 0's rounds: after them, the folded lane `P`, its low coefficients then the high ones, and the weight over the
+/// low ones.
+pub(crate) trait Level0: FoldRounds {
+    fn finish(self) -> (Vec<F128>, Vec<F128>);
+}
+
+impl Level0 for LaneRounds {
+    fn finish(self) -> (Vec<F128>, Vec<F128>) {
+        LaneRounds::finish(self)
+    }
+}
+
+/// Level 0 with its weight written out (the key commitment's opening, whose weight is dense).
+impl Level0 for Dense {
+    fn finish(self) -> (Vec<F128>, Vec<F128>) {
+        assert_eq!(self.stride, 1, "every lane bit folded");
+        (self.f, self.w)
+    }
+}
+
+/// Level `level`'s `k` fold rounds: each round's table, then `(alpha, beta)` after a grind. Returns the challenges.
+fn fold_rounds(ps: &mut ProverState, lanes: &mut impl FoldRounds, level: usize, k: usize) -> Vec<FoldChallenges> {
+    let mut rounds = Vec::with_capacity(k);
     for round in 0..k {
         let _span = tracing::info_span!("Fold round", level, round).entered();
         ps.add_scalars(&lanes.table());
@@ -184,7 +344,9 @@ fn fold_rounds(ps: &mut ProverState, lanes: &mut impl FoldRounds, level: usize, 
             beta: ps.sample(),
         };
         lanes.fold(&ch);
+        rounds.push(ch);
     }
+    rounds
 }
 
 /// A deeper level's lanes and weight in the clear: coefficient `c` of lane `l` at `c * stride + l`, the lanes' low
@@ -258,11 +420,31 @@ fn sample_queries(ps: &mut ProverState, block_len: usize, count: usize) -> Vec<u
 
 /// Prove the weighted claim `<W, f>` on the stack `f` committed in `committed`, `level0` holding its lanes and the
 /// weight `W` as terms. The caller has bound the commitment and every claim the weight batches.
-pub(crate) fn open(ps: &mut ProverState, config: &WhirConfig, mut level0: LaneRounds, committed: ProverData) {
+///
+/// A zero-knowledge stack passes its lanes' padding and level 0's query count (`hiding`): level 0 then sends the
+/// folded padding after the high part.
+pub(crate) fn open(
+    ps: &mut ProverState,
+    config: &WhirConfig,
+    mut level0: impl Level0,
+    committed: ProverData,
+    hiding: Option<(&[Vec<F64>], usize)>,
+) {
     let levels = config.folds.len();
-    fold_rounds(ps, &mut level0, 0, config.folds[0]);
+    let rounds0 = fold_rounds(ps, &mut level0, 0, config.folds[0]);
+    let padding = hiding.map(|(pads, _)| fold_padding(pads, &rounds0));
+    let queries_at = |level: usize| match hiding {
+        Some((_, q0)) if level == 0 => q0,
+        _ => config.queries[level],
+    };
     // `p`: the folded lane `P`, its `2^mu` low coefficients then the high ones; `w`: the weight over the low ones.
     let (mut p, mut w) = level0.finish();
+    // An opening in a zero-knowledge proof's hidden section sent level 0's rounds padded: the claim they leave,
+    // `<w, P_low>`, goes out in the clear, and the outer proof ties it to the padded rounds.
+    if ps.is_hidden() {
+        ps.set_hidden(false);
+        ps.add_scalar(dot_par(&p[..w.len()], &w));
+    }
     let mut oracle = committed;
     for level in 0..levels {
         if level > 0 {
@@ -271,7 +453,7 @@ pub(crate) fn open(ps: &mut ProverState, config: &WhirConfig, mut level0: LaneRo
                 w,
                 stride: 1 << config.folds[level],
             };
-            fold_rounds(ps, &mut dense, level, config.folds[level]);
+            let _ = fold_rounds(ps, &mut dense, level, config.folds[level]);
             (p, w) = (dense.f, dense.w);
         }
         let mu = w.len().ilog2() as usize;
@@ -281,7 +463,7 @@ pub(crate) fn open(ps: &mut ProverState, config: &WhirConfig, mut level0: LaneRo
             let _span = tracing::info_span!("Final level").entered();
             ps.add_scalars(&p);
             ps.grind(QUERY_GRINDING_BITS);
-            let queries = sample_queries(ps, block_len, config.queries[level]);
+            let queries = sample_queries(ps, block_len, queries_at(level));
             ps.add_merkle_opening(oracle.open(&queries));
             p.truncate(1 << mu);
             tracing::info_span!("Tail").in_scope(|| product_sumcheck(ps, p, w, 1, F128::ONE));
@@ -289,12 +471,24 @@ pub(crate) fn open(ps: &mut ProverState, config: &WhirConfig, mut level0: LaneRo
         }
 
         // (commit) The low part is the next level's message, and the high part is sent.
-        let high = p.split_off(1 << mu);
+        #[cfg(test)]
+        let folded = p.clone();
+        #[allow(unused_mut)]
+        let mut high = p.split_off(1 << mu);
+        #[allow(unused_mut)]
+        let mut padding0 = padding.clone().filter(|_| level == 0);
+        #[cfg(test)]
+        if let (Some(tamper), Some(pf)) = (record::TAMPER.get(), padding0.as_mut()) {
+            tamper(&mut high, pf);
+        }
         let k = config.folds[level + 1];
         let next = tracing::info_span!("Commit", level = level + 1)
             .in_scope(|| commit_ext(&p, mu - k, k, config.log_inv_rates[level + 1]));
         ps.add_root(&next.root());
         ps.add_scalars(&high);
+        if let Some(pf) = &padding0 {
+            ps.add_scalars(pf);
+        }
 
         // (ood) The message's value at a point the next level's list is bound by.
         ps.grind(OOD_GRINDING_BITS);
@@ -303,9 +497,21 @@ pub(crate) fn open(ps: &mut ProverState, config: &WhirConfig, mut level0: LaneRo
 
         // (query) The queries and lambda, one message; then the oracle's rows there.
         ps.grind(QUERY_GRINDING_BITS);
-        let queries = sample_queries(ps, block_len, config.queries[level]);
+        let queries = sample_queries(ps, block_len, queries_at(level));
         let lambda = ps.sample();
         ps.add_merkle_opening(oracle.open(&queries));
+        #[cfg(test)]
+        if let (0, Some(pf)) = (level, &padding0) {
+            let rows = queries.iter().map(|&q| oracle.row(q).to_vec()).collect();
+            let level0 = record::Level0 {
+                rounds: rounds0.clone(),
+                folded: folded.clone(),
+                pf: pf.clone(),
+                queries: queries.clone(),
+                rows,
+            };
+            record::LEVEL0.set(Some(level0));
+        }
         oracle = next;
 
         // (next level) `W += lambda eq(z, .) + sum_q lambda^(q+2) W_(x_q)`.

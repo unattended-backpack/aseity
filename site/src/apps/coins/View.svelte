@@ -2,7 +2,7 @@
   import Settle from '../../components/Settle.svelte';
   import type { Machine, Model } from '../../lib/survey';
   import type { CoinsTip } from './app';
-  import CoinSlots from './CoinSlots.svelte';
+  import CoinStrip from './CoinStrip.svelte';
   import Holders from './Holders.svelte';
   import Pay from './Pay.svelte';
   import Wallets from './Wallets.svelte';
@@ -12,7 +12,7 @@
   const tip = $derived(machine.tip as CoinsTip);
 </script>
 
-<CoinSlots {tip} />
+<CoinStrip {tip} />
 <div class="actions">
   <Wallets machine={machine.index} />
   <Holders {tip} />

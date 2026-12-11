@@ -10,7 +10,14 @@ hub = { path = "../hub" }
 machine = { path = "../machine" }
 coins = { path = "../coins" }
 coinsapp = { path = "../coinsapp" }
+shielded = { path = "../shielded" }
+shieldedapp = { path = "../shieldedapp" }
+rand = "0.9"
+replica = { path = "../replica" }
 isa = { path = "../../vendor/leanVM/crates/isa" }
 verifier = { path = "../../vendor/leanVM/crates/verifier" }
 keccak256 = { path = "../../vendor/leanVM/crates/keccak256" }
 lean_vm_core = { package = "stable_lean_vm_core", path = "../../vendor/leanVM/crates/stable_prover/lean_vm_core" }
+
+[dev-dependencies]
+serde_json = "1"

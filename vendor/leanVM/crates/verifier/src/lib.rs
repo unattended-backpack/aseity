@@ -30,22 +30,27 @@ macro_rules! stage {
     ($($arg:tt)*) => {};
 }
 
-mod bus;
+#[doc(hidden)]
+pub mod bus;
 mod bytecode;
-#[cfg(feature = "factored")]
-mod factored;
 #[cfg(feature = "count")]
 pub mod count;
 pub mod da;
+#[cfg(feature = "factored")]
+mod factored;
 mod field;
-mod hash;
+#[doc(hidden)]
+pub mod hash;
 pub mod keccak;
 pub mod layout;
 mod merkle;
-mod multilinear;
-mod ring_switch;
+#[doc(hidden)]
+pub mod multilinear;
+#[doc(hidden)]
+pub mod ring_switch;
 mod transcript;
-mod whir;
+#[doc(hidden)]
+pub mod whir;
 
 pub use bytecode::Bytecode;
 pub use field::{E, K};
@@ -66,16 +71,22 @@ pub use bus::{N_TREES as N_BUS_TREES, bus_grinding_bits};
 pub use hash::Digest;
 pub use multilinear::stack_offsets;
 pub use whir::{Subspace, WhirConfig, derive_config, subspace_roots};
+// The zero-knowledge stack's prototype interface (`docs/zk-port-map.md` in the pcs repository).
+#[doc(hidden)]
+pub use transcript::Transcript;
+#[doc(hidden)]
+pub use whir::{
+    HIDING_COFACTOR_DEGREE, HIDING_DATA_LANE, HIDING_GROWTH_LOG, derive_zk_config, key_random_lanes, zk_level0,
+};
 
 use bus::{ColumnClaim, N_TREES, table_sumcheck, verify_bus_balance};
 use field::powers;
 use hash::{ROUNDS, STATE_LANES};
 use keccak::{KeccakShape, verify_keccak};
 use layout::{GLOBAL_COLUMN_BASES, KECCAK_OUT, MEMORY_0, MEMORY_1, N_TABLES, OP_KECCAK, QKECCAK, build_layout};
-use multilinear::{dot, eq_eval, multilinear_eval};
+use multilinear::{Placement, dot, eq_eval, multilinear_eval};
 use ring_switch::ring_switch;
 use std::ops::Range;
-use transcript::Transcript;
 use whir::verify_whir;
 
 /// Why a proof was rejected.
@@ -163,20 +174,23 @@ fn require(condition: bool, error: VerifierError) -> Result<(), VerifierError> {
 pub const MAX_STACKED_CLAIMS: usize = 512;
 
 /// The weight a claim puts on the stack, and the value it claims for it.
-type StackClaim<'a> = (Box<dyn Fn(&[E]) -> E + 'a>, E);
+#[doc(hidden)]
+pub type StackClaim<'a> = (Box<dyn Fn(&[E]) -> E + 'a>, E);
 
 /// Discharge every claim on the committed stack in one opening: the same powers of one challenge
 /// batch the values into the target, and the weights into the basis WHIR evaluates at its terminal point.
 ///
 /// The challenge is drawn right after the ring switch's map challenges, one verifier message under their one grind
 /// (`BATCH_GRINDING_BITS`), so it takes no grind of its own.
-fn verify_stacked_opening(
+#[doc(hidden)]
+pub fn verify_stacked_opening(
     transcript: &mut Transcript,
     root: Digest,
     stack_log: usize,
     lanes: usize,
     log_inv_rate: usize,
     claims: &[StackClaim],
+    hiding: bool,
 ) -> Result<(), VerifierError> {
     let values: Vec<E> = claims.iter().map(|(_, value)| *value).collect();
     require(claims.len() <= MAX_STACKED_CLAIMS, VerifierError::StackedClaims)?;
@@ -194,12 +208,241 @@ fn verify_stacked_opening(
         target,
         root,
         &evaluate_basis,
+        hiding,
+    )
+}
+
+/// A zero-knowledge stack's commitment, as read: its root and its OOD sample (layout H1 of `docs/zk-port-map.md` in
+/// the pcs repository). A prototype interface: no proof kind uses it yet.
+#[doc(hidden)]
+pub struct HidingCommitment {
+    root: Digest,
+    stack_log: usize,
+    ood: StackClaim<'static>,
+}
+
+impl HidingCommitment {
+    /// A commitment read by other means (a recorder's walk): its root, `log_2` size, and OOD point and value.
+    #[doc(hidden)]
+    pub fn new(root: Digest, stack_log: usize, ood_point: Vec<E>, ood_value: E) -> Self {
+        Self {
+            root,
+            stack_log,
+            ood: (Box::new(move |x| eq_eval(&ood_point, x)), ood_value),
+        }
+    }
+}
+
+/// Read a zero-knowledge stack's commitment over `2^data_log` words of data: the root, then the OOD sample over the
+/// whole stack, `2^HIDING_GROWTH_LOG` times the data.
+#[doc(hidden)]
+pub fn read_hiding_commitment(transcript: &mut Transcript, data_log: usize) -> Result<HidingCommitment, VerifierError> {
+    let stack_log = data_log + whir::HIDING_GROWTH_LOG;
+    require(
+        (MIN_STACKED_LOG..=MAX_STACKED_LOG).contains(&stack_log),
+        VerifierError::CommittedSize,
+    )?;
+    let halves = transcript.next_scalars(2)?;
+    let root = Digest::from_halves(halves[0], halves[1]);
+    let ood = read_ood(transcript, stack_log, OOD_GRINDING_BITS)?;
+    Ok(HidingCommitment { root, stack_log, ood })
+}
+
+/// Open the key commitment (layout K1) at one dense claim: `weight`, over the data's words from its start, claims
+/// `value`. The mask weight `U = sum_u gamma^u [lane = u] eq(zeta, low)` over the random lanes rides with it: after
+/// one grind, `zeta` and `gamma`, then the mask's sum `s`, then after a second grind `lambda`, which batches
+/// `claim + lambda U + lambda^2 eq(z_0, .)` (the prover's `open_keys`).
+#[doc(hidden)]
+pub fn verify_key_opening(
+    transcript: &mut Transcript,
+    commitment: HidingCommitment,
+    log_inv_rate: usize,
+    weight: &[E],
+    value: E,
+) -> Result<(), VerifierError> {
+    let data_log = commitment.stack_log - whir::HIDING_GROWTH_LOG;
+    require(weight.len() <= 1 << data_log, VerifierError::CommittedSize)?;
+    let mut dense = weight.to_vec();
+    dense.resize(1 << data_log, E::ZERO);
+    let weight_at = move |x: &[E]| multilinear_eval(&dense, x).expect("a power of two");
+    verify_key_opening_at(transcript, commitment, log_inv_rate, &weight_at, value)
+}
+
+/// [`verify_key_opening`] with the weight given by its evaluation at a point of the data's variables, as a guest
+/// computes it, never written out.
+#[doc(hidden)]
+pub fn verify_key_opening_at(
+    transcript: &mut Transcript,
+    commitment: HidingCommitment,
+    log_inv_rate: usize,
+    weight_at: &dyn Fn(&[E]) -> E,
+    value: E,
+) -> Result<(), VerifierError> {
+    let HidingCommitment { root, stack_log, ood } = commitment;
+    let data_log = stack_log - whir::HIDING_GROWTH_LOG;
+    let mu = stack_log - INITIAL_FOLDING_FACTOR;
+    transcript.grind_check(BATCH_GRINDING_BITS)?;
+    let zeta = transcript.samples(mu);
+    let gamma = transcript.sample();
+    let s = transcript.next_scalar()?;
+    transcript.grind_check(BATCH_GRINDING_BITS)?;
+    let lambda = transcript.sample();
+
+    let (ood_weight, ood_value) = ood;
+    let placement = Placement {
+        variables: data_log,
+        index: 1 << data_log,
+    };
+    let gamma_powers = powers(gamma, 1 << INITIAL_FOLDING_FACTOR);
+    let random = whir::key_random_lanes();
+    let evaluate_basis = move |x: &[E]| {
+        let claim = weight_at(&x[..data_log]) * placement.eq_above(x);
+        let lanes: E = random
+            .iter()
+            .map(|&u| {
+                let bits: Vec<E> = (0..INITIAL_FOLDING_FACTOR)
+                    .map(|b| E::new((u >> b) as u64 & 1, 0))
+                    .collect();
+                gamma_powers[u] * eq_eval(&bits, &x[mu..])
+            })
+            .sum();
+        let mask = eq_eval(&zeta, &x[..mu]) * lanes;
+        claim + lambda * mask + lambda * lambda * ood_weight(x)
+    };
+    let target = value + lambda * s + lambda * lambda * ood_value;
+    verify_whir(
+        transcript,
+        stack_log,
+        1 << INITIAL_FOLDING_FACTOR,
+        log_inv_rate,
+        target,
+        root,
+        &evaluate_basis,
+        true,
+    )
+}
+
+/// The key region of a zero-knowledge execution stack, in `log_2` words: the outer proof's dummies and mask, then the
+/// keys, in slots of two words.
+#[doc(hidden)]
+pub const ZK_KEY_LOG: usize = 15;
+
+/// Where a zero-knowledge execution's data sits, from its layout alone: the data's `log_2` size and the key region's
+/// offset in it. The key region is the data's last `2^ZK_KEY_LOG` words, past every committed column (`committed_end`
+/// words of a stack of `2^stack_log`), the data doubled if the columns leave no room.
+#[doc(hidden)]
+pub const fn zk_data_layout(committed_end: u64, stack_log: usize) -> (usize, u64) {
+    let key_len = 1u64 << ZK_KEY_LOG;
+    let data_log = if stack_log >= ZK_KEY_LOG && committed_end + key_len <= 1 << stack_log {
+        stack_log
+    } else if stack_log >= ZK_KEY_LOG {
+        stack_log + 1
+    } else {
+        ZK_KEY_LOG + 1
+    };
+    (data_log, (1u64 << data_log) - key_len)
+}
+
+/// A single opening's batch callback: given the batch's powers and a point of the key region, the batched value and
+/// the key region's weight there.
+#[doc(hidden)]
+pub type ZkBatch<'a> = dyn Fn(&[E], &[E]) -> (E, E) + 'a;
+
+/// A zero-knowledge execution's single opening (layout K1, in the clear, after the outer proof).
+///
+/// Its messages: after a grind, `zeta` and `gamma` of the mask `U = sum_u gamma^u [lane = u] eq(zeta, low)` over the
+/// random lanes; the mask's sum `s`; after a second grind, `lambda`. Its claims, batched by the powers of `lambda` in
+/// this order, which the prover's `open_zk` follows:
+///
+/// ```text
+///     the ring-switched claim, the point claims in order, the commit-time OOD, the key region's claim, the mask
+/// ```
+///
+/// Point claims and the ring claim are `(offset, point)` on the data, whose values the caller holds: `batch`, given
+/// the powers and a point of the key region's `ZK_KEY_LOG` variables, returns the batched value of the ring, point and
+/// key claims, and the key region's weight as its multilinear at that point. `ring` is `(offset, point, coefficients)`, the map drawn
+/// before (`ring_switch::ring_coefficients`).
+#[doc(hidden)]
+pub fn verify_zk_opening(
+    transcript: &mut Transcript,
+    commitment: HidingCommitment,
+    log_inv_rate: usize,
+    key_offset: u64,
+    ring: (u64, Vec<E>, Vec<E>),
+    claims: &[(u64, Vec<E>)],
+    batch: &ZkBatch,
+) -> Result<(), VerifierError> {
+    let HidingCommitment { root, stack_log, ood } = commitment;
+    let data_log = stack_log - whir::HIDING_GROWTH_LOG;
+    let data_offset = 1u64 << data_log;
+    let in_data = |offset: u64, variables: usize| {
+        offset.is_multiple_of(1 << variables) && offset + (1 << variables) <= key_offset
+    };
+    let (ring_offset, ring_point, coefficients) = ring;
+    require(
+        in_data(ring_offset, ring_point.len())
+            && claims.iter().all(|(offset, point)| in_data(*offset, point.len()))
+            && key_offset + (1 << ZK_KEY_LOG) <= data_offset
+            && claims.len() + 4 <= MAX_STACKED_CLAIMS,
+        VerifierError::CommittedSize,
+    )?;
+    let mu = stack_log - INITIAL_FOLDING_FACTOR;
+    transcript.grind_check(BATCH_GRINDING_BITS)?;
+    let zeta = transcript.samples(mu);
+    let gamma = transcript.sample();
+    let s = transcript.next_scalar()?;
+    transcript.grind_check(BATCH_GRINDING_BITS)?;
+    let lambdas = powers(transcript.sample(), claims.len() + 4);
+    let (ood_weight, ood_value) = ood;
+    let (lambda_ood, lambda_mask) = (lambdas[claims.len() + 1], lambdas[claims.len() + 3]);
+    let (value, _) = batch(&lambdas, &[E::ZERO; ZK_KEY_LOG]);
+    let target = value + lambda_ood * ood_value + lambda_mask * s;
+
+    let gamma_powers = powers(gamma, 1 << INITIAL_FOLDING_FACTOR);
+    let random = whir::key_random_lanes();
+    let place = |offset: u64, variables: usize| Placement {
+        variables,
+        index: data_offset + offset,
+    };
+    let ring_place = place(ring_offset, ring_point.len());
+    let key_place = place(key_offset, ZK_KEY_LOG);
+    let evaluate_basis = |x: &[E]| {
+        let v = ring_point.len();
+        let mut weight =
+            lambdas[0] * ring_place.eq_above(x) * ring_switch::ring_weight(&ring_point, &x[..v], &coefficients);
+        for ((offset, point), &lambda) in claims.iter().zip(&lambdas[1..]) {
+            let v = point.len();
+            weight += lambda * place(*offset, v).eq_above(x) * eq_eval(point, &x[..v]);
+        }
+        weight += lambda_ood * ood_weight(x);
+        weight += key_place.eq_above(x) * batch(&lambdas, &x[..ZK_KEY_LOG]).1;
+        let lanes: E = random
+            .iter()
+            .map(|&u| {
+                let bits: Vec<E> = (0..INITIAL_FOLDING_FACTOR)
+                    .map(|b| E::new((u >> b) as u64 & 1, 0))
+                    .collect();
+                gamma_powers[u] * eq_eval(&bits, &x[mu..])
+            })
+            .sum();
+        weight + lambda_mask * eq_eval(&zeta, &x[..mu]) * lanes
+    };
+    verify_whir(
+        transcript,
+        stack_log,
+        1 << INITIAL_FOLDING_FACTOR,
+        log_inv_rate,
+        target,
+        root,
+        &evaluate_basis,
+        true,
     )
 }
 
 /// An OOD sample, read right after its commitment: a grind of `bits`, a point `z` of the committed variables, then the
 /// committed multilinear at `z`. Level 0's claim follows every other stacked claim.
-fn read_ood(transcript: &mut Transcript, vars: usize, bits: u32) -> Result<StackClaim<'static>, VerifierError> {
+#[doc(hidden)]
+pub fn read_ood(transcript: &mut Transcript, vars: usize, bits: u32) -> Result<StackClaim<'static>, VerifierError> {
     transcript.grind_check(bits)?;
     let z = transcript.samples(vars);
     let value = transcript.next_scalar()?;
@@ -327,7 +570,7 @@ pub fn verify_keccak_batch(
     // The commitment encodes the lanes the states fill, as an execution proof's does.
     let states = (STATE_LANES * shape.segments()) as u64;
     let lanes = layout::committed_lanes(states << log_steps, stack_log);
-    verify_stacked_opening(&mut transcript, root, stack_log, lanes, log_inv_rate, &claims)?;
+    verify_stacked_opening(&mut transcript, root, stack_log, lanes, log_inv_rate, &claims, false)?;
     transcript.finish().map(drop)
 }
 
@@ -460,6 +703,7 @@ fn walk(
         layout.stack_lanes,
         log_inverse_rate as usize,
         &stack_claims,
+        false,
     )?;
 
     if let Some((program, claims)) = committed {
@@ -473,7 +717,10 @@ fn walk(
         for (point, value) in claims {
             require(point.len() == vars, VerifierError::ProgramClaim)?;
             let sent = transcript.next_scalars(vars + 1)?;
-            require(sent[..vars] == point[..] && sent[vars] == *value, VerifierError::ProgramClaim)?;
+            require(
+                sent[..vars] == point[..] && sent[vars] == *value,
+                VerifierError::ProgramClaim,
+            )?;
         }
         let halves = transcript.next_scalars(2)?;
         let root = Digest::from_halves(halves[0], halves[1]);
@@ -498,6 +745,7 @@ fn walk(
             1 << INITIAL_FOLDING_FACTOR,
             program.log_inv_rate,
             &stack_claims,
+            false,
         )?;
     } else {
         stage!("8 bytecode evaluation");

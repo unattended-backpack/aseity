@@ -6,18 +6,18 @@
 
 use std::ops::{Add, AddAssign};
 
+#[cfg(feature = "factored")]
+use crate::factored::Weights;
 use crate::field::E;
 #[cfg(not(feature = "factored"))]
 use crate::field::K;
 use crate::hash::{KECCAK_PI, KECCAK_RC, KECCAK_RHO, ROUNDS, STATE_LANES};
 use crate::layout::K_BITS;
-#[cfg(feature = "factored")]
-use crate::factored::Weights;
 use crate::multilinear::{dot, eq_kernel, log2_ceil, multilinear_eval, poly_eval};
 use crate::transcript::{Transcript, grinding_bits, sumcheck};
 use crate::{VerifierError, require};
 
-const PACK_BITS: usize = 4;
+pub const PACK_BITS: usize = 4;
 pub const PACK: usize = 1 << PACK_BITS;
 pub const EMBED_BITS: usize = 24;
 pub const PRODUCT_BITS: usize = 2 * EMBED_BITS - 1;
@@ -66,7 +66,7 @@ impl KeccakShape {
         ROUNDS / self.depth
     }
 
-    fn pack_bits(&self) -> usize {
+    pub fn pack_bits(&self) -> usize {
         self.log_steps - PACK_BITS
     }
 
@@ -85,8 +85,8 @@ const ROW: usize = STATE_LANES;
 
 struct Claim {
     value: E,
-    mu: Vec<E>,      // the weight of each instance of a pack
-    point: Vec<E>,   // a pack index, then a segment index
+    mu: Vec<E>,    // the weight of each instance of a pack
+    point: Vec<E>, // a pack index, then a segment index
     #[cfg(not(feature = "factored"))]
     weights: Vec<E>, // the weight of each bit position
     #[cfg(feature = "factored")]
@@ -122,7 +122,7 @@ pub fn linear_transpose<T: Copy + Default + Add<Output = T> + AddAssign>(w: &[T]
 }
 
 /// The instance weights of a claim made at the polynomial point `s`: each unit vector's embedding at `s`.
-fn instance_weights(s: E) -> Vec<E> {
+pub fn instance_weights(s: E) -> Vec<E> {
     let mut powers = [E::ONE; EMBED_BITS];
     for b in 1..EMBED_BITS {
         powers[b] = powers[b - 1] * s;
@@ -215,7 +215,11 @@ fn verify_layer(
         eq_lane[lane] + beta * (shifted(4) + beta * shifted(3))
     });
     #[cfg(not(feature = "factored"))]
-    let weights = linear_transpose(&(0..BITS).map(|j| lane_weights[j / 64] * eq_z[j % 64]).collect::<Vec<E>>());
+    let weights = linear_transpose(
+        &(0..BITS)
+            .map(|j| lane_weights[j / 64] * eq_z[j % 64])
+            .collect::<Vec<E>>(),
+    );
     #[cfg(feature = "factored")]
     let weights = Weights::rounds(lane_weights, &local[..6], eq_z);
     Ok(Claim {
