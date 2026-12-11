@@ -203,30 +203,25 @@ hub: chain build
 		--private-key "$$(cast wallet private-key "$(MNEMONIC)" 1)" --broadcast --slow \
 		--non-interactive --gas-estimate-multiplier 110 2>&1) || { \
 		echo "$$out" | tail -20 >&2; \
-		! echo "$$out" | grep -q StaleSalt || echo "The contracts changed since their salts were mined: run make salts." >&2; \
+		! echo "$$out" | grep -q Squatted || echo "Other code is at a salt's address (did the contracts change?): run make salts for new addresses." >&2; \
 		exit 1; }; \
 	hub=$$(echo "$$out" | sed -n 's/^ *hub \(0x[0-9a-fA-F]\{40\}\)$$/\1/p' | tail -n 1); \
 	[ -n "$$hub" ] || { echo "Error: the deployment logged no hub." >&2; exit 1; }; \
 	echo "$$hub $$block $$code" > $(HUB_DATA)/deployment; \
 	echo "Hub $$hub is deployed on $(HUB_CHAIN) (after block $$block)."
 
-# Mines a CreateX salt for each contract whose salt in
-# contracts/script/HubAddresses.sol is stale (its creation code changed since
-# it was mined), in deployment order, and writes it there with its address
-# and the creation code's hash. Needs no chain. SALT_ZEROS sets the zero bytes
-# an address starts with: `make salts SALT_ZEROS=1` is instant, for a local
-# try; a public deployment wants the default.
+# Mines new CreateX salts and writes them, with the addresses they give, to
+# contracts/script/HubAddresses.sol: for every contract, or for those SALTS
+# names (BUS TABLES KECCAK RING WHIR END VERIFIER HUB). A salt gives an address
+# and nothing more. Needs no chain. SALT_ZEROS sets the zero bytes an address
+# starts with: `make salts SALT_ZEROS=1` is instant, for a local try.
+SALTS ?= BUS TABLES KECCAK RING WHIR END VERIFIER HUB
 .PHONY: salts
-salts: build
+salts:
 	@[ -x "$(CREATEXCRUNCH)" ] || { echo "Error: there is no createxcrunch at $(CREATEXCRUNCH) (set CREATEXCRUNCH)." >&2; exit 1; }
-	@echo "Checking which salts are stale ..."
-	@settings=$$(./target/release/hubsettle deployment); eval "$$settings"; \
-	mined=$$(mktemp); pid=""; trap '[ -z "$$pid" ] || kill $$pid 2>/dev/null || true; rm -f "$$mined"' EXIT; \
-	while :; do \
-		line=$$(cd contracts && forge script script/HubSalts.s.sol:HubSalts 2>&1 | \
-			sed -n 's/^ *salt \([A-Z]*\) stale \(0x[0-9a-f]\{64\}\)$$/\1 \2/p' | head -n 1); \
-		[ -n "$$line" ] || { echo "Every salt is current."; break; }; \
-		read -r key hash <<< "$$line"; \
+	@mined=$$(mktemp); pid=""; trap '[ -z "$$pid" ] || kill $$pid 2>/dev/null || true; rm -f "$$mined"' EXIT; \
+	for key in $(SALTS); do \
+		grep -q "constant $${key}_SALT =" contracts/script/HubAddresses.sol || { echo "Error: there is no salt $$key." >&2; exit 1; }; \
 		echo "Mining a salt for $$key ($(SALT_ZEROS) leading zero bytes) ..."; \
 		: > "$$mined"; \
 		"$(CREATEXCRUNCH)" create3 --leading $(SALT_ZEROS) --output "$$mined" > /dev/null 2>&1 & pid=$$!; \
@@ -237,10 +232,9 @@ salts: build
 		kill $$pid; wait $$pid 2>/dev/null || true; pid=""; \
 		read -r salt _ address < "$$mined"; \
 		address=$$(cast to-check-sum-address "$$address"); \
-		KEY=$$key SALT=$$salt ADDRESS=$$address HASH=$$hash perl -0pi -e \
+		KEY=$$key SALT=$$salt ADDRESS=$$address perl -0pi -e \
 			's/(constant $$ENV{KEY}_SALT =\s*)0x[0-9a-fA-F]{64}/$${1}$$ENV{SALT}/ or die; \
-			 s/(address internal constant $$ENV{KEY} =\s*)0x[0-9a-fA-F]{40}/$${1}$$ENV{ADDRESS}/ or die; \
-			 s/(constant $$ENV{KEY}_MINED =\s*)0x[0-9a-fA-F]{64}/$${1}$$ENV{HASH}/ or die' \
+			 s/(address internal constant $$ENV{KEY} =\s*)0x[0-9a-fA-F]{40}/$${1}$$ENV{ADDRESS}/ or die' \
 			contracts/script/HubAddresses.sol; \
 		echo "  $$key at $$address (salt $$salt)"; \
 	done
@@ -1048,7 +1042,7 @@ help:
 	@echo "  publish-site     Replace the page the local operator serves with that build."
 	@echo "  static-local OUT=dir  The local hub's page as a folder for a static host."
 	@echo ""
-	@echo "  salts            Mine a CreateX salt for each contract whose creation code changed."
+	@echo "  salts            Mine new CreateX salts (all, or SALTS=\"HUB ...\")."
 	@echo "  deploy-plan      Work out a hub deployment's cost on L1_RPC. Sends nothing."
 	@echo "  deploy-hub       Deploy the verifier and a hub on L1_RPC; verify them if ETHERSCAN_API_KEY is set."
 	@echo "  verify-hub       Verify the verifier, its stages and the hub on Etherscan."
@@ -1083,7 +1077,7 @@ help:
 	@echo "Public chain workflow:"
 	@echo "  make init          # Then set in .env: L1_RPC, ADMIN_PRIVATE_KEY,"
 	@echo "                     #   DROPLET, OPERATOR_DOMAIN."
-	@echo "  make salts         # A CreateX salt for each contract whose code changed."
+	@echo "  make salts         # New CreateX salts, and so new addresses."
 	@echo "  make deploy-plan   # What the deployment costs. Sends nothing."
 	@echo "  make deploy-hub    # Deploy the verifier and an empty hub."
 	@echo "  make deploy-machine KIND=coins NAME=Coins   # Create a machine on it."
