@@ -16,7 +16,7 @@
 # LEAF MODE (`app_leaf`) is anyone's to prove: it consumes one message of the machine's inbox, and holds no secret.
 #
 # - A witnessed message is a transaction's published data, SH_MESSAGE_BYTES bytes (`Published::message`): eleven
-#   cells, then the two note ciphertexts, whose witness is the transaction's proof. The leaf applies it: the anchor is a root in the history and its first cell is not zero;
+#   cells, then the note's ciphertext and the change's, whose witness is the transaction's proof. The leaf applies it: the anchor is a root in the history and its first cell is not zero;
 #   each nullifier goes into the sorted list after a leaf below it whose next is above it (or none), so it was not
 #   in the list; the two commitments take the next two slots; the supply rises by a mint and stays below 2^32; the
 #   history takes the new root. Every one of these is an assertion: a message that fails one is no message any leaf
@@ -49,11 +49,11 @@ SH_TAG_WITNESS = 7959102402088625008
 # A stream is hashed in chunks of SH_CHUNK cells into a Keccak state of SH_STATE cells.
 SH_CHUNK = 17
 SH_STATE = 13
-# A transaction's message: the anchor, two nullifiers, two commitments and the mint's cell (eleven cells), then two
-# note ciphertexts of 72 cells each. SH_MESSAGE_CHUNKS chunks hold it, zeros after.
-SH_MESSAGE_BYTES = 2480
-SH_MESSAGE_CELLS = 155
-SH_MESSAGE_CHUNKS = 10
+# A transaction's message: the anchor, two nullifiers, two commitments and the mint's cell (eleven cells), then the
+# note's ciphertext (72 cells) and the change's (4 cells). SH_MESSAGE_CHUNKS chunks hold it, zeros after.
+SH_MESSAGE_BYTES = 1392
+SH_MESSAGE_CELLS = 87
+SH_MESSAGE_CHUNKS = 6
 
 
 # The 128 bits of a cell, any cell, each asserted a bit, and the cell's bits 0..32, 32..64 and 64..128 each as a

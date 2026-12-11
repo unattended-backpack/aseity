@@ -37,10 +37,7 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 fn unhex(text: &str) -> Vec<u8> {
-    (0..text.len())
-        .step_by(2)
-        .map(|i| u8::from_str_radix(&text[i..i + 2], 16).expect("hex"))
-        .collect()
+    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).expect("hex")).collect()
 }
 
 fn word(text: &str) -> Word {
@@ -68,12 +65,9 @@ fn encode(entry: &Entry) -> String {
     let ends = &entry.leaf.proof.ends;
     let head = [hex(&ends.before), hex(&ends.after), hex(&ends.inbox)].join(" ");
     match (&entry.leaf.message, &entry.tx) {
-        (Message::Witnessed(published), Some(tx)) => format!(
-            "tx {head} {} {} {}",
-            hex(&published.message()),
-            hex(&entry.leaf.proof.proof),
-            hex(&tx.proof.proof)
-        ),
+        (Message::Witnessed(published), Some(tx)) => {
+            format!("tx {head} {} {} {}", hex(&published.message()), hex(&entry.leaf.proof.proof), hex(&tx.proof.proof))
+        }
         (Message::Whole { first, second }, None) => {
             format!("whole {head} {}- {}- {}", hex(first), hex(second), hex(&entry.leaf.proof.proof))
         }
@@ -145,11 +139,7 @@ impl Wallet {
     fn create(name: &str) -> Self {
         std::fs::create_dir_all(dir().join("wallets")).expect("make the wallets directory");
         assert!(!Self::path(name).exists(), "a wallet {name} exists");
-        let wallet = Self {
-            name: name.into(),
-            key: random_word(),
-            notes: vec![],
-        };
+        let wallet = Self { name: name.into(), key: random_word(), notes: vec![] };
         wallet.save();
         wallet
     }
@@ -162,20 +152,12 @@ impl Wallet {
         let notes = lines
             .map(|line| {
                 let f: Vec<&str> = line.split(' ').collect();
-                let note = Note {
-                    owner: address(&key),
-                    value: f[0].parse().unwrap(),
-                    rho: word(f[1]),
-                    rcm: word(f[2]),
-                };
+                let note =
+                    Note { owner: address(&key), value: f[0].parse().unwrap(), rho: word(f[1]), rcm: word(f[2]) };
                 (note, f[3].parse().unwrap())
             })
             .collect();
-        Self {
-            name: name.into(),
-            key,
-            notes,
-        }
+        Self { name: name.into(), key, notes }
     }
 
     fn save(&self) {
@@ -200,12 +182,12 @@ impl Wallet {
 
 /// Note ciphertexts for this demo, which hands each note to its wallet directly: random bytes, as long as real ones
 /// (`crates/shieldedwallet` encrypts).
-fn sealed() -> [shielded::Ciphertext; 2] {
-    let mut ciphertexts = [[0; shielded::NOTE_CIPHERTEXT]; 2];
-    for c in &mut ciphertexts {
-        rand::Rng::fill(&mut rand::rng(), &mut c[..]);
-    }
-    ciphertexts
+fn sealed() -> shielded::Sealed {
+    let mut sealed =
+        shielded::Sealed { note: [0; shielded::NOTE_CIPHERTEXT], change: [0; shielded::CHANGE_CIPHERTEXT] };
+    rand::Rng::fill(&mut rand::rng(), &mut sealed.note[..]);
+    rand::Rng::fill(&mut rand::rng(), &mut sealed.change[..]);
+    sealed
 }
 
 /// Prove `tx` as its sender, apply it in a leaf as anyone may, verify both as an observer would, append it, and
@@ -258,19 +240,12 @@ fn mint(name: &str) {
     let mut wallet = Wallet::load(name);
     let tx = Transaction::new(
         ledger.root(),
-        [
-            Spend::dummy(random_word(), random_word()),
-            Spend::dummy(random_word(), random_word()),
-        ],
+        [Spend::dummy(random_word(), random_word()), Spend::dummy(random_word(), random_word())],
         [output_for(&wallet.key, MINT, random_word()), output_for(&random_word(), 0, random_word())],
         true,
         sealed(),
     );
-    let mut nobody = Wallet {
-        name: String::new(),
-        key: [0; 32],
-        notes: vec![],
-    };
+    let mut nobody = Wallet { name: String::new(), key: [0; 32], notes: vec![] };
     println!("{name} mints {MINT}");
     submit(&ledger, &tx, [&mut wallet, &mut nobody]);
 }
@@ -284,29 +259,18 @@ fn send(from: &str, to: &str, amount: u32) {
     notes.sort_by_key(|(n, _)| std::cmp::Reverse(n.value));
     notes.truncate(2);
     let have: u32 = notes.iter().map(|(n, _)| n.value).sum();
-    assert!(
-        have >= amount,
-        "{from}'s two largest notes hold {have}, less than {amount}"
-    );
+    assert!(have >= amount, "{from}'s two largest notes hold {have}, less than {amount}");
     let mut spends = notes.iter().map(|&(n, slot)| sender.spend(n, slot, &ledger));
     let first = spends.next().expect("a note");
-    let second = spends
-        .next()
-        .unwrap_or_else(|| Spend::dummy(random_word(), random_word()));
+    let second = spends.next().unwrap_or_else(|| Spend::dummy(random_word(), random_word()));
     let tx = Transaction::new(
         ledger.root(),
         [first, second],
-        [
-            output_for(&recipient.key, amount, random_word()),
-            output_for(&sender.key, have - amount, random_word()),
-        ],
+        [output_for(&recipient.key, amount, random_word()), output_for(&sender.key, have - amount, random_word())],
         false,
         sealed(),
     );
-    println!(
-        "{from} sends {amount} to {to}, {} back as change",
-        have - amount
-    );
+    println!("{from} sends {amount} to {to}, {} back as change", have - amount);
     submit(&ledger, &tx, [&mut recipient, &mut sender]);
 }
 
@@ -314,11 +278,7 @@ fn balance(name: &str) {
     let ledger = replay();
     let wallet = Wallet::load(name);
     let notes = wallet.unspent(&ledger);
-    println!(
-        "{name}: {} in {} notes",
-        notes.iter().map(|(n, _)| n.value).sum::<u32>(),
-        notes.len()
-    );
+    println!("{name}: {} in {} notes", notes.iter().map(|(n, _)| n.value).sum::<u32>(), notes.len());
     for (note, slot) in notes {
         println!("  {:>6} at slot {slot}", note.value);
     }
@@ -352,7 +312,10 @@ fn show_chain() {
                 short(&p.commitments[1]),
             ),
             (Message::Whole { first, second }, Ok(())) => {
-                println!("{i:>3}  pass  a whole message of {} bytes  verified in {elapsed:.0} ms", first.len() + second.len())
+                println!(
+                    "{i:>3}  pass  a whole message of {} bytes  verified in {elapsed:.0} ms",
+                    first.len() + second.len()
+                )
             }
             (_, Err(e)) => println!("{i:>3}  REFUSED: {e}"),
         }
@@ -369,12 +332,8 @@ fn show_chain() {
 fn respend(name: &str) {
     let ledger = replay();
     let wallet = Wallet::load(name);
-    let spent: Vec<(Note, u32)> = wallet
-        .notes
-        .iter()
-        .filter(|(n, _)| ledger.nullifiers.contains(&n.nullifier(&wallet.key)))
-        .copied()
-        .collect();
+    let spent: Vec<(Note, u32)> =
+        wallet.notes.iter().filter(|(n, _)| ledger.nullifiers.contains(&n.nullifier(&wallet.key))).copied().collect();
     let &(note, slot) = spent.last().expect("a spent note");
     let tx = Transaction::new(
         ledger.root(),
@@ -412,7 +371,11 @@ fn lift(n: Option<usize>) {
     let n = n.unwrap_or(chain.len().checked_sub(1).expect("an entry to lift"));
     let entry = chain.get(n).unwrap_or_else(|| panic!("the chain has {} entries", chain.len()));
     let join = hub::unified_guest();
-    let how = if entry.tx.is_some() { "its claim lift verifies the leaf and the transaction's proof" } else { "its lift verifies the leaf" };
+    let how = if entry.tx.is_some() {
+        "its claim lift verifies the leaf and the transaction's proof"
+    } else {
+        "its lift verifies the leaf"
+    };
     println!("the hub's join: {} instructions; {how}", join.code_len());
     let started = Instant::now();
     let (node, _) = shieldedapp::lift(&entry.leaf, entry.tx.as_ref(), 1).expect("the entry lifts");

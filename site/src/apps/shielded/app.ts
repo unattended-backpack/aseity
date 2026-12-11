@@ -9,7 +9,7 @@ export interface Published {
   nullifiers: [Hex, Hex];
   commitments: [Hex, Hex];
   mint: boolean;
-  /** Each note made, sealed to its owner with ML-KEM-768: only the owner learns its value. */
+  /** Each note made, sealed to its owner: the payment with ML-KEM-768, the change by its maker to itself. Only the owner learns its value. */
   ciphertexts: [Hex, Hex];
 }
 

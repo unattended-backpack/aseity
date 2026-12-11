@@ -1146,7 +1146,7 @@ impl Replica {
                     json!({
                         "anchor": hex(&p.anchor), "nullifiers": [hex(&p.nullifiers[0]), hex(&p.nullifiers[1])],
                         "commitments": [hex(&p.commitments[0]), hex(&p.commitments[1])], "mint": p.mint,
-                        "ciphertexts": [hex(&p.ciphertexts[0]), hex(&p.ciphertexts[1])],
+                        "ciphertexts": [hex(&p.sealed.note), hex(&p.sealed.change)],
                     })
                 });
                 let mut out = Self::taken_json(&m.taken);

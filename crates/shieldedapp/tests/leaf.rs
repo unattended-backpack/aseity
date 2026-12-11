@@ -39,10 +39,8 @@ fn send(ledger: &Ledger, held: Note, slot: u32, from: Word, to: Word, seed: u8) 
 }
 
 /// Note ciphertexts: bytes the proof binds and does not read.
-fn sealed(seed: u8) -> [shielded::Ciphertext; 2] {
-    let mut c = [[seed; shielded::NOTE_CIPHERTEXT]; 2];
-    c[1][0] ^= 0xa5;
-    c
+fn sealed(seed: u8) -> shielded::Sealed {
+    shielded::Sealed { note: [seed; shielded::NOTE_CIPHERTEXT], change: [seed ^ 0xa5; shielded::CHANGE_CIPHERTEXT] }
 }
 
 fn proven(tx: &Transaction, seed: u64) -> TxProof {
@@ -224,7 +222,7 @@ fn a_proof_does_not_follow_its_ciphertexts_elsewhere() {
     let proof = proven(&mint(&Ledger::default(), word(1), 10), 11);
     // Another ciphertext beside the same proof: the claim it would need is not the one proven.
     let mut swapped = proof.clone();
-    swapped.published.ciphertexts[0][700] ^= 1;
+    swapped.published.sealed.note[700] ^= 1;
     assert!(!swapped.verify());
     swapped.proof.claim = swapped.published.claim(&DOMAIN);
     assert!(!swapped.verify());

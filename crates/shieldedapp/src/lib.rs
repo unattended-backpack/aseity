@@ -80,9 +80,9 @@ pub fn to_witness(streams: Streams) -> hub::Witness {
         .collect()
 }
 
-/// The note ciphertexts as the message's cells after its first eleven.
-fn ciphertext_cells(ciphertexts: &[shielded::Ciphertext; 2]) -> Vec<F128> {
-    ciphertexts.iter().flat_map(|c| c.chunks(16).map(cell_of)).collect()
+/// The note ciphertexts as the message's cells after its first eleven: the note's, then the change's.
+fn ciphertext_cells(sealed: &shielded::Sealed) -> Vec<F128> {
+    sealed.note.chunks(16).chain(sealed.change.chunks(16)).map(cell_of).collect()
 }
 
 /// The transaction's proof's hint streams, in the order its claim mode pops them.
@@ -103,7 +103,7 @@ pub fn proof_streams(tx: &Transaction) -> Streams {
         let [c0, c1] = word_cells(&note.rcm);
         h.push("sh_out", vec![o0, o1, number(note.value.into()), c0, c1]);
     }
-    h.push("sh_ct", ciphertext_cells(&tx.ciphertexts));
+    h.push("sh_ct", ciphertext_cells(&tx.sealed));
     h.0
 }
 
@@ -243,7 +243,7 @@ pub fn leaf_streams(ledger: &Ledger, message: &Message) -> Streams {
                 .collect();
             cells.push(number(published.mint.into()));
             h.push("sh_message", cells);
-            h.push("sh_ct", ciphertext_cells(&published.ciphertexts));
+            h.push("sh_ct", ciphertext_cells(&published.sealed));
             // Where they cannot be had (an anchor never a root, a spent nullifier), what is told is the nearest, and
             // the leaf's assertion is what refuses.
             let [first, _] = word_cells(&published.anchor);

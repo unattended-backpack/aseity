@@ -22,11 +22,14 @@
 //!
 //! # Note ciphertexts
 //!
-//! Each note made travels encrypted to its owner beside the transaction, [`NOTE_CIPHERTEXT`] bytes of it: an ML-KEM
-//! encapsulation to the owner's encryption key, then the note's value and `rcm` under the key it encapsulates
-//! (`crates/shieldedwallet`). The ciphertexts are part of the transaction's message, and its proof claims them
-//! with the rest, so no one can swap them between the payer and the chain. What a ciphertext holds is the payer's
-//! affair: the proof does not show that it decrypts to the note, as Zcash's does not.
+//! Each note made travels encrypted to its owner beside the transaction. The first note (the payment) takes
+//! [`NOTE_CIPHERTEXT`] bytes: an ML-KEM encapsulation to its owner's encryption key, then the note's value and
+//! `rcm` under the key it encapsulates. The second note is the maker's own change, sealed in
+//! [`CHANGE_CIPHERTEXT`] bytes under a key its maker derives from its spending key, with the note's `rho` (public
+//! and unique) as the nonce: it needs no key agreement with anyone (`crates/shieldedwallet`). The ciphertexts are
+//! part of the transaction's message, and its proof claims them with the rest, so no one can swap them between the
+//! payer and the chain. What a ciphertext holds is the payer's affair: the proof does not show that it decrypts to
+//! the note, as Zcash's does not.
 //!
 //! # State
 //!
@@ -102,6 +105,19 @@ pub const TAG_RHO: u64 = u64::from_le_bytes(*b"shld/rho");
 pub const NOTE_CIPHERTEXT: usize = 1152;
 /// A note's ciphertext.
 pub type Ciphertext = [u8; NOTE_CIPHERTEXT];
+/// The bytes of the change note's ciphertext, sealed by its maker to itself: the note's value as a cell and its
+/// `rcm`, encrypted (48 bytes), then a tag (16 bytes).
+pub const CHANGE_CIPHERTEXT: usize = 64;
+/// The change note's ciphertext.
+pub type ChangeCiphertext = [u8; CHANGE_CIPHERTEXT];
+
+/// The two notes a transaction makes, sealed: the first to its owner, the second (the change) by its maker to
+/// itself.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Sealed {
+    pub note: Ciphertext,
+    pub change: ChangeCiphertext,
+}
 
 /// A spending key: 32 secret bytes.
 pub type SpendingKey = Word;
@@ -266,18 +282,18 @@ pub struct Published {
     pub commitments: [Word; 2],
     pub mint: bool,
     /// The notes made, each encrypted to its owner.
-    pub ciphertexts: [Ciphertext; 2],
+    pub sealed: Sealed,
 }
 
 /// Where a transaction's message holds the note ciphertexts: after the anchor, two nullifiers, two commitments and
 /// a cell for the mint.
 pub const CIPHERTEXTS_AT: usize = 176;
 /// The bytes of a transaction's message.
-pub const MESSAGE_BYTES: usize = CIPHERTEXTS_AT + 2 * NOTE_CIPHERTEXT;
+pub const MESSAGE_BYTES: usize = CIPHERTEXTS_AT + NOTE_CIPHERTEXT + CHANGE_CIPHERTEXT;
 
 impl Published {
     /// The first stream of the witnessed message a transaction travels as: the anchor, the nullifiers, the
-    /// commitments, a cell that is one for a mint, then the two note ciphertexts.
+    /// commitments, a cell that is one for a mint, then the note's ciphertext and the change's.
     pub fn message(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(MESSAGE_BYTES);
         for word in [&self.anchor]
@@ -288,9 +304,8 @@ impl Published {
             bytes.extend_from_slice(word);
         }
         bytes.extend_from_slice(&cell(self.mint.into()));
-        for ciphertext in &self.ciphertexts {
-            bytes.extend_from_slice(ciphertext);
-        }
+        bytes.extend_from_slice(&self.sealed.note);
+        bytes.extend_from_slice(&self.sealed.change);
         bytes
     }
 
@@ -303,16 +318,16 @@ impl Published {
             return None;
         }
         let word = |i: usize| -> Word { first[32 * i..32 * i + 32].try_into().unwrap() };
-        let ciphertext = |i: usize| -> Ciphertext {
-            let at = CIPHERTEXTS_AT + i * NOTE_CIPHERTEXT;
-            first[at..at + NOTE_CIPHERTEXT].try_into().unwrap()
-        };
+        let change_at = CIPHERTEXTS_AT + NOTE_CIPHERTEXT;
         Some(Self {
             anchor: word(0),
             nullifiers: [word(1), word(2)],
             commitments: [word(3), word(4)],
             mint: first[160] == 1,
-            ciphertexts: [ciphertext(0), ciphertext(1)],
+            sealed: Sealed {
+                note: first[CIPHERTEXTS_AT..change_at].try_into().unwrap(),
+                change: first[change_at..].try_into().unwrap(),
+            },
         })
     }
 
@@ -510,7 +525,7 @@ pub struct Transaction {
     pub spends: [Spend; 2],
     pub outputs: [Note; 2],
     pub mint: bool,
-    pub ciphertexts: [Ciphertext; 2],
+    pub sealed: Sealed,
 }
 
 /// Why a transaction cannot be made.
@@ -546,7 +561,7 @@ impl Transaction {
         spends: [Spend; 2],
         outputs: [Output; 2],
         mint: bool,
-        ciphertexts: [Ciphertext; 2],
+        sealed: Sealed,
     ) -> Self {
         let nullifiers = spends.map(|s| s.note.nullifier(&s.key));
         let mut index = 0;
@@ -564,7 +579,7 @@ impl Transaction {
             spends,
             outputs,
             mint,
-            ciphertexts,
+            sealed,
         }
     }
 
@@ -580,7 +595,7 @@ impl Transaction {
             nullifiers: self.nullifiers(),
             commitments: self.outputs.map(|n| n.commitment()),
             mint: self.mint,
-            ciphertexts: self.ciphertexts,
+            sealed: self.sealed,
         }
     }
 
@@ -682,8 +697,11 @@ mod tests {
         }
     }
 
-    fn ciphertexts(seed: u8) -> [Ciphertext; 2] {
-        [[seed; NOTE_CIPHERTEXT], [seed ^ 0xff; NOTE_CIPHERTEXT]]
+    fn ciphertexts(seed: u8) -> Sealed {
+        Sealed {
+            note: [seed; NOTE_CIPHERTEXT],
+            change: [seed ^ 0xff; CHANGE_CIPHERTEXT],
+        }
     }
 
     /// A mint of [`MINT`] to `key`, anchored to the ledger's newest root.
@@ -796,7 +814,10 @@ mod tests {
     fn the_claim_binds_the_ciphertexts() {
         let published = mint(&Ledger::default(), word(1), 10).published();
         let mut swapped = published;
-        swapped.ciphertexts[1][500] ^= 1;
+        swapped.sealed.note[500] ^= 1;
+        assert_ne!(published.claim(&word(7)), swapped.claim(&word(7)));
+        let mut swapped = published;
+        swapped.sealed.change[40] ^= 1;
         assert_ne!(published.claim(&word(7)), swapped.claim(&word(7)));
         // The mint's cell holds the mint alone.
         let mut bad = published.message();

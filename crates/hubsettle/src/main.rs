@@ -334,7 +334,10 @@ fn main() {
     // Each note made is hidden by an `rcm` of its own; its ciphertext here is bytes no one reads, as long as a real
     // one (the session encrypts nothing).
     let output = |owner: [u8; 32], value: u32, rcm: u8| shielded::Output { owner, value, rcm: [rcm; 32] };
-    let sealed = |seed: u8| [[seed; shielded::NOTE_CIPHERTEXT], [seed ^ 0xff; shielded::NOTE_CIPHERTEXT]];
+    let sealed = |seed: u8| shielded::Sealed {
+        note: [seed; shielded::NOTE_CIPHERTEXT],
+        change: [seed ^ 0xff; shielded::CHANGE_CIPHERTEXT],
+    };
     let mint = Transaction::new(
         vault.root(),
         [Spend::dummy(CAROL, [1; 32]), Spend::dummy(CAROL, [2; 32])],

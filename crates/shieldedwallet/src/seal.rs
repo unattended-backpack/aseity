@@ -9,9 +9,14 @@
 //! the first sixteen bytes of the Keccak hash of the shared key, the encapsulation and the encrypted bytes. The key is
 //! fresh for every note, so the stream is never used twice. A ciphertext that does not open under a wallet's key
 //! (the tag fails) is someone else's note.
+//!
+//! The change note goes to its maker, who needs no key agreement with itself: its ciphertext
+//! ([`shielded::CHANGE_CIPHERTEXT`] bytes) is the value and `rcm` under a Keccak stream of a key derived from the
+//! spending key and the note's `rho`, then a sixteen-byte tag. Every note's `rho` is unique (the circuit derives it
+//! from the transaction's nullifiers), so no two change notes share a stream.
 
 use ml_kem::{B32, Decapsulate, KeyExport, MlKem768, Seed};
-use shielded::{Address, Ciphertext, NOTE_CIPHERTEXT, SpendingKey, Word};
+use shielded::{Address, CHANGE_CIPHERTEXT, ChangeCiphertext, Ciphertext, NOTE_CIPHERTEXT, SpendingKey, Word};
 
 type DecapsulationKey = ml_kem::DecapsulationKey<MlKem768>;
 type EncapsulationKey = ml_kem::EncapsulationKey<MlKem768>;
@@ -96,12 +101,54 @@ fn tag(shared: &[u8], sealed: &[u8]) -> Word {
     keccak(&[shared, b"shld/mac", sealed])
 }
 
+/// The key a wallet seals its change notes with, from its spending key.
+fn change_key(key: &SpendingKey) -> Word {
+    keccak(&[key, b"shld/change"])
+}
+
+/// Seal the change note of `value` hidden by `rcm`, whose `rho` is `rho`, by the wallet of spending key `key` to
+/// itself.
+pub fn seal_change(key: &SpendingKey, value: u32, rcm: &Word, rho: &Word) -> ChangeCiphertext {
+    let shared = keccak(&[&change_key(key), rho]);
+    let mut out = [0u8; CHANGE_CIPHERTEXT];
+    let mut secret = coins::cell(value.into()).to_vec();
+    secret.extend_from_slice(rcm);
+    for (byte, k) in secret.iter_mut().zip(stream(&shared)) {
+        *byte ^= k;
+    }
+    out[..SECRET_BYTES].copy_from_slice(&secret);
+    let tag = tag(&shared, &out[..SECRET_BYTES]);
+    out[SECRET_BYTES..].copy_from_slice(&tag[..16]);
+    out
+}
+
+/// The value and `rcm` of a secret, decrypted, if it is a value and a word.
+fn read_secret(secret: &[u8]) -> Option<(u32, Word)> {
+    if secret[4..16].iter().any(|b| *b != 0) {
+        return None;
+    }
+    Some((u32::from_le_bytes(secret[..4].try_into().unwrap()), secret[16..].try_into().unwrap()))
+}
+
 /// What a wallet holds to open the notes sealed to it.
-pub struct Opener(DecapsulationKey);
+pub struct Opener(DecapsulationKey, Word);
 
 impl Opener {
     pub fn of(key: &SpendingKey) -> Self {
-        Self(decapsulation_key(key))
+        Self(decapsulation_key(key), change_key(key))
+    }
+
+    /// The value and `rcm` of a change note this wallet sealed to itself, whose `rho` is `rho`, or `None`.
+    pub fn open_change(&self, ciphertext: &ChangeCiphertext, rho: &Word) -> Option<(u32, Word)> {
+        let shared = keccak(&[&self.1, rho]);
+        if tag(&shared, &ciphertext[..SECRET_BYTES])[..16] != ciphertext[SECRET_BYTES..] {
+            return None;
+        }
+        let mut secret = ciphertext[..SECRET_BYTES].to_vec();
+        for (byte, k) in secret.iter_mut().zip(stream(&shared)) {
+            *byte ^= k;
+        }
+        read_secret(&secret)
     }
 
     /// The value and `rcm` of a note sealed to this wallet, or `None` for a ciphertext that is not.
@@ -116,11 +163,7 @@ impl Opener {
         for (byte, k) in secret.iter_mut().zip(stream(shared.as_slice())) {
             *byte ^= k;
         }
-        if secret[4..16].iter().any(|b| *b != 0) {
-            return None;
-        }
-        let value = u32::from_le_bytes(secret[..4].try_into().unwrap());
-        Some((value, secret[16..].try_into().unwrap()))
+        read_secret(&secret)
     }
 }
 
@@ -146,5 +189,19 @@ mod tests {
         assert_eq!(back.owner, shielded::address(&bob));
         assert_eq!(Opener::of(&bob).open(&back.seal(7, &[3; 32], [6; 32])), Some((7, [3; 32])));
         assert_eq!(to_bob.text().len(), ADDRESS_PREFIX.len() + 2 * ADDRESS_BYTES);
+    }
+
+    #[test]
+    fn a_change_note_opens_for_its_maker_alone() {
+        let (alice, bob, rho) = ([1u8; 32], [2u8; 32], [4u8; 32]);
+        let sealed = seal_change(&alice, 70, &[8; 32], &rho);
+        assert_eq!(Opener::of(&alice).open_change(&sealed, &rho), Some((70, [8; 32])));
+        assert_eq!(Opener::of(&bob).open_change(&sealed, &rho), None);
+        assert_eq!(Opener::of(&alice).open_change(&sealed, &[5; 32]), None);
+        for at in [0, 20, SECRET_BYTES, CHANGE_CIPHERTEXT - 1] {
+            let mut bad = sealed;
+            bad[at] ^= 1;
+            assert_eq!(Opener::of(&alice).open_change(&bad, &rho), None, "byte {at}");
+        }
     }
 }

@@ -28,7 +28,7 @@
 mod seal;
 
 use rand::{Rng, RngCore};
-use seal::{Opener, Recipient};
+use seal::{Opener, Recipient, seal_change};
 use serde_json::{Value, json};
 use shielded::{Ledger, MINT, Note, Output, Published, Spend, SpendingKey, Transaction, Word, output_rho};
 use std::path::PathBuf;
@@ -191,17 +191,21 @@ fn rebuild() -> Machine {
 fn published_of(transaction: &Value) -> Result<Published, String> {
     let pair =
         |name: &str| -> Result<[Word; 2], String> { Ok([word(&transaction[name][0])?, word(&transaction[name][1])?]) };
-    let sealed = |k: usize| -> Result<shielded::Ciphertext, String> {
+    let bytes = |k: usize| -> Result<Vec<u8>, String> {
         let text =
             transaction["ciphertexts"][k].as_str().ok_or("no ciphertexts: the operator is older than this wallet")?;
-        unhex(text)?.try_into().map_err(|_| "a ciphertext of another length".to_string())
+        unhex(text)
     };
+    let length = |_| "a ciphertext of another length: the operator is of another version than this wallet".to_string();
     let published = Published {
         anchor: word(&transaction["anchor"])?,
         nullifiers: pair("nullifiers")?,
         commitments: pair("commitments")?,
         mint: transaction["mint"].as_bool().unwrap_or(false),
-        ciphertexts: [sealed(0)?, sealed(1)?],
+        sealed: shielded::Sealed {
+            note: bytes(0)?.try_into().map_err(length)?,
+            change: bytes(1)?.try_into().map_err(length)?,
+        },
     };
     Ok(published)
 }
@@ -320,8 +324,11 @@ impl Wallet {
         for made in &machine.transactions {
             let p = &made.published;
             for k in 0..2 {
-                let Some((value, rcm)) = opener.open(&p.ciphertexts[k]) else { continue };
-                let note = Note { owner, value, rho: output_rho(&p.nullifiers, k as u64), rcm };
+                let rho = output_rho(&p.nullifiers, k as u64);
+                let opened =
+                    if k == 0 { opener.open(&p.sealed.note) } else { opener.open_change(&p.sealed.change, &rho) };
+                let Some((value, rcm)) = opened else { continue };
+                let note = Note { owner, value, rho, rcm };
                 // A ciphertext that opens to a note the run does not hold is a lie of its payer's: ignored.
                 if note.commitment() == p.commitments[k] {
                     found.push(Found { note, slot: made.slot + k as u32 });
@@ -473,13 +480,15 @@ fn mint(name: &str) {
     let me = Recipient::of(&wallet.key);
     let rcm = [random_word(), random_word()];
     // Anchored to the settled root, which every operator has.
-    let tx = Transaction::new(
+    let mut tx = Transaction::new(
         machine.settled_ledger.root(),
         [Spend::dummy(wallet.key, random_word()), Spend::dummy(wallet.key, random_word())],
         [Output { owner: me.owner, value: MINT, rcm: rcm[0] }, Output { owner: me.owner, value: 0, rcm: rcm[1] }],
         true,
-        [seal_to(&me, MINT, &rcm[0]), seal_to(&me, 0, &rcm[1])],
+        shielded::Sealed { note: seal_to(&me, MINT, &rcm[0]), change: [0; shielded::CHANGE_CIPHERTEXT] },
     );
+    // The change is sealed under its `rho`, which the transaction derives.
+    tx.sealed.change = seal_change(&wallet.key, 0, &rcm[1], &tx.outputs[1].rho);
     println!("{name} mints {MINT} on machine {}", machine.index);
     prove_and_hand_over(&machine, &mut wallet, &tx, format!("{name}'s mint of {MINT}"), json!({ "kind": "mint" }));
 }
@@ -537,7 +546,7 @@ fn send(from: &str, to: &str, amount: u32) {
     let me = Recipient::of(&sender.key);
     let change = (held - u64::from(amount)) as u32;
     let rcm = [random_word(), random_word()];
-    let tx = Transaction::new(
+    let mut tx = Transaction::new(
         base.root(),
         [spend(0), spend(1)],
         [
@@ -545,8 +554,10 @@ fn send(from: &str, to: &str, amount: u32) {
             Output { owner: me.owner, value: change, rcm: rcm[1] },
         ],
         false,
-        [seal_to(&payee, amount, &rcm[0]), seal_to(&me, change, &rcm[1])],
+        shielded::Sealed { note: seal_to(&payee, amount, &rcm[0]), change: [0; shielded::CHANGE_CIPHERTEXT] },
     );
+    // The change is sealed under its `rho`, which the transaction derives.
+    tx.sealed.change = seal_change(&sender.key, change, &rcm[1], &tx.outputs[1].rho);
     println!("{from} pays {amount} to {named} on machine {}, {change} back as change", machine.index);
     let remake = json!({ "kind": "send", "to": payee.text(), "amount": amount });
     prove_and_hand_over(&machine, &mut sender, &tx, format!("{from}'s payment of {amount} to {named}"), remake);

@@ -20,7 +20,7 @@ fn mint(key: Word, seed: u8) -> Transaction {
         [Spend::dummy(key, word(seed + 1)), Spend::dummy(key, word(seed + 2))],
         [output_for(&key, MINT, word(seed)), output_for(&key, 0, word(seed + 3))],
         true,
-        [[seed; shielded::NOTE_CIPHERTEXT]; 2],
+        shielded::Sealed { note: [seed; shielded::NOTE_CIPHERTEXT], change: [seed; shielded::CHANGE_CIPHERTEXT] },
     )
 }
 
