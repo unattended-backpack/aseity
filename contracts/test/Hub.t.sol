@@ -578,7 +578,10 @@ contract HubTest is
     _renamed[1] = _first.steps[1];
     refused(_renamed, _first.claim, _link, NotVerified.selector);
 
-    // Steps that name no machine, none at all, and more than a root holds.
+    /*
+      Steps that name no machine, and none at all. Seventeen, one more than a
+      bundle, are a tree like any other: no root of them was verified.
+    */
     _renamed[0].machine = _other + 1;
     refused(_renamed, _first.claim, _link, UnknownMachine.selector);
     refused(new Move[](0), _first.claim, _link, StepCount.selector);
@@ -586,7 +589,7 @@ contract HubTest is
     for (uint256 k = 0; k < _many.length; ++k) {
       _many[k] = _first.steps[0];
     }
-    refused(_many, _first.claim, _link, StepCount.selector);
+    refused(_many, _first.claim, _link, NotVerified.selector);
 
     // The root itself still settles.
     hub.settle(_first.steps, _first.claim, _link);

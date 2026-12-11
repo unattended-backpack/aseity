@@ -17,6 +17,9 @@
 //! the tests read) and `<name>.land.json`; `session.json` holds what was posted and what each settlement must
 //! leave on chain.
 //!
+//! `hubsettle parity <out_dir> <chain_id> <hub> <vault>` writes the roots of settlements wider than one bundle, and
+//! of facts: see [`parity`].
+//!
 //! `hubsettle program` prints the hub guest's commitment, which a contract is deployed with, and the apps' ids.
 
 use hubsettle::*;
@@ -102,6 +105,117 @@ fn probe() {
     println!("four proofs: {total:.2} s in all; peak {}", peak());
 }
 
+/// What `parity` writes for a root: as `write` does, with the facts and the tree's shape in `<name>.land.json`.
+fn write_tree(out: &Path, name: &str, root: &RootProof, steps: &[Step], tree_facts: &[(Word, Word)], shape: &[u8], report: &Report) {
+    write(out, name, root, steps, report);
+    std::fs::write(out.join(format!("{name}.land.json")), landing_json_tree(root, steps, tree_facts, shape)).unwrap();
+    println!("{name}: {} facts, shape of {} bytes", tree_facts.len(), shape.len());
+}
+
+/// `hubsettle parity <out_dir> <chain_id> <hub> <vault>`: twenty Brainfuck machines on a hub of their own, each sent
+/// one message, and a hash-locked vault (`FactVault.sol`) at `vault`. Three roots:
+///
+/// - `wide`: all twenty machines and two facts, made as two operators would make them apart: one bundles machines 0
+///   to 9 beside a plain proof that the lock directs payout 0, the other machines 10 to 19 beside a zero-knowledge
+///   proof that it directs payout 1; a third settles the two bundles as they are, under one root.
+/// - `canonical`: machines 0 to 16, in the canonical tree `Hub.settle` builds: seventeen, one more than a bundle.
+/// - `facts`: payout 2 alone, a fact and no machine, proven in zero knowledge.
+///
+/// `parity.json` holds what was posted and what each root must leave on chain.
+fn parity(args: &[String]) {
+    const N: usize = 20;
+    const SECRET: Word = [0x5e; 32];
+    const TO: [u8; 20] = [0xb0; 20];
+    const AMOUNT: u128 = 1_000_000_000_000_000_000;
+    let address = |text: &str| -> [u8; 20] {
+        let text = text.trim_start_matches("0x");
+        let bytes: Vec<u8> = (0..text.len() / 2).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap()).collect();
+        bytes.try_into().expect("an address is twenty bytes")
+    };
+    let out = Path::new(args.get(2).expect("out_dir"));
+    let chain_id: u64 = args.get(3).expect("chain_id").parse().expect("chain_id");
+    let contract = address(args.get(4).expect("hub"));
+    let vault = address(args.get(5).expect("vault"));
+    std::fs::create_dir_all(out).unwrap();
+    init();
+    let plan = Plan::default();
+    let domains: Vec<Word> = (0..N).map(|i| domain(chain_id, &contract, i as u64)).collect();
+    let posts: Vec<(Vec<u8>, Vec<u8>)> = (0..N).map(|i| (ECHO.to_vec(), vec![b'a' + i as u8])).collect();
+    let genesis = Machine::default().config.hash();
+    let mut machines: Vec<Machine> = posts
+        .iter()
+        .map(|(first, second)| {
+            let mut machine = Machine::default();
+            machine.post(Message::new(first, second).unwrap());
+            machine
+        })
+        .collect();
+    let mut report = Report::default();
+    let nodes: Vec<NodeProof> =
+        (0..N).map(|i| brainfuck_span(&mut machines[i], u64::MAX, &domains[i], &plan, &mut report)).collect();
+    let steps: Vec<Step> = (0..N)
+        .map(|i| {
+            let commitment = coins::commitment(&posts[i].0, &posts[i].1);
+            step(i as u64, &nodes[i], Point::start([0; 32], 0), &[(Entry::queued(), commitment)])
+        })
+        .collect();
+    for (i, machine) in machines.iter().enumerate() {
+        assert_eq!(machine.output, vec![b'a' + i as u8], "machine {i} echoes its message");
+    }
+    let payload = |nonce: u64| vault_payload(chain_id, &vault, &TO, AMOUNT, nonce);
+    let facts = [
+        lock_proof(&SECRET, &payload(0), false, &plan, &mut report),
+        lock_proof(&SECRET, &payload(1), true, &plan, &mut report),
+        lock_proof(&SECRET, &payload(2), true, &plan, &mut report),
+    ];
+    let fact_nodes: Vec<NodeProof> =
+        facts.iter().map(|proof| fact_node(lock(), proof, &plan, &mut report).expect("the fact node proves")).collect();
+    print!("leaves and facts\n{}", report.lines());
+
+    // Two operators, each with half the machines and one fact, each bundling what it holds; a third settles both.
+    let mut report = Report::default();
+    let half = |range: std::ops::Range<usize>, fact: usize, report: &mut Report| -> Tree {
+        let mut leaves: Vec<Tree> = nodes[range].iter().cloned().map(Tree::Step).collect();
+        leaves.push(Tree::Fact(fact_nodes[fact].clone()));
+        Tree::List(leaves, None).proven(&plan, report)
+    };
+    let one = half(0..10, 0, &mut report);
+    let two = half(10..20, 1, &mut report);
+    let wide = Tree::List(vec![one, two], None);
+    let wide_root = root_of(&wide, &plan, &mut report);
+    write_tree(out, "wide", &wide_root, &steps, &wide.facts(), &wide.shape(), &report);
+
+    let mut report = Report::default();
+    let canonical_root = root(&nodes[..17], &plan, &mut report);
+    write_tree(out, "canonical", &canonical_root, &steps[..17], &[], &canonical(17), &report);
+
+    let mut report = Report::default();
+    let alone = Tree::List(vec![Tree::Fact(fact_nodes[2].clone())], None);
+    let facts_root = root_of(&alone, &plan, &mut report);
+    write_tree(out, "facts", &facts_root, &[], &alone.facts(), &alone.shape(), &report);
+
+    let list = |words: &[[u8; 32]]| format!("[{}]", words.iter().map(|w| hex(w)).collect::<Vec<_>>().join(", "));
+    let json = format!(
+        "{{\n\"chain_id\": {chain_id},\n\"contract\": {},\n\"vault\": {},\n\"domains\": {},\n\"kind\": {},\n\"genesis\": {},\n\
+         \"post_first\": [{}],\n\"post_second\": [{}],\n\"configurations\": {},\n\"lock_program\": {},\n\"lock\": {},\n\
+         \"to\": {},\n\"amount\": \"{AMOUNT}\",\n\"facts\": {}\n}}\n",
+        hex(&contract),
+        hex(&vault),
+        list(&domains),
+        hex(&brainfuck().id()),
+        hex(&genesis),
+        posts.iter().map(|post| hex(&post.0)).collect::<Vec<_>>().join(", "),
+        posts.iter().map(|post| hex(&post.1)).collect::<Vec<_>>().join(", "),
+        list(&machines.iter().map(|machine| machine.config.hash()).collect::<Vec<_>>()),
+        hex(&lock().id()),
+        hex(&lock_of(&SECRET)),
+        hex(&TO),
+        list(&facts.iter().map(|proof| proof.fact).collect::<Vec<_>>()),
+    );
+    std::fs::write(out.join("parity.json"), json).unwrap();
+    println!("parity -> {}", out.join("parity.json").display());
+}
+
 fn word(bytes: &[u8]) -> String {
     format!("0x{}", bytes.iter().map(|b| format!("{b:02x}")).collect::<String>())
 }
@@ -140,6 +254,9 @@ fn main() {
     }
     if args.get(1).map(String::as_str) == Some("probe") {
         return probe();
+    }
+    if args.get(1).map(String::as_str) == Some("parity") {
+        return parity(&args);
     }
     // `hubsettle deployment`: what the deployment script reads from its environment for a hub that pins this
     // join, as lines a shell evaluates.

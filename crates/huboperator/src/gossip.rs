@@ -21,6 +21,11 @@
 //!   a machine's settled configuration asks for a span: one node that proves a whole stretch of its run, made by a
 //!   peer that joined those leaves for a settlement of its own.
 //!
+//! - **facts**, on a topic of the hub's own: an operator that takes a fact into its pool announces the fact's word,
+//!   and a peer that does not hold it asks for the fact node, checks it under the join, pools it, and announces it
+//!   in turn. A peer that joins the topic is asked for every fact it holds. Facts depend on nothing, so every
+//!   operator ends up holding every fact, and any of them states any fact in its next settlement.
+//!
 //! Peers are found by Kademlia, from a bootstrap list, and by mDNS on a local network when asked for. The topics
 //! are scoped by chain, the chain's genesis block, and hub, so operators of two hubs, or of two local chains that
 //! share an id and a hub address, never hear each other.
@@ -184,6 +189,10 @@ pub enum Request {
     Span { machine: u64, before: String, afters: Vec<String> },
     /// The whole message `id` the peer offered.
     Message { machine: u64, id: String },
+    /// The fact node of the fact whose word is `word`.
+    Fact { word: String },
+    /// The words of every fact the peer pools.
+    Facts,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -203,6 +212,10 @@ pub enum Response {
     Proof { proof: Option<String> },
     /// The span's file in hex, or none.
     Span { span: Option<String> },
+    /// The fact node in hex, or none.
+    Fact { node: Option<String> },
+    /// The words of the peer's facts.
+    Facts { words: Vec<String> },
 }
 
 use behaviour::{Behaviour, BehaviourEvent};
@@ -237,6 +250,8 @@ enum Command {
     FetchSpan { machine: u64, before: String, afters: Vec<String>, reply: std::sync::mpsc::Sender<Option<(Vec<u8>, PeerId)>> },
     /// A peer sent a proof that did not pass the checks: its offers are not taken again.
     Distrust(PeerId),
+    /// Tell the peers of a fact just pooled, by its word.
+    AnnounceFact(String),
 }
 
 /// What the swarm's own tasks tell its loop: a message's check is done.
@@ -351,6 +366,11 @@ impl Gossip {
         }
     }
 
+    /// Tell the peers of a fact just pooled here: those that do not hold it ask for its node.
+    pub fn announce_fact(&self, word: &[u8; 32]) {
+        let _ = self.commands.send(Command::AnnounceFact(crate::hex(word)));
+    }
+
     pub fn distrust(&self, peer: PeerId) {
         let _ = self.commands.send(Command::Distrust(peer));
     }
@@ -414,6 +434,11 @@ impl Topics {
 
     fn announce(&self, machine: u64) -> IdentTopic {
         IdentTopic::new(format!("{}/{machine}/announce", self.scope))
+    }
+
+    /// The hub's facts: one topic, for they are of no machine.
+    fn facts(&self) -> IdentTopic {
+        IdentTopic::new(format!("{}/facts", self.scope))
     }
 
     /// The machine and kind a topic of this hub names.
@@ -561,6 +586,11 @@ async fn swarm_loop(starter: Starter, shared: std::sync::Arc<Shared>) -> Result<
     let mut fetching: HashMap<OutboundRequestId, Fetching> = HashMap::new();
     // The messages asked of the peers that offered them, and not yet answered.
     let mut asking: HashMap<OutboundRequestId, (u64, String)> = HashMap::new();
+    // The facts asked of peers, and not yet answered.
+    let mut asking_facts: HashMap<OutboundRequestId, String> = HashMap::new();
+    let facts_topic = topics.facts();
+    let _ = swarm.behaviour_mut().gossipsub.subscribe(&facts_topic);
+    let _ = swarm.behaviour_mut().gossipsub.set_topic_params(facts_topic.clone(), topic_score());
     let mut walk = tokio::time::interval(Duration::from_secs(30));
     let view = |f: &mut dyn FnMut(&mut View)| f(&mut gossip.view.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
 
@@ -618,6 +648,10 @@ async fn swarm_loop(starter: Starter, shared: std::sync::Arc<Shared>) -> Result<
                     peers.truncate(SPAN_PEERS);
                     next_peer(&mut swarm, &mut fetching, Fetching { request: Request::Span { machine, before, afters }, rest: peers, reply });
                 }
+                Command::AnnounceFact(word) => {
+                    let data = serde_json::to_vec(&json!({ "word": word })).unwrap_or_default();
+                    let _ = swarm.behaviour_mut().gossipsub.publish(facts_topic.clone(), data);
+                }
                 Command::Distrust(peer) => {
                     say(&format!("gossip: peer {peer} sent a proof that failed the checks: its offers are ignored"));
                     distrusted.insert(peer);
@@ -669,10 +703,32 @@ async fn swarm_loop(starter: Starter, shared: std::sync::Arc<Shared>) -> Result<
                         }
                     }
                     BehaviourEvent::Gossipsub(gossipsub::Event::Subscribed { peer_id, topic }) => {
+                        // A peer that joins the facts is asked for all it holds.
+                        if topic == facts_topic.hash() {
+                            swarm.behaviour_mut().exchange.send_request(&peer_id, Request::Facts);
+                        }
                         // A peer that joins a machine's messages is asked for its pool, as it asks for this one's.
                         if let Some((machine, true)) = topics.of(&topic) {
                             swarm.behaviour_mut().exchange.send_request(&peer_id, Request::Pool { machine });
                         }
+                    }
+                    BehaviourEvent::Gossipsub(gossipsub::Event::Message { propagation_source, message_id, message })
+                        if message.topic == facts_topic.hash() =>
+                    {
+                        // A fact's word: asked for if it is not held here. Its node is checked whole when it comes.
+                        let word = serde_json::from_slice::<Value>(&message.data)
+                            .ok()
+                            .and_then(|v| v["word"].as_str().map(str::to_string))
+                            .filter(|w| crate::facts::word_of(w).is_some());
+                        let verdict = match word {
+                            Some(word) => {
+                                let from = message.source.unwrap_or(propagation_source);
+                                ask_fact(&mut swarm, &mut asking_facts, &shared, from, word);
+                                MessageAcceptance::Accept
+                            }
+                            None => MessageAcceptance::Reject,
+                        };
+                        let _ = checked_tx.send(Checked::Message { id: message_id, source: propagation_source, verdict });
                     }
                     BehaviourEvent::Gossipsub(gossipsub::Event::Message { propagation_source, message_id, message }) => {
                         let tx = checked_tx.clone();
@@ -736,6 +792,19 @@ async fn swarm_loop(starter: Starter, shared: std::sync::Arc<Shared>) -> Result<
                                     tokio::task::spawn_blocking(move || offered_message(&shared, peer, machine, &id, &text));
                                 }
                             }
+                            Response::Fact { node } => {
+                                if let Some(word) = asking_facts.remove(&request_id)
+                                    && let Some(bytes) = node.and_then(|text| crate::unhex(&text).ok())
+                                {
+                                    let shared = shared.clone();
+                                    tokio::task::spawn_blocking(move || fact_from(&shared, peer, &word, &bytes));
+                                }
+                            }
+                            Response::Facts { words } => {
+                                for word in words.into_iter().filter(|w| crate::facts::word_of(w).is_some()).take(crate::facts::MAX_FACTS) {
+                                    ask_fact(&mut swarm, &mut asking_facts, &shared, peer, word);
+                                }
+                            }
                             Response::Proof { proof } | Response::Span { span: proof } => {
                                 if let Some(fetch) = fetching.remove(&request_id) {
                                     let bytes = proof.and_then(|text| crate::unhex(&text).ok());
@@ -751,6 +820,7 @@ async fn swarm_loop(starter: Starter, shared: std::sync::Arc<Shared>) -> Result<
                     },
                     BehaviourEvent::Exchange(request_response::Event::OutboundFailure { request_id, .. }) => {
                         asking.remove(&request_id);
+                        asking_facts.remove(&request_id);
                         if let Some(fetch) = fetching.remove(&request_id) {
                             next_peer(&mut swarm, &mut fetching, fetch);
                         }
@@ -789,6 +859,42 @@ fn ask_message(
     }
     let request = swarm.behaviour_mut().exchange.send_request(&peer, Request::Message { machine, id: id.clone() });
     asking.insert(request, (machine, id));
+}
+
+/// Ask `peer` for the fact node of `word`, unless the pool holds it or it is asked for already.
+fn ask_fact(
+    swarm: &mut Swarm<Behaviour>,
+    asking: &mut HashMap<OutboundRequestId, String>,
+    shared: &Shared,
+    peer: PeerId,
+    word: String,
+) {
+    let Some(bytes) = crate::facts::word_of(&word) else { return };
+    if asking.len() >= MAX_OFFERS || asking.values().any(|w| *w == word) || crate::facts::holds(shared, &bytes) {
+        return;
+    }
+    let request = swarm.behaviour_mut().exchange.send_request(&peer, Request::Fact { word: word.clone() });
+    asking.insert(request, word);
+}
+
+/// Take a fact node a peer sent, checked under the join. A node that proves no fact, or another fact than the
+/// one asked for, costs the peer its standing.
+fn fact_from(shared: &Shared, peer: PeerId, word: &str, bytes: &[u8]) {
+    match crate::facts::take(shared, bytes) {
+        Ok((taken, new)) if crate::hex(&taken) == word => {
+            if new {
+                say(&format!("gossip: fact {word} from peer {peer} taken into the pool"));
+            }
+        }
+        Ok((taken, _)) => say(&format!("gossip: peer {peer} answered for fact {word} with fact {}", crate::hex(&taken))),
+        Err(crate::facts::Refused::Not(why)) => say(&format!("gossip: fact {word} from peer {peer} not taken: {why}")),
+        Err(crate::facts::Refused::Invalid(why)) => {
+            say(&format!("gossip: peer {peer} sent a fact {word} that is none: {why}"));
+            if let Some(gossip) = &shared.gossip {
+                gossip.distrust(peer);
+            }
+        }
+    }
 }
 
 /// Whether the pool, or the machine's run, holds message `id`.
@@ -929,6 +1035,11 @@ fn answer(shared: &Shared, request: Request) -> Response {
                 .map(|bytes| crate::hex(&bytes));
             Response::Proof { proof }
         }
+        Request::Fact { word } => {
+            let node = crate::facts::word_of(&word).and_then(|w| crate::facts::bytes_of(shared, &w)).map(|b| crate::hex(&b));
+            Response::Fact { node }
+        }
+        Request::Facts => Response::Facts { words: crate::facts::words(shared).iter().map(|w| crate::hex(w)).collect() },
         Request::Message { machine, id } => {
             let state = lock(shared);
             let carried = state.replica.machines.get(machine as usize).map(|f| f.carried_unsettled()).unwrap_or_default();

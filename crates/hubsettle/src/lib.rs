@@ -5,7 +5,7 @@
 //! (`crates/shieldedapp`) is one whose leaves each name a transaction's zero-knowledge proof, made by its maker, and
 //! are lifted beside it by the join's claim lift.
 
-pub use hub::{App, Claim, Ends, LeafProof, NodeProof, RootProof, Word};
+pub use hub::{App, Claim, Ends, FactProof, LeafProof, NodeProof, RootProof, Word};
 use isa::Prover;
 use lean_vm_core::StableProver;
 use machine::witness::Leaf;
@@ -23,6 +23,62 @@ const BRAINFUCK: &str = concat!(
 pub fn brainfuck() -> &'static App {
     static APP: OnceLock<App> = OnceLock::new();
     APP.get_or_init(|| App::new(BRAINFUCK).expect("the step function compiles as an app"))
+}
+
+/// The hash lock, a fact program: whoever knows the secret states `hash(hash(secret, secret), payload)`.
+const LOCK: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/guests/lock.py"));
+
+/// The hash lock, compiled as a fact program of the hub.
+pub fn lock() -> &'static App {
+    static APP: OnceLock<App> = OnceLock::new();
+    APP.get_or_init(|| App::fact(LOCK).expect("the lock compiles as a fact program"))
+}
+
+/// The lock of `secret`: its hash with itself.
+pub fn lock_of(secret: &Word) -> Word {
+    keccak256::hash_pair(secret, secret)
+}
+
+/// What `FactVault.payload` builds: this chain, the vault, the recipient, the amount and the nonce, ABI-encoded and
+/// hashed.
+pub fn vault_payload(chain_id: u64, vault: &[u8; 20], to: &[u8; 20], amount: u128, nonce: u64) -> Word {
+    let mut bytes = vec![0u8; 160];
+    bytes[24..32].copy_from_slice(&chain_id.to_be_bytes());
+    bytes[44..64].copy_from_slice(vault);
+    bytes[76..96].copy_from_slice(to);
+    bytes[112..128].copy_from_slice(&amount.to_be_bytes());
+    bytes[152..160].copy_from_slice(&nonce.to_be_bytes());
+    keccak256::hash(&bytes)
+}
+
+/// A proof that the lock of `secret` directs `payload`, plain or in zero knowledge: the fact `hash(lock, payload)`.
+pub fn lock_proof(secret: &Word, payload: &Word, zk: bool, plan: &Plan, report: &mut Report) -> FactProof {
+    let fact = keccak256::hash_pair(&lock_of(secret), payload);
+    let scalars = |word: &Word| verifier::Digest(*word).halves();
+    let at = Instant::now();
+    let proof = if zk {
+        let mut witness = lock().fact_head();
+        let cells = |word: &Word| -> Vec<_> {
+            <[verifier::E; 2]>::from(scalars(word)).into_iter().map(lean_vm_core::cpu::from_scalar).collect()
+        };
+        witness.push(("lock_secret".to_string(), vec![cells(secret)]));
+        witness.push(("lock_payload".to_string(), vec![cells(payload)]));
+        let made = FactProof { program: lock().id(), fact, zk: true, proof: Vec::new() };
+        let mut rng = rand::rng();
+        let (proof, _) =
+            lean_vm_core::cpu::prove_zk(lock().program(), &witness, made.public_input_scalars(), plan.inner_rate, &mut rng)
+                .expect("the lock proves in zero knowledge");
+        FactProof { proof, ..made }
+    } else {
+        let own: hub::Witness = vec![
+            ("lock_secret".to_string(), vec![<[verifier::E; 2]>::from(scalars(secret)).to_vec()]),
+            ("lock_payload".to_string(), vec![<[verifier::E; 2]>::from(scalars(payload)).to_vec()]),
+        ];
+        lock().prove_fact::<StableProver>(fact, own, plan.inner_rate).expect("the lock proves").0
+    };
+    report.add(if zk { "zk fact proof" } else { "fact proof" }, 0, proof.proof.len(), at);
+    assert!(proof.verify(lock()), "the lock's proof verifies");
+    proof
 }
 
 /// How a span is cut and proven.
@@ -71,7 +127,7 @@ impl Report {
     /// A line a kind of proof, for a reader.
     pub fn lines(&self) -> String {
         let mut out = String::new();
-        for kind in ["leaf", "lift", "zk leaf", "zk lift", "chain", "bundle", "root"] {
+        for kind in ["leaf", "lift", "zk leaf", "zk lift", "fact", "chain", "bundle", "root"] {
             let of: Vec<_> = self.proofs.iter().filter(|proof| proof.0 == kind).collect();
             if of.is_empty() {
                 continue;
@@ -183,19 +239,145 @@ pub fn brainfuck_span(machine: &mut Machine, steps: u64, domain: &Word, plan: &P
     chain_down(level, plan, report, &mut |_| ())
 }
 
-/// The root over `nodes`, one a machine's span, in the order a settlement lists them.
+/// The root over `nodes`, one a machine's span, in the order a settlement lists them: [`root_of`] the canonical tree
+/// over them ([`canonical`]), which up to [`hub::MAX_RECURSIONS`] machines is one bundle of them all.
 ///
-/// The spans are bundled, and the root is a bundle of that one bundle. A root of one child is one shape of proof
-/// however many machines are settled, so what the chain verifies costs the same for one machine as for sixteen:
-/// the machines are a level down, where only the prover pays.
+/// The root is a bundle of the tree's one node. A root of one child is one shape of proof however many machines are
+/// settled, so what the chain verifies costs the same for one machine as for a hundred: the machines are levels
+/// down, where only the prover pays.
 pub fn root(nodes: &[NodeProof], plan: &Plan, report: &mut Report) -> RootProof {
+    let leaves: Vec<Tree> = nodes.iter().cloned().map(Tree::Step).collect();
+    root_of(&canonical_tree(leaves), plan, report)
+}
+
+/// A settlement's tree as its prover holds it: steps and facts at the leaves, lists above them. A list may carry the
+/// proof someone already made of it, which is used as it is: how two bundles made apart are settled together.
+#[derive(Clone, Debug)]
+pub enum Tree {
+    /// A node of one machine's span: the settlement lists its step.
+    Step(NodeProof),
+    /// A fact node: the settlement lists its fact.
+    Fact(NodeProof),
+    /// A bundle of the subtrees, in order, at most [`hub::MAX_RECURSIONS`]; proven if `None`.
+    List(Vec<Tree>, Option<NodeProof>),
+}
+
+/// The bytes of a settlement's shape (`Hub.tree`): a step, a fact, and a list of `n` as `n + 1`.
+pub const SHAPE_STEP: u8 = 0;
+pub const SHAPE_FACT: u8 = 1;
+pub const SHAPE_LIST: u8 = 2;
+
+impl Tree {
+    /// The shape `Hub.settleTree` takes: the tree after its leaves, a byte a node.
+    pub fn shape(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        self.write_shape(&mut out);
+        out
+    }
+
+    fn write_shape(&self, out: &mut Vec<u8>) {
+        match self {
+            Tree::Step(_) => out.push(SHAPE_STEP),
+            Tree::Fact(_) => out.push(SHAPE_FACT),
+            Tree::List(children, _) => {
+                assert!((1..=hub::MAX_RECURSIONS).contains(&children.len()), "a list of one to sixteen");
+                children.iter().for_each(|child| child.write_shape(out));
+                out.push(SHAPE_LIST + children.len() as u8 - 1);
+            }
+        }
+    }
+
+    /// The facts at the leaves, in order: what `Hub.settleTree` is given beside the steps.
+    pub fn facts(&self) -> Vec<(Word, Word)> {
+        match self {
+            Tree::Step(_) => Vec::new(),
+            Tree::Fact(node) => match &node.claim {
+                Claim::Fact { program, fact } => vec![(*program, *fact)],
+                _ => panic!("a fact node claims a fact"),
+            },
+            Tree::List(children, _) => children.iter().flat_map(Tree::facts).collect(),
+        }
+    }
+
+    /// The steps' nodes at the leaves, in order.
+    pub fn steps(&self) -> Vec<&NodeProof> {
+        match self {
+            Tree::Step(node) => vec![node],
+            Tree::Fact(_) => Vec::new(),
+            Tree::List(children, _) => children.iter().flat_map(Tree::steps).collect(),
+        }
+    }
+
+    /// The tree's one node: each list without a proof is bundled, from the leaves up.
+    pub fn prove(&self, plan: &Plan, report: &mut Report) -> NodeProof {
+        match self {
+            Tree::Step(node) | Tree::Fact(node) => node.clone(),
+            Tree::List(_, Some(node)) => node.clone(),
+            Tree::List(children, None) => {
+                let nodes: Vec<NodeProof> = children.iter().map(|child| child.prove(plan, report)).collect();
+                let at = Instant::now();
+                let (bundle, stats) =
+                    hub::prove_bundle::<StableProver>(&nodes, plan.inner_rate).expect("the subtrees bundle");
+                report.add("bundle", stats.cycles, bundle.proof.len(), at);
+                bundle
+            }
+        }
+    }
+
+    /// This tree with each list proven: what one prover hands another to settle beside its own.
+    pub fn proven(self, plan: &Plan, report: &mut Report) -> Tree {
+        match self {
+            Tree::List(children, None) => {
+                let children: Vec<Tree> = children.into_iter().map(|child| child.proven(plan, report)).collect();
+                let node = Tree::List(children.clone(), None).prove(plan, report);
+                Tree::List(children, Some(node))
+            }
+            other => other,
+        }
+    }
+}
+
+/// The canonical tree over `leaves` (`Hub.canonical`): the leaves in lists of [`hub::MAX_RECURSIONS`], the last list
+/// shorter, and those lists in lists the same way, until one is left.
+pub fn canonical_tree(leaves: Vec<Tree>) -> Tree {
+    assert!(!leaves.is_empty(), "a tree has a leaf");
+    let fanout = hub::MAX_RECURSIONS;
+    let mut span = fanout;
+    while span < leaves.len() {
+        span *= fanout;
+    }
+    fn build(mut leaves: Vec<Tree>, span: usize, fanout: usize) -> Tree {
+        if span == fanout {
+            return Tree::List(leaves, None);
+        }
+        let below = span / fanout;
+        let mut children = Vec::new();
+        while !leaves.is_empty() {
+            let rest = leaves.split_off(below.min(leaves.len()));
+            children.push(build(leaves, below, fanout));
+            leaves = rest;
+        }
+        Tree::List(children, None)
+    }
+    build(leaves, span, fanout)
+}
+
+/// The root over `tree`: the tree's node, then a bundle of that one node.
+pub fn root_of(tree: &Tree, plan: &Plan, report: &mut Report) -> RootProof {
+    let top = tree.prove(plan, report);
     let at = Instant::now();
-    let (bundle, stats) = hub::prove_bundle::<StableProver>(nodes, plan.inner_rate).expect("the spans bundle");
-    report.add("bundle", stats.cycles, bundle.proof.len(), at);
-    let at = Instant::now();
-    let (root, stats) = hub::prove_root_bundle(&[bundle], plan.root_rate, plan.program_rate).expect("the root proves");
+    let (root, stats) = hub::prove_root_bundle(&[top], plan.root_rate, plan.program_rate).expect("the root proves");
     report.add("root", stats.cycles, root.proof.len(), at);
     root
+}
+
+/// A fact node over `proof`, a proof of the fact program `app`.
+pub fn fact_node(app: &App, proof: &FactProof, plan: &Plan, report: &mut Report) -> Result<NodeProof, String> {
+    let at = Instant::now();
+    let (node, stats) =
+        hub::prove_fact::<StableProver>(app, proof, plan.inner_rate).map_err(|error| format!("{error:?}"))?;
+    report.add("fact", stats.cycles, node.proof.len(), at);
+    Ok(node)
 }
 
 /// Run the coins `ledger` over `messages` (each its two streams) and prove the span as one node for `domain`:
@@ -273,7 +455,7 @@ pub struct Step {
 pub fn step(machine: u64, node: &NodeProof, from: replica::run::Point, entries: &[(replica::run::Entry, Word)]) -> Step {
     let ends = match &node.claim {
         Claim::One { ends, .. } => *ends,
-        Claim::List(_) => panic!("a node of one machine"),
+        Claim::List(_) | Claim::Fact { .. } => panic!("a node of one machine"),
     };
     let (stages, reached) = replica::run::stages(machine, from, entries, STAGE_BYTES);
     assert_eq!(reached.accumulator, ends.inbox, "the run chains to the inbox the node consumes");
@@ -282,6 +464,48 @@ pub fn step(machine: u64, node: &NodeProof, from: replica::run::Point, entries: 
 
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// What the contract's scripts read beside a root's proof to land it: each machine's step, the facts, the tree's
+/// shape, the public input the hub must state for them, and the claim the root defers, each scalar a number. A root
+/// of steps alone in the canonical tree is [`landing_json`].
+pub fn landing_json_tree(root: &RootProof, steps: &[Step], facts: &[(Word, Word)], shape: &[u8]) -> String {
+    let base = landing_json(root, steps);
+    let words = |of: &dyn Fn(&(Word, Word)) -> Word| {
+        facts.iter().map(|fact| format!("\"0x{}\"", hex(&of(fact)))).collect::<Vec<_>>().join(", ")
+    };
+    let extra = format!(
+        "\"fact_programs\": [{}],\n\"facts\": [{}],\n\"shape\": \"0x{}\",\n",
+        words(&|fact| fact.0),
+        words(&|fact| fact.1),
+        hex(shape)
+    );
+    base.replacen("{\n", &format!("{{\n{extra}"), 1)
+}
+
+/// The canonical shape over `steps` steps (`Hub.canonical`).
+pub fn canonical(steps: usize) -> Vec<u8> {
+    canonical_tree((0..steps).map(|_| Tree::List(Vec::new(), None)).collect()).shape_unchecked()
+}
+
+impl Tree {
+    /// [`Tree::shape`] with an empty list read as a step: the shape of a tree whose leaves are placeholders.
+    fn shape_unchecked(&self) -> Vec<u8> {
+        let mut out = Vec::new();
+        fn walk(tree: &Tree, out: &mut Vec<u8>) {
+            match tree {
+                Tree::List(children, _) if children.is_empty() => out.push(SHAPE_STEP),
+                Tree::List(children, _) => {
+                    children.iter().for_each(|child| walk(child, out));
+                    out.push(SHAPE_LIST + children.len() as u8 - 1);
+                }
+                Tree::Step(_) => out.push(SHAPE_STEP),
+                Tree::Fact(_) => out.push(SHAPE_FACT),
+            }
+        }
+        walk(self, &mut out);
+        out
+    }
 }
 
 /// What the contract's scripts read beside a root's proof to land it: each machine's step, the public input the
@@ -323,4 +547,23 @@ pub fn settle_file(root: &RootProof) -> String {
     ]
     .join("\n")
         + "\n"
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The canonical shape is one list of the steps up to sixteen, and nests above it.
+    #[test]
+    fn the_canonical_shape() {
+        assert_eq!(canonical(1), vec![SHAPE_STEP, SHAPE_LIST]);
+        assert_eq!(canonical(3), vec![0, 0, 0, SHAPE_LIST + 2]);
+        let sixteen: Vec<u8> = [vec![0; 16], vec![SHAPE_LIST + 15]].concat();
+        assert_eq!(canonical(16), sixteen);
+        let seventeen: Vec<u8> = [vec![0; 16], vec![SHAPE_LIST + 15, 0, SHAPE_LIST, SHAPE_LIST + 1]].concat();
+        assert_eq!(canonical(17), seventeen);
+        let wide = canonical(257);
+        assert_eq!(wide.iter().filter(|&&b| b == SHAPE_STEP).count(), 257);
+        assert_eq!(&wide[wide.len() - 4..], &[0, SHAPE_LIST, SHAPE_LIST, SHAPE_LIST + 1]);
+    }
 }

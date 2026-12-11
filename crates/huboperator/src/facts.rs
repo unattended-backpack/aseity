@@ -1,0 +1,188 @@
+//! Facts: what fact programs' proofs make, stated by the hub for any contract to read (`Hub.settleTree`, `Hub.isFact`).
+//!
+//! An operator takes a fact as a fact node: a proof of the hub's own join, made by whoever holds the fact program's
+//! proof (`hub::prove_fact`), so the operator needs neither the program nor its proof, only the join it verifies
+//! every node against. A fact is about no machine and no history: any operator may settle any fact it holds, in any
+//! order, beside any machines, and two operators that hold the same fact settle the same thing. So facts are pooled
+//! as they come, passed between operators on a gossip topic of their own, and every pooled fact goes into the next
+//! settlement asked for, whatever machines it moves.
+
+use crate::{Shared, hex, lock, say, unhex};
+use hubsettle::{Claim, NodeProof, Word};
+
+/// The facts an operator pools, and settles in one root, at most.
+pub const MAX_FACTS: usize = 256;
+
+/// A fact node's bytes, at most: a node's proof is about 300 KB.
+pub const MAX_FACT_BYTES: usize = 2 * 1024 * 1024;
+
+/// A fact held for the next settlement: what it states, and the node that proves it.
+#[derive(Clone)]
+pub struct Held {
+    pub program: Word,
+    pub fact: Word,
+    pub node: NodeProof,
+}
+
+impl Held {
+    /// The fact's word (`Hub.factWord`): what names it here, on the network, and in a settlement's set.
+    pub fn word(&self) -> Word {
+        hub::word_fact(&self.program, &self.fact)
+    }
+}
+
+/// Where the pooled facts are kept, a file each, so a restart keeps them.
+fn folder(shared: &Shared) -> std::path::PathBuf {
+    shared.settings.data.join("facts")
+}
+
+pub fn path(shared: &Shared, word: &Word) -> std::path::PathBuf {
+    folder(shared).join(format!("{}.node", &hex(word)[2..]))
+}
+
+/// Why a fact was not taken.
+pub enum Refused {
+    /// It is no proof of a fact: whoever sent it sent something false, or no node at all.
+    Invalid(String),
+    /// It is a fact, but is not taken now: the pool is full.
+    Not(String),
+}
+
+impl Refused {
+    pub fn text(&self) -> &str {
+        match self {
+            Refused::Invalid(text) | Refused::Not(text) => text,
+        }
+    }
+}
+
+/// Take a fact node's bytes (`ws::node_bytes`) into the pool, after checking that it proves a fact under the join.
+/// Returns the fact's word and whether it is new here. A new fact is kept on disk and announced to the peers.
+pub fn take(shared: &Shared, bytes: &[u8]) -> Result<(Word, bool), Refused> {
+    if bytes.len() > MAX_FACT_BYTES {
+        return Err(Refused::Invalid("a fact node is at most 2 MiB".to_string()));
+    }
+    let node = crate::ws::node_of(bytes).ok_or_else(|| Refused::Invalid("these bytes are no node".to_string()))?;
+    let Claim::Fact { program, fact } = node.claim else {
+        return Err(Refused::Invalid("the node claims no fact".to_string()));
+    };
+    let held = Held { program, fact, node };
+    let word = held.word();
+    if lock(shared).facts.iter().any(|f| f.word() == word) {
+        return Ok((word, false));
+    }
+    // A node's own verification: the join's bytecode, and the claim it defers. A second or so, outside the lock.
+    if !held.node.verify() {
+        return Err(Refused::Invalid("the node does not prove its fact".to_string()));
+    }
+    {
+        let mut state = lock(shared);
+        if state.facts.iter().any(|f| f.word() == word) {
+            return Ok((word, false));
+        }
+        if state.facts.len() >= MAX_FACTS {
+            return Err(Refused::Not(format!("this operator holds {MAX_FACTS} facts already")));
+        }
+        state.facts.push(held);
+    }
+    let _ = std::fs::create_dir_all(folder(shared));
+    let _ = std::fs::write(path(shared, &word), bytes);
+    say(&format!("fact {} of program {} taken into the pool", hex(&word), hex(&program)));
+    if let Some(gossip) = &shared.gossip {
+        gossip.announce_fact(&word);
+    }
+    Ok((word, true))
+}
+
+/// The bytes of a pooled fact's node, as a peer is sent them.
+pub fn bytes_of(shared: &Shared, word: &Word) -> Option<Vec<u8>> {
+    std::fs::read(path(shared, word)).ok().filter(|bytes| bytes.len() <= MAX_FACT_BYTES)
+}
+
+/// Whether the pool holds the fact of `word`.
+pub fn holds(shared: &Shared, word: &Word) -> bool {
+    lock(shared).facts.iter().any(|f| f.word() == *word)
+}
+
+/// The words of the pooled facts.
+pub fn words(shared: &Shared) -> Vec<Word> {
+    lock(shared).facts.iter().map(Held::word).collect()
+}
+
+/// At start: the facts a previous run kept, each checked again.
+pub fn restore(shared: &Shared) {
+    let Ok(entries) = std::fs::read_dir(folder(shared)) else { return };
+    let mut taken = 0;
+    for entry in entries.flatten() {
+        let Ok(bytes) = std::fs::read(entry.path()) else { continue };
+        match take(shared, &bytes) {
+            Ok(_) => taken += 1,
+            Err(refused) => {
+                say(&format!("a kept fact {} was dropped: {}", entry.path().display(), refused.text()));
+                let _ = std::fs::remove_file(entry.path());
+            }
+        }
+    }
+    if taken > 0 {
+        say(&format!("{taken} kept facts taken back into the pool"));
+    }
+}
+
+/// The Merkle root a settlement keeps of its facts (`Hub.factRoot`): the facts' words, zeros up to the next power
+/// of two, each pair hashed a level at a time.
+pub fn root(stated: &[(Word, Word)]) -> Word {
+    let mut layer: Vec<Word> = stated.iter().map(|(program, fact)| hub::word_fact(program, fact)).collect();
+    layer.resize(layer.len().next_power_of_two().max(1), [0; 32]);
+    while layer.len() > 1 {
+        layer = layer.chunks(2).map(|pair| keccak256::hash_pair(&pair[0], &pair[1])).collect();
+    }
+    layer[0]
+}
+
+/// The words of the facts that `Hub.Stated` logs among `logs` name: `program` is the first indexed topic, and
+/// `fact` the data's first word.
+pub fn stated_in(logs: &[serde_json::Value]) -> Vec<Word> {
+    let topic = hex(&keccak256::hash(b"Stated(bytes32,bytes32,bytes32,uint256)"));
+    logs.iter()
+        .filter(|log| log["topics"][0].as_str().is_some_and(|t| t.eq_ignore_ascii_case(&topic)))
+        .filter_map(|log| {
+            let program = word_of(log["topics"][1].as_str()?)?;
+            let data = unhex(log["data"].as_str()?).ok()?;
+            let fact: Word = data.get(..32)?.try_into().ok()?;
+            Some(hub::word_fact(&program, &fact))
+        })
+        .collect()
+}
+
+/// Whether the hub has stated a settlement's facts: `Hub.factSets` of their root. No facts are stated already.
+pub fn stated_on_chain(rpc: &crate::chain::Rpc, hub: &str, stated: &[(Word, Word)]) -> bool {
+    if stated.is_empty() {
+        return true;
+    }
+    rpc.call_words(hub, "factSets(bytes32)", &[root(stated)])
+        .is_ok_and(|count| count.iter().any(|&byte| byte != 0))
+}
+
+/// A fact as a page or a peer names it: its word in hex.
+pub fn word_of(text: &str) -> Option<Word> {
+    unhex(text).ok()?.try_into().ok()
+}
+
+#[cfg(test)]
+mod tests {
+    /// The root of a set of facts is `Hub.factRoot`'s: one fact is its own; two are hashed as a pair.
+    #[test]
+    fn the_root_of_a_set_of_facts() {
+        let a = ([1; 32], [2; 32]);
+        let b = ([3; 32], [4; 32]);
+        assert_eq!(super::root(&[a]), hub::word_fact(&a.0, &a.1));
+        assert_eq!(
+            super::root(&[a, b]),
+            keccak256::hash_pair(&hub::word_fact(&a.0, &a.1), &hub::word_fact(&b.0, &b.1))
+        );
+        let c = ([5; 32], [6; 32]);
+        let left = keccak256::hash_pair(&hub::word_fact(&a.0, &a.1), &hub::word_fact(&b.0, &b.1));
+        let right = keccak256::hash_pair(&hub::word_fact(&c.0, &c.1), &[0; 32]);
+        assert_eq!(super::root(&[a, b, c]), keccak256::hash_pair(&left, &right));
+    }
+}

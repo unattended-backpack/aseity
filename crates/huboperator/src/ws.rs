@@ -21,7 +21,11 @@
 //!   operator to settle it: `Hub.post` is the path no operator can refuse.
 //! - `proof {machine, id}`: send that message's proof (`id` is `q<index>` for a queued message, or the message's
 //!   commitment).
-//! - `settle {}`: prove a root over every message not settled, and send it with its transactions.
+//! - `settle {}`: prove a root over every message not settled and every fact pooled, and send it with its
+//!   transactions.
+//! - `fact {node}`: a fact node (`node_bytes`, in hex), proven by whoever holds a fact program's proof
+//!   (`hub::prove_fact`). The operator checks it under the join, pools it, passes it to its peers, and states it in
+//!   the next settlement. It answers `fact {word, new}`, or an error.
 //! - `plan {id}`: send root `id` again, with the transactions still to send as the chain now stands.
 //!
 //! The operator sends no transaction and holds no key for this: the page's own account sends a root's
@@ -46,7 +50,7 @@ const PLANNER: &str = "0x000000000000000000000000000000000000dEaD";
 static CLIENTS: AtomicUsize = AtomicUsize::new(0);
 
 /// A node's bytes: what a page keeps of a message's proof, and could hand back to any operator.
-/// `hubnode1`, the kind of claim (1: one machine's span; 2: a list of words), the claim's words, the claim it
+/// `hubnode1`, the kind of claim (1: one machine's span; 2: a list of words; 3: a fact), the claim's words, the claim it
 /// defers on the hub's bytecode (a count of coordinates, each two 64-bit words, then the value), the length of
 /// the VM proof and the proof. Numbers are little-endian.
 pub fn node_bytes(node: &NodeProof) -> Vec<u8> {
@@ -64,6 +68,11 @@ pub fn node_bytes(node: &NodeProof) -> Vec<u8> {
             for word in words {
                 out.extend(word);
             }
+        }
+        hubsettle::Claim::Fact { program, fact } => {
+            out.push(3);
+            out.extend(program);
+            out.extend(fact);
         }
     }
     let point = node.defer_point();
@@ -96,6 +105,10 @@ pub fn node_of(bytes: &[u8]) -> Option<NodeProof> {
         2 => {
             let count = take(1)?[0] as usize;
             hubsettle::Claim::List((0..count).map(|_| take(32).map(word)).collect::<Option<_>>()?)
+        }
+        3 => {
+            let program = take(32).map(word)?;
+            hubsettle::Claim::Fact { program, fact: take(32).map(word)? }
         }
         _ => return None,
     };
@@ -269,6 +282,8 @@ fn plan(shared: &Shared, record: &Record) -> Result<String, String> {
     ));
     Ok(json!({
         "type": "root", "id": record.name, "steps": steps, "public_input": land["public_input"], "claim": land["claim"],
+        "facts": record.facts.iter().map(|(program, fact)| json!({ "program": hex(program), "fact": hex(fact) })).collect::<Vec<_>>(),
+        "shape": land["shape"],
         "proof": hex(&proof), "transactions": transactions, "stats": record.stats.json(),
     })
     .to_string())
@@ -322,17 +337,22 @@ fn replan(shared: &Shared, id: &str) -> Result<Arc<String>, String> {
     Ok(frame)
 }
 
-/// The watcher has read the chain: a root a page was given is settled once the hub holds its ends, and of no
-/// use once a machine has moved elsewhere.
+/// The watcher has read the chain: a root a page was given is settled once the hub holds its ends or states its
+/// facts, and of no use once its machines have moved elsewhere and it states no fact.
 pub fn settlement_seen(shared: &Shared) {
+    // Whether the hub states the root's facts is asked of the node, outside the lock.
+    let stated_facts = lock(shared).prepared.as_ref().map(|prepared| prepared.record.facts.clone()).unwrap_or_default();
+    let stated = !stated_facts.is_empty()
+        && crate::facts::stated_on_chain(&crate::chain::Rpc::new(&shared.settings.rpc), &shared.settings.hub, &stated_facts);
     let mut state = lock(shared);
     let Some(prepared) = &state.prepared else { return };
-    // A settlement applies the steps that still start where their machines stand: the root landed if any did.
+    // A settlement applies the steps that still start where their machines stand: the root landed if any did, or
+    // if the hub states its facts.
     let at = |m: &Move, after: bool| {
         state.replica.machines.get(m.machine as usize).is_some_and(|f| f.settled == if after { m.after } else { m.before })
     };
-    let landed = prepared.record.moves.iter().any(|m| at(m, true));
-    let applies = prepared.record.moves.iter().any(|m| at(m, false));
+    let landed = prepared.record.moves.iter().any(|m| at(m, true)) || (stated && prepared.record.facts == stated_facts);
+    let applies = prepared.record.moves.iter().any(|m| at(m, false)) || !prepared.record.facts.is_empty();
     if !landed && applies {
         return;
     }
@@ -340,7 +360,16 @@ pub fn settlement_seen(shared: &Shared) {
     state.prepared = None;
     let _ = std::fs::remove_file(shared.settings.data.join("landing.json"));
     if landed {
-        say(&format!("root {} was landed by a page's sender: {} machines settled", record.name, record.moves.len()));
+        say(&format!(
+            "root {} was landed by a page's sender: {} machines settled, {} facts stated",
+            record.name,
+            record.moves.len(),
+            record.facts.len()
+        ));
+        state.facts.retain(|f| !record.facts.contains(&(f.program, f.fact)));
+        for (program, fact) in &record.facts {
+            let _ = std::fs::remove_file(crate::facts::path(shared, &hub::word_fact(program, fact)));
+        }
         let mut finished = record.json();
         finished["finished"] = json!(now());
         state.landings.push(finished);
@@ -513,6 +542,20 @@ fn client(shared: &Arc<Shared>, stream: TcpStream) {
                         Err(message) if message.contains("under way") => wants_root = true,
                         Err(message) => out.push(error("settle", &message)),
                     },
+                    Some("fact") => {
+                        let node = body["node"].as_str().map(unhex).transpose().ok().flatten();
+                        match node {
+                            _ if submitted >= MAX_WAITING => out.push(error("fact", "this page has handed over enough")),
+                            Some(bytes) => match crate::facts::take(shared, &bytes) {
+                                Ok((word, new)) => {
+                                    submitted += 1;
+                                    out.push(Frame::Text(json!({ "type": "fact", "word": hex(&word), "new": new }).to_string()));
+                                }
+                                Err(refused) => out.push(error("fact", refused.text())),
+                            },
+                            None => out.push(error("fact", "a fact is its node's bytes, in hex")),
+                        }
+                    }
                     Some("plan") => match body["id"].as_str().ok_or("a root is named by its id".to_string()).and_then(|id| replan(shared, id)) {
                         Ok(frame) => out.push(Frame::Text(frame.to_string())),
                         Err(message) => out.push(error("plan", &message)),

@@ -27,6 +27,7 @@
 //! The keys are development keys and the page has no login: it listens on 127.0.0.1 only.
 
 mod chain;
+mod facts;
 mod gossip;
 mod ws;
 
@@ -44,8 +45,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// The machines one settlement moves, at most: `Hub.MAX_STEPS`.
-const MAX_STEPS: usize = 16;
+/// The machines one settlement moves, at most. The hub takes any number in a tree of bundles; what bounds one
+/// settlement is the gas of the call that settles it, about 55,000 a step (measured in forge), so 256 steps stay
+/// well under a transaction's 16,777,216.
+const MAX_STEPS: usize = 256;
 /// What the page may ask the chain through the operator.
 const READS: [&str; 6] =
     ["eth_chainId", "eth_blockNumber", "eth_getLogs", "eth_call", "eth_getTransactionReceipt", "eth_getBlockByNumber"];
@@ -168,6 +171,8 @@ struct Landing {
     stats: Stats,
     /// The root's name, once it is proven.
     id: Option<String>,
+    /// The facts it states, by word: every fact pooled when it was asked for.
+    facts: Vec<Word>,
 }
 
 /// One machine's step of a root on disk.
@@ -184,6 +189,8 @@ struct Move {
 struct Record {
     name: String,
     moves: Vec<Move>,
+    /// The facts the root states, each its program and its fact, in the order the root lists them.
+    facts: Vec<(Word, Word)>,
     start_block: u64,
     started: u64,
     stats: Stats,
@@ -202,6 +209,7 @@ impl Record {
             "moves": self.moves.iter().map(|m| json!({
                 "machine": m.machine, "before": hex(&m.before), "after": hex(&m.after), "target": m.target,
             })).collect::<Vec<_>>(),
+            "facts": self.facts.iter().map(|(program, fact)| json!({ "program": hex(program), "fact": hex(fact) })).collect::<Vec<_>>(),
         })
     }
 
@@ -218,9 +226,18 @@ impl Record {
                 })
             })
             .collect::<Option<Vec<_>>>()?;
+        // A record from before facts has none.
+        let facts = match value["facts"].as_array() {
+            None => Vec::new(),
+            Some(list) => list
+                .iter()
+                .map(|f| Some((unhex_word(f["program"].as_str()?).ok()?, unhex_word(f["fact"].as_str()?).ok()?)))
+                .collect::<Option<Vec<_>>>()?,
+        };
         Some(Self {
             name: value["name"].as_str()?.to_string(),
             moves,
+            facts,
             start_block: value["start_block"].as_u64()?,
             started: value["started"].as_u64()?,
             stats: Stats::of(&value["stats"]),
@@ -261,6 +278,8 @@ struct State {
     pool: Vec<Pending>,
     /// Whether the pool a previous run kept has been taken back: until then, the file is not written over.
     restored: bool,
+    /// Facts handed to this operator or heard from its peers, each proven by a node, for the next settlement.
+    facts: Vec<facts::Held>,
 }
 
 /// A message in the pool: its machine, the message, when it came, and how many of the run's messages were settled
@@ -328,6 +347,18 @@ fn sync(shared: &Shared, rpc: &Rpc) -> Result<(), String> {
         let settlements = state.replica.settlements.len();
         for log in &logs {
             state.replica.take_rpc_log(log)?;
+        }
+        // Facts the hub stated, by whichever operator: they leave the pool.
+        let stated = facts::stated_in(&logs);
+        if !stated.is_empty() {
+            let before = state.facts.len();
+            state.facts.retain(|f| !stated.contains(&f.word()));
+            if state.facts.len() < before {
+                say(&format!("{} pooled facts stated by the hub leave the pool", before - state.facts.len()));
+            }
+            for word in &stated {
+                let _ = std::fs::remove_file(facts::path(shared, word));
+            }
         }
         // A settlement moved these machines: what their runs carried past it, never posted, goes back to the pool,
         // to be ordered again from where each now stands, as every other operator orders it.
@@ -428,6 +459,7 @@ fn watch(shared: Arc<Shared>) {
                 if first {
                     first = false;
                     restore_pool(&shared);
+                    facts::restore(&shared);
                     pick_up(&shared, &rpc);
                 }
                 keep_pool(&shared);
@@ -1141,9 +1173,12 @@ fn close(shared: &Arc<Shared>, provers: &mut [Option<Prover>]) -> bool {
     let mut ready = Vec::new();
     // Each machine's run, from where it settled to where the landing settles it.
     let mut runs: Vec<(replica::run::Point, Vec<(replica::run::Entry, Word)>)> = Vec::new();
+    // The facts the landing states: those of its words still pooled.
+    let fact_nodes: Vec<facts::Held>;
     {
         let state = lock(shared);
         let Some(landing) = state.landing.as_ref().filter(|landing| landing.stage == Stage::Leaves) else { return false };
+        fact_nodes = state.facts.iter().filter(|f| landing.facts.contains(&f.word())).cloned().collect();
         for (machine, target) in &landing.steps {
             let followed = &state.replica.machines[*machine as usize];
             if followed.position.is_some_and(|position| position >= *target) {
@@ -1169,7 +1204,7 @@ fn close(shared: &Arc<Shared>, provers: &mut [Option<Prover>]) -> bool {
             }
         }
     }
-    if ready.is_empty() {
+    if ready.is_empty() && fact_nodes.is_empty() {
         fail(shared, "every machine of the batch was settled by someone else first".to_string());
         return true;
     }
@@ -1206,12 +1241,20 @@ fn close(shared: &Arc<Shared>, provers: &mut [Option<Prover>]) -> bool {
             spans.push(span);
         }
         if let Some(landing) = &mut lock(shared).landing {
-            landing.note = format!("the root over {} machines", spans.len());
+            landing.note = format!("the root over {} machines and {} facts", spans.len(), fact_nodes.len());
         }
-        let root = hubsettle::root(&spans, plan, &mut report);
-        (root, steps)
+        // The machines' spans, then the facts, in the canonical tree: any shape would do, and this one needs no
+        // more bundles than the leaves ask for.
+        let leaves: Vec<hubsettle::Tree> = spans
+            .into_iter()
+            .map(hubsettle::Tree::Step)
+            .chain(fact_nodes.iter().map(|f| hubsettle::Tree::Fact(f.node.clone())))
+            .collect();
+        let tree = hubsettle::canonical_tree(leaves);
+        let root = hubsettle::root_of(&tree, plan, &mut report);
+        (root, steps, tree.facts(), tree.shape())
     }));
-    let Ok((root, steps)) = proven else {
+    let Ok((root, steps, stated, shape)) = proven else {
         fail(shared, "a proof of the settlement did not come: see the operator's log".to_string());
         return true;
     };
@@ -1223,7 +1266,9 @@ fn close(shared: &Arc<Shared>, provers: &mut [Option<Prover>]) -> bool {
     let roots = settings.data.join("roots");
     let written = std::fs::create_dir_all(&roots)
         .and_then(|()| std::fs::write(roots.join(format!("{name}.proof")), &root.proof))
-        .and_then(|()| std::fs::write(roots.join(format!("{name}.land.json")), hubsettle::landing_json(&root, &steps)));
+        .and_then(|()| {
+            std::fs::write(roots.join(format!("{name}.land.json")), hubsettle::landing_json_tree(&root, &steps, &stated, &shape))
+        });
     if let Err(error) = written {
         fail(shared, format!("the root could not be written: {error}"));
         return true;
@@ -1254,14 +1299,16 @@ fn close(shared: &Arc<Shared>, provers: &mut [Option<Prover>]) -> bool {
                     target: *target,
                 })
                 .collect(),
+            facts: stated,
             start_block: head,
             started: landing.started,
             stats: landing.stats.clone(),
         }
     };
     say(&format!(
-        "root proven over {} machines: {} leaves, {} joins, root {} cycles, {} bytes, {:.1} s",
+        "root proven over {} machines and {} facts: {} leaves, {} joins, root {} cycles, {} bytes, {:.1} s",
         record.moves.len(),
+        record.facts.len(),
         record.stats.leaves,
         record.stats.joins,
         record.stats.root_cycles,
@@ -1299,13 +1346,18 @@ fn held_by_hub(rpc: &Rpc, hub: &str, machine: u64) -> Result<Word, String> {
     words.get(32..64).and_then(|word| word.try_into().ok()).ok_or_else(|| "the hub returned no machine".to_string())
 }
 
+/// Whether every machine of a root stands where it starts (`after` false) or where it ends (`after` true); and,
+/// ended, whether the hub has stated the root's facts.
 fn hub_stands(rpc: &Rpc, hub: &str, record: &Record, after: bool) -> bool {
     record.moves.iter().all(|m| held_by_hub(rpc, hub, m.machine).ok() == Some(if after { m.after } else { m.before }))
+        && (!after || facts::stated_on_chain(rpc, hub, &record.facts))
 }
 
-/// Whether some step of a root still starts where its machine stands: the hub would apply that one.
+/// Whether the hub would take a root: some step still starts where its machine stands, or its facts are not
+/// stated yet. A root of facts is never stale: a fact holds whatever the machines did.
 fn hub_applies(rpc: &Rpc, hub: &str, record: &Record) -> bool {
     record.moves.iter().any(|m| held_by_hub(rpc, hub, m.machine).ok() == Some(m.before))
+        || !facts::stated_on_chain(rpc, hub, &record.facts)
 }
 
 fn resumed(record: &Record, note: &str) -> Landing {
@@ -1321,6 +1373,7 @@ fn resumed(record: &Record, note: &str) -> Landing {
         resumed: true,
         stats: record.stats.clone(),
         id: Some(record.name.clone()),
+        facts: record.facts.iter().map(|(program, fact)| hub::word_fact(program, fact)).collect(),
     }
 }
 
@@ -1430,6 +1483,7 @@ fn state_json(shared: &Shared) -> Value {
         "alarm": state.alarm,
         "prover": { "busy": state.busy, "halted": state.progress.iter().any(|p| p.broken.is_some()) },
         "landing": landing,
+        "facts": state.facts.iter().map(|f| json!({ "word": hex(&f.word()), "program": hex(&f.program), "fact": hex(&f.fact) })).collect::<Vec<_>>(),
         "gossip": gossip,
         "network": shared.gossip.as_ref().map(gossip::Gossip::summary),
         "hub": hub,
@@ -1459,11 +1513,16 @@ fn ask(shared: &Arc<Shared>) -> Result<Value, String> {
         .filter_map(|followed| Some((followed.index, followed.tip()?)))
         .take(MAX_STEPS)
         .collect();
+    // Every fact pooled: facts depend on nothing, so each settlement states all it holds.
+    let pooled: Vec<Word> = state.facts.iter().map(facts::Held::word).collect();
     // A root over the same machines, each settled no further than its run's tip: the runs grow between seals,
-    // and a root proven over less of them still lands, the rest settling with the next.
+    // and a root proven over less of them still lands, the rest settling with the next. It must state every fact
+    // pooled now.
     let covers = |record: &Record| {
+        let stated: Vec<Word> = record.facts.iter().map(|(program, fact)| hub::word_fact(program, fact)).collect();
         record.moves.len() == steps.len()
             && record.moves.iter().zip(&steps).all(|(m, (machine, tip))| m.machine == *machine && m.target <= *tip)
+            && pooled.iter().all(|word| stated.contains(word))
     };
     let stands = |record: &Record| {
         record.moves.iter().all(|m| state.replica.machines.get(m.machine as usize).is_some_and(|f| f.settled == m.before))
@@ -1482,12 +1541,12 @@ fn ask(shared: &Arc<Shared>) -> Result<Value, String> {
         std::thread::spawn(move || ws::prepare(shared, record));
         return Ok(json!({ "resumed": true }));
     }
-    if steps.is_empty() {
-        return Err("nothing to settle: every message posted is settled".to_string());
+    if steps.is_empty() && pooled.is_empty() {
+        return Err("nothing to settle: every message posted is settled, and no fact is pooled".to_string());
     }
     let messages: u64 = steps.iter().map(|s| state.replica.machines[s.0 as usize].unsettled()).sum();
     let stats = Stats { machines: steps.len() as u64, messages, ..Stats::default() };
-    say(&format!("asked to settle {messages} messages of {} machines", steps.len()));
+    say(&format!("asked to settle {messages} messages of {} machines, and {} facts", steps.len(), pooled.len()));
     state.prepared = None;
     state.landing = Some(Landing {
         stage: Stage::Leaves,
@@ -1501,8 +1560,9 @@ fn ask(shared: &Arc<Shared>) -> Result<Value, String> {
         resumed: false,
         stats,
         id: None,
+        facts: pooled.clone(),
     });
-    Ok(json!({ "machines": steps.iter().map(|s| s.0).collect::<Vec<_>>(), "messages": messages }))
+    Ok(json!({ "machines": steps.iter().map(|s| s.0).collect::<Vec<_>>(), "messages": messages, "facts": pooled.len() }))
 }
 
 /// Take the pool into the runs: each machine's after the queued messages its run holds, sorted by
@@ -2161,6 +2221,7 @@ fn main() {
         prepared: None,
         pool: Vec::new(),
         restored: false,
+        facts: Vec::new(),
     };
     let shared = Arc::new(Shared {
         settings,
