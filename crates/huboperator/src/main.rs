@@ -46,9 +46,10 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 /// The machines one settlement moves, at most. The hub takes any number in a tree of bundles; what bounds one
-/// settlement is the gas of the call that settles it, about 55,000 a step (measured in forge), so 256 steps stay
-/// well under a transaction's 16,777,216.
-const MAX_STEPS: usize = 256;
+/// settlement is the gas of the call that settles it: about 65,000 a step, calldata included (1,135,066 gas for 17
+/// steps and a fact on reth), so 128 steps take about 8.3M of a transaction's 16,777,216, with room for a full pool
+/// of facts and the sender's margin. Measured to 20 steps; the rest is extrapolated.
+const MAX_STEPS: usize = 128;
 /// What the page may ask the chain through the operator.
 const READS: [&str; 6] =
     ["eth_chainId", "eth_blockNumber", "eth_getLogs", "eth_call", "eth_getTransactionReceipt", "eth_getBlockByNumber"];

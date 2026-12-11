@@ -65,8 +65,10 @@ settles, and a caller of `settle` with more than 16 steps now gets a root that i
 `StepCount` now means a settlement with no step and no fact. I chose a free shape over the canonical tree alone so that
 roots proven apart (gap 1) can be joined without re-proving them: their shape is whatever they were.
 
-The width that is left is gas: about 55,000 a step in forge, so the operator caps a settlement at 256 machines
-(`MAX_STEPS` in `crates/huboperator/src/main.rs`), well under a transaction's 16,777,216. The verification of the root
+The width that is left is gas: about 65,000 a step with its calldata (1,135,066 gas for 17 machines and a fact on
+reth), so the operator caps a settlement at 128 machines (`MAX_STEPS` in `crates/huboperator/src/main.rs`), about 8.3M
+of a transaction's 16,777,216, with room for a full pool of facts and the sender's margin. The cap is extrapolated
+from settlements of up to 20 machines; landing one of 128 on the test chain would confirm it. The verification of the root
 is flat in the width: about 144M gas in 16 transactions for 20 machines and two facts, as for 4.
 
 ## D8. The hub keeps a settlement's facts as a Merkle root
@@ -93,7 +95,8 @@ move, and a root with facts and no machines is a settlement of its own. There is
 capped at 256 facts (`MAX_FACTS`), and a node is at most 2 MiB. A root that states facts is never stale: the operator,
 the landing script and the page all treat it as worth sending while its facts are not stated, even when every machine
 in it moved elsewhere. A fact the hub states, by whichever operator, leaves every pool: the watcher reads `Stated`
-logs.
+logs. A root with machines counts as landed by its machines alone: since every operator holds every fact, another
+may state a root's facts alone while its machines still wait, and that root must stay ready to send.
 
 What this leaves open, for Tim: who pays for a fact's settlement. Today the sender of the settlement does, as for
 messages. A fee lane is its own piece of work.

@@ -269,13 +269,19 @@ pub fn settlement_seen(shared: &Shared) {
         && crate::facts::stated_on_chain(&crate::chain::Rpc::new(&shared.settings.rpc), &shared.settings.hub, &stated_facts);
     let mut state = lock(shared);
     let Some(prepared) = &state.prepared else { return };
-    // A settlement applies the steps that still start where their machines stand: the root landed if any did, or
-    // if the hub states its facts.
+    // A settlement applies the steps that still start where their machines stand: a root of machines landed if any
+    // did. A root of facts alone landed once the hub states its facts. The facts of a root with machines tell
+    // nothing of it: every operator holds every fact, and another may have stated them alone.
     let at = |m: &Move, after: bool| {
         state.replica.machines.get(m.machine as usize).is_some_and(|f| f.settled == if after { m.after } else { m.before })
     };
-    let landed = prepared.record.moves.iter().any(|m| at(m, true)) || (stated && prepared.record.facts == stated_facts);
-    let applies = prepared.record.moves.iter().any(|m| at(m, false)) || !prepared.record.facts.is_empty();
+    let record = &prepared.record;
+    let landed = if record.moves.is_empty() {
+        stated && record.facts == stated_facts
+    } else {
+        record.moves.iter().any(|m| at(m, true))
+    };
+    let applies = record.moves.iter().any(|m| at(m, false)) || (!record.facts.is_empty() && !stated);
     if !landed && applies {
         return;
     }

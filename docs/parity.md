@@ -47,8 +47,9 @@ The join always nested: a bundle takes bundles. The sixteen were the contract's 
 a list of `b - 1`), rebuilds the root's word and settles it. `Hub.settle` keeps its call and uses the canonical tree,
 groups of sixteen nested (D7). The prover builds any tree (`hubsettle::Tree`), and reuses a subtree already proven.
 
-What bounds a settlement now is the gas of the settle call: about 55,000 a step, so the operator caps one at 256
-machines. The root's verification is flat in width: about 144M gas in 16 transactions for 20 machines and two facts,
+What bounds a settlement now is the gas of the settle call: about 65,000 a step with its calldata (1,135,066 gas for
+17 machines and a fact on reth), so the operator caps one at 128 machines, about 8.3M gas. That cap is extrapolated
+from settlements of up to 20 machines; none wider has been landed. The root's verification is flat in width: about 144M gas in 16 transactions for 20 machines and two facts,
 as for 4. Fixtures (`artifacts/parity`, `contracts/test/Parity.t.sol`, forge):
 
 | root | settle call | gas |
