@@ -156,6 +156,28 @@ abstract contract HubLander is
   }
 
   /**
+    The shape of a root's tree, from its `land.json`. A root written without
+    one (`hubsettle`'s session roots) is one list of its steps, which holds at
+    most `FANOUT`.
+
+    @param _json The root's `land.json`.
+    @param _steps How many steps the root has.
+
+    @return _shape The shape.
+  */
+  function shapeOf (
+    string memory _json,
+    uint256 _steps
+  ) internal view returns (bytes memory _shape) {
+    if (vm.keyExistsJson(_json, ".shape")) {
+      return vm.parseJsonBytes(_json, ".shape");
+    }
+    require(_steps >= 1 && _steps <= hub.FANOUT(), "a root with no shape lists one to sixteen steps");
+    _shape = new bytes(_steps + 1);
+    _shape[_steps] = bytes1(uint8(hub.SHAPE_LIST() + _steps - 1));
+  }
+
+  /**
     Part `k` of a root.
 
     @param _json The root's `land.json`.
@@ -209,7 +231,16 @@ abstract contract HubLander is
     string memory _json,
     Move[] memory _steps,
     Fact[] memory _facts
-  ) internal pure returns (Part[] memory _parts) {
+  ) internal view returns (Part[] memory _parts) {
+    if (!vm.keyExistsJson(_json, ".part_count")) {
+      // A root written without its parts is one part, the whole tree.
+      _parts = new Part[](1);
+      _parts[0] = Part({
+        steps: _steps, facts: _facts, shape: shapeOf(_json, _steps.length),
+        levels: new Level[](0)
+      });
+      return _parts;
+    }
     _parts = new Part[](vm.parseJsonUint(_json, ".part_count"));
     for (uint256 k = 0; k < _parts.length; ++k) {
       _parts[k] = partOf(_json, _steps, _facts, k);
@@ -269,10 +300,10 @@ abstract contract HubLander is
   ) internal returns (uint256 _countOutput) {
     Move[] memory _steps = moves(_json);
     Fact[] memory _facts = factsOf(_json);
-    bytes memory _shape = vm.parseJsonBytes(_json, ".shape");
+    bytes memory _shape = shapeOf(_json, _steps.length);
     uint256[] memory _claim = vm.parseJsonUintArray(_json, ".claim");
     Part[] memory _parts = partsOf(_json, _steps, _facts);
-    bytes32 _top = vm.parseJsonBytes32(_json, ".top");
+    bytes32 _top = hub.tree(_steps, _facts, _shape);
     /*
       A tree of one part settles by one call. A wider one lands, unless it has,
       and then each part the hub would still take applies.
@@ -332,11 +363,15 @@ abstract contract HubLander is
     bytes memory _proof = vm.readFileBinary(string.concat(_path, ".proof"));
     Move[] memory _steps = moves(_json);
     Fact[] memory _facts = factsOf(_json);
-    bytes memory _shape = vm.parseJsonBytes(_json, ".shape");
+    bytes memory _shape = shapeOf(_json, _steps.length);
     uint256[] memory _claim = vm.parseJsonUintArray(_json, ".claim");
     Part[] memory _parts = partsOf(_json, _steps, _facts);
-    bytes32 _top = vm.parseJsonBytes32(_json, ".top");
-    require(hub.tree(_steps, _facts, _shape) == _top, "the tree has another top");
+    bytes32 _top = hub.tree(_steps, _facts, _shape);
+    require(
+      !vm.keyExistsJson(_json, ".top") ||
+        vm.parseJsonBytes32(_json, ".top") == _top,
+      "the tree has another top"
+    );
 
     /*
       A root every part of which is settled is left alone, and one no part of

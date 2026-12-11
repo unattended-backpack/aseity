@@ -277,17 +277,16 @@ pub fn settlement_seen(shared: &Shared) {
     let mut state = lock(shared);
     let Some(prepared) = &state.prepared else { return };
     // A settlement applies the steps that still start where their machines stand: a root of machines landed if any
-    // did. A root of facts alone landed once the hub states its facts. The facts of a root with machines tell
-    // nothing of it: every operator holds every fact, and another may have stated them alone.
+    // did, and a root of facts once the hub states them. A root with both needs both: applied in parts, its facts
+    // come in its last part (the tree lists them last), so a root whose first part moved machines is still to be
+    // sent, and its facts kept, until they are stated. Stated alone by another operator, they do not hold the root
+    // back: its machines then decide.
     let at = |m: &Move, after: bool| {
         state.replica.machines.get(m.machine as usize).is_some_and(|f| f.settled == if after { m.after } else { m.before })
     };
     let record = &prepared.record;
-    let landed = if record.moves.is_empty() {
-        stated && record.facts == stated_facts
-    } else {
-        record.moves.iter().any(|m| at(m, true))
-    };
+    let facts_done = record.facts.is_empty() || (stated && record.facts == stated_facts);
+    let landed = (record.moves.is_empty() || record.moves.iter().any(|m| at(m, true))) && facts_done;
     let applies = record.moves.iter().any(|m| at(m, false)) || (!record.facts.is_empty() && !stated);
     if !landed && applies {
         return;

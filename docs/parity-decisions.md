@@ -219,10 +219,13 @@ The operator no longer caps a settlement (`MAX_STEPS` is gone), nor does the pag
 `hello` frame). The page allows a root up to `64 + 2 × steps + facts` transactions, where it allowed 64. The width of a
 settlement is now bounded by proving time alone, which grows by one bundle level per factor of 16.
 
-A trade I made in the operator: it counts a root landed once any of its machines moves (as before), so while a page is
-still sending the later parts, the operator may begin the next settlement over the machines those parts move. Both
-roots then start from the same place and whichever applies first wins; the other's steps are skipped. Requiring every
-part applied instead would leave a root with a skipped step "not landed" for good and block the next settlement.
+When the operator counts a root landed: once any of its machines moves (as before), and, if it states facts, once the
+hub states them. The tree lists facts last, so they come in the last part; a sender that stops after the first part
+leaves the root held, its facts pooled, and `plan {id}` names what is left (the end-to-end test stops after the first
+part to check it; the first version of this branch dropped the facts there, which a review caught before the report). A root of
+machines alone counts as landed once any machine moves, so if its sender stops part way, the machines of the parts not
+sent settle in the next root, from where they stand. Requiring every part applied instead would leave a root with a
+skipped step "not landed" for good and block the next settlement.
 
 Measured: forge, the `wide` fixture applied in two halves: `land` 42,723 gas, `applyPart` of ten machines and a fact
 599,627 gas. On reth (`make test-facts FACT_MACHINES=130`): a root of 130 machines and two facts was

@@ -52,7 +52,8 @@ takes at most 2^24 gas. A tree too wide for one transaction lands and then appli
 input depends only on its tree's top word, so `Hub.land(top, claim, link)` checks the verification and keeps the word;
 `Hub.applyPart(top, steps, facts, shape, levels)` then applies any run of neighbouring subtrees, with the lists that
 lead from it to the top. Each step applies or is skipped on its own, as it always did, so a tree applied in part is a
-tree some of whose steps were skipped, and parts need no order. The prover splits a tree into parts of at most 8M gas
+tree some of whose steps were skipped, and parts apply in any order (save for a machine listed twice in one root, which
+the operator never does). The prover splits a tree into parts of at most 8M gas
 by its estimate (`Tree::parts`): up to 112 machines a part in the canonical tree. Nothing on L1 bounds a settlement's
 width; the operator no longer caps it.
 

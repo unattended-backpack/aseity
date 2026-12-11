@@ -56,6 +56,11 @@ class Operator {
   }
   say(frame) { this.ws.send(JSON.stringify(frame)); }
   async state() { return (await fetch(this.base + "/api/state")).json(); }
+  async plan(id) {
+    const mark = this.frames.length;
+    this.say({ type: "plan", id });
+    return this.next("the root again", (f) => this.frames.indexOf(f) >= mark && ((f.type === "root" && f.id === id) || (f.type === "error" && f.about === "plan")), 600);
+  }
   async path(program, fact) {
     const mark = this.frames.length;
     this.say({ type: "path", program, fact });
@@ -100,7 +105,7 @@ class Operator {
       const receipt = await rpc("eth_getTransactionReceipt", [hash]);
       if (receipt) {
         if (receipt.status !== "0x1") throw new Error(`transaction ${hash} reverted`);
-        return { hash, gas: Number(receipt.gasUsed) };
+        return { hash, gas: Number(receipt.gasUsed), data: tx.data };
       }
       await sleep(250);
     }
@@ -189,7 +194,19 @@ class Operator {
   const wide = await A.settle();
   check(wide.steps.length === machines.length && wide.facts.length === 2, `A's root moves ${wide.steps.length} machines and states ${wide.facts.length} facts`);
   const receipts = [];
-  for (const tx of wide.transactions) receipts.push(await sendTx(tx));
+  // A sender that stops after the first part: the operator keeps the root and its facts, and names what is left.
+  const firstPart = wide.transactions.findIndex((tx) => tx.data.startsWith(APPLY_PART));
+  const stop = firstPart >= 0 && wide.transactions.slice(firstPart + 1).some((tx) => tx.data.startsWith(APPLY_PART)) ? firstPart + 1 : wide.transactions.length;
+  for (const tx of wide.transactions.slice(0, stop)) receipts.push(await sendTx(tx));
+  if (stop < wide.transactions.length) {
+    await sleep(15000);
+    const kept = await pooled(A);
+    check(kept.includes(secondWord) && kept.includes(thirdWord), "after the first part alone, A still pools the root's facts");
+    const again = await A.plan(wide.id);
+    const left = again.type === "root" ? again.transactions : [];
+    check(left.length > 0 && left.every((tx) => tx.data.startsWith(APPLY_PART)), `and names what is left of the root: ${again.message ?? left.length + " parts"}`);
+    for (const tx of left) receipts.push(await sendTx(tx));
+  }
   const settled = await Promise.all(wide.steps.map(async (s) => (await held(s.machine)) === s.after));
   check(settled.every(Boolean), `the hub holds where every one of the ${settled.length} machines ends`);
   // The operator reads each fact's place off the chain: the two are one set of two, a path of one sibling each.
@@ -198,7 +215,7 @@ class Operator {
   check(call(cfg.hub, "isFact(bytes32,bytes32,bytes32,uint256,bytes32[])(bool)", program, second.fact, pathTo.root, String(pathTo.index), `[${pathTo.path.join(",")}]`) === "true", "the hub finds the fact by that path");
   const unknown = await A.path(program, "0x" + "ab".repeat(32));
   check(unknown.type === "error", `and names none for a fact never stated: ${unknown.message}`);
-  const calls = (selector) => wide.transactions.map((tx, k) => [tx, receipts[k]]).filter(([tx]) => tx.data.startsWith(selector));
+  const calls = (selector) => receipts.filter((r) => r.data.startsWith(selector)).map((r) => [r, r]);
   const [lands, parts, whole] = [calls(LAND), calls(APPLY_PART), calls(SETTLE_TREE)];
   if (parts.length) {
     check(lands.length === 1 && parts.length > 1 && !whole.length, `a root too wide for one transaction lands once and applies in ${parts.length} parts`);
