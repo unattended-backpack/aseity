@@ -137,3 +137,11 @@ alone). The hub is at `0xa513e6e4b8f2a923d98304ec87f64353c4d5c853` and the vault
 `0x2279B7A0a67DB372996a5FaB50D91eAA73d2eBe6`, both placed by `deployCodeTo` in `contracts/test/Parity.t.sol`. The
 join's program commitment changed (the fact node), so `artifacts/hub` was proven again and its `portgen` outputs
 regenerated.
+
+## D15. `make test-gossip` fails on `dev` as on this branch
+
+At the second race ("a settlement that lands while A is proving"), A's root is refused as stale: `FAIL A settle: stale:
+other settlements moved every machine first`. On 2026-12-11 it failed 2 of 2 runs on `dev` (`44476b0`) and 3 of 5 on
+`parity`, always there; every other check passed. The fault is older than this branch and I left it alone. My guess,
+not confirmed: A closes its root over the leaf C settled before it sees C's settlement, so the root starts where the
+hub no longer holds the machine. `make test-operator`, `make test-shielded-operator` and `make test-facts` pass on `parity`.
