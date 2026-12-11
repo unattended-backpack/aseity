@@ -23,6 +23,8 @@ pub const TAG_LIST: u64 = u64::from_le_bytes(*b"hub/list");
 /// A claim's proof's word, and a leaf's that names a claim (`guests/app_claim_main.py`).
 pub const TAG_PROOF: u64 = u64::from_le_bytes(*b"hub/prf\0");
 pub const TAG_CLAIM: u64 = u64::from_le_bytes(*b"hub/clm\0");
+/// A fact's word (`guests/app_fact_main.py`).
+pub const TAG_FACT: u64 = u64::from_le_bytes(*b"hub/fact");
 
 /// The span a proof covers: the configuration hash it starts from, the one it reaches, and the inbox accumulator the
 /// machine has consumed by then.
@@ -58,6 +60,12 @@ pub fn word_one(program: &Word, statement: &Word) -> Word {
 /// What a proof of `program` making `claim` publishes: `hash(app id | claim | TAG_PROOF)`.
 pub fn word_proof(program: &Word, claim: &Word) -> Word {
     tagged(program, claim, TAG_PROOF)
+}
+
+/// What a fact program `program` publishes when it states `fact`, and what a fact node claims:
+/// `hash(program id | fact | TAG_FACT)`.
+pub fn word_fact(program: &Word, fact: &Word) -> Word {
+    tagged(program, fact, TAG_FACT)
 }
 
 /// What a leaf whose span's word is `word` publishes when it names the claim whose proof's word is `proof`:

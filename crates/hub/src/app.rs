@@ -14,7 +14,7 @@ use super::cells::{cell_bytes, count};
 use super::error::AggregateError;
 use super::guest::{first_function, unified_guest, upstream_constants, upstream_replacements};
 use super::hints::Hints;
-use super::statement::{Ends, TAG_PROGRAM, Word, statement, word_claimed, word_one, word_proof};
+use super::statement::{Ends, TAG_PROGRAM, Word, statement, word_claimed, word_fact, word_one, word_proof};
 use super::{MAX_LOG_INV_RATE, MIN_LOG_INV_RATE, Witness};
 use fiat_shamir_prover::merkle::hash_to_scalars;
 use isa::{Program, Prover, Stats};
@@ -40,18 +40,41 @@ pub const MAX_PAGES: usize = 64;
 
 const APP_MAIN: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/guests/app_main.py"));
 const APP_CLAIM_MAIN: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/guests/app_claim_main.py"));
+const APP_FACT_MAIN: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/guests/app_fact_main.py"));
+/// A stand-in fact program for the hub's own tests: the fact is the hash of a secret with itself.
+pub const STUB_FACT: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/guests/stub_fact.py"));
 /// A stand-in app that advances a 32-byte value by one hash, for the hub's own tests.
 pub const STUB_LEAF: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/guests/stub_leaf.py"));
 /// The stand-in's twin whose leaves name a claim: the claim is the hash of a secret its proof is told, and the leaf
 /// advances the value to the claim.
 pub const STUB_CLAIM_LEAF: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/guests/stub_claim_leaf.py"));
 
-/// A program the hub lifts.
+/// The wrapper a program is compiled under, which fixes what it publishes and what its witness's head holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Wrapper {
+    /// `app_main.py`: a leaf of a machine.
+    Plain,
+    /// `app_claim_main.py`: a leaf that may name a claim, or the claim's proof; the head carries a mode.
+    Claims,
+    /// `app_fact_main.py`: a fact program, about no machine; the head is the id alone.
+    Fact,
+}
+
+impl Wrapper {
+    fn source(self) -> &'static str {
+        match self {
+            Wrapper::Plain => APP_MAIN,
+            Wrapper::Claims => APP_CLAIM_MAIN,
+            Wrapper::Fact => APP_FACT_MAIN,
+        }
+    }
+}
+
+/// A program the hub lifts, or states facts of.
 #[derive(Debug)]
 pub struct App {
     program: Program,
-    /// Whether the app is under `app_claim_main.py`: its leaves may name a claim, and its head carries a mode.
-    claims: bool,
+    wrapper: Wrapper,
     pages: usize,
     /// [`PAGE_SPAN`] cells a page.
     image: Vec<F128>,
@@ -100,6 +123,46 @@ impl ClaimProof {
     }
 }
 
+/// A proof of a fact program stating `fact`: plain ([`App::prove_fact`]) or zero-knowledge
+/// (`lean_vm_core::cpu::prove_zk`, after [`App::fact_head`]). Anyone who holds one can have the hub state the fact.
+#[derive(Clone, Debug)]
+pub struct FactProof {
+    pub program: Word,
+    pub fact: Word,
+    /// Whether the proof is zero-knowledge.
+    pub zk: bool,
+    pub proof: Vec<u8>,
+}
+
+impl FactProof {
+    /// The word the proof publishes, which a fact node claims.
+    pub fn word(&self) -> Word {
+        word_fact(&self.program, &self.fact)
+    }
+
+    /// The word as the prover takes it.
+    pub fn public_input_scalars(&self) -> [F128; 2] {
+        hash_to_scalars::<F128>(&self.word())
+    }
+
+    /// The 32 bytes the VM proof is verified against.
+    pub fn public_input(&self) -> [u8; 32] {
+        public_input_bytes(&self.public_input_scalars())
+    }
+
+    /// Whether this is a proof of the fact program `app` stating its fact, verified natively.
+    pub fn verify(&self, app: &App) -> bool {
+        if self.program != app.id() || app.wrapper != Wrapper::Fact {
+            return false;
+        }
+        if self.zk {
+            aggregation::zk_guest::zk_hints(app.program().bytecode(), &self.public_input(), &self.proof).is_ok()
+        } else {
+            verifier::verify_execution(app.program.bytecode(), &self.public_input(), &self.proof).is_ok()
+        }
+    }
+}
+
 /// `eq(point, i)` for every `i`, bit `j` of `i` against `point[j]`.
 fn eq_table(point: &[F128]) -> Vec<F128> {
     let mut table = vec![F128::ONE];
@@ -114,8 +177,29 @@ impl App {
     /// Compile an app from zkDSL that defines `app_leaf(out, dom_0, dom_1)`: the leaf, under the wrapper that publishes its
     /// statement beside the app's id, padded to the hub's bytecode size.
     pub fn new(leaf: &str) -> Result<Self, AggregateError> {
+        Self::compile_plain(Wrapper::Plain, leaf)
+    }
+
+    /// Compile a fact program from zkDSL that defines `app_fact(out)`, which writes the fact, two cells: under the
+    /// wrapper that publishes it beside the program's id (`guests/app_fact_main.py`), padded to the hub's bytecode
+    /// size.
+    pub fn fact(source: &str) -> Result<Self, AggregateError> {
+        Self::compile_plain(Wrapper::Fact, source)
+    }
+
+    /// [`Self::fact`] for a program that uses upstream's guest library, as [`Self::with_upstream`] compiles a leaf.
+    pub fn fact_with_upstream(
+        library: &str,
+        source: &str,
+        overrides: &[(&str, &str)],
+    ) -> Result<Self, AggregateError> {
+        Self::compile_upstream(Wrapper::Fact, library, source, overrides)
+    }
+
+    fn compile_plain(wrapper: Wrapper, leaf: &str) -> Result<Self, AggregateError> {
+        let main = wrapper.source();
         let (leaf_constants, leaf_functions) = leaf.split_at(first_function(leaf));
-        let (main_constants, main_functions) = APP_MAIN.split_at(first_function(APP_MAIN));
+        let (main_constants, main_functions) = main.split_at(first_function(main));
         let source = format!("{leaf_constants}\n{main_constants}\n{leaf_functions}\n\n{main_functions}");
         let ast = parse(&source).map_err(|error| {
             tracing::debug!(%error, "the app does not parse");
@@ -126,7 +210,7 @@ impl App {
         if compiled.prog.len() != 1 << log_rows {
             return Err(AggregateError::InvalidInput("the app is larger than the hub's bytecode"));
         }
-        Self::of(Program::from(compiled))
+        Self::of_kind(Program::from(compiled), wrapper)
     }
 
     /// Compile an app that uses upstream's guest library: upstream's constants, then `library` (functions, as
@@ -134,7 +218,7 @@ impl App {
     /// same wrapper as [`App::new`]. The compiler lowers every function it is given, so the library is only what
     /// the leaf calls. `overrides` are placeholders to set otherwise than upstream's guest has them.
     pub fn with_upstream(library: &str, leaf: &str, overrides: &[(&str, &str)]) -> Result<Self, AggregateError> {
-        Self::compile_upstream(APP_MAIN, library, leaf, overrides)
+        Self::compile_upstream(Wrapper::Plain, library, leaf, overrides)
     }
 
     /// [`Self::with_upstream`] under the claim wrapper (`guests/app_claim_main.py`): `leaf` defines `app_leaf`, which
@@ -145,18 +229,18 @@ impl App {
         leaf: &str,
         overrides: &[(&str, &str)],
     ) -> Result<Self, AggregateError> {
-        Self::compile_upstream(APP_CLAIM_MAIN, library, leaf, overrides)
+        Self::compile_upstream(Wrapper::Claims, library, leaf, overrides)
     }
 
     fn compile_upstream(
-        wrapper: &str,
+        wrapper: Wrapper,
         library: &str,
         leaf: &str,
         overrides: &[(&str, &str)],
     ) -> Result<Self, AggregateError> {
-        let claims = std::ptr::eq(wrapper, APP_CLAIM_MAIN);
+        let main = wrapper.source();
         let (leaf_constants, leaf_functions) = leaf.split_at(first_function(leaf));
-        let (main_constants, main_functions) = wrapper.split_at(first_function(wrapper));
+        let (main_constants, main_functions) = main.split_at(first_function(main));
         let own: String = [leaf_constants, main_constants]
             .iter()
             .flat_map(|piece| piece.lines())
@@ -198,7 +282,7 @@ impl App {
         if compiled.prog.len() != 1 << log_rows {
             return Err(AggregateError::InvalidInput("the app is larger than the hub's bytecode"));
         }
-        Self::of_kind(Program::from(compiled), claims)
+        Self::of_kind(Program::from(compiled), wrapper)
     }
 
     /// The rows of the program that are not the compiler's padding, whether or not a lift can read that many.
@@ -212,10 +296,10 @@ impl App {
 
     /// The app a program of the hub's bytecode size is, under the plain wrapper.
     pub fn of(program: Program) -> Result<Self, AggregateError> {
-        Self::of_kind(program, false)
+        Self::of_kind(program, Wrapper::Plain)
     }
 
-    fn of_kind(program: Program, claims: bool) -> Result<Self, AggregateError> {
+    fn of_kind(program: Program, wrapper: Wrapper) -> Result<Self, AggregateError> {
         let stacked = program.stacked_bytecode();
         let rows = stacked.len() >> BUS_BITS;
         if rows != unified_guest().prog.len() {
@@ -243,7 +327,7 @@ impl App {
         let id = keccak256::hash(&bytes);
         Ok(Self {
             program,
-            claims,
+            wrapper,
             pages,
             image,
             id,
@@ -344,7 +428,10 @@ impl App {
         if !(MIN_LOG_INV_RATE..=MAX_LOG_INV_RATE).contains(&log_inv_rate) {
             return Err(AggregateError::InvalidInput("log_inv_rate out of range"));
         }
-        if claim.is_some() && !self.claims {
+        if self.wrapper == Wrapper::Fact {
+            return Err(AggregateError::InvalidInput("a fact program has no leaves"));
+        }
+        if claim.is_some() && self.wrapper != Wrapper::Claims {
             return Err(AggregateError::InvalidInput("only an app under the claim wrapper names a claim"));
         }
         let _proving = super::node::PROVING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -369,7 +456,7 @@ impl App {
     /// leaf, 1 for a claim's proof).
     fn head(&self, id: &Word, domain: &Word, mode: u64) -> Witness {
         let mut head: Vec<F128> = [hash_to_scalars::<F128>(id), hash_to_scalars::<F128>(domain)].concat();
-        if self.claims {
+        if self.wrapper == Wrapper::Claims {
             head.push(F128::new(mode, 0));
         }
         let mut hints = Hints::default();
@@ -381,9 +468,57 @@ impl App {
     /// the app's `app_proof` witness follows it. The proof is the claim's maker's to make
     /// (`lean_vm_core::cpu::prove_zk`), against [`ClaimProof::public_input_scalars`].
     pub fn claim_head(&self, domain: &Word) -> Vec<(String, Vec<Vec<F128>>)> {
-        assert!(self.claims, "only an app under the claim wrapper makes a claim");
+        assert!(self.wrapper == Wrapper::Claims, "only an app under the claim wrapper makes a claim");
         let head = [hash_to_scalars::<F128>(&self.id), hash_to_scalars::<F128>(domain)].concat();
         vec![("app_head".to_string(), vec![[head, vec![F128::ONE]].concat()])]
+    }
+
+    /// Whether this is a fact program (`app_fact_main.py`).
+    pub fn is_fact(&self) -> bool {
+        self.wrapper == Wrapper::Fact
+    }
+
+    /// The head of a fact program's witness: the program's id. What a zero-knowledge proof of a fact takes ahead of
+    /// the program's own `app_fact` streams (`lean_vm_core::cpu::prove_zk`, against
+    /// [`FactProof::public_input_scalars`]); [`Self::prove_fact`] makes a plain one.
+    pub fn fact_head(&self) -> Vec<(String, Vec<Vec<F128>>)> {
+        self.fact_head_as(&self.id)
+    }
+
+    /// [`Self::fact_head`] with the id the program is told is its own: how a test makes one program's proof state a
+    /// fact of another's.
+    #[doc(hidden)]
+    pub fn fact_head_as(&self, id: &Word) -> Vec<(String, Vec<Vec<F128>>)> {
+        assert!(self.wrapper == Wrapper::Fact, "only a fact program states a fact");
+        vec![("app_head".to_string(), vec![hash_to_scalars::<F128>(id).to_vec()])]
+    }
+
+    /// Prove plainly that this fact program states `fact`, from the witness of its `app_fact`. A witness that does
+    /// not make `fact` fails to prove.
+    pub fn prove_fact<P: Prover>(
+        &self,
+        fact: Word,
+        own: Witness,
+        log_inv_rate: usize,
+    ) -> Result<(FactProof, Stats), AggregateError> {
+        if !(MIN_LOG_INV_RATE..=MAX_LOG_INV_RATE).contains(&log_inv_rate) {
+            return Err(AggregateError::InvalidInput("log_inv_rate out of range"));
+        }
+        if self.wrapper != Wrapper::Fact {
+            return Err(AggregateError::InvalidInput("only a fact program states a fact"));
+        }
+        let _proving = super::node::PROVING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        let made = FactProof { program: self.id, fact, zk: false, proof: Vec::new() };
+        let public_input = made.public_input_scalars().map(|x| to_scalar(&x));
+        let mut hints = Hints::default();
+        hints.push("app_head", hash_to_scalars::<F128>(&self.id).to_vec());
+        let mut witness = hints.witness();
+        witness.extend(own);
+        let (proof, stats) = P::prove(&self.program, &witness, public_input, log_inv_rate).map_err(|error| {
+                tracing::debug!(%error, "proving failed");
+                AggregateError::ProvingFailed
+            })?;
+        Ok((FactProof { proof, ..made }, stats))
     }
 
     /// Why [`Self::prove_leaf`] makes no proof of this witness, in the prover's own words, or `None` if it makes
@@ -513,6 +648,8 @@ mod tests {
         assert_eq!(constant(node, "HUB_TAG_ONE"), super::super::statement::TAG_ONE);
         assert_eq!(constant(node, "HUB_TAG_LIST"), super::super::statement::TAG_LIST);
         assert_eq!(constant(APP_MAIN, "APP_TAG_ONE"), super::super::statement::TAG_ONE);
+        assert_eq!(constant(node, "HUB_TAG_FACT"), super::super::statement::TAG_FACT);
+        assert_eq!(constant(APP_FACT_MAIN, "APP_TAG_FACT"), super::super::statement::TAG_FACT);
         assert_eq!(constant(node, "APP_ROW_CELLS") as usize, ROW_CELLS);
         assert_eq!(constant(node, "APP_PAGE_LOG") as usize, PAGE_LOG);
         assert_eq!(constant(node, "APP_CHUNK") as usize, CHUNK_CELLS);

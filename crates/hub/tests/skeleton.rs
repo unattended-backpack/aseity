@@ -86,7 +86,7 @@ fn bundle(children: &[NodeProof], rate: usize) -> NodeProof {
 fn span(node: &NodeProof) -> (Word, Word, Ends) {
     match &node.claim {
         Claim::One { program, domain, ends } => (*program, *domain, *ends),
-        Claim::List(_) => panic!("a node of one machine"),
+        Claim::List(_) | Claim::Fact { .. } => panic!("a node of one machine"),
     }
 }
 
