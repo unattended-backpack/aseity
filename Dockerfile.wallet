@@ -1,0 +1,62 @@
+# The shielded wallet's image: shieldedwallet alone, for someone who clones
+# this tree and wants no Rust of their own.
+#
+# `make wallet-image` builds it, on the machine that will run it, and `make
+# wallet-docker CMD=...` runs a command in it, with the wallets in a folder of
+# the host's (PUBLIC_WALLETS) and the public network's operator to ask. It
+# proves on this computer: no key and no note leaves it.
+
+# Retrieve a specified image for building.
+ARG BUILD_IMAGE=rust:1.100.1-slim-trixie
+
+# Retrieve a specified image for final container runtime.
+ARG RUNTIME_IMAGE=debian:trixie-slim
+
+# Build from the base image.
+FROM ${BUILD_IMAGE} AS builder
+WORKDIR /pcs
+COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
+COPY crates/ crates/
+COPY vendor/leanVM/ vendor/leanVM/
+
+# The CPU the prover is built for: this one. The image is built where it runs,
+# so `native` gives the prover the vector kernels this CPU has (on x86, AVX2
+# and VPCLMULQDQ; on ARM, AES and SHA3), without which it falls back to
+# portable code some sixty times slower.
+ARG TARGET_CPU=native
+ARG CARGO_BUILD_JOBS=8
+
+# Build from source, keeping Cargo's downloads and build cache between builds.
+# As in Dockerfile.operator: every source is made new before it is built, and
+# the binary required to be newer than this step's beginning, since the files
+# copied in keep their times and the build cache outlives the build.
+RUN --mount=type=cache,target=/usr/local/cargo/registry \
+  --mount=type=cache,id=pcs-wallet-target,target=/pcs/target \
+  touch /pcs/began && \
+  find /pcs/Cargo.toml /pcs/crates /pcs/vendor -type f -exec touch {} + && \
+  RUSTFLAGS="-C target-cpu=${TARGET_CPU}" \
+    nice -n 19 cargo build --release --locked -p shieldedwallet && \
+  { [ /pcs/target/release/shieldedwallet -nt /pcs/began ] || { echo "ERROR: cargo built no wallet anew from these sources." >&2; exit 1; }; } && \
+  mkdir -p /out && cp /pcs/target/release/shieldedwallet /out/
+
+# Prepare a runtime container.
+FROM ${RUNTIME_IMAGE} AS runtime
+
+# OCI image labels for metadata and documentation.
+LABEL org.opencontainers.image.title="pcs-wallet"
+LABEL org.opencontainers.image.description="A wallet for a PCS hub's shielded coins: it proves its own transactions, in zero knowledge, on this computer."
+
+# Certificates, to ask an operator over https.
+RUN apt-get update && \
+  apt-get install -y --no-install-recommends ca-certificates && \
+  rm -rf /var/lib/apt/lists/*
+
+COPY --from=builder /out/shieldedwallet /usr/local/bin/shieldedwallet
+
+# The wallets: a folder of the host's, mounted here. `make wallet-docker` runs
+# the container as the host's own user, so the files it writes are theirs.
+# An address file to pay is named from here: put it in that folder.
+ENV SHIELDED_WALLETS=/wallets
+WORKDIR /wallets
+VOLUME /wallets
+ENTRYPOINT ["/usr/local/bin/shieldedwallet"]

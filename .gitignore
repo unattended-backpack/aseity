@@ -21,6 +21,7 @@
 /artifacts/hubop*/
 /artifacts/shielded/
 /artifacts/shielded-wallets/
+/artifacts/public-wallets/
 /artifacts/operator/
 
 # Pages built from site/ for a preview, a static host or IPFS.

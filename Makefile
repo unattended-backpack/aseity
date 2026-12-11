@@ -971,6 +971,40 @@ wallet:
 	@SHIELDED_OPERATOR=$(SHIELDED_OPERATOR) SHIELDED_WALLETS=$(SHIELDED_WALLETS) \
 		cargo run --release -q -p shieldedwallet -- $(CMD)
 
+# The wallet in Docker, for someone who clones this tree and has no Rust:
+# `make wallet-image` once, then `make wallet-docker CMD="key bob"` and the
+# rest as above. Its wallets live in PUBLIC_WALLETS, apart from the local
+# preview's, and it asks the public network's operator (PUBLIC_OPERATOR)
+# unless SHIELDED_OPERATOR is given on the command line or in the
+# environment. An address file to pay goes in PUBLIC_WALLETS, and is named
+# by its file name.
+WALLET_IMAGE = $(WALLET_NAME):latest
+PUBLIC_WALLETS ?= artifacts/public-wallets
+WALLET_OPERATOR = $(if $(filter command line environment,$(origin SHIELDED_OPERATOR)),$(SHIELDED_OPERATOR),$(PUBLIC_OPERATOR))
+
+.PHONY: wallet-image
+wallet-image: deps
+	@echo "Building $(WALLET_IMAGE) for this computer's CPU ..."
+	docker build \
+		--build-arg BUILD_IMAGE=$(BUILD_IMAGE) \
+		--build-arg RUNTIME_IMAGE=$(RUNTIME_IMAGE) \
+		-f Dockerfile.wallet \
+		-t $(WALLET_IMAGE) \
+		.
+	@echo "Build complete: $(WALLET_IMAGE). Next: make wallet-docker CMD=\"key <name>\""
+
+.PHONY: wallet-docker
+wallet-docker:
+	@[ -n "$(CMD)" ] || { echo 'Usage: make wallet-docker CMD="key|address|mint|balance|resubmit <name> | send <from> <to> <amount> | status"' >&2; exit 1; }
+	@[ -n "$(WALLET_OPERATOR)" ] || { echo "Error: no operator to ask: set PUBLIC_OPERATOR or SHIELDED_OPERATOR." >&2; exit 1; }
+	@docker image inspect $(WALLET_IMAGE) >/dev/null 2>&1 || { echo "Error: there is no $(WALLET_IMAGE): run make wallet-image first." >&2; exit 1; }
+	@mkdir -p $(PUBLIC_WALLETS)
+	@docker run --rm --user "$$(id -u):$$(id -g)" \
+		-v "$(abspath $(PUBLIC_WALLETS)):/wallets" \
+		-e SHIELDED_OPERATOR="$(WALLET_OPERATOR)" \
+		$(if $(SHIELDED_MACHINE),-e SHIELDED_MACHINE="$(SHIELDED_MACHINE)") \
+		$(WALLET_IMAGE) $(CMD)
+
 .PHONY: test-shielded
 test-shielded:
 	cargo test --release -p shielded -p shieldedapp
@@ -999,6 +1033,8 @@ help:
 	@echo ""
 	@echo "  shielded CMD=..  One shielded coins command (key, mint, send, balance, chain, respend, lift), in SHIELDED_DIR."
 	@echo "  wallet CMD=..    A shielded machine's wallet on the running hub (key, mint, send, balance, status)."
+	@echo "  wallet-image     Build the wallet's Docker image, for this computer (no Rust needed)."
+	@echo "  wallet-docker CMD=..  The wallet in that image, on the public network (PUBLIC_OPERATOR)."
 	@echo "  shielded-tour    Shielded coins from nothing: wallets, mints, transfers, a refused re-spend, the chain, a lift."
 	@echo "  hub-session      Five machines of three apps, shielded coins among them, settled on a throwaway chain (PROVE=1 reproves)."
 	@echo "  test-shielded    The shielded coins tests."
