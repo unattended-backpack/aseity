@@ -474,11 +474,20 @@ Brainfuck now compiles under the claim wrapper, so its program id moved and ever
   refused before it is proven.
 
 **The budget is unchanged (Tim).** A private message runs under the same 65,536 micro-steps as any; it declares no
-budget of its own. A segment's
-zero-knowledge proof holds 8,192 micro-steps of a tight loop (16,384 does not fit) and costs its poster 4.8M cycles, so
-a whole budget is eight or more segments. `run_private` cuts segments by micro-steps alone; dearer micro-steps (an input
-read is the dearest) fit fewer, so a segment of 8,192 of them may not prove. The count of segments and their proofs'
-sizes tell roughly how long the run was: that much of a private message is public.
+budget of its own.
+
+**Segments are cut by weight.** `run_private` cuts as a public leaf is cut, by the witness's estimates of each
+micro-step and each load (`STEP_WEIGHT`, `LOAD_WEIGHT`, `CHUNK_WEIGHT`), at `SEGMENT_WEIGHT`, 6,000,000 cycles. A
+segment's zero-knowledge proof held 7,238,068 cycles of a tight loop and refused 8,444,340. The estimate is the
+dearest micro-step's, so the cut is safe for any program: a segment of nothing but input reads, the dearest, runs
+5,682,025 cycles, and a first segment that also loads a 12,000-byte program 5,657,661. A cheaper program uses less of
+its proof (a tight loop, 2.5M cycles a segment), so a whole budget takes 16 segments. The test is ignored by default
+for its time (`segments_cut_by_weight_fit_one_proof`).
+
+**The run's length is public (Tim).** A proof's size follows the micro-steps it runs, and a finished run takes no more,
+so the count of segments and their proofs' sizes tell roughly how long a private message ran. Hiding it would mean
+proving the whole budget for every private message. What is private is the program, the input and the output; how
+long the run took is not.
 
 **Measured.** A segment's claim lift costs the operator 3.9M cycles, against 1.9M for a plain lift. A plain micro-step
 costs about 1,400 cycles in a leaf, so a lift per segment saves the operator little over proving the run itself:

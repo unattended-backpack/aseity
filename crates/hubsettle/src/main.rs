@@ -61,8 +61,8 @@ const TIP: u128 = 5_000_000_000;
 /// right, by way of the cell between. No one but its poster sees the program or the input.
 const SECRET: &[u8] = b",[>+<-]>[>++<-]";
 const SECRET_INPUT: &[u8] = b"d";
-/// The micro-steps of a segment of a private message.
-const SEGMENT: u64 = 512;
+/// What a segment of the private message weighs: some 400 micro-steps, so that the message spans segments.
+const SEGMENT: u64 = 400 * machine::witness::STEP_WEIGHT;
 
 /// A message posted to the shielded machine, as its leaf takes it.
 fn shielded_queued(posting: &Posting) -> Shielded {

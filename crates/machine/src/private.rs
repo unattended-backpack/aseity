@@ -11,6 +11,14 @@ use crate::witness::{Leaf, Streams, cells, leaf_cut, stream_hints};
 use crate::{Config, LEAVES, MAX_BYTES, Machine, Message, Mode, TooLong, Tree, Word, ZERO, flat, power};
 use verifier::E;
 
+/// What a segment weighs at most, in the guest's cycles by the witness's estimates ([`crate::witness::STEP_WEIGHT`],
+/// [`crate::witness::LOAD_WEIGHT`]): what [`Machine::run_private`] cuts at by default. A segment's zero-knowledge proof
+/// held 7,238,068 cycles of a tight loop and refused 8,444,340; the estimates bound the cycles from above, and the
+/// margin is for the proof's own work around the run.
+pub const SEGMENT_WEIGHT: u64 = 6_000_000;
+/// The most micro-steps the guest takes in one proof: one short of `2^BF_MAX_STEPS_LOG`.
+const MOST_STEPS: u64 = (1 << 17) - 1;
+
 /// The tag of a hidden state, "bf/hiddn".
 pub const TAG_HIDDEN: u64 = u64::from_le_bytes(*b"bf/hiddn");
 
@@ -95,17 +103,18 @@ fn take(streams: &mut Streams, name: &str) -> Vec<Vec<E>> {
 }
 
 impl Machine {
-    /// Take the private message of `program` and `input` now, and run it to its end in segments of at most
-    /// `segment` micro-steps, for the machine of `domain`. Each blind is the hash of `seed` and the segment's index.
+    /// Take the private message of `program` and `input` now, and run it to its end in segments that weigh at most
+    /// `weight` cycles by the witness's estimates ([`SEGMENT_WEIGHT`] fits one zero-knowledge proof), for the machine
+    /// of `domain`. A segment takes one micro-step whatever it weighs. Each blind is the hash of `seed` and the
+    /// segment's index.
     pub fn run_private(
         &mut self,
         program: &[u8],
         input: &[u8],
-        segment: u64,
+        weight: u64,
         domain: &Word,
         seed: &Word,
     ) -> Result<Run, Refused> {
-        assert!(segment > 0);
         let message = Message { entry: aseity::Entry::Witnessed, ..Message::new(program, input)? };
         if self.config.mode != Mode::Idle || self.standard.is_none() {
             return Err(Refused::NotIdle);
@@ -119,10 +128,10 @@ impl Machine {
             ..Machine::default()
         };
         scratch.pending.push_back(message);
-        // The run, cut: the first leaf with the consume and `segment` micro-steps after it.
-        let mut leaves: Vec<Leaf> = vec![leaf_cut(&mut scratch, segment + 1, u64::MAX, false)];
+        // The run, cut by weight: the first segment's consume weighs its loads, as a leaf's does.
+        let mut leaves: Vec<Leaf> = vec![leaf_cut(&mut scratch, MOST_STEPS, weight, false)];
         while scratch.config.mode != Mode::Idle {
-            leaves.push(leaf_cut(&mut scratch, segment, u64::MAX, false));
+            leaves.push(leaf_cut(&mut scratch, MOST_STEPS, weight, false));
         }
         if scratch.cells[LEAVES - 1] != 0 {
             return Err(Refused::Unheld);

@@ -3,10 +3,13 @@
 
 use hub::{Claim, Ends};
 use hubsettle::{Plan, Report, brainfuck, brainfuck_node, brainfuck_segment, chain_down};
+use machine::private::SEGMENT_WEIGHT;
 use machine::{Machine, Message};
 
 const DOMAIN: [u8; 32] = [7; 32];
 const SEED: [u8; 32] = [0x5e; 32];
+/// Segments of a few micro-steps past the first's loads, so that a short message spans several.
+const WEIGHT: u64 = machine::witness::LOAD_WEIGHT + 2 * machine::witness::CHUNK_WEIGHT + 24 * machine::witness::STEP_WEIGHT;
 /// Reads a byte into cell zero, adds ten to it in a loop, and prints it.
 const SECRET: &[u8] = b",>++++++++++[<+>-]<.";
 
@@ -18,7 +21,7 @@ fn a_private_message_runs_in_segments_and_the_machine_goes_on() {
     machine.run(u64::MAX);
     let before = machine.configuration();
     let output = machine.config.output;
-    let run = machine.run_private(SECRET, b">", 48, &DOMAIN, &SEED).expect("the message runs");
+    let run = machine.run_private(SECRET, b">", WEIGHT, &DOMAIN, &SEED).expect("the message runs");
     println!("{} segments, residue {:?}", run.segments.len(), run.residue);
     assert!(run.segments.len() >= 3, "the message spans segments");
     assert_eq!(machine.config.output, output, "a private message prints nothing the machine keeps");
@@ -51,23 +54,25 @@ fn a_private_message_runs_in_segments_and_the_machine_goes_on() {
     print!("{}", report.lines());
 }
 
-/// How many micro-steps a segment's zero-knowledge proof holds, and what it costs: for the record, not a check.
+/// A segment cut at [`SEGMENT_WEIGHT`] proves in zero knowledge, for the cheapest micro-steps and for the dearest (an
+/// input byte read), and its cycles stay under the weight the estimates gave it. Slow: a whole budget of each.
 #[test]
 #[ignore]
-fn measure_segments() {
-    for segment in [4_096u64, 8_192, 16_384, 32_768] {
+fn segments_cut_by_weight_fit_one_proof() {
+    // Nothing but input reads, the dearest micro-step: the worst a segment's cycles can be.
+    let reads = vec![b','; 12_000];
+    for (program, input) in [(&b"+[]"[..], &b""[..]), (&reads[..], &[7u8; 4096][..])] {
         let mut machine = Machine::on_standard();
-        // Spins for the whole budget.
-        let run = machine.run_private(b"+[]", b"", segment, &DOMAIN, &SEED).unwrap();
-        let first = &run.segments[1];
-        let at = std::time::Instant::now();
-        match hubsettle::brainfuck_claim(&DOMAIN, &first.claim, first.proof.clone(), 1) {
-            Ok((proof, cycles)) => println!(
-                "{segment} micro-steps: {cycles} cycles, {} bytes, {:.2} s",
-                proof.proof.len(),
-                at.elapsed().as_secs_f64()
-            ),
-            Err(error) => println!("{segment} micro-steps: refused, {error}"),
+        let run = machine.run_private(program, input, SEGMENT_WEIGHT, &DOMAIN, &SEED).unwrap();
+        let steps: u64 = run.segments.iter().map(|segment| segment.steps).sum();
+        println!("{} bytes of program: {} segments, {steps} micro-steps", program.len(), run.segments.len());
+        // The fullest segment, and the first, which also loads the message.
+        for segment in [&run.segments[1], &run.segments[0]] {
+            let at = std::time::Instant::now();
+            let (_, cycles) = hubsettle::brainfuck_claim(&DOMAIN, &segment.claim, segment.proof.clone(), 1)
+                .expect("a segment cut by weight proves");
+            println!("  {} micro-steps: {cycles} cycles, {:.1} s", segment.steps, at.elapsed().as_secs_f64());
+            assert!((cycles as u64) < SEGMENT_WEIGHT + 1_000_000);
         }
     }
 }
@@ -93,7 +98,7 @@ fn a_private_run_takes_no_other_course() {
     let mut machine = Machine::on_standard();
     let public = machine.config.clone();
     let p = public.hash();
-    let run = machine.run_private(SECRET, b">", 48, &DOMAIN, &SEED).unwrap();
+    let run = machine.run_private(SECRET, b">", WEIGHT, &DOMAIN, &SEED).unwrap();
     let (s0, s1, s2) = (&run.segments[0], &run.segments[1], &run.segments[2]);
     let (first, root) = (machine::flat(&run.residue), machine::private::residue_root(&run.residue));
     let blind = |k: u128| aseity::h(&SEED, &aseity::number(k));
@@ -102,7 +107,7 @@ fn a_private_run_takes_no_other_course() {
     assert!(proves(&s1.claim, s1.proof.clone()));
     // Another state under the running word: the hidden commitment is the state's, and opens to no other.
     let mut other = Machine::on_standard();
-    let elsewhere = other.run_private(b",>+++++[<+>-]<.", b"?", 48, &DOMAIN, &SEED).unwrap();
+    let elsewhere = other.run_private(b",>+++++[<+>-]<.", b"?", WEIGHT, &DOMAIN, &SEED).unwrap();
     let mut spliced = s1.proof.clone();
     let state = elsewhere.segments[1].proof.iter().find(|(n, _)| n == "bf_state").unwrap().1.clone();
     set(&mut spliced, "bf_state", state);
@@ -165,7 +170,7 @@ fn a_private_run_takes_no_other_course() {
 fn a_private_message_of_one_segment() {
     let mut machine = Machine::on_standard();
     let before = machine.configuration();
-    let run = machine.run_private(SECRET, b"!", 4_096, &DOMAIN, &SEED).unwrap();
+    let run = machine.run_private(SECRET, b"!", SEGMENT_WEIGHT, &DOMAIN, &SEED).unwrap();
     assert_eq!(run.segments.len(), 1);
     assert_eq!(run.segments[0].role, aseity::Role { first: true, last: true });
     let plan = Plan::default();
@@ -191,7 +196,7 @@ fn residues_blank_and_past_a_chunk() {
     for (program, length) in [(b"+-".to_vec(), 0), (far, 301)] {
         let mut machine = Machine::on_standard();
         let before = machine.configuration();
-        let run = machine.run_private(&program, b"", 4_096, &DOMAIN, &SEED).unwrap();
+        let run = machine.run_private(&program, b"", SEGMENT_WEIGHT, &DOMAIN, &SEED).unwrap();
         assert_eq!(run.residue.len(), length);
         let plan = Plan::default();
         let mut report = Report::default();
