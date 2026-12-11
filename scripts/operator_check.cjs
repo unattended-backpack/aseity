@@ -3,10 +3,11 @@
 // It posts with an account of the node's own (a dev chain's unlocked account stands in for a wallet), tells the
 // operator over its WebSocket, receives each message's proof, asks for a settlement, sends the root's
 // transactions itself in order, asks for the plan again part way (and expects only what is left), and checks
-// that the hub then holds what the root proved. Then it hands the operator messages off the chain (a witnessed
-// transfer, whose signature never reaches the chain, and a whole mint), asks for a second settlement, and checks
-// that the run it staged carries them and that a reader of the chain alone rebuilds the same coins. The operator
-// sends nothing in any of this.
+// that the hub then holds what the root proved. Each machine is posted to through its vault, the coins deposit
+// holding the wei it mints. Then it hands the operator messages off the chain (a witnessed transfer, whose
+// signature never reaches the chain; a mint, which it refuses, since a deposit off the chain holds no wei), asks
+// for a second settlement, and checks that the run it staged carries the transfer and that a reader of the chain
+// alone rebuilds the same coins. The operator sends nothing in any of this.
 // Run it on an instance of your own: it posts and settles.
 //
 // `node scripts/operator_check.cjs <page url> post <file>` stops once the three proofs are received and writes
@@ -54,9 +55,10 @@ const text = (s) => new TextEncoder().encode(s);
   const account = (await rpc("eth_accounts", []))[5];
   // A wallet fills in the gas and the fee itself; the dev node's own sending wants them given.
   const sendTx = async (tx) => {
-    const gas = tx.gas ?? "0x" + Math.ceil(Number(await rpc("eth_estimateGas", [{ from: account, to: tx.to, data: tx.data }])) * 1.2).toString(16);
+    const value = tx.value ?? "0x0";
+    const gas = tx.gas ?? "0x" + Math.ceil(Number(await rpc("eth_estimateGas", [{ from: account, to: tx.to, data: tx.data, value }])) * 1.2).toString(16);
     const fee = "0x" + (2n * BigInt(await rpc("eth_gasPrice", [])) + 1n).toString(16);
-    const hash = await rpc("eth_sendTransaction", [{ from: account, to: tx.to, data: tx.data, gas, maxFeePerGas: fee, maxPriorityFeePerGas: "0x1" }]);
+    const hash = await rpc("eth_sendTransaction", [{ from: account, to: tx.to, data: tx.data, value, gas, maxFeePerGas: fee, maxPriorityFeePerGas: "0x1" }]);
     for (;;) {
       const receipt = await rpc("eth_getTransactionReceipt", [hash]);
       if (receipt) {
@@ -132,26 +134,29 @@ const text = (s) => new TextEncoder().encode(s);
     process.exit(failed ? 1 : 0);
   }
 
-  // Posts, from the wallet; the operator is only told, and answers with each message's proof.
-  const post = async (machine, a, b) => {
-    const sent = await sendTx({ to: cfg.hub, data: W.postCalldata(machine, a, b) });
+  // Posts, from the wallet, through the machine's vault (its creator, as the chain logged it), with the wei the
+  // message holds; the operator is only told, and answers with each message's proof.
+  const replica = new W.Replica(cfg.chain, cfg.hub, cfg.apps.brainfuck, cfg.apps.coins);
+  replica.takeLogs(JSON.stringify(await chainLogs(replica)));
+  const vaults = JSON.parse(replica.state()).machines.map((m) => m.creator);
+  const post = async (machine, a, b, value = "0x0") => {
+    const sent = await sendTx({ to: vaults[machine], data: W.postCalldata(a, b), value });
     say({ type: "posted", tx: sent.hash });
     return sent;
   };
-  const replica = new W.Replica(cfg.chain, cfg.hub, cfg.apps.brainfuck, cfg.apps.coins);
   const [ALICE, BOB] = [new Uint8Array(32).fill(0xa1), new Uint8Array(32).fill(0xb0)];
   const [alice, bob] = [W.publicKey(ALICE), W.publicKey(BOB)];
   const before = frames.filter((f) => f.type === "proof").length;
   const at = Date.now();
   const gas = [];
   gas.push((await post(bf, text(",[.,]"), text("keyless"))).gas);
-  gas.push((await post(cs, W.mintMessage(alice, crypto.getRandomValues(new Uint8Array(16))), new Uint8Array(0))).gas);
+  gas.push((await post(cs, W.mintMessage(alice, crypto.getRandomValues(new Uint8Array(16))), new Uint8Array(0), "0x64")).gas);
   // The transfer is signed for this machine's domain, which the page's replica computes from the chain.
   const logs = await chainLogs(replica);
   replica.takeLogs(JSON.stringify(logs));
   const mine = JSON.parse(replica.owned(cs, alice));
   const coin = mine[mine.length - 1][0];
-  const pay = W.transferMessage(replica.domain(cs), ALICE, coin, coin, bob, 30);
+  const pay = W.transferMessage(replica.domain(cs), ALICE, coin, coin, bob, "30");
   gas.push((await post(cs, pay.first, pay.second)).gas);
   console.log(`three posts from the wallet: ${gas.join(", ")} gas`);
   await next("three proofs", () => frames.filter((f) => f.type === "proof").length >= before + 3, 180);
@@ -203,8 +208,8 @@ const text = (s) => new TextEncoder().encode(s);
   const logs2 = await chainLogs(reader);
   reader.takeLogs(JSON.stringify(logs2));
   const bobs = JSON.parse(reader.owned(cs, bob));
-  check(bobs.length === 1 && bobs[0][1] === 30, "Bob holds the 30 the posted transfer paid him");
-  const gift = W.transferMessage(reader.domain(cs), BOB, bobs[0][0], bobs[0][0], alice, 10);
+  check(bobs.length === 1 && bobs[0][1] === "30", "Bob holds the 30 the posted transfer paid him");
+  const gift = W.transferMessage(reader.domain(cs), BOB, bobs[0][0], bobs[0][0], alice, "10");
   const forged = Uint8Array.from(gift.second);
   forged[100] ^= 1;
   const refused = await hand(cs, gift.first, forged, true);
@@ -214,14 +219,14 @@ const text = (s) => new TextEncoder().encode(s);
   const twice = await hand(cs, gift.first, gift.second, true);
   check(twice.type === "submitted" && twice.id === handed.id, "handed again, it is the same message");
   const offMint = await hand(cs, W.mintMessage(alice, crypto.getRandomValues(new Uint8Array(16))), new Uint8Array(0), false);
-  check(offMint.type === "submitted", "a mint is taken into the pool whole");
-  const pooled = await next("the pool in a status", (f) => f.type === "status" && f.messages.filter((m) => m.status === "pending").length === 2, 30);
-  check(pooled.messages.every((m) => m.status === "pending"), "the status shows the two waiting in the pool");
+  check(offMint.type === "error" && /vault/.test(offMint.message), `a mint off the chain is refused, holding no wei: ${offMint.message}`);
+  const pooled = await next("the pool in a status", (f) => f.type === "status" && f.messages.filter((m) => m.status === "pending").length === 1, 30);
+  check(pooled.messages.every((m) => m.status === "pending"), "the status shows the transfer waiting in the pool");
   const second = await settle("asked again, for the pool");
   const stages = second.transactions.filter((t) => t.data.startsWith("0x85fd63cd"));
   check(stages.length >= 1 && second.steps.some((s) => s.batched), `the second root's run is staged (${stages.length} call) and carries messages nobody posted`);
   const stagedBytes = stages.reduce((n, t) => n + (t.data.length - 2) / 2, 0);
-  check(stagedBytes < 2000, `the run's calldata holds no signature: ${stagedBytes} bytes for a transfer and a mint`);
+  check(stagedBytes < 2000, `the run's calldata holds no signature: ${stagedBytes} bytes for a transfer`);
   let spent2 = 0;
   const stageGas = [];
   for (const tx of second.transactions) {
@@ -236,9 +241,9 @@ const text = (s) => new TextEncoder().encode(s);
   later.takeLogs(JSON.stringify(logs3));
   const state = JSON.parse(later.state());
   const carried = state.timeline.filter((e) => e.machine === cs && e.source !== "queued");
-  check(carried.length === 2 && carried.every((e) => e.settled) && carried.some((e) => e.source === "witnessed" && e.second_len === 0),
-    "a reader of the chain alone finds both settled, the witnessed transfer without its signature");
-  const values = (key) => JSON.parse(later.owned(cs, key)).map(([, v]) => v).sort((a, b) => a - b);
+  check(carried.length === 1 && carried.every((e) => e.settled && e.source === "witnessed" && e.second_len === 0),
+    "a reader of the chain alone finds it settled, the witnessed transfer without its signature");
+  const values = (key) => JSON.parse(later.owned(cs, key)).map(([, v]) => Number(v)).sort((a, b) => a - b);
   check(JSON.stringify(values(bob)) === "[20]" && values(alice).includes(10), `and rebuilds the coins: Bob ${values(bob)}, Alice ${values(alice)}`);
   check(state.machines[cs].alarm === null, "with no alarm");
   const seenAt = frames.length;

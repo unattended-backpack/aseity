@@ -23,7 +23,7 @@ use std::collections::HashMap;
 pub type Word = [u8; 32];
 
 /// The events of `Hub.sol`.
-pub const CREATED: &str = "Created(uint256,bytes32,bytes32,string)";
+pub const CREATED: &str = "Created(uint256,bytes32,address,bytes32,string)";
 pub const POSTED: &str = "Posted(uint256,uint256,bytes32,address,uint256,bytes,bytes)";
 pub const SETTLED: &str = "Settled(uint256,bytes32,bytes32,bytes32,uint256,bool)";
 /// `MachineVault.post`: a message is posted through its machine's vault, which holds the wei it sends.
@@ -357,6 +357,8 @@ pub struct Followed {
     /// What its creator named it, as the `Created` log has it.
     pub name: String,
     pub app: Word,
+    /// What created it, and alone posts to it: on the standard, the machine's vault, which anyone posts through.
+    pub creator: [u8; 20],
     pub genesis: Word,
     pub domain: Word,
     pub created: At,
@@ -849,6 +851,7 @@ impl Replica {
     fn created(&mut self, topics: &[Word], data: &[u8], at: At) -> Option<()> {
         let index = number(topics.get(1)?)?;
         let app = *topics.get(2)?;
+        let creator: [u8; 20] = topics.get(3)?[12..].try_into().ok()?;
         let genesis: Word = data.get(..32)?.try_into().ok()?;
         let name: String = String::from_utf8_lossy(&bytes_at(data, 32)?).chars().filter(|c| !c.is_control()).take(64).collect();
         if index != self.machines.len() as u64 {
@@ -869,6 +872,7 @@ impl Replica {
             index,
             name,
             app,
+            creator,
             genesis,
             domain: domain(self.settings.chain_id, &self.settings.hub, index),
             created: at,
@@ -1160,6 +1164,7 @@ impl Replica {
         };
         json!({
             "index": followed.index, "name": followed.name, "app": hex(&followed.app), "kind": followed.kind(), "skipped": skipped,
+            "creator": hex(&followed.creator),
             "domain": hex(&followed.domain), "genesis": hex(&followed.genesis), "created": followed.created.json(),
             "posted": followed.posted, "unsettled": followed.unsettled(), "taken": followed.taken,
             "settled": {
@@ -1346,13 +1351,23 @@ pub mod logs {
         })
     }
 
-    pub fn created(hub: &[u8; 20], machine: u64, app: &Word, genesis: &Word, name: &str, block: u64, index: u64) -> Value {
+    #[allow(clippy::too_many_arguments)]
+    pub fn created(
+        hub: &[u8; 20],
+        machine: u64,
+        app: &Word,
+        creator: &[u8; 20],
+        genesis: &Word,
+        name: &str,
+        block: u64,
+        index: u64,
+    ) -> Value {
         let mut data = genesis.to_vec();
         data.extend(number(64));
         data.extend(number(name.len() as u64));
         data.extend(name.as_bytes());
         data.resize(data.len().div_ceil(32) * 32, 0);
-        log(hub, &[topic(CREATED), number(machine), *app], &data, block, index)
+        log(hub, &[topic(CREATED), number(machine), *app, aseity::address(creator)], &data, block, index)
     }
 
     #[allow(clippy::too_many_arguments)]

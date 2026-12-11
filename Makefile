@@ -283,13 +283,13 @@ peer: build
 	@$(OPERATOR_START)
 
 # A machine on this instance's hub: make machine KIND=coins NAME="Coins". The
-# same route as on a public chain (deploy-machine): HubCreate, one machine a
-# call. A new hub has none until one is made.
-MACHINE_CREATE = read -r kind genesis < <(./target/release/hubsettle kind "$(KIND)"); \
-	echo "Creating the machine \"$(NAME)\" ($(KIND)) on the hub $$hub ..."; \
-	(cd contracts && HUB="$$hub" KIND="$$kind" GENESIS="$$genesis" NAME="$(NAME)" FOUNDRY_SCRIPT_EXECUTION_PROTECTION=false \
+# same route as on a public chain (deploy-machine): HubCreate, one machine and
+# its vault a call. A new hub has none until one is made.
+MACHINE_CREATE = read -r kind genesis app < <(./target/release/hubsettle kind "$(KIND)"); \
+	echo "Creating the machine \"$(NAME)\" ($(KIND)) on the hub $$hub, through a vault ..."; \
+	(cd contracts && HUB="$$hub" KIND="$$kind" APP="$$app" GENESIS="$$genesis" NAME="$(NAME)" FOUNDRY_SCRIPT_EXECUTION_PROTECTION=false \
 		forge script script/HubCreate.s.sol:HubCreate --rpc-url "$$rpc" --broadcast --slow --skip-simulation --non-interactive $$wallet 2>&1) | \
-		sed -n 's/^ *machine \([0-9]*\)$$/  Machine \1 created./p; /rror/p'
+		sed -n 's/^ *machine \([0-9]*\)$$/  Machine \1 created./p; s/^ *vault \(0x[0-9a-fA-F]*\)$$/  Its vault: \1./p; /rror/p'
 .PHONY: machine
 machine: build
 	@[ -n "$(KIND)" ] && [ -n "$(NAME)" ] || { echo 'Usage: make machine KIND=brainfuck|coins|shielded NAME="a name"' >&2; exit 1; }

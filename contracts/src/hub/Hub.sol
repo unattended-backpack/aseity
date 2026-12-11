@@ -220,17 +220,20 @@ contract Hub {
   }
 
   /**
-    Machine `machine` was created, of kind `kind`, from the configuration of
-    hash `genesis`. The name is kept here and nowhere else.
+    Machine `machine` was created, of kind `kind`, by `creator`, from the
+    configuration of hash `genesis`. The name is kept here and nowhere else.
+    The creator alone posts to the machine: on the standard, its vault.
 
     @param machine The machine's index.
     @param kind The machine's kind: the id of the program it runs.
+    @param creator The contract or account that created it.
     @param genesis The hash of the configuration the machine starts from.
     @param name The machine's name, for people to know it by.
   */
   event Created (
     uint256 indexed machine,
     bytes32 indexed kind,
+    address indexed creator,
     bytes32 genesis,
     string name
   );
@@ -553,7 +556,7 @@ contract Hub {
         taken: 0
       })
     );
-    emit Created(_machine, _kind, _genesis, _name);
+    emit Created(_machine, _kind, msg.sender, _genesis, _name);
     return _machine;
   }
 

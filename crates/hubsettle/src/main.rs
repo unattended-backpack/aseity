@@ -359,19 +359,22 @@ fn main() {
         println!("export PROGRAM_LOG_INV_RATE={}", program.log_inv_rate);
         return;
     }
-    // `hubsettle kind coins`: a kind of machine (the id of the program it runs) and the configuration a machine of
-    // it starts from, on one line: what `Hub.create` is given.
+    // `hubsettle kind coins`: a kind of machine (the id of the program it runs), the configuration a machine of it
+    // starts from, and the kind's own word in that configuration, on one line: a vault is given the id and the
+    // word, and creates the machine at the genesis.
     if args.get(1).map(String::as_str) == Some("kind") {
-        let (kind, genesis) = match args.get(2).map(String::as_str) {
-            Some("brainfuck") => (brainfuck().id(), Machine::on_standard().configuration()),
-            Some("coins") => (coinsapp::app().id(), Ledger::default().configuration()),
-            Some("shielded") => (shieldedapp::app().id(), shielded::Ledger::default().config()),
+        let (kind, genesis, app) = match args.get(2).map(String::as_str) {
+            Some("brainfuck") => (brainfuck().id(), Machine::on_standard().configuration(), Machine::default().config.hash()),
+            Some("coins") => (coinsapp::app().id(), Ledger::default().configuration(), Ledger::default().tree.root()),
+            Some("shielded") => {
+                (shieldedapp::app().id(), shielded::Ledger::default().config(), shielded::Ledger::default().app())
+            }
             _ => {
                 eprintln!("hubsettle: the kinds are brainfuck, coins and shielded");
                 std::process::exit(1);
             }
         };
-        println!("{} {}", word(&kind), word(&genesis));
+        println!("{} {} {}", word(&kind), word(&genesis), word(&app));
         return;
     }
     let out = Path::new(args.get(1).expect("out_dir"));

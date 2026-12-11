@@ -503,3 +503,56 @@ states the inbox itself. Removing the idle check or the tape check makes its tes
 carries a private message to machine 2, in segments, and `Hub.t.sol` settles it; the session's `midrun` root ends
 after the first segment, and `Hub.t.sol` shows the contract skips it with its run staged, then settles the whole run.
 
+
+## D25. A kind is a trait; the operator and the page are general (Tim)
+
+**Decision (Tim).** A kind of machine is compiled into the operator behind a trait and registered by its app id. A
+kind will later run as a process of its own, so nothing crosses the trait but bytes, words, JSON, encoded nodes and
+string errors: the host never reaches into a kind's own types.
+
+**Two halves.** The follower half lives in `replica` and builds for wasm32: what a page and an operator need to
+follow a machine. The prover half lives in `huboperator`: what an operator needs to prove one. The follower half
+pulls in no prover.
+
+```rust
+// replica::kind
+trait Kind {                       // one a kind, in a registry by app id
+    fn name(&self) -> &'static str;
+    fn app(&self) -> Word;          // the program's id
+    fn genesis(&self) -> Word;
+    fn counts(&self) -> Counts;     // Messages, or Steps (Brainfuck's micro-steps)
+    fn start(&self, domain: &Word) -> Box<dyn Follow>;
+}
+trait Follow {                     // one a machine
+    fn push(&mut self, taken: &Taken) -> Pushed;   // Consumed { end, after, accumulator, view, alarm } or Refused
+    fn consumes(&self, taken: &Taken) -> bool;      // whether a projection may take it in
+    fn configuration(&self) -> Word;
+    fn tip(&self) -> Value;                         // the machine's view, for a page
+    fn locate(&self, run: &[Taken], after: &Word) -> Option<u64>; // inside a message, for Steps
+    fn query(&self, what: &str, argument: &Value) -> Value;      // a kind's own questions (coins: what a key owns)
+}
+// huboperator::kinds
+trait Prove {                      // one a machine, standing where the hub is settled
+    fn feed(&mut self, posting: Posting);           // the run's next message
+    fn at(&self) -> u64;
+    fn configuration(&self) -> Word;
+    fn run_to(&mut self, end: u64) -> bool;          // unproven: to check a kept proof or a peer's span
+    fn prove_leaf(&mut self, domain: &Word, limit: u64, plan: &Plan, report: &mut Report)
+        -> Option<Result<NodeProof, String>>;        // one leaf, never past the end of a message
+}
+fn admit(domain, first, second, witnessed) -> Result<(), String>;  // a message off the chain, before the pool
+fn witness_cap(witnessed) -> usize;
+```
+
+**One record a message.** The replica keeps every kind's run as one list: the message taken, the accumulator after
+it, where it starts and ends, the configuration after it, and the kind's view of it. A kind that counts messages
+starts message `k` at `k` and ends it at `k + 1`; Brainfuck counts micro-steps. The boundaries, the unsettled count
+and the count consumed by a position are then one computation for every kind, where today each is three.
+
+**The standard is shared.** Creating a machine through its vault, posting through it with ether, exits, pins and
+withdrawals, private messages brought proven, and facts about a machine are the host's, once, for every kind. The
+hub's `Created` log names the machine's creator (its vault), so a reader of the logs alone knows where to post.
+
+**Order.** The operator's end-to-end test first, on machines its vaults create; then the replica behind the trait,
+with its state for the session unchanged byte for byte (`artifacts/hub/replica.json`); then the operator, the wasm
+module and the page; then the standard's parts.

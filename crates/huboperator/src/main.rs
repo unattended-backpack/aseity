@@ -1709,15 +1709,16 @@ fn take_at(
         Body::Brainfuck(_) if witnessed => return Err(Refused::Invalid("a Brainfuck message is posted whole".to_string())),
         Body::Brainfuck(_) => {}
         Body::Coins(_) => {
-            let mint = first.len() == coins::MINT_BYTES && first[..16] == coins::cell(0) && !witnessed;
-            if !mint {
-                Ledger::witnessable(&followed.domain, first, second).map_err(|why| {
-                    Refused::Invalid(match why {
-                        coins::Unwitnessed::Shape => "a coins message is a mint or a transfer".to_string(),
-                        coins::Unwitnessed::Signature => "the transfer is not signed by its owner for this machine".to_string(),
-                    })
-                })?;
+            // A deposit holds the wei it mints, which only a post through the machine's vault brings.
+            if first.len() == coins::MINT_BYTES && first[..16] == coins::cell(coins::KIND_DEPOSIT) {
+                return Err(Refused::Invalid("a deposit is posted through the machine's vault, holding its wei".to_string()));
             }
+            Ledger::witnessable(&followed.domain, first, second).map_err(|why| {
+                Refused::Invalid(match why {
+                    coins::Unwitnessed::Shape => "a coins message is a mint or a transfer".to_string(),
+                    coins::Unwitnessed::Signature => "the transfer is not signed by its owner for this machine".to_string(),
+                })
+            })?;
         }
         // Whether it applies where the run stands now; the settlement that takes it in checks again.
         Body::Shielded(body) => {

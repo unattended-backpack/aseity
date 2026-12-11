@@ -29,11 +29,11 @@ fn the_session_is_rebuilt_from_its_logs() {
     // The logs, as the hub would emit them: the machines, the posts, then each settlement's steps.
     let mut all = Vec::new();
     for (k, (app, genesis)) in apps.iter().zip(&geneses).enumerate() {
-        all.push(logs::created(&hub, k as u64, app, genesis, "machine", 10, k as u64));
+        all.push(logs::created(&hub, k as u64, app, &[0xc0 + k as u8; 20], genesis, "machine", 10, k as u64));
     }
     // A machine of an app nobody here runs, and one of a known app that starts elsewhere: neither is followed.
-    all.push(logs::created(&hub, 5, &[9; 32], &geneses[0], "unknown", 10, 5));
-    all.push(logs::created(&hub, 6, &apps[1], &geneses[0], "elsewhere", 10, 6));
+    all.push(logs::created(&hub, 5, &[9; 32], &[9; 20], &geneses[0], "unknown", 10, 5));
+    all.push(logs::created(&hub, 6, &apps[1], &[6; 20], &geneses[0], "elsewhere", 10, 6));
     let machines: Vec<u64> = session["post_machine"].as_array().unwrap().iter().map(|m| m.as_u64().unwrap()).collect();
     let (firsts, seconds) = (streams(&session["post_first"]), streams(&session["post_second"]));
     let commitments = words(&session["commitments"]);
@@ -136,6 +136,8 @@ fn the_session_is_rebuilt_from_its_logs() {
         assert_eq!(machine.unsettled(), 0);
     }
     let state = replica.state();
+    // Each machine's creator, its vault, is where the page posts to it.
+    assert_eq!(state["machines"][3]["creator"], hex(&[0xc3; 20]));
     assert_eq!(state["machines"][0]["tip"]["inbox"], hex(&inboxes[0]));
     assert_eq!(state["machines"][3]["tip"]["inbox"], hex(&inboxes[3]));
     let sources: Vec<&str> =
