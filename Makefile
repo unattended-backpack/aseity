@@ -960,8 +960,14 @@ shielded-tour:
 # balance, address, resubmit, status. SHIELDED_OPERATOR may name several
 # operators, comma-separated: each transaction goes to all of them.
 # SHIELDED_MACHINE picks the machine (default: the first).
-SHIELDED_OPERATOR ?= http://127.0.0.1:$(HUB_PAGE_PORT)
-SHIELDED_WALLETS ?= artifacts/shielded-wallets
+# Either may be set in .env; empty there means the default.
+SHIELDED_OPERATOR_GIVEN := $(strip $(SHIELDED_OPERATOR))
+ifeq ($(strip $(SHIELDED_OPERATOR)),)
+SHIELDED_OPERATOR = http://127.0.0.1:$(HUB_PAGE_PORT)
+endif
+ifeq ($(strip $(SHIELDED_WALLETS)),)
+SHIELDED_WALLETS = artifacts/shielded-wallets
+endif
 
 .PHONY: wallet
 wallet:
@@ -973,12 +979,12 @@ wallet:
 # `make wallet-image` once, then `make wallet-docker CMD="key bob"` and the
 # rest as above. Its wallets live in PUBLIC_WALLETS, apart from the local
 # preview's, and it asks the public network's operator (PUBLIC_OPERATOR)
-# unless SHIELDED_OPERATOR is given on the command line or in the
-# environment. An address file to pay goes in PUBLIC_WALLETS, and is named
+# unless SHIELDED_OPERATOR is set (on the command line or in .env).
+# An address file to pay goes in PUBLIC_WALLETS, and is named
 # by its file name.
 WALLET_IMAGE = $(WALLET_NAME):latest
 PUBLIC_WALLETS ?= artifacts/public-wallets
-WALLET_OPERATOR = $(if $(filter command line environment,$(origin SHIELDED_OPERATOR)),$(SHIELDED_OPERATOR),$(PUBLIC_OPERATOR))
+WALLET_OPERATOR = $(or $(SHIELDED_OPERATOR_GIVEN),$(PUBLIC_OPERATOR))
 
 .PHONY: wallet-image
 wallet-image: deps
