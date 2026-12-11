@@ -149,6 +149,15 @@ pub fn zeros() -> [Word; DEPTH + 1] {
     z
 }
 
+/// What a fact program states of a machine: that `statement` holds of the configuration whose hash is
+/// `configuration`, `H(configuration, statement)`. The program opens the configuration with the standard's `as_hash`
+/// and proves the statement of the kind's word; a reader checks on L1 that the hub stated the fact, that it pinned the
+/// configuration for the machine it trusts, and that the machine is of the kind the program reads
+/// (`contracts/src/hub/MachineFact.sol`).
+pub fn fact(configuration: &Word, statement: &Word) -> Word {
+    h(configuration, statement)
+}
+
 /// The leaf of an exit of `value` wei to `to`: `H(to, value)`.
 pub fn exit_leaf(to: &Word, value: &Word) -> Word {
     h(to, value)

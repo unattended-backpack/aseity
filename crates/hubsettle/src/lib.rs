@@ -55,30 +55,37 @@ pub fn vault_payload(chain_id: u64, vault: &[u8; 20], to: &[u8; 20], amount: u12
 /// A proof that the lock of `secret` directs `payload`, plain or in zero knowledge: the fact `hash(lock, payload)`.
 pub fn lock_proof(secret: &Word, payload: &Word, zk: bool, plan: &Plan, report: &mut Report) -> FactProof {
     let fact = keccak256::hash_pair(&lock_of(secret), payload);
-    let scalars = |word: &Word| verifier::Digest(*word).halves();
+    let own: hub::Witness = vec![
+        ("lock_secret".to_string(), vec![aseity::cells(secret).to_vec()]),
+        ("lock_payload".to_string(), vec![aseity::cells(payload).to_vec()]),
+    ];
+    fact_proof(lock(), fact, own, zk, plan, report)
+}
+
+/// A proof of the fact program `app` that it states `fact`, from the program's own witness, plain or in zero
+/// knowledge (which hides the witness from whoever checks the proof).
+pub fn fact_proof(app: &App, fact: Word, own: hub::Witness, zk: bool, plan: &Plan, report: &mut Report) -> FactProof {
     let at = Instant::now();
     let proof = if zk {
-        let mut witness = lock().fact_head();
-        let cells = |word: &Word| -> Vec<_> {
-            <[verifier::E; 2]>::from(scalars(word)).into_iter().map(lean_vm_core::cpu::from_scalar).collect()
-        };
-        witness.push(("lock_secret".to_string(), vec![cells(secret)]));
-        witness.push(("lock_payload".to_string(), vec![cells(payload)]));
-        let made = FactProof { program: lock().id(), fact, zk: true, proof: Vec::new() };
+        let mut witness = app.fact_head();
+        for (name, entries) in own {
+            let entries = entries
+                .into_iter()
+                .map(|entry| entry.into_iter().map(lean_vm_core::cpu::from_scalar).collect())
+                .collect();
+            witness.push((name, entries));
+        }
+        let made = FactProof { program: app.id(), fact, zk: true, proof: Vec::new() };
         let mut rng = rand::rng();
         let (proof, _) =
-            lean_vm_core::cpu::prove_zk(lock().program(), &witness, made.public_input_scalars(), plan.inner_rate, &mut rng)
-                .expect("the lock proves in zero knowledge");
+            lean_vm_core::cpu::prove_zk(app.program(), &witness, made.public_input_scalars(), plan.inner_rate, &mut rng)
+                .expect("the fact program proves in zero knowledge");
         FactProof { proof, ..made }
     } else {
-        let own: hub::Witness = vec![
-            ("lock_secret".to_string(), vec![<[verifier::E; 2]>::from(scalars(secret)).to_vec()]),
-            ("lock_payload".to_string(), vec![<[verifier::E; 2]>::from(scalars(payload)).to_vec()]),
-        ];
-        lock().prove_fact::<StableProver>(fact, own, plan.inner_rate).expect("the lock proves").0
+        app.prove_fact::<StableProver>(fact, own, plan.inner_rate).expect("the fact program proves").0
     };
     report.add(if zk { "zk fact proof" } else { "fact proof" }, 0, proof.proof.len(), at);
-    assert!(proof.verify(lock()), "the lock's proof verifies");
+    assert!(proof.verify(app), "the fact program's proof verifies");
     proof
 }
 

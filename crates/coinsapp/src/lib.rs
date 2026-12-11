@@ -22,6 +22,7 @@
 
 pub mod witness;
 
+use coins::{Ledger, Word};
 use hub::{App, upstream_function};
 use std::sync::OnceLock;
 
@@ -174,6 +175,34 @@ pub fn library() -> String {
         out.push_str("\n\n");
     }
     out
+}
+
+/// A fact program about a coins machine: a coin is held at a configuration (`guests/holding.py`).
+const HOLDING: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/guests/holding.py"));
+
+/// The holding program, compiled as a fact program of the hub.
+pub fn holding() -> &'static App {
+    static APP: OnceLock<App> = OnceLock::new();
+    APP.get_or_init(|| App::fact(HOLDING).expect("the holding program compiles as a fact program"))
+}
+
+/// What the holding program states of the coin at `id`: `H(id, H(key, value))`.
+pub fn holding_statement(id: &coins::Id, coin: &coins::Coin) -> Word {
+    coins::hash(id, &coin.leaf())
+}
+
+/// The fact the holding program states of `ledger`'s configuration and its coin at `id`, and the program's own
+/// witness for it; `None` if the ledger holds no coin there.
+pub fn holding_fact(ledger: &Ledger, id: &coins::Id) -> Option<(Word, hub::Witness)> {
+    let coin = ledger.coins.get(id)?;
+    let fact = aseity::fact(&ledger.configuration(), &holding_statement(id, coin));
+    let words = |words: &[Word]| -> Vec<verifier::E> { words.iter().flat_map(aseity::cells).collect() };
+    let witness = vec![
+        ("as_ledger".to_string(), vec![ledger.standard.cells()]),
+        ("hd_coin".to_string(), vec![words(&[*id, coin.owner, coin.value])]),
+        ("hd_path".to_string(), vec![words(&ledger.tree.path(id))]),
+    ];
+    Some((fact, witness))
 }
 
 /// The coins app: the program, and the id a machine of it is created with.
