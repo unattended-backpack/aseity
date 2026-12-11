@@ -318,7 +318,7 @@ hub-session: deps
 		echo "Proving the session's roots ..."; \
 		out=$$(./target/release/hubsettle artifacts/hub $(LOCAL_CHAIN_ID) $(SESSION_HUB) 2>&1) || { echo "$$out" | tail -20 >&2; exit 1; }; \
 		echo "$$out" | grep -E '^[a-z]+:'; \
-		for name in first second third fourth fourth3 forged otherhub; do \
+		for name in first second third fourth fourth3 forged otherhub holding; do \
 			./target/release/portgen committed artifacts/hub $$name > /dev/null || exit 1; \
 		done; \
 	fi

@@ -368,3 +368,43 @@ of 50 from machine 1 and Carol's payout of 10 from the shielded machine. Each va
 origin and value to `Hub.post` itself.
 
 **What still breaks.** The operator's and the page's end-to-end tests read shapes the standard changed. They come next.
+
+## D23. Facts about a machine
+
+A fact about a machine is `H(configuration, statement)`. Its program opens the configuration with the standard's
+`as_hash`, from the kind's word and a ledger it is told, and proves the statement of the kind's word. It is any fact
+program under the existing wrapper, so it is proven plainly or in zero knowledge and the join states it as any fact.
+Fact programs are compiled with the standard ahead of them, so no machine program changed and no fixture's program id
+moved.
+
+**What the reader checks.** The proof knows nothing of L1. `contracts/src/hub/MachineFact.sol` checks the rest:
+
+- the hub stated the fact (`isFact`);
+- the configuration is the machine's;
+- the machine is of the kind the program reads. A program that reads one kind's word misreads another's.
+
+**The machine is the reader's.** Any contract creates a machine of any kind from any genesis, and a coins machine's
+creator can write any coin into its genesis. So the reader fixes the machine it trusts, by index, and never takes it
+from its caller. `Hub.t.sol` shows such a forged machine reading true.
+
+**Two readings.** `heldAt` asks that the hub pinned the configuration: the statement held there, at some point of the
+machine's history, and a pin is forever. That suits what only grows, as an outbox does. `holdsNow` asks that the
+machine stands at the configuration now, which suits what may be undone, as a coin that may be spent. `Hub.t.sol`
+reads one fact both ways before and after the coin is spent.
+
+**The first program.** `crates/coinsapp/guests/holding.py` states that a coins machine's configuration holds the coin
+of id `id` for key `key` with `value` wei: the statement is `H(id, H(key, value))`, and the coin's leaf climbs the
+256-deep tree of coins to the kind's word. It is a reading of public state, so anyone proves it of any coin. Proven in
+zero knowledge it costs 2,351,486 cycles as a fact node. `hubsettle::fact_proof` proves any fact program from its own
+witness; the lock uses it too. The hub session states one such fact in a root of its own, `holding`, about machine 1
+as the second root leaves it.
+
+**The shielded fact, next.** A fact about a private machine is where zero knowledge earns its place: a note of at
+least some value is held and unspent at a configuration, and nothing says which. To mean anything it must:
+
+- derive the nullifier from the spending key, which makes "unspent" the owner's alone to prove;
+- prove the note under the commitment root of the configuration itself;
+- put a payload the reader builds in the statement, as the lock does, so the fact is used where it was meant to be.
+
+One note can back many such facts; whether a fact publishes a tag per payload, so that a reader can refuse a note used
+twice, is that program's decision, recorded when it is made.

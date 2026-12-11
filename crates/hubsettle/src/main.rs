@@ -502,6 +502,20 @@ fn main() {
     assert_eq!(ledgers[1].owned(&alice), vec![(back.outputs(&domains[3])[0], number(100))]);
     let refunds = &brainfuck_machines[0].standard.as_ref().unwrap().outbox;
     assert_eq!(refunds.leaves, [aseity::exit_leaf(&from_alice, &number(TIP))], "Brainfuck paid the tip back");
+
+    // A fact about machine 1 as the second leaves it: Alice's change of 70 is held there, proven in zero knowledge
+    // and stated by a root of its own. The fourth spends the coin, so the fact holds of a pinned configuration and
+    // no longer of the machine's current one.
+    let mut report = Report::default();
+    let (holding_fact, own) = coinsapp::holding_fact(&ledgers[0], &change).expect("machine 1 holds the change");
+    let holding_configuration = ledgers[0].configuration();
+    assert_eq!(holding_configuration, second_steps[1].ends.after);
+    let holding_statement = coinsapp::holding_statement(&change, &ledgers[0].coins[&change]);
+    let proof = fact_proof(coinsapp::holding(), holding_fact, own, true, &plan, &mut report);
+    let node = fact_node(coinsapp::holding(), &proof, &plan, &mut report).expect("the holding fact node proves");
+    let holding_tree = Tree::List(vec![Tree::Fact(node)], None);
+    let holding_root = root_of(&holding_tree, &plan, &mut report);
+    write_tree(out, "holding", &holding_root, &[], &holding_tree, &report);
     assert!(ledgers[1].owned(&bob).is_empty());
     assert_eq!(ledgers[0].configuration(), reference[0].configuration());
     assert_eq!(ledgers[1].configuration(), reference[1].configuration());
@@ -681,7 +695,8 @@ fn main() {
          \"post_machine\": [{}],\n\"post_first\": [{}],\n\"post_second\": [{}],\n\"post_origin\": [{}],\n\"post_value\": {},\n\"commitments\": {},\n\
          \"configurations\": {},\n\"fourth_configurations\": {},\n\"final_configurations\": {},\n\"queues\": [{}],\n\"inboxes\": {},\n\"outputs\": [{}],\n\"keys\": {},\n\
          \"app_words\": {},\n\"final_apps\": {},\n\"final_inboxes\": {},\n\"final_held\": {},\n\"final_outboxes\": {},\n\
-         \"final_exits\": [{}],\n\"exit_machine\": [{}],\n\"exit_to\": {},\n\"exit_value\": {}\n}}\n",
+         \"final_exits\": [{}],\n\"exit_machine\": [{}],\n\"exit_to\": {},\n\"exit_value\": {},\n\
+         \"holding_program\": {},\n\"holding_configuration\": {},\n\"holding_statement\": {},\n\"holding_fact\": {}\n}}\n",
         hex(&contract),
         list(&domains),
         list(&apps),
@@ -708,6 +723,10 @@ fn main() {
         exits.iter().map(|(machine, ..)| machine.to_string()).collect::<Vec<_>>().join(", "),
         list(&exits.map(|(_, to, _)| to)),
         list(&exits.map(|(.., value)| value)),
+        hex(&coinsapp::holding().id()),
+        hex(&holding_configuration),
+        hex(&holding_statement),
+        hex(&holding_fact),
     );
     std::fs::write(out.join("session.json"), json).unwrap();
     println!("session -> {}", out.join("session.json").display());

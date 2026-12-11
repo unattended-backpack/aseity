@@ -9,6 +9,7 @@ import {
 import {
   MachineVault, Envelope, Paid
 } from "../src/hub/MachineVault.sol";
+import { MachineFact } from "../src/hub/MachineFact.sol";
 import { Codec, TooLong } from "../src/machine/Codec.sol";
 import { Shapes } from "./Shapes.sol";
 import { StageBus } from "../src/verifier/StageBus.sol";
@@ -829,5 +830,95 @@ contract HubTest is
       // Every message posted was consumed: what the vault holds is the purse.
       assertEq(address(vaults[k]).balance, _e.held, "the vault holds the purse");
     }
+  }
+
+  /**
+    A fact about a machine, read on L1. The session proved, in zero knowledge,
+    that machine 1 as the second root leaves it holds Alice's change of 70, and
+    stated it in a root of its own (`holding`). Once the configuration is pinned
+    the fact held there, for good; it holds of the machine's current
+    configuration only until the fourth root spends the coin. Of a machine of
+    another kind, or one never pinned there, it says nothing; of a machine of
+    the right kind made from a forged genesis it reads as true, which is why a
+    reader names the machine it trusts.
+  */
+  function test_a_fact_about_a_machine () public {
+    post();
+    land("first");
+    land("second");
+    bytes32 _configuration =
+      vm.parseJsonBytes32(session, ".holding_configuration");
+    bytes32 _statement = vm.parseJsonBytes32(session, ".holding_statement");
+    bytes32 _program = vm.parseJsonBytes32(session, ".holding_program");
+    assertEq(configuration(1), _configuration, "machine 1 stands where it was read");
+    assertEq(
+      MachineFact.fact(_configuration, _statement),
+      vm.parseJsonBytes32(session, ".holding_fact")
+    );
+    (bytes32 _coins, , , , ) = hub.machines(1);
+
+    // The root states the fact alone, and the hub keeps it as a set of one.
+    Root memory _r = root("holding");
+    string memory _land = vm.readFile(string.concat(DIR, "holding.land.json"));
+    bytes32[] memory _programs =
+      vm.parseJsonBytes32Array(_land, ".fact_programs");
+    bytes32[] memory _facts = vm.parseJsonBytes32Array(_land, ".facts");
+    assertEq(_facts.length, 1);
+    assertEq(_programs[0], _program);
+    Fact[] memory _stated = new Fact[](1);
+    _stated[0] = Fact({ program: _programs[0], fact: _facts[0] });
+    bytes32 _link = verify(_r);
+    hub.settleTree(
+      _r.steps, _stated, vm.parseJsonBytes(_land, ".shape"), _r.claim, _link
+    );
+    bytes32[] memory _words = new bytes32[](1);
+    _words[0] = hub.factWord(_program, _facts[0]);
+    bytes32 _set = hub.factRoot(_words);
+    bytes32[] memory _path = new bytes32[](0);
+
+    // Until it is pinned, the configuration is the machine's only now.
+    assertFalse(MachineFact.heldAt(
+      hub, 1, _coins, _program, _configuration, _statement, _set, 0, _path
+    ));
+    assertTrue(MachineFact.holdsNow(
+      hub, 1, _coins, _program, _configuration, _statement, _set, 0, _path
+    ));
+    hub.pin(1);
+    assertTrue(MachineFact.heldAt(
+      hub, 1, _coins, _program, _configuration, _statement, _set, 0, _path
+    ));
+    // Another statement, another kind, another machine of the kind: nothing.
+    assertFalse(MachineFact.heldAt(
+      hub, 1, _coins, _program, _configuration, bytes32(uint256(1)), _set, 0,
+      _path
+    ));
+    (bytes32 _brainfuck, , , , ) = hub.machines(0);
+    assertFalse(MachineFact.heldAt(
+      hub, 1, _brainfuck, _program, _configuration, _statement, _set, 0, _path
+    ));
+    assertFalse(MachineFact.heldAt(
+      hub, 3, _coins, _program, _configuration, _statement, _set, 0, _path
+    ));
+
+    // The fourth spends the coin: the fact held, and no longer holds.
+    land("third");
+    stage("fourth");
+    Root memory _fourth = root("fourth");
+    settle(_fourth.steps, _fourth.claim, verify(_fourth));
+    assertTrue(configuration(1) != _configuration);
+    assertTrue(MachineFact.heldAt(
+      hub, 1, _coins, _program, _configuration, _statement, _set, 0, _path
+    ));
+    assertFalse(MachineFact.holdsNow(
+      hub, 1, _coins, _program, _configuration, _statement, _set, 0, _path
+    ));
+
+    // A coins machine whose creator wrote the coin into its genesis: the fact
+    // reads true of it. Only the reader's own choice of machine refuses it.
+    uint256 _forged = hub.create(_coins, _configuration, "forged");
+    hub.pin(_forged);
+    assertTrue(MachineFact.heldAt(
+      hub, _forged, _coins, _program, _configuration, _statement, _set, 0, _path
+    ));
   }
 }
