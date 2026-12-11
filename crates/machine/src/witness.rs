@@ -95,10 +95,11 @@ fn first(leaf: &Word) -> Vec<E> {
 /// What a micro-step of a message weighs in a leaf, in the guest's cycles, at most: an opcode fetched, a cell read
 /// and written, an input byte read. The dearest kind measured, an input byte read, is 1,324.
 pub const STEP_WEIGHT: u64 = 1_400;
-/// What consuming a message weighs, at most: the tables and the two streams' fixed work (7,161 measured for two
-/// empty streams, the leaf's own work with it), then each chunk hashed, decoded and put under its tree, whole
-/// whatever it holds of the stream (11,194 measured for a stream of one chunk, fewer a chunk in longer ones).
-pub const LOAD_WEIGHT: u64 = 8_000;
+/// What consuming a message weighs, at most: the tables and the two streams' fixed work, the standard's take and,
+/// for a message that brings wei, its exit up the outbox's path (12,509 measured for two empty streams paid back,
+/// the leaf's own work with it), then each chunk hashed, decoded and put under its tree, whole whatever it holds of
+/// the stream (11,194 measured for a stream of one chunk, fewer a chunk in longer ones).
+pub const LOAD_WEIGHT: u64 = 13_500;
 pub const CHUNK_WEIGHT: u64 = 11_500;
 
 /// Advance `machine` by up to `n` micro-steps, and say what the guest must be told to prove them.

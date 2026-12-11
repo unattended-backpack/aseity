@@ -45,3 +45,28 @@ fn brainfuck_runs_and_refunds_on_the_standard() {
     message.entry = Entry::Witnessed;
     assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| machine.post(message))).is_err());
 }
+
+/// What a leaf that consumes one message costs, against what `leaf_within` weighs it at: the weight must bound the
+/// cycles, or a leaf the planner thinks fits may not prove. Measured for an empty message and for the longest the hub
+/// takes (`Codec.MAX_BYTES` in each stream), each sent with wei and paid back.
+#[test]
+fn a_paid_load_weighs_no_more_than_its_weight() {
+    let alice = address(&[0xa1; 20]);
+    let longest = vec![b'+'; machine::MAX_BYTES];
+    for (name, program, input) in [("empty", &b""[..], &b""[..]), ("longest", &longest[..], &longest[..])] {
+        let mut machine = Machine::on_standard();
+        machine.post(Message::queued(program, input, alice, number(1_000_000_007)).unwrap());
+        let chunks = machine.next_load().unwrap() as u64;
+        let weight = machine::witness::LOAD_WEIGHT + machine::witness::CHUNK_WEIGHT * chunks;
+        let leaf = machine::witness::leaf_within(&mut machine, 1, u64::MAX);
+        assert_eq!(leaf.steps, 1, "the consume alone");
+        let span = leaf_span(&leaf);
+        let (proof, stats) =
+            brainfuck().prove_leaf::<StableProver>(&DOMAIN, span, leaf.streams, 1).expect("the leaf proves");
+        assert!(proof.verify(brainfuck()));
+        println!("{name}: {chunks} chunks, {} cycles, weighed {weight}", stats.cycles);
+        assert!(stats.cycles as u64 <= weight, "{name}: {} cycles, weighed {weight}", stats.cycles);
+        let ledger = machine.standard.as_ref().unwrap();
+        assert_eq!(ledger.outbox.leaves, [aseity::exit_leaf(&alice, &number(1_000_000_007))], "{name}: paid back");
+    }
+}

@@ -68,3 +68,24 @@ fn wei_comes_in_moves_in_secret_and_leaves() {
     assert_eq!(ledger.held(), number(ether * 8 / 10));
     assert_eq!(ledger.nullifiers.spent(), 2);
 }
+
+/// The longest message the hub takes (`Codec.MAX_BYTES` in each stream), sent with wei, is consumed and paid back:
+/// no poster can stall the machine with a message no leaf consumes. The same bytes carried with no wei are passed.
+#[test]
+fn the_longest_message_is_consumed() {
+    const MAX_BYTES: usize = 32767;
+    let from = account(&[0xa1; 20]);
+    let mut ledger = Ledger::default();
+    let longest = Message::Queued {
+        first: vec![0xee; MAX_BYTES],
+        second: vec![0xdd; MAX_BYTES],
+        origin: from,
+        value: number(1_000_000_007),
+    };
+    println!("longest, refunded: {} cycles", settle(&mut ledger, &longest, None));
+    assert_eq!(ledger.standard.outbox.leaves, [aseity::exit_leaf(&from, &number(1_000_000_007))]);
+    assert_eq!(ledger.held(), number(0));
+    let whole = Message::Whole { first: vec![0xee; MAX_BYTES], second: vec![0xdd; MAX_BYTES] };
+    println!("longest, passed: {} cycles", settle(&mut ledger, &whole, None));
+    assert_eq!(ledger.standard.outbox.exits(), 1);
+}
