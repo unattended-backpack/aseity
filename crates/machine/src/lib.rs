@@ -407,6 +407,9 @@ pub enum End {
     Unmatched,
     /// The budget of micro-steps was spent.
     Exhausted,
+    /// A private message ([`private`]), which ran where no one saw it: the machine took its residue in one
+    /// micro-step.
+    Private,
 }
 
 /// A read of one leaf of a tree, with what a guest needs to check it.
@@ -484,12 +487,9 @@ impl Machine {
         }
     }
 
-    /// Queue a message, in the order the inbox holds them.
+    /// Queue a message, in the order the inbox holds them. On the standard a witnessed message is a private one, by
+    /// its residue alone, as the chain shows it: its program is the residue and its input is empty.
     pub fn post(&mut self, message: Message) {
-        assert!(
-            self.standard.is_none() || message.entry != aseity::Entry::Witnessed,
-            "Brainfuck takes no witnessed message"
-        );
         self.pending.push_back(message);
     }
 
@@ -526,6 +526,10 @@ impl Machine {
         let mut step = Step::default();
         if self.config.mode == Mode::Idle {
             let message = self.pending.pop_front()?;
+            if message.entry == aseity::Entry::Witnessed && self.standard.is_some() {
+                self.take_residue(&message.program, &mut step);
+                return Some(step);
+            }
             match &mut self.standard {
                 Some(ledger) => {
                     let mut hints = aseity::Hints::default();
@@ -673,6 +677,24 @@ impl Machine {
             step.end = Some(End::Exhausted);
         }
         Some(step)
+    }
+
+    /// A private message, as the chain shows it: the standard takes its residue as a witnessed entry, and the machine
+    /// stands on the residue's tape, its output, inbox word and counters as they were, the message's roots zero
+    /// (`bf_private_end` of `guests/private.py`). What [`Machine::run_private`] proves in segments, in one micro-step.
+    fn take_residue(&mut self, residue: &[u8], step: &mut Step) {
+        let ledger = self.standard.as_mut().unwrap();
+        let mut hints = aseity::Hints::default();
+        ledger.take(&aseity::Entry::Witnessed, &flat(residue), &aseity::WITNESSED, &mut hints);
+        self.cells = vec![0; LEAVES];
+        self.cells[..residue.len()].copy_from_slice(residue);
+        self.tape = Tree::new(residue.iter().map(|&byte| power(byte as u64)), power(0));
+        let c = &mut self.config;
+        c.tape = self.tape.root();
+        (c.program, c.input) = (ZERO, ZERO);
+        (c.dp, c.ip, c.depth, c.cursor, c.steps) = (0, 0, 0, 0, 0);
+        step.end = Some(End::Private);
+        step.standard = Some(hints);
     }
 
     /// One opcode back, while walking to a `[`. At the program's first opcode there is none: the `]` had no

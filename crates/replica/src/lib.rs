@@ -541,9 +541,10 @@ impl Followed {
         match &mut self.body {
             Body::Skipped(_) => {}
             Body::Brainfuck(body) => {
-                // A witnessed message is none Brainfuck can settle: its input would be no one's to read.
+                // A witnessed message is a private one, carried by its residue alone (`machine::private`).
+                let private = taken.source == Source::Witnessed;
                 let message = match Message::new(&taken.first, &taken.second) {
-                    Ok(mut message) if taken.source != Source::Witnessed => {
+                    Ok(mut message) if !private || taken.second.is_empty() => {
                         message.entry = taken.entry;
                         message
                     }
@@ -564,6 +565,7 @@ impl Followed {
                             End::Halted => "halted",
                             End::Unmatched => "unmatched bracket",
                             End::Exhausted => "budget spent",
+                            End::Private => "ran in private",
                         };
                     }
                 }

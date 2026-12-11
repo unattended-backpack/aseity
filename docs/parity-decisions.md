@@ -421,3 +421,58 @@ transaction checks them. Its statement is `H(payload | floor | tag | "shld/rsv")
 Proven in zero knowledge it costs 3,010,585 cycles as a fact node. `crates/hubsettle/tests/machine_fact.rs` refuses it
 for a floor above the note, under a key that is not the note's, and once the note is spent, the last with every other
 hint honest at the configuration after.
+
+## D24. Private messages in segments
+
+A message whose private part is too long for one zero-knowledge proof runs in segments. A segment is a leaf that names
+a claim and a zero-knowledge proof of the kind's program that makes it: the hub's claim lift verifies the two together,
+and the segments of one message are leaves of one machine, which the hub's chain links as it links any. The hub did not
+change. What the standard adds (`as_running`, `as_segment`, and `aseity::running`, `aseity::segment`):
+
+- **The running word.** Between two segments the kind's word is `H(public | hidden | "pcs/runs")`: the word the
+  machine stood at when it took the message, and a commitment to the run so far, blinded by whoever runs it. No proof
+  but the next segment's opens it.
+- **The claim.** `H(domain | before | after | first | carries | role | "pcs/segm")`, the role 1 if the segment takes
+  the message plus 2 if it ends it. The plain leaf checks nothing of the run: it acts on the role (a first segment takes
+  the message from the inbox as a witnessed entry, of a first digest it computes from the stream it loads), and the
+  proof holds each word to the form the role says.
+- **The abort.** A kind lets any leaf take a running word back to its public word, the message consumed and done
+  nothing. A segment of the aborted run no longer follows, since the chain links each leaf to where the last one stopped.
+  Without it a poster who stopped halfway would freeze the machine, and a queued message waiting on it would block every
+  staged run of that machine past `DEADLINE`.
+
+**Brainfuck is the first kind to use it** (`crates/machine/guests/private.py`, `crates/machine/src/private.rs`).
+Brainfuck now compiles under the claim wrapper, so its program id moved and every fixture was proven again.
+
+- **What is private.** The program and the input. What the program prints stays private too: the machine's output is
+  left as it was.
+- **What is public.** The message's first stream is its residue: the tape the run leaves, from cell zero to the last
+  cell that is not zero. The configuration after is that tape, with the output, the inbox word and the counters of the
+  configuration before, and the program's and the input's roots zero. So anyone who follows the chain drives the
+  machine after a private message. Availability is no rule of the standard (D21); it is Brainfuck's own.
+- **How the residue is held to the run.** The first segment's leaf loads the residue as an input's tree padded with the
+  zero cell's leaf, which is the tape's tree, and carries its root in the claim. Each segment's hidden state holds the
+  first digest and the root, so no segment of another message continues the run, and the last segment's proof asserts
+  the tape it ends on is that root.
+- **The chain's view.** On the standard a witnessed message to the reference machine is taken in one micro-step: the
+  residue's tape, at once (`Machine::take_residue`). The replica follows it so, and `run_private` checks that the run
+  it proves ends where that one micro-step does.
+- **A limit.** A stream holds 32,767 bytes, so a run that leaves the tape's last cell not zero has no residue and is
+  refused before it is proven.
+
+**The budget is unchanged.** A private message runs under the same 65,536 micro-steps as any. A segment's
+zero-knowledge proof holds 8,192 micro-steps of a tight loop (16,384 does not fit) and costs its poster 4.8M cycles, so
+a whole budget is eight or more segments.
+
+**Measured.** A segment's claim lift costs the operator 3.9M cycles, against 1.9M for a plain lift. A plain micro-step
+costs about 1,400 cycles in a leaf, so a lift per segment saves the operator little over proving the run itself:
+lifting is where the work goes. Only when the poster also proves the lifts and the chain over them, which anyone can,
+does the operator's cost stop following the run's length: it then verifies one node.
+
+**Tests.** `crates/hubsettle/tests/private_brainfuck.rs` proves a run of three segments, chains it to the machine's
+own span, and goes on from its residue with a public message. It refuses, each beside a control that proves: a state
+that is not the one sealed, a middle segment taken first, a run ended before it is over (the idle check alone stops
+it), a residue that is not the tape, a segment twice, and a segment after an abort. Removing the idle check or the tape
+check makes its test fail. The session's fourth root carries a private message to machine 2, in segments, and
+`Hub.t.sol` settles it.
+

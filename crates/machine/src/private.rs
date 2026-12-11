@@ -224,10 +224,11 @@ impl Machine {
             });
             before_word = after_word;
         }
-        self.config = after.clone();
-        self.cells = scratch.cells;
-        self.tape = scratch.tape;
-        self.standard = Some(ledger);
+        // The chain's view of the same message: its residue, taken in one micro-step.
+        self.pending.push_front(Message { entry: aseity::Entry::Witnessed, ..Message::new(&residue, b"")? });
+        self.step();
+        assert_eq!((&self.config, self.standard.as_ref()), (&after, Some(&ledger)), "the residue stands for the run");
+        assert_eq!(self.cells, scratch.cells);
         Ok(Run { residue, public, after, segments })
     }
 }

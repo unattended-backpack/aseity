@@ -40,10 +40,14 @@ fn brainfuck_runs_and_refunds_on_the_standard() {
     assert_eq!(ledger.outbox.leaves, [aseity::exit_leaf(&alice, &number(1_000_000_007))]);
     assert_eq!(machine.config.inbox, [0; 32], "the inbox is the standard's");
     assert_ne!(ledger.inbox, [0; 32]);
-    // A witnessed message is none Brainfuck takes.
-    let mut message = Message::new(b"+", b"").unwrap();
+    // A witnessed message is a private one, which the chain sees as its residue: taken in one micro-step, it stands
+    // the machine on the residue's tape and prints nothing.
+    let mut message = Message::new(b"\x07\x00\x09", b"").unwrap();
     message.entry = Entry::Witnessed;
-    assert!(std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| machine.post(message))).is_err());
+    let output = machine.config.output;
+    machine.post(message);
+    assert_eq!(machine.run(u64::MAX), 1);
+    assert_eq!((machine.cells[..4].to_vec(), machine.config.output), (vec![7, 0, 9, 0], output));
 }
 
 /// What a leaf that consumes one message costs, against what `leaf_within` weighs it at: the weight must bound the

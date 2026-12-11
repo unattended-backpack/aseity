@@ -12,7 +12,8 @@
 //! messages only. The fourth consumes messages that were never posted, carried by the run itself: on machine 1 a
 //! witnessed transfer and a witnessed withdrawal, on machine 3 a witnessed transfer, on machine 4 Carol's shielded
 //! payment to Dave, which also pays wei out, witnessed, its zero-knowledge proof verified beside its leaf by the
-//! root; and `fourth3` proves machine 3's step of it alone. Beside them, roots that prove and that the contract must
+//! root; on machine 2 a private message, its program and input its poster's, run in segments of zero-knowledge proofs
+//! and carried by the tape it leaves; and `fourth3` proves machine 3's step of it alone. Beside them, roots that prove and that the contract must
 //! not settle as they are: one over a message nobody posted or staged, and the first step of machine 0 made for
 //! another hub.
 //! Each root is written as `<name>.proof`, `<name>.settle` (`portgen committed` turns the pair into the fixture
@@ -56,6 +57,12 @@ const ALICE_L1: [u8; 20] = [0xa1; 20];
 const BOB_L1: [u8; 20] = [0xb0; 20];
 /// The wei sent with Brainfuck's second message, which the machine pays back.
 const TIP: u128 = 5_000_000_000;
+/// A private message to machine 2 in the fourth settlement: it doubles the byte it reads into the cell two to its
+/// right, by way of the cell between. No one but its poster sees the program or the input.
+const SECRET: &[u8] = b",[>+<-]>[>++<-]";
+const SECRET_INPUT: &[u8] = b"d";
+/// The micro-steps of a segment of a private message.
+const SEGMENT: u64 = 512;
 
 /// A message posted to the shielded machine, as its leaf takes it.
 fn shielded_queued(posting: &Posting) -> Shielded {
@@ -528,6 +535,7 @@ fn main() {
     write(out, "third", &third, &third_steps, &report);
     assert_eq!(third_steps[0].ends.before, second_steps[2].ends.after);
     assert_eq!(brainfuck_machines[1].output, b"leanHello World!\n\x01");
+    let third_of_two = brainfuck_machines[1].configuration();
 
     // The fourth: messages nobody posted, carried by the runs. On machine 1, Bob pays Alice 30 of his 130, and Alice
     // withdraws 50 of her 70 to her L1 account, both witnessed; on machine 3, Alice pays Bob 40 of her 100, witnessed.
@@ -590,15 +598,34 @@ fn main() {
     };
     let mut three_alone = ledgers[1].clone();
     let mut report = Report::default();
+    // Machine 2's private message, run in segments by its poster, who proves each segment's claim in zero
+    // knowledge: the chain sees its residue alone, the tape it leaves.
+    let seed: Word = rand::random();
+    let tape_before = brainfuck_machines[1].cells[..3].to_vec();
+    let private = brainfuck_machines[1]
+        .run_private(SECRET, SECRET_INPUT, SEGMENT, &domains[2], &seed)
+        .expect("the private message runs");
+    assert!(private.segments.len() > 1, "the private message spans segments");
+    let segments = private
+        .segments
+        .iter()
+        .map(|segment| brainfuck_segment(&domains[2], segment, &plan, &mut report).expect("a segment proves"))
+        .collect();
+    let private_entries = [(
+        Entry::witnessed(&private.residue),
+        aseity::Entry::Witnessed.commitment(&machine::flat(&private.residue), &[0; 32]),
+    )];
     let nodes = [
         coins_span_of(&mut ledgers[0], &domains[1], &ones, &plan, &mut report),
         coins_span_of(&mut ledgers[1], &domains[3], &threes, &plan, &mut report),
         shielded_span(&mut vault, &domains[4], &fours, &plan, &mut report),
+        chain_down(segments, &plan, &mut report, &mut |_| ()),
     ];
     let fourth_steps = [
         step(1, &nodes[0], starts[1], &entries_of(&ones)),
         step(3, &nodes[1], starts[3], &entries_of(&threes)),
         step(4, &nodes[2], starts[4], &four_entries),
+        step(2, &nodes[3], starts[2], &private_entries),
     ];
     let fourth = root(&nodes, &plan, &mut report);
     write(out, "fourth", &fourth, &fourth_steps, &report);
@@ -611,13 +638,18 @@ fn main() {
     assert_eq!((vault.count, vault.held()), (4, number(90)));
     assert_eq!(vault.standard.outbox.leaves, [aseity::exit_leaf(&account(&CAROL_L1), &number(10))]);
     assert!(vault.nullifiers.contains(&carol_note.nullifier(&CAROL)), "Carol's deposited note is spent");
+    assert_eq!(fourth_steps[3].ends.before, third_of_two);
+    // It reads its input into cell 0, moves it into cell 1 and adds cell 1 twice over to cell 2.
+    let doubled = tape_before[2].wrapping_add(tape_before[1].wrapping_add(SECRET_INPUT[0]).wrapping_mul(2));
+    assert_eq!(brainfuck_machines[1].cells[..3], [0, 0, doubled], "the private message doubled what it read");
     let mut report = Report::default();
     let node = coins_span_of(&mut three_alone, &domains[3], &threes, &plan, &mut report);
     let alone_steps = [step(3, &node, starts[3], &entries_of(&threes))];
     let alone = root(&[node], &plan, &mut report);
     write(out, "fourth3", &alone, &alone_steps, &report);
     assert_eq!(alone_steps[0].ends, fourth_steps[1].ends);
-    (starts[1], starts[3], starts[4]) = (fourth_steps[0].reached, fourth_steps[1].reached, fourth_steps[2].reached);
+    (starts[1], starts[3], starts[4], starts[2]) =
+        (fourth_steps[0].reached, fourth_steps[1].reached, fourth_steps[2].reached, fourth_steps[3].reached);
 
     // A root over a message nobody posted to machine 1: it proves, and its accumulator is none of that inbox's. The
     // message is a deposit of the bytes machine 3 was sent first, staged whole: it sends no wei, and does nothing.
@@ -650,17 +682,22 @@ fn main() {
 
     let list = |words: &[[u8; 32]]| format!("[{}]", words.iter().map(|w| hex(w)).collect::<Vec<_>>().join(", "));
     let apps = [brainfuck().id(), coinsapp::app().id(), brainfuck().id(), coinsapp::app().id(), shieldedapp::app().id()];
-    // Where the third settlement leaves the machines; the fourth moves the coins and shielded machines on.
+    // Where the third settlement leaves the machines; the fourth moves all but machine 0 on.
     let configurations = [
         brainfuck_machines[0].configuration(),
         second_steps[1].ends.after,
-        brainfuck_machines[1].configuration(),
+        third_of_two,
         second_steps[0].ends.after,
         second_steps[4].ends.after,
     ];
-    let fourth_configurations = [fourth_steps[0].ends.after, fourth_steps[1].ends.after, fourth_steps[2].ends.after];
-    let final_configurations =
-        [configurations[0], fourth_configurations[0], configurations[2], fourth_configurations[1], fourth_configurations[2]];
+    let fourth_configurations = fourth_steps.each_ref().map(|step| step.ends.after);
+    let final_configurations = [
+        configurations[0],
+        fourth_configurations[0],
+        fourth_configurations[3],
+        fourth_configurations[1],
+        fourth_configurations[2],
+    ];
     assert_eq!(final_configurations[4], vault.config());
     // Each machine as the last settlement leaves it, opened: its app word and its standard ledger, which a vault
     // reads its exits under. And the app word each starts from, which a vault creates its machine with.

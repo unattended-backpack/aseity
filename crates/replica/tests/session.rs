@@ -5,7 +5,7 @@
 //! run carried witnessed, their proofs never on the chain.
 //! The logs and the state it rebuilds are written beside the session, for the same check in WebAssembly.
 use replica::run::{Kind, Point, decode_stage_call};
-use replica::{Replica, Settings, Word, hex, logs, unhex, unhex_word};
+use replica::{Body, Replica, Settings, Word, hex, logs, unhex, unhex_word};
 use serde_json::Value;
 
 fn words(value: &Value) -> Vec<Word> {
@@ -114,7 +114,12 @@ fn the_session_is_rebuilt_from_its_logs() {
     );
     for k in 0..4 {
         let machine = &replica.machines[k];
-        let settled = if k % 2 == 0 { configurations[k] } else { fourths[k / 2] };
+        // The fourth moves machines 1, 3, 4 and 2, in that order; machine 0 stays where the third left it.
+        let settled = match k {
+            0 => configurations[0],
+            2 => fourths[3],
+            _ => fourths[k / 2],
+        };
         assert_eq!(machine.domain, domains[k]);
         assert_eq!(machine.settled, settled, "machine {k} is settled where the prover's machine stood");
         assert_eq!(machine.settled_inbox, inboxes[k]);
@@ -160,10 +165,16 @@ fn the_session_is_rebuilt_from_its_logs() {
     assert_eq!(replica.machines[6].kind(), None);
     assert_eq!(replica.machines[5].posted, 1);
     assert_eq!(replica.timeline.len(), 14);
-    assert_eq!(replica.settlements.len(), 11, "nine of the followed machines, two of the shielded one");
+    assert_eq!(replica.settlements.len(), 12, "ten of the followed machines, two of the shielded one");
+    // Machine 2's last message is the private one, which its run carried by its residue: it ran where no one saw,
+    // and printed nothing the machine keeps.
+    let Body::Brainfuck(two) = &replica.machines[2].body else { panic!("machine 2 runs Brainfuck") };
+    let private = two.messages.last().unwrap();
+    assert_eq!((private.taken.source.kind().name(), private.end, private.steps), ("witnessed", "ran in private", 1));
+    assert!(private.output.is_empty());
     assert_eq!(replica.strays, 0);
     let timeline = state["timeline"].as_array().unwrap();
-    assert_eq!(timeline.len(), 18);
+    assert_eq!(timeline.len(), 19);
     assert_eq!(timeline.iter().filter(|entry| entry["settled"] != true).count(), 1, "the late deposit alone");
     // The keys hold what the session left them, and the late deposit is Bob's on the tip.
     let values = |machine: u64, key: &Word| -> Vec<u128> {

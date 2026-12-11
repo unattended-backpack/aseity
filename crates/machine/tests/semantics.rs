@@ -348,6 +348,7 @@ fn agrees_with_an_interpreter_that_jumps() {
                 ended += 1;
             }
             End::Exhausted => exhausted += 1,
+            End::Private => unreachable!(),
             End::Unmatched => panic!("a matched program ended at a bracket: {}", String::from_utf8_lossy(&program)),
         }
     }

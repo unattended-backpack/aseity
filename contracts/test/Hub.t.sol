@@ -377,8 +377,8 @@ contract HubTest is
     Twelve messages, five machines of three kinds, three settlements of queued
     messages, each one root and one call: the first over a Brainfuck machine and
     a coins machine, the second over all five, the third over one. Then a fourth
-    over the two coins machines and the shielded one, of messages carried by
-    their runs.
+    over the two coins machines, the shielded one and a Brainfuck machine, of
+    messages carried by their runs.
   */
   function test_machines_of_three_kinds_settle_under_one_root () public {
     post();
@@ -443,8 +443,8 @@ contract HubTest is
         _settled, _configurations[k],
         "a machine settled where the reference stands"
       );
-      // The Brainfuck machines are done; the others move again in the fourth.
-      if (k == 0 || k == 2) {
+      // Machine 0 is done; the others move again in the fourth.
+      if (k == 0) {
         assertEq(_inbox, _inboxes[k]);
         assertEq(_taken, _queues[k]);
       }
@@ -453,18 +453,20 @@ contract HubTest is
     }
 
     /*
-      The fourth: two coins machines and the shielded one, each consuming
-      messages that were never posted. Machine 1's run carries a witnessed
-      transfer and a witnessed withdrawal; machine 3's a witnessed transfer;
-      machine 4's Carol's witnessed payment, which pays ether out. A witnessed
-      transfer's signature is not on the chain, nor a shielded transaction's
-      proof: the root answers for both.
+      The fourth: two coins machines, the shielded one and Brainfuck machine
+      2, each consuming messages that were never posted. Machine 1's run
+      carries a witnessed transfer and a witnessed withdrawal; machine 3's a
+      witnessed transfer; machine 4's Carol's witnessed payment, which pays
+      ether out; machine 2's a private message, whose program and input only
+      its poster saw, carried by the tape it leaves. A witnessed transfer's
+      signature is not on the chain, nor a shielded transaction's proof, nor
+      the private message's program: the root answers for all three.
     */
     Root memory _fourth = root("fourth");
-    assertEq(_fourth.steps.length, 3);
+    assertEq(_fourth.steps.length, 4);
     assertTrue(
       _fourth.steps[0].batched && _fourth.steps[1].batched &&
-      _fourth.steps[2].batched
+      _fourth.steps[2].batched && _fourth.steps[3].batched
     );
     (uint256 _gasStaged, uint256 _bytesStaged) = stage("fourth");
 
@@ -482,7 +484,7 @@ contract HubTest is
     assertEq(hub.hindrance(_lied), 2);
     _lied.batched = true;
     console.log(
-      "fourth: staging 5 off-chain messages, %d gas of execution, %d bytes",
+      "fourth: staging 6 off-chain messages, %d gas of execution, %d bytes",
       _gasStaged, _bytesStaged
     );
     _link = verify(_fourth);
@@ -492,8 +494,9 @@ contract HubTest is
     assertEq(configuration(1), _fourths[0]);
     assertEq(configuration(3), _fourths[1]);
     assertEq(configuration(4), _fourths[2]);
-    uint256[3] memory _moved = [uint256(1), 3, 4];
-    for (uint256 k = 0; k < 3; ++k) {
+    assertEq(configuration(2), _fourths[3]);
+    uint256[4] memory _moved = [uint256(1), 3, 4, 2];
+    for (uint256 k = 0; k < 4; ++k) {
       (, , bytes32 _inbox, , uint256 _taken) = hub.machines(_moved[k]);
       assertEq(_inbox, _inboxes[_moved[k]]);
       assertEq(_taken, _queues[_moved[k]]);

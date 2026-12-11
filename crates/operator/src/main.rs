@@ -363,6 +363,7 @@ fn take_posted(shared: &Shared, replica: &mut Replica, log: &chain::Log) {
                 End::Halted => "halted",
                 End::Unmatched => "unmatched bracket",
                 End::Exhausted => "budget spent",
+                End::Private => "ran in private",
             };
         }
     }
