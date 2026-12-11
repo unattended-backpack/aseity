@@ -360,6 +360,11 @@ library therefore refuses the witnessed tag as a whole message's second digest: 
 transaction's message as a whole one under the same commitment and apply nothing. The first digest a kind always
 computes; with both told, a whole message could stand for a queued one.
 
-**What breaks.** The operator and the page still read the old shapes in places, and the Hub and Parity forge suites
-read fixtures made before the standard. The session, `portgen` and the forge suites are regenerated together, after
-which the vault's acceptance test settles a run, pins it and pays its exits.
+**Value end to end.** `Hub.t.sol` creates the session's five machines through vaults and posts every message
+through them with real ether. After four proven roots settle, it pins each configuration and pays every exit by a path
+it builds itself, apart from the prover's tree: Brainfuck's refund of the ether sent with a message, Alice's withdrawal
+of 50 from machine 1 and Carol's payout of 10 from the shielded machine. Each vault ends holding exactly its machine's
+`held`. `HubSession.s.sol` holds no key for the session's origins, so it stays the machines' creator and states each
+origin and value to `Hub.post` itself.
+
+**What still breaks.** The operator's and the page's end-to-end tests read shapes the standard changed. They come next.

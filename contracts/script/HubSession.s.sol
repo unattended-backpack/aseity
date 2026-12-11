@@ -97,9 +97,19 @@ contract HubSession is
     bytes[] memory _latter = vm.parseJsonBytesArray(_session, ".post_second");
     bytes32[] memory _commitments =
       vm.parseJsonBytes32Array(_session, ".commitments");
+    /*
+      The session's messages came from accounts this script holds no key for:
+      as the machines' creator, it states each origin and value itself, as a
+      vault would, and sends no ether.
+    */
+    address[] memory _origins =
+      vm.parseJsonAddressArray(_session, ".post_origin");
+    bytes32[] memory _values = vm.parseJsonBytes32Array(_session, ".post_value");
     for (uint256 k = 0; k < _machines.length; ++k) {
       vm.broadcast();
-      bytes32 _commitment = hub.post(_machines[k], address(0), 0, _former[k], _latter[k]);
+      bytes32 _commitment = hub.post(
+        _machines[k], _origins[k], uint256(_values[k]), _former[k], _latter[k]
+      );
       require(
         _commitment == _commitments[k],
         "a message commits otherwise than the reference"

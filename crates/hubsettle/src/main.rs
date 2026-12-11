@@ -648,10 +648,40 @@ fn main() {
     let final_configurations =
         [configurations[0], fourth_configurations[0], configurations[2], fourth_configurations[1], fourth_configurations[2]];
     assert_eq!(final_configurations[4], vault.config());
+    // Each machine as the last settlement leaves it, opened: its app word and its standard ledger, which a vault
+    // reads its exits under. And the app word each starts from, which a vault creates its machine with.
+    let standard = |machine: &Machine| machine.standard.clone().expect("on the standard");
+    let opened: [(Word, aseity::Ledger); 5] = [
+        (brainfuck_machines[0].config.hash(), standard(&brainfuck_machines[0])),
+        (ledgers[0].tree.root(), ledgers[0].standard.clone()),
+        (brainfuck_machines[1].config.hash(), standard(&brainfuck_machines[1])),
+        (ledgers[1].tree.root(), ledgers[1].standard.clone()),
+        (vault.app(), vault.standard.clone()),
+    ];
+    for (k, (app, ledger)) in opened.iter().enumerate() {
+        assert_eq!(ledger.configuration(app), final_configurations[k], "machine {k} opens to where it settled");
+    }
+    let starts_from = [
+        Machine::default().config.hash(),
+        Ledger::default().tree.root(),
+        Machine::default().config.hash(),
+        Ledger::default().tree.root(),
+        shielded::Ledger::default().app(),
+    ];
+    // Every exit the machines owe: Brainfuck's refund of the tip, Alice's withdrawal, Carol's payout.
+    let exits: [(usize, Word, Word); 3] =
+        [(0, from_alice, number(TIP)), (1, from_alice, number(50)), (4, account(&CAROL_L1), number(10))];
+    for (k, (_, ledger)) in opened.iter().enumerate() {
+        let owed: Vec<Word> =
+            exits.iter().filter(|(machine, ..)| *machine == k).map(|(_, to, value)| aseity::exit_leaf(to, value)).collect();
+        assert_eq!(ledger.outbox.leaves, owed, "machine {k} owes the exits listed");
+    }
     let json = format!(
         "{{\n\"chain_id\": {chain_id},\n\"contract\": {},\n\"domains\": {},\n\"apps\": {},\n\"geneses\": {},\n\
          \"post_machine\": [{}],\n\"post_first\": [{}],\n\"post_second\": [{}],\n\"post_origin\": [{}],\n\"post_value\": {},\n\"commitments\": {},\n\
-         \"configurations\": {},\n\"fourth_configurations\": {},\n\"final_configurations\": {},\n\"queues\": [{}],\n\"inboxes\": {},\n\"outputs\": [{}],\n\"keys\": {}\n}}\n",
+         \"configurations\": {},\n\"fourth_configurations\": {},\n\"final_configurations\": {},\n\"queues\": [{}],\n\"inboxes\": {},\n\"outputs\": [{}],\n\"keys\": {},\n\
+         \"app_words\": {},\n\"final_apps\": {},\n\"final_inboxes\": {},\n\"final_held\": {},\n\"final_outboxes\": {},\n\
+         \"final_exits\": [{}],\n\"exit_machine\": [{}],\n\"exit_to\": {},\n\"exit_value\": {}\n}}\n",
         hex(&contract),
         list(&domains),
         list(&apps),
@@ -669,6 +699,15 @@ fn main() {
         list(&starts.map(|s| s.accumulator)),
         brainfuck_machines.iter().map(|machine| hex(&machine.output)).collect::<Vec<_>>().join(", "),
         list(&[alice, bob]),
+        list(&starts_from),
+        list(&opened.each_ref().map(|(app, _)| *app)),
+        list(&opened.each_ref().map(|(_, ledger)| ledger.inbox)),
+        list(&opened.each_ref().map(|(_, ledger)| ledger.held)),
+        list(&opened.each_ref().map(|(_, ledger)| ledger.outbox.root())),
+        opened.iter().map(|(_, ledger)| ledger.outbox.exits().to_string()).collect::<Vec<_>>().join(", "),
+        exits.iter().map(|(machine, ..)| machine.to_string()).collect::<Vec<_>>().join(", "),
+        list(&exits.map(|(_, to, _)| to)),
+        list(&exits.map(|(.., value)| value)),
     );
     std::fs::write(out.join("session.json"), json).unwrap();
     println!("session -> {}", out.join("session.json").display());
