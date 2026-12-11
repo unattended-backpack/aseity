@@ -311,14 +311,18 @@ pub fn stage_calls(hub: &[u8; 20], transaction: &Value, trace: Option<&Value>) -
         return vec![own];
     }
     let mut found = Vec::new();
-    let mut stack: Vec<&Value> = trace.into_iter().collect();
+    // A frame that reverted emitted no log, and neither did anything under it; only a plain call runs the hub's own
+    // storage (a delegate call runs another's, a static call cannot stage).
+    let mut stack: Vec<&Value> = trace.into_iter().filter(|call| call.get("error").is_none()).collect();
     while let Some(call) = stack.pop() {
-        if to_hub(call)
+        let plain = call["type"].as_str().is_none_or(|kind| kind.eq_ignore_ascii_case("CALL"));
+        if plain
+            && to_hub(call)
             && let Some(bytes) = input(call, "input")
         {
             found.push(bytes);
         }
-        stack.extend(call["calls"].as_array().into_iter().flatten());
+        stack.extend(call["calls"].as_array().into_iter().flatten().filter(|inner| inner.get("error").is_none()));
     }
     found
 }
@@ -400,7 +404,12 @@ mod tests {
             "to": crate::hex(&[0x22u8; 20]), "input": "0x1234",
             "calls": [
                 { "to": crate::hex(&[0x33u8; 20]), "input": crate::hex(&call) },
-                { "to": crate::hex(&[0x44u8; 20]), "input": "0x", "calls": [{ "to": crate::hex(&hub), "input": crate::hex(&call) }] }
+                { "to": crate::hex(&[0x44u8; 20]), "input": "0x", "calls": [{ "type": "CALL", "to": crate::hex(&hub), "input": crate::hex(&call) }] },
+                { "type": "CALL", "to": crate::hex(&hub), "input": crate::hex(&other[0].data), "error": "execution reverted" },
+                { "type": "CALL", "to": crate::hex(&[0x55u8; 20]), "error": "execution reverted",
+                  "calls": [{ "type": "CALL", "to": crate::hex(&hub), "input": crate::hex(&other[0].data) }] },
+                { "type": "DELEGATECALL", "to": crate::hex(&hub), "input": crate::hex(&other[0].data) },
+                { "type": "STATICCALL", "to": crate::hex(&hub), "input": crate::hex(&other[0].data) }
             ]
         });
         assert_eq!(stage_calls(&hub, &account, Some(&trace)), vec![call]);

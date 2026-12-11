@@ -1,8 +1,9 @@
 //! The hub's machines, rebuilt from the chain's logs alone.
 //!
 //! The hub contract keeps a few words a machine. Everything else is in its logs: `Created` names a machine's app
-//! and where it starts, `Posted` carries each queued message's bytes in the chain's order, `Staged` the bytes of
-//! the messages a run carries, `Settled` which run a proof consumed and where it moved the machine. A [`Replica`] is fed those logs, in order, and runs the reference machines over them: the
+//! and where it starts, `Posted` carries each queued message's bytes in the chain's order, `Staged` where a
+//! `Hub.stage` call took a run (the bytes of the messages it carries are that call's calldata, fetched beside the
+//! log as its `stageCalls`), `Settled` which run a proof consumed and where it moved the machine. A [`Replica`] is fed those logs, in order, and runs the reference machines over them: the
 //! Brainfuck machine (`machine`) and the coins (`coins`). What it holds is what anyone can check from the chain,
 //! with no operator to trust and no prover to run.
 //!
