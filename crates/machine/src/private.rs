@@ -4,7 +4,8 @@
 //! The message's first stream is its residue, the tape it leaves from cell zero to the last cell that is not zero;
 //! the machine after it is that tape, with the output, the inbox word and the counters of the machine before, and the
 //! program's and the input's roots zero. Between segments the kind's word is a running word
-//! ([`aseity::running`]) over the configuration it was taken at and a blinded commitment to the run so far.
+//! ([`aseity::running`]) over the configuration it was taken at and a blinded commitment to the run so far. A span
+//! that ends at one states an inbox no run consumes ([`aseity::unsettled`]), so the run settles whole or not at all.
 
 use crate::witness::{Leaf, Streams, cells, leaf_cut, stream_hints};
 use crate::{Config, LEAVES, MAX_BYTES, Machine, Message, Mode, TooLong, Tree, Word, ZERO, flat, power};
@@ -26,7 +27,8 @@ pub struct Segment {
     pub steps: u64,
     /// The claim its leaf names and its proof makes.
     pub claim: Word,
-    /// The hidden commitment the running word after it holds, if it does not end the run.
+    /// The hidden commitment the running word after it holds, if it does not end the run: then its span is one no
+    /// settlement takes, and the inbox it states is [`aseity::unsettled`].
     pub hidden: Option<Word>,
     /// The streams of its zero-knowledge proof (`app_proof`), the wrapper's head not among them.
     pub proof: Streams,
@@ -90,16 +92,6 @@ fn named(name: &str, entries: Vec<Vec<E>>) -> (String, Vec<Vec<E>>) {
 
 fn take(streams: &mut Streams, name: &str) -> Vec<Vec<E>> {
     streams.iter_mut().find(|(n, _)| n == name).map(|(_, entries)| std::mem::take(entries)).unwrap_or_default()
-}
-
-/// The witness of a leaf that aborts the run whose running word is over `public` and `hidden`: back to `public`.
-pub fn abort(public: &Config, hidden: &Word, ledger: &aseity::Ledger) -> Streams {
-    vec![
-        named("bf_leaf", vec![vec![crate::gpow(2).into()]]),
-        named("bf_config", vec![cells(&public.words())]),
-        named("bf_hidden", vec![cells(&[*hidden])]),
-        named("as_ledger", vec![ledger.cells()]),
-    ]
 }
 
 impl Machine {

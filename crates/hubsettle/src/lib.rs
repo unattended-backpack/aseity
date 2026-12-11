@@ -239,7 +239,10 @@ pub fn brainfuck_segment(
     let at = Instant::now();
     let (claim, cycles) = brainfuck_claim(domain, &segment.claim, segment.proof.clone(), plan.inner_rate)?;
     report.add("zk segment", cycles, claim.proof.len(), at);
-    let ends = Ends::of(&segment.before, &segment.ledgers.0, &segment.after, &segment.ledgers.1);
+    let mut ends = Ends::of(&segment.before, &segment.ledgers.0, &segment.after, &segment.ledgers.1);
+    if !segment.role.last {
+        ends.inbox = aseity::unsettled(&ends.inbox);
+    }
     let at = Instant::now();
     let (leaf, stats) = app
         .prove_claim_leaf::<StableProver>(domain, ends, Some(segment.claim), segment.leaf.clone(), plan.inner_rate)

@@ -436,25 +436,17 @@ change. What the standard adds (`as_running`, `as_segment`, and `aseity::running
   the message plus 2 if it ends it. The plain leaf checks nothing of the run: it acts on the role (a first segment takes
   the message from the inbox as a witnessed entry, of a first digest it computes from the stream it loads), and the
   proof holds each word to the form the role says.
-- **The abort.** A kind may let a leaf take a running word back to its public word, the message consumed and done
-  nothing. A segment of the aborted run no longer follows, since the chain links each leaf to where the last one stopped.
-
-**Open: a settlement that ends at a running word freezes the machine.** The abort needs the hidden commitment, and
-only the run's maker knows it: the chain holds the configuration's hash alone. Staging and settling are anyone's, so
-anyone stages a witnessed entry, proves a first segment that does not end the run, and settles; the machine then
-stands at a running word no one else can continue or abort, and every message queued to it after waits in its vault
-for good. The tests prove an abort only with the commitment taken from the maker's own run. Two repairs, Tim's to
-choose:
-
-1. A running word never settles. A leaf that ends at one publishes its word under another tag, which the lift and the
-   chain carry to whatever ends there; `Hub.sol` rebuilds a step's word under the ordinary tag alone, so no root that
-   leaves a machine mid-run settles. The abort goes away. The join and the claim wrapper change, and every fixture is
-   proven again.
-2. The staged stream publishes every hidden commitment of the run beside the residue, and each segment's leaf holds
-   its running word to the list. Anyone can then abort. The hub stays as it is; the stream and its loader change.
-
-**The replica assumes the run finished.** It takes a witnessed message's residue at once. After an abort the tape is
-the old one, and nothing on chain says which happened. Under the first repair this cannot arise.
+- **No settlement leaves a machine partway through a message (Tim).** A machine at a running word can be moved by no
+  one but the run's maker, who alone opens its commitment; staging and settling are anyone's, so a settled running word
+  would let anyone freeze a machine, and every message queued to it after would wait in its vault for good. So a leaf
+  that ends at a running word says so (the claim wrapper's eighth cell), and its statement's inbox is then
+  `H(inbox, "pcs/runs")` (`aseity::unsettled`). The chain carries the last child's inbox up, so any span that ends
+  partway through a run states it. The contract applies a step only if a run staged from where the machine stands
+  consumed exactly the inbox the step states, and no run consumes that one: the run settles whole or not at all. The
+  join and `Hub.sol` did not change.
+- **An abort, first built and then dropped.** A leaf that took a running word back to its public word needed the
+  hidden commitment, which only the run's maker knows, so it guarded nothing. A review caught it before Tim chose; it
+  is gone. The other repair, publishing every commitment on chain so anyone could abort, was not taken.
 
 **Brainfuck is the first kind to use it** (`crates/machine/guests/private.py`, `crates/machine/src/private.rs`).
 Brainfuck now compiles under the claim wrapper, so its program id moved and every fixture was proven again.
@@ -471,11 +463,13 @@ Brainfuck now compiles under the claim wrapper, so its program id moved and ever
   the tape it ends on is that root.
 - **The chain's view.** On the standard a witnessed message to the reference machine is taken in one micro-step: the
   residue's tape, at once (`Machine::take_residue`). The replica follows it so, and `run_private` checks that the run
-  it proves ends where that one micro-step does.
+  it proves ends where that one micro-step does. Since a run settles whole, a settled witnessed message is always one
+  that finished.
 - **A limit.** A stream holds 32,767 bytes, so a run that leaves the tape's last cell not zero has no residue and is
   refused before it is proven.
 
-**The budget is unchanged.** A private message runs under the same 65,536 micro-steps as any. A segment's
+**The budget is unchanged (Tim).** A private message runs under the same 65,536 micro-steps as any; it declares no
+budget of its own. A segment's
 zero-knowledge proof holds 8,192 micro-steps of a tight loop (16,384 does not fit) and costs its poster 4.8M cycles, so
 a whole budget is eight or more segments. `run_private` cuts segments by micro-steps alone; dearer micro-steps (an input
 read is the dearest) fit fewer, so a segment of 8,192 of them may not prove. The count of segments and their proofs'
@@ -487,9 +481,10 @@ lifting is where the work goes. Only when the poster also proves the lifts and t
 does the operator's cost stop following the run's length: it then verifies one node.
 
 **Tests.** `crates/hubsettle/tests/private_brainfuck.rs` proves a run of three segments, chains it to the machine's
-own span, and goes on from its residue with a public message. It refuses, each beside a control that proves: a state
-that is not the one sealed, a middle segment taken first, a run ended before it is over (the idle check alone stops
-it), a residue that is not the tape, a segment twice, and a segment after an abort. Removing the idle check or the tape
-check makes its test fail. The session's fourth root carries a private message to machine 2, in segments, and
-`Hub.t.sol` settles it.
+own span, and goes on from its residue with a public message; and a run of one segment. It refuses, each beside a
+control that proves: a state that is not the one sealed, a middle segment taken first, a run ended before it is over
+(the idle check alone stops it), a residue that is not the tape, a segment twice, and a leaf that ends partway yet
+states the inbox itself. Removing the idle check or the tape check makes its test fail. The session's fourth root
+carries a private message to machine 2, in segments, and `Hub.t.sol` settles it; the session's `midrun` root ends
+after the first segment, and `Hub.t.sol` shows the contract skips it with its run staged, then settles the whole run.
 

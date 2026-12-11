@@ -83,9 +83,8 @@ fn proves(claim: &aseity::Word, streams: machine::witness::Streams) -> bool {
 }
 
 /// What a segment's proof refuses, each beside a control that proves: a state that is not the running word's, a later
-/// segment taken for a first, a run ended before it is over, a residue that is not the tape. And what the chain
-/// refuses: a segment twice, a segment after an abort. An abort itself proves, from any running word back to its
-/// public one.
+/// segment taken for a first, a run ended before it is over, a residue that is not the tape. What the chain refuses: a
+/// segment twice. And a span that ends partway through the run states an inbox no settlement takes.
 #[test]
 fn a_private_run_takes_no_other_course() {
     use aseity::{Role, running, segment};
@@ -134,7 +133,7 @@ fn a_private_run_takes_no_other_course() {
     // The control for the last: as made.
     assert!(proves(&s2.claim, s2.proof.clone()));
 
-    // The chain: a segment twice, and a segment after an abort, do not chain.
+    // The chain: a segment twice does not chain.
     let plan = Plan::default();
     let mut report = Report::default();
     let nodes: Vec<_> =
@@ -142,24 +141,23 @@ fn a_private_run_takes_no_other_course() {
     assert!(hub::prove_chain::<lean_vm_core::StableProver>(&nodes, 1).is_ok(), "the control: the segments chain");
     let twice = [nodes[0].clone(), nodes[1].clone(), nodes[1].clone()];
     assert!(hub::prove_chain::<lean_vm_core::StableProver>(&twice, 1).is_err(), "a segment twice");
-    // An abort after the first segment proves, back to the public word, and the second segment no longer follows.
-    let ledger = &s0.ledgers.1;
-    let streams = machine::private::abort(&public, s0.hidden.as_ref().unwrap(), ledger);
-    let ends = Ends::of(&s0.after, ledger, &p, ledger);
-    let (leaf, _) = brainfuck().prove_leaf::<lean_vm_core::StableProver>(&DOMAIN, ends, streams, 1).expect("an abort proves");
-    let (aborted, _) = hub::prove_lift::<lean_vm_core::StableProver>(brainfuck(), &leaf, 1).unwrap();
-    assert!(hub::prove_chain::<lean_vm_core::StableProver>(&[nodes[0].clone(), aborted.clone()], 1).is_ok());
-    assert!(
-        hub::prove_chain::<lean_vm_core::StableProver>(&[nodes[0].clone(), aborted, nodes[1].clone()], 1).is_err(),
-        "a segment after an abort"
-    );
-    // An abort to a public word other than the one the running word holds: refused.
-    let mut moved = public.clone();
-    moved.steps = 1;
-    let streams = machine::private::abort(&moved, s0.hidden.as_ref().unwrap(), ledger);
-    let ends = Ends::of(&s0.after, ledger, &moved.hash(), ledger);
-    assert!(brainfuck().leaf_refusal::<lean_vm_core::StableProver>(&DOMAIN, ends, streams).is_some());
-    let _ = s2;
+    // A span that ends partway through the run states an inbox no run consumes, so no settlement takes it: the
+    // first segment alone, and the first two chained. The whole run states the inbox itself.
+    let unsettled = aseity::unsettled(&s0.ledgers.1.inbox);
+    let Claim::One { ends, .. } = &nodes[0].claim else { panic!() };
+    assert_eq!((ends.after, ends.inbox), (aseity::Ledger::configuration(&s0.ledgers.1, &s0.after), unsettled));
+    let (two, _) = hub::prove_chain::<lean_vm_core::StableProver>(&nodes[..2], 1).unwrap();
+    let Claim::One { ends, .. } = &two.claim else { panic!() };
+    assert_eq!(ends.inbox, unsettled);
+    let (all, _) = hub::prove_chain::<lean_vm_core::StableProver>(&nodes, 1).unwrap();
+    let Claim::One { ends, .. } = &all.claim else { panic!() };
+    assert_eq!(ends.inbox, machine.standard.as_ref().unwrap().inbox);
+    // A leaf that would state the inbox itself, partway through: the guest says it is partway, so it does not prove.
+    let mut plain = Ends::of(&s0.before, &s0.ledgers.0, &s0.after, &s0.ledgers.1);
+    assert_ne!(plain.inbox, unsettled);
+    assert!(brainfuck().claim_leaf_refusal::<lean_vm_core::StableProver>(&DOMAIN, plain, Some(s0.claim), s0.leaf.clone()).is_some());
+    plain.inbox = unsettled;
+    assert!(brainfuck().claim_leaf_refusal::<lean_vm_core::StableProver>(&DOMAIN, plain, Some(s0.claim), s0.leaf.clone()).is_none());
 }
 
 /// A run that fits one segment: one leaf both takes and ends the message.

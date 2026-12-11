@@ -606,11 +606,13 @@ fn main() {
         .run_private(SECRET, SECRET_INPUT, SEGMENT, &domains[2], &seed)
         .expect("the private message runs");
     assert!(private.segments.len() > 1, "the private message spans segments");
-    let segments = private
+    let segments: Vec<NodeProof> = private
         .segments
         .iter()
         .map(|segment| brainfuck_segment(&domains[2], segment, &plan, &mut report).expect("a segment proves"))
         .collect();
+    let first_segment = segments[0].clone();
+    let before_private = starts[2];
     let private_entries = [(
         Entry::witnessed(&private.residue),
         aseity::Entry::Witnessed.commitment(&machine::flat(&private.residue), &[0; 32]),
@@ -650,6 +652,16 @@ fn main() {
     assert_eq!(alone_steps[0].ends, fourth_steps[1].ends);
     (starts[1], starts[3], starts[4], starts[2]) =
         (fourth_steps[0].reached, fourth_steps[1].reached, fourth_steps[2].reached, fourth_steps[3].reached);
+
+    // A root that leaves machine 2 partway through its private message: the first segment alone, over the run that
+    // stages the message. Its span states an inbox no run consumes, so the contract skips it, staged or not.
+    let mut report = Report::default();
+    let Claim::One { ends: midway, .. } = first_segment.claim else { unreachable!() };
+    let (stages, reached) = replica::run::stages(2, before_private, &private_entries, STAGE_BYTES);
+    assert_eq!(midway.inbox, aseity::unsettled(&reached.accumulator));
+    let midrun_steps = [Step { machine: 2, ends: midway, reached, stages }];
+    let midrun = root(&[first_segment], &plan, &mut report);
+    write(out, "midrun", &midrun, &midrun_steps, &report);
 
     // A root over a message nobody posted to machine 1: it proves, and its accumulator is none of that inbox's. The
     // message is a deposit of the bytes machine 3 was sent first, staged whole: it sends no wei, and does nothing.

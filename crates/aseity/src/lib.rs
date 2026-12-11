@@ -162,6 +162,14 @@ pub fn fact(configuration: &Word, statement: &Word) -> Word {
 pub const TAG_RUNS: u64 = u64::from_le_bytes(*b"pcs/runs");
 pub const TAG_SEGMENT: u64 = u64::from_le_bytes(*b"pcs/segm");
 
+/// The inbox a span states when it ends partway through a message run in segments: `H(inbox, "pcs/runs" | 0)`, which
+/// no run of the hub's consumes, so no settlement takes the span (`crates/hub/guests/app_claim_main.py`).
+pub fn unsettled(inbox: &Word) -> Word {
+    let mut runs = [0; 32];
+    runs[..8].copy_from_slice(&TAG_RUNS.to_le_bytes());
+    h(inbox, &runs)
+}
+
 /// A cell of `n`: sixteen bytes, `n` little-endian in the first eight.
 pub fn tag_cell(n: u64) -> [u8; 16] {
     let mut cell = [0; 16];

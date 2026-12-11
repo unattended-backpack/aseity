@@ -69,15 +69,16 @@ def bf_steps_leaf(out, led, nled):
     out[GEN ** 4] = 0
     out[GEN ** 5] = 0
     out[GEN ** 6] = 0
+    out[GEN ** 7] = 0
     as_keep(last * GEN ** BF_CELLS, nled)
     return 1
 
 
-# A leaf of the claim wrapper (crates/hub/guests/app_claim_main.py): micro-steps (`bf_leaf` 1), a segment of a
-# private message (`GEN`, guests/private.py) or an abort of one (`GEN ** 2`). Returns the ledger after.
+# A leaf of the claim wrapper (crates/hub/guests/app_claim_main.py): micro-steps (`bf_leaf` 1) or a segment of a
+# private message (`GEN`, guests/private.py). Returns the ledger after.
 def app_leaf(out, led, dom_0, dom_1):
     kind = hint_witness("bf_leaf")
-    assert log(kind) < 3
+    assert log(kind) < 2
     nled = HeapBuf(AS_CELLS)
-    done = match(log(kind), range(0, 1), lambda k: bf_steps_leaf(out, led, nled), range(1, 2), lambda k: bf_segment(out, led, nled, dom_0, dom_1), range(2, 3), lambda k: bf_abort(out, led, nled))
+    done = match(log(kind), range(0, 1), lambda k: bf_steps_leaf(out, led, nled), range(1, 2), lambda k: bf_segment(out, led, nled, dom_0, dom_1))
     return nled

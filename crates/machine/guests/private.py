@@ -14,7 +14,8 @@
 # kind's word is a running word, its hidden state the run's configuration with the first digest and the residue's
 # root, so no segment of another message continues it. The last ends idle on the residue's tape, and stands the
 # machine at the configuration of that tape with the output, the inbox word and the counters of the one before, and
-# the program and the input zero. Any leaf may abort a running word (`bf_abort`).
+# the program and the input zero. Every segment but the last says it ends partway through the run, so its span is one
+# no settlement takes (crates/hub/guests/app_claim_main.py): a run settles whole or not at all.
 
 
 # The commitment to a private run's state at `s`, its first digest `(f0, f1)` and residue root `(r0, r1)`, blinded.
@@ -183,6 +184,8 @@ def bf_segment(out, led, nled, dom_0, dom_1):
     out[GEN ** 3] = ends[3]
     out[GEN ** 4] = 1
     as_segment(dom_0, dom_1, ends[0], ends[1], ends[2], ends[3], res[GEN ** 0], res[GEN ** 1], res[GEN ** 2], res[GEN ** 3], first + 2 * last, out * GEN ** 5)
+    # Partway through the run unless it ends it (one minus `last`, which is one plus it in this field).
+    out[GEN ** 7] = 1 + last
     return 1
 
 
@@ -196,24 +199,3 @@ def bf_segment_take(led, nled, res):
     res[GEN ** 2] = r0
     res[GEN ** 3] = r1
     return
-
-
-# An abort: from the running word over the public configuration hinted and a hidden commitment, back to that
-# configuration's word. The message stays taken and does nothing.
-def bf_abort(out, led, nled):
-    pub = HeapBuf(BF_CELLS)
-    hint_witness(pub[0:BF_CELLS], "bf_config")
-    pw = HeapBuf(2)
-    bf_hash(pub, pw)
-    h = StackBuf(2)
-    hint_witness(h, "bf_hidden")
-    w0, w1 = as_running(pw[GEN ** 0], pw[GEN ** 1], h[0], h[1])
-    out[GEN ** 0] = w0
-    out[GEN ** 1] = w1
-    out[GEN ** 2] = pw[GEN ** 0]
-    out[GEN ** 3] = pw[GEN ** 1]
-    out[GEN ** 4] = 0
-    out[GEN ** 5] = 0
-    out[GEN ** 6] = 0
-    as_keep(led, nled)
-    return 1

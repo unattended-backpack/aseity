@@ -531,4 +531,6 @@ def app_leaf(out, led, dom_0, dom_1):
             # Wei that makes no note goes back to its account; with none, nothing is paid.
             made = as_exit(mid, nxt, paid, o0, o1, v0, v1)
     sh_hash(res, out * GEN ** 2)
+    # A message is one proof: no leaf ends partway through one.
+    out[GEN ** 7] = 0
     return nxt

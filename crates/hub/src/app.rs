@@ -236,7 +236,8 @@ impl App {
     }
 
     /// [`Self::with_upstream`] under the claim wrapper (`guests/app_claim_main.py`): `leaf` defines `app_leaf`, which
-    /// writes nine cells (the six of a plain leaf, whether it names a claim, and the claim), and `app_proof`, which
+    /// writes eight cells (the kind's words before and after, whether it names a claim, the claim, and whether it ends
+    /// partway through a message run in segments), and `app_proof`, which
     /// writes the claim a zero-knowledge proof of the app in its other mode makes.
     pub fn with_upstream_claims(
         library: &str,

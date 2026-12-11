@@ -5,13 +5,14 @@ from snark_lib import *
 
 
 def app_leaf(out, led, dom_0, dom_1):
-    # out: HeapBuf(7). The value before (hinted, bound by the statement), the value after, which is the claim, then
-    # whether the leaf names the claim, and the claim.
+    # out: HeapBuf(8). The value before (hinted, bound by the statement), the value after, which is the claim, then
+    # whether the leaf names the claim, and the claim, and that it ends no run partway.
     hint_witness(out[0:2], "stub_before")
     hint_witness(out[2:4], "stub_claim")
     hint_witness(out[4:5], "stub_named")
     out[GEN ** 5] = out[GEN ** 2]
     out[GEN ** 6] = out[GEN ** 3]
+    out[GEN ** 7] = 0
     return led
 
 

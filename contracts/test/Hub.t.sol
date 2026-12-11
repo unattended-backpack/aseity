@@ -504,6 +504,33 @@ contract HubTest is
   }
 
   /**
+    A root that leaves machine 2 partway through its private message, after its
+    first segment. The run that stages the message is staged, and still the
+    step does not apply: a span that ends partway through a message states an
+    inbox no run consumes. The machine stays where it was, and the whole run
+    settles after.
+  */
+  function test_no_root_leaves_a_machine_partway_through_a_message () public {
+    post();
+    land("first");
+    land("second");
+    land("third");
+    Root memory _midrun = root("midrun");
+    bytes32 _before = configuration(2);
+    assertEq(_midrun.steps[0].before, _before);
+    stage("midrun");
+    assertEq(hub.hindrance(_midrun.steps[0]), 2);
+    bytes32 _link = verify(_midrun);
+    refused(_midrun.steps, _midrun.claim, _link, NothingSettled.selector);
+    assertEq(configuration(2), _before);
+    land("fourth");
+    assertEq(
+      configuration(2),
+      vm.parseJsonBytes32Array(session, ".fourth_configurations")[3]
+    );
+  }
+
+  /**
     A root over two machines, one of which another root moved first: the step
     that still applies settles, and the other is skipped.
   */
