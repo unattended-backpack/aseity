@@ -1252,7 +1252,7 @@ impl Replica {
                     json!({
                         "anchor": hex(&p.anchor), "nullifiers": [hex(&p.nullifiers[0]), hex(&p.nullifiers[1])],
                         "commitments": [hex(&p.commitments[0]), hex(&p.commitments[1])],
-                        "to": hex(&p.to[12..]), "paid": p.value.to_string(),
+                        "to": hex(&p.to), "paid": p.value.to_string(),
                         "ciphertexts": [hex(&p.sealed.note), hex(&p.sealed.change)],
                     })
                 });

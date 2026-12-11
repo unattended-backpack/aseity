@@ -250,12 +250,8 @@ fn published_of(transaction: &Value) -> Result<Published, String> {
         anchor: word(&transaction["anchor"])?,
         nullifiers: pair("nullifiers")?,
         commitments: pair("commitments")?,
-        to: {
-            let to: [u8; 20] = unhex(transaction["to"].as_str().unwrap_or_default())?
-                .try_into()
-                .map_err(|_| "an account is 20 bytes".to_string())?;
-            if transaction["paid"] == "0" { [0; 32] } else { aseity::address(&to) }
-        },
+        // The whole word the transaction published, whatever it pays: its commitment covers every byte.
+        to: word(&transaction["to"])?,
         value: transaction["paid"].as_str().unwrap_or("0").parse().map_err(|_| "a payout is a number below 2^128")?,
         sealed: shielded::Sealed {
             note: bytes(0)?.try_into().map_err(length)?,
