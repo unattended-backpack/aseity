@@ -294,7 +294,7 @@ peer: build
 MACHINE_CREATE = read -r kind genesis < <(./target/release/hubsettle kind "$(KIND)"); \
 	echo "Creating the machine \"$(NAME)\" ($(KIND)) on the hub $$hub ..."; \
 	(cd contracts && HUB="$$hub" KIND="$$kind" GENESIS="$$genesis" NAME="$(NAME)" FOUNDRY_SCRIPT_EXECUTION_PROTECTION=false \
-		forge script script/HubCreate.s.sol:HubCreate --rpc-url "$$rpc" --broadcast --slow --non-interactive $$wallet 2>&1) | \
+		forge script script/HubCreate.s.sol:HubCreate --rpc-url "$$rpc" --broadcast --slow --skip-simulation --non-interactive $$wallet 2>&1) | \
 		sed -n 's/^ *machine \([0-9]*\)$$/  Machine \1 created./p; /rror/p'
 .PHONY: machine
 machine: build
@@ -510,6 +510,11 @@ deploy-plan: l1-ready build
 		forge script script/HubDeploy.s.sol:HubDeploy --rpc-url node --slow --gas-estimate-multiplier 110 2>&1 || true) | \
 		tee artifacts/public/$$chain/deploy-plan.log | grep -E 'hub 0x|Estimated|SIMULATION COMPLETE|rror' || true
 
+# Gas for what is sent is the node's own estimate (--skip-simulation), not
+# forge's: forge's EVM can lag the chain's rules, and a chain that has
+# repriced creating state (as Sepolia has) charges far more than forge's
+# simulation counts, so a transaction sized by forge runs out of gas.
+#
 # Deploys the verifier and a hub there, signed with ADMIN_PRIVATE_KEY, or
 # with DEPLOY_WALLET (forge's wallet flags) when that key is empty. Forge's
 # whole output is shown: a keystore's or a hardware wallet's prompt is in it.
@@ -529,7 +534,7 @@ deploy-hub: l1-ready build
 	block=$$(cast block-number); \
 	echo "Deploying the verifier and a hub for the join $$PROGRAM_ROOT on chain $$chain ..."; \
 	(cd contracts && FOUNDRY_SCRIPT_EXECUTION_PROTECTION=false \
-		forge script script/HubDeploy.s.sol:HubDeploy --rpc-url node --slow --gas-estimate-multiplier 110 \
+		forge script script/HubDeploy.s.sol:HubDeploy --rpc-url node --slow --skip-simulation --gas-estimate-multiplier 110 \
 		--broadcast $(DEPLOY_WALLET) 2>&1 || true) | tee artifacts/public/$$chain/deploy.log; \
 	hub=$$(sed -n 's/^ *hub \(0x[0-9a-fA-F]\{40\}\)$$/\1/p' artifacts/public/$$chain/deploy.log | tail -n 1); \
 	[ -n "$$hub" ] || { echo "Error: the deployment logged no hub (see artifacts/public/$$chain/deploy.log)." >&2; exit 1; }; \
