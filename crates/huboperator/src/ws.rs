@@ -322,18 +322,8 @@ pub fn settlement_seen(shared: &Shared) {
 fn posted_in(state: &State, tx: &str) -> Vec<(u64, String)> {
     let mut found = Vec::new();
     for followed in &state.replica.machines {
-        match &followed.body {
-            Body::Brainfuck(body) => {
-                found.extend(body.messages.iter().filter(|m| m.taken.at.tx.eq_ignore_ascii_case(tx)).map(|m| (followed.index, m.taken.id())));
-            }
-            Body::Coins(body) => {
-                found.extend(body.messages.iter().filter(|m| m.taken.at.tx.eq_ignore_ascii_case(tx)).map(|m| (followed.index, m.taken.id())));
-            }
-            Body::Shielded(body) => {
-                found.extend(body.messages.iter().filter(|m| m.taken.at.tx.eq_ignore_ascii_case(tx)).map(|m| (followed.index, m.taken.id())));
-            }
-            Body::Skipped(_) => {}
-        }
+        let here = followed.records.iter().filter(|m| m.taken.at.tx.eq_ignore_ascii_case(tx));
+        found.extend(here.map(|m| (followed.index, m.taken.id())));
     }
     found
 }
@@ -345,12 +335,7 @@ fn settled_past(state: &State, machine: u64, id: &str) -> bool {
     if state.pool.iter().any(|p| p.machine == machine && p.taken.id() == id) {
         return false;
     }
-    match &followed.body {
-        Body::Brainfuck(body) => body.messages.iter().find(|m| m.taken.id() == id).is_none_or(|m| position >= m.start + m.steps),
-        Body::Coins(body) => body.messages.iter().position(|m| m.taken.id() == id).is_none_or(|k| position > k as u64),
-        Body::Shielded(body) => body.messages.iter().position(|m| m.taken.id() == id).is_none_or(|k| position > k as u64),
-        Body::Skipped(_) => true,
-    }
+    followed.records.iter().find(|m| m.taken.id() == id).is_none_or(|m| position >= m.end)
 }
 
 fn status(shared: &Shared) -> String {
@@ -366,24 +351,8 @@ fn status(shared: &Shared) -> String {
             "broken": progress.and_then(|p| p.broken.clone()),
         }));
         let Some(position) = followed.position else { continue };
-        let spans: Vec<(String, Option<u64>, u64, u64)> = match &followed.body {
-            Body::Brainfuck(body) => {
-                body.messages.iter().map(|m| (m.taken.id(), m.taken.source.queued(), m.start, m.start + m.steps)).collect()
-            }
-            Body::Coins(body) => body
-                .messages
-                .iter()
-                .enumerate()
-                .map(|(k, m)| (m.taken.id(), m.taken.source.queued(), k as u64, k as u64 + 1))
-                .collect(),
-            Body::Shielded(body) => body
-                .messages
-                .iter()
-                .enumerate()
-                .map(|(k, m)| (m.taken.id(), m.taken.source.queued(), k as u64, k as u64 + 1))
-                .collect(),
-            Body::Skipped(_) => Vec::new(),
-        };
+        let spans: Vec<(String, Option<u64>, u64, u64)> =
+            followed.records.iter().map(|m| (m.taken.id(), m.taken.source.queued(), m.start, m.end)).collect();
         for (id, index, start, end) in spans.into_iter().filter(|span| span.3 > position) {
             messages.push(json!({
                 "machine": followed.index, "id": id, "queued": index, "status": status_of(&state, followed.index, start, end),
@@ -414,7 +383,7 @@ fn client(shared: &Arc<Shared>, stream: TcpStream) {
     let apps = lock(shared).replica.settings.clone();
     let hello = json!({
         "type": "hello", "protocol": PROTOCOL, "chain": settings.chain_id, "hub": settings.hub,
-        "apps": { "brainfuck": hex(&apps.brainfuck), "coins": hex(&apps.coins), "shielded": apps.shielded.map(|id| hex(&id)) },
+        "apps": crate::apps_json(&apps),
         "from": settings.from_block, "confirmations": settings.confirmations,
     });
     if socket.send(Frame::Text(hello.to_string())).is_err() {

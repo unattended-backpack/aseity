@@ -35,7 +35,7 @@ use chain::Rpc;
 use coins::Ledger;
 use hubsettle::{NodeProof, Plan, Report};
 use machine::{Machine, Message};
-use replica::{Body, Replica, Word, hex, unhex, unhex_word};
+use replica::{Followed, Replica, Word, hex, unhex, unhex_word};
 use serde_json::{Value, json};
 use std::collections::VecDeque;
 use std::io::{Read, Write};
@@ -432,10 +432,7 @@ fn sync(shared: &Shared, rpc: &Rpc) -> Result<(), String> {
         replica.machines.get(pending.machine as usize).is_some_and(|followed| {
             let live = !followed.consumed_since(pending.from, &pending.taken.commitment)
                 && !followed.holds_unsettled(&pending.taken.commitment);
-            let applies = match &followed.body {
-                Body::Shielded(body) => body.consumes(&pending.taken),
-                _ => true,
-            };
+            let applies = followed.follow.as_ref().is_none_or(|follow| follow.consumes(&pending.taken));
             if live && !applies {
                 dead.push((pending.machine, pending.taken.id()));
             }
@@ -509,12 +506,12 @@ enum Sort {
     Shielded,
 }
 
-fn sort_of(body: &Body) -> Option<Sort> {
-    match body {
-        Body::Brainfuck(_) => Some(Sort::Brainfuck),
-        Body::Coins(_) => Some(Sort::Coins),
-        Body::Shielded(_) => Some(Sort::Shielded),
-        Body::Skipped(_) => None,
+fn sort_of(followed: &Followed) -> Option<Sort> {
+    match followed.kind()? {
+        "brainfuck" => Some(Sort::Brainfuck),
+        "coins" => Some(Sort::Coins),
+        "shielded" => Some(Sort::Shielded),
+        _ => None,
     }
 }
 
@@ -554,58 +551,17 @@ struct Fed {
 /// A machine's messages from one on.
 fn feed(shared: &Shared, machine: usize, from: usize) -> Vec<Fed> {
     let state = lock(shared);
-    match &state.replica.machines[machine].body {
-        Body::Brainfuck(body) => body
-            .messages
-            .iter()
-            .skip(from)
-            .map(|m| Fed {
-                posting: m.taken.posting(),
-                id: m.taken.id(),
-                accumulator: m.accumulator,
-                start: m.start,
-                end: m.start + m.steps,
-            })
-            .collect(),
-        Body::Coins(body) => body
-            .messages
-            .iter()
-            .enumerate()
-            .skip(from)
-            .map(|(k, m)| Fed {
-                posting: m.taken.posting(),
-                id: m.taken.id(),
-                accumulator: m.accumulator,
-                start: k as u64,
-                end: k as u64 + 1,
-            })
-            .collect(),
-        Body::Shielded(body) => body
-            .messages
-            .iter()
-            .enumerate()
-            .skip(from)
-            .map(|(k, m)| Fed {
-                posting: m.taken.posting(),
-                id: m.taken.id(),
-                accumulator: m.accumulator,
-                start: k as u64,
-                end: k as u64 + 1,
-            })
-            .collect(),
-        Body::Skipped(_) => Vec::new(),
-    }
+    state.replica.machines[machine]
+        .records
+        .iter()
+        .skip(from)
+        .map(|m| Fed { posting: m.taken.posting(), id: m.taken.id(), accumulator: m.accumulator, start: m.start, end: m.end })
+        .collect()
 }
 
 /// The accumulator after the run's message `k`, if there is one.
 fn accumulator_after(shared: &Shared, machine: usize, k: usize) -> Option<Word> {
-    let state = lock(shared);
-    match &state.replica.machines[machine].body {
-        Body::Brainfuck(body) => body.messages.get(k).map(|m| m.accumulator),
-        Body::Coins(body) => body.messages.get(k).map(|m| m.accumulator),
-        Body::Shielded(body) => body.messages.get(k).map(|m| m.accumulator),
-        Body::Skipped(_) => None,
-    }
+    lock(shared).replica.machines[machine].records.get(k).map(|m| m.accumulator)
 }
 
 /// A coins machine takes a message as the chain has it: a witnessed one read from the chain has no signature,
@@ -763,26 +719,19 @@ fn kept(shared: &Shared, machine: usize, p: &mut Prover, domain: &Word, limit: u
     let found = {
         let state = lock(shared);
         let followed = &state.replica.machines[machine];
-        let apps = &state.replica.settings;
-        match (&p.engine, &followed.body) {
-            (Engine::Brainfuck(_), Body::Brainfuck(body)) => p
+        let records = &followed.records;
+        let app = followed.app;
+        match &p.engine {
+            Engine::Brainfuck(_) => p
                 .bounds
                 .front()
                 .filter(|bound| bound.2)
-                .and_then(|bound| body.messages.iter().find(|m| m.taken.id() == bound.0 && m.start == p.at))
-                .map(|m| (m.taken.id(), m.start + m.steps, m.taken.posting(), m.accumulator, apps.brainfuck)),
-            (Engine::Coins(_), Body::Coins(body)) => body
-                .messages
+                .and_then(|bound| records.iter().find(|m| m.taken.id() == bound.0 && m.start == p.at))
+                .map(|m| (m.taken.id(), m.end, m.taken.posting(), m.accumulator, app)),
+            Engine::Coins(_) | Engine::Shielded(_) => records
                 .get(p.fed)
                 .filter(|_| (p.fed as u64) < limit)
-                .map(|m| (m.taken.id(), p.fed as u64 + 1, m.taken.posting(), m.accumulator, apps.coins)),
-            (Engine::Shielded(_), Body::Shielded(body)) => body
-                .messages
-                .get(p.fed)
-                .filter(|_| (p.fed as u64) < limit)
-                .zip(apps.shielded)
-                .map(|(m, app)| (m.taken.id(), p.fed as u64 + 1, m.taken.posting(), m.accumulator, app)),
-            _ => None,
+                .map(|m| (m.taken.id(), p.fed as u64 + 1, m.taken.posting(), m.accumulator, app)),
         }
     };
     let Some((index, end, posting, accumulator, app)) = found else { return Kept::None };
@@ -886,15 +835,10 @@ fn spanned(shared: &Shared, machine: usize, p: &mut Prover, domain: &Word, limit
         if followed.position != Some(p.base) {
             return Kept::None;
         }
-        let app = match followed.body {
-            Body::Brainfuck(_) => state.replica.settings.brainfuck,
-            Body::Coins(_) => state.replica.settings.coins,
-            Body::Shielded(_) => match state.replica.settings.shielded {
-                Some(app) => app,
-                None => return Kept::None,
-            },
-            Body::Skipped(_) => return Kept::None,
-        };
+        if followed.follow.is_none() {
+            return Kept::None;
+        }
+        let app = followed.app;
         (followed.settled, app, followed.boundaries(p.base, limit))
     };
     // Only a span that reaches past what is proven here is worth asking for.
@@ -990,7 +934,7 @@ fn advance(shared: &Shared, machine: usize, prover: &mut Option<Prover>) -> bool
             Some(landing) if landing.stage == Stage::Closing => return false,
             _ => u64::MAX,
         };
-        let Some(sort) = sort_of(&followed.body) else { return false };
+        let Some(sort) = sort_of(followed) else { return false };
         (sort, position, followed.settled, followed.domain, limit)
     };
 
@@ -1693,7 +1637,7 @@ fn take_at(
     // its message, which no one reading the chain sees, so the operator answers for it.
     let shielded_domain = {
         let state = lock(shared);
-        state.replica.machines.get(machine as usize).filter(|f| matches!(f.body, Body::Shielded(_))).map(|f| f.domain)
+        state.replica.machines.get(machine as usize).filter(|f| f.kind() == Some("shielded")).map(|f| f.domain)
     };
     if let Some(domain) = shielded_domain {
         check_shielded(&domain, first, second, witnessed)?;
@@ -1704,11 +1648,10 @@ fn take_at(
     if first.len() > machine::MAX_BYTES || second.len() > witness_cap {
         return Err(Refused::Invalid("a stream is longer than a message may be".to_string()));
     }
-    match &followed.body {
-        Body::Skipped(_) => return Err(Refused::Not("this operator does not follow that machine".to_string())),
-        Body::Brainfuck(_) if witnessed => return Err(Refused::Invalid("a Brainfuck message is posted whole".to_string())),
-        Body::Brainfuck(_) => {}
-        Body::Coins(_) => {
+    match followed.kind() {
+        None => return Err(Refused::Not("this operator does not follow that machine".to_string())),
+        Some("brainfuck") if witnessed => return Err(Refused::Invalid("a Brainfuck message is posted whole".to_string())),
+        Some("coins") => {
             // A deposit holds the wei it mints, which only a post through the machine's vault brings.
             if first.len() == coins::MINT_BYTES && first[..16] == coins::cell(coins::KIND_DEPOSIT) {
                 return Err(Refused::Invalid("a deposit is posted through the machine's vault, holding its wei".to_string()));
@@ -1721,14 +1664,15 @@ fn take_at(
             })?;
         }
         // Whether it applies where the run stands now; the settlement that takes it in checks again.
-        Body::Shielded(body) => {
-            if !body.consumes(&replica::Taken::carried(first, second, witnessed)) {
+        Some("shielded") => {
+            if followed.follow.as_ref().is_some_and(|follow| !follow.consumes(&replica::Taken::carried(first, second, witnessed))) {
                 return Err(Refused::Not(
                     "the transaction does not apply where the machine stands: a note it spends is spent, it is anchored to no root the machine has had, or its notes are not yet in the run"
                         .to_string(),
                 ));
             }
         }
+        Some(_) => {}
     }
     let taken = replica::Taken::carried(first, second, witnessed);
     let id = taken.id();
@@ -2011,7 +1955,7 @@ fn handle(shared: &Arc<Shared>, mut request: tiny_http::Request) {
             let apps = lock(shared).replica.settings.clone();
             let config = json!({
                 "chain": settings.chain_id, "hub": settings.hub, "rpc": settings.public_rpc, "from": settings.from_block,
-                "apps": { "brainfuck": hex(&apps.brainfuck), "coins": hex(&apps.coins), "shielded": apps.shielded.map(|id| hex(&id)) },
+                "apps": apps_json(&apps),
                 "operator": true,
                 "ws": own_ws(&host, settings),
             });
@@ -2126,13 +2070,13 @@ fn settings() -> Result<(Settings, replica::Settings), String> {
         ));
     }
     let verifier = hex(&rpc.call_word(&hub, "verifier()")?[12..]);
-    let apps = replica::Settings {
+    let apps = replica::Settings::standard(
         chain_id,
-        hub: address,
-        brainfuck: hubsettle::brainfuck().id(),
-        coins: coinsapp::app().id(),
-        shielded: Some(shieldedapp::app().id()),
-    };
+        address,
+        hubsettle::brainfuck().id(),
+        coinsapp::app().id(),
+        Some(shieldedapp::app().id()),
+    );
     let path = |name: &str, default: &str| -> Result<PathBuf, String> {
         std::path::absolute(flag(name).unwrap_or_else(|| default.to_string())).map_err(|e| e.to_string())
     };
@@ -2192,7 +2136,7 @@ fn main() {
     };
     say(&format!("hub {} on chain {}, page at http://{}/", settings.hub, settings.chain_id, settings.listen));
     say(&format!("pages ask at ws://{}", settings.ws_listen));
-    say(&format!("apps: brainfuck {}, coins {}", hex(&apps.brainfuck), hex(&apps.coins)));
+    say(&format!("apps: {}", apps_json(&apps)));
     let landings = std::fs::read_to_string(settings.data.join("landings.json"))
         .ok()
         .and_then(|text| serde_json::from_str::<Vec<Value>>(&text).ok())
@@ -2302,4 +2246,9 @@ mod tests {
         assert_eq!(content_type(std::path::Path::new("a/b.wasm")), "application/wasm");
         assert_eq!(content_type(std::path::Path::new("a/b.woff2")), "font/woff2");
     }
+}
+
+/// The kinds of machine this operator runs, by name: each one's app id.
+pub(crate) fn apps_json(settings: &replica::Settings) -> Value {
+    Value::Object(settings.kinds.iter().map(|kind| (kind.name().to_string(), json!(hex(&kind.app())))).collect())
 }

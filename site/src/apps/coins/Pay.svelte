@@ -65,7 +65,7 @@
     // Signing holds the page still: the note is painted first.
     await new Promise((done) => setTimeout(done, 20));
     const at = performance.now();
-    const signed = transferMessage(hub.replica!.domain(machine)!, bytes(payer.secret), spent[0], spent[1], bytes(paid), sum);
+    const signed = transferMessage(hub.replica!.domain(machine)!, bytes(payer.secret), spent[0], spent[1], bytes(paid), String(sum));
     const { first, second } = signed;
     const ms = performance.now() - at;
     console.log(`measure sign_ms=${ms.toFixed(1)}`);

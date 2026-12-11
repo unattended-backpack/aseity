@@ -11,7 +11,7 @@ export interface Config {
   rpc?: string | null;
   from: number;
   /** The id of each app the replica runs, by the name it gives the app. */
-  apps: { brainfuck: Hex; coins: Hex; shielded?: Hex | null };
+  apps: Record<string, Hex>;
   /** Whether an operator serves the page, which asks it nothing unless it is chosen. */
   operator: boolean;
   /** Where the operator answers over a WebSocket. */
@@ -62,6 +62,8 @@ export interface ReplicaMachine {
   app: Hex;
   kind: string | null;
   skipped: string | null;
+  /** What created it, and alone posts to it: its vault, which anyone posts through. */
+  creator: Hex;
   domain: Hex;
   genesis: Hex;
   created: At;

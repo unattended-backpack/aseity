@@ -4,7 +4,7 @@ import { posted, survey, type RawEntry, type Sources } from '../src/lib/survey.t
 
 const word = (n: number) => n.toString(16).padStart(64, '0');
 const machine = (index: number, kind: string | null, app: string, name = 'Machine ' + index) => ({
-  index, name, kind, app, skipped: null, domain: '0x', genesis: '0x', created: { block: 1, tx: '0x' }, posted: 0, unsettled: 0,
+  index, name, kind, app, skipped: null, creator: '0x', domain: '0x', genesis: '0x', created: { block: 1, tx: '0x' }, posted: 0, unsettled: 0,
   settled: { configuration: '0x', position: 0 }, tip: null, alarm: null,
 });
 const message = (machine: number, kind: string | null, index: number, block: number, settled: boolean) => ({

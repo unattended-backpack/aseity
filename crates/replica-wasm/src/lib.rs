@@ -23,22 +23,13 @@ pub struct Replica(replica::Replica);
 
 #[wasm_bindgen]
 impl Replica {
-    /// `hub` is the contract's address, `brainfuck`, `coins` and `shielded` the ids of the apps, each 0x-prefixed
-    /// hex. With no `shielded`, no shielded machine is followed.
+    /// `hub` is the contract's address, 0x-prefixed hex; `apps` the kinds to follow, as JSON text of an object
+    /// of name to app id, as an operator's `config.json` gives them. A machine of no kind named is not followed.
     #[wasm_bindgen(constructor)]
-    pub fn new(chain_id: f64, hub: &str, brainfuck: &str, coins: &str, shielded: Option<String>) -> Result<Replica, JsError> {
-        let shielded = match shielded {
-            Some(id) => Some(replica::unhex_word(&id).map_err(fail)?),
-            None => None,
-        };
+    pub fn new(chain_id: f64, hub: &str, apps: &str) -> Result<Replica, JsError> {
         let hub = replica::unhex(hub).map_err(fail)?.try_into().map_err(|_| fail("an address is 20 bytes"))?;
-        Ok(Replica(replica::Replica::new(replica::Settings {
-            chain_id: chain_id as u64,
-            hub,
-            brainfuck: replica::unhex_word(brainfuck).map_err(fail)?,
-            coins: replica::unhex_word(coins).map_err(fail)?,
-            shielded,
-        })))
+        let apps: serde_json::Value = serde_json::from_str(apps).map_err(|_| fail("the apps are not JSON"))?;
+        Ok(Replica(replica::Replica::new(replica::Settings::of_apps(chain_id as u64, hub, &apps).map_err(fail)?)))
     }
 
     /// The hub's event topics, as a JSON array of five: `Created`, `Posted`, `Settled`, `Staged`, `Skipped`.

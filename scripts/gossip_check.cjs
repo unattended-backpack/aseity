@@ -127,7 +127,7 @@ class Operator {
     return sent;
   };
   const reader = async () => {
-    const r = new W.Replica(cfg.chain, cfg.hub, cfg.apps.brainfuck, cfg.apps.coins);
+    const r = new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps));
     r.takeLogs(JSON.stringify(await chainLogs(r)));
     return r;
   };

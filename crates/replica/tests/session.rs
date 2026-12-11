@@ -5,7 +5,7 @@
 //! run carried witnessed, their proofs never on the chain.
 //! The logs and the state it rebuilds are written beside the session, for the same check in WebAssembly.
 use replica::run::{Kind, Point, decode_stage_call};
-use replica::{Body, Replica, Settings, Word, hex, logs, unhex, unhex_word};
+use replica::{Replica, Settings, Word, hex, logs, unhex, unhex_word};
 use serde_json::Value;
 
 fn words(value: &Value) -> Vec<Word> {
@@ -24,7 +24,7 @@ fn the_session_is_rebuilt_from_its_logs() {
     let hub: [u8; 20] = unhex(session["contract"].as_str().unwrap()).unwrap().try_into().unwrap();
     let (apps, geneses) = (words(&session["apps"]), words(&session["geneses"]));
     let settings =
-        Settings { chain_id: session["chain_id"].as_u64().unwrap(), hub, brainfuck: apps[0], coins: apps[1], shielded: Some(apps[4]) };
+        Settings::standard(session["chain_id"].as_u64().unwrap(), hub, apps[0], apps[1], Some(apps[4]));
 
     // The logs, as the hub would emit them: the machines, the posts, then each settlement's steps.
     let mut all = Vec::new();
@@ -145,8 +145,7 @@ fn the_session_is_rebuilt_from_its_logs() {
     assert_eq!(sources, ["queued", "queued", "queued", "witnessed", "witnessed", "queued"]);
     let outputs = streams(&session["outputs"]);
     for (k, machine) in [0usize, 2].into_iter().enumerate() {
-        let replica::Body::Brainfuck(body) = &replica.machines[machine].body else { panic!("a Brainfuck machine") };
-        assert_eq!(body.machine.output, outputs[k]);
+        assert_eq!(replica.query(machine as u64, "output", &Value::Null), hex(&outputs[k]));
     }
     // The shielded machine: the junk posted to it passed, Carol's deposit made her note, and her payment to Dave,
     // which pays 10 wei out to her L1 account, applied.
@@ -170,10 +169,9 @@ fn the_session_is_rebuilt_from_its_logs() {
     assert_eq!(replica.settlements.len(), 12, "ten of the followed machines, two of the shielded one");
     // Machine 2's last message is the private one, which its run carried by its residue: it ran where no one saw,
     // and printed nothing the machine keeps.
-    let Body::Brainfuck(two) = &replica.machines[2].body else { panic!("machine 2 runs Brainfuck") };
-    let private = two.messages.last().unwrap();
-    assert_eq!((private.taken.source.kind().name(), private.end, private.steps), ("witnessed", "ran in private", 1));
-    assert!(private.output.is_empty());
+    let private = replica.machines[2].records.last().unwrap();
+    assert_eq!((private.taken.source.kind().name(), private.view["end"].as_str(), private.end - private.start), ("witnessed", Some("ran in private"), 1));
+    assert_eq!(private.view["output_len"], 0);
     assert_eq!(replica.strays, 0);
     let timeline = state["timeline"].as_array().unwrap();
     assert_eq!(timeline.len(), 19);

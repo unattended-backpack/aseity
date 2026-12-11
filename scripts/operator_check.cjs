@@ -136,7 +136,7 @@ const text = (s) => new TextEncoder().encode(s);
 
   // Posts, from the wallet, through the machine's vault (its creator, as the chain logged it), with the wei the
   // message holds; the operator is only told, and answers with each message's proof.
-  const replica = new W.Replica(cfg.chain, cfg.hub, cfg.apps.brainfuck, cfg.apps.coins);
+  const replica = new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps));
   replica.takeLogs(JSON.stringify(await chainLogs(replica)));
   const vaults = JSON.parse(replica.state()).machines.map((m) => m.creator);
   const post = async (machine, a, b, value = "0x0") => {
@@ -204,7 +204,7 @@ const text = (s) => new TextEncoder().encode(s);
     say({ type: "submit", machine, first: W.toHex(first), second: W.toHex(second), witnessed });
     return next("an answer to submit", (f) => frames.indexOf(f) >= mark && (f.type === "submitted" || (f.type === "error" && f.about === "submit")), 30);
   };
-  const reader = new W.Replica(cfg.chain, cfg.hub, cfg.apps.brainfuck, cfg.apps.coins);
+  const reader = new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps));
   const logs2 = await chainLogs(reader);
   reader.takeLogs(JSON.stringify(logs2));
   const bobs = JSON.parse(reader.owned(cs, bob));
@@ -236,7 +236,7 @@ const text = (s) => new TextEncoder().encode(s);
   }
   console.log(`the wallet sent ${second.transactions.length} transactions, ${spent2} gas; staging the run took ${stageGas.join(", ")} gas, against ${gas[2]} for the posted transfer`);
   for (const s of second.steps) check((await held(s.machine)) === s.after, `machine ${s.machine}: the hub holds what the second root proved`);
-  const later = new W.Replica(cfg.chain, cfg.hub, cfg.apps.brainfuck, cfg.apps.coins);
+  const later = new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps));
   const logs3 = await chainLogs(later);
   later.takeLogs(JSON.stringify(logs3));
   const state = JSON.parse(later.state());

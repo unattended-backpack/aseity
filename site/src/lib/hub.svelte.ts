@@ -83,7 +83,7 @@ class Hub {
       } else if (reads.from && chain) {
         this.#read = Date.now();
         if (!this.replica) {
-          this.replica = new Replica(cfg.chain, cfg.hub, cfg.apps.brainfuck, cfg.apps.coins, cfg.apps.shielded ?? undefined);
+          this.replica = new Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps));
           this.replica.scannedTo(cfg.from);
         }
         if (await this.#sync(this.replica, cfg)) this.#askEthereum();
