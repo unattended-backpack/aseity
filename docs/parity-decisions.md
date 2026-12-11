@@ -418,6 +418,6 @@ transaction checks them. Its statement is `H(payload | floor | tag | "shld/rsv")
   would let anyone state the fact at floor zero holding nothing;
 - the trace's shape is the same for every note, which the test checks by cycles.
 
-Proven in zero knowledge it costs 3,011,115 cycles as a fact node. `crates/hubsettle/tests/machine_fact.rs` refuses it
+Proven in zero knowledge it costs 3,010,585 cycles as a fact node. `crates/hubsettle/tests/machine_fact.rs` refuses it
 for a floor above the note, under a key that is not the note's, and once the note is spent, the last with every other
 hint honest at the configuration after.
