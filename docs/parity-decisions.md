@@ -402,7 +402,7 @@ as the second root leaves it.
 **The shielded fact.** `crates/shieldedapp/guests/reserve.py` states that a shielded machine's configuration holds
 a note worth at least `floor` wei, unspent, and says nothing of which note or whose. It is compiled after the shielded
 guest and uses its functions, so the note, the commitment path and the nullifier's low leaf are checked as a
-transaction checks them. Its statement is `H(payload | floor | tag | "shld/rsv")` with `tag = H(nullifier | payload |
+transaction checks them. Its statement is `H(payload | floor | tag | "shld/rsv")` with `tag = H(key | rho | payload |
 "shld/rsv")`:
 
 - the nullifier is derived from the spending key, so "unspent" is the owner's alone to prove;
@@ -410,7 +410,13 @@ transaction checks them. Its statement is `H(payload | floor | tag | "shld/rsv")
   configuration's nullifier tree;
 - the payload is the reader's to build, as the lock's is, so the fact is used where it was meant to be;
 - the tag is the same for one note under one payload and differs across payloads: a reader that keeps tags refuses
-  one note behind two facts of its payload, and no two readers link a note between them.
+  one note behind two facts of its payload, and no two readers link a note between them;
+- the tag is of the key and `rho`, which no one else knows. A first version took it of the nullifier, which the
+  transaction that spends the note publishes: once spent, anyone could have named the note behind every fact it
+  backed. A review caught it before it was used;
+- the note is under the commitment root whatever its value. A spend lets a note of value zero skip the tree, which here
+  would let anyone state the fact at floor zero holding nothing;
+- the trace's shape is the same for every note, which the test checks by cycles.
 
 Proven in zero knowledge it costs 3,011,115 cycles as a fact node. `crates/hubsettle/tests/machine_fact.rs` refuses it
 for a floor above the note, under a key that is not the note's, and once the note is spent, the last with every other

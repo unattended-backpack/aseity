@@ -45,12 +45,12 @@ pub fn reserve_fact(
     payload: &Word,
 ) -> Option<(Word, Word, hub::Witness)> {
     let note = &spend.note;
-    let held = note.value == 0 || ledger.commitments.leaf(spend.slot) == note.commitment();
+    let held = ledger.commitments.leaf(spend.slot) == note.commitment();
     let nullifier = note.nullifier(&spend.key);
     if !held || ledger.nullifiers.contains(&nullifier) || note.value < floor {
         return None;
     }
-    let tag = shielded::reserve_tag(&nullifier, payload);
+    let tag = shielded::reserve_tag(&spend.key, &note.rho, payload);
     let fact = aseity::fact(&ledger.config(), &shielded::reserve_statement(payload, floor, &tag));
     let low_slot = ledger.nullifiers.low(&nullifier);
     let low = ledger.nullifiers.leaves[&low_slot];

@@ -72,6 +72,7 @@ fn what_the_configuration_does_not_hold_is_proven_by_no_witness() {
     // A coin the tree does not hold: the empty leaf at its id is no coin's.
     let mut absent = own.clone();
     absent[1].1[0][..2].copy_from_slice(&aseity::cells(&[2; 32]));
+    absent[2].1[0] = ledger.tree.path(&[2; 32]).iter().flat_map(aseity::cells).collect();
     let missing = aseity::fact(&ledger.configuration(), &holding_statement(&[2; 32], &held));
     assert!(!proves(missing, absent));
 }
@@ -117,13 +118,27 @@ fn a_shielded_reserve_is_a_fact_that_names_no_note() {
 
     // Held: proven in zero knowledge, and the join states it.
     let (fact, tag, own) = reserve_fact(&ledger, &spend, ether / 2, &payload).expect("Alice holds half an ether");
-    assert_eq!(tag, shielded::reserve_tag(&note.nullifier(&alice), &payload));
+    assert_eq!(tag, shielded::reserve_tag(&alice, &note.rho, &payload));
+    // The tag is of nothing a spend publishes: not of the nullifier.
+    assert_ne!(tag, shielded::reserve_tag(&note.nullifier(&alice), &[0; 32], &payload));
     let plan = Plan::default();
     let mut report = Report::default();
     let proof = fact_proof(reserve(), fact, own.clone(), true, &plan, &mut report);
     let node = fact_node(reserve(), &proof, &plan, &mut report).expect("the fact node proves");
     assert_eq!(node.claim, hub::Claim::Fact { program: reserve().id(), fact });
     print!("{}", report.lines());
+    // The trace is the same for another note, of another value at another slot: its shape names no note.
+    let bob_note = Note {
+        owner: shielded::address(&bob),
+        value: ether / 10,
+        rho: shielded::deposit_rho(&domain, &[0; 32]),
+        rcm: [4; 32],
+    };
+    assert_eq!(ledger.commitments.leaf(0), bob_note.commitment(), "Bob's deposit is in slot 0");
+    let (bob_fact, _, bob_own) =
+        reserve_fact(&ledger, &Spend::at(bob_note, bob, 0, &ledger.commitments), 1, &payload).unwrap();
+    let cycles = |fact, own| reserve().prove_fact::<StableProver>(fact, own, 1).unwrap().1.cycles;
+    assert_eq!(cycles(fact, own.clone()), cycles(bob_fact, bob_own));
     // Another payload, another tag: one note backs facts no reader links.
     let (_, other_tag, _) = reserve_fact(&ledger, &spend, ether / 2, &[0x9b; 32]).unwrap();
     assert_ne!(other_tag, tag);
@@ -145,7 +160,7 @@ fn a_shielded_reserve_is_a_fact_that_names_no_note() {
     // Under Bob's key, Alice's note is no note: its owner is not Bob's address.
     let mut stolen = own.clone();
     stolen.iter_mut().find(|(name, _)| name == "sh_key").unwrap().1[0] = aseity::cells(&bob).to_vec();
-    let bob_tag = shielded::reserve_tag(&Note { ..note }.nullifier(&bob), &payload);
+    let bob_tag = shielded::reserve_tag(&bob, &note.rho, &payload);
     let stolen_fact = aseity::fact(&ledger.config(), &shielded::reserve_statement(&payload, ether / 2, &bob_tag));
     assert!(!proves(stolen_fact, stolen));
 
@@ -159,9 +174,14 @@ fn a_shielded_reserve_is_a_fact_that_names_no_note() {
     let mut spent = ledger.clone();
     spent.apply(&tx.published()).unwrap();
     assert!(reserve_fact(&spent, &spend, ether / 2, &payload).is_none());
-    // The honest witness at the configuration after, but for the nullifier: the note is still under the commitment
-    // root, and the leaf below its nullifier, whose next is now the nullifier itself, brackets nothing.
-    let mut stale = reserve_fact(&spent, &Spend::dummy(alice, [9; 32]), 0, &payload).unwrap().2;
+    // The control: Alice's change, unspent at the configuration after, proves there.
+    let change = tx.outputs[1];
+    let change_spend = Spend::at(change, alice, 5, &spent.commitments);
+    assert_eq!(spent.commitments.leaf(5), change.commitment(), "the change is in slot 5");
+    let (change_fact, _, mut stale) = reserve_fact(&spent, &change_spend, ether / 2, &payload).unwrap();
+    assert!(proves(change_fact, stale.clone()), "the control proves");
+    // The same witness for the spent note: it is still under the commitment root, and the leaf below its
+    // nullifier, whose next is now the nullifier itself, brackets nothing.
     let nullifier = note.nullifier(&alice);
     let low_slot = spent.nullifiers.low(&nullifier);
     let low = spent.nullifiers.leaves[&low_slot];
@@ -171,7 +191,7 @@ fn a_shielded_reserve_is_a_fact_that_names_no_note() {
     };
     let words = |words: &[aseity::Word]| -> Vec<verifier::E> { words.iter().flat_map(aseity::cells).collect() };
     let own_of = |name: &str| own.iter().find(|(n, _)| n == name).unwrap().1[0].clone();
-    for name in ["sh_key", "sh_note", "sh_slot", "rs_floor"] {
+    for name in ["sh_note", "sh_slot"] {
         set(&mut stale, name, own_of(name));
     }
     set(&mut stale, "sh_cm_path", words(&spent.commitments.path(2)));

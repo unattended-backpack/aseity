@@ -150,10 +150,11 @@ pub fn value_cell(value: u128) -> [u8; 16] {
     value.to_be_bytes()
 }
 
-/// The tag a reserve fact publishes for the note of nullifier `nullifier` and the reader's `payload`: the same for
-/// one note under one payload, unlinkable across payloads.
-pub fn reserve_tag(nullifier: &Word, payload: &Word) -> Word {
-    hash_cells(&[nullifier, payload, &cell(TAG_RESERVE)])
+/// The tag a reserve fact publishes for the note of `key` and `rho` and the reader's `payload`: the same for one note
+/// under one payload, unlinkable across payloads, and of nothing the chain ever shows (the nullifier, which a spend
+/// publishes, would name the note once spent).
+pub fn reserve_tag(key: &SpendingKey, rho: &Word, payload: &Word) -> Word {
+    hash_cells(&[key, rho, payload, &cell(TAG_RESERVE)])
 }
 
 /// What a reserve fact states of a configuration: for `payload`, a note worth at least `floor` wei is held unspent,
