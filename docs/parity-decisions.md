@@ -4,6 +4,9 @@ Branch `parity` (worktree `/home/tim/ef/pcs-parity`), opened 2026-12-11 from `de
 work before going to bed and asked that every decision needing his input be made on best judgment and written here for
 his review. Each entry says what was decided, why, and what it would take to reverse.
 
+Tim reviewed D5 to D10 with me on the afternoon of 2026-12-11. What he decided is marked **Tim** in each entry, and the
+work it led to is in D16 to D19. Entries D7, D8 and D10 are revised to the branch as it now stands.
+
 The gaps are numbered as in the conversation of 2026-12-11: 1, facts versus transitions (order-free aggregation); 2, who
 can take part (a program with no machine); 3, width per settlement (`MAX_STEPS = 16`); 4, cost floor and synchrony;
 5, changing the aggregator.
@@ -49,27 +52,37 @@ zero-knowledge verifier (our own argument, under review by Tim's colleagues) wou
 contract may act on, where today it could only corrupt a shielded machine. Tim may prefer zero-knowledge facts off
 until that review is done: setting the flag to plain-only is a one-line guest change and a new program commitment.
 
+**Tim:** no problem here. A zero-knowledge fact rests on our verifier as a shielded spend already does; the claim
+lift's plain leaf is no safeguard against a flaw in it, as the paragraph above implies. There is one kind of fact, and
+the prover chooses how to prove it: the word is the same either way, so no consumer can tell or should. Nothing
+changes, and the entry needs no further thought once the branch is merged.
+
 ## D6. A fact names no machine, no domain and no chain
 
 A fact holds of its program wherever it is read, so two hubs, or two roots, may state the same fact and both are right.
 What a fact authorizes, and that it is used once, is for the fact program and its consumer to bind into the 32 bytes
 (the leanPCS draft's "a proof is not tied to its transaction" applies word for word). The example consumer shows how.
 
-## D7. A settlement is a tree, and `settle` keeps its call
+**Tim:** reviewed with a worked example (one fact pooled by two operators, stated by two settlements, paid once by
+the vault); no change.
+
+## D7. A settlement is a tree (revised)
 
 `Hub.settleTree(steps, facts, shape, claim, link)` reads a shape, one byte a node: 0 a step, 1 a fact, `b ≥ 2` a list of
 `b - 1` children, each list at most 16 (`FANOUT`, the join's bundle width). The hub rebuilds the root's word from it
-and must consume every step and fact. `Hub.settle(steps, claim, link)` keeps its signature and settles through the
-canonical tree: groups of 16, nested, a lone list for 16 or fewer, so every root proven before this branch still
-settles, and a caller of `settle` with more than 16 steps now gets a root that is checked rather than `StepCount`.
-`StepCount` now means a settlement with no step and no fact. I chose a free shape over the canonical tree alone so that
-roots proven apart (gap 1) can be joined without re-proving them: their shape is whatever they were.
+and must consume every step and fact. `StepCount` means a settlement with no step and no fact. I chose a free shape
+over a canonical tree alone so that roots proven apart (gap 1) can be joined without re-proving them: their shape is
+whatever they were. The operator builds the canonical tree (groups of 16, nested; `hubsettle::canonical_tree`).
 
-The width that is left is gas: about 65,000 a step with its calldata (1,135,066 gas for 17 machines and a fact on
-reth), so the operator caps a settlement at 128 machines (`MAX_STEPS` in `crates/huboperator/src/main.rs`), about 8.3M
-of a transaction's 16,777,216, with room for a full pool of facts and the sender's margin. The cap is extrapolated
-from settlements of up to 20 machines; landing one of 128 on the test chain would confirm it. The verification of the root
-is flat in the width: about 144M gas in 16 transactions for 20 machines and two facts, as for 4.
+`FANOUT` mirrors `MAX_RECURSIONS = 16` in the recursive verifier we took from upstream (`crates/tree`), to which the
+join's bytecode and grinding are sized. It bounds no width: bundles nest, two levels take 256 machines and three take
+4,096, and each level costs one more round of bundle proving and nothing on L1. The verification of a root is flat in
+the width: about 144M gas in 16 transactions for 20 machines and two facts, as for 4.
+
+First version, overnight: `Hub.settle(steps, claim, link)` kept its signature over the canonical tree, and the
+operator capped a settlement at 128 machines (`MAX_STEPS`), because applying it was one transaction of about 65,000
+gas a step under the 2^24 cap. **Tim:** keeping the prototype's signature does not matter; drop `settle` (D16), and
+remove the cap by applying a wide settlement in parts (D17).
 
 ## D8. The hub keeps a settlement's facts as a Merkle root
 
@@ -80,6 +93,15 @@ event a fact. A consumer proves membership with a path (`isFact`), or anyone rec
 20k gas a fact on every settlement, paid by the sender for consumers that may never come; the root costs 20k a
 settlement. To reverse: store the words in `_settle` and make `isFact` a lookup.
 
+The facts are in the settlement's calldata and in its `Stated` logs, so anyone can rebuild a set and every path from
+L1 alone, and the scheme adds no reliance on operators for data. Both are history, not state: once history expiry
+(EIP-4444) drops a settlement's blocks from ordinary nodes, a path needs an archive, an indexer or the Portal network.
+`record` is the remedy: it moves a fact into state for about 25k gas, and `holds` answers forever after. A consumer
+that uses a fact once and soon, as the vault does, needs no record.
+
+Revised: a settlement applied in parts (D17) states each part's facts as a set of its own, so one root may make several
+sets. Paths are served by the operator (D18). **Tim:** reviewed; paths to be built (done, D18).
+
 ## D9. Operators take fact nodes, not fact programs
 
 A page (or any client) proves its fact program, then proves the fact node itself with `hub::prove_fact` (about 0.2 s
@@ -88,18 +110,23 @@ neither the program nor its proof. Taking fact programs would have the operator 
 for anyone; taking nodes costs it one verification. The `fact {node}` frame is the intake, in the same bytes as a
 message's proof (`hubsettle::node_bytes`, moved out of the operator so clients make the same bytes).
 
-## D10. Every pooled fact goes into the next settlement
+## D10. Every pooled fact goes into the next settlement (revised)
 
 Facts depend on nothing, so an operator states all it holds whenever it is asked to settle, beside whatever machines
 move, and a root with facts and no machines is a settlement of its own. There is no fee and no selection: the pool is
-capped at 256 facts (`MAX_FACTS`), and a node is at most 2 MiB. A root that states facts is never stale: the operator,
+capped at 256 facts (`MAX_FACTS`), and a node is at most 2 MiB. The pool holds facts already proven, by their clients
+(D9), waiting for a root; the operator only bundles them. The cap bounds the pool's disk and memory (about 77 MB at
+300 KB a node) and what one peer may make us fetch; it was my pick, not a measurement. Since D17 it bounds no
+settlement: a root states every pooled fact and applies in as many parts as they take (D19). A root that states facts is never stale: the operator,
 the landing script and the page all treat it as worth sending while its facts are not stated, even when every machine
 in it moved elsewhere. A fact the hub states, by whichever operator, leaves every pool: the watcher reads `Stated`
 logs. A root with machines counts as landed by its machines alone: since every operator holds every fact, another
 may state a root's facts alone while its machines still wait, and that root must stay ready to send.
 
-What this leaves open, for Tim: who pays for a fact's settlement. Today the sender of the settlement does, as for
-messages. A fee lane is its own piece of work.
+What this leaves open: who pays for a fact's settlement, and what keeps junk out of a pool that is free to fill.
+Today the sender of the settlement pays, as for messages; a fact adds 3k to 4k gas to a root's fixed 110M. The real
+exposure is the pool: anyone can fill every operator's pool with valid, worthless facts, and gossip spreads one
+submission to every operator. **Tim:** set fees and rate limits aside for now.
 
 ## D11. Facts gossip on one topic per hub
 
@@ -132,8 +159,9 @@ once it sent the last transaction and the transaction succeeded. The operator's 
 ## D14. Fixtures
 
 `artifacts/parity` holds three roots made by `hubsettle parity artifacts/parity 1337 <hub> <vault>`: `wide` (20
-machines and two facts, two bundles proven apart), `canonical` (17 machines through `settle`) and `facts` (one fact
-alone). The hub is at `0xa513e6e4b8f2a923d98304ec87f64353c4d5c853` and the vault at
+machines and two facts, two bundles proven apart), `canonical` (17 machines in the canonical tree) and `facts` (one fact
+alone). They were not proven again for D16 to D18: the proofs are the same, and the tests build the parts they apply
+from the steps and shapes (`contracts/test/Parity.t.sol`). A `land.json` written now also carries `top` and `parts`. The hub is at `0xa513e6e4b8f2a923d98304ec87f64353c4d5c853` and the vault at
 `0x2279B7A0a67DB372996a5FaB50D91eAA73d2eBe6`, both placed by `deployCodeTo` in `contracts/test/Parity.t.sol`. The
 join's program commitment changed (the fact node), so `artifacts/hub` was proven again and its `portgen` outputs
 regenerated.
@@ -145,3 +173,78 @@ other settlements moved every machine first`. On 2026-12-11 it failed 2 of 2 run
 `parity`, always there; every other check passed. The fault is older than this branch and I left it alone. My guess,
 not confirmed: A closes its root over the leaf C settled before it sees C's settlement, so the root starts where the
 hub no longer holds the machine. `make test-operator`, `make test-shielded-operator` and `make test-facts` pass on `parity`.
+
+## D16. `settle` is gone
+
+**Tim** decided it. `Hub.settle(steps, claim, link)` and the `publicInput(steps, claim)` and `canonical(n)` views it
+needed are removed; `settleTree` is the one call that settles a tree whole. The hub builds no shape: the operator and
+the tests do (`hubsettle::canonical_tree`, `contracts/test/Shapes.sol`). `contracts/test/Hub.t.sol` settles its
+fixtures by `settleTree` in the canonical shape, and the page no longer accepts `settle`'s selector.
+
+## D17. A wide settlement lands, then applies in parts
+
+**Tim** approved the design; the details below are mine.
+
+What limited width was never data: it was the one transaction that writes every machine's state. Staging the data
+across transactions first would not help, since the landing transaction would still loop over every machine; holding
+it in storage would cost more than the calldata it saves. A root's public input depends on its tree's top word and its
+claim alone (`Codec.publicInput(iv, [top], claim)`), so the hub can check a verification before it sees a step.
+
+- `Hub.land(top, claim, link)` checks the verification of the root over the tree of top word `top` and keeps
+  `landed[top]`, logging `Landed(top)`. It moves nothing. About 43k gas.
+- `Hub.applyPart(top, steps, facts, shape, levels)` applies a part. A part is any run of neighbouring subtrees under one
+  list: its shape may leave several words side by side (`_forest`), which go at `levels[0].place` onward in the lowest
+  list; each list's word goes at the next level's place, up to `top`. Each level is a `Level { bytes32[] words; uint256
+  place; }`, with the part's own places left zero (the hub overwrites them). It reverts with `NotLanded` unless the
+  levels lead to a landed top, with `BadShape` on a list of more than 16 or a place the part's words do not fit at, and
+  with `NothingSettled` if no step applies and there is no fact. The name is not `apply`, which Solidity reserves.
+- `settleTree` stays for a tree that fits one transaction: one call checks the verification and applies all of it,
+  with no `landed` write.
+
+Why a part needs no new safety rule: each step already applies or is skipped on its own (`hindrance`), so a tree
+applied in part is a tree some of whose steps were skipped. A part applied twice skips every step the second time; a
+part never sent leaves its machines for a later root, which settles them from where they stand. The one order that
+matters is a machine with two steps in one root: its parts must apply in the tree's order, which the lander keeps. The
+operator never lists a machine twice.
+
+Splitting is the prover's (`Tree::parts`): the whole tree if it weighs at most `PART_GAS = 8,000,000` by
+`STEP_GAS = 65,000` a step and `FACT_GAS = 4,000` a fact; otherwise greedy runs of neighbouring children, and a child
+too heavy for one part is split the same way. Half the 2^24 cap leaves room for the estimate's error and the levels.
+So a canonical tree takes parts of up to 112 machines (seven bundles of 16). `land.json` lists the parts (`top`,
+`part_count`, `parts[]`), and the landing script (`HubLander.sol`) sends `settleTree` for one part, or `land` (unless
+the tree landed) and then each part the hub would still take. Each part states its facts as a set of its own, which the
+operator tracks (`Record.fact_sets`).
+
+The operator no longer caps a settlement (`MAX_STEPS` is gone), nor does the page (`limits.machines` is gone from the
+`hello` frame). The page allows a root up to `64 + 2 × steps + facts` transactions, where it allowed 64. The width of a
+settlement is now bounded by proving time alone, which grows by one bundle level per factor of 16.
+
+A trade I made in the operator: it counts a root landed once any of its machines moves (as before), so while a page is
+still sending the later parts, the operator may begin the next settlement over the machines those parts move. Both
+roots then start from the same place and whichever applies first wins; the other's steps are skipped. Requiring every
+part applied instead would leave a root with a skipped step "not landed" for good and block the next settlement.
+
+Measured: forge, the `wide` fixture applied in two halves: `land` 42,723 gas, `applyPart` of ten machines and a fact
+599,627 gas. On reth (`make test-facts FACT_MACHINES=130`): a root of 130 machines and two facts was
+ready 83.4 s after asking and landed in two parts, as split: `land` 74,533 gas, then 112 machines in 6,984,512 gas
+(about 62k a machine) and 18 machines and the two facts in 1,189,980; 150 transactions and 124.5M gas in all, of which
+130 stage the machines' runs. Every machine moved, and the vault paid on both facts, one by a path an operator served.
+
+## D18. Fact paths, served by the operator
+
+`hubsettle::fact_root(words)` and `hubsettle::fact_path(words, index)` build a set's root and the path `Hub.isFact`
+climbs. An operator answers `path {program, fact}` with `path {program, fact, root, index, path}`, which is what
+`isFact`, `record` and `FactVault.pay` take. It reads the chain on each request and keeps no index: it scans the
+program's `Stated` logs from the newest block back, a `log_range` at a time, takes the newest statement of the fact,
+and reads the rest of that set from the same block by its root (an indexed topic). It checks that the set's logs add up
+to the root before it answers. An index built while watching would miss settlements from before a restart, since the
+watcher reads on from where it stopped; the scan costs a few `eth_getLogs` calls per request. Any operator answers for
+any fact, whoever settled it.
+
+## D19. The pool cap and the settlement's limit
+
+Before D17 I proposed giving the pool and the settlement separate limits, so that a full settlement would leave the rest
+of the pool waiting rather than refuse new facts. D17 made that moot: a settlement has no limit, so it takes every
+pooled fact and splits into parts as they require, and a full pool drains at each landing. `MAX_FACTS = 256` stays as
+the pool's own bound (D10). Raising it costs only disk, memory and bundling time; nothing on L1 bounds it.
+

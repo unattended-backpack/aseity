@@ -45,11 +45,6 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-/// The machines one settlement moves, at most. The hub takes any number in a tree of bundles; what bounds one
-/// settlement is the gas of the call that settles it: about 65,000 a step, calldata included (1,135,066 gas for 17
-/// steps and a fact on reth), so 128 steps take about 8.3M of a transaction's 16,777,216, with room for a full pool
-/// of facts and the sender's margin. Measured to 20 steps; the rest is extrapolated.
-const MAX_STEPS: usize = 128;
 /// What the page may ask the chain through the operator.
 const READS: [&str; 6] =
     ["eth_chainId", "eth_blockNumber", "eth_getLogs", "eth_call", "eth_getTransactionReceipt", "eth_getBlockByNumber"];
@@ -192,6 +187,8 @@ struct Record {
     moves: Vec<Move>,
     /// The facts the root states, each its program and its fact, in the order the root lists them.
     facts: Vec<(Word, Word)>,
+    /// How many of them each part of the root states as one set, in order: a root of one part states one.
+    fact_sets: Vec<usize>,
     start_block: u64,
     started: u64,
     stats: Stats,
@@ -211,6 +208,7 @@ impl Record {
                 "machine": m.machine, "before": hex(&m.before), "after": hex(&m.after), "target": m.target,
             })).collect::<Vec<_>>(),
             "facts": self.facts.iter().map(|(program, fact)| json!({ "program": hex(program), "fact": hex(fact) })).collect::<Vec<_>>(),
+            "fact_sets": self.fact_sets,
         })
     }
 
@@ -235,10 +233,13 @@ impl Record {
                 .map(|f| Some((unhex_word(f["program"].as_str()?).ok()?, unhex_word(f["fact"].as_str()?).ok()?)))
                 .collect::<Option<Vec<_>>>()?,
         };
+        // A record from before parts states its facts as one set.
+        let fact_sets = value["fact_sets"].as_array().map(|sets| sets.iter().filter_map(Value::as_u64).map(|n| n as usize).collect());
         Some(Self {
             name: value["name"].as_str()?.to_string(),
             moves,
             facts,
+            fact_sets: fact_sets.unwrap_or_default(),
             start_block: value["start_block"].as_u64()?,
             started: value["started"].as_u64()?,
             stats: Stats::of(&value["stats"]),
@@ -1253,9 +1254,9 @@ fn close(shared: &Arc<Shared>, provers: &mut [Option<Prover>]) -> bool {
             .collect();
         let tree = hubsettle::canonical_tree(leaves);
         let root = hubsettle::root_of(&tree, plan, &mut report);
-        (root, steps, tree.facts(), tree.shape())
+        (root, steps, tree)
     }));
-    let Ok((root, steps, stated, shape)) = proven else {
+    let Ok((root, steps, tree)) = proven else {
         fail(shared, "a proof of the settlement did not come: see the operator's log".to_string());
         return true;
     };
@@ -1268,7 +1269,7 @@ fn close(shared: &Arc<Shared>, provers: &mut [Option<Prover>]) -> bool {
     let written = std::fs::create_dir_all(&roots)
         .and_then(|()| std::fs::write(roots.join(format!("{name}.proof")), &root.proof))
         .and_then(|()| {
-            std::fs::write(roots.join(format!("{name}.land.json")), hubsettle::landing_json_tree(&root, &steps, &stated, &shape))
+            std::fs::write(roots.join(format!("{name}.land.json")), hubsettle::landing_json_tree(&root, &steps, &tree))
         });
     if let Err(error) = written {
         fail(shared, format!("the root could not be written: {error}"));
@@ -1300,7 +1301,9 @@ fn close(shared: &Arc<Shared>, provers: &mut [Option<Prover>]) -> bool {
                     target: *target,
                 })
                 .collect(),
-            facts: stated,
+            facts: tree.facts(),
+            // Each part states its facts as a set of its own (`Hub.applyPart`).
+            fact_sets: tree.parts(hubsettle::PART_GAS).iter().map(|part| part.facts.len()).filter(|&n| n > 0).collect(),
             start_block: head,
             started: landing.started,
             stats: landing.stats.clone(),
@@ -1351,14 +1354,14 @@ fn held_by_hub(rpc: &Rpc, hub: &str, machine: u64) -> Result<Word, String> {
 /// ended, whether the hub has stated the root's facts.
 fn hub_stands(rpc: &Rpc, hub: &str, record: &Record, after: bool) -> bool {
     record.moves.iter().all(|m| held_by_hub(rpc, hub, m.machine).ok() == Some(if after { m.after } else { m.before }))
-        && (!after || facts::stated_on_chain(rpc, hub, &record.facts))
+        && (!after || facts::stated_on_chain(rpc, hub, &record.facts, &record.fact_sets))
 }
 
 /// Whether the hub would take a root: some step still starts where its machine stands, or its facts are not
 /// stated yet. A root of facts is never stale: a fact holds whatever the machines did.
 fn hub_applies(rpc: &Rpc, hub: &str, record: &Record) -> bool {
     record.moves.iter().any(|m| held_by_hub(rpc, hub, m.machine).ok() == Some(m.before))
-        || !facts::stated_on_chain(rpc, hub, &record.facts)
+        || !facts::stated_on_chain(rpc, hub, &record.facts, &record.fact_sets)
 }
 
 fn resumed(record: &Record, note: &str) -> Landing {
@@ -1479,7 +1482,7 @@ fn state_json(shared: &Shared) -> Value {
         "program": { "root": hex(&settings.program_root), "instructions": settings.instructions },
         "limits": {
             "bytes": machine::MAX_BYTES, "budget": machine::BUDGET, "leaf_steps": settings.plan.leaf_steps,
-            "coins_leaf": settings.plan.coins_leaf, "machines": MAX_STEPS,
+            "coins_leaf": settings.plan.coins_leaf,
         },
         "alarm": state.alarm,
         "prover": { "busy": state.busy, "halted": state.progress.iter().any(|p| p.broken.is_some()) },
@@ -1512,7 +1515,6 @@ fn ask(shared: &Arc<Shared>) -> Result<Value, String> {
         .iter()
         .filter(|followed| followed.unsettled() > 0 && !broken(followed.index))
         .filter_map(|followed| Some((followed.index, followed.tip()?)))
-        .take(MAX_STEPS)
         .collect();
     // Every fact pooled: facts depend on nothing, so each settlement states all it holds.
     let pooled: Vec<Word> = state.facts.iter().map(facts::Held::word).collect();

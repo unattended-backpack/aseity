@@ -146,7 +146,6 @@ export interface Operator {
   alarm: string | null;
   chain: { hub: Hex; error: string | null };
   prover: { busy: string | null };
-  limits: { machines: number };
   landing: Landing | null;
   /** The gossip network the operator is on, or null for one on none. */
   network?: Network | null;

@@ -26,6 +26,9 @@
 //! - `fact {node}`: a fact node (`node_bytes`, in hex), proven by whoever holds a fact program's proof
 //!   (`hub::prove_fact`). The operator checks it under the join, pools it, passes it to its peers, and states it in
 //!   the next settlement. It answers `fact {word, new}`, or an error.
+//! - `path {program, fact}`: where the hub last stated that `program` made `fact`. The operator answers
+//!   `path {program, fact, root, index, path}`, what `Hub.isFact`, `Hub.record` and a consumer such as
+//!   `FactVault.pay` take, or an error. It reads the chain for it and holds nothing.
 //! - `plan {id}`: send root `id` again, with the transactions still to send as the chain now stands.
 //!
 //! The operator sends no transaction and holds no key for this: the page's own account sends a root's
@@ -264,9 +267,13 @@ fn replan(shared: &Shared, id: &str) -> Result<Arc<String>, String> {
 /// facts, and of no use once its machines have moved elsewhere and it states no fact.
 pub fn settlement_seen(shared: &Shared) {
     // Whether the hub states the root's facts is asked of the node, outside the lock.
-    let stated_facts = lock(shared).prepared.as_ref().map(|prepared| prepared.record.facts.clone()).unwrap_or_default();
+    let (stated_facts, sets) = lock(shared)
+        .prepared
+        .as_ref()
+        .map(|prepared| (prepared.record.facts.clone(), prepared.record.fact_sets.clone()))
+        .unwrap_or_default();
     let stated = !stated_facts.is_empty()
-        && crate::facts::stated_on_chain(&crate::chain::Rpc::new(&shared.settings.rpc), &shared.settings.hub, &stated_facts);
+        && crate::facts::stated_on_chain(&crate::chain::Rpc::new(&shared.settings.rpc), &shared.settings.hub, &stated_facts, &sets);
     let mut state = lock(shared);
     let Some(prepared) = &state.prepared else { return };
     // A settlement applies the steps that still start where their machines stand: a root of machines landed if any
@@ -409,7 +416,6 @@ fn client(shared: &Arc<Shared>, stream: TcpStream) {
     let hello = json!({
         "type": "hello", "protocol": PROTOCOL, "chain": settings.chain_id, "hub": settings.hub,
         "apps": { "brainfuck": hex(&apps.brainfuck), "coins": hex(&apps.coins), "shielded": apps.shielded.map(|id| hex(&id)) },
-        "limits": { "machines": MAX_STEPS },
         "from": settings.from_block, "confirmations": settings.confirmations,
     });
     if socket.send(Frame::Text(hello.to_string())).is_err() {
@@ -483,6 +489,22 @@ fn client(shared: &Arc<Shared>, stream: TcpStream) {
                                 Err(refused) => out.push(error("fact", refused.text())),
                             },
                             None => out.push(error("fact", "a fact is its node's bytes, in hex")),
+                        }
+                    }
+                    Some("path") => {
+                        let word = |name: &str| body[name].as_str().and_then(crate::facts::word_of);
+                        match (word("program"), word("fact")) {
+                            (Some(program), Some(fact)) => match crate::facts::path_of(shared, &program, &fact) {
+                                Ok((root, index, path)) => out.push(Frame::Text(
+                                    json!({
+                                        "type": "path", "program": hex(&program), "fact": hex(&fact), "root": hex(&root),
+                                        "index": index, "path": path.iter().map(|w| hex(w)).collect::<Vec<_>>(),
+                                    })
+                                    .to_string(),
+                                )),
+                                Err(message) => out.push(error("path", &message)),
+                            },
+                            _ => out.push(error("path", "a fact is named by its program and its fact, in hex")),
                         }
                     }
                     Some("plan") => match body["id"].as_str().ok_or("a root is named by its id".to_string()).and_then(|id| replan(shared, id)) {

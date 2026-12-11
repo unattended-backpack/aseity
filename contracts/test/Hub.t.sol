@@ -3,10 +3,11 @@ pragma solidity ^0.8.31;
 
 import { Planner } from "../script/Planner.sol";
 import {
-  Hub, Step as Move, Entry, UnknownMachine, UnknownRun, EmptyQueue, BadEntry,
+  Fact, Hub, Step as Move, Entry, UnknownMachine, UnknownRun, EmptyQueue, BadEntry,
   NothingSettled, NotVerified, StepCount
 } from "../src/hub/Hub.sol";
 import { TooLong } from "../src/machine/Codec.sol";
+import { Shapes } from "./Shapes.sol";
 import { StageBus } from "../src/verifier/StageBus.sol";
 import { StageEnd } from "../src/verifier/StageEnd.sol";
 import { StageKeccak } from "../src/verifier/StageKeccak.sol";
@@ -31,7 +32,8 @@ import { Test, console } from "forge-std/Test.sol";
   and witnessed by the runs staged for them. The shielded machine passes the one
   message posted to it, and applies two transactions whose zero-knowledge proofs
   never reach the chain: the root answers for them. Each root is verified through the coordinator in transactions under the
-  gas cap, and its machines settled by one call. Then what settles nothing: a run
+  gas cap, and its machines settled by one call (`settleTree`, in the canonical
+  tree). Then what settles nothing: a run
   never staged, a root made for another hub, steps in another order, a machine
   of another kind; a step whose machine moved first, skipped while the rest
   apply; and the deadline that holds back off-chain messages while a queued one
@@ -270,7 +272,7 @@ contract HubTest is
     stage(_name);
     console.log(_name);
     bytes32 _link = verify(_r);
-    hub.settle(_r.steps, _r.claim, _link);
+    settle(_r.steps, _r.claim, _link);
     return _r;
   }
 
@@ -287,6 +289,42 @@ contract HubTest is
     bytes32 _valueOutput;
     (, _valueOutput, , , ) = hub.machines(_machine);
     return _valueOutput;
+  }
+
+  /**
+    Settle `_steps` by `settleTree`, in the canonical tree the roots were
+    proven in, with no fact.
+
+    @param _steps The steps.
+    @param _claim The claim the root defers.
+    @param _link The link of the verification to settle by.
+  */
+  function settle (
+    Move[] memory _steps,
+    uint256[] memory _claim,
+    bytes32 _link
+  ) private {
+    hub.settleTree(
+      _steps, new Fact[](0), Shapes.canonical(_steps.length), _claim, _link
+    );
+  }
+
+  /**
+    The public input of a root over `_steps` in the canonical tree, with no
+    fact.
+
+    @param _steps The steps.
+    @param _claim The claim the root defers.
+
+    @return _ The public input.
+  */
+  function publicInput (
+    Move[] memory _steps,
+    uint256[] memory _claim
+  ) private view returns (bytes32) {
+    return hub.publicInputTree(
+      _steps, new Fact[](0), Shapes.canonical(_steps.length), _claim
+    );
   }
 
   /**
@@ -308,7 +346,7 @@ contract HubTest is
       configuration(4)
     ];
     vm.expectRevert(_why);
-    hub.settle(_steps, _claim, _link);
+    settle(_steps, _claim, _link);
     for (uint256 k = 0; k < 5; ++k) {
       assertEq(configuration(k), _before[k]);
     }
@@ -334,7 +372,7 @@ contract HubTest is
       The contract states what the prover proved: its public input for these
       steps is the root's.
     */
-    assertEq(hub.publicInput(_first.steps, _first.claim), _first.publicInput);
+    assertEq(publicInput(_first.steps, _first.claim), _first.publicInput);
 
     // Verified, and until then nothing settles.
     refused(
@@ -359,7 +397,7 @@ contract HubTest is
     (uint256 _staging, ) = stage("first");
     console.log("  staging: %d gas of execution", _staging);
     uint256 _gas = gasleft();
-    hub.settle(_first.steps, _first.claim, _link);
+    settle(_first.steps, _first.claim, _link);
     console.log("  settle: %d gas of execution", _gas - gasleft());
     assertEq(configuration(0), _first.steps[0].afterwards);
     assertEq(configuration(1), _first.steps[1].afterwards);
@@ -367,7 +405,7 @@ contract HubTest is
     // The same root does not settle twice: its machines stand elsewhere.
     refused(_first.steps, _first.claim, _link, NothingSettled.selector);
     assertEq(
-      hub.publicInput(_second.steps, _second.claim), _second.publicInput
+      publicInput(_second.steps, _second.claim), _second.publicInput
     );
     land("second");
     land("third");
@@ -427,7 +465,7 @@ contract HubTest is
       _gasStaged, _bytesStaged
     );
     _link = verify(_fourth);
-    hub.settle(_fourth.steps, _fourth.claim, _link);
+    settle(_fourth.steps, _fourth.claim, _link);
     bytes32[] memory _fourths =
       vm.parseJsonBytes32Array(session, ".fourth_configurations");
     assertEq(configuration(1), _fourths[0]);
@@ -457,7 +495,7 @@ contract HubTest is
     bytes32 _link = verify(_fourth);
     vm.expectEmit(true, false, false, true, address(hub));
     emit Hub.Skipped(3, _fourth.steps[1].before, 1);
-    hub.settle(_fourth.steps, _fourth.claim, _link);
+    settle(_fourth.steps, _fourth.claim, _link);
     assertEq(configuration(1), _fourth.steps[0].afterwards);
     refused(_fourth.steps, _fourth.claim, _link, NothingSettled.selector);
   }
@@ -480,7 +518,7 @@ contract HubTest is
 
     // Within the deadline: both steps apply.
     vm.warp(block.timestamp + hub.DEADLINE());
-    hub.settle(_fourth.steps, _fourth.claim, _link);
+    settle(_fourth.steps, _fourth.claim, _link);
     assertEq(configuration(1), _fourth.steps[0].afterwards);
     assertEq(configuration(3), _fourth.steps[1].afterwards);
     vm.revertToState(_state);
@@ -489,7 +527,7 @@ contract HubTest is
     vm.warp(block.timestamp + hub.DEADLINE() + 1);
     vm.expectEmit(true, false, false, true, address(hub));
     emit Hub.Skipped(1, _fourth.steps[0].before, 3);
-    hub.settle(_fourth.steps, _fourth.claim, _link);
+    settle(_fourth.steps, _fourth.claim, _link);
     assertEq(configuration(1), _fourth.steps[0].before);
     assertEq(configuration(3), _fourth.steps[1].afterwards);
 
@@ -525,7 +563,7 @@ contract HubTest is
     refused(_forged.steps, _forged.claim, _link, NothingSettled.selector);
     uint256 _state = vm.snapshotState();
     stage("forged");
-    hub.settle(_forged.steps, _forged.claim, _link);
+    settle(_forged.steps, _forged.claim, _link);
     assertEq(configuration(1), _forged.steps[0].afterwards);
     vm.revertToState(_state);
 
@@ -535,7 +573,7 @@ contract HubTest is
     */
     Root memory _elsewhere = root("otherhub");
     assertTrue(
-      hub.publicInput(_elsewhere.steps, _elsewhere.claim) !=
+      publicInput(_elsewhere.steps, _elsewhere.claim) !=
       _elsewhere.publicInput
     );
     console.log("otherhub");
@@ -592,7 +630,7 @@ contract HubTest is
     refused(_many, _first.claim, _link, NotVerified.selector);
 
     // The root itself still settles.
-    hub.settle(_first.steps, _first.claim, _link);
+    settle(_first.steps, _first.claim, _link);
     assertEq(configuration(0), _first.steps[0].afterwards);
   }
 

@@ -3,8 +3,10 @@ pragma solidity ^0.8.31;
 
 import { Planner } from "../script/Planner.sol";
 import {
-  Hub, Step as Move, Fact, NothingSettled, StepCount, BadShape, UnknownFacts
+  Hub, Step as Move, Fact, Level, NothingSettled, StepCount, BadShape,
+  UnknownFacts, NotLanded, NotVerified
 } from "../src/hub/Hub.sol";
+import { Shapes } from "./Shapes.sol";
 import { FactVault, NotStated, Spent } from "../src/hub/FactVault.sol";
 import { StageBus } from "../src/verifier/StageBus.sol";
 import { StageEnd } from "../src/verifier/StageEnd.sol";
@@ -25,9 +27,10 @@ import { Test, console } from "forge-std/Test.sol";
   hubsettle -- parity`): twenty Brainfuck machines, each sent one message, and
   a hash-locked vault that is no machine. One root settles all twenty machines
   and states two facts, made from two bundles that two provers made apart and
-  a third settled as they were. One settles seventeen machines through the old
-  `settle`, in the canonical tree. One states a fact and moves no machine. The
-  vault pays on each fact once, and on nothing else.
+  a third settled as they were; it settles by one call, and again, on a fresh
+  chain, landed and applied in parts. One settles seventeen machines in the
+  canonical tree. One states a fact and moves no machine. The vault pays on
+  each fact once, and on nothing else.
 
   @custom:date December 11th, 2026.
 */
@@ -267,20 +270,20 @@ contract ParityTest is
   }
 
   /**
-    The canonical tree is one list of the steps up to `FANOUT`, the shape every
-    root had before, and nests above it; the old `publicInput` is the tree's.
+    The canonical tree is one list of the steps up to `FANOUT`, and nests above
+    it; `hubsettle` builds the same.
   */
   function test_canonical_shape () public view {
-    assertEq(hub.canonical(1), hex"0002");
-    assertEq(hub.canonical(3), hex"00000004");
+    assertEq(Shapes.canonical(1), hex"0002");
+    assertEq(Shapes.canonical(3), hex"00000004");
     assertEq(
-      hub.canonical(16), hex"0000000000000000000000000000000011"
+      Shapes.canonical(16), hex"0000000000000000000000000000000011"
     );
     assertEq(
-      hub.canonical(17),
+      Shapes.canonical(17),
       hex"00000000000000000000000000000000110002" hex"03"
     );
-    bytes memory _wide = hub.canonical(257);
+    bytes memory _wide = Shapes.canonical(257);
     uint256 _steps;
     for (uint256 k = 0; k < _wide.length; ++k) {
       _steps += _wide[k] == 0x00 ? 1 : 0;
@@ -297,11 +300,7 @@ contract ParityTest is
     }
     bytes32[] memory _one = new bytes32[](1);
     _one[0] = hub.list(_words);
-    assertEq(hub.tree(_three, new Fact[](0), hub.canonical(3)), _one[0]);
-    assertEq(
-      hub.publicInput(_three, _r.claim),
-      hub.publicInputTree(_three, new Fact[](0), hub.canonical(3), _r.claim)
-    );
+    assertEq(hub.tree(_three, new Fact[](0), Shapes.canonical(3)), _one[0]);
   }
 
   /**
@@ -363,18 +362,15 @@ contract ParityTest is
     assertEq(hub.factSets(_set), 2);
   }
 
-  /// Seventeen machines, one more than a bundle, through the old `settle`.
+  /// Seventeen machines, one more than a bundle, in the canonical tree.
   function test_seventeen_machines_settle_through_the_canonical_tree () public {
     Root memory _r = root("canonical");
     assertEq(_r.steps.length, 17);
-    assertEq(_r.shape, hub.canonical(17));
-    assertEq(hub.publicInput(_r.steps, _r.claim), _r.publicInput);
+    assertEq(_r.shape, Shapes.canonical(17));
     console.log("canonical");
     stage("canonical");
     bytes32 _link = verify(_r);
-    uint256 _left = gasleft();
-    hub.settle(_r.steps, _r.claim, _link);
-    console.log("  settle: 17 steps, %d gas", _left - gasleft());
+    settleTree(_r, _link);
     bytes32[] memory _configurations =
       vm.parseJsonBytes32Array(session, ".configurations");
     for (uint256 k = 0; k < 17; ++k) {
@@ -436,9 +432,188 @@ contract ParityTest is
     hub.tree(_two, _none, hex"0002");
     // A shape the proof was not made for is no verification.
     bytes32 _link = verify(_r);
-    bytes memory _flat = hub.canonical(20);
+    bytes memory _flat = Shapes.canonical(20);
     vm.expectRevert();
     hub.settleTree(_r.steps, new Fact[](0), _flat, _r.claim, _link);
     assertEq(configuration(0), vm.parseJsonBytes32(session, ".genesis"));
+  }
+
+  /**
+    The steps `from` to `to` of `_steps`.
+
+    @param _steps The steps.
+    @param _from The first.
+    @param _to One past the last.
+
+    @return _out The run.
+  */
+  function slice (
+    Move[] memory _steps,
+    uint256 _from,
+    uint256 _to
+  ) private pure returns (Move[] memory _out) {
+    _out = new Move[](_to - _from);
+    for (uint256 k = _from; k < _to; ++k) {
+      _out[k - _from] = _steps[k];
+    }
+  }
+
+  /**
+    The bytes `from` to `to` of `_bytes`.
+
+    @param _bytes The bytes.
+    @param _from The first.
+    @param _to One past the last.
+
+    @return _out The run.
+  */
+  function cut (
+    bytes memory _bytes,
+    uint256 _from,
+    uint256 _to
+  ) private pure returns (bytes memory _out) {
+    _out = new bytes(_to - _from);
+    for (uint256 k = _from; k < _to; ++k) {
+      _out[k - _from] = _bytes[k];
+    }
+  }
+
+  /**
+    One fact of `_facts`, as a list of one.
+
+    @param _facts The facts.
+    @param _k Which.
+
+    @return _out The list.
+  */
+  function one (
+    Fact[] memory _facts,
+    uint256 _k
+  ) private pure returns (Fact[] memory _out) {
+    _out = new Fact[](1);
+    _out[0] = _facts[_k];
+  }
+
+  /**
+    One level: `_words` with the part at `_place`.
+
+    @param _words The list's words.
+    @param _place The part's place.
+
+    @return _out The levels, of one.
+  */
+  function level (
+    bytes32[] memory _words,
+    uint256 _place
+  ) private pure returns (Level[] memory _out) {
+    _out = new Level[](1);
+    _out[0] = Level({ words: _words, place: _place });
+  }
+
+  /**
+    The wide root, landed and applied in its two halves, each one bundle of ten
+    machines and a fact: nothing applies before the tree lands, or by levels
+    that lead elsewhere; each half moves its own machines and states its own
+    fact as a set of one; a half applied again skips every step and states its
+    fact again; the vault pays on a fact of either.
+  */
+  function test_a_tree_lands_and_applies_in_parts () public {
+    Root memory _r = root("wide");
+    stage("wide");
+    bytes32 _link = verify(_r);
+    bytes32 _top = hub.tree(_r.steps, _r.facts, _r.shape);
+
+    // Each half: ten steps, a fact, a list of eleven (`0x0c`); the top is a list of two.
+    assertEq(_r.shape.length, 25);
+    assertEq(uint8(_r.shape[24]), 3);
+    bytes memory _shapeA = cut(_r.shape, 0, 12);
+    bytes memory _shapeB = cut(_r.shape, 12, 24);
+    Move[] memory _a = slice(_r.steps, 0, 10);
+    Move[] memory _b = slice(_r.steps, 10, 20);
+    bytes32[] memory _halves = new bytes32[](2);
+    _halves[0] = hub.tree(_a, one(_r.facts, 0), _shapeA);
+    _halves[1] = hub.tree(_b, one(_r.facts, 1), _shapeB);
+    assertEq(hub.list(_halves), _top);
+    bytes32[] memory _aboveA = new bytes32[](2);
+    _aboveA[1] = _halves[1];
+    bytes32[] memory _aboveB = new bytes32[](2);
+    _aboveB[0] = _halves[0];
+
+    // Before the tree lands, nothing applies; a verification of it is needed to land.
+    vm.expectRevert(NotLanded.selector);
+    hub.applyPart(_top, _a, one(_r.facts, 0), _shapeA, level(_aboveA, 0));
+    vm.expectRevert(NotVerified.selector);
+    hub.land(bytes32(uint256(_top) ^ 1), _r.claim, _link);
+    uint256 _left = gasleft();
+    hub.land(_top, _r.claim, _link);
+    console.log("  land: %d gas", _left - gasleft());
+    assertTrue(hub.landed(_top));
+
+    // Levels that put the half elsewhere, or a list too long, lead to no landed tree.
+    vm.expectRevert(NotLanded.selector);
+    hub.applyPart(_top, _a, one(_r.facts, 0), _shapeA, level(_aboveB, 1));
+    vm.expectRevert(BadShape.selector);
+    hub.applyPart(_top, _a, one(_r.facts, 0), _shapeA, level(_aboveA, 2));
+    vm.expectRevert(BadShape.selector);
+    hub.applyPart(_top, _a, one(_r.facts, 0), _shapeA, level(new bytes32[](17), 0));
+
+    _left = gasleft();
+    hub.applyPart(_top, _b, one(_r.facts, 1), _shapeB, level(_aboveB, 1));
+    console.log("  applyPart: 10 steps, 1 fact, %d gas", _left - gasleft());
+    bytes32[] memory _configurations =
+      vm.parseJsonBytes32Array(session, ".configurations");
+    bytes32 _genesis = vm.parseJsonBytes32(session, ".genesis");
+    for (uint256 k = 0; k < 20; ++k) {
+      assertEq(configuration(k), k < 10 ? _genesis : _configurations[k], "the second half moves first");
+    }
+    hub.applyPart(_top, _a, one(_r.facts, 0), _shapeA, level(_aboveA, 0));
+    for (uint256 k = 0; k < 20; ++k) {
+      assertEq(configuration(k), _configurations[k], "every machine moves");
+    }
+
+    // Each half's fact is a set of one, its own root.
+    bytes32 _wordA = hub.factWord(_r.facts[0].program, _r.facts[0].fact);
+    assertEq(hub.factSets(_wordA), 1);
+    assertTrue(hub.isFact(_r.facts[0].program, _r.facts[0].fact, _wordA, 0, new bytes32[](0)));
+    vault.pay(to, amount, 0, _wordA, 0, new bytes32[](0));
+    assertEq(to.balance, amount);
+
+    // Again: every step is skipped, the fact stated again.
+    hub.applyPart(_top, _a, one(_r.facts, 0), _shapeA, level(_aboveA, 0));
+    assertEq(configuration(0), _configurations[0]);
+  }
+
+  /**
+    A part of several neighbouring subtrees: the seventeen machines' two lists
+    side by side as one part at place 0 of the top. Steps alone applied again
+    settle nothing.
+  */
+  function test_a_part_of_neighbouring_subtrees () public {
+    Root memory _r = root("canonical");
+    stage("canonical");
+    bytes32 _link = verify(_r);
+    bytes32 _top = hub.tree(_r.steps, _r.facts, _r.shape);
+    hub.land(_top, _r.claim, _link);
+
+    // The shape without the top's list leaves the two lists side by side.
+    bytes memory _forest = cut(_r.shape, 0, _r.shape.length - 1);
+    vm.expectRevert(BadShape.selector);
+    hub.tree(_r.steps, _r.facts, _forest);
+    vm.expectRevert(BadShape.selector);
+    hub.applyPart(_top, _r.steps, _r.facts, _forest, new Level[](0));
+    vm.expectRevert(BadShape.selector);
+    hub.applyPart(_top, _r.steps, _r.facts, _forest, level(new bytes32[](2), 1));
+    hub.applyPart(_top, _r.steps, _r.facts, _forest, level(new bytes32[](2), 0));
+    bytes32[] memory _configurations =
+      vm.parseJsonBytes32Array(session, ".configurations");
+    for (uint256 k = 0; k < 17; ++k) {
+      assertEq(configuration(k), _configurations[k]);
+    }
+    vm.expectRevert(NothingSettled.selector);
+    hub.applyPart(_top, _r.steps, _r.facts, _forest, level(new bytes32[](2), 0));
+
+    // The whole tree as one part, with no level, is the tree.
+    vm.expectRevert(NothingSettled.selector);
+    hub.applyPart(_top, _r.steps, _r.facts, _r.shape, new Level[](0));
   }
 }

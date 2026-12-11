@@ -5,8 +5,9 @@
 // a lock fact is handed to A, which takes it once, refuses a spoiled copy, and passes it to B over the gossip
 // network; A, restarted, still holds it. B settles the fact alone, through settleTree; the hub states it, both
 // pools let it go, and the vault pays on it once. Then a message to every machine (more than sixteen) and a second
-// fact, in zero knowledge, handed to B: A settles all of them in one root; every machine moves, the fact is
-// recorded for good, and the vault pays on the record.
+// fact, in zero knowledge, handed to B: A settles all of them in one root, by one call or, wider than one
+// transaction takes, landed and applied in parts; every machine moves, the fact is recorded for good, and the vault
+// pays on the record and, by the path an operator reads off the chain, on a second fact of the same set.
 // Run it on an instance of your own: it posts and settles.
 const path = require("path");
 const { execFileSync } = require("child_process");
@@ -17,6 +18,8 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failed = 0;
 const check = (ok, what) => { console.log(`${ok ? "ok  " : "FAIL"} ${what}`); if (!ok) failed += 1; };
 const SETTLE_TREE = "0x1f6e1f9c";
+const LAND = "0x011ee053";
+const APPLY_PART = "0xaae00f08";
 
 const until = async (what, test, seconds) => {
   const end = Date.now() + seconds * 1000;
@@ -53,6 +56,11 @@ class Operator {
   }
   say(frame) { this.ws.send(JSON.stringify(frame)); }
   async state() { return (await fetch(this.base + "/api/state")).json(); }
+  async path(program, fact) {
+    const mark = this.frames.length;
+    this.say({ type: "path", program, fact });
+    return this.next("an answer to path", (f) => this.frames.indexOf(f) >= mark && (f.type === "path" || (f.type === "error" && f.about === "path")), 120);
+  }
   async fact(node) {
     const mark = this.frames.length;
     this.say({ type: "fact", node });
@@ -155,7 +163,7 @@ class Operator {
   check(factSet(word) === 1, `the hub states it: factSets(${word.slice(0, 10)}) is 1 (${lastAlone} transactions, ${gas} gas in all)`);
   for (const op of [A, B]) await until(`${op.name} to let the fact go`, async () => (await pooled(op)).length === 0, 60);
   check(true, "A and B let the stated fact go");
-  const pay = (nonce, root) => ({ to: VAULT, data: cast("calldata", "pay(address,uint256,uint256,bytes32,uint256,bytes32[])", TO, String(AMOUNT), String(nonce), root, "0", "[]") });
+  const pay = (nonce, root, index = 0, path = []) => ({ to: VAULT, data: cast("calldata", "pay(address,uint256,uint256,bytes32,uint256,bytes32[])", TO, String(AMOUNT), String(nonce), root, String(index), `[${path.join(",")}]`) });
   const before = await balance(TO);
   await sendTx(pay(0, word));
   check((await balance(TO)) - before === AMOUNT, "the vault pays on the stated fact, by its path");
@@ -173,21 +181,43 @@ class Operator {
   const secondWord = wordOf(second.fact);
   const handed = await B.fact(second.node);
   check(handed.type === "fact" && handed.new, "B takes a fact proven in zero knowledge");
-  await until("A to hold it", async () => (await pooled(A)).includes(secondWord), 60);
+  const third = lockFact(3, false);
+  const thirdWord = wordOf(third.fact);
+  check((await A.fact(third.node)).new === true, "A takes a third fact, a plain one");
+  await until("A to hold both", async () => { const held = await pooled(A); return held.includes(secondWord) && held.includes(thirdWord); }, 60);
   await until("A to see every message", async () => (await A.state()).hub.unsettled === machines.length, 120);
   const wide = await A.settle();
-  check(wide.steps.length === machines.length && wide.facts.length === 1, `A's root moves ${wide.steps.length} machines and states ${wide.facts.length} fact`);
+  check(wide.steps.length === machines.length && wide.facts.length === 2, `A's root moves ${wide.steps.length} machines and states ${wide.facts.length} facts`);
   const receipts = [];
   for (const tx of wide.transactions) receipts.push(await sendTx(tx));
   const settled = await Promise.all(wide.steps.map(async (s) => (await held(s.machine)) === s.after));
   check(settled.every(Boolean), `the hub holds where every one of the ${settled.length} machines ends`);
-  check(factSet(secondWord) === 1, "the hub states the fact beside them");
-  console.log(`  settleTree over ${wide.steps.length} machines and a fact: ${receipts.at(-1).gas} gas; ${receipts.length} transactions, ${receipts.reduce((a, r) => a + r.gas, 0)} gas in all`);
-  await sendTx({ to: cfg.hub, data: cast("calldata", "record(bytes32,bytes32,bytes32,uint256,bytes32[])", program, second.fact, secondWord, "0", "[]") });
+  // The operator reads each fact's place off the chain: the two are one set of two, a path of one sibling each.
+  const pathTo = await A.path(program, second.fact);
+  check(pathTo.type === "path" && pathTo.path.length === 1 && factSet(pathTo.root) === 2, `A names the set the hub states the fact in, and its path: ${pathTo.message ?? "a set of " + factSet(pathTo.root)}`);
+  check(call(cfg.hub, "isFact(bytes32,bytes32,bytes32,uint256,bytes32[])(bool)", program, second.fact, pathTo.root, String(pathTo.index), `[${pathTo.path.join(",")}]`) === "true", "the hub finds the fact by that path");
+  const unknown = await A.path(program, "0x" + "ab".repeat(32));
+  check(unknown.type === "error", `and names none for a fact never stated: ${unknown.message}`);
+  const calls = (selector) => wide.transactions.map((tx, k) => [tx, receipts[k]]).filter(([tx]) => tx.data.startsWith(selector));
+  const [lands, parts, whole] = [calls(LAND), calls(APPLY_PART), calls(SETTLE_TREE)];
+  if (parts.length) {
+    check(lands.length === 1 && parts.length > 1 && !whole.length, `a root too wide for one transaction lands once and applies in ${parts.length} parts`);
+    console.log(`  land: ${lands[0][1].gas} gas; parts: ${parts.map(([tx, r]) => r.gas).join(", ")} gas`);
+  } else {
+    check(whole.length === 1 && !lands.length, "a root that fits one transaction settles by settleTree");
+    console.log(`  settleTree over ${wide.steps.length} machines and a fact: ${whole[0][1].gas} gas`);
+  }
+  console.log(`  ${receipts.length} transactions, ${receipts.reduce((a, r) => a + r.gas, 0)} gas in all`);
+  await sendTx({ to: cfg.hub, data: cast("calldata", "record(bytes32,bytes32,bytes32,uint256,bytes32[])", program, second.fact, pathTo.root, String(pathTo.index), `[${pathTo.path.join(",")}]`) });
   check(call(cfg.hub, "holds(bytes32,bytes32)(bool)", program, second.fact) === "true", "the fact is recorded for good");
   const mid = await balance(TO);
   await sendTx(pay(1, "0x" + "00".repeat(32)));
   check((await balance(TO)) - mid === AMOUNT, "the vault pays on the record");
+  const thirdPath = await B.path(program, third.fact);
+  check(thirdPath.type === "path" && thirdPath.root === pathTo.root && thirdPath.index !== pathTo.index, "B names the same set for the third fact, at the other place");
+  const late = await balance(TO);
+  await sendTx(pay(3, thirdPath.root, thirdPath.index, thirdPath.path));
+  check((await balance(TO)) - late === AMOUNT, "the vault pays on the third fact by the path B named");
   for (const op of [A, B]) await until(`${op.name} to follow`, async () => {
     const s = await op.state();
     return s.hub.unsettled === 0 && s.facts.length === 0 && s.alarm === null;

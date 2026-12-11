@@ -9,6 +9,7 @@
 
 use crate::{Shared, hex, lock, say, unhex};
 use hubsettle::{Claim, NodeProof, Word};
+use serde_json::json;
 
 /// The facts an operator pools, and settles in one root, at most.
 pub const MAX_FACTS: usize = 256;
@@ -131,12 +132,51 @@ pub fn restore(shared: &Shared) {
 /// The Merkle root a settlement keeps of its facts (`Hub.factRoot`): the facts' words, zeros up to the next power
 /// of two, each pair hashed a level at a time.
 pub fn root(stated: &[(Word, Word)]) -> Word {
-    let mut layer: Vec<Word> = stated.iter().map(|(program, fact)| hub::word_fact(program, fact)).collect();
-    layer.resize(layer.len().next_power_of_two().max(1), [0; 32]);
-    while layer.len() > 1 {
-        layer = layer.chunks(2).map(|pair| keccak256::hash_pair(&pair[0], &pair[1])).collect();
+    hubsettle::fact_root(&stated.iter().map(|(program, fact)| hub::word_fact(program, fact)).collect::<Vec<_>>())
+}
+
+/// Where the hub last stated that `program` made `fact`, and the path `Hub.isFact` takes there: the set's root, the
+/// fact's place in it, and the siblings. The `Stated` logs of the program are read from the newest block back, a
+/// `log_range` at a time; the set's other facts are logged in the same block, under its root.
+pub fn path_of(shared: &Shared, program: &Word, fact: &Word) -> Result<(Word, u64, Vec<Word>), String> {
+    let settings = &shared.settings;
+    let rpc = crate::chain::Rpc::new(&settings.rpc);
+    let topic = hex(&keccak256::hash(b"Stated(bytes32,bytes32,bytes32,uint256)"));
+    let word_at = |data: &[u8], k: usize| -> Option<Word> { data.get(32 * k..32 * k + 32)?.try_into().ok() };
+    let mut to = rpc.block_number()?;
+    let found = loop {
+        let from = to.saturating_sub(settings.log_range - 1).max(settings.from_block);
+        let logs = rpc.logs_topics(&settings.hub, from, to, json!([topic, hex(program)]))?;
+        let hit = logs.iter().rev().find_map(|log| {
+            let data = unhex(log["data"].as_str()?).ok()?;
+            (word_at(&data, 0)? == *fact).then(|| Some((word_of(log["topics"][2].as_str()?)?, crate::chain::quantity(&log["blockNumber"]).ok()?)))?
+        });
+        if let Some(hit) = hit {
+            break hit;
+        }
+        if from <= settings.from_block {
+            return Err("the hub has stated no such fact".to_string());
+        }
+        to = from - 1;
+    };
+    let (root, block) = found;
+    let mut set: Vec<(u64, Word)> = rpc
+        .logs_topics(&settings.hub, block, block, json!([topic, null, hex(&root)]))?
+        .iter()
+        .filter_map(|log| {
+            let data = unhex(log["data"].as_str()?).ok()?;
+            let index = u64::from_be_bytes(word_at(&data, 1)?[24..].try_into().ok()?);
+            Some((index, hub::word_fact(&word_of(log["topics"][1].as_str()?)?, &word_at(&data, 0)?)))
+        })
+        .collect();
+    set.sort_by_key(|entry| entry.0);
+    set.dedup_by_key(|entry| entry.0);
+    let words: Vec<Word> = set.iter().map(|entry| entry.1).collect();
+    if set.iter().enumerate().any(|(k, entry)| entry.0 != k as u64) || hubsettle::fact_root(&words) != root {
+        return Err("the hub's logs of that set do not add up to its root".to_string());
     }
-    layer[0]
+    let index = words.iter().position(|word| *word == hub::word_fact(program, fact)).expect("the fact is in its set");
+    Ok((root, index as u64, hubsettle::fact_path(&words, index)))
 }
 
 /// The words of the facts that `Hub.Stated` logs among `logs` name: `program` is the first indexed topic, and
@@ -154,13 +194,19 @@ pub fn stated_in(logs: &[serde_json::Value]) -> Vec<Word> {
         .collect()
 }
 
-/// Whether the hub has stated a settlement's facts: `Hub.factSets` of their root. No facts are stated already.
-pub fn stated_on_chain(rpc: &crate::chain::Rpc, hub: &str, stated: &[(Word, Word)]) -> bool {
-    if stated.is_empty() {
-        return true;
-    }
-    rpc.call_words(hub, "factSets(bytes32)", &[root(stated)])
-        .is_ok_and(|count| count.iter().any(|&byte| byte != 0))
+/// Whether the hub has stated a settlement's facts: `Hub.factSets` of the root of each set it states them in, `sets`
+/// holding how many facts each takes, in order (each part of a settlement states its own; none means one set of
+/// all). No facts are stated already.
+pub fn stated_on_chain(rpc: &crate::chain::Rpc, hub: &str, stated: &[(Word, Word)], sets: &[usize]) -> bool {
+    let whole = [stated.len()];
+    let sets = if sets.is_empty() { &whole[..] } else { sets };
+    let mut at = 0;
+    sets.iter().all(|&n| {
+        let set = &stated[at.min(stated.len())..(at + n).min(stated.len())];
+        at += n;
+        set.is_empty()
+            || rpc.call_words(hub, "factSets(bytes32)", &[root(set)]).is_ok_and(|count| count.iter().any(|&byte| byte != 0))
+    })
 }
 
 /// A fact as a page or a peer names it: its word in hex.

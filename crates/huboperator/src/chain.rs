@@ -102,6 +102,16 @@ impl Rpc {
         Ok(logs)
     }
 
+    /// The logs of `address` in the blocks `from..=to` whose topics match `topics` (`eth_getLogs`' filter: a list, a
+    /// null standing for any).
+    pub fn logs_topics(&self, address: &str, from: u64, to: u64, topics: Value) -> Result<Vec<Value>, String> {
+        let filter = json!([{"address": address, "fromBlock": format!("0x{from:x}"), "toBlock": format!("0x{to:x}"), "topics": topics}]);
+        match self.request("eth_getLogs", filter)? {
+            Value::Array(logs) => Ok(logs),
+            _ => Err("eth_getLogs returned no list".to_string()),
+        }
+    }
+
     /// The logs of `address` in the blocks `from..=to`, as the node gives them.
     pub fn logs(&self, address: &str, from: u64, to: u64) -> Result<Vec<Value>, String> {
         let filter = json!([{"address": address, "fromBlock": format!("0x{from:x}"), "toBlock": format!("0x{to:x}")}]);

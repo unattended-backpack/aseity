@@ -41,6 +41,21 @@ struct Fact {
 }
 
 /**
+  One list of a settlement's tree on the way from a part up to the tree's top
+  (`Hub.applyPart`): the list's words, with the part's own places left for the hub
+  to fill.
+
+  @param words The list's words, at most `FANOUT`; what stands at the part's
+    places is overwritten.
+  @param place Where the part's words go: at the lowest list, the first of the
+    part's top words; above it, the one word of the list below.
+*/
+struct Level {
+  bytes32[] words;
+  uint256 place;
+}
+
+/**
   One message of a run (`Hub.stage`).
 
   @param kind `QUEUED` (the next queued message; both streams empty), `WHOLE`
@@ -90,6 +105,12 @@ error BadShape ();
 error UnknownFacts ();
 
 /**
+  A part is applied under a tree no verification landed, or its levels do not
+  lead from its words to that tree.
+*/
+error NotLanded ();
+
+/**
   @custom:benediction DEVS BENEDICAT ET PROTEGAT CONTRACTVM MEVM
   @title Hub
   @author Tim Clancy <tim-clancy.gwei>
@@ -119,13 +140,21 @@ error UnknownFacts ();
   against the one program this contract was deployed for, which is the tree's
   join and is no machine's kind. The root states a tree of words: a step for
   each of any number of machines, and any number of facts, in lists of up to
-  `FANOUT` nested to any depth (`settleTree`); `settle` takes the steps alone in
-  the canonical tree (`canonical`). Beneath it, each kind's proofs were verified
+  `FANOUT` nested to any depth. Beneath it, each kind's proofs were verified
   by the join, which read the kind's rows, hashed them to the id a machine
   names, and answered for them itself. So this contract verifies one proof of
   one program whatever the kinds are and however many there are, and never
-  learns a kind's bytecode. The width of a settlement is bounded by the gas of
-  the one transaction that settles it, not by a bundle's sixteen children.
+  learns a kind's bytecode.
+
+  A tree that fits one transaction settles by one call (`settleTree`). A wider
+  one lands first: its verification is checked against the tree's top word
+  alone, which is kept (`land`). Its steps and facts then apply in parts, each
+  any run of neighbouring subtrees with the words that lead from it to the top
+  (`applyPart`), in as many transactions as they take. Each step applies or is
+  skipped on its own, as in one call, so a tree applied in part is a tree some
+  of whose steps were skipped: a part applied twice skips every step the second
+  time, and a part never sent leaves its machines for a later root. The width
+  of a settlement is bounded by nothing here.
 
   A fact is what a fact program's proof made, stated by the join of any number
   of such proofs, in any order and under any root: facts do not depend on one
@@ -291,6 +320,16 @@ contract Hub {
   );
 
   /**
+    A verification of a tree of top word `top` was checked: its parts may apply
+    (`applyPart`).
+
+    @param top The tree's top word (`tree`).
+  */
+  event Landed (
+    bytes32 indexed top
+  );
+
+  /**
     That program `program` made `fact` was recorded for good (`record`).
 
     @param program The fact program's id.
@@ -418,6 +457,11 @@ contract Hub {
   mapping (
     bytes32 _word => bool _held
   ) public recorded;
+
+  /// The trees whose verification landed (`land`), by top word.
+  mapping (
+    bytes32 _top => bool _landed
+  ) public landed;
 
   /**
     Binds the hub to `verifier_` and the join, and computes `programId` and
@@ -738,74 +782,6 @@ contract Hub {
   }
 
   /**
-    The canonical shape of a tree over `steps` steps and no fact: the steps in
-    lists of `FANOUT`, the last list shorter, and those lists in lists of
-    `FANOUT` the same way, until one is left. Up to `FANOUT` steps this is one
-    list of them all, the shape every root had before roots grew wider.
-
-    @param _steps How many steps, at least one; reverts with `StepCount` on none.
-
-    @return _ The shape, as `settleTree` takes it.
-  */
-  function canonical (
-    uint256 _steps
-  ) public pure returns (bytes memory) {
-    if (_steps == 0) {
-      revert StepCount();
-    }
-    uint256 _span = FANOUT;
-    while (_span < _steps) {
-      _span *= FANOUT;
-    }
-
-    // Each step takes a byte, and each list one more: fewer lists than steps.
-    bytes memory _shape = new bytes(2 * _steps + 1);
-    uint256 _at = _canonical(_shape, 0, _steps, _span);
-    assembly ("memory-safe") {
-      mstore(_shape, _at)
-    }
-    return _shape;
-  }
-
-  /**
-    Write at `at` of `shape` the canonical subtree over `steps` steps whose
-    lists each take `span / FANOUT` steps' worth: one list of the steps if
-    `span` is `FANOUT`, else a list of the subtrees of the steps in runs of
-    `span / FANOUT`.
-
-    @param _shape Where the bytes go.
-    @param _at Where the subtree starts.
-    @param _steps Its steps, at least one, at most `span`.
-    @param _span What it may hold.
-
-    @return _ Where the subtree ends.
-  */
-  function _canonical (
-    bytes memory _shape,
-    uint256 _at,
-    uint256 _steps,
-    uint256 _span
-  ) private pure returns (uint256) {
-    uint256 _children;
-    if (_span == FANOUT) {
-      for (uint256 k = 0; k < _steps; ++k) {
-        _shape[_at++] = bytes1(SHAPE_STEP);
-      }
-      _children = _steps;
-    } else {
-      uint256 _below = _span / FANOUT;
-      for (uint256 _left = _steps; _left > 0; ) {
-        uint256 _take = _left < _below ? _left : _below;
-        _at = _canonical(_shape, _at, _take, _below);
-        _left -= _take;
-        ++_children;
-      }
-    }
-    _shape[_at++] = bytes1(uint8(SHAPE_LIST + _children - 1));
-    return _at;
-  }
-
-  /**
     The word of the tree `shape` builds over `steps` and `facts`. The shape is
     read a byte at a time, as a stack machine: `SHAPE_STEP` pushes the next
     step's word, `SHAPE_FACT` the next fact's, and a byte `b` of at least
@@ -841,6 +817,29 @@ contract Hub {
     Fact[] memory _facts,
     bytes memory _shape
   ) private view returns (bytes32) {
+    bytes32[] memory _words = _forest(_steps, _facts, _shape);
+    if (_words.length != 1) {
+      revert BadShape();
+    }
+    return _words[0];
+  }
+
+  /**
+    The words `shape` leaves over `steps` and `facts`, read as `tree` reads it
+    but leaving any number of trees side by side: a part's (`applyPart`).
+
+    @param _steps The steps.
+    @param _facts The facts.
+    @param _shape The shape; reverts with `BadShape` unless it takes every step
+      and every fact and leaves at least one word.
+
+    @return _ The words left, in order.
+  */
+  function _forest (
+    Step[] memory _steps,
+    Fact[] memory _facts,
+    bytes memory _shape
+  ) private view returns (bytes32[] memory) {
     if (_steps.length + _facts.length == 0) {
       revert StepCount();
     }
@@ -874,10 +873,13 @@ contract Hub {
         _stack[_top++] = list(_words);
       }
     }
-    if (_top != 1 || _step != _steps.length || _fact != _facts.length) {
+    if (_top == 0 || _step != _steps.length || _fact != _facts.length) {
       revert BadShape();
     }
-    return _stack[0];
+    assembly ("memory-safe") {
+      mstore(_stack, _top)
+    }
+    return _stack;
   }
 
   /**
@@ -919,26 +921,25 @@ contract Hub {
     bytes memory _shape,
     uint256[] memory _claim
   ) private view returns (bytes32) {
-    bytes32[] memory _root = new bytes32[](1);
-    _root[0] = _tree(_steps, _facts, _shape);
-    return Codec.publicInput(iv, list(_root), _claim);
+    return _publicInputOf(_tree(_steps, _facts, _shape), _claim);
   }
 
   /**
-    The public input of a root that proves `steps` in the canonical tree
-    (`canonical`), and no fact: `publicInputTree` with that shape.
+    The public input of a root over the tree of top word `top`: the root is a
+    bundle of that one word.
 
-    @param _steps The steps, at least one; reverts with `StepCount` on none or
-      `UnknownMachine` on an uncreated machine.
+    @param _top The tree's top word.
     @param _claim The claim the root defers to the program opening.
 
-    @return _ The public input a verification of the root must have run on.
+    @return _ The public input.
   */
-  function publicInput (
-    Step[] calldata _steps,
-    uint256[] calldata _claim
-  ) external view returns (bytes32) {
-    return _publicInput(_steps, new Fact[](0), canonical(_steps.length), _claim);
+  function _publicInputOf (
+    bytes32 _top,
+    uint256[] memory _claim
+  ) private view returns (bytes32) {
+    bytes32[] memory _root = new bytes32[](1);
+    _root[0] = _top;
+    return Codec.publicInput(iv, list(_root), _claim);
   }
 
   /**
@@ -992,22 +993,6 @@ contract Hub {
   }
 
   /**
-    Settle `steps` in the canonical tree, and no fact: `settleTree` with the
-    shape `canonical` gives.
-
-    @param _steps The steps, as `publicInput` takes them.
-    @param _claim The claim the root defers to the program opening.
-    @param _link The chunks the verification was sent in.
-  */
-  function settle (
-    Step[] calldata _steps,
-    uint256[] calldata _claim,
-    bytes32 _link
-  ) external {
-    _settle(_steps, new Fact[](0), canonical(_steps.length), _claim, _link);
-  }
-
-  /**
     Settle the tree `shape` builds over `steps` and `facts`: move each machine
     by each step that applies (`hindrance`), skip the rest, and keep the facts.
     `claim` is the claim the root defers to the program opening, and `link` the
@@ -1016,7 +1001,8 @@ contract Hub {
     values, so a verification of anything else is not found. Each step was
     proven from its own configuration over its own run, so one that applies is
     sound whatever became of the others; a fact holds whatever became of any
-    step.
+    step. A tree too wide for one transaction lands (`land`) and applies in
+    parts (`applyPart`).
 
     @param _steps The steps, as `publicInputTree` takes them.
     @param _facts The facts.
@@ -1034,33 +1020,120 @@ contract Hub {
     uint256[] calldata _claim,
     bytes32 _link
   ) external {
-    _settle(_steps, _facts, _shape, _claim, _link);
+    _verified(_tree(_steps, _facts, _shape), _claim, _link);
+    _apply(_steps, _facts);
   }
 
   /**
-    `settleTree`, over memory.
+    Revert with `NotVerified` unless a verification of the root over the tree
+    of top word `top` has finished under `link`.
 
-    @param _steps The steps.
-    @param _facts The facts.
-    @param _shape The shape.
-    @param _claim The claim.
-    @param _link The chunks.
+    @param _top The tree's top word.
+    @param _claim The claim the root defers to the program opening.
+    @param _link The chunks the verification was sent in.
   */
-  function _settle (
-    Step[] memory _steps,
-    Fact[] memory _facts,
-    bytes memory _shape,
+  function _verified (
+    bytes32 _top,
     uint256[] memory _claim,
     bytes32 _link
-  ) private {
-    bytes32 _input = _publicInput(_steps, _facts, _shape, _claim);
+  ) private view {
     if (
       !verifier.verifiedCommitted(
-        programId, _input, keccak256(abi.encode(_claim)), _link
+        programId, _publicInputOf(_top, _claim), keccak256(abi.encode(_claim)),
+        _link
       )
     ) {
       revert NotVerified();
     }
+  }
+
+  /**
+    Land the root over the tree of top word `top`: check its verification and
+    keep the word, so that the tree's parts apply (`applyPart`). Nothing moves. A
+    tree landed twice is landed.
+
+    @param _top The tree's top word (`tree`).
+    @param _claim The claim the root defers to the program opening.
+    @param _link The chunks the verification was sent in; reverts with
+      `NotVerified` unless a verification of the root under them has finished.
+  */
+  function land (
+    bytes32 _top,
+    uint256[] calldata _claim,
+    bytes32 _link
+  ) external {
+    _verified(_top, _claim, _link);
+    landed[_top] = true;
+    emit Landed(_top);
+  }
+
+  /**
+    Apply a part of the landed tree of top word `top`: the words `shape` leaves
+    over `steps` and `facts`, side by side, stand at `levels[0].place` onward in
+    the lowest list of `levels`, whose word stands at the next level's place,
+    and so on up to `top`. With no level, the part is the whole tree. Each step
+    applies or is skipped as `settleTree` does it, and the part's facts are kept
+    as one set (`factSets`).
+
+    @param _top The tree's top word; reverts with `NotLanded` unless it landed
+      and the levels lead to it.
+    @param _steps The part's steps, in the tree's order.
+    @param _facts The part's facts, in the tree's order.
+    @param _shape The part's shape (`tree`), which may leave several words.
+    @param _levels The lists from the part up to the top, the lowest first;
+      reverts with `BadShape` on a list of more than `FANOUT` words or a place
+      the part's words do not fit at. Reverts with `NothingSettled` if no step
+      applies and there is no fact.
+  */
+  function applyPart (
+    bytes32 _top,
+    Step[] calldata _steps,
+    Fact[] calldata _facts,
+    bytes calldata _shape,
+    Level[] calldata _levels
+  ) external {
+    bytes32[] memory _words = _forest(_steps, _facts, _shape);
+    bytes32 _at;
+    if (_levels.length == 0) {
+      if (_words.length != 1) {
+        revert BadShape();
+      }
+      _at = _words[0];
+    }
+    for (uint256 l = 0; l < _levels.length; ++l) {
+      bytes32[] memory _list = _levels[l].words;
+      uint256 _place = _levels[l].place;
+      uint256 _own = l == 0 ? _words.length : 1;
+      if (_list.length > FANOUT || _place + _own > _list.length) {
+        revert BadShape();
+      }
+      if (l == 0) {
+        for (uint256 k = 0; k < _own; ++k) {
+          _list[_place + k] = _words[k];
+        }
+      } else {
+        _list[_place] = _at;
+      }
+      _at = list(_list);
+    }
+    if (_at != _top || !landed[_top]) {
+      revert NotLanded();
+    }
+    _apply(_steps, _facts);
+  }
+
+  /**
+    Move each machine by each of `steps` that applies (`hindrance`), skip the
+    rest, and keep `facts` as one set. Their verification was checked.
+
+    @param _steps The steps.
+    @param _facts The facts; reverts with `NothingSettled` if no step applies
+      and there is none.
+  */
+  function _apply (
+    Step[] memory _steps,
+    Fact[] memory _facts
+  ) private {
     bool _any = _facts.length > 0;
     for (uint256 i = 0; i < _steps.length; ++i) {
       Step memory _step = _steps[i];

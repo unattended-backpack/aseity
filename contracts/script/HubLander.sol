@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-(SEPPUKU WITH VPL) WITH AGPL-3.0-only
 pragma solidity ^0.8.31;
 
-import { Fact, Hub, Step as Move } from "../src/hub/Hub.sol";
+import { Fact, Hub, Level, Step as Move } from "../src/hub/Hub.sol";
 import { Program } from "../src/verifier/Verifier.sol";
 import { Planner } from "./Planner.sol";
 import { Script, console } from "forge-std/Script.sol";
@@ -13,7 +13,9 @@ import { Script, console } from "forge-std/Script.sol";
   @custom:terry "Is this too much voodoo for the next ten centuries?"
 
   Landing a root of the hub on a chain: its verification sent in transactions
-  under the gas cap, then the one settlement of every machine it names. Shared
+  under the gas cap, then the settlement of every machine and fact it names: one
+  call for a tree that fits one transaction, and otherwise the tree landed and
+  then applied in parts, one transaction each. Shared
   by the script that plays a whole session and the one an operator runs a root
   at a time.
 
@@ -138,6 +140,182 @@ abstract contract HubLander is
   }
 
   /**
+    A part of a root, as `<root>.land.json` lists it: its steps and facts, its
+    shape, and the lists that lead from it up to the tree's top.
+
+    @param steps The part's steps.
+    @param facts The part's facts.
+    @param shape The part's shape.
+    @param levels The lists above it, the lowest first.
+  */
+  struct Part {
+    Move[] steps;
+    Fact[] facts;
+    bytes shape;
+    Level[] levels;
+  }
+
+  /**
+    Part `k` of a root.
+
+    @param _json The root's `land.json`.
+    @param _steps The root's steps.
+    @param _facts The root's facts.
+    @param _k Which part.
+
+    @return _part The part.
+  */
+  function partOf (
+    string memory _json,
+    Move[] memory _steps,
+    Fact[] memory _facts,
+    uint256 _k
+  ) internal pure returns (Part memory _part) {
+    string memory _at = string.concat(".parts[", vm.toString(_k), "]");
+    uint256[] memory _s = vm.parseJsonUintArray(_json, string.concat(_at, ".steps"));
+    uint256[] memory _f = vm.parseJsonUintArray(_json, string.concat(_at, ".facts"));
+    _part.steps = new Move[](_s[1] - _s[0]);
+    for (uint256 i = 0; i < _part.steps.length; ++i) {
+      _part.steps[i] = _steps[_s[0] + i];
+    }
+    _part.facts = new Fact[](_f[1] - _f[0]);
+    for (uint256 i = 0; i < _part.facts.length; ++i) {
+      _part.facts[i] = _facts[_f[0] + i];
+    }
+    _part.shape = vm.parseJsonBytes(_json, string.concat(_at, ".shape"));
+    uint256 _levels =
+      vm.parseJsonUint(_json, string.concat(_at, ".level_count"));
+    _part.levels = new Level[](_levels);
+    for (uint256 l = 0; l < _levels; ++l) {
+      string memory _level =
+        string.concat(_at, ".levels[", vm.toString(l), "]");
+      _part.levels[l] = Level({
+        words: vm.parseJsonBytes32Array(_json, string.concat(_level, ".words")),
+        place: vm.parseJsonUint(_json, string.concat(_level, ".place"))
+      });
+    }
+  }
+
+  /**
+    The parts a root's `land.json` lists.
+
+    @param _json The root's `land.json`.
+    @param _steps The root's steps.
+    @param _facts The root's facts.
+
+    @return _parts The parts, in order.
+  */
+  function partsOf (
+    string memory _json,
+    Move[] memory _steps,
+    Fact[] memory _facts
+  ) internal pure returns (Part[] memory _parts) {
+    _parts = new Part[](vm.parseJsonUint(_json, ".part_count"));
+    for (uint256 k = 0; k < _parts.length; ++k) {
+      _parts[k] = partOf(_json, _steps, _facts, k);
+    }
+  }
+
+  /**
+    Whether the hub would take a part: one of its steps starts where its machine
+    stands, or its facts are not stated yet.
+
+    @param _part The part.
+
+    @return _ Whether it applies.
+  */
+  function applies (
+    Part memory _part
+  ) internal view returns (bool) {
+    if (!stated(_part.facts)) {
+      return true;
+    }
+    for (uint256 i = 0; i < _part.steps.length; ++i) {
+      (, bytes32 _configuration, , , ) = hub.machines(_part.steps[i].machine);
+      if (_configuration == _part.steps[i].before) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /**
+    Whether the hub holds what a part proves: every machine stands where its
+    last step leaves it, and its facts are stated.
+
+    @param _part The part.
+
+    @return _ Whether it is settled.
+  */
+  function done (
+    Part memory _part
+  ) internal view returns (bool) {
+    return settled(_part.steps) && stated(_part.facts);
+  }
+
+  /**
+    Settle a root whose verification finished under `link`: by one call if its
+    tree is one part, and otherwise landed, unless it has, and each part the hub
+    would still take applied.
+
+    @param _json The root's `land.json`.
+    @param _link The chunks the verification was sent in.
+
+    @return _countOutput How many transactions that sends.
+  */
+  function finish (
+    string memory _json,
+    bytes32 _link
+  ) internal returns (uint256 _countOutput) {
+    Move[] memory _steps = moves(_json);
+    Fact[] memory _facts = factsOf(_json);
+    bytes memory _shape = vm.parseJsonBytes(_json, ".shape");
+    uint256[] memory _claim = vm.parseJsonUintArray(_json, ".claim");
+    Part[] memory _parts = partsOf(_json, _steps, _facts);
+    bytes32 _top = vm.parseJsonBytes32(_json, ".top");
+    /*
+      A tree of one part settles by one call. A wider one lands, unless it has,
+      and then each part the hub would still take applies.
+    */
+    if (_parts.length == 1 && _parts[0].levels.length == 0) {
+      vm.broadcast();
+      hub.settleTree(_steps, _facts, _shape, _claim, _link);
+      ++_countOutput;
+    } else {
+      if (!hub.landed(_top)) {
+        vm.broadcast();
+        hub.land(_top, _claim, _link);
+        ++_countOutput;
+      }
+      for (uint256 k = 0; k < _parts.length; ++k) {
+        if (!applies(_parts[k])) {
+          continue;
+        }
+        vm.broadcast();
+        hub.applyPart(
+          _top, _parts[k].steps, _parts[k].facts, _parts[k].shape,
+          _parts[k].levels
+        );
+        ++_countOutput;
+      }
+    }
+    /*
+      The hub applies the steps that still start where their machines stand
+      and skips the rest: at least one moved its machine, or the facts are
+      stated.
+    */
+    bool _moved = false;
+    for (uint256 k = 0; k < _parts.length; ++k) {
+      _moved = _moved || (_parts[k].facts.length != 0 && stated(_parts[k].facts));
+    }
+    for (uint256 i = 0; i < _steps.length; ++i) {
+      (, bytes32 _configuration, , , ) = hub.machines(_steps[i].machine);
+      _moved = _moved || _configuration == _steps[i].afterwards;
+    }
+    require(_moved, "no step settled");
+  }
+
+  /**
     Land the root at `<path>.proof`, described by `<path>.land.json`: its steps,
     its `claim` and its `public_input`. It picks up where the chain is. A
     session the coordinator already holds for this proof is continued from the
@@ -154,23 +332,25 @@ abstract contract HubLander is
     bytes memory _proof = vm.readFileBinary(string.concat(_path, ".proof"));
     Move[] memory _steps = moves(_json);
     Fact[] memory _facts = factsOf(_json);
-    // A root written with its tree's shape settles by it (`settleTree`).
-    bool _tree = vm.keyExistsJson(_json, ".shape");
-    bytes memory _shape = _tree ? vm.parseJsonBytes(_json, ".shape") : bytes("");
+    bytes memory _shape = vm.parseJsonBytes(_json, ".shape");
     uint256[] memory _claim = vm.parseJsonUintArray(_json, ".claim");
-    if (settled(_steps) && stated(_facts)) {
-      console.log("%s: the root is settled there already", _path);
-      return;
-    }
+    Part[] memory _parts = partsOf(_json, _steps, _facts);
+    bytes32 _top = vm.parseJsonBytes32(_json, ".top");
+    require(hub.tree(_steps, _facts, _shape) == _top, "the tree has another top");
 
     /*
-      A root none of whose steps starts where its machine stands, and whose
-      facts are stated, stops here.
+      A root every part of which is settled is left alone, and one no part of
+      which the hub would take stops here.
     */
-    bool _applies = !stated(_facts);
-    for (uint256 i = 0; i < _steps.length; ++i) {
-      (, bytes32 _configuration, , , ) = hub.machines(_steps[i].machine);
-      _applies = _applies || _configuration == _steps[i].before;
+    bool _done = true;
+    bool _applies = false;
+    for (uint256 k = 0; k < _parts.length; ++k) {
+      _done = _done && done(_parts[k]);
+      _applies = _applies || applies(_parts[k]);
+    }
+    if (_done) {
+      console.log("%s: the root is settled there already", _path);
+      return;
     }
     require(_applies, "every machine of the root has moved elsewhere");
     /*
@@ -189,9 +369,7 @@ abstract contract HubLander is
     if (_stageData.length != 0) {
       console.log("%s: %d staging calls", _path, _stageData.length);
     }
-    bytes32 _publicInput = _tree
-      ? hub.publicInputTree(_steps, _facts, _shape, _claim)
-      : hub.publicInput(_steps, _claim);
+    bytes32 _publicInput = hub.publicInputTree(_steps, _facts, _shape, _claim);
     require(
       _publicInput == vm.parseJsonBytes32(_json, ".public_input"),
       "the hub states another public input"
@@ -219,7 +397,7 @@ abstract contract HubLander is
       transaction must bring.
     */
     bytes32 _held = verifier.sessions(_id);
-    uint256 _count = 1;
+    uint256 _count = 0;
     if (_held == 0) {
       vm.broadcast();
       require(
@@ -241,24 +419,8 @@ abstract contract HubLander is
       );
       _count += _sent;
     }
+    _count += finish(_json, _link[0]);
     console.log("to send: %d transactions", _count);
-    vm.broadcast();
-    if (_tree) {
-      hub.settleTree(_steps, _facts, _shape, _claim, _link[0]);
-    } else {
-      hub.settle(_steps, _claim, _link[0]);
-    }
-    /*
-      The hub applies the steps that still start where their machines stand
-      and skips the rest: at least one moved its machine, or the facts are
-      stated.
-    */
-    bool _moved = _facts.length != 0 && stated(_facts);
-    for (uint256 i = 0; i < _steps.length; ++i) {
-      (, bytes32 _configuration, , , ) = hub.machines(_steps[i].machine);
-      _moved = _moved || _configuration == _steps[i].afterwards;
-    }
-    require(_moved, "no step settled");
   }
 }
 

@@ -114,10 +114,10 @@ fn probe() {
 }
 
 /// What `parity` writes for a root: as `write` does, with the facts and the tree's shape in `<name>.land.json`.
-fn write_tree(out: &Path, name: &str, root: &RootProof, steps: &[Step], tree_facts: &[(Word, Word)], shape: &[u8], report: &Report) {
+fn write_tree(out: &Path, name: &str, root: &RootProof, steps: &[Step], tree: &Tree, report: &Report) {
     write(out, name, root, steps, report);
-    std::fs::write(out.join(format!("{name}.land.json")), landing_json_tree(root, steps, tree_facts, shape)).unwrap();
-    println!("{name}: {} facts, shape of {} bytes", tree_facts.len(), shape.len());
+    std::fs::write(out.join(format!("{name}.land.json")), landing_json_tree(root, steps, tree)).unwrap();
+    println!("{name}: {} facts, shape of {} bytes", tree.facts().len(), tree.shape().len());
 }
 
 /// `hubsettle parity <out_dir> <chain_id> <hub> <vault>`: twenty Brainfuck machines on a hub of their own, each sent
@@ -126,7 +126,7 @@ fn write_tree(out: &Path, name: &str, root: &RootProof, steps: &[Step], tree_fac
 /// - `wide`: all twenty machines and two facts, made as two operators would make them apart: one bundles machines 0
 ///   to 9 beside a plain proof that the lock directs payout 0, the other machines 10 to 19 beside a zero-knowledge
 ///   proof that it directs payout 1; a third settles the two bundles as they are, under one root.
-/// - `canonical`: machines 0 to 16, in the canonical tree `Hub.settle` builds: seventeen, one more than a bundle.
+/// - `canonical`: machines 0 to 16, in the canonical tree: seventeen, one more than a bundle.
 /// - `facts`: payout 2 alone, a fact and no machine, proven in zero knowledge.
 ///
 /// `parity.json` holds what was posted and what each root must leave on chain.
@@ -191,16 +191,17 @@ fn parity(args: &[String]) {
     let two = half(10..20, 1, &mut report);
     let wide = Tree::List(vec![one, two], None);
     let wide_root = root_of(&wide, &plan, &mut report);
-    write_tree(out, "wide", &wide_root, &steps, &wide.facts(), &wide.shape(), &report);
+    write_tree(out, "wide", &wide_root, &steps, &wide, &report);
 
     let mut report = Report::default();
-    let canonical_root = root(&nodes[..17], &plan, &mut report);
-    write_tree(out, "canonical", &canonical_root, &steps[..17], &[], &canonical(17), &report);
+    let seventeen = canonical_tree(nodes[..17].iter().cloned().map(Tree::Step).collect());
+    let canonical_root = root_of(&seventeen, &plan, &mut report);
+    write_tree(out, "canonical", &canonical_root, &steps[..17], &seventeen, &report);
 
     let mut report = Report::default();
     let alone = Tree::List(vec![Tree::Fact(fact_nodes[2].clone())], None);
     let facts_root = root_of(&alone, &plan, &mut report);
-    write_tree(out, "facts", &facts_root, &[], &alone.facts(), &alone.shape(), &report);
+    write_tree(out, "facts", &facts_root, &[], &alone, &report);
 
     let list = |words: &[[u8; 32]]| format!("[{}]", words.iter().map(|w| hex(w)).collect::<Vec<_>>().join(", "));
     let json = format!(

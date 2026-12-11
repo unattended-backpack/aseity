@@ -240,7 +240,7 @@ pub fn brainfuck_span(machine: &mut Machine, steps: u64, domain: &Word, plan: &P
 }
 
 /// The root over `nodes`, one a machine's span, in the order a settlement lists them: [`root_of`] the canonical tree
-/// over them ([`canonical`]), which up to [`hub::MAX_RECURSIONS`] machines is one bundle of them all.
+/// over them ([`canonical_tree`]), which up to [`hub::MAX_RECURSIONS`] machines is one bundle of them all.
 ///
 /// The root is a bundle of the tree's one node. A root of one child is one shape of proof however many machines are
 /// settled, so what the chain verifies costs the same for one machine as for a hundred: the machines are levels
@@ -299,6 +299,38 @@ impl Tree {
         }
     }
 
+    /// The tree's word: a leaf's node's, or the list of its children's (`Hub.tree`).
+    pub fn word(&self) -> Word {
+        match self {
+            Tree::Step(node) | Tree::Fact(node) => node.claim.word(),
+            Tree::List(children, _) => hub::word_list(&children.iter().map(Tree::word).collect::<Vec<_>>()),
+        }
+    }
+
+    /// How many steps and facts are at its leaves.
+    fn counts(&self) -> (usize, usize) {
+        match self {
+            Tree::Step(_) => (1, 0),
+            Tree::Fact(_) => (0, 1),
+            Tree::List(children, _) => children.iter().map(Tree::counts).fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1)),
+        }
+    }
+
+    /// The gas the hub takes to apply it, by [`STEP_GAS`] and [`FACT_GAS`].
+    fn weight(&self) -> u64 {
+        let (steps, facts) = self.counts();
+        steps as u64 * STEP_GAS + facts as u64 * FACT_GAS
+    }
+
+    /// The parts a settlement of this tree applies in, each in one transaction of at most `budget` gas by
+    /// [`Tree::weight`]: the whole tree if it fits, and otherwise runs of neighbouring subtrees, a subtree too heavy
+    /// for one split the same way (`Hub.applyPart`). Parts cover the leaves in order, each once.
+    pub fn parts(&self, budget: u64) -> Vec<Part> {
+        let mut out = Vec::new();
+        split(self, &[], (0, 0), budget, &mut out);
+        out
+    }
+
     /// The steps' nodes at the leaves, in order.
     pub fn steps(&self) -> Vec<&NodeProof> {
         match self {
@@ -337,7 +369,98 @@ impl Tree {
     }
 }
 
-/// The canonical tree over `leaves` (`Hub.canonical`): the leaves in lists of [`hub::MAX_RECURSIONS`], the last list
+/// The gas one step takes in a settlement, its calldata included: 1,135,066 gas for seventeen steps and a fact on
+/// reth, rounded up.
+pub const STEP_GAS: u64 = 65_000;
+
+/// The gas one fact takes in a settlement: its calldata, its word, its share of the set's Merkle root, its `Stated`
+/// log.
+pub const FACT_GAS: u64 = 4_000;
+
+/// The gas one transaction applies of a settlement, at most, by [`Tree::weight`]: half a transaction's 2^24, which
+/// leaves room for the estimate's error and the part's levels.
+pub const PART_GAS: u64 = 8_000_000;
+
+/// The Merkle root a settlement keeps of a set of facts' words (`Hub.factRoot`): the words, zeros up to the next
+/// power of two, each pair hashed a level at a time. One word is its own root.
+pub fn fact_root(words: &[Word]) -> Word {
+    let mut layer = words.to_vec();
+    layer.resize(layer.len().next_power_of_two().max(1), [0; 32]);
+    while layer.len() > 1 {
+        layer = layer.chunks(2).map(|pair| keccak256::hash_pair(&pair[0], &pair[1])).collect();
+    }
+    layer[0]
+}
+
+/// The path `Hub.isFact` takes for word `index` of a set of facts' words: the siblings from the leaf up, as many as
+/// the set's tree is deep (none for a set of one).
+pub fn fact_path(words: &[Word], mut index: usize) -> Vec<Word> {
+    let mut layer = words.to_vec();
+    layer.resize(layer.len().next_power_of_two().max(1), [0; 32]);
+    let mut path = Vec::new();
+    while layer.len() > 1 {
+        path.push(layer[index ^ 1]);
+        layer = layer.chunks(2).map(|pair| keccak256::hash_pair(&pair[0], &pair[1])).collect();
+        index /= 2;
+    }
+    path
+}
+
+/// A run of neighbouring subtrees of a settlement's tree, applied by one call (`Hub.applyPart`): which steps and facts
+/// it holds, as ranges of the tree's, its shape, and the lists from it up to the top, the lowest first, each with the
+/// part's places zeroed and the first of them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Part {
+    pub steps: std::ops::Range<usize>,
+    pub facts: std::ops::Range<usize>,
+    pub shape: Vec<u8>,
+    pub levels: Vec<(Vec<Word>, usize)>,
+}
+
+/// [`Tree::parts`] of `tree`, whose leaves start at `at` (steps, facts) and which stands below `above`.
+fn split(tree: &Tree, above: &[(Vec<Word>, usize)], at: (usize, usize), budget: u64, out: &mut Vec<Part>) {
+    let (steps, facts) = tree.counts();
+    let children = match tree {
+        Tree::List(children, _) if tree.weight() > budget => children,
+        _ => {
+            out.push(Part {
+                steps: at.0..at.0 + steps,
+                facts: at.1..at.1 + facts,
+                shape: tree.shape(),
+                levels: above.to_vec(),
+            });
+            return;
+        }
+    };
+    let words: Vec<Word> = children.iter().map(Tree::word).collect();
+    let level = |from: usize, to: usize| {
+        let mut list = words.clone();
+        list[from..to].iter_mut().for_each(|word| *word = [0; 32]);
+        std::iter::once((list, from)).chain(above.iter().cloned()).collect::<Vec<_>>()
+    };
+    let (mut k, mut at) = (0, at);
+    while k < children.len() {
+        let (from, start) = (k, at);
+        if children[k].weight() > budget {
+            split(&children[k], &level(k, k + 1), at, budget, out);
+            let (s, f) = children[k].counts();
+            at = (at.0 + s, at.1 + f);
+            k += 1;
+            continue;
+        }
+        let (mut weight, mut shape) = (0, Vec::new());
+        while k < children.len() && weight + children[k].weight() <= budget {
+            weight += children[k].weight();
+            shape.extend(children[k].shape());
+            let (s, f) = children[k].counts();
+            at = (at.0 + s, at.1 + f);
+            k += 1;
+        }
+        out.push(Part { steps: start.0..at.0, facts: start.1..at.1, shape, levels: level(from, k) });
+    }
+}
+
+/// The canonical tree over `leaves`: the leaves in lists of [`hub::MAX_RECURSIONS`], the last list
 /// shorter, and those lists in lists the same way, until one is left.
 pub fn canonical_tree(leaves: Vec<Tree>) -> Tree {
     assert!(!leaves.is_empty(), "a tree has a leaf");
@@ -546,23 +669,49 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// What the contract's scripts read beside a root's proof to land it: each machine's step, the facts, the tree's
-/// shape, the public input the hub must state for them, and the claim the root defers, each scalar a number. A root
-/// of steps alone in the canonical tree is [`landing_json`].
-pub fn landing_json_tree(root: &RootProof, steps: &[Step], facts: &[(Word, Word)], shape: &[u8]) -> String {
+/// shape and top word, the parts it applies in ([`Tree::parts`] by [`PART_GAS`]), the public input the hub must state
+/// for them, and the claim the root defers, each scalar a number.
+pub fn landing_json_tree(root: &RootProof, steps: &[Step], tree: &Tree) -> String {
     let base = landing_json(root, steps);
-    let words = |of: &dyn Fn(&(Word, Word)) -> Word| {
-        facts.iter().map(|fact| format!("\"0x{}\"", hex(&of(fact)))).collect::<Vec<_>>().join(", ")
-    };
+    let facts = tree.facts();
+    let quoted = |word: &Word| format!("\"0x{}\"", hex(word));
+    let words = |of: &dyn Fn(&(Word, Word)) -> Word| facts.iter().map(|fact| quoted(&of(fact))).collect::<Vec<_>>().join(", ");
+    let parts: Vec<String> = tree
+        .parts(PART_GAS)
+        .iter()
+        .map(|part| {
+            let levels: Vec<String> = part
+                .levels
+                .iter()
+                .map(|(list, place)| {
+                    format!("{{\"words\": [{}], \"place\": {place}}}", list.iter().map(quoted).collect::<Vec<_>>().join(", "))
+                })
+                .collect();
+            format!(
+                "{{\"steps\": [{}, {}], \"facts\": [{}, {}], \"shape\": \"0x{}\", \"level_count\": {}, \"levels\": [{}]}}",
+                part.steps.start,
+                part.steps.end,
+                part.facts.start,
+                part.facts.end,
+                hex(&part.shape),
+                levels.len(),
+                levels.join(", ")
+            )
+        })
+        .collect();
     let extra = format!(
-        "\"fact_programs\": [{}],\n\"facts\": [{}],\n\"shape\": \"0x{}\",\n",
+        "\"fact_programs\": [{}],\n\"facts\": [{}],\n\"shape\": \"0x{}\",\n\"top\": {},\n\"part_count\": {},\n\"parts\": [{}],\n",
         words(&|fact| fact.0),
         words(&|fact| fact.1),
-        hex(shape)
+        hex(&tree.shape()),
+        quoted(&tree.word()),
+        parts.len(),
+        parts.join(",\n")
     );
     base.replacen("{\n", &format!("{{\n{extra}"), 1)
 }
 
-/// The canonical shape over `steps` steps (`Hub.canonical`).
+/// The canonical shape over `steps` steps.
 pub fn canonical(steps: usize) -> Vec<u8> {
     canonical_tree((0..steps).map(|_| Tree::List(Vec::new(), None)).collect()).shape_unchecked()
 }
@@ -644,5 +793,111 @@ mod tests {
         let wide = canonical(257);
         assert_eq!(wide.iter().filter(|&&b| b == SHAPE_STEP).count(), 257);
         assert_eq!(&wide[wide.len() - 4..], &[0, SHAPE_LIST, SHAPE_LIST, SHAPE_LIST + 1]);
+    }
+
+    /// A leaf whose word is `seed`'s: a node of no proof, enough for words and shapes.
+    fn leaf(seed: u8, fact: bool) -> Tree {
+        let (program, other) = ([seed; 32], [seed.wrapping_add(1); 32]);
+        let claim = if fact {
+            Claim::Fact { program, fact: other }
+        } else {
+            Claim::One { program, domain: other, ends: Ends { before: other, after: program, inbox: other } }
+        };
+        let node = (1..64).find_map(|n| NodeProof::from_parts(claim.clone(), &vec![[0, 0]; n], [0, 0], Vec::new()));
+        let node = node.expect("a point of some length");
+        if fact { Tree::Fact(node) } else { Tree::Step(node) }
+    }
+
+    /// What `Hub.applyPart` does with a part: the words its shape leaves, placed up the levels to a top word.
+    fn climb(tree: &Tree, part: &Part) -> Word {
+        let leaves: Vec<Tree> = {
+            fn flat(tree: &Tree, out: &mut Vec<Tree>) {
+                match tree {
+                    Tree::List(children, _) => children.iter().for_each(|child| flat(child, out)),
+                    leaf => out.push(leaf.clone()),
+                }
+            }
+            let mut out = Vec::new();
+            flat(tree, &mut out);
+            out
+        };
+        let (mut steps, mut facts) =
+            (leaves.iter().filter(|l| matches!(l, Tree::Step(_))), leaves.iter().filter(|l| matches!(l, Tree::Fact(_))));
+        let (mut steps, mut facts) = (steps.by_ref().skip(part.steps.start), facts.by_ref().skip(part.facts.start));
+        let mut stack: Vec<Word> = Vec::new();
+        for &b in &part.shape {
+            match b {
+                SHAPE_STEP => stack.push(steps.next().unwrap().word()),
+                SHAPE_FACT => stack.push(facts.next().unwrap().word()),
+                _ => {
+                    let n = (b - SHAPE_LIST + 1) as usize;
+                    let list = stack.split_off(stack.len() - n);
+                    stack.push(hub::word_list(&list));
+                }
+            }
+        }
+        if part.levels.is_empty() {
+            assert_eq!(stack.len(), 1);
+            return stack[0];
+        }
+        let mut at = [0; 32];
+        for (l, (list, place)) in part.levels.iter().enumerate() {
+            let mut list = list.clone();
+            if l == 0 {
+                list[*place..*place + stack.len()].copy_from_slice(&stack);
+            } else {
+                list[*place] = at;
+            }
+            at = hub::word_list(&list);
+        }
+        at
+    }
+
+    /// A tree that fits one transaction is one part; a wider one splits into parts under the budget that cover its
+    /// leaves in order, each leading up to the tree's word.
+    #[test]
+    fn a_wide_tree_applies_in_parts() {
+        let small = canonical_tree((0..17).map(|k| leaf(k, false)).collect());
+        let parts = small.parts(PART_GAS);
+        assert_eq!(parts.len(), 1);
+        assert!(parts[0].levels.is_empty());
+        assert_eq!(parts[0].shape, small.shape());
+
+        let leaves = (0..300u16).map(|k| leaf(k as u8, false)).chain((0..40).map(|k| leaf(k, true))).collect();
+        let wide = canonical_tree(leaves);
+        let parts = wide.parts(PART_GAS);
+        assert!(parts.len() > 1);
+        let (mut steps, mut facts) = (0, 0);
+        for part in &parts {
+            assert_eq!((part.steps.start, part.facts.start), (steps, facts), "parts follow each other");
+            (steps, facts) = (part.steps.end, part.facts.end);
+            assert!(part.steps.len() as u64 * STEP_GAS + part.facts.len() as u64 * FACT_GAS <= PART_GAS);
+            assert_eq!(climb(&wide, part), wide.word(), "a part leads up to the tree's word");
+        }
+        assert_eq!((steps, facts), (300, 40));
+
+        // A budget below a bundle splits a bundle too.
+        let parts = wide.parts(5 * STEP_GAS);
+        assert!(parts.iter().all(|part| part.steps.len() <= 5));
+        assert!(parts.iter().all(|part| climb(&wide, part) == wide.word()));
+    }
+
+    /// A path leads from each word of a set up to the set's root, as `Hub.isFact` climbs it.
+    #[test]
+    fn a_path_leads_to_the_root_of_a_set() {
+        for n in [1usize, 2, 3, 5, 8, 13] {
+            let words: Vec<Word> = (0..n as u8).map(|k| [k + 1; 32]).collect();
+            let root = fact_root(&words);
+            for (index, word) in words.iter().enumerate() {
+                let path = fact_path(&words, index);
+                assert_eq!(path.len(), n.next_power_of_two().trailing_zeros() as usize);
+                let mut at = *word;
+                for (level, sibling) in path.iter().enumerate() {
+                    at = if (index >> level) & 1 == 0 { keccak256::hash_pair(&at, sibling) } else { keccak256::hash_pair(sibling, &at) };
+                }
+                assert_eq!(at, root);
+            }
+        }
+        assert_eq!(fact_root(&[[7; 32]]), [7; 32]);
     }
 }
