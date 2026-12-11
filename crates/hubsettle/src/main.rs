@@ -45,6 +45,14 @@ const JUNK: &[u8] = b"posted on L1, and no shielded transaction";
 /// The micro-steps machine 0 takes in the first settlement: the message consumed, then part of Hello World.
 const FIRST: u64 = 1000;
 
+/// A 32-byte word from its hex, with or without `0x`.
+fn word_arg(text: Option<&String>) -> [u8; 32] {
+    let text = text.expect("a word in hex");
+    let text = text.strip_prefix("0x").unwrap_or(text);
+    let bytes: Vec<u8> = (0..32).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).expect("hex")).collect();
+    bytes.try_into().expect("32 bytes")
+}
+
 fn hex(bytes: &[u8]) -> String {
     let mut out = String::from("\"0x");
     for byte in bytes {
@@ -257,6 +265,33 @@ fn main() {
     }
     if args.get(1).map(String::as_str) == Some("parity") {
         return parity(&args);
+    }
+    // `hubsettle lock <secret>`: the lock program's id and the lock of a 32-byte secret (hex), as a vault's
+    // constructor takes them, one a line.
+    if args.get(1).map(String::as_str) == Some("lock") {
+        let secret = word_arg(args.get(2));
+        println!("{}\n{}", hex(&lock().id()).trim_matches('"'), hex(&lock_of(&secret)).trim_matches('"'));
+        return;
+    }
+    // `hubsettle lock-fact <chain_id> <vault> <to> <amount> <nonce> <secret> <zk>`: a fact node stating that the
+    // lock of `secret` directs the vault's payout of `amount` wei to `to`, nonce `nonce`, proven in zero knowledge
+    // if `zk` is 1. Prints the fact, then the node's bytes as an operator takes them, each in hex, one a line.
+    if args.get(1).map(String::as_str) == Some("lock-fact") {
+        let number = |k: usize| args.get(k).and_then(|a| a.parse::<u128>().ok()).expect("a number");
+        let address = |k: usize| -> [u8; 20] {
+            let text = args.get(k).expect("an address");
+            let bytes = (0..20).map(|i| u8::from_str_radix(&text[2 + 2 * i..4 + 2 * i], 16).expect("hex")).collect::<Vec<_>>();
+            bytes.try_into().expect("20 bytes")
+        };
+        init();
+        let plan = Plan::default();
+        let mut report = Report::default();
+        let payload = vault_payload(number(2) as u64, &address(3), &address(4), number(5), number(6) as u64);
+        let proof = lock_proof(&word_arg(args.get(7)), &payload, number(8) == 1, &plan, &mut report);
+        let node = fact_node(lock(), &proof, &plan, &mut report).expect("the fact node proves");
+        eprint!("{}", report.lines());
+        println!("{}\n{}", hex(&proof.fact).trim_matches('"'), hex(&node_bytes(&node)).trim_matches('"'));
+        return;
     }
     // `hubsettle deployment`: what the deployment script reads from its environment for a hub that pins this
     // join, as lines a shell evaluates.

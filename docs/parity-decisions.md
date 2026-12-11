@@ -54,3 +54,83 @@ until that review is done: setting the flag to plain-only is a one-line guest ch
 A fact holds of its program wherever it is read, so two hubs, or two roots, may state the same fact and both are right.
 What a fact authorizes, and that it is used once, is for the fact program and its consumer to bind into the 32 bytes
 (the leanPCS draft's "a proof is not tied to its transaction" applies word for word). The example consumer shows how.
+
+## D7. A settlement is a tree, and `settle` keeps its call
+
+`Hub.settleTree(steps, facts, shape, claim, link)` reads a shape, one byte a node: 0 a step, 1 a fact, `b ≥ 2` a list of
+`b - 1` children, each list at most 16 (`FANOUT`, the join's bundle width). The hub rebuilds the root's word from it
+and must consume every step and fact. `Hub.settle(steps, claim, link)` keeps its signature and settles through the
+canonical tree: groups of 16, nested, a lone list for 16 or fewer, so every root proven before this branch still
+settles, and a caller of `settle` with more than 16 steps now gets a root that is checked rather than `StepCount`.
+`StepCount` now means a settlement with no step and no fact. I chose a free shape over the canonical tree alone so that
+roots proven apart (gap 1) can be joined without re-proving them: their shape is whatever they were.
+
+The width that is left is gas: about 55,000 a step in forge, so the operator caps a settlement at 256 machines
+(`MAX_STEPS` in `crates/huboperator/src/main.rs`), well under a transaction's 16,777,216. The verification of the root
+is flat in the width: about 144M gas in 16 transactions for 20 machines and two facts, as for 4.
+
+## D8. The hub keeps a settlement's facts as a Merkle root
+
+A settlement stores one word for all its facts: `factSets[root] = count`, where `root` is the Merkle root of the facts'
+words, padded with zeros to a power of two, pairs hashed as `keccak256(l ‖ r)`. One `Stated(program, fact, root, index)`
+event a fact. A consumer proves membership with a path (`isFact`), or anyone records a fact for good once
+(`record`, about 25k gas) and then every consumer reads it with no path (`holds`). Storing every fact's word would cost
+20k gas a fact on every settlement, paid by the sender for consumers that may never come; the root costs 20k a
+settlement. To reverse: store the words in `_settle` and make `isFact` a lookup.
+
+## D9. Operators take fact nodes, not fact programs
+
+A page (or any client) proves its fact program, then proves the fact node itself with `hub::prove_fact` (about 0.2 s
+plain, 0.65 s in zero knowledge), and hands the operator the node. The operator checks it under the join and needs
+neither the program nor its proof. Taking fact programs would have the operator compile and run arbitrary guests
+for anyone; taking nodes costs it one verification. The `fact {node}` frame is the intake, in the same bytes as a
+message's proof (`hubsettle::node_bytes`, moved out of the operator so clients make the same bytes).
+
+## D10. Every pooled fact goes into the next settlement
+
+Facts depend on nothing, so an operator states all it holds whenever it is asked to settle, beside whatever machines
+move, and a root with facts and no machines is a settlement of its own. There is no fee and no selection: the pool is
+capped at 256 facts (`MAX_FACTS`), and a node is at most 2 MiB. A root that states facts is never stale: the operator,
+the landing script and the page all treat it as worth sending while its facts are not stated, even when every machine
+in it moved elsewhere. A fact the hub states, by whichever operator, leaves every pool: the watcher reads `Stated`
+logs.
+
+What this leaves open, for Tim: who pays for a fact's settlement. Today the sender of the settlement does, as for
+messages. A fee lane is its own piece of work.
+
+## D11. Facts gossip on one topic per hub
+
+`pcs/<chain>/<genesis>/<hub>/facts`. An operator that takes a fact announces its word; a peer that lacks it asks for
+the node by request (the node is more than a topic carries) and checks it; a peer that joins asks for every word its
+peer holds. A peer that sends a node that proves no fact is distrusted, as for a bad proof. So every operator ends up
+holding every fact, and any of them states it: two operators holding different facts converge without either having
+to wait on the other. Two operators may then settle the same fact in different roots; both are true, and the second
+costs its sender a fact set the hub already has (D6).
+
+## D12. What gap 1 closes, and what it does not
+
+Closed: the hub settles any tree, so bundles proven by different provers at different times are joined under one root
+without either being proven again (the `wide` fixture: two halves of ten machines and a fact each, proven apart, one
+settlement). Facts are order-free end to end: proven by anyone, pooled by any operator, settled in any order beside
+anything.
+
+Not closed: machines stay ordered. A machine's step still starts where the hub holds it, so two operators cannot both
+settle steps of one machine from the same start; that is the nature of a state machine, and 8288 has the same rule for
+an account's nonce. Operators do not yet trade proven bundles with each other (the prover can wrap a peer's bundle,
+`Tree::List(.., Some(proof))`; the operator asks only for leaves and spans today). That is the next step if Tim wants
+operators to split one settlement's proving between them.
+
+## D13. The page treats a root of facts as landed when its own last transaction lands
+
+The page detects a landing by the machines it moves. A root of facts alone moves none, so the page counts it landed
+once it sent the last transaction and the transaction succeeded. The operator's own detection reads the hub
+(`factSets`) and does not rely on the page. Tim does live QA of the page; it is checked with `npm run check` only.
+
+## D14. Fixtures
+
+`artifacts/parity` holds three roots made by `hubsettle parity artifacts/parity 1337 <hub> <vault>`: `wide` (20
+machines and two facts, two bundles proven apart), `canonical` (17 machines through `settle`) and `facts` (one fact
+alone). The hub is at `0xa513e6e4b8f2a923d98304ec87f64353c4d5c853` and the vault at
+`0x2279B7A0a67DB372996a5FaB50D91eAA73d2eBe6`, both placed by `deployCodeTo` in `contracts/test/Parity.t.sol`. The
+join's program commitment changed (the fact node), so `artifacts/hub` was proven again and its `portgen` outputs
+regenerated.

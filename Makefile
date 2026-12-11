@@ -910,6 +910,41 @@ test-gossip: wasm
 	$(MAKE) --no-print-directory clean $(TEST_INSTANCE); \
 	exit $$code
 
+# Facts through two operators of one hub on the test chain (docs/parity.md):
+# seventeen Brainfuck machines and a FactVault for a lock, paid on lock facts.
+# A fact handed to one operator reaches the other over the gossip network and
+# survives a restart; one operator settles it alone through settleTree, and the
+# vault pays on it once; then a message to every machine and a fact in zero
+# knowledge settle in one root, past the sixteen machines a settlement once
+# took, and the vault pays on the fact recorded for good.
+FACT_MACHINES ?= 17
+FACT_SECRET = 0x5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e
+.PHONY: test-facts
+test-facts: wasm
+	@$(TEST_FREE)
+	@$(MAKE) --no-print-directory up $(TEST_INSTANCE) HUB_P2P=/ip4/127.0.0.1/tcp/$(call GOSSIP_PORT,4)
+	@for i in $$(seq $(FACT_MACHINES)); do \
+		$(MAKE) --no-print-directory machine $(TEST_INSTANCE) KIND=brainfuck NAME=Brainfuck$$i >/dev/null || exit 1; \
+	done
+	@code=0; hub=$$(cut -d' ' -f1 $(TEST_DATA)/deployment); first=""; \
+	read -r program lock < <(./target/release/hubsettle lock $(FACT_SECRET) | paste -sd' '); \
+	vault=$$(cd contracts && forge create src/hub/FactVault.sol:FactVault --rpc-url http://127.0.0.1:$(TEST_CHAIN_PORT) \
+		--private-key "$$(cast wallet private-key "$(MNEMONIC)" 2)" --broadcast --value 1ether \
+		--constructor-args "$$hub" "$$program" "$$lock" 2>&1 | sed -n 's/^Deployed to: \(0x[0-9a-fA-F]*\)$$/\1/p'); \
+	for _ in $$(seq 30); do \
+		first=$$(curl -s -m 2 http://127.0.0.1:$(TEST_PAGE_PORT)/api/state | jq -r '.gossip.listening[0] // empty'); \
+		[ -z "$$first" ] || break; sleep 1; \
+	done; \
+	{ [ -n "$$vault" ] || { echo "FAIL the vault was not deployed"; false; }; } && \
+	{ [ -n "$$first" ] || { echo "FAIL the first operator names no gossip address"; false; }; } && \
+	$(MAKE) --no-print-directory peer $(call GOSSIP_PEER,b,6,8) && \
+	EXPECT_HUB=$$hub VAULT=$$vault SECRET=$(FACT_SECRET) HUBSETTLE=./target/release/hubsettle \
+	RESTART='$(MAKE) --no-print-directory up $(TEST_INSTANCE) HUB_P2P=/ip4/127.0.0.1/tcp/$(call GOSSIP_PORT,4)' \
+	node scripts/facts_check.cjs http://127.0.0.1:$(TEST_PAGE_PORT) http://127.0.0.1:$(call GOSSIP_PORT,6) || code=1; \
+	$(MAKE) --no-print-directory stop HUB_CHAIN=$(TEST_CHAIN) HUB_CHAIN_PORT=$(TEST_CHAIN_PORT) HUB_DATA=$(TEST_DATA)/peer-b >/dev/null; \
+	$(MAKE) --no-print-directory clean $(TEST_INSTANCE); \
+	exit $$code
+
 # ---------------------------------------------------------------------------
 # Shielded coins (crates/shielded, crates/shieldedapp)
 #
