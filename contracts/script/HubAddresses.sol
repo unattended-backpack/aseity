@@ -162,6 +162,23 @@ abstract contract HubAddresses is
   }
 
   /**
+    A contract's creation code, from its artifact in `out`: the build of the
+    contract itself, which salts are mined for and which is deployed. A copy
+    embedded with `type(X).creationCode` is compiled again inside each
+    script's own compilation, and how forge groups that compilation can change
+    its bytes from one build to the next; the artifact's do not change.
+
+    @param _name The contract's name, which is also its file's.
+
+    @return _ Its creation code.
+  */
+  function code (
+    string memory _name
+  ) internal view returns (bytes memory) {
+    return vm.getCode(string.concat(_name, ".sol:", _name));
+  }
+
+  /**
     The eight contracts, in the order they are deployed and mined: the six
     stages, the verifier, the hub.
 
@@ -171,37 +188,37 @@ abstract contract HubAddresses is
   */
   function deployments (
     Program memory _program
-  ) internal pure returns (Deployment[8] memory) {
+  ) internal view returns (Deployment[8] memory) {
     return [Deployment(
-      "StageBus", BUS_SALT, BUS, BUS_MINED, type(StageBus).creationCode
+      "StageBus", BUS_SALT, BUS, BUS_MINED, code("StageBus")
     ),
     Deployment(
       "StageTables", TABLES_SALT, TABLES, TABLES_MINED,
-      type(StageTables).creationCode
+      code("StageTables")
     ),
     Deployment(
       "StageKeccak", KECCAK_SALT, KECCAK, KECCAK_MINED,
-      type(StageKeccak).creationCode
+      code("StageKeccak")
     ),
     Deployment(
-      "StageRing", RING_SALT, RING, RING_MINED, type(StageRing).creationCode
+      "StageRing", RING_SALT, RING, RING_MINED, code("StageRing")
     ),
     Deployment(
-      "StageWhir", WHIR_SALT, WHIR, WHIR_MINED, type(StageWhir).creationCode
+      "StageWhir", WHIR_SALT, WHIR, WHIR_MINED, code("StageWhir")
     ),
     Deployment(
-      "StageEnd", END_SALT, END, END_MINED, type(StageEnd).creationCode
+      "StageEnd", END_SALT, END, END_MINED, code("StageEnd")
     ),
     Deployment(
       "Verifier", VERIFIER_SALT, VERIFIER, VERIFIER_MINED,
       abi.encodePacked(
-        type(Verifier).creationCode,
+        code("Verifier"),
         abi.encode(BUS, TABLES, KECCAK, RING, WHIR, END)
       )
     ),
     Deployment(
       "Hub", HUB_SALT, HUB, HUB_MINED,
-      abi.encodePacked(type(Hub).creationCode, abi.encode(VERIFIER, _program))
+      abi.encodePacked(code("Hub"), abi.encode(VERIFIER, _program))
     )];
   }
 }
