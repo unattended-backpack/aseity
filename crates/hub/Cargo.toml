@@ -9,6 +9,7 @@ description = "The hub: a proof tree whose join verifies any app padded to its b
 isa = { path = "../../vendor/leanVM/crates/isa" }
 verifier = { path = "../../vendor/leanVM/crates/verifier" }
 keccak256 = { path = "../../vendor/leanVM/crates/keccak256" }
+aseity = { path = "../aseity" }
 fiat_shamir_prover = { path = "../../vendor/leanVM/crates/fiat_shamir_prover" }
 zkdsl_compiler = { path = "../../vendor/leanVM/crates/zkdsl_compiler" }
 # Only for the constants upstream's guest header still declares (`placeholders.rs`); the tree checks no signature

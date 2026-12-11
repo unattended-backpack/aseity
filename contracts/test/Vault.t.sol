@@ -112,6 +112,44 @@ contract VaultTest is Test {
     return _out;
   }
 
+  /// The vector `crates/aseity` checks the Rust standard against.
+  function test_the_standard_agrees_with_rust () public view {
+    address _alice = address(bytes20(hex"a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1a1"));
+    address _bob = address(bytes20(hex"b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0"));
+    assertEq(
+      Codec.hash(
+        Codec.hash(bytes32(uint256(0x0101010101010101010101010101010101010101010101010101010101010101)),
+          bytes32(uint256(0x0202020202020202020202020202020202020202020202020202020202020202))),
+        Codec.hash(bytes32(uint256(uint160(_alice))), bytes32(uint256(1 ether)))
+      ),
+      0x2b032d8e2421ea16da92bbbacdb40d9e8a4da9b7f4682d7ba11cc3e5b36fe36e,
+      "a queued commitment"
+    );
+    assertEq(
+      vault.empty(),
+      0x27ae5ba08d7291c96c8cbddcc148bf48a6d68c7974b94356f53754ef6171d757,
+      "the empty outbox"
+    );
+    bytes32[] memory _leaves = new bytes32[](2);
+    _leaves[0] = vault.exit(_alice, 1);
+    _leaves[1] = vault.exit(_bob, 2);
+    (bytes32 _root, ) = outbox(_leaves, 0);
+    assertEq(
+      _root,
+      0x0f84afb8e7067249d6e27128d2e1e46fafff18ffe20e1d6434966e00f02b319d,
+      "an outbox of two exits"
+    );
+    assertEq(
+      vault.configuration(Envelope({
+        app: bytes32(uint256(0x2222222222222222222222222222222222222222222222222222222222222222)),
+        inbox: bytes32(uint256(0x1111111111111111111111111111111111111111111111111111111111111111)),
+        held: 3, outbox: _root, exits: 2
+      })),
+      0xcc45de2bb0876fb9cadad0d61dc781fc9b3ef03f4718c5136a62aaf8cffe4f8a,
+      "a configuration"
+    );
+  }
+
   function test_pin_keeps_the_configuration () public {
     uint256 _m = vault.machine();
     bytes32 _genesis = vault.genesis(APP);

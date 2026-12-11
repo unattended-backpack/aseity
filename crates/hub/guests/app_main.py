@@ -1,10 +1,13 @@
-# What makes a leaf an app the hub can lift: zkDSL appended to a source that defines `app_leaf(out)`, compiled
-# on its own (no verifier, no join) and padded to the hub's bytecode size.
+# What makes a leaf an app the hub can lift: zkDSL appended to the machine standard (crates/aseity, `as_*`) and to a
+# source that defines `app_leaf(out, led, dom_0, dom_1)`, compiled on its own (no verifier, no join) and padded to
+# the hub's bytecode size.
 #
-# `app_leaf(out, dom_0, dom_1)` advances the app's machine and writes six cells at `out`: the configuration hash
-# before, the hash after, and the inbox word consumed by then. `dom_0` and `dom_1` are the machine's domain, the
-# very cells the statement below is hashed over: what an app binds to them (a signature, say) is bound to the one
-# machine the proof can settle on. The program publishes
+# The wrapper reads the ledger the machine starts from (`as_ledger`: its inbox, purse and outbox) and hands it to
+# `app_leaf`, which advances the machine and returns the ledger it ends with, having written four cells at `out`:
+# the kind's word before and after. The wrapper hashes each configuration as the standard has it,
+# `H(H(app, inbox), H(held, H(outbox, exits)))`, so every app is a machine of the standard. `dom_0` and `dom_1` are
+# the machine's domain, the very cells the statement below is hashed over: what an app binds to them (a signature,
+# say) is bound to the one machine the proof can settle on. The program publishes
 #
 #   hash(program id | statement(domain, before, after, inbox) | tag)
 #
@@ -29,9 +32,13 @@ def main():
     # The program's id, then the machine's domain, two cells each.
     head = StackBuf(4)
     hint_witness(head, "app_head")
-    own = HeapBuf(6)
-    app_leaf(own, head[2], head[3])
-    st_0, st_1 = app_statement(head[2], head[3], own[GEN ** 0], own[GEN ** 1], own[GEN ** 2], own[GEN ** 3], own[GEN ** 4], own[GEN ** 5])
+    led = HeapBuf(AS_CELLS)
+    hint_witness(led[0:AS_CELLS], "as_ledger")
+    own = HeapBuf(4)
+    last = app_leaf(own, led, head[2], head[3])
+    b_0, b_1 = as_hash(own[GEN ** 0], own[GEN ** 1], led)
+    a_0, a_1 = as_hash(own[GEN ** 2], own[GEN ** 3], last)
+    st_0, st_1 = app_statement(head[2], head[3], b_0, b_1, a_0, a_1, last[GEN ** 0], last[GEN ** 1])
     w = StackBuf(2)
     keccak([head[0], head[1]], [st_0, st_1], w, tail=[APP_TAG_ONE, 0, 0, 0], len=80)
     p = GEN ** 0

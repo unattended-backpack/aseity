@@ -35,6 +35,14 @@ pub struct Ends {
     pub inbox: Word,
 }
 
+impl Ends {
+    /// The ends of a span over which a machine of the standard (`aseity`) goes from the kind's word `before` to
+    /// `after`, with the ledger `from` before and `to` after.
+    pub fn of(before: &Word, from: &aseity::Ledger, after: &Word, to: &aseity::Ledger) -> Self {
+        Ends { before: from.configuration(before), after: to.configuration(after), inbox: to.inbox }
+    }
+}
+
 /// `hash(hash(domain, before), hash(after, inbox))`: a machine's statement, as an app publishes it and the
 /// settlement contract rebuilds it.
 pub fn statement(domain: &Word, ends: &Ends) -> Word {

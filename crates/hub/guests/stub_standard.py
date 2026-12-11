@@ -1,0 +1,25 @@
+# A stand-in kind on the machine standard, for the hub's own tests: its word never changes, and it takes the
+# messages the prover gives, each by its two streams' digests, which the inbox binds. After each it asks for the
+# exit the prover names, which the standard makes only out of what the machine holds.
+from snark_lib import *
+
+
+def app_leaf(out, led, dom_0, dom_1):
+    hint_witness(out[0:2], "stub_before")
+    out[GEN ** 2] = out[1]
+    out[GEN ** 3] = out[GEN]
+    count = hint_witness("stub_messages")
+    assert log(count) < 64
+    run = HeapBuf(count ** (2 * AS_CELLS) * GEN ** AS_CELLS)
+    as_keep(led, run)
+    for i in mul_range(1, count):
+        cur = run * i ** (2 * AS_CELLS)
+        mid = cur * GEN ** AS_CELLS
+        nxt = mid * GEN ** AS_CELLS
+        d = StackBuf(4)
+        hint_witness(d, "stub_digests")
+        e, o0, o1, v0, v1, paid = as_take(cur, mid, d[0], d[1], d[2], d[3])
+        ask = StackBuf(5)
+        hint_witness(ask, "stub_ask")
+        as_exit(mid, nxt, ask[0], ask[1], ask[2], ask[3], ask[4])
+    return run * count ** (2 * AS_CELLS)

@@ -14,8 +14,9 @@ fn cells(word: &Word) -> Vec<verifier::E> {
 /// One lifted leaf of the stand-in on the machine of `domain`, from `before`.
 fn lifted(domain: &Word, before: Word) -> NodeProof {
     let after = keccak256::hash_pair(&before, &before);
-    let ends = Ends { before, after, inbox: after };
-    let witness = vec![("stub_before".to_string(), vec![cells(&before)])];
+    let ledger = aseity::Ledger::default();
+    let ends = Ends::of(&before, &ledger, &after, &ledger);
+    let witness = vec![("stub_before".to_string(), vec![cells(&before)]), ("as_ledger".to_string(), vec![aseity::Ledger::default().cells()])];
     let (leaf, _) = STUB.prove_leaf::<StableProver>(domain, ends, witness, 1).expect("a leaf proves");
     prove_lift::<StableProver>(&STUB, &leaf, 1).expect("a lift proves").0
 }

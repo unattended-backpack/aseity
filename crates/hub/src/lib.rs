@@ -40,7 +40,7 @@ mod program;
 mod proof;
 mod statement;
 
-pub use app::{App, ClaimProof, FactProof, LeafProof, MAX_PAGES, PAGE_CHUNKS, PAGE_ROWS, STUB_CLAIM_LEAF, STUB_FACT, STUB_LEAF};
+pub use app::{App, ClaimProof, FactProof, LeafProof, MAX_PAGES, PAGE_CHUNKS, PAGE_ROWS, STUB_CLAIM_LEAF, STUB_FACT, STUB_LEAF, STUB_STANDARD};
 pub use error::AggregateError as HubError;
 pub use guest::{unified_guest, upstream_constants, upstream_function, upstream_replacements};
 pub use hints::Hints;

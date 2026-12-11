@@ -79,8 +79,9 @@ fn a_plain_fact_and_a_zero_knowledge_fact_root_beside_a_machine() {
     // Beside a machine's lift, in one bundle, rooted.
     let before = [0x11; 32];
     let after = keccak256::hash_pair(&before, &before);
-    let ends = Ends { before, after, inbox: after };
-    let witness = vec![("stub_before".to_string(), vec![<[verifier::E; 2]>::from(verifier::Digest(before).halves()).to_vec()])];
+    let ledger = aseity::Ledger::default();
+    let ends = Ends::of(&before, &ledger, &after, &ledger);
+    let witness = vec![("stub_before".to_string(), vec![<[verifier::E; 2]>::from(verifier::Digest(before).halves()).to_vec()]), ("as_ledger".to_string(), vec![aseity::Ledger::default().cells()])];
     let (leaf, _) = STUB.prove_leaf::<StableProver>(&[0x5a; 32], ends, witness, 1).expect("a leaf proves");
     let (lift, _) = prove_lift::<StableProver>(&STUB, &leaf, 1).expect("a lift proves");
     let (bundle, _) = prove_bundle::<StableProver>(&[lift.clone(), a.clone(), b.clone()], 1).expect("the bundle proves");
@@ -135,8 +136,9 @@ fn a_fact_node_refuses_another_fact() {
 fn a_leaf_is_no_fact_and_a_fact_is_no_leaf() {
     let before = [0x11; 32];
     let after = keccak256::hash_pair(&before, &before);
-    let ends = Ends { before, after, inbox: after };
-    let witness = vec![("stub_before".to_string(), vec![<[verifier::E; 2]>::from(verifier::Digest(before).halves()).to_vec()])];
+    let ledger = aseity::Ledger::default();
+    let ends = Ends::of(&before, &ledger, &after, &ledger);
+    let witness = vec![("stub_before".to_string(), vec![<[verifier::E; 2]>::from(verifier::Digest(before).halves()).to_vec()]), ("as_ledger".to_string(), vec![aseity::Ledger::default().cells()])];
     let (leaf, _) = STUB.prove_leaf::<StableProver>(&[0x5a; 32], ends, witness, 1).expect("a leaf proves");
     // A machine's leaf handed to the fact node as a fact of its program.
     let posing = FactProof { program: STUB.id(), fact: leaf.ends.after, zk: false, proof: leaf.proof.clone() };

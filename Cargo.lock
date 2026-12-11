@@ -98,6 +98,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d92bec98840b8f03a5ff5413de5293bfcd8bf96467cf5452609f939ec6f5de16"
 
 [[package]]
+name = "aseity"
+version = "0.0.0"
+dependencies = [
+ "keccak256",
+ "verifier",
+]
+
+[[package]]
 name = "asn1-rs"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1196,6 +1204,7 @@ name = "hub"
 version = "0.0.0"
 dependencies = [
  "aggregation",
+ "aseity",
  "fiat_shamir_prover",
  "isa",
  "keccak256",

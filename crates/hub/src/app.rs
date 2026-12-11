@@ -45,6 +45,9 @@ const APP_FACT_MAIN: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/g
 pub const STUB_FACT: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/guests/stub_fact.py"));
 /// A stand-in app that advances a 32-byte value by one hash, for the hub's own tests.
 pub const STUB_LEAF: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/guests/stub_leaf.py"));
+/// A stand-in kind on the machine standard (`aseity`): it takes the messages it is given by their digests and asks
+/// for the exits it is told to.
+pub const STUB_STANDARD: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/guests/stub_standard.py"));
 /// The stand-in's twin whose leaves name a claim: the claim is the hash of a secret its proof is told, and the leaf
 /// advances the value to the claim.
 pub const STUB_CLAIM_LEAF: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/guests/stub_claim_leaf.py"));
@@ -67,6 +70,17 @@ impl Wrapper {
             Wrapper::Claims => APP_CLAIM_MAIN,
             Wrapper::Fact => APP_FACT_MAIN,
         }
+    }
+
+    /// The wrapper under the machine standard (`aseity::GUEST`), as constants and functions: every program the hub
+    /// takes is compiled with the standard ahead of its wrapper, so a leaf hashes its configurations as the standard
+    /// does and a fact program can open them.
+    fn parts(self) -> (String, String) {
+        let main = self.source();
+        let (main_constants, main_functions) = main.split_at(first_function(main));
+        let standard = aseity::GUEST;
+        let (standard_constants, standard_functions) = standard.split_at(first_function(standard));
+        (format!("{standard_constants}\n{main_constants}"), format!("{standard_functions}\n\n{main_functions}"))
     }
 }
 
@@ -197,9 +211,8 @@ impl App {
     }
 
     fn compile_plain(wrapper: Wrapper, leaf: &str) -> Result<Self, AggregateError> {
-        let main = wrapper.source();
         let (leaf_constants, leaf_functions) = leaf.split_at(first_function(leaf));
-        let (main_constants, main_functions) = main.split_at(first_function(main));
+        let (main_constants, main_functions) = wrapper.parts();
         let source = format!("{leaf_constants}\n{main_constants}\n{leaf_functions}\n\n{main_functions}");
         let ast = parse(&source).map_err(|error| {
             tracing::debug!(%error, "the app does not parse");
@@ -238,10 +251,9 @@ impl App {
         leaf: &str,
         overrides: &[(&str, &str)],
     ) -> Result<Self, AggregateError> {
-        let main = wrapper.source();
         let (leaf_constants, leaf_functions) = leaf.split_at(first_function(leaf));
-        let (main_constants, main_functions) = main.split_at(first_function(main));
-        let own: String = [leaf_constants, main_constants]
+        let (main_constants, main_functions) = wrapper.parts();
+        let own: String = [leaf_constants, main_constants.as_str()]
             .iter()
             .flat_map(|piece| piece.lines())
             .filter(|line| !line.starts_with("from snark_lib import") && !line.starts_with("import snark_lib"))
