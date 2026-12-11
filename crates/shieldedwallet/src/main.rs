@@ -1,22 +1,24 @@
 //! A wallet for a shielded coins machine of a hub.
 //!
 //! Every command first rebuilds the machine from an operator's state (`/api/state`): each message of its run, a
-//! transaction's published data applied and anything else passed, checked against the configuration the operator
-//! says the run reaches. The wallet then scans the run for its notes: every note made travels sealed to its owner
+//! transaction's published data applied and anything else taken as the machine takes it (a deposit's note made, wei
+//! paid back, or nothing but the inbox moved), checked against the configuration the operator says the run reaches. The wallet then scans the run for its notes: every note made travels sealed to its owner
 //! with ML-KEM-768 (`seal.rs`), and a note that opens under this wallet's key, and commits to what the run holds, is
 //! this wallet's. A transaction is proven on this computer, in zero knowledge, and handed to every operator named
 //! (`/api/submit`) as a witnessed message: its published data and note ciphertexts for the chain, its proof for the
 //! operators alone. Nothing secret leaves the computer, and no operator learns which note is spent.
 //!
 //! A wallet is a file in `SHIELDED_WALLETS` (default `artifacts/shielded-wallets`): its spending key, from which
-//! its address and its encryption keys follow, and the transactions it handed over that no settlement has taken in
+//! its address and its encryption keys follow, the `rcm` of each deposit it made (a deposit's note is found by its
+//! commitment, which no ciphertext carries), and the transactions it handed over that no settlement has taken in
 //! yet. Its notes are not kept: they are found again in the run on every command. Beside it, `<name>.address`
 //! holds its address, to give to whoever pays it.
 //!
 //!     shieldedwallet key <name>                  make a wallet, and write its address
 //!     shieldedwallet address <name>              print the wallet's address
-//!     shieldedwallet mint <name>                 mint 100 to the wallet
-//!     shieldedwallet send <from> <to> <amount>   pay `to` (a wallet here, an address, or an address file)
+//!     shieldedwallet deposit <name> <wei>        the calldata of a deposit to the wallet, for the machine's vault
+//!     shieldedwallet send <from> <to> <wei>      pay `to` (a wallet here, an address, or an address file)
+//!     shieldedwallet withdraw <name> <wei> <to>  pay wei out to the L1 account `to` (20 bytes, hex)
 //!     shieldedwallet balance <name>              the wallet's notes, and its transactions not yet taken in
 //!     shieldedwallet resubmit <name>             hand the transactions not yet taken in to the operators again
 //!     shieldedwallet status                      the machine as rebuilt, against the operator's word
@@ -30,7 +32,10 @@ mod seal;
 use rand::{Rng, RngCore};
 use seal::{Opener, Recipient, seal_change};
 use serde_json::{Value, json};
-use shielded::{Ledger, MINT, Note, Output, Published, Spend, SpendingKey, Transaction, Word, output_rho};
+use shielded::{
+    Ledger, Note, Output, Published, Spend, SpendingKey, Taken, Transaction, Word, deposit_rho, inner, note_commitment,
+    output_rho,
+};
 use std::path::PathBuf;
 use std::time::Instant;
 
@@ -47,6 +52,27 @@ pub fn unhex(text: &str) -> Result<Vec<u8>, String> {
         .step_by(2)
         .map(|i| u8::from_str_radix(&text[i..i + 2], 16).map_err(|_| "no hex".to_string()))
         .collect()
+}
+
+/// A value in wei, from the decimal number the operator's state writes it as: any `uint256`, since a message may
+/// bring more than a deposit can (and is paid back).
+fn wei(text: &str) -> Result<Word, String> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err(format!("{text} is no number"));
+    }
+    let mut word = [0u8; 32];
+    for digit in text.bytes() {
+        let mut carry = u32::from(digit - b'0');
+        for byte in word.iter_mut().rev() {
+            let at = u32::from(*byte) * 10 + carry;
+            *byte = at as u8;
+            carry = at >> 8;
+        }
+        if carry != 0 {
+            return Err(format!("{text} is more than 2^256"));
+        }
+    }
+    Ok(word)
 }
 
 fn word(value: &Value) -> Result<Word, String> {
@@ -97,6 +123,8 @@ struct Machine {
     index: u64,
     domain: Word,
     ledger: Ledger,
+    /// The deposits in the run: each note's commitment, slot, value and `rho`.
+    deposits: Vec<(Word, u32, u128, Word)>,
     /// The machine as its last settlement left it: a root every operator has.
     settled_ledger: Ledger,
     transactions: Vec<Made>,
@@ -150,7 +178,7 @@ fn rebuild() -> Machine {
         hub["timeline"].as_array().into_iter().flatten().filter(|e| e["machine"].as_u64() == Some(index)).collect();
     entries.sort_by_key(|e| e["index"].as_u64());
     let mut ledger = Ledger::default();
-    let (mut transactions, mut run, mut settled) = (Vec::new(), Vec::new(), 0);
+    let (mut transactions, mut run, mut settled, mut deposits) = (Vec::new(), Vec::new(), 0, Vec::new());
     let mut settled_ledger = None;
     for entry in &entries {
         // The settled messages come first: the ledger before the first that is not is the settled machine.
@@ -161,7 +189,28 @@ fn rebuild() -> Machine {
         run.push(commitment);
         let transaction = &entry["transaction"];
         if transaction.is_null() {
-            ledger.pass_committed(&commitment);
+            // A message the machine takes as it does every one not witnessed: its first stream matters only if it is
+            // 32 bytes, a deposit's inner commitment, which the state shows whole.
+            let taken = match entry["source"].as_str() {
+                Some("queued") => {
+                    let origin: [u8; 20] = unhex(entry["origin"].as_str().unwrap_or_default())
+                        .ok()
+                        .and_then(|bytes| bytes.try_into().ok())
+                        .unwrap_or_else(|| fail(format!("message {} has no origin", entry["index"])));
+                    let value = wei(entry["value"].as_str().unwrap_or_default())
+                        .unwrap_or_else(|why| fail(format!("message {}: {why}", entry["index"])));
+                    aseity::Entry::Queued { origin: aseity::address(&origin), value }
+                }
+                _ => aseity::Entry::Whole,
+            };
+            let inner: Option<Word> = (entry["first_len"].as_u64() == Some(shielded::DEPOSIT_BYTES as u64))
+                .then(|| word(&entry["first"]).unwrap_or_else(|e| fail(e)));
+            let before = ledger.inbox();
+            let did = ledger.take_known(&domain, taken, &commitment, inner.as_ref(), &mut aseity::Hints::default());
+            if let (Taken::Deposited { commitment, slot }, aseity::Entry::Queued { value, .. }) = (did, taken) {
+                let value = u128::from_be_bytes(value[16..].try_into().unwrap());
+                deposits.push((commitment, slot, value, deposit_rho(&domain, &before)));
+            }
         } else {
             let published =
                 published_of(transaction).unwrap_or_else(|e| fail(format!("message {}: {e}", entry["index"])));
@@ -185,7 +234,7 @@ fn rebuild() -> Machine {
     }
     let pool = hub["pool"].as_array().into_iter().flatten().filter(|p| p["machine"].as_u64() == Some(index)).count();
     let settled_ledger = settled_ledger.unwrap_or_else(|| ledger.clone());
-    Machine { operator, index, domain, ledger, settled_ledger, transactions, run, settled, pool }
+    Machine { operator, index, domain, ledger, deposits, settled_ledger, transactions, run, settled, pool }
 }
 
 fn published_of(transaction: &Value) -> Result<Published, String> {
@@ -201,7 +250,13 @@ fn published_of(transaction: &Value) -> Result<Published, String> {
         anchor: word(&transaction["anchor"])?,
         nullifiers: pair("nullifiers")?,
         commitments: pair("commitments")?,
-        mint: transaction["mint"].as_bool().unwrap_or(false),
+        to: {
+            let to: [u8; 20] = unhex(transaction["to"].as_str().unwrap_or_default())?
+                .try_into()
+                .map_err(|_| "an account is 20 bytes".to_string())?;
+            if transaction["paid"] == "0" { [0; 32] } else { aseity::address(&to) }
+        },
+        value: transaction["paid"].as_str().unwrap_or("0").parse().map_err(|_| "a payout is a number below 2^128")?,
         sealed: shielded::Sealed {
             note: bytes(0)?.try_into().map_err(length)?,
             change: bytes(1)?.try_into().map_err(length)?,
@@ -246,14 +301,16 @@ struct Pending {
     first: String,
     second: String,
     what: String,
-    /// How to make it again, if the root it is anchored to leaves the run: `{kind: "mint"}`, or
-    /// `{kind: "send", to, amount}` with the payee's address.
+    /// How to make it again, if the root it is anchored to leaves the run: `{kind: "send", to, amount}` with the
+    /// payee's address, or `{kind: "withdraw", to, amount}` with the account paid.
     remake: Value,
 }
 
 struct Wallet {
     name: String,
     key: SpendingKey,
+    /// The `rcm` of each deposit this wallet made.
+    deposits: Vec<Word>,
     pending: Vec<Pending>,
 }
 
@@ -295,7 +352,8 @@ impl Wallet {
                 remake: p["remake"].clone(),
             })
             .collect();
-        Self { name: name.to_string(), key, pending }
+        let deposits = value["deposits"].as_array().into_iter().flatten().map(|d| word(d).unwrap_or_else(|e| fail(e))).collect();
+        Self { name: name.to_string(), key, deposits, pending }
     }
 
     fn save(&self) {
@@ -310,7 +368,8 @@ impl Wallet {
                 })
             })
             .collect();
-        let value = json!({ "key": hex(&self.key), "pending": pending });
+        let deposits: Vec<String> = self.deposits.iter().map(|rcm| hex(rcm)).collect();
+        let value = json!({ "key": hex(&self.key), "deposits": deposits, "pending": pending });
         std::fs::write(Self::path(&self.name), serde_json::to_string_pretty(&value).unwrap())
             .unwrap_or_else(|e| fail(e));
         let address = wallets().join(format!("{}.address", self.name));
@@ -321,6 +380,14 @@ impl Wallet {
     fn scan(&self, machine: &Machine) -> Vec<Found> {
         let (opener, owner) = (Opener::of(&self.key), shielded::address(&self.key));
         let mut found = Vec::new();
+        // A deposit's note is this wallet's if it commits to one of its `rcm`s.
+        for &(commitment, slot, value, rho) in &machine.deposits {
+            for rcm in &self.deposits {
+                if note_commitment(&inner(&owner, rcm), value, &rho) == commitment {
+                    found.push(Found { note: Note { owner, value, rho, rcm: *rcm }, slot });
+                }
+            }
+        }
         for made in &machine.transactions {
             let p = &made.published;
             for k in 0..2 {
@@ -402,7 +469,7 @@ fn random_word() -> Word {
     rand::rng().random()
 }
 
-fn seal_to(recipient: &Recipient, value: u32, rcm: &Word) -> shielded::Ciphertext {
+fn seal_to(recipient: &Recipient, value: u128, rcm: &Word) -> shielded::Ciphertext {
     let mut m = [0u8; 32];
     rand::rng().fill_bytes(&mut m);
     recipient.seal(value, rcm, m)
@@ -420,13 +487,13 @@ fn prove_and_hand_over(machine: &Machine, wallet: &mut Wallet, tx: &Transaction,
     );
     let p = &proof.published;
     println!(
-        "it publishes: anchor {}, nullifiers {} {}, commitments {} {}, mint {}, and two notes sealed to their owners",
+        "it publishes: anchor {}, nullifiers {} {}, commitments {} {}, {} wei paid out, and two notes sealed to their owners",
         short(&p.anchor),
         short(&p.nullifiers[0]),
         short(&p.nullifiers[1]),
         short(&p.commitments[0]),
         short(&p.commitments[1]),
-        p.mint
+        p.value
     );
     let (first, second) = (hex(&proof.message()), hex(&proof.proof.proof));
     let took = hand_over(machine.index, &first, &second);
@@ -449,7 +516,7 @@ fn key(name: &str) {
     if Wallet::path(name).exists() {
         fail(format!("wallet {name} exists"));
     }
-    let wallet = Wallet { name: name.to_string(), key: random_word(), pending: Vec::new() };
+    let wallet = Wallet { name: name.to_string(), key: random_word(), deposits: Vec::new(), pending: Vec::new() };
     wallet.save();
     println!("{name}: kept in {}", Wallet::path(name).display());
     println!("its address, to give to a payer, is in {}", wallets().join(format!("{name}.address")).display());
@@ -473,38 +540,38 @@ fn recipient(to: &str) -> (Recipient, String) {
     }
 }
 
-fn mint(name: &str) {
+/// A deposit to the wallet: its `rcm` is kept, and the calldata of `MachineVault.post(inner, "")` printed, to be sent
+/// to the machine's vault with the wei by any L1 wallet. Its note is found in the run once the message is taken.
+fn deposit(name: &str, amount: u128) {
     let mut wallet = Wallet::load(name);
-    let machine = rebuild();
-    wallet.reckon(&machine);
-    let me = Recipient::of(&wallet.key);
-    let rcm = [random_word(), random_word()];
-    // Anchored to the settled root, which every operator has.
-    let mut tx = Transaction::new(
-        machine.settled_ledger.root(),
-        [Spend::dummy(wallet.key, random_word()), Spend::dummy(wallet.key, random_word())],
-        [Output { owner: me.owner, value: MINT, rcm: rcm[0] }, Output { owner: me.owner, value: 0, rcm: rcm[1] }],
-        true,
-        shielded::Sealed { note: seal_to(&me, MINT, &rcm[0]), change: [0; shielded::CHANGE_CIPHERTEXT] },
-    );
-    // The change is sealed under its `rho`, which the transaction derives.
-    tx.sealed.change = seal_change(&wallet.key, 0, &rcm[1], &tx.outputs[1].rho);
-    println!("{name} mints {MINT} on machine {}", machine.index);
-    prove_and_hand_over(&machine, &mut wallet, &tx, format!("{name}'s mint of {MINT}"), json!({ "kind": "mint" }));
+    let rcm = random_word();
+    let named = inner(&shielded::address(&wallet.key), &rcm);
+    wallet.deposits.push(rcm);
+    wallet.save();
+    let mut calldata = keccak256::hash(b"post(bytes,bytes)")[..4].to_vec();
+    for n in [64u64, 128, 32] {
+        let mut word = [0u8; 32];
+        word[24..].copy_from_slice(&n.to_be_bytes());
+        calldata.extend(word);
+    }
+    calldata.extend(named);
+    calldata.extend([0u8; 32]);
+    println!("{name} deposits {amount} wei: its owner stays hidden behind the inner commitment {}", short(&named));
+    println!("send {amount} wei to the machine's vault with this calldata:");
+    println!("0x{}", hex(&calldata));
 }
 
-fn send(from: &str, to: &str, amount: u32) {
-    let (payee, named) = recipient(to);
-    // A transaction just handed over enters the run at the operator's next seal, within seconds: a payment that
-    // needs its notes waits that long for them.
+/// The notes of `wallet` to spend for `amount`: up to two, the largest first, waiting a little for its own
+/// transactions to enter the run. Returns the wallet as reloaded, the machine, every note found, the notes to spend
+/// and what they hold.
+fn gather(from: &str, amount: u128) -> (Wallet, Machine, Vec<Found>, Vec<Found>, u128) {
     let waited = Instant::now();
-    let (mut sender, machine, found, spendable, held) = loop {
+    loop {
         let mut sender = Wallet::load(from);
         let machine = rebuild();
         for line in sender.reckon(&machine) {
             println!("{line}");
         }
-        // The notes to spend: up to two, the largest first.
         let found = sender.scan(&machine);
         let mut spendable: Vec<Found> = found
             .iter()
@@ -513,53 +580,86 @@ fn send(from: &str, to: &str, amount: u32) {
             .collect();
         spendable.sort_by_key(|f| std::cmp::Reverse(f.note.value));
         spendable.truncate(2);
-        let held: u64 = spendable.iter().map(|f| u64::from(f.note.value)).sum();
+        let held: u128 = spendable.iter().map(|f| f.note.value).sum();
         let entering = sender.pending.iter().any(|p| !machine.holds(&p.id) && !stale(&machine, p));
-        if held >= u64::from(amount) || !entering || waited.elapsed() > std::time::Duration::from_secs(20) {
-            break (sender, machine, found, spendable, held);
+        if held >= amount || !entering || waited.elapsed() > std::time::Duration::from_secs(20) {
+            if held < amount {
+                let spending =
+                    found.iter().filter(|f| matches!(sender.standing(&machine, &f.note), Standing::Spending)).count();
+                let mut why = format!("{from}'s two largest spendable notes hold {held}, short of {amount}");
+                if spending > 0 {
+                    why += &format!("; {spending} of its notes are being spent by transactions not yet taken in");
+                }
+                if !sender.pending.is_empty() {
+                    why += "; the notes its transactions make appear once they enter the run";
+                }
+                fail(why);
+            }
+            return (sender, machine, found, spendable, held);
         }
         if waited.elapsed() < std::time::Duration::from_millis(100) {
             println!("waiting for {from}'s transactions to enter the run ...");
         }
         std::thread::sleep(std::time::Duration::from_millis(1000));
-    };
-    if held < u64::from(amount) {
-        let spending =
-            found.iter().filter(|f| matches!(sender.standing(&machine, &f.note), Standing::Spending)).count();
-        let mut why = format!("{from}'s two largest spendable notes hold {held}, short of {amount}");
-        if spending > 0 {
-            why += &format!("; {spending} of its notes are being spent by transactions not yet taken in");
-        }
-        if !sender.pending.is_empty() {
-            why += "; the notes its transactions make appear once they enter the run";
-        }
-        fail(why);
     }
-    // Anchored to the settled root if the notes are under it: every operator has that root, whatever order its
-    // run took since. Otherwise to the run's tip.
+}
+
+/// The spends of `spendable`, anchored to the settled root if the notes are under it (every operator has that
+/// root, whatever order its run took since), otherwise to the run's tip: the anchor and the two spends.
+fn spends(machine: &Machine, wallet: &Wallet, spendable: &[Found]) -> (Word, [Spend; 2]) {
     let settled = &machine.settled_ledger;
     let base = if spendable.iter().all(|f| u64::from(f.slot) < settled.count) { settled } else { &machine.ledger };
     let spend = |k: usize| match spendable.get(k) {
-        Some(f) => Spend::at(f.note, sender.key, f.slot, &base.commitments),
-        None => Spend::dummy(sender.key, random_word()),
+        Some(f) => Spend::at(f.note, wallet.key, f.slot, &base.commitments),
+        None => Spend::dummy(wallet.key, random_word()),
     };
+    (base.root(), [spend(0), spend(1)])
+}
+
+fn withdraw(name: &str, amount: u128, to: &str) {
+    let account: [u8; 20] =
+        unhex(to).ok().and_then(|bytes| bytes.try_into().ok()).unwrap_or_else(|| fail("an L1 account is 20 bytes"));
+    let (mut wallet, machine, _, spendable, held) = gather(name, amount);
+    let (anchor, spends) = spends(&machine, &wallet, &spendable);
+    let me = Recipient::of(&wallet.key);
+    let change = held - amount;
+    let rcm = [random_word(), random_word()];
+    let mut tx = Transaction::paying(
+        anchor,
+        spends,
+        [Output { owner: me.owner, value: change, rcm: rcm[0] }, Output { owner: me.owner, value: 0, rcm: rcm[1] }],
+        &account,
+        amount,
+        shielded::Sealed { note: seal_to(&me, change, &rcm[0]), change: [0; shielded::CHANGE_CIPHERTEXT] },
+    );
+    tx.sealed.change = seal_change(&wallet.key, 0, &rcm[1], &tx.outputs[1].rho);
+    println!("{name} pays {amount} wei out to 0x{} from machine {}, {change} back", hex(&account), machine.index);
+    let remake = json!({ "kind": "withdraw", "to": hex(&account), "amount": amount.to_string() });
+    prove_and_hand_over(&machine, &mut wallet, &tx, format!("{name}'s withdrawal of {amount}"), remake);
+}
+
+fn send(from: &str, to: &str, amount: u128) {
+    let (payee, named) = recipient(to);
+    // A transaction just handed over enters the run at the operator's next seal, within seconds: a payment that
+    // needs its notes waits that long for them.
+    let (mut sender, machine, _, spendable, held) = gather(from, amount);
+    let (anchor, spends) = spends(&machine, &sender, &spendable);
     let me = Recipient::of(&sender.key);
-    let change = (held - u64::from(amount)) as u32;
+    let change = held - amount;
     let rcm = [random_word(), random_word()];
     let mut tx = Transaction::new(
-        base.root(),
-        [spend(0), spend(1)],
+        anchor,
+        spends,
         [
             Output { owner: payee.owner, value: amount, rcm: rcm[0] },
             Output { owner: me.owner, value: change, rcm: rcm[1] },
         ],
-        false,
         shielded::Sealed { note: seal_to(&payee, amount, &rcm[0]), change: [0; shielded::CHANGE_CIPHERTEXT] },
     );
     // The change is sealed under its `rho`, which the transaction derives.
     tx.sealed.change = seal_change(&sender.key, change, &rcm[1], &tx.outputs[1].rho);
     println!("{from} pays {amount} to {named} on machine {}, {change} back as change", machine.index);
-    let remake = json!({ "kind": "send", "to": payee.text(), "amount": amount });
+    let remake = json!({ "kind": "send", "to": payee.text(), "amount": amount.to_string() });
     prove_and_hand_over(&machine, &mut sender, &tx, format!("{from}'s payment of {amount} to {named}"), remake);
 }
 
@@ -572,11 +672,11 @@ fn balance(name: &str) {
     for line in said {
         println!("  {line}");
     }
-    let mut spendable = 0u64;
+    let mut spendable = 0u128;
     for found in wallet.scan(&machine).iter().filter(|f| f.note.value > 0) {
         let line = match wallet.standing(&machine, &found.note) {
             Standing::Spendable => {
-                spendable += u64::from(found.note.value);
+                spendable += found.note.value;
                 let landed = if u64::from(found.slot) < machine.settled_ledger.count {
                     "settled on the chain"
                 } else {
@@ -587,7 +687,7 @@ fn balance(name: &str) {
             Standing::Spent => "spent".to_string(),
             Standing::Spending => "being spent: its transaction waits to enter the run".to_string(),
         };
-        println!("  {:>6}  {line}", found.note.value);
+        println!("  {:>24}  {line}", found.note.value);
     }
     for pending in &wallet.pending {
         if machine.holds(&pending.id) {
@@ -612,9 +712,10 @@ fn resubmit(name: &str) {
     wallet.save();
     for pending in &remade {
         println!("{}: anchored to a root the run no longer has, made again", pending.what);
-        match (pending.remake["kind"].as_str(), pending.remake["to"].as_str(), pending.remake["amount"].as_u64()) {
-            (Some("mint"), _, _) => mint(name),
-            (Some("send"), Some(to), Some(amount)) => send(name, to, amount as u32),
+        let amount = pending.remake["amount"].as_str().and_then(|text| text.parse::<u128>().ok());
+        match (pending.remake["kind"].as_str(), pending.remake["to"].as_str(), amount) {
+            (Some("send"), Some(to), Some(amount)) => send(name, to, amount),
+            (Some("withdraw"), Some(to), Some(amount)) => withdraw(name, amount, to),
             _ => println!("  this wallet does not know how to make it again: its notes are spendable again"),
         }
     }
@@ -638,10 +739,11 @@ fn status() {
     println!("machine {} at {}, rebuilt from its state and checked against it", machine.index, machine.operator);
     println!("  {} messages in its run ({} settled), {} in its pool", machine.run.len(), machine.settled, machine.pool);
     println!(
-        "  {} notes made, {} spent, supply {}, {} roots to anchor to",
+        "  {} commitment slots taken, {} notes spent, {} wei held, {} exits, {} roots to anchor to",
         ledger.count,
-        ledger.nullifiers.leaves.len() - 1,
-        ledger.supply,
+        ledger.nullifiers.spent(),
+        u128::from_be_bytes(ledger.held()[16..].try_into().unwrap()),
+        ledger.standard.outbox.exits(),
         ledger.anchors.len()
     );
     println!("  configuration {}, anchor now {}", short(&ledger.config()), short(&ledger.root()));
@@ -653,14 +755,17 @@ fn main() {
     match args[..] {
         ["key", name] => key(name),
         ["address", name] => address(name),
-        ["mint", name] => mint(name),
-        ["send", from, to, amount] => send(from, to, amount.parse().unwrap_or_else(|_| fail("an amount is a number"))),
+        ["deposit", name, amount] => deposit(name, amount.parse().unwrap_or_else(|_| fail("an amount is wei below 2^128"))),
+        ["send", from, to, amount] => send(from, to, amount.parse().unwrap_or_else(|_| fail("an amount is wei below 2^128"))),
+        ["withdraw", name, amount, to] => {
+            withdraw(name, amount.parse().unwrap_or_else(|_| fail("an amount is wei below 2^128")), to)
+        }
         ["balance", name] => balance(name),
         ["resubmit", name] => resubmit(name),
         ["status"] => status(),
         _ => {
             eprintln!(
-                "usage: shieldedwallet key|address|mint|balance|resubmit <name> | send <from> <to> <amount> | status"
+                "usage: shieldedwallet key|address|balance|resubmit <name> | deposit <name> <wei> | send <from> <to> <wei> | withdraw <name> <wei> <to> | status"
             );
             eprintln!(
                 "       SHIELDED_OPERATOR (comma-separated; default http://127.0.0.1:18550), SHIELDED_MACHINE, SHIELDED_WALLETS"

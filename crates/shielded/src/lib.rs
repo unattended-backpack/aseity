@@ -8,11 +8,14 @@
 //!
 //! # Keys and notes
 //!
-//! A spending key is 32 secret bytes; its address is `keccak256(key | "shld/key")`. A note is an address, a value
-//! below 2^32, 32 bytes `rho` that make its nullifier unique, and 32 bytes `rcm` its maker chooses at random, which
-//! hide what the commitment commits to. Its commitment is `keccak256(address | value | rho | rcm | "shld/not")` and
-//! its nullifier `keccak256(key | rho | "shld/nul")`, which only the key's holder can compute. Numbers and tags are
-//! cells: sixteen bytes, little-endian.
+//! A spending key is 32 secret bytes; its address is `keccak256(key | "shld/key")`. A note is an address, a value in
+//! wei below 2^128, 32 bytes `rho` that make its nullifier unique, and 32 bytes `rcm` its maker chooses at random,
+//! which hide what the commitment commits to. The note's inner commitment is `keccak256(address | rcm | "shld/inr")`,
+//! its commitment `keccak256(inner | value | rho | "shld/not")` and its nullifier `keccak256(key | rho | "shld/nul")`,
+//! which only the key's holder can compute. A tag or a count is a cell: sixteen bytes, little-endian. A value is the
+//! cell the machine standard (`aseity`) hands over: the low sixteen bytes of the `uint256` word, big-endian
+//! ([`value_cell`]). The inner commitment is what a deposit names: it hides the owner, and the value and `rho` the
+//! machine supplies.
 //!
 //! A note's `rho` is no one's choice: the transaction that makes it derives it from the nullifiers it publishes,
 //! `keccak256(nullifier 0 | nullifier 1 | index | "shld/rho")` ([`output_rho`]). Nullifiers are never applied twice,
@@ -33,32 +36,34 @@
 //!
 //! # State
 //!
-//! - The commitment tree: a tree of depth 32, whose leaf `i` is the `i`-th commitment made. `count` is how many have
-//!   been; a commitment is never removed.
+//! - The commitment tree: a tree of depth 32, whose leaf `i` is the `i`-th commitment made, or zero. `count` is how
+//!   many slots have been taken; a commitment is never removed.
 //! - The nullifier tree: an indexed tree of depth 32, the spent notes' nullifiers as a list sorted by value
-//!   ([`Ledger::nullifiers`]). Its leaf `0` is the list's head, the zero word; leaf `i` above it is the `i`-th
-//!   nullifier written. A leaf is `keccak256(value | next | "shld/nfl")`, where `next` is the least value in the
-//!   list above `value`, or zero if there is none; a slot not yet written is zero. A nullifier is ordered as the
-//!   number its first sixteen bytes are (little-endian), then the number its last sixteen are.
-//! - `supply`, the coins minted so far.
-//! - The inbox's accumulator over every message the machine has consumed.
-//! - The history: a tree of depth 32 whose leaf `i` is the commitment tree's root after the `i`-th transaction, leaf
-//!   `0` the empty tree's root. Every transaction adds two commitments and one root, so the history holds
+//!   ([`Ledger::nullifiers`]). Its leaf `0` is the list's head, the zero word; a transaction at `count` writes its two
+//!   nullifiers into slots `count + 1` and `count + 2`. A leaf is `keccak256(value | next | "shld/nfl")`, where
+//!   `next` is the least value in the list above `value`, or zero if there is none; a slot not yet written is zero. A
+//!   nullifier is ordered as the number its first sixteen bytes are (little-endian), then the number its last sixteen
+//!   are.
+//! - The history: a tree of depth 32 whose leaf `i` is the commitment tree's root after the `i`-th transaction or
+//!   deposit, leaf `0` the empty tree's root. Each takes two commitment slots and adds one root, so the history holds
 //!   `count / 2 + 1` roots.
 //!
-//! The configuration is the hash of all of them ([`Ledger::config`]).
+//! The kind's word is the hash of the two trees' roots, `count` and the history's root ([`Ledger::app`]); the
+//! configuration is the standard's envelope around it ([`Ledger::config`]), with the inbox, the wei held and the
+//! outbox of the standard's ledger ([`Ledger::standard`]). The wei held is the sum of the notes' values: deposits
+//! make notes of the wei they bring, and only an exit pays wei out.
 //!
 //! # Transactions
 //!
 //! A transaction spends two notes and makes two. It names an anchor, any root the commitment tree has had, and each spent
 //! note is in the tree under that root or has value zero (a dummy, which proves nothing about the tree). The values
-//! balance: the two spent and [`MINT`] if the transaction mints, against the two made. A mint raises `supply` by
-//! [`MINT`], so mints are public; everything else a transaction knows is not.
+//! balance: the two spent against the two made and the value it pays out, to an L1 account it names (none, if zero).
+//! What it pays out is public; everything else a transaction knows is not.
 //!
-//! A transaction publishes its anchor, its two nullifiers, its two commitments and whether it mints ([`Published`]).
-//! Its proof makes one claim: the hash of the machine's domain and the published data ([`Published::claim`]). The
-//! proof depends on no state but the anchor, so it is made once and stays good while its notes are unspent:
-//! transactions need not wait on one another, and none expires.
+//! A transaction publishes its anchor, its two nullifiers, its two commitments, and the account and value it pays out
+//! ([`Published`]). Its proof makes one claim: the hash of the machine's domain and the published data
+//! ([`Published::claim`]). The proof depends on no state but the anchor, so it is made once and stays good while its
+//! notes are unspent: transactions need not wait on one another, and none expires.
 //!
 //! # Messages
 //!
@@ -67,27 +72,29 @@
 //! - A witnessed message whose first stream is a transaction's published data ([`Published::message`]), and whose
 //!   witness, kept off chain, is the transaction's proof, is applied ([`Ledger::apply`]): its anchor must be in the
 //!   history (and its first cell not zero, which no root's is but with odds of 2^-128), its nullifiers absent from
-//!   the list and apart, the trees must have room and the supply stay below 2^32. A leaf that
+//!   the list and apart, the trees must have room, and what it pays out must go into the outbox. A leaf that
 //!   consumes it names its claim, and the hub settles that leaf only beside a proof of the claim. A witnessed
 //!   message that fails any of this, or whose proof is not to be had, cannot be consumed at all: an operator leaves
 //!   it out, as the hub lets it leave out any message that was not queued on L1.
-//! - A whole message, whatever its bytes, changes nothing but the accumulator ([`Ledger::pass`]). Every message
-//!   queued on L1 is whole, so none can stop the machine; a shielded transaction never travels that way. A leaf
-//!   passing a message proves it whole by opening its commitment: the second half is a stream's digest, never the
-//!   witnessed message's (the tag, then a zero cell), so no transaction's message can be passed.
+//! - A queued message that brings wei is a deposit if its first stream is 32 bytes, an inner commitment: the machine
+//!   makes the note of that inner commitment, of the wei it brought, with the `rho` of the inbox's accumulator before
+//!   it on this machine ([`deposit_rho`]), in the next two slots (the second left empty), and the history takes the
+//!   new root. The note's owner is hidden; its value is public, as every deposit's is on L1. Any other message that
+//!   brings wei, a value of 2^128 or more, or a deposit the trees have no room for, is paid back to its account.
+//! - Any other message, whatever its bytes, changes nothing but the inbox ([`Ledger::take`]). No message posted on L1
+//!   can stop the machine; a shielded transaction never travels that way.
 //!
 //! The leaf has no choice to make: what it consumes, it consumes the one way. What an operator does choose is what
 //! to consume, as for every machine of the hub.
 
-use coins::{accumulate, cell, hash, witnessed_commitment};
+use aseity::{Entry, Hints};
+use coins::{cell, hash, witnessed_commitment};
 use std::collections::BTreeMap;
 
 pub use coins::{Word, ZERO};
 
 /// The depth of the commitment tree.
 pub const DEPTH: usize = 32;
-/// What a mint makes.
-pub const MINT: u32 = 100;
 /// The slots of the commitment tree, of the nullifier tree and of the history.
 pub const CAPACITY: u64 = 1 << DEPTH;
 /// The tags: an address's preimage, a note's, a nullifier's, a nullifier leaf's, a configuration's and a claim's end
@@ -99,6 +106,10 @@ pub const TAG_NF_LEAF: u64 = u64::from_le_bytes(*b"shld/nfl");
 pub const TAG_CONFIG: u64 = u64::from_le_bytes(*b"shld/cfg");
 pub const TAG_CLAIM: u64 = u64::from_le_bytes(*b"shld/clm");
 pub const TAG_RHO: u64 = u64::from_le_bytes(*b"shld/rho");
+pub const TAG_INNER: u64 = u64::from_le_bytes(*b"shld/inr");
+pub const TAG_DEPOSIT: u64 = u64::from_le_bytes(*b"shld/dep");
+/// The bytes of a deposit's first stream: the inner commitment of the note it makes.
+pub const DEPOSIT_BYTES: usize = 32;
 
 /// The bytes of a note's ciphertext: an ML-KEM-768 encapsulation (1088 bytes), then the note's value as a cell and
 /// its `rcm`, encrypted (48 bytes), then a tag (16 bytes).
@@ -133,24 +144,43 @@ pub fn address(key: &SpendingKey) -> Address {
     hash_cells(&[key, &cell(TAG_KEY)])
 }
 
-/// A note: `value` coins for `owner`.
+/// A value as a cell: the low sixteen bytes of its `uint256` word, big-endian.
+pub fn value_cell(value: u128) -> [u8; 16] {
+    value.to_be_bytes()
+}
+
+/// The inner commitment of a note of `owner` hidden by `rcm`: what a deposit names.
+pub fn inner(owner: &Address, rcm: &Word) -> Word {
+    hash_cells(&[owner, rcm, &cell(TAG_INNER)])
+}
+
+/// The commitment of a note whose inner commitment is `inner`.
+pub fn note_commitment(inner: &Word, value: u128, rho: &Word) -> Word {
+    hash_cells(&[inner, &value_cell(value), rho, &cell(TAG_NOTE)])
+}
+
+/// The `rho` of the note a deposit makes on the machine of `domain`, where the inbox's accumulator before it is
+/// `accumulator`: unique on the machine, as accumulators are, and on no other machine, as domains are.
+pub fn deposit_rho(domain: &Word, accumulator: &Word) -> Word {
+    hash_cells(&[domain, accumulator, &cell(TAG_DEPOSIT)])
+}
+
+/// A note: `value` wei for `owner`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Note {
     pub owner: Address,
-    pub value: u32,
+    pub value: u128,
     pub rho: Word,
     pub rcm: Word,
 }
 
 impl Note {
+    pub fn inner(&self) -> Word {
+        inner(&self.owner, &self.rcm)
+    }
+
     pub fn commitment(&self) -> Word {
-        hash_cells(&[
-            &self.owner,
-            &cell(self.value.into()),
-            &self.rho,
-            &self.rcm,
-            &cell(TAG_NOTE),
-        ])
+        note_commitment(&self.inner(), self.value, &self.rho)
     }
 
     /// The note's nullifier, which only `key`'s holder can compute.
@@ -206,7 +236,8 @@ pub struct Insertion {
 #[derive(Clone)]
 pub struct NullifierTree {
     pub tree: Tree,
-    pub leaves: Vec<NullifierLeaf>,
+    /// The leaves written, by slot.
+    pub leaves: BTreeMap<u32, NullifierLeaf>,
     /// The slot of each value in the list, by order.
     by_order: BTreeMap<(u128, u128), u32>,
 }
@@ -221,7 +252,7 @@ impl Default for NullifierTree {
         tree.set(0, head.hash());
         Self {
             tree,
-            leaves: vec![head],
+            leaves: BTreeMap::from([(0, head)]),
             by_order: BTreeMap::from([(order(&ZERO), 0)]),
         }
     }
@@ -246,23 +277,27 @@ impl NullifierTree {
             .map_or(0, |(_, slot)| *slot)
     }
 
-    /// Write `nullifier`, which must not be in the list, and return what the write read.
-    pub fn insert(&mut self, nullifier: &Word) -> Insertion {
+    /// The nullifiers written.
+    pub fn spent(&self) -> usize {
+        self.leaves.len() - 1
+    }
+
+    /// Write `nullifier`, which must not be in the list, into the empty `slot`, and return what the write read.
+    pub fn insert(&mut self, nullifier: &Word, slot: u32) -> Insertion {
         assert!(!self.contains(nullifier), "a nullifier is written once");
+        assert!(!self.leaves.contains_key(&slot), "a slot is written once");
         let low_slot = self.low(nullifier);
-        let low = self.leaves[low_slot as usize];
+        let low = self.leaves[&low_slot];
         let low_path = self.tree.path(low_slot);
-        let slot = self.leaves.len() as u32;
-        self.leaves[low_slot as usize].next = *nullifier;
-        self.tree
-            .set(low_slot, self.leaves[low_slot as usize].hash());
+        self.leaves.get_mut(&low_slot).unwrap().next = *nullifier;
+        self.tree.set(low_slot, self.leaves[&low_slot].hash());
         let path = self.tree.path(slot);
         let leaf = NullifierLeaf {
             value: *nullifier,
             next: low.next,
         };
         self.tree.set(slot, leaf.hash());
-        self.leaves.push(leaf);
+        self.leaves.insert(slot, leaf);
         self.by_order.insert(order(nullifier), slot);
         Insertion {
             low,
@@ -280,30 +315,33 @@ pub struct Published {
     pub anchor: Word,
     pub nullifiers: [Word; 2],
     pub commitments: [Word; 2],
-    pub mint: bool,
+    /// The L1 account it pays out to, as a word, and the wei it pays: none if zero.
+    pub to: Word,
+    pub value: u128,
     /// The notes made, each encrypted to its owner.
     pub sealed: Sealed,
 }
 
-/// Where a transaction's message holds the note ciphertexts: after the anchor, two nullifiers, two commitments and
-/// a cell for the mint.
-pub const CIPHERTEXTS_AT: usize = 176;
+/// Where a transaction's message holds the note ciphertexts: after the anchor, two nullifiers, two commitments, the
+/// account it pays out to and the value's cell.
+pub const CIPHERTEXTS_AT: usize = 208;
 /// The bytes of a transaction's message.
 pub const MESSAGE_BYTES: usize = CIPHERTEXTS_AT + NOTE_CIPHERTEXT + CHANGE_CIPHERTEXT;
 
 impl Published {
     /// The first stream of the witnessed message a transaction travels as: the anchor, the nullifiers, the
-    /// commitments, a cell that is one for a mint, then the note's ciphertext and the change's.
+    /// commitments, the account paid and the value's cell, then the note's ciphertext and the change's.
     pub fn message(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(MESSAGE_BYTES);
         for word in [&self.anchor]
             .into_iter()
             .chain(&self.nullifiers)
             .chain(&self.commitments)
+            .chain([&self.to])
         {
             bytes.extend_from_slice(word);
         }
-        bytes.extend_from_slice(&cell(self.mint.into()));
+        bytes.extend_from_slice(&value_cell(self.value));
         bytes.extend_from_slice(&self.sealed.note);
         bytes.extend_from_slice(&self.sealed.change);
         bytes
@@ -311,10 +349,7 @@ impl Published {
 
     /// What a witnessed message's first stream publishes, if it is a transaction's.
     pub fn from_message(first: &[u8]) -> Option<Self> {
-        if first.len() != MESSAGE_BYTES
-            || first[160] > 1
-            || first[161..CIPHERTEXTS_AT].iter().any(|b| *b != 0)
-        {
+        if first.len() != MESSAGE_BYTES {
             return None;
         }
         let word = |i: usize| -> Word { first[32 * i..32 * i + 32].try_into().unwrap() };
@@ -323,7 +358,8 @@ impl Published {
             anchor: word(0),
             nullifiers: [word(1), word(2)],
             commitments: [word(3), word(4)],
-            mint: first[160] == 1,
+            to: word(5),
+            value: u128::from_be_bytes(first[192..208].try_into().unwrap()),
             sealed: Sealed {
                 note: first[CIPHERTEXTS_AT..change_at].try_into().unwrap(),
                 change: first[change_at..].try_into().unwrap(),
@@ -355,8 +391,19 @@ pub enum Refusal {
     Twice,
     /// The trees have no room for two more.
     Full,
-    /// The supply would pass 2^32.
-    Supply,
+    /// What it pays out cannot go into the outbox: the outbox is full, or the machine holds less.
+    Exit,
+}
+
+/// What a message that is not witnessed did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Taken {
+    /// It brought wei and made the note of this commitment, in this slot.
+    Deposited { commitment: Word, slot: u32 },
+    /// It brought wei and was paid back, at this exit; or, the outbox full, the wei stays held.
+    Refunded { exit: Option<u64> },
+    /// It brought nothing, and changed nothing but the inbox.
+    Passed,
 }
 
 /// The machine's state.
@@ -365,13 +412,12 @@ pub struct Ledger {
     pub commitments: Tree,
     pub count: u64,
     pub nullifiers: NullifierTree,
-    pub supply: u64,
-    /// The inbox's accumulator over the messages consumed.
-    pub inbox: Word,
-    /// Every root the commitment tree has had, leaf `i` its root after the `i`-th transaction.
+    /// Every root the commitment tree has had, leaf `i` its root after the `i`-th transaction or deposit.
     pub history: Tree,
     /// The slot of each root in the history.
     pub anchors: BTreeMap<Word, u32>,
+    /// The standard's part: the inbox, the wei held and the outbox.
+    pub standard: aseity::Ledger,
 }
 
 impl Default for Ledger {
@@ -384,10 +430,9 @@ impl Default for Ledger {
             commitments,
             count: 0,
             nullifiers: NullifierTree::default(),
-            supply: 0,
-            inbox: ZERO,
             history,
             anchors,
+            standard: aseity::Ledger::default(),
         }
     }
 }
@@ -398,22 +443,41 @@ impl Ledger {
         self.commitments.root()
     }
 
-    /// The configuration's hash: the two trees' roots, `count`, `supply`, the inbox's accumulator and the history's
-    /// root.
-    pub fn config(&self) -> Word {
+    /// The kind's word: the commitment tree's root, `count`, the nullifier tree's root and the history's root.
+    pub fn app(&self) -> Word {
         let (cm, nf) = (self.commitments.root(), self.nullifiers.root());
-        keccak256::hash(
-            &[
-                &cm[..],
-                &cell(self.count),
-                &nf,
-                &cell(self.supply),
-                &self.inbox,
-                &self.history.root(),
-                &cell(TAG_CONFIG),
-            ]
-            .concat(),
-        )
+        hash_cells(&[&cm, &cell(self.count), &nf, &self.history.root(), &cell(TAG_CONFIG)])
+    }
+
+    /// The configuration's hash: the standard's envelope around the kind's word.
+    pub fn config(&self) -> Word {
+        self.standard.configuration(&self.app())
+    }
+
+    /// The inbox's accumulator over the messages consumed.
+    pub fn inbox(&self) -> Word {
+        self.standard.inbox
+    }
+
+    /// The wei the machine holds: the sum of its notes' values.
+    pub fn held(&self) -> Word {
+        self.standard.held
+    }
+
+    /// Whether the trees have room for two more slots.
+    fn room(&self) -> bool {
+        self.count + 2 < CAPACITY
+    }
+
+    /// Take two commitment slots, the first for `commitment`, and add the new root to the history.
+    fn make(&mut self, commitments: [Word; 2]) {
+        for cm in commitments {
+            self.commitments.set(self.count as u32, cm);
+            self.count += 1;
+        }
+        let at = (self.count / 2) as u32;
+        self.history.set(at, self.commitments.root());
+        self.anchors.entry(self.commitments.root()).or_insert(at);
     }
 
     /// Whether `published` would apply, and why not.
@@ -432,11 +496,14 @@ impl Ledger {
             return Err(Refusal::Spent);
         }
         // The nullifier tree's two new slots are count + 1 and count + 2.
-        if self.count + 2 >= CAPACITY {
+        if !self.room() {
             return Err(Refusal::Full);
         }
-        if self.supply + if published.mint { u64::from(MINT) } else { 0 } >= 1 << 32 {
-            return Err(Refusal::Supply);
+        if published.value != 0
+            && (self.standard.outbox.exits() >= aseity::MAX_EXITS
+                || aseity::sub(&self.standard.held, &aseity::number(published.value)).is_none())
+        {
+            return Err(Refusal::Exit);
         }
         Ok(())
     }
@@ -444,32 +511,54 @@ impl Ledger {
     /// Consume a transaction's witnessed message: apply what it published. Changes nothing if it is refused, and a
     /// refused message is one no leaf can consume.
     pub fn apply(&mut self, published: &Published) -> Result<(), Refusal> {
+        self.apply_hinted(published, &mut Hints::default())
+    }
+
+    /// [`Ledger::apply`], telling `hints` what the standard's guest functions are told.
+    pub fn apply_hinted(&mut self, published: &Published, hints: &mut Hints) -> Result<(), Refusal> {
         self.check(published)?;
-        for nf in &published.nullifiers {
-            self.nullifiers.insert(nf);
+        self.standard.take(&Entry::Witnessed, &coins::flat(&published.message()), &ZERO, hints);
+        for (i, nf) in published.nullifiers.iter().enumerate() {
+            self.nullifiers.insert(nf, (self.count + 1 + i as u64) as u32);
         }
-        for cm in published.commitments {
-            self.commitments.set(self.count as u32, cm);
-            self.count += 1;
-        }
-        if published.mint {
-            self.supply += u64::from(MINT);
-        }
-        let at = (self.count / 2) as u32;
-        self.history.set(at, self.commitments.root());
-        self.anchors.entry(self.commitments.root()).or_insert(at);
-        self.inbox = hash(&self.inbox, &published.commitment());
+        self.make(published.commitments);
+        let made = self.standard.exit(published.value != 0, &published.to, &aseity::number(published.value), hints);
+        assert_eq!(made, published.value != 0, "a transaction that applies pays out what it says");
         Ok(())
     }
 
-    /// Consume a whole message, which changes nothing but the accumulator.
-    pub fn pass(&mut self, first: &[u8], second: &[u8]) {
-        self.inbox = accumulate(&self.inbox, first, second);
+    /// Consume a message that is not witnessed, queued from L1 or staged whole, on the machine of `domain`.
+    pub fn take(&mut self, domain: &Word, entry: Entry, first: &[u8], second: &[u8]) -> Taken {
+        self.take_hinted(domain, entry, first, second, &mut Hints::default())
     }
 
-    /// Consume a whole message known by its commitment alone, as [`Ledger::pass`] does.
-    pub fn pass_committed(&mut self, commitment: &Word) {
-        self.inbox = hash(&self.inbox, commitment);
+    /// [`Ledger::take`], telling `hints` what the standard's guest functions are told.
+    pub fn take_hinted(&mut self, domain: &Word, entry: Entry, first: &[u8], second: &[u8], hints: &mut Hints) -> Taken {
+        let commitment = entry.commitment(&coins::flat(first), &coins::flat(second));
+        let inner = (first.len() == DEPOSIT_BYTES).then(|| first.try_into().unwrap());
+        self.take_known(domain, entry, &commitment, inner, hints)
+    }
+
+    /// [`Ledger::take`] of a message known by its commitment, and by its first stream only if that is 32 bytes (an
+    /// inner commitment): what a reader of a run whose long streams are cut short replays.
+    pub fn take_known(&mut self, domain: &Word, entry: Entry, commitment: &Word, inner: Option<&Word>, hints: &mut Hints) -> Taken {
+        assert!(entry != Entry::Witnessed, "a witnessed message is applied");
+        let accumulator = self.standard.inbox;
+        let taken = self.standard.take_committed(&entry, commitment, hints);
+        if !taken.paid {
+            return Taken::Passed;
+        }
+        let small = taken.value[..16] == [0; 16];
+        if let Some(inner) = inner.filter(|_| small && self.room()) {
+            let value = u128::from_be_bytes(taken.value[16..].try_into().unwrap());
+            let commitment = note_commitment(inner, value, &deposit_rho(domain, &accumulator));
+            let slot = self.count as u32;
+            self.make([commitment, ZERO]);
+            return Taken::Deposited { commitment, slot };
+        }
+        let exit = self.standard.outbox.exits();
+        let made = self.standard.exit(true, &taken.origin, &taken.value, hints);
+        Taken::Refunded { exit: made.then_some(exit) }
     }
 }
 
@@ -514,7 +603,7 @@ impl Spend {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Output {
     pub owner: Address,
-    pub value: u32,
+    pub value: u128,
     pub rcm: Word,
 }
 
@@ -524,7 +613,9 @@ pub struct Transaction {
     pub anchor: Word,
     pub spends: [Spend; 2],
     pub outputs: [Note; 2],
-    pub mint: bool,
+    /// The L1 account it pays out to, as a word, and the wei it pays: none if zero.
+    pub to: Word,
+    pub value: u128,
     pub sealed: Sealed,
 }
 
@@ -555,14 +646,14 @@ pub fn climb(leaf: &Word, slot: u32, path: &[Word; DEPTH]) -> Word {
 }
 
 impl Transaction {
-    /// The transaction spending `spends` and making `outputs`, each note made with the `rho` it derives.
-    pub fn new(
-        anchor: Word,
-        spends: [Spend; 2],
-        outputs: [Output; 2],
-        mint: bool,
-        sealed: Sealed,
-    ) -> Self {
+    /// The transaction spending `spends` and making `outputs`, each note made with the `rho` it derives, and paying
+    /// nothing out.
+    pub fn new(anchor: Word, spends: [Spend; 2], outputs: [Output; 2], sealed: Sealed) -> Self {
+        Self::paying(anchor, spends, outputs, &[0; 20], 0, sealed)
+    }
+
+    /// The same, paying `value` wei out to the L1 account `to`.
+    pub fn paying(anchor: Word, spends: [Spend; 2], outputs: [Output; 2], to: &[u8; 20], value: u128, sealed: Sealed) -> Self {
         let nullifiers = spends.map(|s| s.note.nullifier(&s.key));
         let mut index = 0;
         let outputs = outputs.map(|o| {
@@ -574,11 +665,13 @@ impl Transaction {
                 rcm: o.rcm,
             }
         });
+        let to = if value == 0 { ZERO } else { aseity::address(to) };
         Self {
             anchor,
             spends,
             outputs,
-            mint,
+            to,
+            value,
             sealed,
         }
     }
@@ -594,7 +687,8 @@ impl Transaction {
             anchor: self.anchor,
             nullifiers: self.nullifiers(),
             commitments: self.outputs.map(|n| n.commitment()),
-            mint: self.mint,
+            to: self.to,
+            value: self.value,
             sealed: self.sealed,
         }
     }
@@ -610,10 +704,10 @@ impl Transaction {
                 return Err(Invalid::NotInTree);
             }
         }
-        let value = |n: &Note| u64::from(n.value);
-        let mint = if self.mint { u64::from(MINT) } else { 0 };
-        let spent: u64 = self.spends.iter().map(|s| value(&s.note)).sum::<u64>() + mint;
-        if spent != self.outputs.iter().map(value).sum::<u64>() {
+        // Over the integers: no sum of three values below 2^128 comes near 2^256.
+        let sum = |values: &[u128]| values.iter().fold(ZERO, |sum, v| aseity::add(&sum, &aseity::number(*v)));
+        let spent = sum(&[self.spends[0].note.value, self.spends[1].note.value]);
+        if spent != sum(&[self.outputs[0].value, self.outputs[1].value, self.value]) {
             return Err(Invalid::Unbalanced);
         }
         let nullifiers = self.nullifiers();
@@ -685,11 +779,13 @@ impl Tree {
 mod tests {
     use super::*;
 
+    const DOMAIN: Word = [0xd0; 32];
+
     fn word(n: u8) -> Word {
         [n; 32]
     }
 
-    fn output(key: &SpendingKey, value: u32, seed: u8) -> Output {
+    fn output(key: &SpendingKey, value: u128, seed: u8) -> Output {
         Output {
             owner: address(key),
             value,
@@ -704,37 +800,38 @@ mod tests {
         }
     }
 
-    /// A mint of [`MINT`] to `key`, anchored to the ledger's newest root.
-    fn mint(ledger: &Ledger, key: SpendingKey, seed: u8) -> Transaction {
+    fn queued(value: u128) -> Entry {
+        Entry::Queued { origin: aseity::address(&[0xee; 20]), value: aseity::number(value) }
+    }
+
+    /// A deposit of `value` wei to `key`, hidden by `rcm` of `seed`: the note it makes, and its slot.
+    fn deposit(ledger: &mut Ledger, key: SpendingKey, value: u128, seed: u8) -> (Note, u32) {
+        let rho = deposit_rho(&DOMAIN, &ledger.inbox());
+        let note = Note { owner: address(&key), value, rho, rcm: word(seed) };
+        let Taken::Deposited { commitment, slot } = ledger.take(&DOMAIN, queued(value), &note.inner(), b"") else {
+            panic!("a deposit makes a note")
+        };
+        assert_eq!(commitment, note.commitment());
+        (note, slot)
+    }
+
+    /// A transaction of two dummies and two notes of nothing, anchored to the ledger's newest root: one that changes
+    /// the trees and moves no value.
+    fn nothing(ledger: &Ledger, key: SpendingKey, seed: u8) -> Transaction {
         Transaction::new(
             ledger.root(),
-            [
-                Spend::dummy(key, word(seed + 100)),
-                Spend::dummy(key, word(seed + 101)),
-            ],
-            [output(&key, MINT, seed), output(&key, 0, seed + 1)],
-            true,
+            [Spend::dummy(key, word(seed.wrapping_add(100))), Spend::dummy(key, word(seed.wrapping_add(101)))],
+            [output(&key, 0, seed), output(&key, 0, seed + 1)],
             ciphertexts(seed),
         )
     }
 
     /// `from` sends all of `held`, in `slot`, to `to`, anchored to the ledger's newest root.
-    fn send(
-        ledger: &Ledger,
-        held: Note,
-        slot: u32,
-        from: SpendingKey,
-        to: SpendingKey,
-        seed: u8,
-    ) -> Transaction {
+    fn send(ledger: &Ledger, held: Note, slot: u32, from: SpendingKey, to: SpendingKey, seed: u8) -> Transaction {
         Transaction::new(
             ledger.root(),
-            [
-                Spend::at(held, from, slot, &ledger.commitments),
-                Spend::dummy(from, word(seed + 100)),
-            ],
+            [Spend::at(held, from, slot, &ledger.commitments), Spend::dummy(from, word(seed + 100))],
             [output(&to, held.value, seed), output(&from, 0, seed + 1)],
-            false,
             ciphertexts(seed),
         )
     }
@@ -743,45 +840,114 @@ mod tests {
     fn alice_to_bob_to_carol() {
         let (alice, bob, carol) = (word(1), word(2), word(3));
         let mut ledger = Ledger::default();
-        let minted = mint(&ledger, alice, 10);
-        minted.check().unwrap();
-        ledger.apply(&minted.published()).unwrap();
-        assert_eq!((ledger.count, ledger.supply), (2, u64::from(MINT)));
-        let to_bob = send(&ledger, minted.outputs[0], 0, alice, bob, 20);
+        let (note, slot) = deposit(&mut ledger, alice, 100, 10);
+        assert_eq!((slot, ledger.count, ledger.held()), (0, 2, aseity::number(100)));
+        let to_bob = send(&ledger, note, slot, alice, bob, 20);
         to_bob.check().unwrap();
         ledger.apply(&to_bob.published()).unwrap();
         let to_carol = send(&ledger, to_bob.outputs[0], 2, bob, carol, 30);
         to_carol.check().unwrap();
         ledger.apply(&to_carol.published()).unwrap();
-        assert_eq!(ledger.count, 6);
+        assert_eq!((ledger.count, ledger.nullifiers.spent()), (6, 4));
         // Bob's note again: its nullifier is in the tree.
         assert_eq!(ledger.check(&to_carol.published()), Err(Refusal::Spent));
         // Bob's key cannot spend Carol's note, and a note under no anchor spends nothing.
         let theft = Transaction {
-            spends: [
-                Spend::at(to_carol.outputs[0], bob, 4, &ledger.commitments),
-                Spend::dummy(bob, word(200)),
-            ],
+            spends: [Spend::at(to_carol.outputs[0], bob, 4, &ledger.commitments), Spend::dummy(bob, word(200))],
             ..send(&ledger, to_carol.outputs[0], 4, carol, bob, 40)
         };
         assert_eq!(theft.check(), Err(Invalid::NotOwner));
-        let forged = Note {
-            owner: address(&bob),
-            value: 50,
-            rho: word(50),
-            rcm: word(50),
-        };
+        let forged = Note { owner: address(&bob), value: 50, rho: word(50), rcm: word(50) };
         let fake = Transaction::new(
             ledger.root(),
-            [
-                Spend::at(forged, bob, 1, &ledger.commitments),
-                Spend::dummy(bob, word(201)),
-            ],
+            [Spend::at(forged, bob, 1, &ledger.commitments), Spend::dummy(bob, word(201))],
             [output(&bob, 50, 50), output(&bob, 0, 51)],
-            false,
             ciphertexts(50),
         );
         assert_eq!(fake.check(), Err(Invalid::NotInTree));
+    }
+
+    #[test]
+    fn deposits_come_in_and_payments_go_out() {
+        let (alice, bob) = (word(1), word(2));
+        let mut ledger = Ledger::default();
+        let (a, a_slot) = deposit(&mut ledger, alice, 70, 10);
+        let (b, b_slot) = deposit(&mut ledger, bob, 1 << 100, 11);
+        assert_eq!((a_slot, b_slot), (0, 2));
+        assert_eq!(ledger.held(), aseity::add(&aseity::number(70), &aseity::number(1 << 100)));
+        // The second slot of a deposit stays empty, and each deposit's root is an anchor.
+        assert_eq!(ledger.commitments.leaf(1), ZERO);
+        assert_eq!(ledger.anchors.len(), 3);
+        // Alice pays out 30 of her 70 to an L1 account and keeps 40; the 30 leave through the outbox.
+        let out = Transaction::paying(
+            ledger.root(),
+            [Spend::at(a, alice, a_slot, &ledger.commitments), Spend::dummy(alice, word(150))],
+            [output(&alice, 40, 20), output(&alice, 0, 21)],
+            &[0xa1; 20],
+            30,
+            ciphertexts(20),
+        );
+        out.check().unwrap();
+        ledger.apply(&out.published()).unwrap();
+        assert_eq!(ledger.standard.outbox.leaves, [aseity::exit_leaf(&aseity::address(&[0xa1; 20]), &aseity::number(30))]);
+        assert_eq!(ledger.held(), aseity::add(&aseity::number(40), &aseity::number(1 << 100)));
+        // Paying out more than the notes spent is unbalanced, and more than the machine holds is no exit.
+        let greedy = Transaction::paying(
+            ledger.root(),
+            [Spend::at(b, bob, b_slot, &ledger.commitments), Spend::dummy(bob, word(151))],
+            [output(&bob, 0, 22), output(&bob, 0, 23)],
+            &[0xb0; 20],
+            (1 << 100) + 1,
+            ciphertexts(22),
+        );
+        assert_eq!(greedy.check(), Err(Invalid::Unbalanced));
+        let mut published = nothing(&ledger, bob, 24).published();
+        published.to = aseity::address(&[0xb0; 20]);
+        published.value = u128::MAX;
+        assert_eq!(ledger.check(&published), Err(Refusal::Exit));
+        // Sums are taken over the integers: notes of nearly 2^128 each balance a payment of their sum's share.
+        let big = Transaction::paying(
+            ledger.root(),
+            [Spend::dummy(bob, word(152)), Spend::dummy(bob, word(153))],
+            [output(&bob, u128::MAX, 25), output(&bob, 1, 26)],
+            &[0; 20],
+            0,
+            ciphertexts(25),
+        );
+        assert_eq!(big.check(), Err(Invalid::Unbalanced));
+    }
+
+    #[test]
+    fn what_is_no_deposit_is_paid_back_or_passed() {
+        let mut ledger = Ledger::default();
+        let origin = aseity::address(&[0xee; 20]);
+        // Wei with a stream that is no inner commitment, and wei of 2^128 or more, go back to their account.
+        assert_eq!(ledger.take(&DOMAIN, queued(5), &[7; 33], b""), Taken::Refunded { exit: Some(0) });
+        let mut huge = [0u8; 32];
+        huge[15] = 1;
+        let entry = Entry::Queued { origin, value: huge };
+        assert_eq!(ledger.take(&DOMAIN, entry, &[7; 32], b""), Taken::Refunded { exit: Some(1) });
+        assert_eq!(ledger.held(), ZERO);
+        assert_eq!(ledger.count, 0);
+        // A message that brings nothing changes nothing but the inbox, whatever its bytes.
+        let before = ledger.clone();
+        assert_eq!(ledger.take(&DOMAIN, queued(0), &[7; 32], b""), Taken::Passed);
+        assert_eq!(ledger.take(&DOMAIN, Entry::Whole, &[7; 32], b""), Taken::Passed);
+        assert_eq!((ledger.count, ledger.app()), (before.count, before.app()));
+        assert_ne!(ledger.inbox(), before.inbox());
+    }
+
+    #[test]
+    fn a_deposits_rho_is_its_own() {
+        // Two deposits of one inner commitment and one value make notes of different `rho`, on one machine and on two.
+        let key = word(1);
+        let mut one = Ledger::default();
+        let (first, _) = deposit(&mut one, key, 5, 10);
+        let (second, _) = deposit(&mut one, key, 5, 10);
+        assert_ne!(first.rho, second.rho);
+        assert_ne!(first.nullifier(&key), second.nullifier(&key));
+        let elsewhere = deposit_rho(&word(0xd1), &ZERO);
+        assert_ne!(first.rho, elsewhere, "every machine's first accumulator is zero; its domain is not");
     }
 
     #[test]
@@ -789,20 +955,15 @@ mod tests {
         // Faerie gold: two notes to Carol with one `rho` would share a nullifier, and only one could be spent.
         let (alice, carol) = (word(1), word(3));
         let mut ledger = Ledger::default();
-        let minted = mint(&ledger, alice, 10);
-        ledger.apply(&minted.published()).unwrap();
-        let honest = send(&ledger, minted.outputs[0], 0, alice, carol, 20);
+        let (note, slot) = deposit(&mut ledger, alice, 100, 10);
+        let honest = send(&ledger, note, slot, alice, carol, 20);
         honest.check().unwrap();
         let mut gold = honest;
         gold.outputs[0].rho = word(99);
         assert_eq!(gold.check(), Err(Invalid::Rho));
         // The two notes a transaction makes differ in `rho`, and so do two transactions' notes.
-        let other = send(&ledger, minted.outputs[0], 0, alice, carol, 30);
-        let rhos = [
-            honest.outputs[0].rho,
-            honest.outputs[1].rho,
-            other.outputs[0].rho,
-        ];
+        let other = send(&ledger, note, slot, alice, carol, 30);
+        let rhos = [honest.outputs[0].rho, honest.outputs[1].rho, other.outputs[0].rho];
         assert!(rhos[0] != rhos[1] && rhos[0] != rhos[2]);
         // The value hides under `rcm`: the same note with another `rcm` commits otherwise.
         let mut hidden = honest.outputs[0];
@@ -811,54 +972,45 @@ mod tests {
     }
 
     #[test]
-    fn the_claim_binds_the_ciphertexts() {
-        let published = mint(&Ledger::default(), word(1), 10).published();
+    fn the_claim_binds_the_ciphertexts_and_the_payment() {
+        let published = nothing(&Ledger::default(), word(1), 10).published();
         let mut swapped = published;
         swapped.sealed.note[500] ^= 1;
         assert_ne!(published.claim(&word(7)), swapped.claim(&word(7)));
         let mut swapped = published;
         swapped.sealed.change[40] ^= 1;
         assert_ne!(published.claim(&word(7)), swapped.claim(&word(7)));
-        // The mint's cell holds the mint alone.
-        let mut bad = published.message();
-        bad[170] = 1;
-        assert_eq!(Published::from_message(&bad), None);
+        let mut swapped = published;
+        swapped.to[31] ^= 1;
+        assert_ne!(published.claim(&word(7)), swapped.claim(&word(7)));
+        let mut swapped = published;
+        swapped.value = 1;
+        assert_ne!(published.claim(&word(7)), swapped.claim(&word(7)));
     }
 
     #[test]
     fn transactions_on_one_anchor_apply_one_after_another() {
         let (alice, bob) = (word(1), word(2));
         let mut ledger = Ledger::default();
-        for (key, rho) in [(alice, 10), (bob, 12)] {
-            ledger.apply(&mint(&ledger, key, rho).published()).unwrap();
-        }
+        let (alices, a_slot) = deposit(&mut ledger, alice, 100, 10);
+        let (bobs, b_slot) = deposit(&mut ledger, bob, 100, 12);
         // Both are made against the same root; the second applies after the first has moved the tree.
         let anchored = ledger.clone();
-        let (alices, bobs) = (mint(&Ledger::default(), alice, 10).outputs[0], {
-            let mut after = Ledger::default();
-            after.apply(&mint(&after, alice, 10).published()).unwrap();
-            mint(&after, bob, 12).outputs[0]
-        });
-        let from_alice = send(&anchored, alices, 0, alice, bob, 20);
-        let from_bob = send(&anchored, bobs, 2, bob, alice, 30);
+        let from_alice = send(&anchored, alices, a_slot, alice, bob, 20);
+        let from_bob = send(&anchored, bobs, b_slot, bob, alice, 30);
         ledger.apply(&from_alice.published()).unwrap();
         ledger.apply(&from_bob.published()).unwrap();
         // An anchor however old still applies: thirty transactions later, Bob spends against the same root.
         for i in 0..30 {
-            ledger
-                .apply(&mint(&ledger, word(9), 60 + 2 * i as u8).published())
-                .unwrap();
+            ledger.apply(&nothing(&ledger, word(9), 60 + 2 * i as u8).published()).unwrap();
         }
         let late = send(&anchored, from_alice.outputs[1], 4, bob, alice, 140);
-        let late = Transaction {
-            spends: [Spend::dummy(bob, word(150)), late.spends[1]],
-            ..late
-        };
+        let late = Transaction { spends: [Spend::dummy(bob, word(150)), late.spends[1]], ..late };
         assert_eq!(late.anchor, anchored.root());
         ledger.apply(&late.published()).unwrap();
         // A word that was never a root is refused, and so is the zero word.
         for anchor in [word(77), ZERO] {
-            let mut published = mint(&ledger, alice, 200).published();
+            let mut published = nothing(&ledger, alice, 200).published();
             published.anchor = anchor;
             assert_eq!(ledger.check(&published), Err(Refusal::Anchor));
         }
@@ -866,10 +1018,7 @@ mod tests {
 
     /// The nullifiers, as words a test picks: a leaf applies whatever words a transaction published.
     fn published_with(ledger: &Ledger, nullifiers: [Word; 2], rho: u8) -> Published {
-        Published {
-            nullifiers,
-            ..mint(ledger, word(1), rho).published()
-        }
+        Published { nullifiers, ..nothing(ledger, word(1), rho).published() }
     }
 
     #[test]
@@ -883,7 +1032,8 @@ mod tests {
             w
         };
         // Pairs sharing their first eight bytes, their first sixteen, all but a low byte of the first half, and all but
-        // a high one: each apply, so no nullifier can take another's place.
+        // a high one: each apply, so no nullifier can take another's place. A deposit between them leaves two slots
+        // of the nullifier tree unwritten.
         let all = [
             [nf(&[(31, 1)]), nf(&[(31, 2)])],
             [nf(&[(16, 3)]), nf(&[(17, 3)])],
@@ -891,77 +1041,46 @@ mod tests {
             [nf(&[(8, 1)]), nf(&[(7, 1)])],
         ];
         for (i, pair) in all.iter().enumerate() {
-            ledger
-                .apply(&published_with(&ledger, *pair, 10 + 2 * i as u8))
-                .unwrap();
+            ledger.apply(&published_with(&ledger, *pair, 10 + 2 * i as u8)).unwrap();
+            if i == 1 {
+                deposit(&mut ledger, word(2), 9, 90);
+            }
         }
-        let mut values: Vec<(u128, u128)> = ledger
-            .nullifiers
-            .leaves
-            .iter()
-            .map(|l| order(&l.value))
-            .collect();
+        assert_eq!(ledger.nullifiers.spent(), 8);
+        assert!(!ledger.nullifiers.leaves.contains_key(&5) && !ledger.nullifiers.leaves.contains_key(&6));
+        let leaves: Vec<NullifierLeaf> = ledger.nullifiers.leaves.values().copied().collect();
+        let mut values: Vec<(u128, u128)> = leaves.iter().map(|l| order(&l.value)).collect();
         values.sort();
         // The list runs through every value in order, from the head, and ends at zero.
         let mut at = ZERO;
         for value in &values[1..] {
-            let leaf = ledger
-                .nullifiers
-                .leaves
-                .iter()
-                .find(|l| l.value == at)
-                .unwrap();
+            let leaf = leaves.iter().find(|l| l.value == at).unwrap();
             assert_eq!(order(&leaf.next), *value);
             at = leaf.next;
         }
-        assert_eq!(
-            ledger
-                .nullifiers
-                .leaves
-                .iter()
-                .find(|l| l.value == at)
-                .unwrap()
-                .next,
-            ZERO
-        );
+        assert_eq!(leaves.iter().find(|l| l.value == at).unwrap().next, ZERO);
         // A spent nullifier, the same twice, and the head are refused.
-        assert_eq!(
-            ledger.check(&published_with(&ledger, [all[1][0], word(5)], 40)),
-            Err(Refusal::Spent)
-        );
-        assert_eq!(
-            ledger.check(&published_with(&ledger, [word(5), word(5)], 41)),
-            Err(Refusal::Twice)
-        );
-        assert_eq!(
-            ledger.check(&published_with(&ledger, [ZERO, word(5)], 42)),
-            Err(Refusal::Spent)
-        );
-        assert_eq!(
-            order(&nf(&[(15, 1)])).0,
-            0x01404040_40404040_40404040_40404040
-        );
+        assert_eq!(ledger.check(&published_with(&ledger, [all[1][0], word(5)], 40)), Err(Refusal::Spent));
+        assert_eq!(ledger.check(&published_with(&ledger, [word(5), word(5)], 41)), Err(Refusal::Twice));
+        assert_eq!(ledger.check(&published_with(&ledger, [ZERO, word(5)], 42)), Err(Refusal::Spent));
+        assert_eq!(order(&nf(&[(15, 1)])).0, 0x01404040_40404040_40404040_40404040);
     }
 
     #[test]
-    fn a_whole_message_passes_and_a_transaction_travels_witnessed() {
-        let key = word(1);
-        let published = mint(&Ledger::default(), key, 10).published();
+    fn a_transaction_travels_witnessed() {
+        let published = nothing(&Ledger::default(), word(1), 10).published();
         let message = published.message();
         assert_eq!(message.len(), MESSAGE_BYTES);
         assert_eq!(Published::from_message(&message), Some(published));
-        let mut bad = message.clone();
-        bad[160] = 2;
-        assert_eq!(Published::from_message(&bad), None);
+        assert_eq!(Published::from_message(&message[1..]), None);
         let mut ledger = Ledger::default();
         ledger.apply(&published).unwrap();
-        assert_eq!(ledger.inbox, hash(&ZERO, &witnessed_commitment(&message)));
-        // The same bytes posted whole change nothing but the accumulator.
+        assert_eq!(ledger.inbox(), hash(&ZERO, &witnessed_commitment(&message)));
+        // The same bytes posted change nothing but the accumulator, and with wei they are paid back.
         let before = ledger.clone();
-        ledger.pass(&message, &[]);
-        assert_eq!((ledger.count, ledger.supply), (before.count, before.supply));
-        assert_eq!(ledger.commitments.root(), before.commitments.root());
-        assert_eq!(ledger.inbox, accumulate(&before.inbox, &message, &[]));
+        assert_eq!(ledger.take(&DOMAIN, queued(0), &message, &[]), Taken::Passed);
+        assert_eq!(ledger.take(&DOMAIN, queued(3), &message, &[]), Taken::Refunded { exit: Some(0) });
+        assert_eq!((ledger.count, ledger.app()), (before.count, before.app()));
         // A claim is of its machine.
         assert_ne!(published.claim(&word(7)), published.claim(&word(8)));
     }

@@ -7,6 +7,7 @@ description = "A wallet for a shielded coins machine of a hub: it rebuilds the m
 
 [dependencies]
 shielded = { path = "../shielded" }
+aseity = { path = "../aseity" }
 shieldedapp = { path = "../shieldedapp" }
 coins = { path = "../coins" }
 keccak256 = { path = "../../vendor/leanVM/crates/keccak256" }

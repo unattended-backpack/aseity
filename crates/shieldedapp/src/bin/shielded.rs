@@ -1,4 +1,4 @@
-//! A shielded coins machine on this computer: wallets that mint and send notes, each transaction proven in zero
+//! A shielded coins machine on this computer: wallets that deposit, send and withdraw wei as notes, each transaction proven in zero
 //! knowledge by its sender and applied by a leaf anyone can prove, and a chain log that an observer replays,
 //! verifying every proof.
 //!
@@ -8,8 +8,9 @@
 //! directly: there is no note encryption yet, so a recipient on another computer would be told the note out of band.
 //!
 //!     shielded key <name>                  a wallet, and its address
-//!     shielded mint <name>                 mint 100 to the wallet
-//!     shielded send <from> <to> <amount>   send from one wallet to another, the change back
+//!     shielded deposit <name> <wei>        deposit wei to the wallet, posted as its vault posts it from L1
+//!     shielded send <from> <to> <wei>      send from one wallet to another, the change back
+//!     shielded withdraw <name> <wei> <to>  pay wei out of the wallet to an L1 account (20 bytes, hex)
 //!     shielded balance <name>              the wallet's unspent notes
 //!     shielded chain                       what an observer sees, every proof verified
 //!     shielded junk <text>                 a message posted whole: the machine passes it
@@ -17,12 +18,14 @@
 //!     shielded lift [n]                    lift entry n (the last by default) in the hub's join
 
 use rand::Rng;
-use shielded::{Ledger, MINT, Note, Published, Spend, SpendingKey, Transaction, Word, address};
+use shielded::{Ledger, Note, Published, Spend, SpendingKey, Transaction, Word, address, deposit_rho, inner};
 use shieldedapp::{Leaf, Message, TxProof, app, leaf_streams, output_for, prove_leaf, prove_transaction, to_witness};
 use std::path::PathBuf;
 use std::time::Instant;
 
 const DOMAIN_TAG: &[u8] = b"shielded coins, a demo machine on one computer";
+/// The L1 account the demo's deposits stand in as posted from.
+const DEPOSITOR: [u8; 20] = [0xde; 20];
 
 fn domain() -> Word {
     keccak256::hash(DOMAIN_TAG)
@@ -42,6 +45,14 @@ fn unhex(text: &str) -> Vec<u8> {
 
 fn word(text: &str) -> Word {
     unhex(text).try_into().expect("32 bytes")
+}
+
+/// A `uint256` word as the number of wei it is, if below 2^128.
+fn replica_wei(word: &Word) -> String {
+    if word[..16] != [0; 16] {
+        return format!("0x{}", hex(word));
+    }
+    u128::from_be_bytes(word[16..].try_into().unwrap()).to_string()
 }
 
 fn short(w: &Word) -> String {
@@ -71,6 +82,12 @@ fn encode(entry: &Entry) -> String {
         (Message::Whole { first, second }, None) => {
             format!("whole {head} {}- {}- {}", hex(first), hex(second), hex(&entry.leaf.proof.proof))
         }
+        (Message::Queued { first, second, origin, value }, None) => format!(
+            "queued {head} {}- {}- {}",
+            hex(first),
+            hex(second),
+            hex(&entry.leaf.proof.proof) + " " + &hex(origin) + " " + &hex(value)
+        ),
         _ => unreachable!("a transaction travels with its proof"),
     }
 }
@@ -84,6 +101,9 @@ fn decode(line: &str) -> Entry {
         let claim = published.claim(&domain());
         let proof = hub::ClaimProof { program: app().id(), claim, proof: unhex(f[6]) };
         (Message::Witnessed(published), Some(claim), Some(TxProof { domain: domain(), published, proof }))
+    } else if f[0] == "queued" {
+        let (first, second, origin, value) = (stream(f[4]), stream(f[5]), word(f[7]), word(f[8]));
+        (Message::Queued { first, second, origin, value }, None, None)
     } else {
         (Message::Whole { first: stream(f[4]), second: stream(f[5]) }, None, None)
     };
@@ -220,13 +240,14 @@ fn submit(ledger: &Ledger, tx: &Transaction, owners: [&mut Wallet; 2]) {
     );
     let published = tx.published();
     println!(
-        "published: anchor {}, nullifiers {} {}, commitments {} {}, mint {}",
+        "published: anchor {}, nullifiers {} {}, commitments {} {}, paid out {} to {}",
         short(&published.anchor),
         short(&published.nullifiers[0]),
         short(&published.nullifiers[1]),
         short(&published.commitments[0]),
         short(&published.commitments[1]),
-        published.mint
+        published.value,
+        hex(&published.to[12..])
     );
 }
 
@@ -235,39 +256,69 @@ fn key(name: &str) {
     println!("{name}: address {}", hex(&address(&wallet.key)));
 }
 
-fn mint(name: &str) {
+fn deposit(name: &str, wei: u128) {
     let ledger = replay();
     let mut wallet = Wallet::load(name);
-    let tx = Transaction::new(
+    let rcm = random_word();
+    let note = Note { owner: address(&wallet.key), value: wei, rho: deposit_rho(&domain(), &ledger.inbox()), rcm };
+    let message = Message::Queued {
+        first: inner(&note.owner, &rcm).to_vec(),
+        second: vec![],
+        origin: aseity::address(&DEPOSITOR),
+        value: aseity::number(wei),
+    };
+    let (leaf, _) = prove_leaf(&ledger, &message, &domain()).expect("a deposit is consumed");
+    let entry = Entry { leaf, tx: None };
+    let mut after = ledger.clone();
+    check(&entry, &mut after).expect("our own proof verifies");
+    append(&entry);
+    assert_eq!(after.commitments.leaf(ledger.count as u32), note.commitment(), "the deposit made the wallet's note");
+    wallet.notes.push((note, ledger.count as u32));
+    wallet.save();
+    println!("{name} deposits {wei} wei: its note is public in value and hidden in owner");
+}
+
+/// The two largest notes of `wallet` that cover `amount`, as spends, and what they hold.
+fn cover(wallet: &Wallet, ledger: &Ledger, amount: u128) -> ([Spend; 2], u128) {
+    let mut notes = wallet.unspent(ledger);
+    notes.sort_by_key(|(n, _)| std::cmp::Reverse(n.value));
+    notes.truncate(2);
+    let have: u128 = notes.iter().map(|(n, _)| n.value).sum();
+    assert!(have >= amount, "{}'s two largest notes hold {have}, less than {amount}", wallet.name);
+    let mut spends = notes.iter().map(|&(n, slot)| wallet.spend(n, slot, ledger));
+    let first = spends.next().expect("a note");
+    let second = spends.next().unwrap_or_else(|| Spend::dummy(random_word(), random_word()));
+    ([first, second], have)
+}
+
+fn withdraw(name: &str, amount: u128, to: &str) {
+    let ledger = replay();
+    let mut wallet = Wallet::load(name);
+    let to: [u8; 20] = unhex(to.trim_start_matches("0x")).try_into().expect("an account is 20 bytes");
+    let (spends, have) = cover(&wallet, &ledger, amount);
+    let tx = Transaction::paying(
         ledger.root(),
-        [Spend::dummy(random_word(), random_word()), Spend::dummy(random_word(), random_word())],
-        [output_for(&wallet.key, MINT, random_word()), output_for(&random_word(), 0, random_word())],
-        true,
+        spends,
+        [output_for(&wallet.key, have - amount, random_word()), output_for(&wallet.key, 0, random_word())],
+        &to,
+        amount,
         sealed(),
     );
+    println!("{name} pays {amount} wei out to {}, {} back as change", hex(&to), have - amount);
     let mut nobody = Wallet { name: String::new(), key: [0; 32], notes: vec![] };
-    println!("{name} mints {MINT}");
     submit(&ledger, &tx, [&mut wallet, &mut nobody]);
 }
 
-fn send(from: &str, to: &str, amount: u32) {
+fn send(from: &str, to: &str, amount: u128) {
     let ledger = replay();
     let mut sender = Wallet::load(from);
     let mut recipient = Wallet::load(to);
     // Two notes at most: the largest that cover the amount.
-    let mut notes = sender.unspent(&ledger);
-    notes.sort_by_key(|(n, _)| std::cmp::Reverse(n.value));
-    notes.truncate(2);
-    let have: u32 = notes.iter().map(|(n, _)| n.value).sum();
-    assert!(have >= amount, "{from}'s two largest notes hold {have}, less than {amount}");
-    let mut spends = notes.iter().map(|&(n, slot)| sender.spend(n, slot, &ledger));
-    let first = spends.next().expect("a note");
-    let second = spends.next().unwrap_or_else(|| Spend::dummy(random_word(), random_word()));
+    let (spends, have) = cover(&sender, &ledger, amount);
     let tx = Transaction::new(
         ledger.root(),
-        [first, second],
+        spends,
         [output_for(&recipient.key, amount, random_word()), output_for(&sender.key, have - amount, random_word())],
-        false,
         sealed(),
     );
     println!("{from} sends {amount} to {to}, {} back as change", have - amount);
@@ -278,7 +329,7 @@ fn balance(name: &str) {
     let ledger = replay();
     let wallet = Wallet::load(name);
     let notes = wallet.unspent(&ledger);
-    println!("{name}: {} in {} notes", notes.iter().map(|(n, _)| n.value).sum::<u32>(), notes.len());
+    println!("{name}: {} wei in {} notes", notes.iter().map(|(n, _)| n.value).sum::<u128>(), notes.len());
     for (note, slot) in notes {
         println!("  {:>6} at slot {slot}", note.value);
     }
@@ -296,7 +347,7 @@ fn junk(text: &str) {
 
 fn show_chain() {
     let mut ledger = Ledger::default();
-    println!("what an observer sees: per transaction, an anchor, two nullifiers, two commitments, whether it mints");
+    println!("what an observer sees: per transaction, an anchor, two nullifiers, two commitments, what it pays out");
     for (i, entry) in chain().iter().enumerate() {
         let started = Instant::now();
         let verdict = check(entry, &mut ledger);
@@ -304,7 +355,7 @@ fn show_chain() {
         match (&entry.leaf.message, verdict) {
             (Message::Witnessed(p), Ok(())) => println!(
                 "{i:>3}  {}  anchor {}  nf {} {}  cm {} {}  verified in {elapsed:.0} ms",
-                if p.mint { "mint" } else { "    " },
+                if p.value != 0 { format!("pays {}", p.value) } else { "    ".to_string() },
                 short(&p.anchor),
                 short(&p.nullifiers[0]),
                 short(&p.nullifiers[1]),
@@ -317,10 +368,19 @@ fn show_chain() {
                     first.len() + second.len()
                 )
             }
+            (Message::Queued { value, .. }, Ok(())) => {
+                println!("{i:>3}  deposit of {} wei  verified in {elapsed:.0} ms", replica_wei(value))
+            }
             (_, Err(e)) => println!("{i:>3}  REFUSED: {e}"),
         }
     }
-    println!("state: {} commitments, supply {}, config {}", ledger.count, ledger.supply, short(&ledger.config()));
+    println!(
+        "state: {} commitment slots, {} wei held, {} exits, config {}",
+        ledger.count,
+        replica_wei(&ledger.held()),
+        ledger.standard.outbox.exits(),
+        short(&ledger.config())
+    );
     if let Some(tx) = chain().iter().find_map(|entry| entry.tx.as_ref()) {
         // What a transaction's proof announces in the clear: the same for every transaction.
         let sizes: Vec<u64> =
@@ -339,7 +399,6 @@ fn respend(name: &str) {
         ledger.root(),
         [wallet.spend(note, slot, &ledger), Spend::dummy(random_word(), random_word())],
         [output_for(&wallet.key, note.value, random_word()), output_for(&wallet.key, 0, random_word())],
-        false,
         sealed(),
     );
     println!("{name} tries to spend its note of {} at slot {slot} again", note.value);
@@ -348,7 +407,7 @@ fn respend(name: &str) {
     println!("its proof is made ({} KB): the note was in the tree under the anchor", proof.proof.proof.len() / 1000);
     println!("the state refuses it: {:?}", ledger.check(&proof.published).unwrap_err());
     let published = proof.published;
-    let ends = hub::Ends { before: ledger.config(), after: ledger.config(), inbox: ledger.inbox };
+    let ends = hub::Ends::of(&ledger.app(), &ledger.standard, &ledger.app(), &ledger.standard);
     let streams = leaf_streams(&ledger, &Message::Witnessed(published));
     match app().claim_leaf_refusal::<lean_vm_core::StableProver>(
         &domain(),
@@ -404,8 +463,9 @@ fn main() {
     let args: Vec<&str> = args.iter().map(String::as_str).collect();
     match args.as_slice() {
         ["key", name] => key(name),
-        ["mint", name] => mint(name),
-        ["send", from, to, amount] => send(from, to, amount.parse().expect("an amount")),
+        ["deposit", name, wei] => deposit(name, wei.parse().expect("an amount of wei")),
+        ["send", from, to, amount] => send(from, to, amount.parse().expect("an amount of wei")),
+        ["withdraw", name, wei, to] => withdraw(name, wei.parse().expect("an amount of wei"), to),
         ["balance", name] => balance(name),
         ["chain"] => show_chain(),
         ["junk", text] => junk(text),
@@ -414,7 +474,7 @@ fn main() {
         ["lift", n] => lift(Some(n.parse().expect("a transaction number"))),
         _ => {
             eprintln!(
-                "usage: shielded key|mint|balance|respend <name> | send <from> <to> <amount> | junk <text> | chain | lift [n]"
+                "usage: shielded key|balance|respend <name> | deposit <name> <wei> | send <from> <to> <wei> | withdraw <name> <wei> <to> | junk <text> | chain | lift [n]"
             );
             std::process::exit(2);
         }

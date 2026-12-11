@@ -7,4 +7,5 @@ description = "The shielded coins app's reference machine: notes under a Keccak 
 
 [dependencies]
 coins = { path = "../coins" }
+aseity = { path = "../aseity" }
 keccak256 = { path = "../../vendor/leanVM/crates/keccak256" }

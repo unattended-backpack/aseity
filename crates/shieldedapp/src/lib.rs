@@ -6,7 +6,8 @@
 //! proof its witness, which the hub's contract never sees.
 //!
 //! A leaf consumes one message, and anyone can prove it ([`prove_leaf`]): a witnessed transaction's message, which
-//! it applies and whose claim it names, or a whole message, which it passes. The hub lifts a leaf that names a claim
+//! it applies and whose claim it names, or a message posted or staged whole, which deposits the wei it brings, pays
+//! it back, or changes nothing but the inbox. The hub lifts a leaf that names a claim
 //! with its claim lift, beside the transaction's proof ([`lift`]); a leaf that passes a message lifts plainly.
 //! Anyone holding the leaf's message can check that it ends at the state the message leads to ([`Leaf::verify`]).
 
@@ -16,16 +17,14 @@ use hub::{App, ClaimProof, Ends, HubError, LeafProof, NodeProof};
 use isa::{Program, Stats};
 use lean_vm_core::StableProver;
 use primitives::field::F128;
-use shielded::{Ledger, Published, Refusal, Transaction, address};
+use aseity::Entry;
+use shielded::{Ledger, Published, Refusal, Transaction, address, value_cell};
 use std::sync::OnceLock;
 
 const LEAF: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/guests/shielded.py"));
 
 /// The rate the leaves and the transactions' proofs are proven at.
 pub const LOG_INV_RATE: usize = 1;
-
-/// "pcs/witn": what stands for a witnessed message's second stream in its commitment (`Codec.WITNESSED`).
-const TAG_WITNESS: u64 = u64::from_le_bytes(*b"pcs/witn");
 
 /// The app: the guest under the hub's claim wrapper, padded to the hub's bytecode size.
 pub fn app() -> &'static App {
@@ -53,6 +52,11 @@ fn number(n: u64) -> F128 {
     cell_of(&cell(n))
 }
 
+/// A value's cell: the low half of its `uint256` word.
+fn value(v: u128) -> F128 {
+    cell_of(&value_cell(v))
+}
+
 fn path_cells(path: &[Word]) -> Vec<F128> {
     path.iter().flat_map(word_cells).collect()
 }
@@ -65,6 +69,28 @@ impl Hints {
         match self.0.iter_mut().find(|(n, _)| n == name) {
             Some((_, entries)) => entries.push(entry),
             None => self.0.push((name.to_string(), vec![entry])),
+        }
+    }
+
+    /// What the standard's guest functions are told, after what this has of the same names.
+    fn merge(&mut self, standard: aseity::Hints) {
+        for (name, entries) in standard.0 {
+            for entry in entries {
+                self.push(&name, entry.into_iter().map(|e| F128::new(e.c0, e.c1)).collect());
+            }
+        }
+    }
+
+    /// A stream as the leaf loads it: its chunk count, its length and its chunks.
+    fn stream(&mut self, stream: &[u8]) {
+        let count = stream.len().div_ceil(coins::CHUNK);
+        let power = aseity::gpow(count as u64);
+        self.push("sh_chunks", vec![F128::new(power.c0, power.c1)]);
+        self.push("sh_length", vec![number(stream.len() as u64)]);
+        let mut padded = stream.to_vec();
+        padded.resize(count * coins::CHUNK, 0);
+        for chunk in padded.chunks(coins::CHUNK) {
+            self.push("sh_block", chunk.chunks(16).map(cell_of).collect());
         }
     }
 }
@@ -89,19 +115,20 @@ fn ciphertext_cells(sealed: &shielded::Sealed) -> Vec<F128> {
 pub fn proof_streams(tx: &Transaction) -> Streams {
     let mut h = Hints::default();
     h.push("sh_anchor", word_cells(&tx.anchor).to_vec());
-    h.push("sh_mint", vec![number(tx.mint.into())]);
+    let [t0, t1] = word_cells(&tx.to);
+    h.push("sh_pay", vec![t0, t1, value(tx.value)]);
     for s in &tx.spends {
         h.push("sh_key", word_cells(&s.key).to_vec());
         let [r0, r1] = word_cells(&s.note.rho);
         let [c0, c1] = word_cells(&s.note.rcm);
-        h.push("sh_note", vec![number(s.note.value.into()), r0, r1, c0, c1]);
+        h.push("sh_note", vec![value(s.note.value), r0, r1, c0, c1]);
         h.push("sh_slot", vec![number(s.slot.into())]);
         h.push("sh_cm_path", path_cells(&s.path));
     }
     for note in &tx.outputs {
         let [o0, o1] = word_cells(&note.owner);
         let [c0, c1] = word_cells(&note.rcm);
-        h.push("sh_out", vec![o0, o1, number(note.value.into()), c0, c1]);
+        h.push("sh_out", vec![o0, o1, value(note.value), c0, c1]);
     }
     h.push("sh_ct", ciphertext_cells(&tx.sealed));
     h.0
@@ -163,16 +190,29 @@ pub fn prove_claim(
 pub enum Message {
     /// A transaction's witnessed message, by what it published.
     Witnessed(Published),
-    /// A message posted or staged whole: its two streams.
+    /// A message staged whole: its two streams.
     Whole { first: Vec<u8>, second: Vec<u8> },
+    /// A message posted through the machine's vault from `origin`, bringing `value` wei.
+    Queued { first: Vec<u8>, second: Vec<u8>, origin: Word, value: Word },
 }
 
 impl Message {
+    /// How the inbox takes it.
+    pub fn entry(&self) -> Entry {
+        match self {
+            Message::Witnessed(_) => Entry::Witnessed,
+            Message::Whole { .. } => Entry::Whole,
+            Message::Queued { origin, value, .. } => Entry::Queued { origin: *origin, value: *value },
+        }
+    }
+
     /// What the inbox commits to of it.
     pub fn commitment(&self) -> Word {
         match self {
             Message::Witnessed(published) => published.commitment(),
-            Message::Whole { first, second } => coins::commitment(first, second),
+            Message::Whole { first, second } | Message::Queued { first, second, .. } => {
+                self.entry().commitment(&coins::flat(first), &coins::flat(second))
+            }
         }
     }
 
@@ -184,8 +224,8 @@ impl Message {
                 ledger.apply(published)?;
                 Ok(Some(published.claim(domain)))
             }
-            Message::Whole { first, second } => {
-                ledger.pass(first, second);
+            Message::Whole { first, second } | Message::Queued { first, second, .. } => {
+                ledger.take(domain, self.entry(), first, second);
                 Ok(None)
             }
         }
@@ -197,8 +237,6 @@ fn config_cells(ledger: &Ledger) -> Vec<F128> {
     let mut cells = word_cells(&cm).to_vec();
     cells.push(number(ledger.count));
     cells.extend(word_cells(&nf));
-    cells.push(number(ledger.supply));
-    cells.extend(word_cells(&ledger.inbox));
     cells.extend(word_cells(&ledger.history.root()));
     cells
 }
@@ -212,7 +250,7 @@ pub fn leaf_witness(
 ) -> Result<(Ends, Option<Word>, Streams), Refusal> {
     let mut after = ledger.clone();
     let claim = message.consume(&mut after, domain)?;
-    let ends = Ends { before: ledger.config(), after: after.config(), inbox: after.inbox };
+    let ends = Ends::of(&ledger.app(), &ledger.standard, &after.app(), &after.standard);
     Ok((ends, claim, leaf_streams(ledger, message)))
 }
 
@@ -222,28 +260,27 @@ pub fn leaf_witness(
 pub fn leaf_streams(ledger: &Ledger, message: &Message) -> Streams {
     let mut h = Hints::default();
     h.push("sh_config", config_cells(ledger));
+    h.push("as_ledger", ledger.standard.cells().into_iter().map(|e| F128::new(e.c0, e.c1)).collect());
+    let mut standard = ledger.standard.clone();
+    let mut told = aseity::Hints::default();
     match message {
-        Message::Whole { first, second } => {
-            h.push("sh_kind", vec![F128::ZERO]);
-            let [a0, a1] = word_cells(&coins::flat(first));
-            let [b0, b1] = word_cells(&coins::flat(second));
-            // The cell that differs from a witnessed message's, and the inverse of its difference.
-            let tag = F128::new(TAG_WITNESS, 0);
-            let (pick, differs) = if b0 != tag { (F128::ONE, b0 + tag) } else { (F128::ZERO, b1) };
-            let inverse = if differs == F128::ZERO { F128::ZERO } else { differs.inv() };
-            h.push("sh_whole", vec![a0, a1, b0, b1, pick, inverse]);
+        Message::Whole { first, second } | Message::Queued { first, second, .. } => {
+            h.stream(first);
+            h.push("sh_second", word_cells(&coins::flat(second)).to_vec());
+            let taken = standard.take(&message.entry(), &coins::flat(first), &coins::flat(second), &mut told);
+            let small = taken.value[..16] == [0; 16];
+            if taken.paid && first.len() == shielded::DEPOSIT_BYTES && small && ledger.count + 2 < shielded::CAPACITY {
+                h.push("sh_cm_path", path_cells(&ledger.commitments.path(ledger.count as u32)));
+                h.push("sh_hist_append", path_cells(&ledger.history.path((ledger.count / 2 + 1) as u32)));
+            } else {
+                standard.exit(taken.paid, &taken.origin, &taken.value, &mut told);
+            }
         }
         Message::Witnessed(published) => {
-            h.push("sh_kind", vec![F128::ONE]);
-            let mut cells: Vec<F128> = [&published.anchor]
-                .into_iter()
-                .chain(&published.nullifiers)
-                .chain(&published.commitments)
-                .flat_map(word_cells)
-                .collect();
-            cells.push(number(published.mint.into()));
-            h.push("sh_message", cells);
-            h.push("sh_ct", ciphertext_cells(&published.sealed));
+            let bytes = published.message();
+            h.stream(&bytes);
+            h.push("sh_second", vec![F128::ZERO, F128::ZERO]);
+            standard.take(&Entry::Witnessed, &coins::flat(&bytes), &[0; 32], &mut told);
             // Where they cannot be had (an anchor never a root, a spent nullifier), what is told is the nearest, and
             // the leaf's assertion is what refuses.
             let [first, _] = word_cells(&published.anchor);
@@ -253,18 +290,18 @@ pub fn leaf_streams(ledger: &Ledger, message: &Message) -> Streams {
             h.push("sh_hist_path", path_cells(&ledger.history.path(at)));
             let mut nullifiers = ledger.nullifiers.clone();
             for (i, nf) in published.nullifiers.iter().enumerate() {
-                let insertion = if nullifiers.contains(nf) {
+                let slot = (ledger.count + 1 + i as u64) as u32;
+                let insertion = if nullifiers.contains(nf) || nullifiers.leaves.contains_key(&slot) {
                     let low_slot = nullifiers.low(nf);
-                    let slot = (ledger.count + 1 + i as u64) as u32;
                     shielded::Insertion {
-                        low: nullifiers.leaves[low_slot as usize],
+                        low: nullifiers.leaves[&low_slot],
                         low_slot,
                         low_path: nullifiers.tree.path(low_slot),
                         slot,
                         path: nullifiers.tree.path(slot),
                     }
                 } else {
-                    nullifiers.insert(nf)
+                    nullifiers.insert(nf, slot)
                 };
                 let low = insertion.low;
                 h.push("sh_low", [&low.value, &low.next].into_iter().flat_map(word_cells).collect());
@@ -279,8 +316,10 @@ pub fn leaf_streams(ledger: &Ledger, message: &Message) -> Streams {
                 commitments.set(slot, *cm);
             }
             h.push("sh_hist_append", path_cells(&ledger.history.path((ledger.count / 2 + 1) as u32)));
+            standard.exit(published.value != 0, &published.to, &aseity::number(published.value), &mut told);
         }
     }
+    h.merge(told);
     h.0
 }
 
@@ -324,7 +363,7 @@ impl Leaf {
         }
         let mut after = ledger.clone();
         let claim = self.message.consume(&mut after, &self.proof.domain).map_err(Refused::Refusal)?;
-        if after.config() != self.proof.ends.after || after.inbox != self.proof.ends.inbox || claim != self.proof.claim
+        if after.config() != self.proof.ends.after || after.inbox() != self.proof.ends.inbox || claim != self.proof.claim
         {
             return Err(Refused::Mismatch);
         }
@@ -346,7 +385,7 @@ pub fn lift(leaf: &Leaf, tx: Option<&TxProof>, log_inv_rate: usize) -> Result<(N
 }
 
 /// A note to make for `key`'s holder, its commitment hidden by `rcm`.
-pub fn output_for(key: &shielded::SpendingKey, value: u32, rcm: Word) -> shielded::Output {
+pub fn output_for(key: &shielded::SpendingKey, value: u128, rcm: Word) -> shielded::Output {
     shielded::Output { owner: address(key), value, rcm }
 }
 

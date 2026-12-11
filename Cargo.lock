@@ -1226,6 +1226,7 @@ dependencies = [
 name = "huboperator"
 version = "0.0.0"
 dependencies = [
+ "aseity",
  "coins",
  "coinsapp",
  "futures",
@@ -3071,6 +3072,7 @@ dependencies = [
 name = "shielded"
 version = "0.0.0"
 dependencies = [
+ "aseity",
  "coins",
  "keccak256",
 ]
@@ -3079,6 +3081,7 @@ dependencies = [
 name = "shieldedapp"
 version = "0.0.0"
 dependencies = [
+ "aseity",
  "coins",
  "fiat_shamir_prover",
  "hub",
@@ -3096,6 +3099,7 @@ dependencies = [
 name = "shieldedwallet"
 version = "0.0.0"
 dependencies = [
+ "aseity",
  "coins",
  "keccak256",
  "ml-kem",

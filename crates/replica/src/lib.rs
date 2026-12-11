@@ -292,6 +292,8 @@ pub struct Shielding {
     pub accumulator: Word,
     /// What the transaction published, if it is one.
     pub published: Option<shielded::Published>,
+    /// What any other message did: a deposit's note, a refund, or nothing.
+    pub outcome: Option<shielded::Taken>,
 }
 
 pub struct Shielded {
@@ -588,23 +590,23 @@ impl Followed {
                 body.messages.push(Payment { taken, accumulator: body.ledger.inbox(), outcome });
             }
             Body::Shielded(body) => {
-                // A witnessed message is a transaction's, and is applied; anything else is passed, whatever its
-                // bytes. One that does not apply is consumed by no leaf: a run read from the chain never holds one,
-                // and a projection does not take one in (`Followed::admit`).
-                let published = if taken.source == Source::Witnessed {
+                // A witnessed message is a transaction's, and is applied; anything else deposits the wei it brings,
+                // pays it back, or changes nothing but the inbox. A witnessed message that does not apply is consumed
+                // by no leaf: a run read from the chain never holds one, and a projection does not take one in
+                // (`Followed::admit`).
+                let (published, outcome) = if taken.source == Source::Witnessed {
                     match shielded::Published::from_message(&taken.first).map(|p| body.ledger.apply(&p).map(|()| p)) {
-                        Some(Ok(published)) => Some(published),
+                        Some(Ok(published)) => (Some(published), None),
                         _ => {
                             self.alarm = Some(format!("message {} is a witnessed message no leaf consumes", taken.id()));
                             return;
                         }
                     }
                 } else {
-                    body.ledger.pass_committed(&taken.commitment);
-                    None
+                    (None, Some(body.ledger.take(&domain, taken.entry, &taken.first, &taken.second)))
                 };
                 body.configurations.push(body.ledger.config());
-                body.messages.push(Shielding { taken, accumulator: body.ledger.inbox, published });
+                body.messages.push(Shielding { taken, accumulator: body.ledger.inbox(), published, outcome });
             }
         }
         if alarm.is_some() {
@@ -1141,9 +1143,10 @@ impl Replica {
                 let ledger = &body.ledger;
                 let transactions = body.messages.iter().filter(|m| m.published.is_some()).count();
                 json!({
-                    "configuration": hex(&ledger.config()), "inbox": hex(&ledger.inbox),
+                    "configuration": hex(&ledger.config()), "inbox": hex(&ledger.inbox()),
                     "position": body.messages.len(), "anchor": hex(&ledger.root()),
-                    "notes": ledger.count, "spent": ledger.nullifiers.leaves.len() - 1, "supply": ledger.supply,
+                    "notes": ledger.count, "spent": ledger.nullifiers.spent(), "held": wei(&ledger.held()),
+                    "exits": ledger.standard.outbox.exits(), "outbox": hex(&ledger.standard.outbox.root()),
                     "roots": ledger.anchors.len(), "transactions": transactions,
                     "nullifier_root": hex(&ledger.nullifiers.root()), "history_root": hex(&ledger.history.root()),
                 })
@@ -1248,15 +1251,25 @@ impl Replica {
                 let transaction = m.published.map(|p| {
                     json!({
                         "anchor": hex(&p.anchor), "nullifiers": [hex(&p.nullifiers[0]), hex(&p.nullifiers[1])],
-                        "commitments": [hex(&p.commitments[0]), hex(&p.commitments[1])], "mint": p.mint,
+                        "commitments": [hex(&p.commitments[0]), hex(&p.commitments[1])],
+                        "to": hex(&p.to[12..]), "paid": p.value.to_string(),
                         "ciphertexts": [hex(&p.sealed.note), hex(&p.sealed.change)],
                     })
+                });
+                // A deposit's note: its commitment and slot, which its owner's wallet finds by the inner commitment
+                // it posted.
+                let did = m.outcome.map(|outcome| match outcome {
+                    shielded::Taken::Deposited { commitment, slot } => {
+                        json!({ "did": "deposited", "commitment": hex(&commitment), "slot": slot })
+                    }
+                    shielded::Taken::Refunded { exit } => json!({ "did": "refunded", "exit": exit }),
+                    shielded::Taken::Passed => json!({ "did": "nothing" }),
                 });
                 let mut out = Self::taken_json(&m.taken);
                 let fields = json!({
                     "machine": machine, "kind": "shielded", "accumulator": hex(&m.accumulator),
                     "first": clip(&m.taken.first), "first_len": m.taken.first.len(), "second_len": m.taken.second.len(),
-                    "transaction": transaction, "after": hex(&body.configurations[k + 1]),
+                    "transaction": transaction, "outcome": did, "after": hex(&body.configurations[k + 1]),
                     "settled": k < followed.settled_count,
                 });
                 out.as_object_mut()?.extend(fields.as_object()?.clone());

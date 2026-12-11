@@ -332,3 +332,34 @@ payable and posts with `msg.sender` as the origin and `msg.value` as the value. 
 configuration's preimage, an exit's index, `to`, `value` and path; it checks the path to the outbox root and that the
 index is below `exits`, marks the exit spent and pays it. It pays `to`, or whoever `to` names when `to` itself calls,
 so a contract that cannot take ether is not stranded. A payment that fails reverts and leaves the exit unspent.
+
+## D22. The shielded machine on the standard
+
+The shielded machine keeps its circuit and changes what a note is and how value enters and leaves it. Mint and
+supply are gone: every wei in the machine came through its vault, and `held` is the whole supply.
+
+**A note.** `cm = H(inner | value | rho | "shld/note")`, where `inner = H(owner | rcm | "shld/inr")` and `value` is a
+16-byte big-endian cell below 2^128. The inner commitment is what a depositor posts: it names the note's owner and
+hides them, so a deposit shows its value and its L1 sender and nothing of who holds the note.
+
+**A deposit.** A queued message whose first stream is 32 bytes (an inner commitment), that brings wei below 2^128,
+while the tree has room for two slots. The machine makes the note `(inner, value, rho)` with
+`rho = H(domain | accumulator before the message | "shld/dep")`, so no two deposits share a `rho` and no depositor
+picks one. A deposit takes two slots, the note and an empty one, so the history root stays at `count / 2` as a
+transaction's does. Any other message that brings wei is paid back to its origin through the outbox; one that brings
+nothing moves only the inbox. A deposit's note travels in no ciphertext: its owner keeps the `rcm` and finds the note
+by its commitment.
+
+**A payout.** A transaction publishes `to` (an L1 account, or zero) and `value`. Its proof shows that the spent notes
+hold the outputs plus `value`; the leaf asks the outbox for the exit and asserts it was made. A transaction whose
+payout exceeds `held` does not apply (`Refusal::Exit`), and no leaf consumes it.
+
+**What a kind computes.** D21 says each kind computes the digests of both streams. The shielded kind loads its first
+stream and is told the second's digest, since a whole or queued message's second stream means nothing to it. The
+library therefore refuses the witnessed tag as a whole message's second digest: told the tag, a prover could take a
+transaction's message as a whole one under the same commitment and apply nothing. The first digest a kind always
+computes; with both told, a whole message could stand for a queued one.
+
+**What breaks.** The operator and the page still read the old shapes in places, and the Hub and Parity forge suites
+read fixtures made before the standard. The session, `portgen` and the forge suites are regenerated together, after
+which the vault's acceptance test settles a run, pins it and pays its exits.

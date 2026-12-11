@@ -153,7 +153,8 @@ def as_keep(cur, nxt):
 # `mid`. The prover says which entry it is (0 queued, 1 whole, 2 witnessed, as `g^e`), and for a queued one the
 # origin and the value; the commitment is built from what it says and folded into the inbox, which binds it.
 # A queued message's value goes into the purse. Returns the entry, the origin and the value (zero but for a
-# queued message), and whether the message held any wei.
+# queued message), and whether the message held any wei. The machine computes `(f0, f1)` from the first stream it
+# loads: with both digests told, a whole message could stand for a queued one under the same commitment.
 def as_take(cur, mid, f0, f1, s0, s1):
     e = hint_witness("as_entry")
     assert log(e) < 3
@@ -182,6 +183,9 @@ def as_take(cur, mid, f0, f1, s0, s1):
             mid[GEN ** 3] = cur[GEN ** 3]
     else:
         if e == GEN:
+            # A whole message's second digest is a stream's keccak, never the witnessed tag: told the tag, a prover
+            # could take a witnessed message as a whole one, under the same commitment, and skip what it does.
+            assert s0 != AS_TAG_WITNESS
             keccak([f0, f1], [s0, s1], c)
         else:
             keccak([f0, f1], [AS_TAG_WITNESS, 0], c)

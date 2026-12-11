@@ -621,13 +621,15 @@ fn take_coins(ledger: &mut Ledger, domain: &Word, posting: &coins::Posting) {
 }
 
 /// A shielded machine takes a message as the chain has it: a witnessed one is a transaction's, which it applies
-/// (the proof that settled it answered for it), and anything else it passes.
-fn take_shielded(ledger: &mut shielded::Ledger, posting: &coins::Posting) {
-    match shielded::Published::from_message(&posting.first).filter(|_| posting.is_witnessed()) {
-        Some(published) => {
+/// (the proof that settled it answered for it); anything else deposits the wei it brings, pays it back, or moves
+/// only the inbox.
+fn take_shielded(ledger: &mut shielded::Ledger, domain: &Word, posting: &coins::Posting) {
+    if posting.is_witnessed() {
+        if let Some(published) = shielded::Published::from_message(&posting.first) {
             let _ = ledger.apply(&published);
         }
-        None => ledger.pass(&posting.first, &posting.second),
+    } else {
+        ledger.take(domain, posting.entry, &posting.first, &posting.second);
     }
 }
 
@@ -635,7 +637,12 @@ fn take_shielded(ledger: &mut shielded::Ledger, posting: &coins::Posting) {
 /// witnessed message's second stream, which only the operator holds.
 fn shielded_message(domain: &Word, posting: &coins::Posting) -> Result<(shieldedapp::Message, Option<shieldedapp::TxProof>), String> {
     if !posting.is_witnessed() {
-        return Ok((shieldedapp::Message::Whole { first: posting.first.clone(), second: posting.second.clone() }, None));
+        let (first, second) = (posting.first.clone(), posting.second.clone());
+        let message = match posting.entry {
+            aseity::Entry::Queued { origin, value } => shieldedapp::Message::Queued { first, second, origin, value },
+            _ => shieldedapp::Message::Whole { first, second },
+        };
+        return Ok((message, None));
     }
     let published = shielded::Published::from_message(&posting.first).ok_or("a witnessed message that is no transaction's")?;
     if posting.second.is_empty() {
@@ -667,7 +674,7 @@ impl Prover {
         let stands = if sort == Sort::Shielded {
             let mut ledger = shielded::Ledger::default();
             for message in messages.iter().take(position as usize) {
-                take_shielded(&mut ledger, &message.posting);
+                take_shielded(&mut ledger, domain, &message.posting);
                 prover.fed_accumulator = Some(message.accumulator);
             }
             (prover.fed, prover.fed_end) = (position as usize, position);
@@ -828,7 +835,7 @@ fn kept(shared: &Shared, machine: usize, p: &mut Prover, domain: &Word, limit: u
             Some(engine.configuration())
         }
         Engine::Shielded(engine) => {
-            take_shielded(engine, &posting);
+            take_shielded(engine, domain, &posting);
             Some(engine.config())
         }
     };
@@ -930,7 +937,7 @@ fn spanned(shared: &Shared, machine: usize, p: &mut Prover, domain: &Word, limit
         }
         Engine::Shielded(engine) => {
             for message in feed(shared, machine, p.fed).iter().take(boundary.index + 1 - p.fed) {
-                take_shielded(engine, &message.posting);
+                take_shielded(engine, domain, &message.posting);
             }
             Some(engine.config())
         }

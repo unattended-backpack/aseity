@@ -2,16 +2,18 @@
 //!
 //! `cargo run --release -p hubsettle -- <out_dir> <chain_id> <hub> [leaf_steps]`
 //!
-//! Five machines of three apps on one hub, each with its own inbox, state and domain: machines 0 and 2 run
-//! Brainfuck, machines 1 and 3 hold coins, machine 4 holds shielded coins. Twelve messages are posted, the machines'
-//! interleaved. Three settlements, each one root: the first over machines 0 and 1 (machine 0 stopped inside Hello
-//! World, machine 1 through its two mints); the second over all five (machine 2 through its first message only,
-//! machine 4 passing the one message posted to it, which no transaction stands behind); the third over machine 2
-//! alone. Each consumes queued messages only. The fourth consumes messages that were never posted, carried by the run
-//! itself: on machine 1 a witnessed transfer and a whole mint, on machine 3 a witnessed transfer, on machine 4 two
-//! shielded transactions, witnessed (Carol mints, then pays Dave), whose zero-knowledge proofs the root verifies
-//! beside their leaves; and `fourth3` proves machine 3's step of it alone. Beside them, roots that prove and that the contract must not
-//! settle as they are: one over a message nobody posted or staged, and the first step of machine 0 made for
+//! Five machines of three apps on one hub, each on the machine standard (`crates/aseity`), with its own inbox,
+//! outbox, state and domain: machines 0 and 2 run Brainfuck, machines 1 and 3 hold coins, machine 4 holds shielded
+//! coins. Thirteen messages are posted through the machines' vaults from two L1 accounts, the machines' interleaved,
+//! some bringing wei: deposits of coins, a deposit to Carol on the shielded machine, and a tip Brainfuck pays back.
+//! Three settlements, each one root: the first over machines 0 and 1 (machine 0 stopped inside Hello World, machine
+//! 1 through its two deposits); the second over all five (machine 2 through its first message only, machine 4
+//! passing the junk posted to it and making Carol's note); the third over machine 2 alone. Each consumes queued
+//! messages only. The fourth consumes messages that were never posted, carried by the run itself: on machine 1 a
+//! witnessed transfer and a witnessed withdrawal, on machine 3 a witnessed transfer, on machine 4 Carol's shielded
+//! payment to Dave, which also pays wei out, witnessed, its zero-knowledge proof verified beside its leaf by the
+//! root; and `fourth3` proves machine 3's step of it alone. Beside them, roots that prove and that the contract must
+//! not settle as they are: one over a message nobody posted or staged, and the first step of machine 0 made for
 //! another hub.
 //! Each root is written as `<name>.proof`, `<name>.settle` (`portgen committed` turns the pair into the fixture
 //! the tests read) and `<name>.land.json`; `session.json` holds what was posted and what each settlement must
@@ -43,6 +45,10 @@ const CAROL: [u8; 32] = [0xc0; 32];
 const DAVE: [u8; 32] = [0xd0; 32];
 /// What is posted on L1 to the shielded machine: no transaction's message, which it passes.
 const JUNK: &[u8] = b"posted on L1, and no shielded transaction";
+/// What hides Carol's deposited note.
+const CAROL_RCM: [u8; 32] = [0xc3; 32];
+/// The L1 account Carol pays out to.
+const CAROL_L1: [u8; 20] = [0xc0; 20];
 /// The micro-steps machine 0 takes in the first settlement: the message consumed, then part of Hello World.
 const FIRST: u64 = 1000;
 /// The L1 accounts the session posts from, through the machines' vaults.
@@ -50,6 +56,16 @@ const ALICE_L1: [u8; 20] = [0xa1; 20];
 const BOB_L1: [u8; 20] = [0xb0; 20];
 /// The wei sent with Brainfuck's second message, which the machine pays back.
 const TIP: u128 = 5_000_000_000;
+
+/// A message posted to the shielded machine, as its leaf takes it.
+fn shielded_queued(posting: &Posting) -> Shielded {
+    Shielded::Queued {
+        first: posting.first.clone(),
+        second: posting.second.clone(),
+        origin: origin_of(posting),
+        value: value_of(posting),
+    }
+}
 
 /// A Brainfuck message, as `posting` posts it.
 fn program(posting: &Posting) -> Message {
@@ -391,6 +407,8 @@ fn main() {
         (2, queued(HELLO, b"", from_bob, 0)),
         (2, queued(b"+.", b"", from_bob, 0)),
         (4, queued(JUNK, b"", from_alice, 0)),
+        // Carol's deposit of 100 wei to herself, posted from Bob's account: the note's owner stays hidden.
+        (4, queued(&shielded::inner(&shielded::address(&CAROL), &CAROL_RCM), b"", from_bob, 100)),
     ];
     let of = |index: usize| -> Vec<Posting> { posts.iter().filter(|post| post.0 == index).map(|post| post.1.clone()).collect() };
     // Each machine's queue, by commitment, and where its next run starts.
@@ -467,7 +485,7 @@ fn main() {
         coins_span_of(&mut ledgers[0], &domains[1], &of(1)[2..], &plan, &mut report),
         brainfuck_span(&mut brainfuck_machines[1], through, &domains[2], &plan, &mut report),
         brainfuck_span(&mut brainfuck_machines[0], u64::MAX, &domains[0], &plan, &mut report),
-        shielded_span(&mut vault, &domains[4], &[(Shielded::Whole { first: JUNK.to_vec(), second: vec![] }, None)], &plan, &mut report),
+        shielded_span(&mut vault, &domains[4], &of(4).iter().map(|p| (shielded_queued(p), None)).collect::<Vec<_>>(), &plan, &mut report),
     ];
     let second_steps =
         [queued(3, &nodes[0]), queued(1, &nodes[1]), queued(2, &nodes[2]), queued(0, &nodes[3]), queued(4, &nodes[4])];
@@ -506,38 +524,35 @@ fn main() {
         Posting::witnessed(&withdrawal.body(), &withdrawal.sign(&domains[1], &ALICE)),
     ];
     let threes = [Posting::witnessed(&tip.body(), &tip.sign(&domains[3], &ALICE))];
-    // Carol mints, then pays Dave 60 of her 100, each transaction proven once by its maker. She proves the payment
-    // against the root her mint leads to, which she computes herself: it is anchored to a root the machine will hold
-    // when the payment is applied.
+    // Carol pays Dave 60 of the 100 wei she deposited, and 10 out to her L1 account, keeping 30: one transaction,
+    // proven once by its maker against the root her deposit led to.
     let mut rng = rand::rng();
     let (carol, dave) = (shielded::address(&CAROL), shielded::address(&DAVE));
     // Each note made is hidden by an `rcm` of its own; its ciphertext here is bytes no one reads, as long as a real
     // one (the session encrypts nothing).
-    let output = |owner: [u8; 32], value: u32, rcm: u8| shielded::Output { owner, value, rcm: [rcm; 32] };
+    let output = |owner: [u8; 32], value: u128, rcm: u8| shielded::Output { owner, value, rcm: [rcm; 32] };
     let sealed = |seed: u8| shielded::Sealed {
         note: [seed; shielded::NOTE_CIPHERTEXT],
         change: [seed ^ 0xff; shielded::CHANGE_CIPHERTEXT],
     };
-    let mint = Transaction::new(
+    // Her deposit came second to machine 4, after the junk: its `rho` is of the accumulator the junk left.
+    let carol_note = shielded::Note {
+        owner: carol,
+        value: 100,
+        rho: shielded::deposit_rho(&domains[4], &coins::hash(&[0; 32], &queues[4][0])),
+        rcm: CAROL_RCM,
+    };
+    assert_eq!(vault.commitments.leaf(0), carol_note.commitment(), "the deposit made Carol's note");
+    let pay_dave = Transaction::paying(
         vault.root(),
-        [Spend::dummy(CAROL, [1; 32]), Spend::dummy(CAROL, [2; 32])],
-        [output(carol, shielded::MINT, 3), output(carol, 0, 4)],
-        true,
-        sealed(3),
-    );
-    let mint_proof = shieldedapp::prove_transaction(&mint, &domains[4], &mut rng).expect("a valid mint");
-    let mut minted = vault.clone();
-    minted.apply(&mint_proof.published).expect("the mint applies");
-    let slot = vault.count as u32;
-    let pay_dave = Transaction::new(
-        minted.root(),
-        [Spend::at(mint.outputs[0], CAROL, slot, &minted.commitments), Spend::dummy(CAROL, [5; 32])],
-        [output(dave, 60, 6), output(carol, 40, 7)],
-        false,
+        [Spend::at(carol_note, CAROL, 0, &vault.commitments), Spend::dummy(CAROL, [5; 32])],
+        [output(dave, 60, 6), output(carol, 30, 7)],
+        &CAROL_L1,
+        10,
         sealed(6),
     );
     let pay_proof = shieldedapp::prove_transaction(&pay_dave, &domains[4], &mut rng).expect("a valid payment");
-    let fours: Vec<(Shielded, Option<TxProof>)> = [mint_proof, pay_proof]
+    let fours: Vec<(Shielded, Option<TxProof>)> = [pay_proof]
         .into_iter()
         .map(|proof| (Shielded::Witnessed(proof.published), Some(proof)))
         .collect();
@@ -577,8 +592,9 @@ fn main() {
     assert_eq!(ledgers[0].standard.outbox.leaves, [aseity::exit_leaf(&from_alice, &number(50))]);
     assert_eq!(ledgers[0].standard.held, number(150), "200 deposited, 50 withdrawn");
     assert_eq!(ledgers[1].owned(&bob), vec![(tip.outputs(&domains[3])[0], number(40))]);
-    assert_eq!((vault.count, vault.supply), (4, u64::from(shielded::MINT)));
-    assert!(vault.nullifiers.contains(&mint.outputs[0].nullifier(&CAROL)), "Carol's minted note is spent");
+    assert_eq!((vault.count, vault.held()), (4, number(90)));
+    assert_eq!(vault.standard.outbox.leaves, [aseity::exit_leaf(&account(&CAROL_L1), &number(10))]);
+    assert!(vault.nullifiers.contains(&carol_note.nullifier(&CAROL)), "Carol's deposited note is spent");
     let mut report = Report::default();
     let node = coins_span_of(&mut three_alone, &domains[3], &threes, &plan, &mut report);
     let alone_steps = [step(3, &node, starts[3], &entries_of(&threes))];

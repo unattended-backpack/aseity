@@ -281,8 +281,14 @@ impl Ledger {
     /// Take a message with this entry and these digests: fold its commitment into the inbox and its wei into the
     /// purse, as `as_take` does, and write the hints that guest function reads.
     pub fn take(&mut self, entry: &Entry, first: &Word, second: &Word, hints: &mut Hints) -> Taken {
+        self.take_committed(entry, &entry.commitment(first, second), hints)
+    }
+
+    /// [`Ledger::take`] of a message known by its commitment alone: what a reader that has not every byte of a
+    /// message (a page, a wallet) replays. The commitment must be the entry's.
+    pub fn take_committed(&mut self, entry: &Entry, commitment: &Word, hints: &mut Hints) -> Taken {
         hints.push("as_entry", vec![gpow(entry.number())]);
-        self.inbox = h(&self.inbox, &entry.commitment(first, second));
+        self.inbox = h(&self.inbox, commitment);
         match *entry {
             Entry::Queued { origin, value } => {
                 hints.push("as_from", [cells(&origin), cells(&value)].concat());
