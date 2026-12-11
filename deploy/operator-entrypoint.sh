@@ -7,7 +7,8 @@
 #   LOG_RANGE          blocks of logs asked for at once (default 2000)
 #   SEAL_MS            how often the pool is sealed into the runs (default 2000; 0 only when a settlement is asked)
 #   WS_LISTEN          where pages ask (default 0.0.0.0:18591)
-#   HTTP_LISTEN        its own state, for this container alone (default 127.0.0.1:18590)
+#   HTTP_LISTEN        its own server (default 127.0.0.1:18590; the Compose file opens it to Caddy, which
+#                      passes on a wallet's /api/state and /api/submit alone)
 #   P2P_PORT           the gossip network's port, TCP and UDP (default 18592; empty joins no network)
 #   P2P_EXTERNAL       where peers reach it, as a multiaddr (/dns4/<domain>/tcp/<port>)
 #   P2P_BOOTSTRAP      the peers it asks first, multiaddrs comma separated
