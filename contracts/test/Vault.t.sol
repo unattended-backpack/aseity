@@ -34,6 +34,11 @@ contract VaultTest is Test {
     vault = new MachineVault(hub, KIND, APP, "vault");
   }
 
+  /// An account as an exit names it.
+  function w (address _account) internal pure returns (bytes32) {
+    return bytes32(uint256(uint160(_account)));
+  }
+
   /// The zero hashes of the outbox, `z_0` to `z_32`.
   function zeros () internal pure returns (bytes32[33] memory _z) {
     for (uint256 k = 0; k < 32; ++k) {
@@ -131,8 +136,8 @@ contract VaultTest is Test {
       "the empty outbox"
     );
     bytes32[] memory _leaves = new bytes32[](2);
-    _leaves[0] = vault.exit(_alice, 1);
-    _leaves[1] = vault.exit(_bob, 2);
+    _leaves[0] = vault.exit(w(_alice), 1);
+    _leaves[1] = vault.exit(w(_bob), 2);
     (bytes32 _root, ) = outbox(_leaves, 0);
     assertEq(
       _root,
@@ -168,9 +173,9 @@ contract VaultTest is Test {
     vm.deal(address(vault), 10 ether);
 
     bytes32[] memory _leaves = new bytes32[](3);
-    _leaves[0] = vault.exit(_alice, 1 ether);
-    _leaves[1] = vault.exit(_bob, 2 ether);
-    _leaves[2] = vault.exit(address(_carol), 3 ether);
+    _leaves[0] = vault.exit(w(_alice), 1 ether);
+    _leaves[1] = vault.exit(w(_bob), 2 ether);
+    _leaves[2] = vault.exit(w(address(_carol)), 3 ether);
     (bytes32 _root, bytes32[32] memory _path0) = outbox(_leaves, 0);
     (, bytes32[32] memory _path1) = outbox(_leaves, 1);
     (, bytes32[32] memory _path2) = outbox(_leaves, 2);
@@ -180,34 +185,34 @@ contract VaultTest is Test {
     });
 
     vm.expectRevert(NotPinned.selector);
-    vault.withdraw(_e, 0, _alice, 1 ether, _path0, address(0));
+    vault.withdraw(_e, 0, w(_alice), 1 ether, _path0, address(0));
     settleAt(vault.configuration(_e));
 
     vm.expectRevert(NoExit.selector);
-    vault.withdraw(_e, 0, _alice, 2 ether, _path0, address(0));
+    vault.withdraw(_e, 0, w(_alice), 2 ether, _path0, address(0));
     vm.expectRevert(NoExit.selector);
-    vault.withdraw(_e, 1, _alice, 1 ether, _path0, address(0));
+    vault.withdraw(_e, 1, w(_alice), 1 ether, _path0, address(0));
 
     // Anyone sends an exit to the account it names.
-    vault.withdraw(_e, 0, _alice, 1 ether, _path0, address(this));
+    vault.withdraw(_e, 0, w(_alice), 1 ether, _path0, address(this));
     assertEq(_alice.balance, 1 ether);
     vm.expectRevert(Paid.selector);
-    vault.withdraw(_e, 0, _alice, 1 ether, _path0, address(0));
+    vault.withdraw(_e, 0, w(_alice), 1 ether, _path0, address(0));
 
     // The account itself names another.
     address _elsewhere = makeAddr("elsewhere");
     vm.prank(_bob);
-    vault.withdraw(_e, 1, _bob, 2 ether, _path1, _elsewhere);
+    vault.withdraw(_e, 1, w(_bob), 2 ether, _path1, _elsewhere);
     assertEq(_elsewhere.balance, 2 ether);
     assertEq(_bob.balance, 0);
 
     // An account that takes no ether: sent to it, the exit stays unpaid; it
     // names another and is paid.
     vm.expectRevert(NotSent.selector);
-    vault.withdraw(_e, 2, address(_carol), 3 ether, _path2, address(0));
+    vault.withdraw(_e, 2, w(address(_carol)), 3 ether, _path2, address(0));
     assertFalse(vault.paid(2));
     _carol.call(address(vault), abi.encodeCall(
-      MachineVault.withdraw, (_e, 2, address(_carol), 3 ether, _path2, _elsewhere)
+      MachineVault.withdraw, (_e, 2, w(address(_carol)), 3 ether, _path2, _elsewhere)
     ));
     assertEq(_elsewhere.balance, 5 ether);
     assertTrue(vault.paid(2));
@@ -217,6 +222,6 @@ contract VaultTest is Test {
     _fewer.exits = 2;
     settleAt(vault.configuration(_fewer));
     vm.expectRevert(NoExit.selector);
-    vault.withdraw(_fewer, 2, address(_carol), 3 ether, _path2, address(0));
+    vault.withdraw(_fewer, 2, w(address(_carol)), 3 ether, _path2, address(0));
   }
 }

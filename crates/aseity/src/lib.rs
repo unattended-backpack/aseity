@@ -92,6 +92,22 @@ pub fn sub(a: &Word, b: &Word) -> Option<Word> {
     Some(out)
 }
 
+/// `a - b` modulo `2^256`, on numbers as words: what a guest's subtraction gives whether or not it borrows.
+pub fn sub_mod(a: &Word, b: &Word) -> Word {
+    let mut out = [0; 32];
+    let mut borrow = 0i16;
+    for i in (0..32).rev() {
+        let mut diff = i16::from(a[i]) - i16::from(b[i]) - borrow;
+        borrow = 0;
+        if diff < 0 {
+            diff += 256;
+            borrow = 1;
+        }
+        out[i] = diff as u8;
+    }
+    out
+}
+
 /// An entry of a machine's inbox, as the hub commits to it (`Hub.post`, `Hub.stage`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Entry {

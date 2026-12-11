@@ -399,6 +399,7 @@ checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 name = "coins"
 version = "0.0.0"
 dependencies = [
+ "aseity",
  "keccak256",
  "lean_sphincs",
 ]
@@ -407,6 +408,7 @@ dependencies = [
 name = "coinsapp"
 version = "0.0.0"
 dependencies = [
+ "aseity",
  "coins",
  "hub",
  "isa",
@@ -1247,6 +1249,7 @@ dependencies = [
 name = "hubsettle"
 version = "0.0.0"
 dependencies = [
+ "aseity",
  "coins",
  "coinsapp",
  "hub",
@@ -2040,6 +2043,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 name = "machine"
 version = "0.0.0"
 dependencies = [
+ "aseity",
  "isa",
  "keccak256",
  "stable_lean_vm_core",
@@ -2807,6 +2811,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 name = "replica"
 version = "0.0.0"
 dependencies = [
+ "aseity",
  "coins",
  "keccak256",
  "machine",

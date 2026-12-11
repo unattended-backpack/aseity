@@ -8,6 +8,7 @@ description = "Roots of the hub for a settlement contract: apps' machines run, p
 [dependencies]
 hub = { path = "../hub" }
 machine = { path = "../machine" }
+aseity = { path = "../aseity" }
 coins = { path = "../coins" }
 coinsapp = { path = "../coinsapp" }
 shielded = { path = "../shielded" }

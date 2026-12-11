@@ -611,8 +611,8 @@ fn accumulator_after(shared: &Shared, machine: usize, k: usize) -> Option<Word> 
 /// A coins machine takes a message as the chain has it: a witnessed one read from the chain has no signature,
 /// and was judged by the proof that settled it.
 fn take_coins(ledger: &mut Ledger, domain: &Word, posting: &coins::Posting) {
-    if !posting.witnessed {
-        ledger.consume(domain, &posting.first, &posting.second);
+    if !posting.is_witnessed() {
+        ledger.consume(domain, &posting.first, &posting.second, posting.entry);
     } else if posting.second.is_empty() {
         ledger.replay_witnessed(domain, &posting.first);
     } else {
@@ -623,7 +623,7 @@ fn take_coins(ledger: &mut Ledger, domain: &Word, posting: &coins::Posting) {
 /// A shielded machine takes a message as the chain has it: a witnessed one is a transaction's, which it applies
 /// (the proof that settled it answered for it), and anything else it passes.
 fn take_shielded(ledger: &mut shielded::Ledger, posting: &coins::Posting) {
-    match shielded::Published::from_message(&posting.first).filter(|_| posting.witnessed) {
+    match shielded::Published::from_message(&posting.first).filter(|_| posting.is_witnessed()) {
         Some(published) => {
             let _ = ledger.apply(&published);
         }
@@ -634,7 +634,7 @@ fn take_shielded(ledger: &mut shielded::Ledger, posting: &coins::Posting) {
 /// The message a shielded leaf consumes, and the transaction's proof that the claim lift verifies beside it: the
 /// witnessed message's second stream, which only the operator holds.
 fn shielded_message(domain: &Word, posting: &coins::Posting) -> Result<(shieldedapp::Message, Option<shieldedapp::TxProof>), String> {
-    if !posting.witnessed {
+    if !posting.is_witnessed() {
         return Ok((shieldedapp::Message::Whole { first: posting.first.clone(), second: posting.second.clone() }, None));
     }
     let published = shielded::Published::from_message(&posting.first).ok_or("a witnessed message that is no transaction's")?;
@@ -685,13 +685,16 @@ impl Prover {
             prover.engine = Engine::Coins(Box::new(ledger));
             stands
         } else {
-            let mut machine = Machine::default();
+            let mut machine = Machine::on_standard();
             for message in &messages {
                 if message.start >= position {
                     break;
                 }
                 match Message::new(&message.posting.first, &message.posting.second) {
-                    Ok(posted) => machine.post(posted),
+                    Ok(mut posted) => {
+                        posted.entry = message.posting.entry;
+                        machine.post(posted)
+                    }
                     Err(_) => prover.broken = Some("a message is longer than a message may be".to_string()),
                 }
                 (prover.fed, prover.fed_end) = (prover.fed + 1, message.end);
@@ -702,7 +705,7 @@ impl Prover {
                 }
             }
             machine.run(position);
-            let stands = machine.config.hash();
+            let stands = machine.configuration();
             prover.engine = Engine::Brainfuck(Box::new(machine));
             stands
         };
@@ -777,7 +780,7 @@ fn kept(shared: &Shared, machine: usize, p: &mut Prover, domain: &Word, limit: u
     };
     let Some((index, end, posting, accumulator, app)) = found else { return Kept::None };
     let stands = match &p.engine {
-        Engine::Brainfuck(engine) => engine.config.hash(),
+        Engine::Brainfuck(engine) => engine.configuration(),
         Engine::Coins(engine) => engine.configuration(),
         Engine::Shielded(engine) => engine.config(),
     };
@@ -818,7 +821,7 @@ fn kept(shared: &Shared, machine: usize, p: &mut Prover, domain: &Word, limit: u
     let arrives = match &mut p.engine {
         Engine::Brainfuck(engine) => {
             let ran = engine.run(end - p.at);
-            (ran == end - p.at).then(|| engine.config.hash())
+            (ran == end - p.at).then(|| engine.configuration())
         }
         Engine::Coins(engine) => {
             take_coins(engine, domain, &posting);
@@ -917,7 +920,7 @@ fn spanned(shared: &Shared, machine: usize, p: &mut Prover, domain: &Word, limit
     let arrives = match &mut p.engine {
         Engine::Brainfuck(engine) => {
             let steps = boundary.end - p.at;
-            (engine.run(steps) == steps).then(|| engine.config.hash())
+            (engine.run(steps) == steps).then(|| engine.configuration())
         }
         Engine::Coins(engine) => {
             for message in feed(shared, machine, p.fed).iter().take(boundary.index + 1 - p.fed) {
@@ -1021,12 +1024,13 @@ fn advance(shared: &Shared, machine: usize, prover: &mut Option<Prover>) -> bool
             if message.start >= limit {
                 break;
             }
-            let Ok(posted) = Message::new(&message.posting.first, &message.posting.second) else {
+            let Ok(mut posted) = Message::new(&message.posting.first, &message.posting.second) else {
                 say(&format!("machine {machine}: message {} is longer than a message may be", message.id));
                 p.broken = Some("a message is longer than a message may be".to_string());
                 tell(shared, machine, p, None);
                 return true;
             };
+            posted.entry = message.posting.entry;
             engine.post(posted);
             (p.fed, p.fed_end) = (p.fed + 1, message.end);
             p.fed_accumulator = Some(message.accumulator);
@@ -1078,7 +1082,7 @@ fn advance(shared: &Shared, machine: usize, prover: &mut Option<Prover>) -> bool
                 let message = feed(shared, machine, p.fed).into_iter().next().filter(|message| message.start < limit)?;
                 said(format!("machine {machine}: message {}", message.id));
                 let posting = &message.posting;
-                if posting.witnessed && Ledger::witnessable(&domain, &posting.first, &posting.second).is_err() {
+                if posting.is_witnessed() && Ledger::witnessable(&domain, &posting.first, &posting.second).is_err() {
                     return Some(Err(format!("message {} is witnessed and no proof can include it", message.id)));
                 }
                 let leaf = coinsapp::witness::leaf_of(engine, &domain, std::slice::from_ref(posting));
@@ -1746,7 +1750,7 @@ fn check_shielded(domain: &Word, first: &[u8], second: &[u8], witnessed: bool) -
     if second.len() > MAX_SHIELDED_PROOF {
         return Err(Refused::Invalid("the transaction's proof is longer than one may be".to_string()));
     }
-    let posting = coins::Posting { first: first.to_vec(), second: second.to_vec(), witnessed };
+    let posting = if witnessed { coins::Posting::witnessed(first, second) } else { coins::Posting::whole(first, second) };
     let (_, tx) = shielded_message(domain, &posting).map_err(Refused::Invalid)?;
     let tx = tx.expect("a witnessed message's proof");
     if !std::panic::catch_unwind(|| tx.verify()).unwrap_or(false) {

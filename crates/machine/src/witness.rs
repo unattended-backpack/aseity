@@ -30,6 +30,34 @@ pub struct Leaf {
     pub steps: u64,
     /// The guest's hint streams.
     pub streams: Streams,
+    /// On the standard, the machine's ledger before and after.
+    pub ledgers: Option<(aseity::Ledger, aseity::Ledger)>,
+}
+
+impl Leaf {
+    /// The hash of the configuration before, as the hub holds it: on the standard its envelope.
+    pub fn before_hash(&self) -> Word {
+        match &self.ledgers {
+            Some((before, _)) => before.configuration(&self.before.hash()),
+            None => self.before.hash(),
+        }
+    }
+
+    /// The hash of the configuration after.
+    pub fn after_hash(&self) -> Word {
+        match &self.ledgers {
+            Some((_, after)) => after.configuration(&self.after.hash()),
+            None => self.after.hash(),
+        }
+    }
+
+    /// The inbox's accumulator after.
+    pub fn inbox(&self) -> Word {
+        match &self.ledgers {
+            Some((_, after)) => after.inbox,
+            None => self.after.inbox,
+        }
+    }
 }
 
 /// The cells of words, two a word.
@@ -94,6 +122,8 @@ pub fn leaf_within(machine: &mut Machine, n: u64, weight: u64) -> Leaf {
 /// alone. What an operator proves with, to say of each message whether it is proven.
 pub fn leaf_cut(machine: &mut Machine, n: u64, weight: u64, per_message: bool) -> Leaf {
     let before = machine.config.clone();
+    let ledger_before = machine.standard.clone();
+    let mut standard = aseity::Hints::default();
     let mut weighed = 0u64;
     let (mut ops, mut paths, mut cell_leaves, mut bytes) = (vec![], vec![], vec![], vec![]);
     let (mut lens, mut chunks, mut blocks) = (vec![], vec![], vec![]);
@@ -112,6 +142,9 @@ pub fn leaf_cut(machine: &mut Machine, n: u64, weight: u64, per_message: bool) -
         if let Some((program, input)) = &step.message {
             stream_hints(program, &mut lens, &mut chunks, &mut blocks);
             stream_hints(input, &mut lens, &mut chunks, &mut blocks);
+            if let Some(hints) = step.standard {
+                standard.extend(hints);
+            }
             continue;
         }
         let fetch = step.fetch.expect("a micro-step that consumes no message fetches an opcode");
@@ -126,7 +159,7 @@ pub fn leaf_cut(machine: &mut Machine, n: u64, weight: u64, per_message: bool) -
             paths.push(cells(&cell.path));
         }
     }
-    let streams = vec![
+    let mut streams = vec![
         ("bf_steps".to_string(), vec![vec![E::from(crate::gpow(steps))]]),
         ("bf_config".to_string(), vec![cells(&before.words())]),
         ("bf_len".to_string(), lens),
@@ -137,5 +170,10 @@ pub fn leaf_cut(machine: &mut Machine, n: u64, weight: u64, per_message: bool) -
         ("bf_byte".to_string(), bytes),
         ("bf_cell".to_string(), cell_leaves),
     ];
-    Leaf { before, after: machine.config.clone(), steps, streams }
+    let ledgers = ledger_before.map(|from| {
+        streams.push(("as_ledger".to_string(), vec![from.cells()]));
+        streams.extend(standard.0);
+        (from, machine.standard.clone().expect("a machine stays on the standard"))
+    });
+    Leaf { before, after: machine.config.clone(), steps, streams, ledgers }
 }

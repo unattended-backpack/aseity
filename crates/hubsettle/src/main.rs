@@ -27,7 +27,8 @@ use shielded::{Spend, Transaction};
 use shieldedapp::{Message as Shielded, TxProof};
 use coins::{Ledger, Outcome, Posting, Transfer, Why};
 use replica::run::{Entry, Point};
-use machine::{Inbox, Machine, Message};
+use aseity::{address as account, number};
+use machine::{Machine, Message};
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -44,6 +45,18 @@ const DAVE: [u8; 32] = [0xd0; 32];
 const JUNK: &[u8] = b"posted on L1, and no shielded transaction";
 /// The micro-steps machine 0 takes in the first settlement: the message consumed, then part of Hello World.
 const FIRST: u64 = 1000;
+/// The L1 accounts the session posts from, through the machines' vaults.
+const ALICE_L1: [u8; 20] = [0xa1; 20];
+const BOB_L1: [u8; 20] = [0xb0; 20];
+/// The wei sent with Brainfuck's second message, which the machine pays back.
+const TIP: u128 = 5_000_000_000;
+
+/// A Brainfuck message, as `posting` posts it.
+fn program(posting: &Posting) -> Message {
+    let mut message = Message::new(&posting.first, &posting.second).expect("a message within the limits");
+    message.entry = posting.entry;
+    message
+}
 
 /// A 32-byte word from its hex, with or without `0x`.
 fn word_arg(text: Option<&String>) -> [u8; 32] {
@@ -51,6 +64,22 @@ fn word_arg(text: Option<&String>) -> [u8; 32] {
     let text = text.strip_prefix("0x").unwrap_or(text);
     let bytes: Vec<u8> = (0..32).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).expect("hex")).collect();
     bytes.try_into().expect("32 bytes")
+}
+
+/// The account a queued message was posted from, as a word.
+fn origin_of(posting: &Posting) -> Word {
+    match posting.entry {
+        aseity::Entry::Queued { origin, .. } => origin,
+        _ => [0; 32],
+    }
+}
+
+/// The wei a queued message sent.
+fn value_of(posting: &Posting) -> Word {
+    match posting.entry {
+        aseity::Entry::Queued { value, .. } => value,
+        _ => [0; 32],
+    }
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -91,8 +120,8 @@ fn probe() {
     let domain = domain(1337, &[0x11; 20], 0);
     let alice = coins::public_key(&ALICE);
     let coin = [0x5a; 32];
-    let mut ledger = Ledger::with(&[(coin, coins::Coin { owner: alice, value: 100 })]);
-    let pay = Transfer { coins: [coin; 2], owner: alice, to: coins::public_key(&BOB), amount: 30 };
+    let mut ledger = Ledger::with(&[(coin, coins::Coin { owner: alice, value: number(100) })]);
+    let pay = Transfer::send([coin; 2], alice, coins::public_key(&BOB), number(30));
     let at = std::time::Instant::now();
     let message = (pay.body().to_vec(), pay.sign(&domain, &ALICE));
     println!("signature: {:.3} s", at.elapsed().as_secs_f64());
@@ -309,7 +338,7 @@ fn main() {
     // it starts from, on one line: what `Hub.create` is given.
     if args.get(1).map(String::as_str) == Some("kind") {
         let (kind, genesis) = match args.get(2).map(String::as_str) {
-            Some("brainfuck") => (brainfuck().id(), Machine::default().config.hash()),
+            Some("brainfuck") => (brainfuck().id(), Machine::on_standard().configuration()),
             Some("coins") => (coinsapp::app().id(), Ledger::default().configuration()),
             Some("shielded") => (shieldedapp::app().id(), shielded::Ledger::default().config()),
             _ => {
@@ -335,36 +364,37 @@ fn main() {
     let domains: [Word; 5] = std::array::from_fn(|index| domain(chain_id, &contract, index as u64));
     let (alice, bob) = (coins::public_key(&ALICE), coins::public_key(&BOB));
 
-    // What is posted, in the chain's order: the machine, and its two streams.
-    // Each mint's salt is its own, so each makes a coin of its own id.
+    // What is posted through the vaults, in the chain's order: the machine, and the message as its inbox takes it,
+    // from an L1 account and with the wei it sent. Each deposit's salt is its own, so each makes a coin of its own id.
+    let (from_alice, from_bob) = (account(&ALICE_L1), account(&BOB_L1));
+    let queued = |first: &[u8], second: &[u8], from: Word, wei: u128| Posting::queued(first, second, from, number(wei));
     let salts = [[1u8; 16], [2u8; 16], [3u8; 16]];
     let (alice_1, alice_2, bob_3) =
         (coins::mint_id(&alice, &salts[0]), coins::mint_id(&alice, &salts[1]), coins::mint_id(&bob, &salts[2]));
-    let pay = Transfer { coins: [alice_1, alice_2], owner: alice, to: bob, amount: 130 };
-    let back = Transfer { coins: [bob_3; 2], owner: bob, to: alice, amount: 100 };
+    let pay = Transfer::send([alice_1, alice_2], alice, bob, number(130));
+    let back = Transfer::send([bob_3; 2], bob, alice, number(100));
     let [paid, change] = pay.outputs(&domains[1]);
-    let posts: Vec<(usize, Vec<u8>, Vec<u8>)> = vec![
-        (0, HELLO.to_vec(), vec![]),
-        (1, coins::mint(&alice, &salts[0]), vec![]),
-        (2, ECHO.to_vec(), b"lean".to_vec()),
-        // A mint's second stream is ignored.
-        (1, coins::mint(&alice, &salts[1]), b"a note".to_vec()),
-        (3, coins::mint(&bob, &salts[2]), vec![]),
-        (0, ECHO.to_vec(), b"hub".to_vec()),
+    let posts: Vec<(usize, Posting)> = vec![
+        (0, queued(HELLO, b"", from_alice, 0)),
+        (1, queued(&coins::mint(&alice, &salts[0]), b"", from_alice, 100)),
+        (2, queued(ECHO, b"lean", from_bob, 0)),
+        // A deposit's second stream is ignored.
+        (1, queued(&coins::mint(&alice, &salts[1]), b"a note", from_alice, 100)),
+        (3, queued(&coins::mint(&bob, &salts[2]), b"", from_bob, 100)),
+        // Sent with wei, which Brainfuck pays back.
+        (0, queued(ECHO, b"hub", from_alice, TIP)),
         // Alice's two coins, 130 of their 200 to Bob.
-        (1, pay.body().to_vec(), pay.sign(&domains[1], &ALICE)),
+        (1, queued(&pay.body(), &pay.sign(&domains[1], &ALICE), from_alice, 0)),
         // Bob's coin on machine 3, signed for machine 1: it does nothing there. Then signed for machine 3.
-        (3, back.body().to_vec(), back.sign(&domains[1], &BOB)),
-        (3, back.body().to_vec(), back.sign(&domains[3], &BOB)),
-        (2, HELLO.to_vec(), vec![]),
-        (2, b"+.".to_vec(), vec![]),
-        (4, JUNK.to_vec(), vec![]),
+        (3, queued(&back.body(), &back.sign(&domains[1], &BOB), from_bob, 0)),
+        (3, queued(&back.body(), &back.sign(&domains[3], &BOB), from_bob, 0)),
+        (2, queued(HELLO, b"", from_bob, 0)),
+        (2, queued(b"+.", b"", from_bob, 0)),
+        (4, queued(JUNK, b"", from_alice, 0)),
     ];
-    let of = |index: usize| -> Vec<(Vec<u8>, Vec<u8>)> {
-        posts.iter().filter(|post| post.0 == index).map(|post| (post.1.clone(), post.2.clone())).collect()
-    };
+    let of = |index: usize| -> Vec<Posting> { posts.iter().filter(|post| post.0 == index).map(|post| post.1.clone()).collect() };
     // Each machine's queue, by commitment, and where its next run starts.
-    let queues: Vec<Vec<Word>> = (0..5).map(|index| of(index).iter().map(|(f, s)| coins::commitment(f, s)).collect()).collect();
+    let queues: Vec<Vec<Word>> = (0..5).map(|index| of(index).iter().map(Posting::commitment).collect()).collect();
     let mut starts = [Point::start([0; 32], 0); 5];
     // The step of `node` for `machine`, consuming the queue from where its run starts as far as the node's inbox.
     let mut queued = |machine: usize, node: &NodeProof| -> Step {
@@ -382,28 +412,23 @@ fn main() {
     };
 
     // The reference machines, and each machine's accumulator after each of its messages.
-    let mut brainfuck_machines = [Machine::default(), Machine::default()];
+    let mut brainfuck_machines = [Machine::on_standard(), Machine::on_standard()];
     let mut ledgers = [Ledger::default(), Ledger::default()];
     let mut vault = shielded::Ledger::default();
     let geneses: [Word; 5] = [
-        brainfuck_machines[0].config.hash(),
+        brainfuck_machines[0].configuration(),
         ledgers[0].configuration(),
-        brainfuck_machines[1].config.hash(),
+        brainfuck_machines[1].configuration(),
         ledgers[1].configuration(),
         vault.config(),
     ];
-    let mut inboxes = [Inbox::default(), Inbox::default()];
     let mut heads = [[0u8; 32]; 5];
     let mut accumulators = Vec::new();
-    for (index, first, second) in &posts {
-        heads[*index] = if *index == 0 || *index == 2 {
-            let message = Message::new(first, second).unwrap();
-            let next = inboxes[index / 2].post(&message);
-            brainfuck_machines[index / 2].post(message);
-            next
-        } else {
-            coins::accumulate(&heads[*index], first, second)
-        };
+    for (index, posting) in &posts {
+        if *index == 0 || *index == 2 {
+            brainfuck_machines[index / 2].post(program(posting));
+        }
+        heads[*index] = coins::hash(&heads[*index], &posting.commitment());
         accumulators.push(heads[*index]);
     }
     // What the coins' messages do, by the reference.
@@ -411,9 +436,9 @@ fn main() {
     let outcomes: Vec<Outcome> = posts
         .iter()
         .filter(|post| post.0 % 2 == 1)
-        .map(|(index, first, second)| reference[index / 2].consume(&domains[*index], first, second))
+        .map(|(index, posting)| reference[index / 2].take(&domains[*index], posting).expect("a queued message is taken"))
         .collect();
-    assert_eq!(outcomes[2], Outcome::Minted { id: bob_3 });
+    assert_eq!(outcomes[2], Outcome::Deposited { id: bob_3 });
     assert_eq!(outcomes[3], Outcome::Sent { spent: vec![alice_1, alice_2], paid: Some(paid), change: Some(change) });
     assert_eq!(outcomes[4], Outcome::Nothing(Why::Signature));
     assert_eq!(outcomes[5], Outcome::Sent { spent: vec![bob_3], paid: Some(back.outputs(&domains[3])[0]), change: None });
@@ -422,13 +447,13 @@ fn main() {
     let mut report = Report::default();
     let nodes = [
         brainfuck_span(&mut brainfuck_machines[0], FIRST, &domains[0], &plan, &mut report),
-        coins_span(&mut ledgers[0], &domains[1], &of(1)[..2], &plan, &mut report),
+        coins_span_of(&mut ledgers[0], &domains[1], &of(1)[..2], &plan, &mut report),
     ];
     let first_steps = [queued(0, &nodes[0]), queued(1, &nodes[1])];
     let first = root(&nodes, &plan, &mut report);
     write(out, "first", &first, &first_steps, &report);
     assert_eq!(first_steps[1].ends.inbox, accumulators[3]);
-    let mut minted = vec![(alice_1, 100), (alice_2, 100)];
+    let mut minted = vec![(alice_1, number(100)), (alice_2, number(100))];
     minted.sort();
     assert_eq!(ledgers[0].owned(&alice), minted);
 
@@ -438,8 +463,8 @@ fn main() {
     let through = echo.run(u64::MAX);
     let mut report = Report::default();
     let nodes = [
-        coins_span(&mut ledgers[1], &domains[3], &of(3), &plan, &mut report),
-        coins_span(&mut ledgers[0], &domains[1], &of(1)[2..], &plan, &mut report),
+        coins_span_of(&mut ledgers[1], &domains[3], &of(3), &plan, &mut report),
+        coins_span_of(&mut ledgers[0], &domains[1], &of(1)[2..], &plan, &mut report),
         brainfuck_span(&mut brainfuck_machines[1], through, &domains[2], &plan, &mut report),
         brainfuck_span(&mut brainfuck_machines[0], u64::MAX, &domains[0], &plan, &mut report),
         shielded_span(&mut vault, &domains[4], &[(Shielded::Whole { first: JUNK.to_vec(), second: vec![] }, None)], &plan, &mut report),
@@ -452,9 +477,11 @@ fn main() {
     assert_eq!(second_steps[3].ends.before, first_steps[0].ends.after);
     assert_eq!(brainfuck_machines[0].output, b"Hello World!\nhub");
     assert_eq!(brainfuck_machines[1].output, b"lean");
-    assert_eq!(ledgers[0].owned(&bob), vec![(paid, 130)]);
-    assert_eq!(ledgers[0].owned(&alice), vec![(change, 70)]);
-    assert_eq!(ledgers[1].owned(&alice), vec![(back.outputs(&domains[3])[0], 100)]);
+    assert_eq!(ledgers[0].owned(&bob), vec![(paid, number(130))]);
+    assert_eq!(ledgers[0].owned(&alice), vec![(change, number(70))]);
+    assert_eq!(ledgers[1].owned(&alice), vec![(back.outputs(&domains[3])[0], number(100))]);
+    let refunds = &brainfuck_machines[0].standard.as_ref().unwrap().outbox;
+    assert_eq!(refunds.leaves, [aseity::exit_leaf(&from_alice, &number(TIP))], "Brainfuck paid the tip back");
     assert!(ledgers[1].owned(&bob).is_empty());
     assert_eq!(ledgers[0].configuration(), reference[0].configuration());
     assert_eq!(ledgers[1].configuration(), reference[1].configuration());
@@ -468,15 +495,15 @@ fn main() {
     assert_eq!(third_steps[0].ends.before, second_steps[2].ends.after);
     assert_eq!(brainfuck_machines[1].output, b"leanHello World!\n\x01");
 
-    // The fourth: messages nobody posted, carried by the runs. On machine 1, Bob pays Alice 30 of his 130,
-    // witnessed, and Alice mints again, whole; on machine 3, Alice pays Bob 40 of her 100, witnessed.
-    let gift = Transfer { coins: [paid; 2], owner: bob, to: alice, amount: 30 };
+    // The fourth: messages nobody posted, carried by the runs. On machine 1, Bob pays Alice 30 of his 130, and Alice
+    // withdraws 50 of her 70 to her L1 account, both witnessed; on machine 3, Alice pays Bob 40 of her 100, witnessed.
+    let gift = Transfer::send([paid; 2], bob, alice, number(30));
     let back_coin = back.outputs(&domains[3])[0];
-    let tip = Transfer { coins: [back_coin; 2], owner: alice, to: bob, amount: 40 };
-    let fourth_mint = coins::mint(&alice, &[4u8; 16]);
+    let tip = Transfer::send([back_coin; 2], alice, bob, number(40));
+    let withdrawal = Transfer::withdraw([change; 2], alice, &ALICE_L1, number(50));
     let ones = [
         Posting::witnessed(&gift.body(), &gift.sign(&domains[1], &BOB)),
-        Posting::whole(&fourth_mint, &[]),
+        Posting::witnessed(&withdrawal.body(), &withdrawal.sign(&domains[1], &ALICE)),
     ];
     let threes = [Posting::witnessed(&tip.body(), &tip.sign(&domains[3], &ALICE))];
     // Carol mints, then pays Dave 60 of her 100, each transaction proven once by its maker. She proves the payment
@@ -525,7 +552,7 @@ fn main() {
         postings
             .iter()
             .map(|p| {
-                let entry = if p.witnessed { Entry::witnessed(&p.first) } else { Entry::whole(&p.first, &p.second) };
+                let entry = if p.is_witnessed() { Entry::witnessed(&p.first) } else { Entry::whole(&p.first, &p.second) };
                 (entry, p.commitment())
             })
             .collect()
@@ -546,8 +573,10 @@ fn main() {
     write(out, "fourth", &fourth, &fourth_steps, &report);
     assert!(fourth_steps.iter().all(|s| s.reached.batched));
     assert_eq!(fourth_steps[0].ends.before, second_steps[1].ends.after);
-    assert_eq!(ledgers[0].owned(&alice).len(), 3, "the change, the gift and the new mint");
-    assert_eq!(ledgers[1].owned(&bob), vec![(tip.outputs(&domains[3])[0], 40)]);
+    assert_eq!(ledgers[0].owned(&alice).len(), 2, "the gift, and the change of the withdrawal");
+    assert_eq!(ledgers[0].standard.outbox.leaves, [aseity::exit_leaf(&from_alice, &number(50))]);
+    assert_eq!(ledgers[0].standard.held, number(150), "200 deposited, 50 withdrawn");
+    assert_eq!(ledgers[1].owned(&bob), vec![(tip.outputs(&domains[3])[0], number(40))]);
     assert_eq!((vault.count, vault.supply), (4, u64::from(shielded::MINT)));
     assert!(vault.nullifiers.contains(&mint.outputs[0].nullifier(&CAROL)), "Carol's minted note is spent");
     let mut report = Report::default();
@@ -558,8 +587,8 @@ fn main() {
     assert_eq!(alone_steps[0].ends, fourth_steps[1].ends);
     (starts[1], starts[3], starts[4]) = (fourth_steps[0].reached, fourth_steps[1].reached, fourth_steps[2].reached);
 
-    // A root over a message nobody posted to machine 1: it proves, and its accumulator is none of that inbox's.
-    // The message is the one machine 3 was sent first, so the accumulator is one another machine's inbox held.
+    // A root over a message nobody posted to machine 1: it proves, and its accumulator is none of that inbox's. The
+    // message is a deposit of the bytes machine 3 was sent first, staged whole: it sends no wei, and does nothing.
     let mut report = Report::default();
     let mut liar = Ledger::default();
     let node = coins_span(&mut liar, &domains[1], &[(coins::mint(&bob, &salts[2]), vec![])], &plan, &mut report);
@@ -572,15 +601,15 @@ fn main() {
         posts.iter().zip(&accumulators).filter(|(post, _)| post.0 == index).map(|(_, word)| *word).collect()
     };
     assert!(!held(1).contains(&forged_steps[0].ends.inbox));
-    assert!(held(3).contains(&forged_steps[0].ends.inbox));
+    assert!(!held(3).contains(&forged_steps[0].ends.inbox));
     assert_eq!(forged_steps[0].ends.before, geneses[1]);
 
     // Machine 0's first step again, made for another hub.
     let mut other = contract;
     other[19] ^= 1;
     let mut report = Report::default();
-    let mut again = Machine::default();
-    again.post(Message::new(HELLO, b"").unwrap());
+    let mut again = Machine::on_standard();
+    again.post(program(&posts[0].1));
     let node = brainfuck_span(&mut again, FIRST, &domain(chain_id, &other, 0), &plan, &mut report);
     let elsewhere_steps = [step(0, &node, Point::start([0; 32], 0), &[(Entry::queued(), queues[0][0])])];
     let elsewhere = root(&[node], &plan, &mut report);
@@ -591,9 +620,9 @@ fn main() {
     let apps = [brainfuck().id(), coinsapp::app().id(), brainfuck().id(), coinsapp::app().id(), shieldedapp::app().id()];
     // Where the third settlement leaves the machines; the fourth moves the coins and shielded machines on.
     let configurations = [
-        brainfuck_machines[0].config.hash(),
+        brainfuck_machines[0].configuration(),
         second_steps[1].ends.after,
-        brainfuck_machines[1].config.hash(),
+        brainfuck_machines[1].configuration(),
         second_steps[0].ends.after,
         second_steps[4].ends.after,
     ];
@@ -603,16 +632,18 @@ fn main() {
     assert_eq!(final_configurations[4], vault.config());
     let json = format!(
         "{{\n\"chain_id\": {chain_id},\n\"contract\": {},\n\"domains\": {},\n\"apps\": {},\n\"geneses\": {},\n\
-         \"post_machine\": [{}],\n\"post_first\": [{}],\n\"post_second\": [{}],\n\"commitments\": {},\n\
+         \"post_machine\": [{}],\n\"post_first\": [{}],\n\"post_second\": [{}],\n\"post_origin\": [{}],\n\"post_value\": {},\n\"commitments\": {},\n\
          \"configurations\": {},\n\"fourth_configurations\": {},\n\"final_configurations\": {},\n\"queues\": [{}],\n\"inboxes\": {},\n\"outputs\": [{}],\n\"keys\": {}\n}}\n",
         hex(&contract),
         list(&domains),
         list(&apps),
         list(&geneses),
         posts.iter().map(|post| post.0.to_string()).collect::<Vec<_>>().join(", "),
-        posts.iter().map(|post| hex(&post.1)).collect::<Vec<_>>().join(", "),
-        posts.iter().map(|post| hex(&post.2)).collect::<Vec<_>>().join(", "),
-        list(&posts.iter().map(|post| coins::commitment(&post.1, &post.2)).collect::<Vec<_>>()),
+        posts.iter().map(|post| hex(&post.1.first)).collect::<Vec<_>>().join(", "),
+        posts.iter().map(|post| hex(&post.1.second)).collect::<Vec<_>>().join(", "),
+        posts.iter().map(|post| hex(&origin_of(&post.1)[12..])).collect::<Vec<_>>().join(", "),
+        list(&posts.iter().map(|post| value_of(&post.1)).collect::<Vec<_>>()),
+        list(&posts.iter().map(|post| post.1.commitment()).collect::<Vec<_>>()),
         list(&configurations),
         list(&fourth_configurations),
         list(&final_configurations),

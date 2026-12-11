@@ -13,10 +13,11 @@ use machine::{Config, Machine};
 use std::sync::OnceLock;
 use std::time::Instant;
 
-/// The step function, as the hub's app: the machine's leaf behind the name an app's wrapper calls.
+/// The step function, as the hub's app: the machine's step function, then its entry on the machine standard
+/// (`guests/standard.py`), which defines the name an app's wrapper calls.
 const BRAINFUCK: &str = concat!(
     include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../machine/guests/machine.py")),
-    "\n\ndef app_leaf(out, dom_0, dom_1):\n    bf_leaf(out)\n    return\n"
+    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../machine/guests/standard.py")),
 );
 
 /// Brainfuck, compiled as an app of the hub.
@@ -165,6 +166,11 @@ pub fn span(before: &Config, after: &Config) -> Ends {
     Ends { before: before.hash(), after: after.hash(), inbox: after.inbox }
 }
 
+/// A Brainfuck leaf's span, as the hub holds it: on the standard, the envelopes around its configurations.
+pub fn leaf_span(leaf: &Leaf) -> Ends {
+    Ends { before: leaf.before_hash(), after: leaf.after_hash(), inbox: leaf.inbox() }
+}
+
 /// Prove one leaf of an app and lift it: a node of the hub for the leaf's span.
 pub fn lifted(
     app: &App,
@@ -187,7 +193,7 @@ pub fn lifted(
 
 /// One leaf of Brainfuck, lifted.
 pub fn brainfuck_node(domain: &Word, leaf: Leaf, plan: &Plan, report: &mut Report) -> Result<NodeProof, String> {
-    let ends = span(&leaf.before, &leaf.after);
+    let ends = leaf_span(&leaf);
     lifted(brainfuck(), domain, ends, leaf.streams, plan, report)
 }
 

@@ -213,7 +213,8 @@ impl App {
     fn compile_plain(wrapper: Wrapper, leaf: &str) -> Result<Self, AggregateError> {
         let (leaf_constants, leaf_functions) = leaf.split_at(first_function(leaf));
         let (main_constants, main_functions) = wrapper.parts();
-        let source = format!("{leaf_constants}\n{main_constants}\n{leaf_functions}\n\n{main_functions}");
+        // The standard's constants and the wrapper's first, so that a kind's own may name them.
+        let source = format!("{main_constants}\n{leaf_constants}\n{leaf_functions}\n\n{main_functions}");
         let ast = parse(&source).map_err(|error| {
             tracing::debug!(%error, "the app does not parse");
             AggregateError::InvalidInput("the app does not parse")
@@ -253,7 +254,7 @@ impl App {
     ) -> Result<Self, AggregateError> {
         let (leaf_constants, leaf_functions) = leaf.split_at(first_function(leaf));
         let (main_constants, main_functions) = wrapper.parts();
-        let own: String = [leaf_constants, main_constants.as_str()]
+        let own: String = [main_constants.as_str(), leaf_constants]
             .iter()
             .flat_map(|piece| piece.lines())
             .filter(|line| !line.starts_with("from snark_lib import") && !line.starts_with("import snark_lib"))

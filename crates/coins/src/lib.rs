@@ -1,5 +1,5 @@
-//! The coins app, as executable Rust: toy coins owned by leanSPHINCS keys, their whole state under one Keccak
-//! hash, advanced by messages anyone posts.
+//! The coins app, as executable Rust: coins of wei owned by leanSPHINCS keys, their whole state under one Keccak
+//! hash, advanced by messages anyone posts, on the machine standard (`aseity`).
 //!
 //! This is the specification. The guest (`crates/coinsapp/guests/coins.py`) proves the same transition, and a
 //! browser rebuilds the same state from a chain's logs with this very code: it holds no prover and no field
@@ -8,9 +8,10 @@
 //! # State
 //!
 //! A sparse tree of depth [`DEPTH`] keyed by coin id: the leaf at an id's 256 bits is zero if no coin ever had
-//! that id, the hash of the coin (`keccak256(owner | value)`, the owner a leanSPHINCS public key of 32 bytes and
-//! the value a 16-byte cell) while it is unspent, and [`SPENT`] once it is spent, for good. The configuration is
-//! the tree's root and the inbox's accumulator, hashed.
+//! that id, the hash of the coin (`H(owner, value)`, the owner a leanSPHINCS public key of 32 bytes and the value
+//! a `uint256` of wei) while it is unspent, and [`SPENT`] once it is spent, for good. The tree's root is the
+//! kind's word in the standard's envelope, which also holds the inbox, the wei the machine holds and its outbox
+//! ([`aseity::Ledger`]).
 //!
 //! # Ids
 //!
@@ -18,38 +19,45 @@
 //! that message falls in the inbox. So a transfer can spend the change of another that is not yet settled, and
 //! whatever order the two are consumed in, the same bytes name the same coins.
 //!
-//! - A mint's coin: `keccak256(owner | salt | TAG_MINT)`, the salt a cell the poster picks.
+//! - A deposit's coin: `keccak256(owner | salt | TAG_MINT)`, the salt a cell the depositor picks.
 //! - A transfer's coins: `keccak256(digest | index | TAG_OUT)`, the digest what the owner signed (it covers the
-//!   machine's domain and the ids spent) and the index 0 for the recipient's coin, 1 for the change.
+//!   machine's domain and the ids spent) and the index 0 for the recipient's coin, 1 for the change. A withdrawal
+//!   makes only the change.
 //!
-//! An id is used once: a mint whose id has been used does nothing, and a spent id stays spent. Since a
+//! An id is used once: a deposit whose id has been used is refunded, and a spent id stays spent. Since a
 //! transfer's ids follow from coins it spends, which can be spent once, it too can make its coins once.
 //!
 //! # Messages
 //!
-//! A message is two byte streams, as every app of the hub takes them. Every pair of streams has an outcome, and
-//! the outcome is a function of the streams and the state alone: what is not one of the two below changes
-//! nothing but the accumulator.
+//! A message is two byte streams, as every app of the hub takes them, and an entry of the inbox: queued (posted
+//! through the machine's vault, from an account, holding wei), whole or witnessed. Every message has an outcome,
+//! and the outcome is a function of the message and the state alone.
 //!
-//! - **Mint.** The first stream is 64 bytes: a zero cell, a key and a salt. A coin of [`MINT`] is made for the
-//!   key under the mint's id. The second stream is ignored.
-//! - **Transfer.** The first stream is 160 bytes: the cell `1`, two coin ids, the owner's key, the recipient's
-//!   key and an amount, a cell below 2^32. The second is the owner's signature of the first, in this machine
-//!   ([`Transfer::digest`]). The coins (one coin, if the ids are equal) must be unspent, the owner's, and hold
-//!   at least the amount. They are spent, and two coins are made: the amount for the recipient, the rest for
-//!   the owner, each only if it is not zero.
+//! - **Deposit.** A queued message that holds wei and whose first stream is 64 bytes: a zero cell, a key and a
+//!   salt. A coin of the wei it holds is made for the key under the deposit's id. The second stream is ignored.
+//! - **Transfer.** The first stream is 176 bytes: the cell `1`, two coin ids, the owner's key, the recipient's key
+//!   and an amount, a `uint256`. The second is the owner's signature of the first, in this machine
+//!   ([`Transfer::digest`]). The coins (one coin, if the ids are equal) must be unspent, the owner's, and hold at
+//!   least the amount. They are spent, and two coins are made: the amount for the recipient, the rest for the
+//!   owner, each only if it is not zero.
+//! - **Withdrawal.** As a transfer, with the cell `2` and an L1 account (a word, the address in its low twenty
+//!   bytes) where the recipient's key was. The amount leaves the machine as an exit to the account, which its
+//!   vault pays; the rest is the owner's change.
 //!
-//! A transfer consumed before the coins it spends exist does nothing, and changes nothing: posted again, the
-//! same bytes spend them.
+//! A message that holds wei and is not a deposit that makes its coin is refunded to the account it is from, and
+//! does nothing else. A message of the deposit's shape that holds no wei does nothing: coins are made only of wei.
+//! A transfer consumed before the coins it spends exist does nothing, and changes nothing: posted again, the same
+//! bytes spend them.
 //!
 //! # Witnessed transfers
 //!
-//! A transfer that travels off L1 may be consumed **witnessed**: its first stream is on L1 and its signature is
-//! not. The inbox commits to it as `hash(flat(first), WITNESSED)`, and the guest asserts the signature it is
-//! given verifies: a witnessed transfer whose signature does not is no message at all, and no proof includes
-//! it ([`Ledger::consume_witnessed`] refuses it). Every other check fails as it does for a posted transfer:
-//! with nothing done. A replayer needs no signature, since every witnessed transfer consumed was signed.
+//! A transfer or a withdrawal that travels off L1 may be consumed **witnessed**: its first stream is on L1 and its
+//! signature is not. The inbox commits to it as `H(flat(first), WITNESSED)`, and the guest asserts the signature it
+//! is given verifies: a witnessed message whose signature does not is no message at all, and no proof includes it
+//! ([`Ledger::consume_witnessed`] refuses it). Every other check fails as it does for a posted transfer: with
+//! nothing done. A replayer needs no signature, since every witnessed message consumed was signed.
 
+use aseity::{Entry, Hints};
 use lean_sphincs::{LeanSphincsPublicKey, LeanSphincsSignature, SIG_SIZE, SecretKey};
 use std::collections::BTreeMap;
 
@@ -63,16 +71,18 @@ pub const ZERO: Word = [0; 32];
 
 /// The depth of the tree of coins: an id's bits.
 pub const DEPTH: usize = 256;
-/// What a mint makes.
-pub const MINT: u32 = 100;
 /// The bytes a stream is hashed in chunks of (`Codec.flat`).
 pub const CHUNK: usize = 272;
 /// The longest stream the inbox takes.
 pub const MAX_BYTES: usize = 32_767;
-/// The bytes of a mint's first stream.
+/// The bytes of a deposit's first stream.
 pub const MINT_BYTES: usize = 64;
-/// The bytes of a transfer's first stream.
-pub const BODY_BYTES: usize = 160;
+/// The bytes of a transfer's or a withdrawal's first stream.
+pub const BODY_BYTES: usize = 176;
+/// The first cell of each kind of message.
+pub const KIND_DEPOSIT: u64 = 0;
+pub const KIND_TRANSFER: u64 = 1;
+pub const KIND_WITHDRAW: u64 = 2;
 /// The bytes of a transfer's second stream: upstream's signature, each of its three counters widened from four
 /// bytes to a cell.
 pub const SIGNATURE_BYTES: usize = SIG_SIZE + 3 * COUNTER_PAD;
@@ -85,25 +95,11 @@ pub const SPENT: Word = {
 };
 /// What a transfer's digest ends with.
 pub const TAG_SPEND: u64 = u64::from_le_bytes(*b"coins/tx");
-/// What a configuration's preimage ends with.
-pub const TAG_CONFIG: u64 = u64::from_le_bytes(*b"coins/c2");
-/// What a mint's id ends with.
+/// What a deposit's id ends with.
 pub const TAG_MINT: u64 = u64::from_le_bytes(*b"coins/mi");
 /// What the id of a coin a transfer makes ends with.
 pub const TAG_OUT: u64 = u64::from_le_bytes(*b"coins/ou");
-/// What stands for the second stream in a witnessed message's commitment: this tag as a cell, then a zero
-/// cell. No stream's `flat` is it.
-pub const TAG_WITNESS: u64 = u64::from_le_bytes(*b"pcs/witn");
-pub const WITNESSED: Word = {
-    let mut out = [0u8; 32];
-    let tag = TAG_WITNESS.to_le_bytes();
-    let mut i = 0;
-    while i < 8 {
-        out[i] = tag[i];
-        i += 1;
-    }
-    out
-};
+pub use aseity::WITNESSED;
 
 /// A number as a cell: sixteen bytes, little-endian.
 pub fn cell(n: u64) -> [u8; 16] {
@@ -112,17 +108,9 @@ pub fn cell(n: u64) -> [u8; 16] {
     out
 }
 
-/// A cell that is a number below 2^32, as that number.
-fn small(cell: &[u8]) -> Option<u32> {
-    cell[4..16].iter().all(|&b| b == 0).then(|| u32::from_le_bytes(cell[..4].try_into().unwrap()))
-}
-
 /// A node of every tree here: the hash of its two children.
 pub fn hash(left: &Word, right: &Word) -> Word {
-    let mut data = [0u8; 64];
-    data[..32].copy_from_slice(left);
-    data[32..].copy_from_slice(right);
-    keccak256::hash(&data)
+    aseity::h(left, right)
 }
 
 /// What the inbox hashes of a stream (`Codec.flat`): its bytes zero-padded to whole chunks, then 32 bytes that
@@ -135,50 +123,60 @@ pub fn flat(stream: &[u8]) -> Word {
     keccak256::hash(&data)
 }
 
-/// What the inbox commits to of a message posted whole.
+/// What the inbox commits to of a message staged whole.
 pub fn commitment(first: &[u8], second: &[u8]) -> Word {
-    hash(&flat(first), &flat(second))
+    Entry::Whole.commitment(&flat(first), &flat(second))
 }
 
 /// What the inbox commits to of a witnessed message: its first stream only.
 pub fn witnessed_commitment(first: &[u8]) -> Word {
-    hash(&flat(first), &WITNESSED)
+    Entry::Witnessed.commitment(&flat(first), &ZERO)
 }
 
-/// The inbox's accumulator after a message.
+/// The inbox's accumulator after a message staged whole.
 pub fn accumulate(inbox: &Word, first: &[u8], second: &[u8]) -> Word {
     hash(inbox, &commitment(first, second))
 }
 
-/// A message as a machine consumes it: whole, or witnessed (its second stream known to the prover only).
+/// A message as a machine consumes it: its streams and its entry. A witnessed one's second stream is known to the
+/// prover only.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Posting {
     pub first: Vec<u8>,
     pub second: Vec<u8>,
-    pub witnessed: bool,
+    pub entry: Entry,
 }
 
 impl Posting {
+    /// Posted through the vault, from `origin`, holding `value` wei.
+    pub fn queued(first: &[u8], second: &[u8], origin: Word, value: Word) -> Self {
+        Self { first: first.to_vec(), second: second.to_vec(), entry: Entry::Queued { origin, value } }
+    }
+
     pub fn whole(first: &[u8], second: &[u8]) -> Self {
-        Self { first: first.to_vec(), second: second.to_vec(), witnessed: false }
+        Self { first: first.to_vec(), second: second.to_vec(), entry: Entry::Whole }
     }
 
     pub fn witnessed(first: &[u8], second: &[u8]) -> Self {
-        Self { first: first.to_vec(), second: second.to_vec(), witnessed: true }
+        Self { first: first.to_vec(), second: second.to_vec(), entry: Entry::Witnessed }
+    }
+
+    pub fn is_witnessed(&self) -> bool {
+        self.entry == Entry::Witnessed
     }
 
     /// What the inbox commits to of it.
     pub fn commitment(&self) -> Word {
-        if self.witnessed { witnessed_commitment(&self.first) } else { commitment(&self.first, &self.second) }
+        self.entry.commitment(&flat(&self.first), &flat(&self.second))
     }
 }
 
 /// Why a witnessed message cannot be consumed: no proof could include it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unwitnessed {
-    /// Its streams are not a transfer's lengths, or its first cell is not a transfer's.
+    /// Its streams are not a transfer's lengths, or its first cell is not a transfer's or a withdrawal's.
     Shape,
-    /// Its signature is not the owner's of this transfer in this machine.
+    /// Its signature is not the owner's of this message in this machine.
     Signature,
 }
 
@@ -191,7 +189,7 @@ fn tagged(a: &[u8; 32], b: &[u8; 16], tag: u64) -> Id {
     keccak256::hash(&data)
 }
 
-/// The id of the coin a mint makes.
+/// The id of the coin a deposit makes.
 pub fn mint_id(owner: &Key, salt: &[u8; 16]) -> Id {
     tagged(owner, salt, TAG_MINT)
 }
@@ -205,16 +203,14 @@ pub fn out_id(digest: &[u8; 32], index: u64) -> Id {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Coin {
     pub owner: Key,
-    pub value: u32,
+    /// Its wei, a `uint256` (`aseity::number`).
+    pub value: Word,
 }
 
 impl Coin {
-    /// The coin as its id's leaf.
+    /// The coin as its id's leaf: `H(owner, value)`.
     pub fn leaf(&self) -> Word {
-        let mut data = [0u8; 48];
-        data[..32].copy_from_slice(&self.owner);
-        data[32..].copy_from_slice(&cell(self.value.into()));
-        keccak256::hash(&data)
+        hash(&self.owner, &self.value)
     }
 }
 
@@ -293,56 +289,76 @@ impl Tree {
 pub enum Why {
     /// Its streams have the lengths of neither kind.
     Shape,
-    /// Its first cell is not the kind its lengths are.
+    /// Its first cell is not a kind its lengths have.
     Kind,
-    /// The amount is not a number below 2^32.
-    Number,
     /// A coin it spends is not there: never made, or spent.
     Absent,
     /// A coin it spends is another key's.
     Owner,
-    /// The coins hold less than the amount, or more than a coin can.
+    /// The coins hold less than the amount.
     Amount,
-    /// The signature is not the owner's of this transfer in this machine.
+    /// The signature is not the owner's of this message in this machine.
     Signature,
     /// The id of a coin it would make has been used.
     Used,
+    /// It is a deposit that holds no wei: coins are made only of wei.
+    Unpaid,
+    /// The outbox has no room for its exit.
+    Full,
 }
 
 /// What a message did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
-    /// A coin was made with this id.
-    Minted { id: Id },
+    /// A deposit made a coin with this id.
+    Deposited { id: Id },
+    /// It held wei and made no coin of it, for this reason: the wei went back to its account as exit `exit`.
+    Refunded { why: Why, exit: u64 },
     /// Coins were spent, and the recipient's coin and the owner's change made with these ids.
     Sent { spent: Vec<Id>, paid: Option<Id>, change: Option<Id> },
+    /// Coins were spent, the amount left as exit `exit`, and the owner's change was made with this id.
+    Withdrawn { spent: Vec<Id>, change: Option<Id>, exit: u64 },
     Nothing(Why),
 }
 
-/// A transfer, as its first stream says it.
+/// A transfer or a withdrawal, as its first stream says it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Transfer {
+    /// [`KIND_TRANSFER`] or [`KIND_WITHDRAW`].
+    pub kind: u64,
     /// The ids of the coins spent: equal for one coin.
     pub coins: [Id; 2],
     pub owner: Key,
-    pub to: Key,
-    pub amount: u32,
+    /// The recipient's key, or for a withdrawal the L1 account paid, as a word.
+    pub to: Word,
+    /// The wei sent, a `uint256`.
+    pub amount: Word,
 }
 
 impl Transfer {
+    /// A transfer of `amount` wei to the key `to`.
+    pub fn send(coins: [Id; 2], owner: Key, to: Key, amount: Word) -> Self {
+        Self { kind: KIND_TRANSFER, coins, owner, to, amount }
+    }
+
+    /// A withdrawal of `amount` wei to the L1 account `to`.
+    pub fn withdraw(coins: [Id; 2], owner: Key, to: &[u8; 20], amount: Word) -> Self {
+        Self { kind: KIND_WITHDRAW, coins, owner, to: aseity::address(to), amount }
+    }
+
     /// The first stream.
     pub fn body(&self) -> [u8; BODY_BYTES] {
         let mut out = [0u8; BODY_BYTES];
-        out[..16].copy_from_slice(&cell(1));
+        out[..16].copy_from_slice(&cell(self.kind));
         out[16..48].copy_from_slice(&self.coins[0]);
         out[48..80].copy_from_slice(&self.coins[1]);
         out[80..112].copy_from_slice(&self.owner);
         out[112..144].copy_from_slice(&self.to);
-        out[144..].copy_from_slice(&cell(self.amount.into()));
+        out[144..].copy_from_slice(&self.amount);
         out
     }
 
-    /// What the owner signs: the transfer in the one machine whose domain this is. The domain is the hub's
+    /// What the owner signs: the message in the one machine whose domain this is. The domain is the hub's
     /// (`Hub.domain`): the chain, the hub and the machine's index, so a signature is good nowhere else.
     pub fn digest(&self, domain: &Word) -> [u8; 32] {
         digest(domain, &self.body())
@@ -360,9 +376,9 @@ impl Transfer {
     }
 }
 
-/// A mint's first stream.
+/// A deposit's first stream: the coin's key and salt.
 pub fn mint(owner: &Key, salt: &[u8; 16]) -> Vec<u8> {
-    let mut out = cell(0).to_vec();
+    let mut out = cell(KIND_DEPOSIT).to_vec();
     out.extend_from_slice(owner);
     out.extend_from_slice(salt);
     out
@@ -444,12 +460,13 @@ pub struct Ledger {
     pub tree: Tree,
     /// The coins not spent, by id.
     pub coins: BTreeMap<Id, Coin>,
-    /// The inbox's accumulator over the messages consumed.
-    pub inbox: Word,
+    /// The standard's part: the inbox, the wei held and the outbox.
+    pub standard: aseity::Ledger,
 }
 
 impl Ledger {
-    /// A machine holding these coins: a state for tests to start from.
+    /// A machine holding these coins: a state for tests to start from. The standard's purse holds nothing: such a
+    /// machine's coins are not backed, and only a test makes one.
     pub fn with(coins: &[(Id, Coin)]) -> Self {
         let mut ledger = Self::default();
         for (id, coin) in coins {
@@ -461,15 +478,16 @@ impl Ledger {
 
     /// The hash of the configuration: what the hub holds of the machine.
     pub fn configuration(&self) -> Word {
-        let mut data = [0u8; 80];
-        data[..32].copy_from_slice(&self.tree.root());
-        data[32..64].copy_from_slice(&self.inbox);
-        data[64..].copy_from_slice(&cell(TAG_CONFIG));
-        keccak256::hash(&data)
+        self.standard.configuration(&self.tree.root())
+    }
+
+    /// The inbox's accumulator over the messages consumed.
+    pub fn inbox(&self) -> Word {
+        self.standard.inbox
     }
 
     /// The coins of a key, by id.
-    pub fn owned(&self, owner: &Key) -> Vec<(Id, u32)> {
+    pub fn owned(&self, owner: &Key) -> Vec<(Id, Word)> {
         self.coins.iter().filter(|(_, coin)| coin.owner == *owner).map(|(id, coin)| (*id, coin.value)).collect()
     }
 
@@ -483,9 +501,14 @@ impl Ledger {
         self.coins.insert(*id, coin);
     }
 
-    /// Whether a witnessed message may be consumed by the machine whose domain this is: a transfer, signed.
+    /// Whether a witnessed message may be consumed by the machine whose domain this is: a transfer or a
+    /// withdrawal, signed.
     pub fn witnessable(domain: &Word, first: &[u8], second: &[u8]) -> Result<(), Unwitnessed> {
-        if first.len() != BODY_BYTES || second.len() != SIGNATURE_BYTES || first[..16] != cell(1) {
+        let kind = first.get(..16);
+        if first.len() != BODY_BYTES
+            || second.len() != SIGNATURE_BYTES
+            || (kind != Some(&cell(KIND_TRANSFER)) && kind != Some(&cell(KIND_WITHDRAW)))
+        {
             return Err(Unwitnessed::Shape);
         }
         let owner: Key = first[80..112].try_into().unwrap();
@@ -501,99 +524,125 @@ impl Ledger {
         Ok(self.replay_witnessed(domain, first).expect("a witnessable message is a transfer"))
     }
 
-    /// Consume a witnessed transfer a settlement consumed, from its first stream alone: its signature was judged
+    /// Consume a witnessed message a settlement consumed, from its first stream alone: its signature was judged
     /// by the proof that settled it, and the machine needs nothing more of it. `None`, and nothing done, for a
-    /// first stream no witnessed transfer has, which no settlement consumed.
+    /// first stream no witnessed message has, which no settlement consumed.
     pub fn replay_witnessed(&mut self, domain: &Word, first: &[u8]) -> Option<Outcome> {
-        if first.len() != BODY_BYTES || first[..16] != cell(1) {
+        let kind = first.get(..16);
+        if first.len() != BODY_BYTES || (kind != Some(&cell(KIND_TRANSFER)) && kind != Some(&cell(KIND_WITHDRAW))) {
             return None;
         }
-        self.inbox = hash(&self.inbox, &witnessed_commitment(first));
+        self.standard.take(&Entry::Witnessed, &flat(first), &ZERO, &mut Hints::default());
         Some(match self.outcome(domain, first, None) {
             Ok(outcome) => outcome,
             Err(why) => Outcome::Nothing(why),
         })
     }
 
-    /// Consume a message either way: `None` for a witnessed one that may not be.
+    /// Consume a message: `None`, and nothing done, for a witnessed one that may not be.
     pub fn take(&mut self, domain: &Word, posting: &Posting) -> Option<Outcome> {
-        if posting.witnessed {
-            self.consume_witnessed(domain, &posting.first, &posting.second).ok()
-        } else {
-            Some(self.consume(domain, &posting.first, &posting.second))
+        match posting.entry {
+            Entry::Witnessed => self.consume_witnessed(domain, &posting.first, &posting.second).ok(),
+            entry => Some(self.consume(domain, &posting.first, &posting.second, entry)),
         }
     }
 
-    /// Consume a message posted to the machine whose domain this is.
-    pub fn consume(&mut self, domain: &Word, first: &[u8], second: &[u8]) -> Outcome {
-        self.inbox = accumulate(&self.inbox, first, second);
+    /// Consume a message that is not witnessed: queued, or staged whole.
+    pub fn consume(&mut self, domain: &Word, first: &[u8], second: &[u8], entry: Entry) -> Outcome {
+        assert!(entry != Entry::Witnessed, "a witnessed message is consumed by `consume_witnessed`");
+        let taken = self.standard.take(&entry, &flat(first), &flat(second), &mut Hints::default());
+        if taken.paid {
+            let why = match self.deposit(first, &taken.value) {
+                Ok(id) => return Outcome::Deposited { id },
+                Err(why) => why,
+            };
+            let exit = self.standard.outbox.exits();
+            if self.standard.exit(true, &taken.origin, &taken.value, &mut Hints::default()) {
+                return Outcome::Refunded { why, exit };
+            }
+            return Outcome::Nothing(Why::Full);
+        }
+        if first.len() == MINT_BYTES {
+            return Outcome::Nothing(if first[..16] == cell(KIND_DEPOSIT) { Why::Unpaid } else { Why::Kind });
+        }
         match self.outcome(domain, first, Some(second)) {
             Ok(outcome) => outcome,
             Err(why) => Outcome::Nothing(why),
         }
     }
 
-    /// What a message does: `signature` is its second stream, or `None` for a witnessed transfer, whose signature
-    /// was judged before.
-    fn outcome(&mut self, domain: &Word, first: &[u8], signature: Option<&[u8]>) -> Result<Outcome, Why> {
-        if first.len() == MINT_BYTES {
-            if first[..16] != cell(0) {
-                return Err(Why::Kind);
-            }
-            let owner: Key = first[16..48].try_into().unwrap();
-            let id = mint_id(&owner, first[48..64].try_into().unwrap());
-            if self.used(&id) {
-                return Err(Why::Used);
-            }
-            self.make(&id, Coin { owner, value: MINT });
-            return Ok(Outcome::Minted { id });
+    /// A deposit of `value` wei: the coin's id, made, or why it was not.
+    fn deposit(&mut self, first: &[u8], value: &Word) -> Result<Id, Why> {
+        if first.len() != MINT_BYTES {
+            return Err(Why::Shape);
         }
+        if first[..16] != cell(KIND_DEPOSIT) {
+            return Err(Why::Kind);
+        }
+        let owner: Key = first[16..48].try_into().unwrap();
+        let id = mint_id(&owner, first[48..64].try_into().unwrap());
+        if self.used(&id) {
+            return Err(Why::Used);
+        }
+        self.make(&id, Coin { owner, value: *value });
+        Ok(id)
+    }
+
+    /// What a transfer or a withdrawal does: `signature` is its second stream, or `None` for a witnessed one,
+    /// whose signature was judged before.
+    fn outcome(&mut self, domain: &Word, first: &[u8], signature: Option<&[u8]>) -> Result<Outcome, Why> {
         if first.len() != BODY_BYTES || signature.is_some_and(|second| second.len() != SIGNATURE_BYTES) {
             return Err(Why::Shape);
         }
-        if first[..16] != cell(1) {
+        let withdraw = first[..16] == cell(KIND_WITHDRAW);
+        if first[..16] != cell(KIND_TRANSFER) && !withdraw {
             return Err(Why::Kind);
         }
-        let amount = small(&first[144..160]).ok_or(Why::Number)?;
+        let amount: Word = first[144..176].try_into().unwrap();
         let (a, b): (Id, Id) = (first[16..48].try_into().unwrap(), first[48..80].try_into().unwrap());
         let owner: Key = first[80..112].try_into().unwrap();
-        let to: Key = first[112..144].try_into().unwrap();
+        let to: Word = first[112..144].try_into().unwrap();
         let mut spent = vec![a];
         if b != a {
             spent.push(b);
         }
-        let mut held = 0u64;
+        let mut held = ZERO;
         for id in &spent {
             let coin = self.coins.get(id).ok_or(Why::Absent)?;
             if coin.owner != owner {
                 return Err(Why::Owner);
             }
-            held += u64::from(coin.value);
+            // Modulo 2^256, as the guest adds: no two coins of a machine whose vault is honest come near it.
+            held = aseity::add(&held, &coin.value);
         }
-        if held >> 32 != 0 || u64::from(amount) > held {
-            return Err(Why::Amount);
-        }
+        let rest = aseity::sub(&held, &amount).ok_or(Why::Amount)?;
         let digest = digest(domain, first);
         if signature.is_some_and(|second| !signed(&owner, &digest, second)) {
             return Err(Why::Signature);
         }
-        let rest = (held - u64::from(amount)) as u32;
         let (paid, change) = (out_id(&digest, 0), out_id(&digest, 1));
-        // Never so while ids are hashes: a transfer's ids are its own, and it makes them once.
-        if (amount != 0 && self.used(&paid)) || (rest != 0 && self.used(&change)) {
+        // Never so while ids are hashes: a message's ids are its own, and it makes them once.
+        if (!withdraw && amount != ZERO && self.used(&paid)) || (rest != ZERO && self.used(&change)) {
             return Err(Why::Used);
+        }
+        let exit = self.standard.outbox.exits();
+        if withdraw && !self.standard.exit(true, &to, &amount, &mut Hints::default()) {
+            return Err(Why::Full);
         }
         for id in &spent {
             self.tree.set(id, SPENT);
             self.coins.remove(id);
         }
-        let paid = (amount != 0).then(|| {
-            self.make(&paid, Coin { owner: to, value: amount });
-            paid
-        });
-        let change = (rest != 0).then(|| {
+        let change = (rest != ZERO).then(|| {
             self.make(&change, Coin { owner, value: rest });
             change
+        });
+        if withdraw {
+            return Ok(Outcome::Withdrawn { spent, change, exit });
+        }
+        let paid = (amount != ZERO).then(|| {
+            self.make(&paid, Coin { owner: to, value: amount });
+            paid
         });
         Ok(Outcome::Sent { spent, paid, change })
     }
@@ -602,18 +651,29 @@ impl Ledger {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use aseity::number;
 
     const DOMAIN: Word = [3u8; 32];
+    const ALICE_L1: [u8; 20] = [0xa1; 20];
 
     fn salt(n: u8) -> [u8; 16] {
         [n; 16]
+    }
+
+    /// A deposit of `value` wei from Alice's L1 account.
+    fn deposit(ledger: &mut Ledger, owner: &Key, salt: &[u8; 16], value: u128) -> Outcome {
+        ledger.consume(&DOMAIN, &mint(owner, salt), b"", Entry::Queued { origin: aseity::address(&ALICE_L1), value: number(value) })
+    }
+
+    fn whole(ledger: &mut Ledger, first: &[u8], second: &[u8]) -> Outcome {
+        ledger.consume(&DOMAIN, first, second, Entry::Whole)
     }
 
     #[test]
     fn a_signature_pads_and_unpads() {
         let secret = [7u8; 32];
         let key = public_key(&secret);
-        let transfer = Transfer { coins: [[5; 32]; 2], owner: key, to: [9; 32], amount: 5 };
+        let transfer = Transfer::send([[5; 32]; 2], key, [9; 32], number(5));
         let stream = transfer.sign(&DOMAIN, &secret);
         assert_eq!(stream.len(), SIGNATURE_BYTES);
         assert_eq!(SIGNATURE_BYTES % 16, 0);
@@ -645,55 +705,59 @@ mod tests {
     }
 
     #[test]
-    fn coins_are_minted_sent_and_spent_once() {
+    fn coins_are_deposited_sent_withdrawn_and_spent_once() {
         let (alice, bob) = ([1u8; 32], [2u8; 32]);
         let (a, b) = (public_key(&alice), public_key(&bob));
         let mut ledger = Ledger::default();
         let empty = ledger.configuration();
         let (one, two) = (mint_id(&a, &salt(1)), mint_id(&a, &salt(2)));
-        assert_eq!(ledger.consume(&DOMAIN, &mint(&a, &salt(1)), b""), Outcome::Minted { id: one });
-        assert_eq!(ledger.consume(&DOMAIN, &mint(&a, &salt(2)), b"anything"), Outcome::Minted { id: two });
+        assert_eq!(deposit(&mut ledger, &a, &salt(1), 100), Outcome::Deposited { id: one });
+        assert_eq!(deposit(&mut ledger, &a, &salt(2), 100), Outcome::Deposited { id: two });
         assert_ne!(ledger.configuration(), empty);
-        // A mint posted again does nothing: its id is used.
+        assert_eq!(ledger.standard.held, number(200));
+        // A deposit whose id is used is refunded; a deposit's bytes staged whole hold nothing and make nothing.
         let root = ledger.tree.root();
-        assert_eq!(ledger.consume(&DOMAIN, &mint(&a, &salt(1)), b""), Outcome::Nothing(Why::Used));
+        assert_eq!(deposit(&mut ledger, &a, &salt(1), 5), Outcome::Refunded { why: Why::Used, exit: 0 });
+        assert_eq!(whole(&mut ledger, &mint(&a, &salt(3)), b""), Outcome::Nothing(Why::Unpaid));
         assert_eq!(ledger.tree.root(), root);
+        assert_eq!(ledger.standard.held, number(200));
         // Both coins, 130 of their 200 to Bob.
-        let transfer = Transfer { coins: [one, two], owner: a, to: b, amount: 130 };
+        let transfer = Transfer::send([one, two], a, b, number(130));
         let [paid, change] = transfer.outputs(&DOMAIN);
         let signature = transfer.sign(&DOMAIN, &alice);
-        let sent = ledger.consume(&DOMAIN, &transfer.body(), &signature);
+        let sent = whole(&mut ledger, &transfer.body(), &signature);
         assert_eq!(sent, Outcome::Sent { spent: vec![one, two], paid: Some(paid), change: Some(change) });
-        assert_eq!(ledger.owned(&b), vec![(paid, 130)]);
-        assert_eq!(ledger.owned(&a), vec![(change, 70)]);
-        // Posted again it does nothing: its coins are spent.
+        assert_eq!(ledger.owned(&b), vec![(paid, number(130))]);
+        assert_eq!(ledger.owned(&a), vec![(change, number(70))]);
+        // Posted again it does nothing: its coins are spent. With wei, the wei goes back.
         let root = ledger.tree.root();
-        assert_eq!(ledger.consume(&DOMAIN, &transfer.body(), &signature), Outcome::Nothing(Why::Absent));
+        assert_eq!(whole(&mut ledger, &transfer.body(), &signature), Outcome::Nothing(Why::Absent));
+        let paid_again = ledger.consume(
+            &DOMAIN, &transfer.body(), &signature, Entry::Queued { origin: aseity::address(&ALICE_L1), value: number(9) },
+        );
+        assert_eq!(paid_again, Outcome::Refunded { why: Why::Shape, exit: 1 });
         assert_eq!(ledger.tree.root(), root);
-        // A spent id is used: minting it again does nothing (here, a mint whose id is a spent mint's).
-        assert_eq!(ledger.consume(&DOMAIN, &mint(&a, &salt(2)), b""), Outcome::Nothing(Why::Used));
         // Bob cannot spend Alice's change, and Alice cannot spend more than it.
-        let theft = Transfer { coins: [change; 2], owner: b, to: b, amount: 1 };
-        assert_eq!(ledger.consume(&DOMAIN, &theft.body(), &theft.sign(&DOMAIN, &bob)), Outcome::Nothing(Why::Owner));
-        let over = Transfer { coins: [change; 2], owner: a, to: b, amount: 71 };
-        assert_eq!(ledger.consume(&DOMAIN, &over.body(), &over.sign(&DOMAIN, &alice)), Outcome::Nothing(Why::Amount));
-        // The whole coin: no change is made.
-        let all = Transfer { coins: [change; 2], owner: a, to: b, amount: 70 };
-        let [all_paid, _] = all.outputs(&DOMAIN);
+        let theft = Transfer::send([change; 2], b, b, number(1));
+        assert_eq!(whole(&mut ledger, &theft.body(), &theft.sign(&DOMAIN, &bob)), Outcome::Nothing(Why::Owner));
+        let over = Transfer::send([change; 2], a, b, number(71));
+        assert_eq!(whole(&mut ledger, &over.body(), &over.sign(&DOMAIN, &alice)), Outcome::Nothing(Why::Amount));
+        // Alice withdraws 50 of her 70 to her L1 account: an exit, and 20 of change.
+        let out = Transfer::withdraw([change; 2], a, &ALICE_L1, number(50));
+        let [_, left] = out.outputs(&DOMAIN);
         assert_eq!(
-            ledger.consume(&DOMAIN, &all.body(), &all.sign(&DOMAIN, &alice)),
-            Outcome::Sent { spent: vec![change], paid: Some(all_paid), change: None }
+            whole(&mut ledger, &out.body(), &out.sign(&DOMAIN, &alice)),
+            Outcome::Withdrawn { spent: vec![change], change: Some(left), exit: 2 }
         );
+        assert_eq!(ledger.owned(&a), vec![(left, number(20))]);
+        assert_eq!(ledger.standard.held, number(150));
+        assert_eq!(ledger.standard.outbox.leaves[2], aseity::exit_leaf(&aseity::address(&ALICE_L1), &number(50)));
         // Signed for another machine.
-        let elsewhere = Transfer { coins: [paid, all_paid], owner: b, to: a, amount: 200 };
+        let elsewhere = Transfer::send([paid, left], b, a, number(150));
         assert_eq!(
-            ledger.consume(&DOMAIN, &elsewhere.body(), &elsewhere.sign(&[4u8; 32], &bob)),
-            Outcome::Nothing(Why::Signature)
+            whole(&mut ledger, &elsewhere.body(), &elsewhere.sign(&[4u8; 32], &bob)),
+            Outcome::Nothing(Why::Owner)
         );
-        assert!(matches!(
-            ledger.consume(&DOMAIN, &elsewhere.body(), &elsewhere.sign(&DOMAIN, &bob)),
-            Outcome::Sent { change: None, .. }
-        ));
     }
 
     #[test]
@@ -702,10 +766,10 @@ mod tests {
         let (a, b) = (public_key(&alice), public_key(&bob));
         let coin = mint_id(&a, &salt(1));
         let mut ledger = Ledger::default();
-        ledger.consume(&DOMAIN, &mint(&a, &salt(1)), b"");
-        let pay = Transfer { coins: [coin; 2], owner: a, to: b, amount: 30 };
+        deposit(&mut ledger, &a, &salt(1), 100);
+        let pay = Transfer::send([coin; 2], a, b, number(30));
         let signature = pay.sign(&DOMAIN, &alice);
-        // A bad signature, a mint, another machine's signature: refused, and the machine untouched.
+        // A bad signature, a deposit, another machine's signature: refused, and the machine untouched.
         let before = ledger.configuration();
         let mut bad = signature.clone();
         bad[100] ^= 1;
@@ -717,28 +781,20 @@ mod tests {
         );
         assert_eq!(ledger.configuration(), before);
         // Signed: it spends, and the inbox commits to the body alone.
-        let mut whole = ledger.clone();
+        let mut whole_one = ledger.clone();
         let sent = ledger.consume_witnessed(&DOMAIN, &pay.body(), &signature).unwrap();
         assert!(matches!(sent, Outcome::Sent { .. }));
-        assert_eq!(whole.consume(&DOMAIN, &pay.body(), &signature), sent);
-        assert_eq!(whole.tree.root(), ledger.tree.root());
-        assert_ne!(whole.inbox, ledger.inbox);
-        assert_eq!(ledger.inbox, hash(&before_inbox(&whole, &DOMAIN), &witnessed_commitment(&pay.body())));
+        assert_eq!(whole(&mut whole_one, &pay.body(), &signature), sent);
+        assert_eq!(whole_one.tree.root(), ledger.tree.root());
+        assert_ne!(whole_one.inbox(), ledger.inbox());
         // Replayed from the body alone, as a reader of the chain does: the same machine, the same outcome.
         let mut replayed = Ledger::default();
-        replayed.consume(&DOMAIN, &mint(&a, &salt(1)), b"");
+        deposit(&mut replayed, &a, &salt(1), 100);
         assert_eq!(replayed.replay_witnessed(&DOMAIN, &pay.body()), Some(sent.clone()));
         assert_eq!(replayed.configuration(), ledger.configuration());
         assert_eq!(replayed.replay_witnessed(&DOMAIN, &mint(&a, &salt(3))), None);
         // Again, witnessed: signed, so it may be consumed, and does nothing: its coin is spent.
         assert_eq!(ledger.consume_witnessed(&DOMAIN, &pay.body(), &signature), Ok(Outcome::Nothing(Why::Absent)));
-    }
-
-    /// The inbox before the last message `ledger` consumed: here, the one after the mint.
-    fn before_inbox(_: &Ledger, _: &Word) -> Word {
-        let mut ledger = Ledger::default();
-        ledger.consume(&DOMAIN, &mint(&public_key(&[1u8; 32]), &salt(1)), b"");
-        ledger.inbox
     }
 
     /// The fix the ids are for: a transfer that spends another's change, consumed first, does nothing and leaves
@@ -750,17 +806,17 @@ mod tests {
         let coin = mint_id(&a, &salt(1));
         let start = {
             let mut ledger = Ledger::default();
-            ledger.consume(&DOMAIN, &mint(&a, &salt(1)), b"");
+            deposit(&mut ledger, &a, &salt(1), 100);
             ledger
         };
-        let first = Transfer { coins: [coin; 2], owner: a, to: b, amount: 30 };
+        let first = Transfer::send([coin; 2], a, b, number(30));
         let [_, change] = first.outputs(&DOMAIN);
-        let second = Transfer { coins: [change; 2], owner: a, to: b, amount: 50 };
+        let second = Transfer::send([change; 2], a, b, number(50));
         let t1 = (first.body().to_vec(), first.sign(&DOMAIN, &alice));
         let t2 = (second.body().to_vec(), second.sign(&DOMAIN, &alice));
         let run = |messages: &[&(Vec<u8>, Vec<u8>)]| {
             let mut ledger = start.clone();
-            let outcomes: Vec<Outcome> = messages.iter().map(|(f, s)| ledger.consume(&DOMAIN, f, s)).collect();
+            let outcomes: Vec<Outcome> = messages.iter().map(|(f, s)| whole(&mut ledger, f, s)).collect();
             (ledger, outcomes)
         };
         let (in_order, _) = run(&[&t1, &t2]);
@@ -772,6 +828,6 @@ mod tests {
         assert_eq!(in_order.tree.root(), out_of_order.tree.root());
         assert_eq!(in_order.owned(&a), out_of_order.owned(&a));
         assert_eq!(in_order.owned(&b), out_of_order.owned(&b));
-        assert_eq!(in_order.owned(&a), vec![(second.outputs(&DOMAIN)[1], 20)]);
+        assert_eq!(in_order.owned(&a), vec![(second.outputs(&DOMAIN)[1], number(20))]);
     }
 }

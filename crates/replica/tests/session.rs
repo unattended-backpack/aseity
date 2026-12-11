@@ -37,15 +37,25 @@ fn the_session_is_rebuilt_from_its_logs() {
     let machines: Vec<u64> = session["post_machine"].as_array().unwrap().iter().map(|m| m.as_u64().unwrap()).collect();
     let (firsts, seconds) = (streams(&session["post_first"]), streams(&session["post_second"]));
     let commitments = words(&session["commitments"]);
+    let origins: Vec<Word> = session["post_origin"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|a| aseity::address(&unhex(a.as_str().unwrap()).unwrap().try_into().unwrap()))
+        .collect();
+    let values = words(&session["post_value"]);
     let mut queues: Vec<Vec<Word>> = vec![Vec::new(); 7];
     for (k, machine) in machines.iter().enumerate() {
         let index = queues[*machine as usize].len() as u64;
+        let entry = aseity::Entry::Queued { origin: origins[k], value: values[k] };
+        assert_eq!(entry.commitment(&coins::flat(&firsts[k]), &coins::flat(&seconds[k])), commitments[k]);
         queues[*machine as usize].push(commitments[k]);
-        all.push(logs::posted(&hub, *machine, index, &commitments[k], &firsts[k], &seconds[k], 20 + k as u64, 0));
+        all.push(logs::posted(&hub, *machine, index, &entry, &firsts[k], &seconds[k], 20 + k as u64, 0));
     }
-    all.push(logs::posted(&hub, 5, 0, &[1; 32], b"to nobody", b"", 31, 0));
+    let nobody = aseity::Entry::Queued { origin: origins[0], value: [0; 32] };
+    all.push(logs::posted(&hub, 5, 0, &nobody, b"to nobody", b"", 31, 0));
     // Each root's runs staged, then its steps settled.
-    let mut land_root = |all: &mut Vec<Value>, queues: &[Vec<Word>], block: u64, name: &str| {
+    let land_root = |all: &mut Vec<Value>, queues: &[Vec<Word>], block: u64, name: &str| {
         let land = read(&format!("{name}.land.json"));
         for (k, data) in land["stage_data"].as_array().unwrap().iter().enumerate() {
             let data = unhex(data.as_str().unwrap()).unwrap();
@@ -74,11 +84,12 @@ fn the_session_is_rebuilt_from_its_logs() {
     for (block, name) in [(40, "first"), (50, "second"), (60, "third")] {
         land_root(&mut all, &queues, block, name);
     }
-    // A mint posted to machine 1 after the third settlement: the fourth's run goes ahead of it.
+    // A deposit of 100 wei posted to machine 1 after the third settlement: the fourth's run goes ahead of it.
     let keys = words(&session["keys"]);
     let late = coins::mint(&keys[1], &[9; 16]);
-    queues[1].push(coins::commitment(&late, b""));
-    all.push(logs::posted(&hub, 1, 3, &queues[1][3], &late, b"", 65, 0));
+    let late_entry = aseity::Entry::Queued { origin: origins[4], value: aseity::number(100) };
+    queues[1].push(late_entry.commitment(&coins::flat(&late), &coins::flat(b"")));
+    all.push(logs::posted(&hub, 1, 3, &late_entry, &late, b"", 65, 0));
     land_root(&mut all, &queues, 70, "fourth");
 
     let mut replica = Replica::new(settings.clone());
@@ -109,7 +120,7 @@ fn the_session_is_rebuilt_from_its_logs() {
         assert_eq!(machine.settled_inbox, inboxes[k]);
         assert_eq!(machine.alarm, None);
         if k == 1 {
-            // The late mint: still queued, and projected after the run that went ahead of it.
+            // The late deposit: still queued, and projected after the run that went ahead of it.
             assert_eq!(machine.unsettled(), 1);
             assert_eq!(machine.position, Some(machine.settled_count as u64));
             assert_eq!(machine.run().last().unwrap().source, replica::Source::Queued(3));
@@ -124,7 +135,7 @@ fn the_session_is_rebuilt_from_its_logs() {
     assert_eq!(state["machines"][3]["tip"]["inbox"], hex(&inboxes[3]));
     let sources: Vec<&str> =
         replica.machines[1].run().iter().map(|taken| taken.source.kind().name()).collect();
-    assert_eq!(sources, ["queued", "queued", "queued", "witnessed", "whole", "queued"]);
+    assert_eq!(sources, ["queued", "queued", "queued", "witnessed", "witnessed", "queued"]);
     let outputs = streams(&session["outputs"]);
     for (k, machine) in [0usize, 2].into_iter().enumerate() {
         let replica::Body::Brainfuck(body) = &replica.machines[machine].body else { panic!("a Brainfuck machine") };
@@ -151,14 +162,17 @@ fn the_session_is_rebuilt_from_its_logs() {
     assert_eq!(replica.strays, 0);
     let timeline = state["timeline"].as_array().unwrap();
     assert_eq!(timeline.len(), 18);
-    assert_eq!(timeline.iter().filter(|entry| entry["settled"] != true).count(), 1, "the late mint alone");
-    // The keys hold what the session left them, and the late mint is Bob's on the tip.
-    let values = |machine: u64, key: &Word| -> Vec<u32> {
-        let mut values: Vec<u32> = replica.owned(machine, key).into_iter().map(|(_, value)| value).collect();
+    assert_eq!(timeline.iter().filter(|entry| entry["settled"] != true).count(), 1, "the late deposit alone");
+    // The keys hold what the session left them, and the late deposit is Bob's on the tip.
+    let values = |machine: u64, key: &Word| -> Vec<u128> {
+        let mut values: Vec<u128> = replica.owned(machine, key).into_iter().map(|(_, value)| value.parse().unwrap()).collect();
         values.sort_unstable();
         values
     };
-    assert_eq!(values(1, &keys[0]), vec![30, 70, 100]);
+    // Alice's: the gift, and the change of her withdrawal of 50, which machine 1 pays out of its vault.
+    assert_eq!(values(1, &keys[0]), vec![20, 30]);
+    assert_eq!(state["machines"][1]["tip"]["exits"], 1);
+    assert_eq!(state["machines"][0]["tip"]["exits"], 1, "Brainfuck paid back the wei sent with its second message");
     assert_eq!(values(1, &keys[1]), vec![100, 100]);
     assert_eq!(values(3, &keys[0]), vec![60]);
     assert_eq!(values(3, &keys[1]), vec![40]);

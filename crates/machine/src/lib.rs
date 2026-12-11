@@ -40,6 +40,14 @@
 //! the end of its program, at a bracket with no partner, or when its budget of micro-steps is spent; the tape
 //! stays as the message left it, and the next message starts at cell zero.
 //!
+//! # On the machine standard
+//!
+//! On the hub Brainfuck runs on the standard (`aseity`, [`Machine::on_standard`]): the inbox is the standard's,
+//! which commits to each message with its entry (queued from an L1 account holding wei, or staged whole), and the
+//! configuration's own inbox word stays zero. Brainfuck keeps no value: whatever wei a message holds goes straight
+//! back to its account as an exit, the moment the message is consumed. The configuration's hash is the standard's
+//! envelope around [`Config::hash`] ([`Machine::configuration`]).
+//!
 //! # What a guest may assume
 //!
 //! A program's leaves and an input's leaves come from the bytes posted, by the trees a consuming micro-step
@@ -228,11 +236,13 @@ pub fn flat(stream: &[u8]) -> Word {
 #[derive(Debug, PartialEq, Eq)]
 pub struct TooLong;
 
-/// A message: a program and the input it reads.
+/// A message: a program and the input it reads, and the entry the inbox takes it as on the standard.
 #[derive(Clone)]
 pub struct Message {
     pub program: Vec<u8>,
     pub input: Vec<u8>,
+    /// Staged whole unless said otherwise ([`Message::queued`]). Only a machine on the standard reads it.
+    pub entry: aseity::Entry,
     program_tree: Tree,
     input_tree: Tree,
 }
@@ -245,9 +255,15 @@ impl Message {
         Ok(Self {
             program: program.to_vec(),
             input: input.to_vec(),
+            entry: aseity::Entry::Whole,
             program_tree: Tree::new(program.iter().map(|&byte| power(opcode(byte) as u64)), power(op::END as u64)),
             input_tree: Tree::new(input.iter().map(|&byte| power(byte as u64)), ZERO),
         })
+    }
+
+    /// A message posted through the machine's vault, from `origin`, holding `value` wei.
+    pub fn queued(program: &[u8], input: &[u8], origin: Word, value: Word) -> Result<Self, TooLong> {
+        Ok(Self { entry: aseity::Entry::Queued { origin, value }, ..Self::new(program, input)? })
     }
 
     pub fn program_root(&self) -> Word {
@@ -419,6 +435,8 @@ pub struct Step {
     pub output: Option<u8>,
     /// Why the message ended, if this micro-step ended it.
     pub end: Option<End>,
+    /// On the standard, what the micro-step that consumed a message told the standard's guest functions.
+    pub standard: Option<aseity::Hints>,
 }
 
 /// The machine: a configuration, and what its roots commit to.
@@ -433,6 +451,8 @@ pub struct Machine {
     pending: VecDeque<Message>,
     /// Every byte output.
     pub output: Vec<u8>,
+    /// On the standard, its ledger: the inbox, the wei held (none, for long) and the outbox of refunds.
+    pub standard: Option<aseity::Ledger>,
 }
 
 impl Default for Machine {
@@ -444,13 +464,31 @@ impl Default for Machine {
             current: None,
             pending: VecDeque::new(),
             output: Vec::new(),
+            standard: None,
         }
     }
 }
 
 impl Machine {
+    /// A machine on the standard, from its genesis.
+    pub fn on_standard() -> Self {
+        Self { standard: Some(aseity::Ledger::default()), ..Self::default() }
+    }
+
+    /// What the hub holds of the machine: on the standard the envelope of [`Config::hash`], else that hash.
+    pub fn configuration(&self) -> Word {
+        match &self.standard {
+            Some(ledger) => ledger.configuration(&self.config.hash()),
+            None => self.config.hash(),
+        }
+    }
+
     /// Queue a message, in the order the inbox holds them.
     pub fn post(&mut self, message: Message) {
+        assert!(
+            self.standard.is_none() || message.entry != aseity::Entry::Witnessed,
+            "Brainfuck takes no witnessed message"
+        );
         self.pending.push_back(message);
     }
 
@@ -487,8 +525,16 @@ impl Machine {
         let mut step = Step::default();
         if self.config.mode == Mode::Idle {
             let message = self.pending.pop_front()?;
+            match &mut self.standard {
+                Some(ledger) => {
+                    let mut hints = aseity::Hints::default();
+                    let taken = ledger.take(&message.entry, &flat(&message.program), &flat(&message.input), &mut hints);
+                    ledger.exit(taken.paid, &taken.origin, &taken.value, &mut hints);
+                    step.standard = Some(hints);
+                }
+                None => self.config.inbox = hash(&self.config.inbox, &message.commitment()),
+            }
             let c = &mut self.config;
-            c.inbox = hash(&c.inbox, &message.commitment());
             c.program = message.program_root();
             c.input = message.input_root();
             (c.dp, c.ip, c.depth, c.cursor) = (0, 0, 0, 0);

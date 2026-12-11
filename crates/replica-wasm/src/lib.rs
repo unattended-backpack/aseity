@@ -3,7 +3,7 @@
 //! The page reads the hub's logs from any Ethereum node, feeds them to a [`Replica`], and shows what it holds.
 //! Keys never leave the page: a secret is 32 random bytes the page makes (`crypto.getRandomValues`), and
 //! [`transfer_message`] signs with it here. A message is two byte strings; [`post_calldata`] wraps them for
-//! `Hub.post`, to be sent by a wallet or handed to a relay.
+//! `MachineVault.post`, to be sent to the machine's vault by a wallet, with the wei it carries.
 //!
 //! Everything structured crosses as JSON text, and bytes as `Uint8Array` or 0x-prefixed hex.
 
@@ -116,8 +116,9 @@ pub fn public_key(secret: &[u8]) -> Result<Vec<u8>, JsError> {
     Ok(coins::public_key(&key(secret, "a secret")?).to_vec())
 }
 
-/// A message's first stream that mints a coin to `owner`, under the id `salt` (16 bytes the page picks, fresh
-/// each time: a mint whose id has been used does nothing) makes. Its second stream is empty.
+/// A deposit's first stream: posted through the vault with wei, it makes a coin of that many wei to `owner`, under
+/// the id `salt` (16 bytes the page picks, fresh each time: a deposit whose id has been used is paid back). Its
+/// second stream is empty.
 #[wasm_bindgen(js_name = mintMessage)]
 pub fn mint_message(owner: &[u8], salt: &[u8]) -> Result<Vec<u8>, JsError> {
     let salt: [u8; 16] = salt.try_into().map_err(|_| JsError::new("a salt is 16 bytes"))?;
@@ -151,17 +152,31 @@ impl Signed {
     }
 }
 
-/// A transfer of `amount` from the coins with ids `coin_a` and `coin_b` (hex; the same id twice for one coin) to
+/// A transfer of `amount` wei (a decimal number) from the coins with ids `coin_a` and `coin_b` (hex; the same id twice for one coin) to
 /// the key `to`, signed by `secret` for the machine whose domain is `domain` (hex, from `Replica.domain`). The
 /// ids of the coins it makes follow from it alone (`transferOutputs`), so a page can sign a transfer of change
 /// that is not yet settled.
 #[wasm_bindgen(js_name = transferMessage)]
-pub fn transfer_message(domain: &str, secret: &[u8], coin_a: &str, coin_b: &str, to: &[u8], amount: u32) -> Result<Signed, JsError> {
+pub fn transfer_message(domain: &str, secret: &[u8], coin_a: &str, coin_b: &str, to: &[u8], amount: &str) -> Result<Signed, JsError> {
     let secret = key(secret, "a secret")?;
     let coins = [replica::unhex_word(coin_a).map_err(fail)?, replica::unhex_word(coin_b).map_err(fail)?];
-    let transfer = coins::Transfer { coins, owner: coins::public_key(&secret), to: key(to, "a key")?, amount };
+    let amount = replica::unwei(amount).map_err(fail)?;
+    let transfer = coins::Transfer::send(coins, coins::public_key(&secret), key(to, "a key")?, amount);
     let domain = replica::unhex_word(domain).map_err(fail)?;
     Ok(Signed { first: transfer.body().to_vec(), second: transfer.sign(&domain, &secret) })
+}
+
+/// A withdrawal of `amount` wei (a decimal number) from the coins with ids `coin_a` and `coin_b` to the L1 account
+/// `to` (20 bytes), signed as [`transfer_message`] signs: the machine pays it out of its vault, and keeps the change.
+#[wasm_bindgen(js_name = withdrawMessage)]
+pub fn withdraw_message(domain: &str, secret: &[u8], coin_a: &str, coin_b: &str, to: &[u8], amount: &str) -> Result<Signed, JsError> {
+    let secret = key(secret, "a secret")?;
+    let coins = [replica::unhex_word(coin_a).map_err(fail)?, replica::unhex_word(coin_b).map_err(fail)?];
+    let amount = replica::unwei(amount).map_err(fail)?;
+    let to: [u8; 20] = to.try_into().map_err(|_| JsError::new("an account is 20 bytes"))?;
+    let withdrawal = coins::Transfer::withdraw(coins, coins::public_key(&secret), &to, amount);
+    let domain = replica::unhex_word(domain).map_err(fail)?;
+    Ok(Signed { first: withdrawal.body().to_vec(), second: withdrawal.sign(&domain, &secret) })
 }
 
 /// The ids (hex) of the coins a transfer's first stream makes on the machine whose domain is `domain`, if it does:
@@ -174,10 +189,10 @@ pub fn transfer_outputs(domain: &str, first: &[u8]) -> Result<String, JsError> {
     Ok(serde_json::to_string(&ids).unwrap())
 }
 
-/// The calldata of `Hub.post(machine, first, second)`, as hex.
+/// The calldata of `MachineVault.post(first, second)`, as hex: sent to the machine's vault.
 #[wasm_bindgen(js_name = postCalldata)]
-pub fn post_calldata(machine: u32, first: &[u8], second: &[u8]) -> String {
-    replica::hex(&replica::post_calldata(machine.into(), first, second))
+pub fn post_calldata(first: &[u8], second: &[u8]) -> String {
+    replica::hex(&replica::post_calldata(first, second))
 }
 
 #[wasm_bindgen(js_name = toHex)]

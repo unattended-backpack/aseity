@@ -6,15 +6,18 @@
 //! for a transfer that will do nothing. What the two make of a message is compared at the end ([`leaf`] panics if
 //! they differ): the leaf's way and the reference's are two programs for one function.
 //!
-//! The leaf pops, in this order: the number of messages (`cs_messages`), the configuration before
-//! (`cs_config`), then for each message its two streams, each as its chunk count (`cs_chunks`), its length
-//! (`cs_length`) and its chunks (`cs_block`), and whether it is witnessed (`cs_witnessed`). Then for a mint, its id's leaf (`cs_leaf`) and siblings
-//! (`cs_path`). For a transfer: each coin spent, its leaf (`cs_leaf`), siblings (`cs_path`) and, if it holds a
-//! coin, the coin (`cs_coin`); the bytes of the signature's message digest that nothing reads (`sp_unused`);
-//! every layer's codeword digits (`digits`); then for each coin it would make whose value is not zero, its id's
-//! leaf (`cs_leaf`) and siblings (`cs_path`).
+//! The wrapper pops the ledger the run starts from (`as_ledger`). The leaf pops the number of messages
+//! (`cs_messages`) and the root before (`cs_config`), then for each message its two streams, each as its chunk
+//! count (`cs_chunks`), its length (`cs_length`) and its chunks (`cs_block`), and its entry as the standard takes
+//! it (`as_entry`, and `as_from` for a queued one). For a deposit-shaped message that holds wei, its id's leaf
+//! (`cs_leaf`) and siblings (`cs_path`). For a transfer or a withdrawal: each coin spent, its leaf (`cs_leaf`),
+//! siblings (`cs_path`) and, if it holds a coin, the coin (`cs_coin`); the bytes of the signature's message
+//! digest that nothing reads (`sp_unused`); every layer's codeword digits (`digits`); then for each coin it would
+//! make whose value is not zero, its id's leaf (`cs_leaf`) and siblings (`cs_path`). Every exit made, a refund's
+//! or a withdrawal's, pops its siblings in the outbox (`as_path`).
 
-use coins::{BODY_BYTES, CHUNK, Coin, Id, Key, Ledger, MINT, MINT_BYTES, Posting, SIGNATURE_BYTES, SPENT, Word, ZERO, cell};
+use aseity::{Entry, Hints};
+use coins::{BODY_BYTES, CHUNK, Coin, Id, KIND_TRANSFER, KIND_WITHDRAW, Key, Ledger, MINT_BYTES, Posting, SIGNATURE_BYTES, SPENT, Word, ZERO, cell, flat};
 use lean_sphincs::internals as sp;
 use lean_sphincs::{LeanSphincsPublicKey, LeanSphincsSignature};
 use machine::gpow;
@@ -38,18 +41,6 @@ pub struct Leaf {
     pub streams: Streams,
 }
 
-#[derive(Default)]
-struct Hints(Streams);
-
-impl Hints {
-    fn push(&mut self, name: &str, entry: Vec<E>) {
-        match self.0.iter_mut().find(|(n, _)| n == name) {
-            Some((_, entries)) => entries.push(entry),
-            None => self.0.push((name.to_string(), vec![entry])),
-        }
-    }
-}
-
 /// Sixteen bytes as a cell.
 fn cell_of(bytes: &[u8]) -> E {
     E::new(
@@ -66,12 +57,6 @@ fn power(n: u64) -> E {
     E::from(gpow(n))
 }
 
-fn configuration(ledger: &Ledger) -> Vec<E> {
-    let mut out = cells(&ledger.tree.root());
-    out.extend(cells(&ledger.inbox));
-    out
-}
-
 fn stream(hints: &mut Hints, stream: &[u8]) {
     let count = stream.len().div_ceil(CHUNK);
     hints.push("cs_chunks", vec![power(count as u64)]);
@@ -83,29 +68,22 @@ fn stream(hints: &mut Hints, stream: &[u8]) {
     }
 }
 
-/// A cell's low 32 bits as a number, and whether it has no others: the leaf's `cs_bits`.
-fn number(cell: &[u8]) -> (u32, bool) {
-    (u32::from_le_bytes(cell[..4].try_into().unwrap()), cell[4..16].iter().all(|&b| b == 0))
-}
-
 fn path(hints: &mut Hints, ledger: &Ledger, id: &Id) {
     hints.push("cs_leaf", cells(&ledger.tree.leaf(id)));
     hints.push("cs_path", ledger.tree.path(id).iter().flat_map(|word| cells(word)).collect());
 }
 
 /// The leaf's `cs_spend`: the coin's value and whether it was unspent and the key's, marked spent if it was.
-fn spend(hints: &mut Hints, ledger: &mut Ledger, id: &Id, owner: &Key) -> (u32, bool) {
+fn spend(hints: &mut Hints, ledger: &mut Ledger, id: &Id, owner: &Key) -> (Word, bool) {
     path(hints, ledger, id);
     let Some(coin) = ledger.coins.get(id).copied() else {
         let leaf = ledger.tree.leaf(id);
         assert!(leaf == ZERO || leaf == SPENT, "a leaf that is neither is a coin's");
-        return (0, false);
+        return (ZERO, false);
     };
-    let mut entry = cells(&coin.owner);
-    entry.push(cell_of(&cell(coin.value.into())));
-    hints.push("cs_coin", entry);
+    hints.push("cs_coin", [cells(&coin.owner), cells(&coin.value)].concat());
     if coin.owner != *owner {
-        return (0, false);
+        return (ZERO, false);
     }
     ledger.tree.set(id, SPENT);
     ledger.coins.remove(id);
@@ -113,15 +91,15 @@ fn spend(hints: &mut Hints, ledger: &mut Ledger, id: &Id, owner: &Key) -> (u32, 
 }
 
 /// The leaf's `cs_make`: whether the id was free, the coin made if it was.
-fn make(hints: &mut Hints, ledger: &mut Ledger, id: &Id, owner: &Key, value: u32) -> bool {
-    if value == 0 {
+fn make(hints: &mut Hints, ledger: &mut Ledger, id: &Id, owner: &Key, value: &Word) -> bool {
+    if *value == ZERO {
         return true;
     }
     path(hints, ledger, id);
     if ledger.tree.leaf(id) != ZERO {
         return false;
     }
-    let coin = Coin { owner: *owner, value };
+    let coin = Coin { owner: *owner, value: *value };
     ledger.tree.set(id, coin.leaf());
     ledger.coins.insert(*id, coin);
     true
@@ -173,41 +151,53 @@ fn message(hints: &mut Hints, ledger: &mut Ledger, domain: &Word, posting: &Post
     let (first, second) = (posting.first.as_slice(), posting.second.as_slice());
     stream(hints, first);
     stream(hints, second);
-    hints.push("cs_witnessed", vec![E::new(u64::from(posting.witnessed), 0)]);
-    let inbox = coins::hash(&ledger.inbox, &posting.commitment());
-    if first.len() == MINT_BYTES {
-        let mut made = ledger.clone();
-        let owner: Key = first[16..48].try_into().unwrap();
-        let free = make(hints, &mut made, &coins::mint_id(&owner, first[48..64].try_into().unwrap()), &owner, MINT);
-        if first[..16] == cell(0) && free {
-            *ledger = made;
+    let taken = ledger.standard.take(&posting.entry, &flat(first), &flat(second), hints);
+    let full = first.len() == BODY_BYTES && second.len() == SIGNATURE_BYTES;
+    if taken.paid {
+        let mut made = false;
+        if first.len() == MINT_BYTES {
+            let mut deposited = ledger.clone();
+            let owner: Key = first[16..48].try_into().unwrap();
+            let id = coins::mint_id(&owner, first[48..64].try_into().unwrap());
+            let free = make(hints, &mut deposited, &id, &owner, &taken.value);
+            if first[..16] == cell(0) && free {
+                ledger.tree = deposited.tree;
+                ledger.coins = deposited.coins;
+                made = true;
+            }
         }
-    } else if first.len() == BODY_BYTES && second.len() == SIGNATURE_BYTES {
+        if !made {
+            ledger.standard.exit(true, &taken.origin, &taken.value, hints);
+        }
+    } else if full {
         // Everything is computed on a copy: it is the machine's only if every check passes.
         let mut spent = ledger.clone();
         let (a, b): (Id, Id) = (first[16..48].try_into().unwrap(), first[48..80].try_into().unwrap());
         let owner: Key = first[80..112].try_into().unwrap();
-        let to: Key = first[112..144].try_into().unwrap();
-        let (amount, amount_small) = number(&first[144..160]);
-        let kind = first[..16] == cell(1);
+        let to: Word = first[112..144].try_into().unwrap();
+        let amount: Word = first[144..176].try_into().unwrap();
+        let (send, draw) = (first[..16] == cell(KIND_TRANSFER), first[..16] == cell(KIND_WITHDRAW));
         let (value_a, had_a) = spend(hints, &mut spent, &a, &owner);
-        let (value_b, had_b) = if a == b { (0, true) } else { spend(hints, &mut spent, &b, &owner) };
-        let held = u64::from(value_a) + u64::from(value_b);
-        let fair = held >> 32 == 0 && u64::from(amount) <= held;
-        // The leaf's `cs_rest`: the difference modulo 2^32, whatever `fair` says.
-        let rest = held.wrapping_sub(u64::from(amount)) as u32;
+        let (value_b, had_b) = if a == b { (ZERO, true) } else { spend(hints, &mut spent, &b, &owner) };
+        let held = aseity::add(&value_a, &value_b);
+        let fair = aseity::sub(&held, &amount).is_some();
+        // The leaf's subtraction: the difference modulo 2^256, whatever `fair` says.
+        let rest = aseity::sub_mod(&held, &amount);
         let digest = coins::digest(domain, first);
         let signed = verify(hints, &owner, &digest, second);
-        let free_paid = make(hints, &mut spent, &coins::out_id(&digest, 0), &to, amount);
-        let free_change = make(hints, &mut spent, &coins::out_id(&digest, 1), &owner, rest);
-        if kind && amount_small && had_a && had_b && fair && signed && free_paid && free_change {
-            *ledger = spent;
+        let sent = if send { amount } else { ZERO };
+        let free_paid = make(hints, &mut spent, &coins::out_id(&digest, 0), &to, &sent);
+        let free_change = make(hints, &mut spent, &coins::out_id(&digest, 1), &owner, &rest);
+        let good = (send || draw) && had_a && had_b && fair && signed && free_paid && free_change;
+        let made = ledger.standard.exit(draw && good, &to, &amount, hints);
+        if good && (!draw || made) {
+            ledger.tree = spent.tree;
+            ledger.coins = spent.coins;
         }
     }
-    ledger.inbox = inbox;
 }
 
-/// The machine's run over `messages` (each its two streams, posted whole), as the leaf proves it. The machine is
+/// The machine's run over `messages` (each its two streams, staged whole), as the leaf proves it. The machine is
 /// left after the last of them.
 pub fn leaf(ledger: &mut Ledger, domain: &Word, messages: &[(Vec<u8>, Vec<u8>)]) -> Leaf {
     let postings: Vec<Posting> = messages.iter().map(|(first, second)| Posting::whole(first, second)).collect();
@@ -220,11 +210,16 @@ pub fn leaf_of(ledger: &mut Ledger, domain: &Word, postings: &[Posting]) -> Leaf
     let messages = postings;
     assert!(messages.len() <= MAX_MESSAGES);
     let mut hints = Hints::default();
+    hints.push("as_ledger", ledger.standard.cells());
     hints.push("cs_messages", vec![power(messages.len() as u64)]);
-    hints.push("cs_config", configuration(ledger));
+    hints.push("cs_config", cells(&ledger.tree.root()));
     let before = ledger.configuration();
     let mut reference = ledger.clone();
     for posting in messages {
+        if posting.entry == Entry::Witnessed {
+            Ledger::witnessable(domain, &posting.first, &posting.second)
+                .expect("a witnessed posting is one the machine may consume");
+        }
         message(&mut hints, ledger, domain, posting);
         reference.take(domain, posting).expect("a witnessed posting is one the machine may consume");
         assert_eq!(ledger.configuration(), reference.configuration(), "the leaf's way and the reference's agree");
@@ -232,7 +227,7 @@ pub fn leaf_of(ledger: &mut Ledger, domain: &Word, postings: &[Posting]) -> Leaf
     Leaf {
         before,
         after: ledger.configuration(),
-        inbox: ledger.inbox,
+        inbox: ledger.inbox(),
         streams: hints.0,
     }
 }

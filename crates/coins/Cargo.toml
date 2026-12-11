@@ -7,4 +7,5 @@ description = "The coins app's reference machine: toy coins owned by leanSPHINCS
 
 [dependencies]
 keccak256 = { path = "../../vendor/leanVM/crates/keccak256" }
+aseity = { path = "../aseity" }
 lean_sphincs = { path = "../../vendor/leanVM/crates/lean_sphincs" }

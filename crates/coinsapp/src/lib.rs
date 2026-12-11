@@ -197,7 +197,6 @@ mod tests {
             line.split(" = ").nth(1).unwrap().trim().parse().unwrap_or_else(|_| panic!("{name} is a literal"))
         };
         assert_eq!(constant("CS_DEPTH"), coins::DEPTH as u64);
-        assert_eq!(constant("CS_MINT"), u64::from(coins::MINT));
         assert_eq!(constant("CS_CHUNK") * 16, coins::CHUNK as u64);
         assert_eq!(constant("CS_CHUNKS"), (coins::MAX_BYTES.div_ceil(coins::CHUNK) + 1) as u64);
         assert_eq!(constant("CS_MINT_BYTES"), coins::MINT_BYTES as u64);
@@ -205,10 +204,8 @@ mod tests {
         assert_eq!(constant("CS_SIG_BYTES"), coins::SIGNATURE_BYTES as u64);
         assert_eq!(constant("CS_SIG_CHUNKS"), coins::SIGNATURE_BYTES.div_ceil(coins::CHUNK) as u64);
         assert_eq!(constant("CS_TAG_SPEND"), coins::TAG_SPEND);
-        assert_eq!(constant("CS_TAG_CONFIG"), coins::TAG_CONFIG);
         assert_eq!(constant("CS_TAG_MINT"), coins::TAG_MINT);
         assert_eq!(constant("CS_TAG_OUT"), coins::TAG_OUT);
-        assert_eq!(constant("CS_TAG_WITNESS"), coins::TAG_WITNESS);
         assert_eq!(constant("CS_MESSAGES"), witness::MAX_MESSAGES as u64 + 1);
     }
 

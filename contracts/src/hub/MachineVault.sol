@@ -174,16 +174,29 @@ contract MachineVault {
   /**
     The leaf of an exit.
 
-    @param _to The account the exit pays.
+    @param _to The account the exit pays, as a word.
     @param _value The wei it pays.
 
     @return _ `H(to, value)`.
   */
   function exit (
-    address _to,
+    bytes32 _to,
     uint256 _value
   ) public pure returns (bytes32) {
-    return Codec.hash(bytes32(uint256(uint160(_to))), bytes32(_value));
+    return Codec.hash(_to, bytes32(_value));
+  }
+
+  /**
+    An account as the word an exit names it by.
+
+    @param _account The account.
+
+    @return _ The address in the word's low twenty bytes.
+  */
+  function word (
+    address _account
+  ) public pure returns (bytes32) {
+    return bytes32(uint256(uint160(_account)));
   }
 
   /**
@@ -212,16 +225,17 @@ contract MachineVault {
   }
 
   /**
-    Pay exit `index` of a pinned configuration, once. The vault sends to `to`;
-    when `to` calls, to whichever account it names, so an account that cannot
-    take ether is not stranded. A send that fails reverts, and the exit stays
-    unpaid.
+    Pay exit `index` of a pinned configuration, once. An exit names its account
+    as a word, which the vault reads as the address in its low twenty bytes:
+    the vault sends there, or, when that account calls, to whichever account it
+    names, so an account that cannot take ether is not stranded. A send that
+    fails reverts, and the exit stays unpaid.
 
     @param _e A configuration of the machine the hub pinned; reverts with
       `NotPinned` otherwise.
     @param _index The exit's index; reverts with `NoExit` unless it is below
       `exits` and the leaf climbs to `outbox`, and with `Paid` if it was paid.
-    @param _to The account the exit names.
+    @param _to The account the exit names, as a word.
     @param _value The wei it pays.
     @param _path The leaf's siblings, the lowest first.
     @param _payee Where to send when `to` calls; ignored otherwise.
@@ -229,7 +243,7 @@ contract MachineVault {
   function withdraw (
     Envelope calldata _e,
     uint256 _index,
-    address _to,
+    bytes32 _to,
     uint256 _value,
     bytes32[DEPTH] calldata _path,
     address _payee
@@ -248,11 +262,12 @@ contract MachineVault {
       revert Paid();
     }
     paid[_index] = true;
-    address _dest = msg.sender == _to ? _payee : _to;
+    address _account = address(uint160(uint256(_to)));
+    address _dest = msg.sender == _account ? _payee : _account;
     (bool _sent, ) = _dest.call{ value: _value }("");
     if (!_sent) {
       revert NotSent();
     }
-    emit Withdrawn(_index, _to, _dest, _value);
+    emit Withdrawn(_index, _account, _dest, _value);
   }
 }

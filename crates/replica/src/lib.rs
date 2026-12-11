@@ -14,8 +14,9 @@
 
 pub mod run;
 
+use aseity::Entry;
 use coins::{Ledger, Outcome, Why};
-use machine::{End, Inbox, Machine, Message};
+use machine::{End, Machine, Message};
 use serde_json::{Value, json};
 use std::collections::HashMap;
 
@@ -23,10 +24,10 @@ pub type Word = [u8; 32];
 
 /// The events of `Hub.sol`.
 pub const CREATED: &str = "Created(uint256,bytes32,bytes32,string)";
-pub const POSTED: &str = "Posted(uint256,uint256,bytes32,bytes,bytes)";
+pub const POSTED: &str = "Posted(uint256,uint256,bytes32,address,uint256,bytes,bytes)";
 pub const SETTLED: &str = "Settled(uint256,bytes32,bytes32,bytes32,uint256,bool)";
-/// `Hub.post`.
-pub const POST: &str = "post(uint256,bytes,bytes)";
+/// `MachineVault.post`: a message is posted through its machine's vault, which holds the wei it sends.
+pub const POST: &str = "post(bytes,bytes)";
 /// The bytes of a stream shown in a state, at most: the whole of it is a message's own to ask for.
 pub const CLIP: usize = 2048;
 
@@ -66,8 +67,8 @@ pub fn domain(chain_id: u64, hub: &[u8; 20], index: u64) -> Word {
     machine::hash(&machine::domain(chain_id, hub), &word)
 }
 
-/// The calldata of `Hub.post(machine, first, second)`.
-pub fn post_calldata(machine: u64, first: &[u8], second: &[u8]) -> Vec<u8> {
+/// The calldata of `MachineVault.post(first, second)`, sent to the machine's vault.
+pub fn post_calldata(first: &[u8], second: &[u8]) -> Vec<u8> {
     let number = |n: usize| {
         let mut word = [0u8; 32];
         word[24..].copy_from_slice(&(n as u64).to_be_bytes());
@@ -75,9 +76,8 @@ pub fn post_calldata(machine: u64, first: &[u8], second: &[u8]) -> Vec<u8> {
     };
     let padded = |len: usize| len.div_ceil(32) * 32;
     let mut out = topic(POST)[..4].to_vec();
-    out.extend(number(machine as usize));
-    out.extend(number(96));
-    out.extend(number(96 + 32 + padded(first.len())));
+    out.extend(number(64));
+    out.extend(number(64 + 32 + padded(first.len())));
     for stream in [first, second] {
         out.extend(number(stream.len()));
         out.extend(stream);
@@ -145,6 +145,8 @@ impl Source {
 #[derive(Clone, Debug)]
 pub struct Taken {
     pub source: Source,
+    /// How the inbox takes it: for a queued message, with the account that posted it and the wei it holds.
+    pub entry: Entry,
     pub first: Vec<u8>,
     pub second: Vec<u8>,
     pub commitment: Word,
@@ -155,12 +157,12 @@ impl Taken {
     /// A message carried by a run, not posted: whole, or witnessed with its signature (which the operator that
     /// proves it holds, and no one reading the chain does).
     pub fn carried(first: &[u8], second: &[u8], witnessed: bool) -> Self {
-        let (source, commitment) = if witnessed {
-            (Source::Witnessed, coins::witnessed_commitment(first))
+        let (source, entry, commitment) = if witnessed {
+            (Source::Witnessed, Entry::Witnessed, coins::witnessed_commitment(first))
         } else {
-            (Source::Whole, coins::commitment(first, second))
+            (Source::Whole, Entry::Whole, coins::commitment(first, second))
         };
-        Self { source, first: first.to_vec(), second: second.to_vec(), commitment, at: At::default() }
+        Self { source, entry, first: first.to_vec(), second: second.to_vec(), commitment, at: At::default() }
     }
 
     /// What names it among a machine's messages: `q<index>` for a queued one, the commitment for another.
@@ -173,7 +175,7 @@ impl Taken {
 
     /// The posting a prover consumes, if it holds all of it.
     pub fn posting(&self) -> coins::Posting {
-        coins::Posting { first: self.first.clone(), second: self.second.clone(), witnessed: self.source == Source::Witnessed }
+        coins::Posting { first: self.first.clone(), second: self.second.clone(), entry: self.entry }
     }
 }
 
@@ -183,8 +185,18 @@ pub struct Queued {
     pub index: u64,
     pub at: At,
     pub commitment: Word,
+    /// The account that posted it through the vault, as a word, and the wei it sent.
+    pub origin: Word,
+    pub value: Word,
     pub first: Vec<u8>,
     pub second: Vec<u8>,
+}
+
+impl Queued {
+    /// How the inbox takes it.
+    pub fn entry(&self) -> Entry {
+        Entry::Queued { origin: self.origin, value: self.value }
+    }
 }
 
 /// One `Hub.stage` call, kept until a settlement consumes its run or moves past where it starts.
@@ -208,6 +220,8 @@ pub struct Program {
     pub end: &'static str,
     /// The machine's configuration once the message has run.
     pub after: Word,
+    /// The index of the exit that paid back the wei it held, if it held any.
+    pub refund: Option<u64>,
 }
 
 /// Where a message of a run ends: what a span that ends with it claims.
@@ -227,9 +241,19 @@ pub struct Payment {
     pub outcome: Outcome,
 }
 
+impl Payment {
+    /// The wei the message sent, in decimal.
+    fn taken_value(&self) -> String {
+        match &self.taken.entry {
+            Entry::Queued { value, .. } => wei(value),
+            _ => "0".to_string(),
+        }
+    }
+}
+
 pub struct Brainfuck {
+    /// On the machine standard: its inbox is the standard's, and it pays back whatever wei a message holds.
     pub machine: Machine,
-    inbox: Inbox,
     /// The micro-steps taken.
     pub steps: u64,
     pub messages: Vec<Program>,
@@ -239,9 +263,9 @@ pub struct Brainfuck {
 
 impl Default for Brainfuck {
     fn default() -> Self {
-        let machine = Machine::default();
-        let boundaries = HashMap::from([(machine.config.hash(), 0)]);
-        Self { machine, inbox: Inbox::default(), steps: 0, messages: Vec::new(), boundaries }
+        let machine = Machine::on_standard();
+        let boundaries = HashMap::from([(machine.configuration(), 0)]);
+        Self { machine, steps: 0, messages: Vec::new(), boundaries }
     }
 }
 
@@ -460,7 +484,7 @@ impl Followed {
     /// The configuration at the tip.
     pub fn tip_configuration(&self) -> Option<Word> {
         match &self.body {
-            Body::Brainfuck(body) => Some(body.machine.config.hash()),
+            Body::Brainfuck(body) => Some(body.machine.configuration()),
             Body::Coins(body) => Some(body.ledger.configuration()),
             Body::Shielded(body) => Some(body.ledger.config()),
             Body::Skipped(_) => None,
@@ -517,14 +541,16 @@ impl Followed {
             Body::Brainfuck(body) => {
                 // A witnessed message is none Brainfuck can settle: its input would be no one's to read.
                 let message = match Message::new(&taken.first, &taken.second) {
-                    Ok(message) if taken.source != Source::Witnessed => message,
+                    Ok(mut message) if taken.source != Source::Witnessed => {
+                        message.entry = taken.entry;
+                        message
+                    }
                     _ => {
                         alarm = Some(format!("message {} is none a Brainfuck machine can consume", taken.id()));
                         Message::new(b"", b"").unwrap()
                     }
                 };
-                let accumulator = hash(body.inbox.accumulators.last().unwrap(), &taken.commitment);
-                body.inbox.accumulators.push(accumulator);
+                let exits = body.machine.standard.as_ref().map_or(0, |ledger| ledger.outbox.exits());
                 body.machine.post(message);
                 let start = body.steps;
                 let (mut output, mut end) = (Vec::new(), "running");
@@ -539,23 +565,27 @@ impl Followed {
                         };
                     }
                 }
-                body.boundaries.insert(body.machine.config.hash(), body.steps);
-                let after = body.machine.config.hash();
-                body.messages.push(Program { taken, accumulator, start, steps: body.steps - start, output, end, after });
+                let after = body.machine.configuration();
+                body.boundaries.insert(after, body.steps);
+                let ledger = body.machine.standard.as_ref().expect("a followed Brainfuck machine is on the standard");
+                let accumulator = ledger.inbox;
+                let refund = (ledger.outbox.exits() > exits).then_some(exits);
+                body.messages.push(Program { taken, accumulator, start, steps: body.steps - start, output, end, after, refund });
             }
             Body::Coins(body) => {
                 let outcome = match taken.source {
                     Source::Witnessed if taken.second.is_empty() => body.ledger.replay_witnessed(&domain, &taken.first),
                     Source::Witnessed => body.ledger.consume_witnessed(&domain, &taken.first, &taken.second).ok(),
-                    _ => Some(body.ledger.consume(&domain, &taken.first, &taken.second)),
+                    _ => Some(body.ledger.consume(&domain, &taken.first, &taken.second, taken.entry)),
                 };
                 let outcome = outcome.unwrap_or_else(|| {
                     alarm = Some(format!("message {} is no witnessed transfer", taken.id()));
-                    body.ledger.inbox = hash(&body.ledger.inbox, &taken.commitment);
+                    let flat = coins::flat(&taken.first);
+                    body.ledger.standard.take(&Entry::Witnessed, &flat, &[0; 32], &mut aseity::Hints::default());
                     Outcome::Nothing(Why::Shape)
                 });
                 body.configurations.push(body.ledger.configuration());
-                body.messages.push(Payment { taken, accumulator: body.ledger.inbox, outcome });
+                body.messages.push(Payment { taken, accumulator: body.ledger.inbox(), outcome });
             }
             Body::Shielded(body) => {
                 // A witnessed message is a transaction's, and is applied; anything else is passed, whatever its
@@ -630,25 +660,23 @@ impl Followed {
 
 /// Where a Brainfuck machine sent `messages` stands at `target`, in micro-steps, by running it from its genesis.
 pub fn locate(messages: &[Program], target: &Word) -> Option<u64> {
-    let mut machine = Machine::default();
-    if machine.config.hash() == *target {
+    let mut machine = Machine::on_standard();
+    if machine.configuration() == *target {
         return Some(0);
     }
     for message in messages {
-        machine.post(Message::new(&message.taken.first, &message.taken.second).ok()?);
+        let mut posted = Message::new(&message.taken.first, &message.taken.second).ok()?;
+        posted.entry = message.taken.entry;
+        machine.post(posted);
     }
     let mut steps = 0;
     while machine.step().is_some() {
         steps += 1;
-        if machine.config.hash() == *target {
+        if machine.configuration() == *target {
             return Some(steps);
         }
     }
     None
-}
-
-fn hash(left: &Word, right: &Word) -> Word {
-    coins::hash(left, right)
 }
 
 pub struct Replica {
@@ -682,12 +710,13 @@ fn why(why: Why) -> &'static str {
     match why {
         Why::Shape => "its streams are of no kind's lengths",
         Why::Kind => "its first cell names no kind",
-        Why::Number => "the amount is not a number below 2^32",
         Why::Absent => "a coin it spends is not there: never made, or spent",
         Why::Owner => "a coin it spends is another key's",
         Why::Amount => "the amount is more than its coins hold",
         Why::Signature => "the signature is not the owner's of this transfer on this machine",
         Why::Used => "the id of a coin it would make has been used",
+        Why::Unpaid => "a deposit that sent no wei",
+        Why::Full => "the outbox is full: the wei it sent stays held",
     }
 }
 
@@ -695,16 +724,51 @@ fn clip(bytes: &[u8]) -> String {
     hex(&bytes[..bytes.len().min(CLIP)])
 }
 
-/// A number held as a 16-byte cell, if it is one below 2^32.
-fn small(cell: &[u8]) -> Option<u32> {
-    (cell[4..].iter().all(|byte| *byte == 0)).then(|| u32::from_le_bytes(cell[..4].try_into().unwrap()))
+/// A value in wei from the decimal number it is written as.
+pub fn unwei(text: &str) -> Result<Word, String> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err("not a decimal number".to_string());
+    }
+    let mut word = [0u8; 32];
+    for digit in text.bytes() {
+        let mut carry = u32::from(digit - b'0');
+        for byte in word.iter_mut().rev() {
+            let at = u32::from(*byte) * 10 + carry;
+            *byte = at as u8;
+            carry = at >> 8;
+        }
+        if carry != 0 {
+            return Err("more than 2^256 wei".to_string());
+        }
+    }
+    Ok(word)
+}
+
+/// A value in wei, as the decimal number it is.
+pub fn wei(word: &Word) -> String {
+    let mut digits = Vec::new();
+    let mut n = *word;
+    while n.iter().any(|byte| *byte != 0) {
+        let mut rest = 0u32;
+        for byte in n.iter_mut() {
+            let at = (rest << 8) | u32::from(*byte);
+            *byte = (at / 10) as u8;
+            rest = at % 10;
+        }
+        digits.push(b'0' + rest as u8);
+    }
+    if digits.is_empty() {
+        digits.push(b'0');
+    }
+    digits.reverse();
+    String::from_utf8(digits).unwrap()
 }
 
 impl Replica {
     pub fn new(settings: Settings) -> Self {
         Self {
             topics: [topic(CREATED), topic(POSTED), topic(SETTLED), topic(run::STAGED), topic(run::SKIPPED)],
-            geneses: [Machine::default().config.hash(), Ledger::default().configuration(), shielded::Ledger::default().config()],
+            geneses: [Machine::on_standard().configuration(), Ledger::default().configuration(), shielded::Ledger::default().config()],
             settings,
             machines: Vec::new(),
             timeline: Vec::new(),
@@ -822,7 +886,9 @@ impl Replica {
         let machine = number(topics.get(1)?)?;
         let index = number(data.get(..32)?)?;
         let commitment: Word = data.get(32..64)?.try_into().ok()?;
-        let (first, second) = (bytes_at(data, 64)?, bytes_at(data, 96)?);
+        let origin: Word = data.get(64..96)?.try_into().ok()?;
+        let value: Word = data.get(96..128)?.try_into().ok()?;
+        let (first, second) = (bytes_at(data, 128)?, bytes_at(data, 160)?);
         let followed = self.machines.get_mut(usize::try_from(machine).ok()?)?;
         if index != followed.posted {
             followed.alarm = Some(format!("message {index} was logged where message {} belongs", followed.posted));
@@ -831,11 +897,12 @@ impl Replica {
         if matches!(followed.body, Body::Skipped(_)) {
             return Some(());
         }
-        if coins::commitment(&first, &second) != commitment {
+        let entry = Entry::Queued { origin, value };
+        if entry.commitment(&coins::flat(&first), &coins::flat(&second)) != commitment {
             followed.alarm = Some(format!("message {index} commits otherwise than the hub logged"));
         }
-        followed.queue.push(Queued { index, at: at.clone(), commitment, first: first.clone(), second: second.clone() });
-        followed.push(Taken { source: Source::Queued(index), first, second, commitment, at });
+        followed.queue.push(Queued { index, at: at.clone(), commitment, origin, value, first: first.clone(), second: second.clone() });
+        followed.push(Taken { source: Source::Queued(index), entry, first, second, commitment, at });
         self.timeline.push((machine, index));
         Some(())
     }
@@ -910,6 +977,7 @@ impl Replica {
                         next_queued += 1;
                         Taken {
                             source: Source::Queued(queued.index),
+                            entry: queued.entry(),
                             first: queued.first.clone(),
                             second: queued.second.clone(),
                             commitment: queued.commitment,
@@ -962,6 +1030,7 @@ impl Replica {
                     if queued.index >= queue && have.insert(queued.index) {
                         rest.push(Taken {
                             source: Source::Queued(queued.index),
+                            entry: queued.entry(),
                             first: queued.first.clone(),
                             second: queued.second.clone(),
                             commitment: queued.commitment,
@@ -1028,10 +1097,10 @@ impl Replica {
         }
     }
 
-    /// The coins a key holds on a machine: id (hex) and value, by id.
-    pub fn owned(&self, machine: u64, owner: &coins::Key) -> Vec<(String, u32)> {
+    /// The coins a key holds on a machine: id (hex) and value in wei (decimal), by id.
+    pub fn owned(&self, machine: u64, owner: &coins::Key) -> Vec<(String, String)> {
         match self.machines.get(machine as usize).map(|followed| &followed.body) {
-            Some(Body::Coins(body)) => body.ledger.owned(owner).into_iter().map(|(id, value)| (hex(&id), value)).collect(),
+            Some(Body::Coins(body)) => body.ledger.owned(owner).into_iter().map(|(id, value)| (hex(&id), wei(&value))).collect(),
             _ => Vec::new(),
         }
     }
@@ -1044,8 +1113,10 @@ impl Replica {
                 let cells: Vec<(usize, u8)> =
                     machine.cells.iter().enumerate().filter(|(_, cell)| **cell != 0).map(|(i, cell)| (i, *cell)).collect();
                 let tail = machine.output.len().saturating_sub(4096);
+                let ledger = machine.standard.as_ref().expect("a followed Brainfuck machine is on the standard");
                 json!({
-                    "configuration": hex(&machine.config.hash()), "inbox": hex(&machine.config.inbox),
+                    "configuration": hex(&machine.configuration()), "inbox": hex(&ledger.inbox),
+                    "held": wei(&ledger.held), "exits": ledger.outbox.exits(), "outbox": hex(&ledger.outbox.root()),
                     "position": body.steps, "dp": machine.config.dp,
                     "cells": cells.iter().take(512).collect::<Vec<_>>(), "nonzero": cells.len(),
                     "output_len": machine.output.len(), "output_tail": hex(&machine.output[tail..]),
@@ -1057,13 +1128,13 @@ impl Replica {
                     .coins
                     .iter()
                     .take(1024)
-                    .map(|(id, coin)| json!({ "id": hex(id), "owner": hex(&coin.owner), "value": coin.value }))
+                    .map(|(id, coin)| json!({ "id": hex(id), "owner": hex(&coin.owner), "value": wei(&coin.value) }))
                     .collect();
                 json!({
-                    "configuration": hex(&ledger.configuration()), "inbox": hex(&ledger.inbox),
+                    "configuration": hex(&ledger.configuration()), "inbox": hex(&ledger.inbox()),
                     "position": body.messages.len(), "root": hex(&ledger.tree.root()),
-                    "coins": coins, "live": ledger.coins.len(),
-                    "supply": ledger.coins.values().map(|coin| u64::from(coin.value)).sum::<u64>(),
+                    "coins": coins, "live": ledger.coins.len(), "held": wei(&ledger.standard.held),
+                    "exits": ledger.standard.outbox.exits(), "outbox": hex(&ledger.standard.outbox.root()),
                 })
             }
             Body::Shielded(body) => {
@@ -1095,9 +1166,13 @@ impl Replica {
     }
 
     fn taken_json(taken: &Taken) -> Value {
+        let (origin, value) = match &taken.entry {
+            Entry::Queued { origin, value } => (Some(hex(&origin[12..])), Some(wei(value))),
+            _ => (None, None),
+        };
         json!({
             "id": taken.id(), "queued": taken.source.queued(), "source": taken.source.kind().name(),
-            "at": taken.at.json(), "commitment": hex(&taken.commitment),
+            "at": taken.at.json(), "commitment": hex(&taken.commitment), "origin": origin, "value": value,
         })
     }
 
@@ -1115,7 +1190,7 @@ impl Replica {
                     "program": clip(&m.taken.first), "program_len": m.taken.first.len(),
                     "input": clip(&m.taken.second), "input_len": m.taken.second.len(),
                     "output": clip(&m.output), "output_len": m.output.len(),
-                    "end": m.end, "start": m.start, "steps": m.steps,
+                    "end": m.end, "start": m.start, "steps": m.steps, "refund": m.refund,
                     "settled_steps": done, "settled": k < followed.settled_count && position >= m.start + m.steps,
                 });
                 out.as_object_mut()?.extend(fields.as_object()?.clone());
@@ -1127,21 +1202,29 @@ impl Replica {
                 // What the message asks for, read as each kind reads it, whatever came of it.
                 let asks = if first.len() == coins::MINT_BYTES {
                     json!({
-                        "what": "mint", "owner": hex(&first[16..48]), "salt": hex(&first[48..64]),
+                        "what": "deposit", "owner": hex(&first[16..48]), "salt": hex(&first[48..64]),
                         "id": hex(&coins::mint_id(first[16..48].try_into().unwrap(), first[48..64].try_into().unwrap())),
                     })
                 } else if first.len() == coins::BODY_BYTES {
+                    let withdraw = first[..16] == coins::cell(coins::KIND_WITHDRAW);
                     json!({
-                        "what": "transfer",
+                        "what": if withdraw { "withdrawal" } else { "transfer" },
                         "coins": [hex(&first[16..48]), hex(&first[48..80])],
-                        "owner": hex(&first[80..112]), "to": hex(&first[112..144]),
-                        "amount": small(&first[144..160]),
+                        "owner": hex(&first[80..112]),
+                        "to": if withdraw { hex(&first[124..144]) } else { hex(&first[112..144]) },
+                        "amount": wei(first[144..176].try_into().unwrap()),
                     })
                 } else {
                     json!({ "what": "neither" })
                 };
                 let outcome = match &m.outcome {
-                    Outcome::Minted { id } => json!({ "did": "minted", "id": hex(id), "value": coins::MINT }),
+                    Outcome::Deposited { id } => json!({ "did": "deposited", "id": hex(id), "value": m.taken_value() }),
+                    Outcome::Refunded { why: reason, exit } => json!({ "did": "refunded", "why": why(*reason), "exit": exit }),
+                    Outcome::Withdrawn { spent, change, exit } => json!({
+                        "did": "withdrew",
+                        "spent": spent.iter().map(|id| hex(id)).collect::<Vec<_>>(),
+                        "change": change.map(|id| hex(&id)), "exit": exit,
+                    }),
                     Outcome::Sent { spent, paid, change } => json!({
                         "did": "sent",
                         "spent": spent.iter().map(|id| hex(id)).collect::<Vec<_>>(),
@@ -1212,7 +1295,7 @@ impl Replica {
                 "shielded": self.settings.shielded.map(|id| hex(&id)),
             },
             "limits": {
-                "bytes": machine::MAX_BYTES, "budget": machine::BUDGET, "mint": coins::MINT,
+                "bytes": machine::MAX_BYTES, "budget": machine::BUDGET,
                 "signature_bytes": coins::SIGNATURE_BYTES,
             },
             "next_block": self.next_block, "strays": self.strays,
@@ -1262,18 +1345,22 @@ pub mod logs {
         hub: &[u8; 20],
         machine: u64,
         message: u64,
-        commitment: &Word,
+        entry: &Entry,
         first: &[u8],
         second: &[u8],
         block: u64,
         index: u64,
     ) -> Value {
         let padded = |len: usize| len.div_ceil(32) * 32;
+        let Entry::Queued { origin, value } = entry else { panic!("only a queued message is posted") };
+        let commitment = entry.commitment(&coins::flat(first), &coins::flat(second));
         let mut data = Vec::new();
         data.extend(number(message));
         data.extend(commitment);
-        data.extend(number(128));
-        data.extend(number(128 + 32 + padded(first.len()) as u64));
+        data.extend(origin);
+        data.extend(value);
+        data.extend(number(192));
+        data.extend(number(192 + 32 + padded(first.len()) as u64));
         for stream in [first, second] {
             data.extend(number(stream.len() as u64));
             data.extend(stream);
@@ -1332,7 +1419,7 @@ pub fn selftest() -> Result<String, String> {
     // Coins by id: a mint, a transfer of it, and one that spends the transfer's change ahead of it.
     let salt = [7u8; 16];
     let minted = coins::mint_id(&a, &salt);
-    let pay = Transfer { coins: [minted; 2], owner: a, to: b, amount: 40 };
+    let pay = Transfer::send([minted; 2], a, b, aseity::number(40));
     let signature = pay.sign(&domain, &alice);
     said.push(hex(&keccak256::hash(&signature)));
     ensure(coins::signed(&a, &pay.digest(&domain), &signature), "a signature made here is accepted here")?;
@@ -1340,39 +1427,50 @@ pub fn selftest() -> Result<String, String> {
     flipped[4000] ^= 1;
     ensure(!coins::signed(&a, &pay.digest(&domain), &flipped), "a changed signature is refused")?;
     let [paid, change] = pay.outputs(&domain);
-    let next = Transfer { coins: [change; 2], owner: a, to: b, amount: 60 };
+    let next = Transfer::send([change; 2], a, b, aseity::number(60));
     let next_signature = next.sign(&domain, &alice);
     let mut ledger = Ledger::default();
-    ensure(ledger.consume(&domain, &coins::mint(&a, &salt), &[]) == Outcome::Minted { id: minted }, "a mint")?;
-    ensure(ledger.consume(&domain, &coins::mint(&a, &salt), &[]) == Outcome::Nothing(Why::Used), "a mint again")?;
+    let wallet = aseity::address(&[0xa1; 20]);
+    let deposit = Entry::Queued { origin: wallet, value: aseity::number(100) };
+    let whole = Entry::Whole;
+    ensure(ledger.consume(&domain, &coins::mint(&a, &salt), &[], deposit) == Outcome::Deposited { id: minted }, "a deposit")?;
     ensure(
-        ledger.consume(&domain, &next.body(), &next_signature) == Outcome::Nothing(Why::Absent),
+        ledger.consume(&domain, &coins::mint(&a, &salt), &[], deposit) == Outcome::Refunded { why: Why::Used, exit: 0 },
+        "a deposit again, refunded",
+    )?;
+    ensure(ledger.consume(&domain, &coins::mint(&a, &[8; 16]), &[], whole) == Outcome::Nothing(Why::Unpaid), "a deposit of nothing")?;
+    ensure(
+        ledger.consume(&domain, &next.body(), &next_signature, whole) == Outcome::Nothing(Why::Absent),
         "a transfer ahead of its coin",
     )?;
     ensure(
-        ledger.consume(&domain, &pay.body(), &signature)
+        ledger.consume(&domain, &pay.body(), &signature, whole)
             == Outcome::Sent { spent: vec![minted], paid: Some(paid), change: Some(change) },
         "a transfer",
     )?;
     ensure(
-        matches!(ledger.consume(&domain, &next.body(), &next_signature), Outcome::Sent { change: None, .. }),
+        matches!(ledger.consume(&domain, &next.body(), &next_signature, whole), Outcome::Sent { change: None, .. }),
         "the transfer ahead of its coin, posted again",
     )?;
     ensure(ledger.owned(&a).is_empty(), "the change is spent")?;
-    ensure(ledger.owned(&b).iter().map(|&(_, value)| value).sum::<u32>() == 100, "Bob holds it all")?;
+    let held = ledger.owned(&b).iter().fold([0; 32], |sum, (_, value)| aseity::add(&sum, value));
+    ensure(held == aseity::number(100), "Bob holds it all")?;
+    ensure(ledger.standard.held == aseity::number(100), "the machine holds the first deposit, and paid back the second")?;
     said.push(hex(&ledger.configuration()));
-    let ledger = Ledger::with(&[([0x5a; 32], Coin { owner: a, value: 100 })]);
+    let ledger = Ledger::with(&[([0x5a; 32], Coin { owner: a, value: aseity::number(100) })]);
     said.push(hex(&ledger.configuration()));
 
-    // A Brainfuck machine: Hello World, then an echo, on one tape.
-    let mut machine = Machine::default();
+    // A Brainfuck machine: Hello World, sent with wei it pays back, then an echo, on one tape.
+    let mut machine = Machine::on_standard();
     let hello = b"++++++++[>++++[>++>+++>+++>+<<<<-]>+>+>->>+[<]<-]>>.>---.+++++++..+++.>>.<-.<.+++.------.--------.>>+.>++.";
-    machine.post(Message::new(hello, b"").map_err(|_| "a message")?);
+    machine.post(Message::queued(hello, b"", wallet, aseity::number(7)).map_err(|_| "a message")?);
     machine.post(Message::new(b",[.,]", b"lean").map_err(|_| "a message")?);
     let steps = machine.run(u64::MAX);
     ensure(machine.output == b"Hello World!\nlean", "the machine's output")?;
     said.push(format!("{steps}"));
-    said.push(hex(&machine.config.hash()));
+    let ledger = machine.standard.as_ref().unwrap();
+    ensure(ledger.held == [0; 32] && ledger.outbox.exits() == 1, "the machine paid the wei back")?;
+    said.push(hex(&machine.configuration()));
     Ok(said.join(" "))
 }
 
@@ -1387,12 +1485,25 @@ mod tests {
     }
 
     #[test]
+    fn wei_is_written_and_read() {
+        for text in ["0", "7", "5000000000", "340282366920938463463374607431768211456"] {
+            assert_eq!(wei(&unwei(text).unwrap()), text);
+        }
+        assert_eq!(unwei("340282366920938463463374607431768211456").unwrap(), {
+            let mut word = [0; 32];
+            word[15] = 1;
+            word
+        });
+        assert!(unwei(&"9".repeat(78)).is_err());
+        assert!(unwei("1e9").is_err());
+    }
+
+    #[test]
     fn calldata_is_the_abi_of_post() {
-        let data = post_calldata(3, b"abc", &[7u8; 33]);
+        let data = post_calldata(b"abc", &[7u8; 33]);
         assert_eq!(&data[..4], &topic(POST)[..4]);
-        assert_eq!(data.len(), 4 + 32 * 3 + (32 + 32) + (32 + 64));
-        assert_eq!(number(&data[4..36]), Some(3));
-        assert_eq!(bytes_at(&data[4..], 32).unwrap(), b"abc");
-        assert_eq!(bytes_at(&data[4..], 64).unwrap(), vec![7u8; 33]);
+        assert_eq!(data.len(), 4 + 32 * 2 + (32 + 32) + (32 + 64));
+        assert_eq!(bytes_at(&data[4..], 0).unwrap(), b"abc");
+        assert_eq!(bytes_at(&data[4..], 32).unwrap(), vec![7u8; 33]);
     }
 }
