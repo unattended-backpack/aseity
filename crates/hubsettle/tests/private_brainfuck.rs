@@ -161,3 +161,26 @@ fn a_private_run_takes_no_other_course() {
     assert!(brainfuck().leaf_refusal::<lean_vm_core::StableProver>(&DOMAIN, ends, streams).is_some());
     let _ = s2;
 }
+
+/// A run that fits one segment: one leaf both takes and ends the message.
+#[test]
+fn a_private_message_of_one_segment() {
+    let mut machine = Machine::on_standard();
+    let before = machine.configuration();
+    let run = machine.run_private(SECRET, b"!", 4_096, &DOMAIN, &SEED).unwrap();
+    assert_eq!(run.segments.len(), 1);
+    assert_eq!(run.segments[0].role, aseity::Role { first: true, last: true });
+    let plan = Plan::default();
+    let mut report = Report::default();
+    let node = brainfuck_segment(&DOMAIN, &run.segments[0], &plan, &mut report).expect("the segment proves");
+    let ledger = machine.standard.as_ref().unwrap();
+    assert_eq!(
+        node.claim,
+        Claim::One {
+            program: brainfuck().id(),
+            domain: DOMAIN,
+            ends: Ends { before, after: machine.configuration(), inbox: ledger.inbox }
+        }
+    );
+    assert_eq!(run.residue, [b'!' + 10]);
+}

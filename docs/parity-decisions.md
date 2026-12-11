@@ -436,10 +436,25 @@ change. What the standard adds (`as_running`, `as_segment`, and `aseity::running
   the message plus 2 if it ends it. The plain leaf checks nothing of the run: it acts on the role (a first segment takes
   the message from the inbox as a witnessed entry, of a first digest it computes from the stream it loads), and the
   proof holds each word to the form the role says.
-- **The abort.** A kind lets any leaf take a running word back to its public word, the message consumed and done
+- **The abort.** A kind may let a leaf take a running word back to its public word, the message consumed and done
   nothing. A segment of the aborted run no longer follows, since the chain links each leaf to where the last one stopped.
-  Without it a poster who stopped halfway would freeze the machine, and a queued message waiting on it would block every
-  staged run of that machine past `DEADLINE`.
+
+**Open: a settlement that ends at a running word freezes the machine.** The abort needs the hidden commitment, and
+only the run's maker knows it: the chain holds the configuration's hash alone. Staging and settling are anyone's, so
+anyone stages a witnessed entry, proves a first segment that does not end the run, and settles; the machine then
+stands at a running word no one else can continue or abort, and every message queued to it after waits in its vault
+for good. The tests prove an abort only with the commitment taken from the maker's own run. Two repairs, Tim's to
+choose:
+
+1. A running word never settles. A leaf that ends at one publishes its word under another tag, which the lift and the
+   chain carry to whatever ends there; `Hub.sol` rebuilds a step's word under the ordinary tag alone, so no root that
+   leaves a machine mid-run settles. The abort goes away. The join and the claim wrapper change, and every fixture is
+   proven again.
+2. The staged stream publishes every hidden commitment of the run beside the residue, and each segment's leaf holds
+   its running word to the list. Anyone can then abort. The hub stays as it is; the stream and its loader change.
+
+**The replica assumes the run finished.** It takes a witnessed message's residue at once. After an abort the tape is
+the old one, and nothing on chain says which happened. Under the first repair this cannot arise.
 
 **Brainfuck is the first kind to use it** (`crates/machine/guests/private.py`, `crates/machine/src/private.rs`).
 Brainfuck now compiles under the claim wrapper, so its program id moved and every fixture was proven again.
@@ -462,7 +477,9 @@ Brainfuck now compiles under the claim wrapper, so its program id moved and ever
 
 **The budget is unchanged.** A private message runs under the same 65,536 micro-steps as any. A segment's
 zero-knowledge proof holds 8,192 micro-steps of a tight loop (16,384 does not fit) and costs its poster 4.8M cycles, so
-a whole budget is eight or more segments.
+a whole budget is eight or more segments. `run_private` cuts segments by micro-steps alone; dearer micro-steps (an input
+read is the dearest) fit fewer, so a segment of 8,192 of them may not prove. The count of segments and their proofs'
+sizes tell roughly how long the run was: that much of a private message is public.
 
 **Measured.** A segment's claim lift costs the operator 3.9M cycles, against 1.9M for a plain lift. A plain micro-step
 costs about 1,400 cycles in a leaf, so a lift per segment saves the operator little over proving the run itself:

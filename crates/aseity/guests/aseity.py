@@ -136,8 +136,9 @@ def as_count(n):
 #   H(public | hidden | "pcs/runs")
 #
 # of the word the machine stood at when it took the message and a commitment to the run's state so far, blinded by
-# whoever runs it. No proof but the next segment's opens it. A kind lets any leaf abort a running word back to its
-# public word, the message taken and done nothing: whoever stops halfway stops nobody.
+# whoever runs it. No proof but the next segment's opens it. A kind may let a leaf abort a running word back to its
+# public word, the message taken and done nothing; but the abort needs the commitment, which only the run's maker
+# knows. A settlement that ends at a running word freezes the machine (docs/parity-decisions.md, D24): open.
 def as_running(p0, p1, h0, h1):
     w = StackBuf(2)
     keccak_cells([p0, p1, h0, h1, AS_TAG_RUNS], w)
