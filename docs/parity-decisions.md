@@ -399,12 +399,19 @@ zero knowledge it costs 2,351,486 cycles as a fact node. `hubsettle::fact_proof`
 witness; the lock uses it too. The hub session states one such fact in a root of its own, `holding`, about machine 1
 as the second root leaves it.
 
-**The shielded fact, next.** A fact about a private machine is where zero knowledge earns its place: a note of at
-least some value is held and unspent at a configuration, and nothing says which. To mean anything it must:
+**The shielded fact.** `crates/shieldedapp/guests/reserve.py` states that a shielded machine's configuration holds
+a note worth at least `floor` wei, unspent, and says nothing of which note or whose. It is compiled after the shielded
+guest and uses its functions, so the note, the commitment path and the nullifier's low leaf are checked as a
+transaction checks them. Its statement is `H(payload | floor | tag | "shld/rsv")` with `tag = H(nullifier | payload |
+"shld/rsv")`:
 
-- derive the nullifier from the spending key, which makes "unspent" the owner's alone to prove;
-- prove the note under the commitment root of the configuration itself;
-- put a payload the reader builds in the statement, as the lock does, so the fact is used where it was meant to be.
+- the nullifier is derived from the spending key, so "unspent" is the owner's alone to prove;
+- the note is proven under the commitment root of the configuration itself, and its nullifier absent from that
+  configuration's nullifier tree;
+- the payload is the reader's to build, as the lock's is, so the fact is used where it was meant to be;
+- the tag is the same for one note under one payload and differs across payloads: a reader that keeps tags refuses
+  one note behind two facts of its payload, and no two readers link a note between them.
 
-One note can back many such facts; whether a fact publishes a tag per payload, so that a reader can refuse a note used
-twice, is that program's decision, recorded when it is made.
+Proven in zero knowledge it costs 3,011,115 cycles as a fact node. `crates/hubsettle/tests/machine_fact.rs` refuses it
+for a floor above the note, under a key that is not the note's, and once the note is spent, the last with every other
+hint honest at the configuration after.

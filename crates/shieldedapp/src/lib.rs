@@ -23,6 +23,59 @@ use std::sync::OnceLock;
 
 const LEAF: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/guests/shielded.py"));
 
+/// A fact program about a shielded machine: a note worth at least a floor is held unspent (`guests/reserve.py`),
+/// compiled after the shielded guest, whose functions it uses.
+const RESERVE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/guests/reserve.py"));
+
+/// The reserve program, compiled as a fact program of the hub.
+pub fn reserve() -> &'static App {
+    static APP: OnceLock<App> = OnceLock::new();
+    APP.get_or_init(|| {
+        App::fact_with_upstream("", &format!("{LEAF}\n\n{RESERVE}"), &[]).expect("the reserve program compiles as a fact program")
+    })
+}
+
+/// A reserve fact of `ledger`'s configuration: the note `spend` names is held there unspent and is worth at least
+/// `floor`, for `payload`. The fact, the tag it publishes, and the program's own witness; `None` if the fact does
+/// not hold.
+pub fn reserve_fact(
+    ledger: &Ledger,
+    spend: &shielded::Spend,
+    floor: u128,
+    payload: &Word,
+) -> Option<(Word, Word, hub::Witness)> {
+    let note = &spend.note;
+    let held = note.value == 0 || ledger.commitments.leaf(spend.slot) == note.commitment();
+    let nullifier = note.nullifier(&spend.key);
+    if !held || ledger.nullifiers.contains(&nullifier) || note.value < floor {
+        return None;
+    }
+    let tag = shielded::reserve_tag(&nullifier, payload);
+    let fact = aseity::fact(&ledger.config(), &shielded::reserve_statement(payload, floor, &tag));
+    let low_slot = ledger.nullifiers.low(&nullifier);
+    let low = ledger.nullifiers.leaves[&low_slot];
+    let [r0, r1] = word_cells(&note.rho);
+    let [c0, c1] = word_cells(&note.rcm);
+    let entries: Vec<(&str, Vec<F128>)> = vec![
+        ("rs_config", config_cells(ledger)),
+        ("sh_key", word_cells(&spend.key).to_vec()),
+        ("sh_note", vec![value(note.value), r0, r1, c0, c1]),
+        ("sh_slot", vec![number(spend.slot.into())]),
+        ("sh_cm_path", path_cells(&ledger.commitments.path(spend.slot))),
+        ("sh_low", [&low.value, &low.next].into_iter().flat_map(word_cells).collect()),
+        ("sh_low_slot", vec![number(low_slot.into())]),
+        ("sh_low_path", path_cells(&ledger.nullifiers.tree.path(low_slot))),
+        ("rs_floor", vec![value(floor)]),
+        ("rs_payload", word_cells(payload).to_vec()),
+    ];
+    let mut witness: hub::Witness = entries
+        .into_iter()
+        .map(|(name, cells)| (name.to_string(), vec![cells.into_iter().map(|c| verifier::E::new(c.c0, c.c1)).collect()]))
+        .collect();
+    witness.push(("as_ledger".to_string(), vec![ledger.standard.cells()]));
+    Some((fact, tag, witness))
+}
+
 /// The rate the leaves and the transactions' proofs are proven at.
 pub const LOG_INV_RATE: usize = 1;
 

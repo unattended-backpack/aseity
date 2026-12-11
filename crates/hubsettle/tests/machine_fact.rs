@@ -75,3 +75,109 @@ fn what_the_configuration_does_not_hold_is_proven_by_no_witness() {
     let missing = aseity::fact(&ledger.configuration(), &holding_statement(&[2; 32], &held));
     assert!(!proves(missing, absent));
 }
+
+/// A fact about a private machine, in zero knowledge: a shielded machine holds a note worth at least a floor,
+/// unspent, and the fact says nothing of which note or whose. Refused for a floor above the note, under a key that is
+/// not the note's, and once the note is spent.
+#[test]
+fn a_shielded_reserve_is_a_fact_that_names_no_note() {
+    use shielded::{Note, Spend, Transaction};
+    use shieldedapp::{Message, reserve, reserve_fact};
+    let domain = [0xd0; 32];
+    let (alice, bob) = ([0xa1; 32], [0xb0; 32]);
+    let ether = 1_000_000_000_000_000_000u128;
+    let mut ledger = shielded::Ledger::default();
+    // Bob's deposit first, so the nullifier tree and the commitment tree are not alone with Alice's note.
+    for (key, rcm, value) in [(bob, [4; 32], ether / 10), (alice, [3; 32], ether)] {
+        let deposit = Message::Queued {
+            first: shielded::inner(&shielded::address(&key), &rcm).to_vec(),
+            second: vec![],
+            origin: aseity::address(&[0xa1; 20]),
+            value: number(value),
+        };
+        deposit.consume(&mut ledger, &domain).unwrap();
+    }
+    let rho = shielded::deposit_rho(&domain, &{
+        let mut before = shielded::Ledger::default();
+        Message::Queued {
+            first: shielded::inner(&shielded::address(&bob), &[4; 32]).to_vec(),
+            second: vec![],
+            origin: aseity::address(&[0xa1; 20]),
+            value: number(ether / 10),
+        }
+        .consume(&mut before, &domain)
+        .unwrap();
+        before.inbox()
+    });
+    let note = Note { owner: shielded::address(&alice), value: ether, rho, rcm: [3; 32] };
+    assert_eq!(ledger.commitments.leaf(2), note.commitment(), "Alice's deposit is in slot 2");
+    let spend = Spend::at(note, alice, 2, &ledger.commitments);
+    let payload = [0x9a; 32];
+    let proves = |fact: aseity::Word, own: hub::Witness| reserve().prove_fact::<StableProver>(fact, own, 1).is_ok();
+
+    // Held: proven in zero knowledge, and the join states it.
+    let (fact, tag, own) = reserve_fact(&ledger, &spend, ether / 2, &payload).expect("Alice holds half an ether");
+    assert_eq!(tag, shielded::reserve_tag(&note.nullifier(&alice), &payload));
+    let plan = Plan::default();
+    let mut report = Report::default();
+    let proof = fact_proof(reserve(), fact, own.clone(), true, &plan, &mut report);
+    let node = fact_node(reserve(), &proof, &plan, &mut report).expect("the fact node proves");
+    assert_eq!(node.claim, hub::Claim::Fact { program: reserve().id(), fact });
+    print!("{}", report.lines());
+    // Another payload, another tag: one note backs facts no reader links.
+    let (_, other_tag, _) = reserve_fact(&ledger, &spend, ether / 2, &[0x9b; 32]).unwrap();
+    assert_ne!(other_tag, tag);
+
+    // A floor above the note: no fact, and the witness told a higher floor proves nothing.
+    assert!(reserve_fact(&ledger, &spend, ether + 1, &payload).is_none());
+    let mut higher = own.clone();
+    let floor = higher.iter_mut().find(|(name, _)| name == "rs_floor").unwrap();
+    let cell = shielded::value_cell(ether + 1);
+    floor.1[0][0] = verifier::E::new(
+        u64::from_le_bytes(cell[..8].try_into().unwrap()),
+        u64::from_le_bytes(cell[8..].try_into().unwrap()),
+    );
+    let higher_fact = aseity::fact(
+        &ledger.config(),
+        &shielded::reserve_statement(&payload, ether + 1, &tag),
+    );
+    assert!(!proves(higher_fact, higher));
+    // Under Bob's key, Alice's note is no note: its owner is not Bob's address.
+    let mut stolen = own.clone();
+    stolen.iter_mut().find(|(name, _)| name == "sh_key").unwrap().1[0] = aseity::cells(&bob).to_vec();
+    let bob_tag = shielded::reserve_tag(&Note { ..note }.nullifier(&bob), &payload);
+    let stolen_fact = aseity::fact(&ledger.config(), &shielded::reserve_statement(&payload, ether / 2, &bob_tag));
+    assert!(!proves(stolen_fact, stolen));
+
+    // Alice spends the note: at the configuration after, it is held no more.
+    let tx = Transaction::new(
+        ledger.root(),
+        [spend.clone(), Spend::dummy(alice, [6; 32])],
+        [shieldedapp::output_for(&bob, ether / 4, [7; 32]), shieldedapp::output_for(&alice, ether * 3 / 4, [8; 32])],
+        shielded::Sealed { note: [1; shielded::NOTE_CIPHERTEXT], change: [2; shielded::CHANGE_CIPHERTEXT] },
+    );
+    let mut spent = ledger.clone();
+    spent.apply(&tx.published()).unwrap();
+    assert!(reserve_fact(&spent, &spend, ether / 2, &payload).is_none());
+    // The honest witness at the configuration after, but for the nullifier: the note is still under the commitment
+    // root, and the leaf below its nullifier, whose next is now the nullifier itself, brackets nothing.
+    let mut stale = reserve_fact(&spent, &Spend::dummy(alice, [9; 32]), 0, &payload).unwrap().2;
+    let nullifier = note.nullifier(&alice);
+    let low_slot = spent.nullifiers.low(&nullifier);
+    let low = spent.nullifiers.leaves[&low_slot];
+    assert_eq!(low.next, nullifier, "the low leaf points at the spent nullifier");
+    let set = |stale: &mut hub::Witness, name: &str, cells: Vec<verifier::E>| {
+        stale.iter_mut().find(|(n, _)| n == name).unwrap().1[0] = cells;
+    };
+    let words = |words: &[aseity::Word]| -> Vec<verifier::E> { words.iter().flat_map(aseity::cells).collect() };
+    let own_of = |name: &str| own.iter().find(|(n, _)| n == name).unwrap().1[0].clone();
+    for name in ["sh_key", "sh_note", "sh_slot", "rs_floor"] {
+        set(&mut stale, name, own_of(name));
+    }
+    set(&mut stale, "sh_cm_path", words(&spent.commitments.path(2)));
+    set(&mut stale, "sh_low", words(&[low.value, low.next]));
+    set(&mut stale, "sh_low_slot", vec![verifier::E::new(low_slot.into(), 0)]);
+    set(&mut stale, "sh_low_path", words(&spent.nullifiers.tree.path(low_slot)));
+    let spent_fact = aseity::fact(&spent.config(), &shielded::reserve_statement(&payload, ether / 2, &tag));
+    assert!(!proves(spent_fact, stale));
+}

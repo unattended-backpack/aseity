@@ -108,6 +108,7 @@ pub const TAG_CLAIM: u64 = u64::from_le_bytes(*b"shld/clm");
 pub const TAG_RHO: u64 = u64::from_le_bytes(*b"shld/rho");
 pub const TAG_INNER: u64 = u64::from_le_bytes(*b"shld/inr");
 pub const TAG_DEPOSIT: u64 = u64::from_le_bytes(*b"shld/dep");
+pub const TAG_RESERVE: u64 = u64::from_le_bytes(*b"shld/rsv");
 /// The bytes of a deposit's first stream: the inner commitment of the note it makes.
 pub const DEPOSIT_BYTES: usize = 32;
 
@@ -147,6 +148,18 @@ pub fn address(key: &SpendingKey) -> Address {
 /// A value as a cell: the low sixteen bytes of its `uint256` word, big-endian.
 pub fn value_cell(value: u128) -> [u8; 16] {
     value.to_be_bytes()
+}
+
+/// The tag a reserve fact publishes for the note of nullifier `nullifier` and the reader's `payload`: the same for
+/// one note under one payload, unlinkable across payloads.
+pub fn reserve_tag(nullifier: &Word, payload: &Word) -> Word {
+    hash_cells(&[nullifier, payload, &cell(TAG_RESERVE)])
+}
+
+/// What a reserve fact states of a configuration: for `payload`, a note worth at least `floor` wei is held unspent,
+/// and its tag is `tag`.
+pub fn reserve_statement(payload: &Word, floor: u128, tag: &Word) -> Word {
+    hash_cells(&[payload, &value_cell(floor), tag, &cell(TAG_RESERVE)])
 }
 
 /// The inner commitment of a note of `owner` hidden by `rcm`: what a deposit names.
