@@ -1503,11 +1503,15 @@ fn take_entry(
         return Err(Refused::Invalid("a stream is longer than a message may be".to_string()));
     }
     // A message brought proven needs no check of the kind's: its poster's proof answers for it (`bring`).
-    if proven.is_none() {
-        kind.admit(&domain, first, second, witnessed).map_err(Refused::Invalid)?;
-        if reveal.is_some() && !kind.reveals_alone() {
+    // A reveal with no node is checked by the pairing and the kind's `consumes`, never as a message off the chain:
+    // a coins reveal is a deposit, which no deposit off the chain may be.
+    match (proven, reveal) {
+        (Some(_), _) => {}
+        (None, Some(_)) if !kind.reveals_alone() => {
             return Err(Refused::Invalid("a reveal on a machine of this kind is brought with its poster's node".to_string()));
         }
+        (None, Some(_)) => {}
+        (None, None) => kind.admit(&domain, first, second, witnessed).map_err(Refused::Invalid)?,
     }
     let mut state = lock(shared);
     let followed = state.replica.machines.get(machine as usize).ok_or(Refused::Not("no such machine".to_string()))?;
