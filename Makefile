@@ -826,6 +826,7 @@ test-operator: wasm
 	@code=0; \
 	EXPECT_HUB=$$(cut -d' ' -f1 $(TEST_DATA)/deployment) RESTART='$(MAKE) --no-print-directory up $(TEST_INSTANCE)' \
 	node scripts/operator_check.cjs http://127.0.0.1:$(TEST_PAGE_PORT) || code=$$?; \
+	cp -f $(TEST_DATA)/operator.log artifacts/test-operator.log 2>/dev/null; \
 	$(MAKE) --no-print-directory clean $(TEST_INSTANCE); \
 	exit $$code
 
