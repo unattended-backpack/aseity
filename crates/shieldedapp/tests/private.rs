@@ -109,3 +109,34 @@ fn an_unopened_commitment_is_refunded() {
         Err(Refusal::Deposit)
     );
 }
+
+/// Every cell the opened path is told that its ends and claim depend on is bound: changed, the leaf refuses to prove
+/// the honest ends and claim. The commitment `c`, the queued entry's account and wei, the reveal's entry, and the
+/// path bit itself.
+#[test]
+fn every_cell_the_opened_path_is_told_is_bound() {
+    let ledger = Ledger::default();
+    let tx = bringing(&ledger, word(0xb0), 9, 40);
+    let proof = prove_opened(&tx, &DOMAIN, &BLIND, &mut StdRng::seed_from_u64(5)).unwrap();
+    let commitment = Commitment { origin: origin(), value: aseity::number(9), c: proof.opens.unwrap().0 };
+    let message = Message::Opened { commitment, published: proof.published };
+    let (ends, claim, streams) = shieldedapp::leaf_witness(&ledger, &message, &DOMAIN).unwrap();
+    let refusal = |streams: &shieldedapp::Streams| {
+        shieldedapp::app().claim_leaf_refusal::<lean_vm_core::StableProver>(&DOMAIN, ends, claim, shieldedapp::to_witness(streams.clone()))
+    };
+    assert_eq!(refusal(&streams), None, "the honest witness proves");
+    let mut tried = 0;
+    for name in ["sh_open_c", "as_entry", "as_from", "sh_opens"] {
+        let at = streams.iter().position(|(n, _)| n == name).unwrap_or_else(|| panic!("the leaf is told {name}"));
+        for entry in 0..streams[at].1.len() {
+            for cell in 0..streams[at].1[entry].len() {
+                let mut told = streams.clone();
+                let slot = &mut told[at].1[entry][cell];
+                *slot += primitives::field::F128::new(1, 0);
+                assert!(refusal(&told).is_some(), "{name} entry {entry} cell {cell} changed, the leaf still proves");
+                tried += 1;
+            }
+        }
+    }
+    println!("{tried} cells changed, each refused");
+}
