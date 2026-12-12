@@ -1,12 +1,15 @@
 import { hexOf, messageOf, number } from './format';
 import { link } from './link.svelte';
 import { post } from './posting';
+import type { Hex } from './types';
 
 /** A message's two strings of bytes, and words to add once it is posted. */
 export interface Streams {
   first: Uint8Array;
   second: Uint8Array;
   more?: string;
+  /** The wei it holds, sent with it through the vault. */
+  value?: Hex;
 }
 
 /** What a form says under itself, and whether it is at work. */
@@ -28,9 +31,9 @@ export class Note {
     if (this.busy) return;
     this.busy = true;
     try {
-      const { first, second, more = '' } = await make();
+      const { first, second, more = '', value } = await make();
       this.say('Sending the post to the chain');
-      const receipt = await post(machine, first, second, (words) => this.say(words));
+      const receipt = await post(machine, first, second, (words) => this.say(words), value);
       this.say('Posted in block ' + number(receipt.block) + ' for ' + number(receipt.gas) + ' gas' + more + '.', 'good');
       this.tx = receipt.hash;
     } catch (error) {

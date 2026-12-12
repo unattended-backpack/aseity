@@ -5,7 +5,7 @@ import { posted, survey, type RawEntry, type Sources } from '../src/lib/survey.t
 const word = (n: number) => n.toString(16).padStart(64, '0');
 const machine = (index: number, kind: string | null, app: string, name = 'Machine ' + index) => ({
   index, name, kind, app, skipped: null, creator: '0x', domain: '0x', genesis: '0x', created: { block: 1, tx: '0x' }, posted: 0, unsettled: 0,
-  settled: { configuration: '0x', position: 0 }, tip: null, alarm: null,
+  settled: { configuration: '0x', position: 0 }, tip: null, alarm: null, pins: [], exits: [],
 });
 const message = (machine: number, kind: string | null, index: number, block: number, settled: boolean) => ({
   machine, kind, index, id: 'q' + index, queued: index, source: 'queued' as const, at: { block, tx: '0xp' + block }, accumulator: '0xacc' + index, settled,
@@ -15,7 +15,7 @@ const settlement = (machine: number, block: number, position: number | null, que
 });
 const sources = (more: Partial<Sources> = {}): Sources => ({
   cfg: { chain: 1, hub: '0x', rpc: '', from: 0, apps: { brainfuck: '0xbf', coins: '0xc0' }, operator: true },
-  state: { limits: { bytes: 1, budget: 1, mint: 1, signature_bytes: 1 }, machines: [], timeline: [], settlements: [] },
+  state: { limits: { bytes: 1, budget: 1, signature_bytes: 1 }, machines: [], timeline: [], settlements: [] },
   stamp: 1, op: null, raw: new Map(), ethereum: { safe: 50, finalized: 40 }, proverOf: () => null, ...more,
 });
 

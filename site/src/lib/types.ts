@@ -73,6 +73,33 @@ export interface ReplicaMachine {
   /** The state with every message run: its shape is the app's. Null for a machine not followed. */
   tip: Tip | null;
   alarm: string | null;
+  /** The configurations pinned on the hub, each opened if this page can: what a withdrawal reads. */
+  pins: Pin[];
+  /** Every exit the run has made, in the outbox's order. */
+  exits: Exit[];
+}
+
+/** A configuration of the standard, opened: what `MachineVault.withdraw` is shown. */
+export interface Envelope {
+  app: Hex;
+  inbox: Hex;
+  /** Wei, as a decimal string. */
+  held: string;
+  outbox: Hex;
+  exits: number;
+}
+
+export interface Pin {
+  configuration: Hex;
+  at: At;
+  envelope: Envelope | null;
+}
+
+export interface Exit {
+  index: number;
+  to: Hex;
+  /** Wei, as a decimal string. */
+  value: string;
 }
 
 export interface Tip {
@@ -82,7 +109,7 @@ export interface Tip {
 }
 
 export interface ReplicaState {
-  limits: { bytes: number; budget: number; mint: number; signature_bytes: number };
+  limits: { bytes: number; budget: number; signature_bytes: number };
   machines: ReplicaMachine[];
   timeline: Entry[];
   settlements: Settlement[];
