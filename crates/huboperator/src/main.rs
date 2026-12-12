@@ -619,14 +619,18 @@ fn kept(shared: &Shared, machine: usize, p: &mut Prover, domain: &Word, limit: u
         return Kept::None;
     }
     // The message, from the chain: its index, where it starts and ends, its streams, its accumulator, its app.
+    // A commitment opened by the reveal after it is proven with it, by one node kept under the reveal's id.
     let found = {
         let state = lock(shared);
         let followed = &state.replica.machines[machine];
         let app = followed.app;
         p.bounds
             .front()
-            .filter(|bound| bound.2 && bound.1 <= limit)
-            .and_then(|bound| followed.records.iter().find(|m| m.taken.id() == bound.0 && m.start == p.at))
+            .filter(|bound| bound.2)
+            .and_then(|bound| followed.records.iter().position(|m| m.taken.id() == bound.0 && m.start == p.at))
+            .map(|at| if followed.records[at].taken.opened { (at + 1).min(followed.records.len() - 1) } else { at })
+            .map(|at| &followed.records[at])
+            .filter(|m| m.end <= limit)
             .map(|m| (m.taken.id(), m.end, m.accumulator, app))
     };
     let Some((index, end, accumulator, app)) = found else { return Kept::None };
@@ -674,7 +678,9 @@ fn kept(shared: &Shared, machine: usize, p: &mut Prover, domain: &Word, limit: u
         }
         return Kept::Spoiled;
     }
-    p.bounds.pop_front();
+    while p.bounds.front().is_some_and(|bound| bound.1 <= end) {
+        p.bounds.pop_front();
+    }
     p.at = end;
     match from {
         Some(peer) => {
@@ -862,8 +868,13 @@ fn advance(shared: &Shared, machine: usize, prover: &mut Option<Prover>) -> bool
             .front()
             .filter(|bound| bound.2)
             .and_then(|bound| followed.records.iter().find(|m| m.taken.id() == bound.0 && m.start == p.at))
-            .filter(|m| m.taken.from.is_some())
-            .map(|m| m.taken.id())
+            .and_then(|m| {
+                // An opened commitment is its reveal's to prove: without the reveal's node, the reveal leaves, and the
+                // commitment is proven unopened.
+                let at = followed.records.iter().position(|r| std::ptr::eq(r, m))?;
+                let m = if m.taken.opened { followed.records.get(at + 1)? } else { m };
+                (m.taken.from.is_some() || m.taken.source == replica::Source::Reveal).then(|| m.taken.id())
+            })
     };
     if let Some(id) = brought {
         let mut state = lock(shared);
@@ -1463,6 +1474,21 @@ fn take_at(
     origin: Option<(u64, usize)>,
     proven: Option<Word>,
 ) -> Result<(String, bool), Refused> {
+    take_entry(shared, machine, first, second, witnessed, origin, proven, None)
+}
+
+/// [`take_at`], of a reveal of the commitment `reveal` when one is named.
+#[allow(clippy::too_many_arguments)]
+fn take_entry(
+    shared: &Shared,
+    machine: u64,
+    first: &[u8],
+    second: &[u8],
+    witnessed: bool,
+    origin: Option<(u64, usize)>,
+    proven: Option<Word>,
+    reveal: Option<Word>,
+) -> Result<(String, bool), Refused> {
     // The kind's own checks first, with the state let go: a witness only the operator holds (a shielded
     // transaction's proof) is verified natively, for no one reading the chain sees it.
     let found = {
@@ -1481,7 +1507,10 @@ fn take_at(
     let mut state = lock(shared);
     let followed = state.replica.machines.get(machine as usize).ok_or(Refused::Not("no such machine".to_string()))?;
     // Whether it applies where the run stands now; the settlement that takes it in checks again.
-    let mut taken = replica::Taken::carried(first, second, witnessed);
+    let mut taken = match reveal {
+        Some(c) => replica::Taken::revealed(first, &c),
+        None => replica::Taken::carried(first, second, witnessed),
+    };
     taken.from = proven;
     if !followed.applies(&taken) && proven.is_some() {
         return Err(Refused::Not("the run was proven from a configuration the machine's run no longer stands at: prove it again".to_string()));
@@ -1519,20 +1548,44 @@ const MAX_BROUGHT: usize = 2 * 1024 * 1024;
 /// as far as this message, and verifies; its proof answers for the message, so the kind checks nothing. It is
 /// kept as a proof of the message, which the prover takes in the place of a leaf, and the message applies only
 /// where its proof starts: a run that would take it elsewhere leaves it out, and its poster proves it again.
-pub(crate) fn bring(shared: &Shared, machine: u64, first: &[u8], second: &[u8], witnessed: bool, node: &[u8]) -> Result<String, String> {
+pub(crate) fn bring(
+    shared: &Shared,
+    machine: u64,
+    first: &[u8],
+    second: &[u8],
+    witnessed: bool,
+    node: &[u8],
+    reveal: Option<Word>,
+) -> Result<String, String> {
     if node.len() > MAX_BROUGHT {
         return Err("the node is longer than a node may be".to_string());
     }
     let node = std::panic::catch_unwind(|| ws::node_of(node)).ok().flatten().ok_or("these bytes are no node")?;
     let hubsettle::Claim::One { program, domain, ends } = node.claim.clone() else { return Err("the node claims no machine".to_string()) };
-    let taken = replica::Taken::carried(first, second, witnessed);
+    let taken = match reveal {
+        Some(c) => replica::Taken::revealed(first, &c),
+        None => replica::Taken::carried(first, second, witnessed),
+    };
     {
         let state = lock(shared);
         let followed = state.replica.machines.get(machine as usize).ok_or("no such machine")?;
         if program != followed.app || domain != followed.domain {
             return Err("the node is of another machine".to_string());
         }
-        let stands = followed.tip_configuration().unwrap_or(followed.settled);
+        // A reveal is proven from before the commitment it opens, which must be the run's last message, unsettled.
+        let (stands, inbox) = match reveal {
+            Some(_) => {
+                let (before, last) = followed.before_last().ok_or("the machine's run holds no commitment")?;
+                if !replica::opens(&last.taken, &taken) || followed.records.len() <= followed.settled_count {
+                    return Err("the commitment this opens is not the last message of the machine's run, unsettled".to_string());
+                }
+                (before, last.accumulator)
+            }
+            None => (
+                followed.tip_configuration().unwrap_or(followed.settled),
+                followed.records.last().map_or(followed.settled_inbox, |record| record.accumulator),
+            ),
+        };
         if ends.before != stands {
             return Err(format!(
                 "the run was proven from {}, and the machine's run stands at {}: prove it again from there",
@@ -1540,7 +1593,6 @@ pub(crate) fn bring(shared: &Shared, machine: u64, first: &[u8], second: &[u8], 
                 replica::hex(&stands)
             ));
         }
-        let inbox = followed.records.last().map_or(followed.settled_inbox, |record| record.accumulator);
         if ends.inbox != aseity::h(&inbox, &taken.commitment) {
             return Err("the node does not consume this message, and it alone, where the run stands".to_string());
         }
@@ -1551,11 +1603,12 @@ pub(crate) fn bring(shared: &Shared, machine: u64, first: &[u8], second: &[u8], 
     // The proof first: the prover may come to the message as soon as it is sealed.
     let id = taken.id();
     ws::publish(shared, machine, &id, &node);
-    match take_at(shared, machine, first, second, witnessed, None, Some(ends.before)) {
+    match take_entry(shared, machine, first, second, witnessed, None, Some(ends.before), reveal) {
         Ok((id, new)) => {
             if new {
                 keep_pool(shared);
-                if let Some(gossip) = &shared.gossip {
+                // A reveal is no message a peer takes alone: it goes with its node, which peers fetch by its id.
+                if let (Some(gossip), None) = (&shared.gossip, reveal) {
                     gossip.spread(machine, &id, first, second, witnessed);
                 }
             }
@@ -1616,6 +1669,7 @@ fn keep_pool(shared: &Shared) {
                 "machine": machine, "first": replica::hex(&taken.first), "second": replica::hex(&taken.second),
                 "witnessed": taken.source == replica::Source::Witnessed, "came": came, "from": from,
                 "proven_from": taken.from.map(|w| replica::hex(&w)),
+                "reveal": taken.source == replica::Source::Reveal,
             })
         };
         let mut messages: Vec<Value> = state.pool.iter().map(|p| entry(p.machine, &p.taken, Some(p.came), p.from)).collect();
@@ -1654,13 +1708,14 @@ fn restore_pool(shared: &Shared) {
         let witnessed = message["witnessed"].as_bool().unwrap_or(false);
         let origin = (message["came"].as_u64().unwrap_or_else(now), message["from"].as_u64().unwrap_or(0) as usize);
         let proven = message["proven_from"].as_str().and_then(|t| replica::unhex_word(t).ok());
-        match take_at(shared, machine, &first, &second, witnessed, Some(origin), proven) {
+        let reveal = message["reveal"].as_bool().unwrap_or(false).then(|| second.as_slice().try_into().ok()).flatten();
+        match take_entry(shared, machine, &first, &second, witnessed, Some(origin), proven, reveal) {
             Ok((id, true)) => {
                 back += 1;
                 if message["came"].is_null() {
                     carry_back(shared, machine, &id);
                 }
-                if let Some(gossip) = &shared.gossip {
+                if let (Some(gossip), None) = (&shared.gossip, reveal) {
                     gossip.publish(machine, &first, &second, witnessed);
                 }
             }

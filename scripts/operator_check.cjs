@@ -286,14 +286,14 @@ const text = (s) => new TextEncoder().encode(s);
   // and hands the operator the residue and the node. The operator checks the node and settles it in the place of a
   // leaf; a copy proven from where the machine stood before is refused, and so is a node of another message.
   const scratch = fs.mkdtempSync(path.join(require("os").tmpdir(), "private-"));
-  const proveHere = (program, input) => {
+  const proveHere = (program, input, blind) => {
     fs.writeFileSync(path.join(scratch, "config.json"), JSON.stringify(cfg));
     fs.writeFileSync(path.join(scratch, "program"), program);
     fs.writeFileSync(path.join(scratch, "input"), input);
     return chainLogs(new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps))).then((logs) => {
       fs.writeFileSync(path.join(scratch, "logs.json"), JSON.stringify(logs));
       const out = require("child_process").execFileSync(path.join(__dirname, "../target/release/hubsettle"),
-        ["private", ...["config.json", "logs.json"].map((f) => path.join(scratch, f)), String(bf), ...["program", "input"].map((f) => path.join(scratch, f))],
+        ["private", ...["config.json", "logs.json"].map((f) => path.join(scratch, f)), String(bf), ...["program", "input"].map((f) => path.join(scratch, f)), ...(blind ? [blind] : [])],
         { stdio: ["ignore", "pipe", "inherit"] });
       return JSON.parse(out.toString());
     });
@@ -328,10 +328,45 @@ const text = (s) => new TextEncoder().encode(s);
   check(bfStep && (await held(bf)) === bfStep.after && bfStep.before === bfAt, "the hub holds the Brainfuck machine where the private message left it");
   const stale = await bring(secret.first, secret.node);
   check(stale.type === "error" && /proven from/.test(stale.message), `the same node, once the machine has moved on, is refused: prove it again (${stale.message})`);
+
   const afterPrivate = new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps));
   afterPrivate.takeLogs(JSON.stringify(await chainLogs(afterPrivate)));
   const bfState = JSON.parse(afterPrivate.state()).machines[bf];
   check(bfState.settled.configuration === bfStep.after && bfState.alarm === null, "a reader of the chain follows the machine past the private message, from its residue alone");
+
+  // Through the vault: the poster commits to a program and an input, posts the commitment holding 9 wei, proves the
+  // run that opens it, and brings the reveal. The settlement takes the commitment and the reveal together, and
+  // Brainfuck pays the 9 wei back, as it pays back every deposit. A second commitment, holding 5 wei, is never
+  // opened: a settlement takes it unopened, and refunds it.
+  const hubsettle = path.join(__dirname, "../target/release/hubsettle");
+  fs.writeFileSync(path.join(scratch, "program"), ",[.,]");
+  fs.writeFileSync(path.join(scratch, "input"), "vault");
+  const commit = JSON.parse(require("child_process").execFileSync(hubsettle, ["private-commit", path.join(scratch, "program"), path.join(scratch, "input")]).toString());
+  await post(bf, new Uint8Array(0), Buffer.from(commit.c.slice(2), "hex"), "0x9");
+  const opened = await proveHere(",[.,]", "vault", commit.blind);
+  check(opened.opens === commit.c, `the poster proves the run that opens its commitment (a node of ${(opened.node.length - 2) / 2} bytes)`);
+  let revealed;
+  for (let tries = 0; tries < 60; tries++) {
+    const mark = frames.length;
+    say({ type: "submit", machine: bf, first: opened.first, second: "0x", witnessed: false, node: opened.node, reveal: commit.c });
+    revealed = await next("an answer to submit", (f) => frames.indexOf(f) >= mark && (f.type === "submitted" || (f.type === "error" && f.about === "submit")), 60);
+    if (revealed.type === "submitted" || !/commitment/.test(revealed.message)) break;
+    await sleep(1000);
+  }
+  check(revealed.type === "submitted", `the reveal is taken, brought proven: ${revealed.message ?? revealed.id}`);
+  const fourth = await settle("asked for the reveal");
+  for (const tx of fourth.transactions) await sendTx(tx);
+  const bfOpened = fourth.steps.find((s) => s.machine === bf);
+  check(bfOpened && (await held(bf)) === bfOpened.after, "the hub holds the Brainfuck machine where the opened run left it");
+  await post(bf, new Uint8Array(0), Buffer.from(commit.c.slice(2), "hex").map((b) => b ^ 1), "0x5");
+  await next("the unopened commitment", (f) => f.type === "status" && f.messages.some((m) => m.machine === bf && m.status !== "settled"), 120);
+  const fifth = await settle("asked for the unopened commitment");
+  for (const tx of fifth.transactions) await sendTx(tx);
+  const afterVault = new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps));
+  afterVault.takeLogs(JSON.stringify(await chainLogs(afterVault)));
+  const exits = JSON.parse(afterVault.state()).machines[bf].exits.map((e) => e.value);
+  check(exits.includes("9") && exits.includes("5"), `both commitments' wei is owed back, opened or not: exits ${exits.join(", ")}`);
+  check(JSON.parse(afterVault.state()).machines[bf].alarm === null, "and a reader of the chain alone agrees, with no alarm");
 
   const r = await fetch(base + "/api/settle", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
   check(r.status === 404, "the operator offers no settle of its own");

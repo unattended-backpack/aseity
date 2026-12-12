@@ -604,7 +604,22 @@ impl Followed {
     /// starts where its proof does.
     pub fn applies(&self, taken: &Taken) -> bool {
         let Some(follow) = &self.follow else { return true };
+        // A reveal applies straight after the commitment it opens, where the run stood before that commitment.
+        if taken.source == Source::Reveal {
+            if !self.records.last().is_some_and(|last| opens(&last.taken, taken)) {
+                return false;
+            }
+            let before = self.records.len().checked_sub(2).map_or(self.genesis, |k| self.records[k].after);
+            return taken.from.is_none_or(|from| from == before);
+        }
         taken.from.is_none_or(|from| follow.configuration() == from) && follow.consumes(taken)
+    }
+
+    /// The configuration the run stood at before its last message, and that message: where a reveal of the
+    /// commitment it holds is proven from.
+    pub fn before_last(&self) -> Option<(Word, &Record)> {
+        let last = self.records.last()?;
+        Some((self.records.len().checked_sub(2).map_or(self.genesis, |k| self.records[k].after), last))
     }
 
     /// Where configuration `after` is in the run.
