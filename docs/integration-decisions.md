@@ -74,4 +74,22 @@ The reveal race is accepted; a reveal names its escrow entry; a cancel's second 
 
 ## leanSPHINCS at 143 bits
 
-See the section of that name below, kept up to date as the work goes.
+Not done. Nothing on `integration` changes which leanSPHINCS anything uses: Ark signs and verifies with upstream's 143-bit scheme (its own `ark/vendor/leanVM`, branch `144b-signatures` at `57c8f9814`), and pcs's coins still sign and verify with the older scheme of the leanVM it vendors (`b813e679`). What stands in the way, measured before any code was written:
+
+**The coins machine verifies its signatures inside the guest, and the 143-bit scheme does not fit pcs's VM.** The coins guest is built from the vendored `lean_ethereum.py`'s `sp_*` functions, text-patched (`crates/coinsapp/src/lib.rs`), over the VM's `keccak(a, b, out, tail=, len=)`, which reads whole 16-byte cells. The old scheme was laid out for that: `N = 16` and a 32-byte address keep every value on a cell. The 143-bit scheme's tweakable hash is `Truncate_18(Keccak-256(P ‖ ADRSc ‖ x))` with an 18-byte `P`, a 22-byte compressed address and 18-byte values, so every value starts 8 bytes into a cell and ends 2 bytes into the next. Upstream's own 144b guest handles this with a new instruction form, `keccak_row(..., x0=, x1=, out_two=1, place=)`, "a bytecode word the verifier accepts": a change to the VM and its verifier, 295 commits past the leanVM pcs vendors.
+
+In pcs's VM each such hash needs the digest's third lane cut to two bytes and the first cell split into its two lanes, soundly, which is a bit decomposition (as `cs_bits` does, 128 bits and an assertion) per hash. A signature is about 830 hashes (36 chains of 16 at a target sum of 340: 200 steps a layer over three layers; three layers' keys; paths of 5, 5 and 18; 16 FORS trees of height 10), against about 500 for the old scheme. Today a transfer and a withdrawal, two signatures, prove in 87,037 cycles (`cargo test -p coinsapp --test standard`), about 40,000 a signature. Our estimate for one 143-bit signature in this VM is 300,000 to 400,000 cycles, eight to ten times as many, with every byte cut a new soundness obligation in a hand-written verifier. We did not write that verifier: its cost, and its risk, are Tim's to accept.
+
+**The two routes, for Tim to choose between:**
+
+1. Move pcs to the leanVM that carries the 143-bit scheme (`144b-signatures` or its successor on `main`), and take upstream's guest verifier with it. This is the clean one, and the larger: the VM, the compiler, the patches 0001 to 0009, the join and its root, the Solidity port of the verifier and its addresses all move together.
+2. Port the 143-bit verifier into pcs's current VM by hand, at the cost above.
+
+**What either route needs first, and what was found on the way:**
+
+- `keccak256` cannot be swapped for 144b's: 144b removes `prefixed_hasher` and `digest_halves_from` (which `lean_xmss` uses), changes `path_fold`'s signature (which `lean_xmss` and the old `lean_sphincs` call), and changes `first_nonce` from writing the nonce into a lane to XORing it in (which the provers grind with). Under route 2 it would be a superset: pcs's crate, with 144b's `shake256`, `adrs`, `th`, `frame` and `pad` added.
+- The old `lean_sphincs` stays in pcs's graph under route 2: leanVM's `aggregation`, `claims` and `lean_vm` are built on it and assert 32-byte keys and messages, and pcs uses `aggregation`. The 143-bit crate would sit beside it under another package name, and Ark would point at that one.
+- The 143-bit key is 36 bytes and its message 36 bytes. Ark signs a 32-byte digest followed by four zero bytes (`crates/pqsa`); coins would do the same. A coin's owner is two cells today (`pk0, pk1`); we would make it the digest of the 36-byte key and carry the key with the signature, which leaves the ledger's leaf, the first stream and the page as they are.
+- A pcs signature check would be gated on Ark's own vectors (`ark/wallet/core/tests/vectors.json`): the same signature accepted natively and in the guest, and a flipped bit in each part refused.
+
+The order Tim gave was to unify behind the 143-bit scheme. We judged that a hand port of a novel signature verifier at eight to ten times the cost, rushed and unreviewed, would serve that order worse than an exact account of what it takes. The rest of the integration does not wait on it.
