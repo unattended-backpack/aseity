@@ -106,6 +106,7 @@ All pass on `leanvm144`, 2026-12-12:
 | The patches applied to a `git archive` of `ae93adc71` | `diff -r` against `vendor/leanVM` is empty |
 | `cargo test --workspace --release` | 60 suites ok |
 | `cargo test -p coins --test sphincs143` | Ark's 34 vectors, as expected |
+| `cargo test -p coinsapp --test vectors` | the same 34 through the coins leaf's verifier in the VM, as upstream judges them |
 | `forge test`, on fixtures proved again on 144b | 78 of 78 |
 | `make hub-session` (a throwaway chain on 18577) | 5 machines settled |
 | `test-operator`, `test-shielded-operator`, `test-facts`, `test-gossip SEAL_MS=0` (`HUB_WEB=site/dist`) | all exit 0 |
@@ -113,7 +114,7 @@ All pass on `leanvm144`, 2026-12-12:
 | `make -C ark test`, `make -C ark test-ark` | 57 forge passed; 10 passed in Chrome and Firefox |
 | `make test-ark-hub` | 2 passed |
 
-`pcs-ark` was rebuilt from this branch (node 18571, page 18572, operator 18573) and is left running for Tim's hand test. Not regenerated: `artifacts/shapes` and `artifacts/capacity`, which only opt-in measurements read. Ark's vectors run natively, not in the coins guest: the guest takes a message of a 32-byte digest and four zero bytes, as coins signs, and several vectors sign other messages.
+`pcs-ark` was rebuilt from this branch (node 18571, page 18572, operator 18573) and is left running for Tim's hand test. Not regenerated: `artifacts/shapes` and `artifacts/capacity`, which only opt-in measurements read. All 34 of Ark's vectors also run through the coins leaf's verifier in the VM (`cargo test -p coinsapp --test vectors`): `cs_verify` takes the message's last four bytes as a third cell, as upstream's verifier does, and coins passes zero, which leaves the app's bytecode as it was. Each case runs when the guest is told upstream's answer and does not run when told the other, at about 32,000 cycles.
 
 ## One leanSPHINCS: leanVM 144b
 
