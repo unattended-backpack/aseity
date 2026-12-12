@@ -1,0 +1,364 @@
+// The provider's requests, from web pages. A page's request is hostile input:
+// its origin is the browser's account of the port it came on, never its own
+// word; its parameters are parsed, bounded and checked before anything acts on
+// them; and nothing is signed until the holder approves it in Ark's own window,
+// which shows what the core read the request to do.
+
+import { browser } from '#imports'
+import { CHAINS, chainName } from '../lib/chains'
+import { core } from '../lib/core'
+import { fromHex } from '../lib/hex'
+import type { Call, Line } from '../lib/types'
+import { ether } from '../lib/units'
+import * as vault from './vault'
+import { readLocal, writeLocal } from './storage'
+
+type Port = ReturnType<typeof browser.runtime.connect>
+
+/** A provider error, with its EIP-1193 or EIP-5792 code. */
+export class RpcError extends Error {
+  constructor(
+    readonly code: number,
+    message: string,
+  ) {
+    super(message)
+  }
+}
+
+const rejected = () => new RpcError(4001, 'The holder declined the request.')
+const unauthorized = () => new RpcError(4100, 'Connect to Ark first: eth_requestAccounts.')
+
+// ---------------------------------------------------------------------------
+// Origins, and their leave
+// ---------------------------------------------------------------------------
+
+export async function sites(): Promise<string[]> {
+  return (await readLocal<string[]>('permissions')) ?? []
+}
+
+async function permitted(origin: string): Promise<boolean> {
+  return (await sites()).includes(origin)
+}
+
+export async function revoke(origin: string): Promise<void> {
+  await writeLocal('permissions', (await sites()).filter((s) => s !== origin))
+  broadcast('accountsChanged', [], origin)
+}
+
+const ports = new Map<Port, string>()
+
+/** Tells pages of a change: every page, or one origin's. */
+export function broadcast(event: string, value: unknown, origin?: string): void {
+  for (const [port, portOrigin] of ports) {
+    if (origin && portOrigin !== origin) continue
+    try {
+      port.postMessage({ ark: 'event', event, value })
+    } catch {
+      ports.delete(port)
+    }
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Approvals
+// ---------------------------------------------------------------------------
+
+export type { Approval } from '../lib/messages'
+import type { Approval } from '../lib/messages'
+
+const approvals = new Map<string, { approval: Approval; resolve: (approved: boolean) => void; windowId?: number }>()
+
+export const pendingApprovals = (): Approval[] => [...approvals.values()].map((a) => a.approval)
+
+export const approvalById = (id: string): Approval | undefined => approvals.get(id)?.approval
+
+/** Settles an approval, from its window or a test, and closes its window. */
+export function decide(id: string, approved: boolean): void {
+  const pending = approvals.get(id)
+  if (!pending) return
+  approvals.delete(id)
+  pending.resolve(approved)
+  if (pending.windowId !== undefined) void browser.windows.remove(pending.windowId).catch(() => undefined)
+}
+
+browser.windows?.onRemoved.addListener((windowId) => {
+  for (const [id, pending] of approvals) if (pending.windowId === windowId) decide(id, false)
+})
+
+/** Asks the holder, in Ark's own window. A window closed without an answer declines. */
+async function ask(approval: Omit<Approval, 'id'>): Promise<boolean> {
+  if ([...approvals.values()].filter((a) => a.approval.origin === approval.origin).length >= 4) {
+    throw new RpcError(-32002, 'This page already has requests waiting for the holder.')
+  }
+  const id = crypto.randomUUID()
+  const answer = new Promise<boolean>((resolve) => approvals.set(id, { approval: { ...approval, id }, resolve }))
+  try {
+    const opened = await browser.windows.create({
+      url: browser.runtime.getURL(`/approval.html?id=${id}`),
+      type: 'popup',
+      width: 390,
+      height: 640,
+    })
+    const pending = approvals.get(id)
+    if (pending) pending.windowId = opened?.id
+  } catch {
+    // No window (a test drives the decision): the request waits for `decide`.
+  }
+  return answer
+}
+
+// ---------------------------------------------------------------------------
+// Parameters
+// ---------------------------------------------------------------------------
+
+const isAddress = (v: unknown): v is string => typeof v === 'string' && /^0x[0-9a-fA-F]{40}$/.test(v)
+const isHex = (v: unknown): v is string => typeof v === 'string' && /^0x([0-9a-fA-F]{2})*$/.test(v)
+
+function quantity(v: unknown, name: string): bigint {
+  if (v === undefined || v === null) return 0n
+  if (typeof v !== 'string' || !/^0x[0-9a-fA-F]{1,64}$/.test(v)) throw new RpcError(-32602, `${name} is not a hex quantity`)
+  return BigInt(v)
+}
+
+/** A call a page asks the vault to make: to an address, with at most 256 KiB of data. */
+function call(raw: unknown, account: string): Call {
+  if (typeof raw !== 'object' || raw === null) throw new RpcError(-32602, 'a call is not an object')
+  const c = raw as Record<string, unknown>
+  if (c.from !== undefined && (!isAddress(c.from) || c.from.toLowerCase() !== account.toLowerCase())) {
+    throw new RpcError(4100, 'Ark signs only for its own vault.')
+  }
+  if (!isAddress(c.to)) throw new RpcError(-32602, 'Ark makes calls to an address; it does not create contracts.')
+  const data = c.data ?? c.input ?? '0x'
+  if (!isHex(data) || data.length > 2 + 2 * 256 * 1024) throw new RpcError(-32602, 'the data is not hex, or too long')
+  return { to: c.to, value: quantity(c.value, 'value').toString(), data: data.toLowerCase() }
+}
+
+const list = (params: unknown): unknown[] => (Array.isArray(params) ? params : [])
+
+/** When `wallet_getCallsStatus` last had Ark look at the chain. */
+let lastLook = 0
+
+// ---------------------------------------------------------------------------
+// Methods
+// ---------------------------------------------------------------------------
+
+/** Read methods, passed to the node as they are. */
+const READS = new Set([
+  'eth_blockNumber', 'eth_call', 'eth_estimateGas', 'eth_feeHistory', 'eth_gasPrice', 'eth_getBalance',
+  'eth_getBlockByHash', 'eth_getBlockByNumber', 'eth_getCode', 'eth_getLogs', 'eth_getStorageAt',
+  'eth_getTransactionByHash', 'eth_getTransactionCount', 'eth_getTransactionReceipt', 'eth_maxPriorityFeePerGas',
+  'eth_syncing', 'web3_clientVersion',
+])
+
+async function chainIdHex(): Promise<string> {
+  return '0x' + (await vault.settings()).chainId.toString(16)
+}
+
+async function account(): Promise<string> {
+  const state = await vault.state()
+  if (!state.account) throw new RpcError(4100, 'Ark has no vault yet: open Ark to make one.')
+  return state.account
+}
+
+async function connected(origin: string): Promise<string> {
+  if (!(await permitted(origin))) throw unauthorized()
+  return account()
+}
+
+async function sendCalls(origin: string, calls: Call[]): Promise<string> {
+  if (calls.length === 0 || calls.length > 16) throw new RpcError(-32602, 'Ark sends one to sixteen calls at a time.')
+  const ark = await core()
+  const { account: vaultAddress, status } = await vault.state()
+  // While locked the relay chain's next address is unknown, but not its fund.
+  const lines = status
+    ? (JSON.parse(ark.describeSend(vaultAddress!, JSON.stringify(calls), status.next)) as Line[])
+    : [
+        ...(JSON.parse(ark.describeSend(vaultAddress!, JSON.stringify(calls), null)) as Line[]),
+        { text: `Fund the relay chain's next address with ${ether(ark.relayFund())} ETH: it submits your next transaction`, warning: false },
+      ]
+  const approved = await ask({ origin, kind: 'send', title: 'A page asks the vault to send', lines })
+  if (!approved) throw rejected()
+  const sent = await vault.send(calls, origin)
+  if (!sent.hash) throw new RpcError(-32603, sent.notice ?? 'Nothing was sent.')
+  return sent.hash
+}
+
+/** Signs an application's hash through the vault's ERC-1271 `messageDigest`, once the holder approves. */
+async function signFor(origin: string, title: string, detail: string, hash: string, lines: Line[]): Promise<string> {
+  const approved = await ask({ origin, kind: 'sign', title, lines, detail, needsVault: true })
+  if (!approved) throw rejected()
+  return vault.signHash(hash)
+}
+
+function text(bytes: Uint8Array): string {
+  const decoded = new TextDecoder('utf-8', { fatal: false }).decode(bytes)
+  return /^[\P{C}\n\r\t]*$/u.test(decoded) && !decoded.includes('�') ? decoded : ''
+}
+
+async function handle(origin: string, method: string, params: unknown): Promise<unknown> {
+  const ark = await core()
+  switch (method) {
+    case 'eth_chainId':
+      return chainIdHex()
+    case 'net_version':
+      return String((await vault.settings()).chainId)
+    case 'eth_accounts':
+      return (await permitted(origin)) && (await vault.state()).account ? [await account()] : []
+    case 'eth_requestAccounts': {
+      const address = await account()
+      if (await permitted(origin)) return [address]
+      const approved = await ask({
+        origin,
+        kind: 'connect',
+        title: 'A page asks to connect',
+        lines: [
+          { text: `It would see the vault's address, ${address}, and could ask you to send and to sign.`, warning: false },
+          { text: 'It can do neither without your approval, each time.', warning: false },
+        ],
+      })
+      if (!approved) throw rejected()
+      await writeLocal('permissions', [...(await sites()), origin])
+      broadcast('accountsChanged', [address], origin)
+      return [address]
+    }
+    case 'wallet_switchEthereumChain': {
+      const target = (list(params)[0] as { chainId?: unknown } | undefined)?.chainId
+      const id = Number(quantity(target, 'chainId'))
+      const s = await vault.settings()
+      if (id === s.chainId) return null
+      const known = CHAINS.find((c) => c.id === id)
+      const node = s.nodes?.[String(id)]
+      if (!known) throw new RpcError(4902, `Ark does not offer chain ${id}.`)
+      if (!node) throw new RpcError(4902, `Ark has no RPC URL for ${known.name} yet: give it one in Ark's settings first.`)
+      await connected(origin)
+      const approved = await ask({
+        origin,
+        kind: 'switch',
+        title: 'A page asks to switch chains',
+        lines: [{ text: `From ${chainName(s.chainId)} to ${known.name}, for every page.`, warning: false }],
+      })
+      if (!approved) throw rejected()
+      await vault.saveSettings({ chainId: id, lockMinutes: s.lockMinutes })
+      return null
+    }
+    case 'eth_sendTransaction': {
+      const address = await connected(origin)
+      const tx = list(params)[0] as Record<string, unknown> | undefined
+      if (tx?.chainId !== undefined && quantity(tx.chainId, 'chainId') !== BigInt(await chainIdHex())) {
+        throw new RpcError(4901, 'That transaction is for another chain.')
+      }
+      return sendCalls(origin, [call(tx, address)])
+    }
+    case 'wallet_sendCalls': {
+      const address = await connected(origin)
+      const request = list(params)[0] as Record<string, unknown> | undefined
+      if (!request || !Array.isArray(request.calls)) throw new RpcError(-32602, 'wallet_sendCalls takes { calls }')
+      if (request.chainId !== undefined && quantity(request.chainId, 'chainId') !== BigInt(await chainIdHex())) {
+        throw new RpcError(5710, 'Those calls are for another chain.')
+      }
+      if (request.from !== undefined && (!isAddress(request.from) || request.from.toLowerCase() !== address.toLowerCase())) {
+        throw new RpcError(4100, 'Ark signs only for its own vault.')
+      }
+      const capabilities = (request.capabilities ?? {}) as Record<string, { optional?: boolean }>
+      for (const [name, capability] of Object.entries(capabilities)) {
+        if (capability?.optional !== true) throw new RpcError(5700, `Ark does not offer the ${name} capability.`)
+      }
+      const hash = await sendCalls(origin, request.calls.map((c) => call(c, address)))
+      const id = '0x' + [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, '0')).join('')
+      await writeLocal(`calls:${id}`, { chainId: (await vault.settings()).chainId, hash, origin })
+      return String(request.version ?? '2.0.0').startsWith('1.') ? id : { id }
+    }
+    case 'wallet_getCallsStatus': {
+      const id = list(params)[0]
+      if (typeof id !== 'string' || !/^0x[0-9a-f]{64}$/.test(id)) throw new RpcError(-32602, 'not a calls id')
+      const kept = await readLocal<{ chainId: number; hash: string; origin: string }>(`calls:${id}`)
+      if (!kept || kept.origin !== origin) throw new RpcError(5730, 'Ark knows no such calls.')
+      const status = (await vault.callsStatus(id, kept.chainId, kept.hash)) as { status: number }
+      if (status.status !== 100 || Date.now() - lastLook < 2000) return status
+      // Still pending as far as Ark knows: look at the chain, at most once every two seconds.
+      lastLook = Date.now()
+      await vault.refresh()
+      return vault.callsStatus(id, kept.chainId, kept.hash)
+    }
+    case 'wallet_getCapabilities': {
+      await connected(origin)
+      const capabilities: Record<string, unknown> = {}
+      for (const c of CHAINS) capabilities['0x' + c.id.toString(16)] = { atomic: { status: 'supported' } }
+      return capabilities
+    }
+    case 'personal_sign': {
+      const address = await connected(origin)
+      const [message, signer] = list(params)
+      if (!isHex(message) || message.length > 2 + 2 * 64 * 1024) throw new RpcError(-32602, 'the message is not hex, or too long')
+      if (!isAddress(signer) || signer.toLowerCase() !== address.toLowerCase()) throw new RpcError(4100, 'Ark signs only for its own vault.')
+      const bytes = fromHex(message)
+      const shown = text(bytes)
+      return signFor(origin, 'A page asks for a signature of a message', shown || message, ark.personalHash(bytes), [
+        { text: shown ? 'The message, as text:' : 'The message is not text; its bytes:', warning: !shown },
+      ])
+    }
+    case 'eth_signTypedData_v4': {
+      const address = await connected(origin)
+      const [signer, document] = list(params)
+      if (!isAddress(signer) || signer.toLowerCase() !== address.toLowerCase()) throw new RpcError(4100, 'Ark signs only for its own vault.')
+      const json = typeof document === 'string' ? document : JSON.stringify(document)
+      if (json.length > 256 * 1024) throw new RpcError(-32602, 'the typed data is too long')
+      let hash: string
+      try {
+        hash = ark.typedHash(json)
+      } catch (error) {
+        throw new RpcError(-32602, `the typed data is malformed: ${vault.message(error)}`)
+      }
+      const parsed = JSON.parse(json) as { domain?: { name?: unknown; chainId?: unknown; verifyingContract?: unknown }; primaryType?: unknown }
+      const domain = parsed.domain ?? {}
+      const lines: Line[] = [
+        { text: `A ${String(parsed.primaryType)} for ${String(domain.name ?? 'an unnamed application')}${domain.verifyingContract ? `, at ${String(domain.verifyingContract)}` : ''}`, warning: false },
+      ]
+      const chainId = (await vault.settings()).chainId
+      if (domain.chainId !== undefined && BigInt(domain.chainId as string | number) !== BigInt(chainId)) {
+        lines.push({ text: `It names chain ${String(domain.chainId)}, not ${chainName(chainId)}.`, warning: true })
+      }
+      return signFor(origin, 'A page asks for a signature of typed data', JSON.stringify(parsed, null, 2), hash, lines)
+    }
+    case 'eth_sign':
+    case 'eth_signTransaction':
+    case 'eth_sendRawTransaction':
+      throw new RpcError(4200, `Ark does not offer ${method}: its vault signs with leanSPHINCS, through the vault.`)
+    default:
+      if (READS.has(method)) {
+        if (!Array.isArray(params)) throw new RpcError(-32602, 'params is a list')
+        return vault.passthrough(method, params)
+      }
+      throw new RpcError(4200, `Ark does not offer ${method}.`)
+  }
+}
+
+/** Takes a page's port: its origin is the browser's account of it. */
+export function connect(port: Port): void {
+  const url = port.sender?.url
+  let origin: string
+  try {
+    origin = new URL(url ?? '').origin
+  } catch {
+    port.disconnect()
+    return
+  }
+  if (!/^https?:\/\//.test(origin) || port.sender?.id !== browser.runtime.id) {
+    port.disconnect()
+    return
+  }
+  ports.set(port, origin)
+  port.onDisconnect.addListener(() => ports.delete(port))
+  port.onMessage.addListener((message: { ark?: string; id?: unknown; method?: unknown; params?: unknown }) => {
+    if (message?.ark !== 'request' || typeof message.id !== 'number' || typeof message.method !== 'string') return
+    const id = message.id
+    void handle(origin, message.method, message.params).then(
+      (result) => port.postMessage({ ark: 'response', id, result: result ?? null }),
+      (error: unknown) => {
+        const own = (error as { code?: unknown }).code
+        const code = error instanceof RpcError ? error.code : typeof own === 'number' ? own : -32603
+        port.postMessage({ ark: 'response', id, error: { code, message: vault.message(error) } })
+      },
+    )
+  })
+}

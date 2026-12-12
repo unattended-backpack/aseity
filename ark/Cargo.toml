@@ -1,0 +1,6 @@
+# The signer. The vendored leanVM subset (vendor/leanVM, see vendor/UPSTREAM.md) is its own workspace and is reached
+# by path; its manifests inherit their settings from its own root.
+[workspace]
+members = ["crates/pqsa"]
+exclude = ["vendor"]
+resolver = "3"

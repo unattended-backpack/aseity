@@ -1,0 +1,589 @@
+// The vault, as the background runs it: the keystore, the unlocked secrets, the
+// node, and the core's wallet. Every operation that reads or changes the relay
+// chain runs under `exclusive`.
+//
+// Ark never raises a fee by itself. A transaction that has not landed stays
+// pending, and nothing else is sent at its nonce, until it lands or the holder
+// signs it again at a fee they chose (`resign`). The core refuses the rest.
+
+import { browser } from '#imports'
+import { core } from '../lib/core'
+import { fromHex } from '../lib/hex'
+import { readSecrets, reseal, type Opened } from '../lib/keystore'
+import { randomBytes } from '../lib/random'
+import { FACTORY, chainName } from '../lib/chains'
+import { toHex } from '../lib/hex'
+import type { Call, Entry, Line, Plan, Secrets, Settings, State, Status } from '../lib/types'
+import { exclusive } from './exclusive'
+import { readLocal, readSession, writeLocal, writeSession } from './storage'
+
+/** What each relay pays over the base fee, as `pqsa-relay`'s RELAY_TIP: 0.1 gwei. */
+const TIP = '100000000'
+
+export const DEFAULT_SETTINGS: Settings = { chainId: 11155111, rpcUrl: '', lockMinutes: 30 }
+
+/** The sealed keystore and what is public of it. */
+interface Kept {
+  sealed: string
+  account: string
+  backedUp: boolean
+}
+
+/** The unlocked secrets, in session storage, with the public key of each, computed once. */
+interface Unlocked {
+  secrets: Secrets
+  key: string
+  header: string
+  publicKeys: string[]
+  /** A rotation's new secret, made for its preview and used by its confirmation. */
+  rotation?: string
+}
+
+/** What the core answers when it settles or refreshes. */
+interface Refreshed {
+  landed: { record: { hash: string; from: string; nonce: number }; receipt: { success: boolean; gasUsed: number } }[]
+  waiting: unknown[]
+  sweep: Submitted | null
+}
+
+interface Submitted {
+  sent: { hash: string; from: string; nonce: number; fee: { price?: string; maxFee?: string } }
+  plan: Plan
+  calls: Call[]
+}
+
+export async function settings(): Promise<Settings> {
+  return { ...DEFAULT_SETTINGS, ...(await readLocal<Settings>('settings')) }
+}
+
+const kept = (): Promise<Kept | undefined> => readLocal<Kept>('vault')
+const unlocked = (): Promise<Unlocked | undefined> => readSession<Unlocked>('unlocked')
+const historyKey = (chainId: number): string => `history:${chainId}`
+
+async function history(chainId: number): Promise<Entry[]> {
+  return (await readLocal<Entry[]>(historyKey(chainId))) ?? []
+}
+
+async function saveHistory(chainId: number, entries: Entry[]): Promise<void> {
+  // The newest first, and no more than two hundred. New entries are put first, and the sort is stable, so that
+  // two sent in one second keep their order.
+  entries.sort((a, b) => b.sent - a.sent)
+  await writeLocal(historyKey(chainId), entries.slice(0, 200))
+}
+
+/** How long a node is waited on: for one request, and for each check of a URL given. */
+const NODE_TIMEOUT_MS = 20_000
+const CHECK_TIMEOUT_MS = 10_000
+
+/** The node at the settings' URL, for the core. Its errors never quote the URL, which may hold a key. */
+function host(s: Settings) {
+  if (!s.rpcUrl) throw new Error(`Ark has no RPC URL for ${chainName(s.chainId)}: give it one in Ark's popup.`)
+  return {
+    async post(body: string): Promise<[number, string]> {
+      // A node that never answers would hold the vault, which waits on it, for good: it is given up on.
+      try {
+        const response = await fetch(s.rpcUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body, signal: AbortSignal.timeout(NODE_TIMEOUT_MS) })
+        return [response.status, await response.text()]
+      } catch (error) {
+        throw new Error(error instanceof DOMException && error.name === 'TimeoutError' ? `no answer within ${NODE_TIMEOUT_MS / 1000} seconds` : 'a failed connection')
+      }
+    },
+    sleep: (seconds: number) => new Promise<void>((resolve) => setTimeout(resolve, seconds * 1000)),
+  }
+}
+
+/** Each chain's pending record and index hint, for the core. */
+function relayStore(chainId: number) {
+  return {
+    get: async (key: string) => (await readLocal<string>(`relay:${chainId}:${key}`)) ?? null,
+    set: (key: string, value: string | null) => writeLocal(`relay:${chainId}:${key}`, value),
+  }
+}
+
+const config = (s: Settings, account: string): string => JSON.stringify({ chainId: s.chainId, account, tip: TIP })
+
+/** One JSON-RPC read, for what is shown while locked. */
+async function read(s: Settings, method: string, params: unknown[]): Promise<unknown> {
+  const [status, text] = await host(s).post(JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }))
+  const answer = JSON.parse(text) as { result?: unknown; error?: { message?: string } }
+  if (status !== 200 || answer.error) throw new Error(`the node refused ${method}`)
+  return answer.result
+}
+
+async function need(): Promise<{ vault: Kept; open: Unlocked; s: Settings }> {
+  const vault = await kept()
+  if (!vault) throw new Error('There is no vault here yet.')
+  const open = await unlocked()
+  if (!open) throw new Error('The vault is locked.')
+  await touch()
+  return { vault, open, s: await settings() }
+}
+
+/** Puts off the automatic lock: an unlocked vault stays open for the settings' minutes after its last use. */
+async function touch(): Promise<void> {
+  const { lockMinutes } = await settings()
+  if (lockMinutes > 0) await browser.alarms.create('ark-lock', { delayInMinutes: lockMinutes })
+}
+
+/** Which key signs for the vault on this chain: the one it answers to, or before it exists, the first. */
+function liveKey(open: Unlocked, status: Status, words: (publicKey: string) => string[]): number {
+  if (!status.keyWords) return 0
+  const [seed, root] = status.keyWords
+  const index = open.publicKeys.findIndex((pk) => {
+    const [s, r] = words(pk)
+    return s === seed && r === root
+  })
+  if (index < 0) throw new Error('None of this keystore\'s keys signs for the vault on this chain.')
+  return index
+}
+
+async function status(s: Settings, vault: Kept, open: Unlocked): Promise<Status> {
+  const ark = await core()
+  const text = await ark.walletStatus(config(s, vault.account), host(s), relayStore(s.chainId), fromHex(open.secrets.relaySeed))
+  return JSON.parse(text) as Status
+}
+
+export async function state(): Promise<State> {
+  const s = await settings()
+  const vault = await kept()
+  const ark = await core()
+  const sites = (await readLocal<string[]>('permissions')) ?? []
+  const base = { settings: s, history: await history(s.chainId), fund: ark.relayFund(), sites }
+  if (!vault) return { ...base, stage: 'new', backedUp: false }
+  const common = { ...base, account: vault.account, backedUp: vault.backedUp }
+  const open = await unlocked()
+  // No node given: nothing is read.
+  if (!s.rpcUrl) return open ? { ...common, stage: 'unlocked', keyCount: open.secrets.keys.length } : { ...common, stage: 'locked' }
+  if (!open) {
+    try {
+      const balance = BigInt((await read(s, 'eth_getBalance', [vault.account, 'latest'])) as string).toString()
+      return { ...common, stage: 'locked', balance }
+    } catch (error) {
+      return { ...common, stage: 'locked', error: message(error) }
+    }
+  }
+  try {
+    const st = await status(s, vault, open)
+    const live = liveKey(open, st, (pk) => ark.keyWords(fromHex(pk)))
+    return { ...common, stage: 'unlocked', status: st, balance: st.balance, liveKey: live, keyCount: open.secrets.keys.length }
+  } catch (error) {
+    return { ...common, stage: 'unlocked', keyCount: open.secrets.keys.length, error: message(error) }
+  }
+}
+
+export const message = (error: unknown): string => (error instanceof Error ? error.message : String(error))
+
+async function unlockWith(opened: Omit<Opened, 'sealed'>): Promise<void> {
+  const ark = await core()
+  const publicKeys = opened.secrets.keys.map((k) => toHex(ark.publicKey(fromHex(k))))
+  await writeSession('unlocked', { secrets: opened.secrets, key: opened.key, header: opened.header, publicKeys })
+  await touch()
+}
+
+/** Keeps a vault made, or imported, in a page. */
+export async function create(opened: Opened, imported: boolean): Promise<State> {
+  return exclusive(async () => {
+    if (await kept()) throw new Error('A vault is already here. Ark keeps one; remove the extension to start over.')
+    const secrets = readSecrets(new TextEncoder().encode(JSON.stringify(opened.secrets)))
+    await writeLocal('vault', { sealed: opened.sealed, account: secrets.account, backedUp: imported })
+    await unlockWith({ ...opened, secrets })
+    return state()
+  })
+}
+
+export async function unlock(opened: Omit<Opened, 'sealed'>): Promise<State> {
+  return exclusive(async () => {
+    const vault = await kept()
+    if (!vault) throw new Error('There is no vault here yet.')
+    if (opened.secrets.account.toLowerCase() !== vault.account.toLowerCase()) {
+      throw new Error('That keystore is of another vault.')
+    }
+    await unlockWith(opened)
+    return state()
+  })
+}
+
+export async function lock(): Promise<State> {
+  await writeSession('unlocked', null)
+  await browser.alarms.clear('ark-lock')
+  return state()
+}
+
+/** Marks what landed, and what it replaced; records a sweep the core sent. */
+async function apply(chainId: number, refreshed: Refreshed, account: string): Promise<void> {
+  const entries = await history(chainId)
+  for (const { record, receipt } of refreshed.landed) {
+    for (const entry of entries) {
+      if (entry.from.toLowerCase() !== record.from.toLowerCase() || entry.nonce !== record.nonce) continue
+      if (entry.hash === record.hash) {
+        entry.status = receipt.success ? 'landed' : 'reverted'
+        entry.gasUsed = receipt.gasUsed
+      } else if (entry.status === 'pending') {
+        entry.status = 'replaced'
+      }
+    }
+  }
+  if (refreshed.sweep) entries.unshift(entry(refreshed.sweep, sweepLines(refreshed.sweep, account)))
+  await saveHistory(chainId, entries)
+}
+
+function sweepLines(sweep: Submitted, account: string): Line[] {
+  const toVault = String(sweep.plan.to).toLowerCase() === account.toLowerCase()
+  return [
+    {
+      text: toVault
+        ? `Return what relay address ${String(sweep.plan.index)} kept of its gas to the vault`
+        : `Move relay address ${String(sweep.plan.index)}'s balance to the head of the chain, which it never funded`,
+      warning: false,
+    },
+  ]
+}
+
+function entry(submitted: Submitted, lines: Line[], origin?: string): Entry {
+  const fee = submitted.sent.fee.price ?? submitted.sent.fee.maxFee ?? '0'
+  return {
+    hash: submitted.sent.hash,
+    kind: submitted.plan.kind,
+    from: submitted.sent.from,
+    nonce: submitted.sent.nonce,
+    sent: Math.floor(Date.now() / 1000),
+    fee,
+    plan: submitted.plan,
+    calls: submitted.calls,
+    lines,
+    status: 'pending',
+    ...(origin ? { origin } : {}),
+  }
+}
+
+/** What the holder last asked to send: the calls, as the history shows them, kept before the core signs them. */
+interface Intent {
+  calls: Call[]
+  lines: Line[]
+  origin?: string
+  at: number
+}
+
+/**
+ * Gives every transaction the core recorded an entry in the history. One is
+ * missing when the node's answer to its send was lost, or the background
+ * stopped mid-send: the core kept its plan before sending it, so the holder can
+ * still sign it again; its calls are those of the holder's last request, if it
+ * was sent then.
+ */
+async function reconcile(chainId: number, account: string): Promise<void> {
+  const records = JSON.parse((await readLocal<string>(`relay:${chainId}:records`)) ?? '[]') as {
+    from: string; nonce: number; price: string; hash: string; kind: string; sent: number
+  }[]
+  const plans = JSON.parse((await readLocal<string>(`relay:${chainId}:plans`)) ?? '{}') as Record<string, Plan>
+  const intent = await readLocal<Intent>(`intent:${chainId}`)
+  const entries = await history(chainId)
+  let changed = false
+  for (const record of records) {
+    const plan = plans[record.hash]
+    if (!plan || entries.some((e) => e.hash === record.hash)) continue
+    const earlier = entries.find((e) => e.from === record.from && e.nonce === record.nonce)
+    const fromIntent = record.kind !== 'sweep' && intent && record.sent >= intent.at - 5 && record.sent - intent.at < 600
+    const submitted: Submitted = { sent: { hash: record.hash, from: record.from, nonce: record.nonce, fee: { price: record.price } }, plan, calls: fromIntent ? intent.calls : earlier?.calls ?? [] }
+    const lines: Line[] = record.kind === 'sweep'
+      ? sweepLines(submitted, account)
+      : fromIntent ? intent.lines : earlier?.lines ?? [{ text: `A ${record.kind} transaction whose calls Ark did not keep`, warning: true }]
+    entries.unshift({
+      ...entry(submitted, lines, fromIntent ? intent.origin : earlier?.origin),
+      sent: record.sent,
+      ...(earlier ? { replaces: earlier.hash } : {}),
+    })
+    changed = true
+  }
+  if (changed) await saveHistory(chainId, entries)
+}
+
+/** Settles what was sent; when unlocked, also moves on what the address before the head holds. */
+export async function refresh(): Promise<State> {
+  return exclusive(async () => {
+    const s = await settings()
+    const vault = await kept()
+    if (!vault || !s.rpcUrl) return state()
+    const ark = await core()
+    const open = await unlocked()
+    try {
+      await reconcile(s.chainId, vault.account)
+      const text = open
+        ? await ark.walletRefresh(config(s, vault.account), host(s), relayStore(s.chainId), fromHex(open.secrets.relaySeed))
+        : await ark.walletSettle(config(s, vault.account), host(s), relayStore(s.chainId))
+      await apply(s.chainId, JSON.parse(text) as Refreshed, vault.account)
+    } catch (error) {
+      return { ...(await state()), error: message(error) }
+    }
+    return state()
+  })
+}
+
+/** The clear-signing view of calls, with the relay chain's fund. */
+export async function preview(calls: Call[]): Promise<Line[]> {
+  const { vault, open, s } = await need()
+  const ark = await core()
+  const st = await status(s, vault, open)
+  return JSON.parse(ark.describeSend(vault.account, JSON.stringify(calls), st.next)) as Line[]
+}
+
+/** Signs the calls with the key the vault answers to, and sends them through the relay chain. */
+export async function send(calls: Call[], origin?: string): Promise<{ state: State; hash?: string; notice?: string }> {
+  return exclusive(async () => {
+    const { vault, open, s } = await need()
+    const ark = await core()
+    const st = await status(s, vault, open)
+    const live = liveKey(open, st, (pk) => ark.keyWords(fromHex(pk)))
+    const lines = JSON.parse(ark.describeSend(vault.account, JSON.stringify(calls), st.next)) as Line[]
+    await writeLocal(`intent:${s.chainId}`, { calls, lines, ...(origin ? { origin } : {}), at: Math.floor(Date.now() / 1000) })
+    let text: string
+    try {
+      text = await ark.walletSend(
+        config(s, vault.account),
+        host(s),
+        relayStore(s.chainId),
+        fromHex(open.secrets.relaySeed),
+        fromHex(open.secrets.keys[live]!),
+        JSON.stringify(calls),
+      )
+    } catch (error) {
+      await reconcile(s.chainId, vault.account)
+      throw error
+    }
+    const outcome = JSON.parse(text) as { outcome: 'sent' | 'moving'; call?: Submitted; sweep: Submitted | null }
+    const entries = await history(s.chainId)
+    if (outcome.sweep) entries.unshift(entry(outcome.sweep, sweepLines(outcome.sweep, vault.account)))
+    if (outcome.call) entries.unshift(entry(outcome.call, lines, origin))
+    await saveHistory(s.chainId, entries)
+    const notice =
+      outcome.outcome === 'moving'
+        ? 'The relay chain\'s head was never funded: the address before it is moving its balance there first. Nothing of yours was sent; send again once that lands.'
+        : undefined
+    return { state: await state(), ...(outcome.call ? { hash: outcome.call.sent.hash } : {}), ...(notice ? { notice } : {}) }
+  })
+}
+
+async function pendingEntry(chainId: number, hash: string): Promise<Entry> {
+  const found = (await history(chainId)).find((e) => e.hash === hash)
+  if (!found || found.status !== 'pending') throw new Error('That transaction is not pending.')
+  return found
+}
+
+/** The least fee that replaces a pending transaction, and what it pays now. */
+export async function fees(hash: string): Promise<{ least: string; paid: string }> {
+  return exclusive(async () => {
+    const { vault, open, s } = await need()
+    const ark = await core()
+    const found = await pendingEntry(s.chainId, hash)
+    const text = await ark.walletLeastFee(
+      config(s, vault.account),
+      host(s),
+      relayStore(s.chainId),
+      fromHex(open.secrets.relaySeed),
+      JSON.stringify(found.plan),
+    )
+    return JSON.parse(text) as { least: string; paid: string }
+  })
+}
+
+/** Signs a pending transaction again, at the fee per gas the holder chose: the same calls, the same signature. */
+export async function resign(hash: string, fee: string): Promise<State> {
+  return exclusive(async () => {
+    const { vault, open, s } = await need()
+    const ark = await core()
+    const found = await pendingEntry(s.chainId, hash)
+    let text: string
+    try {
+      text = await ark.walletResign(
+        config(s, vault.account),
+        host(s),
+        relayStore(s.chainId),
+        fromHex(open.secrets.relaySeed),
+        JSON.stringify(found.plan),
+        fee,
+      )
+    } catch (error) {
+      await reconcile(s.chainId, vault.account)
+      throw error
+    }
+    const submitted = JSON.parse(text) as Submitted
+    const entries = await history(s.chainId)
+    entries.unshift({ ...entry({ ...submitted, calls: found.calls }, found.lines, found.origin), replaces: hash })
+    await saveHistory(s.chainId, entries)
+    return state()
+  })
+}
+
+/** A rotation's view: a new key is made now, kept unsealed in the session until the holder confirms. */
+export async function rotatePreview(): Promise<Line[]> {
+  const { vault, open, s } = await need()
+  const ark = await core()
+  const secret = toHex(randomBytes(32))
+  await writeSession('unlocked', { ...open, rotation: secret })
+  const call = ark.rotationCall(BigInt(s.chainId), vault.account, fromHex(secret))
+  const st = await status(s, vault, open)
+  return JSON.parse(ark.describeSend(vault.account, `[${call}]`, st.next)) as Line[]
+}
+
+/**
+ * Rotates the vault to the previewed key. The new key is sealed into the
+ * keystore before the rotation is sent, and the old one is kept: whichever the
+ * vault answers to signs, so neither a crash nor a rotation that never lands
+ * loses the key that controls it.
+ */
+export async function rotate(): Promise<State> {
+  const prepared = await exclusive(async () => {
+    const { vault, open, s } = await need()
+    if (!open.rotation) throw new Error('Preview the rotation first.')
+    const ark = await core()
+    const secrets: Secrets = { ...open.secrets, keys: [...open.secrets.keys, open.rotation] }
+    const sealed = await reseal(secrets, open.key, open.header)
+    await writeLocal('vault', { ...vault, sealed, backedUp: false })
+    const publicKeys = [...open.publicKeys, toHex(ark.publicKey(fromHex(open.rotation)))]
+    await writeSession('unlocked', { secrets, key: open.key, header: open.header, publicKeys })
+    return ark.rotationCall(BigInt(s.chainId), vault.account, fromHex(open.rotation))
+  })
+  return (await send([JSON.parse(prepared) as Call])).state
+}
+
+/** Who hears of a change of chain: the provider, which tells the pages. */
+export const events = { chainChanged: (_chainId: number): void => undefined }
+
+/**
+ * The chain and the lock. The node is the one last given for the chain, or none;
+ * `rpcUrl`, if given, is kept as it is, unchecked (for tests).
+ */
+export async function saveSettings(given: Omit<Settings, 'rpcUrl'> & { rpcUrl?: string }): Promise<State> {
+  return exclusive(async () => {
+    const before = await settings()
+    const next = { ...given, rpcUrl: given.rpcUrl ?? before.nodes?.[String(given.chainId)] ?? '' }
+    if (!Number.isSafeInteger(next.chainId) || next.chainId <= 0) throw new Error('A chain id is a positive whole number.')
+    if (next.rpcUrl && !/^https?:\/\/[^\s]+$/.test(next.rpcUrl)) throw new Error('An RPC URL starts with https:// or http://.')
+    if (!Number.isInteger(next.lockMinutes) || next.lockMinutes < 0 || next.lockMinutes > 1440) {
+      throw new Error('The lock is between 0 (the browser\'s session) and 1,440 minutes.')
+    }
+    const nodes = { ...before.nodes, ...(next.rpcUrl ? { [String(next.chainId)]: next.rpcUrl } : {}) }
+    await writeLocal('settings', { chainId: next.chainId, rpcUrl: next.rpcUrl, lockMinutes: next.lockMinutes, nodes })
+    if (next.lockMinutes === 0) await browser.alarms.clear('ark-lock')
+    else if (await unlocked()) await touch()
+    if (before.chainId !== next.chainId) events.chainChanged(next.chainId)
+    return state()
+  })
+}
+
+/** One request to a node that is not yet the settings' own. */
+async function probe<T>(url: string, method: string, params: unknown[]): Promise<T> {
+  const response = await fetch(url, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
+    signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
+  })
+  const answer = (await response.json()) as { result?: T; error?: unknown }
+  if (answer.error !== undefined || answer.result === undefined) throw new Error('refused')
+  return answer.result
+}
+
+/**
+ * Uses an RPC URL for the chain set, once it is seen to be of that chain and to
+ * hold Ark's contracts. An empty one forgets the chain's node: then Ark reads
+ * nothing. Messages name the URL's host only: the rest may hold a key.
+ */
+export async function useNode(typed: string): Promise<State> {
+  const given = typed.trim()
+  const before = await settings()
+  const chain = chainName(before.chainId)
+  if (given) {
+    let url: URL
+    try {
+      url = new URL(given)
+    } catch {
+      throw new Error('An RPC URL starts with https:// or http://.')
+    }
+    if (!/^https?:$/.test(url.protocol)) throw new Error('An RPC URL starts with https:// or http://.')
+    let id: number, code: string
+    try {
+      id = Number(await probe<string>(given, 'eth_chainId', []))
+      code = await probe<string>(given, 'eth_getCode', [FACTORY, 'latest'])
+    } catch (error) {
+      if (error instanceof DOMException && error.name === 'TimeoutError') {
+        throw new Error(`No answer from ${url.host} within ${CHECK_TIMEOUT_MS / 1000} seconds.`)
+      }
+      throw new Error(`No answer from ${url.host}, or it answers no extensions.`)
+    }
+    if (id !== before.chainId) throw new Error(`${url.host} is on ${chainName(id)} (${id}). Ark is set to ${chain} (${before.chainId}).`)
+    if (!code || code === '0x') throw new Error(`Ark's contracts are not on ${chain} as ${url.host} sees it.`)
+  }
+  return exclusive(async () => {
+    const s = await settings()
+    if (s.chainId !== before.chainId) throw new Error('The chain changed while the node was checked. Try again.')
+    const nodes = { ...s.nodes }
+    if (given) nodes[String(s.chainId)] = given
+    else delete nodes[String(s.chainId)]
+    await writeLocal('settings', { ...s, rpcUrl: given, nodes })
+    return state()
+  })
+}
+
+/** The sealed keystore, as the backup: the same password opens it. */
+export async function exportBackup(): Promise<{ sealed: string; account: string }> {
+  const vault = await kept()
+  if (!vault) throw new Error('There is no vault here yet.')
+  await writeLocal('vault', { ...vault, backedUp: true })
+  return { sealed: vault.sealed, account: vault.account }
+}
+
+/** A read a page asked for, passed to the node; the node's error, if it gave one, is the page's. */
+export async function passthrough(method: string, params: unknown[]): Promise<unknown> {
+  const s = await settings()
+  const [status, text] = await host(s).post(JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }))
+  let answer: { result?: unknown; error?: { code?: number; message?: string } }
+  try {
+    answer = JSON.parse(text) as typeof answer
+  } catch {
+    throw new Error(`the node answered ${method} with HTTP ${status} and no JSON`)
+  }
+  if (answer.error) throw Object.assign(new Error(answer.error.message ?? 'the node refused'), { code: answer.error.code ?? -32603 })
+  return answer.result ?? null
+}
+
+/**
+ * Signs an application's hash for the vault: the key the vault answers to signs
+ * `messageDigest(hash)`, which the vault's ERC-1271 `isValidSignature` checks.
+ * Refused before the vault exists on this chain: nothing could check it there.
+ */
+export async function signHash(hash: string): Promise<string> {
+  return exclusive(async () => {
+    const { vault, open, s } = await need()
+    const ark = await core()
+    const st = await status(s, vault, open)
+    if (!st.deployed) {
+      throw new Error(`The vault does not exist on ${chainName(s.chainId)} yet, so nothing there could check its signature. Send from it once first.`)
+    }
+    const live = liveKey(open, st, (pk) => ark.keyWords(fromHex(pk)))
+    const message = ark.messageDigest(BigInt(s.chainId), vault.account, hash)
+    return toHex(ark.sign(fromHex(open.secrets.keys[live]!), message))
+  })
+}
+
+/**
+ * EIP-5792's status of calls sent. Every re-sign of their transaction has its
+ * sender and nonce, and only one of them can land: the status is that one's.
+ */
+export async function callsStatus(id: string, chainId: number, first: string): Promise<unknown> {
+  const entries = await history(chainId)
+  const base = { version: '2.0.0', id, chainId: '0x' + chainId.toString(16), atomic: true }
+  const origin = entries.find((e) => e.hash === first)
+  if (!origin) return { ...base, status: 400 }
+  const signings = entries.filter((e) => e.from === origin.from && e.nonce === origin.nonce)
+  const settled = signings.find((e) => e.status === 'landed' || e.status === 'reverted')
+  if (!settled) return { ...base, status: 100 }
+  const receipt = (await passthrough('eth_getTransactionReceipt', [settled.hash])) as Record<string, unknown> | null
+  return {
+    ...base,
+    status: settled.status === 'landed' ? 200 : 500,
+    receipts: receipt
+      ? [{ logs: receipt.logs, status: receipt.status, blockHash: receipt.blockHash, blockNumber: receipt.blockNumber, gasUsed: receipt.gasUsed, transactionHash: receipt.transactionHash }]
+      : [],
+  }
+}

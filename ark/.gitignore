@@ -1,0 +1,35 @@
+# Local configuration.
+.env
+
+# Build artifacts. (vendor/leanVM keeps no build output of its own.)
+/target
+/wallet/target
+node_modules/
+/packages/ark/.output/
+/packages/ark/.wxt/
+/packages/ark/src/wasm/
+/packages/ark/public/core_bg.wasm
+/tests/e2e/test-results/
+/vendor/leanVM/target
+/contracts/out
+/contracts/cache
+/contracts/broadcast
+
+# The contracts' dependencies, restored from contracts/soldeer.lock by `make
+# deps` (which `make build` runs).
+/contracts/dependencies
+
+# Keys and what is made with them: the tests' keys, the local chain's key, the
+# operations a holder prepared and signed, and forge's logs of public
+# deployments (an error of forge's can quote the node's address).
+/artifacts/
+
+# Any leanSPHINCS secret, wherever it was put.
+*.key
+
+# Editors.
+.claude/
+.idea/
+.vscode/
+*.swp
+*~

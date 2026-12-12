@@ -1,0 +1,44 @@
+import { browser, defineContentScript, injectScript } from '#imports'
+
+// Carries a page's provider requests to the background and the answers back. It
+// adds nothing of the page's to a request but the request: the background takes
+// the page's origin from the browser's own account of this port, never from the
+// message. A request too large is refused here.
+
+const LIMIT = 1_000_000
+
+export default defineContentScript({
+  matches: ['http://*/*', 'https://*/*'],
+  runAt: 'document_start',
+  async main() {
+    if (import.meta.env.FIREFOX) await injectScript('/inpage.js')
+    let port: ReturnType<typeof browser.runtime.connect> | undefined
+    const reply = (message: object) => window.postMessage(message, location.origin)
+    const connect = () => {
+      port = browser.runtime.connect({ name: 'ark-provider' })
+      port.onMessage.addListener((message: { ark?: string }) => {
+        if (message?.ark === 'response' || message?.ark === 'event') reply(message)
+      })
+      port.onDisconnect.addListener(() => (port = undefined))
+      return port
+    }
+    window.addEventListener('message', (event: MessageEvent) => {
+      if (event.source !== window || event.origin !== location.origin) return
+      const data = event.data as { ark?: string; id?: unknown; method?: unknown; params?: unknown }
+      if (data?.ark !== 'request' || typeof data.id !== 'number' || typeof data.method !== 'string') return
+      let size = 0
+      try {
+        size = JSON.stringify(data.params ?? null).length
+      } catch {
+        size = Infinity
+      }
+      if (size > LIMIT) {
+        reply({ ark: 'response', id: data.id, error: { code: -32602, message: 'the request is too large' } })
+        return
+      }
+      ;(port ?? connect()).postMessage({ ark: 'request', id: data.id, method: data.method, params: data.params ?? [] })
+    })
+    // Connected at once, so that the page hears of a change of chain or account.
+    connect()
+  },
+})

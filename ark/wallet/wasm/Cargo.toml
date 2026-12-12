@@ -1,0 +1,31 @@
+[package]
+name = "ark-wasm"
+version = "0.1.0"
+description = "Ark's core in WebAssembly, for the extension: leanSPHINCS, the keystore, and the wallet over the page's fetch and storage."
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[lib]
+# cdylib for wasm-pack; rlib so that native cargo test links the crate.
+crate-type = ["cdylib", "rlib"]
+
+# No crate here reads the system's randomness: the extension passes in what it draws from crypto.getRandomValues.
+[dependencies]
+ark-core = { path = "../core" }
+argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
+chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
+js-sys = "=0.3.82"
+lean_sphincs = { path = "../../vendor/leanVM/crates/lean_sphincs" }
+serde_json = "1"
+wasm-bindgen = "=0.2.105"
+wasm-bindgen-futures = "=0.4.55"
+zeroize = "1"
+
+[dev-dependencies]
+pollster = "0.4"
+
+[package.metadata.wasm-pack.profile.release]
+# The wasm-opt that wasm-pack would download is not needed: the system's runs
+# from the Makefile, or not at all.
+wasm-opt = false

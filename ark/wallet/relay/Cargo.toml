@@ -1,0 +1,19 @@
+[package]
+name = "pqsa-relay"
+version = "0.1.0"
+description = "The relay chain of a post-quantum smart account, from the command line."
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+# ureq over rustls with ring: ureq's own rustls feature would bring aws-lc, which
+# needs cmake (and on some targets NASM or bindgen) to build.
+[dependencies]
+ark-core = { path = "../core" }
+pollster = "0.4"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots"] }
+
+# The wallet's test on a local chain signs with leanSPHINCS, as the extension does.
+[dev-dependencies]
+lean_sphincs = { path = "../../vendor/leanVM/crates/lean_sphincs" }
