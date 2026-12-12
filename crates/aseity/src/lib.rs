@@ -691,7 +691,7 @@ mod vectors {
         let mut outbox = Outbox::default();
         outbox.leaves.push(exit_leaf(&alice, &number(1)));
         outbox.leaves.push(exit_leaf(&address(&[0xb0; 20]), &number(2)));
-        let ledger = Ledger { inbox: [0x11; 32], held: number(3), outbox };
+        let ledger = Ledger { inbox: [0x11; 32], held: number(3), outbox, escrow: Escrow::default() };
         let got = [
             hex(&queued.commitment(&[0x01; 32], &[0x02; 32])),
             hex(&zeros()[DEPTH]),
@@ -704,7 +704,7 @@ mod vectors {
                 "2b032d8e2421ea16da92bbbacdb40d9e8a4da9b7f4682d7ba11cc3e5b36fe36e",
                 "27ae5ba08d7291c96c8cbddcc148bf48a6d68c7974b94356f53754ef6171d757",
                 "0f84afb8e7067249d6e27128d2e1e46fafff18ffe20e1d6434966e00f02b319d",
-                "cc45de2bb0876fb9cadad0d61dc781fc9b3ef03f4718c5136a62aaf8cffe4f8a",
+                "ca95cdb73fca00b1721867964344a0876003fa2c7e91fc477e0733ba36e13a62",
             ]
         );
     }

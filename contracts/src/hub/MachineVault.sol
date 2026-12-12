@@ -16,15 +16,20 @@ error Paid ();
 /// The vault could not send what an exit pays.
 error NotSent ();
 
+/// A post's first byte string is a cancel's, which only `cancel` posts.
+error Reserved ();
+
 /**
   The configuration of a machine of the standard, opened: its hash is
-  `H(H(app, inbox), H(held, H(outbox, exits)))`.
+  `H(H(app, inbox), H(H(held, escrow), H(outbox, exits)))`.
 
   @param app The kind's own word.
   @param inbox The inbox accumulator of the messages consumed.
   @param held The wei deposited and not paid out.
   @param outbox The root of the outbox.
   @param exits How many exits the outbox holds.
+  @param escrow The escrow's word: `H(root, entries)`, of the root of its
+    tree and how many entries it has had.
 */
 struct Envelope {
   bytes32 app;
@@ -32,6 +37,7 @@ struct Envelope {
   uint256 held;
   bytes32 outbox;
   uint256 exits;
+  bytes32 escrow;
 }
 
 /**
@@ -56,12 +62,21 @@ struct Envelope {
   pinned on the hub (`Hub.pin`), anyone shows an exit under it and the vault
   pays it once (`withdraw`).
 
+  It holds an escrow too: a tree of the same depth whose leaf `i` is the
+  entry of a private message's commitment, a message posted with an empty
+  first byte string, its ether kept for the reveal that claims it. Its poster
+  takes it back with a cancel (`cancel`), which no operator can keep from
+  the machine.
+
   @custom:date December 11th, 2026.
 */
 contract MachineVault {
 
-  /// The depth of the outbox.
+  /// The depth of the outbox and of the escrow.
   uint256 public constant DEPTH = 32;
+
+  /// A cancel's first byte string, "pcs/cncl".
+  bytes8 public constant CANCEL = "pcs/cncl";
 
   /// The hub the machine settles on.
   Hub public immutable hub;
@@ -120,7 +135,28 @@ contract MachineVault {
     bytes calldata _first,
     bytes calldata _second
   ) external payable returns (bytes32) {
+    if (_first.length == 8 && bytes8(_first) == CANCEL) {
+      revert Reserved();
+    }
     return hub.post(machine, msg.sender, msg.value, _first, _second);
+  }
+
+  /**
+    Cancel escrow entry `index`: if the caller posted its commitment and no
+    reveal claimed it, its ether is paid back to the caller as an exit, with
+    the ether sent. A cancel of any other entry pays back only that.
+
+    @param _index The entry's index in the escrow.
+
+    @return _ What the inbox commits to of the cancel.
+  */
+  function cancel (
+    uint256 _index
+  ) external payable returns (bytes32) {
+    return hub.post(
+      machine, msg.sender, msg.value, abi.encodePacked(CANCEL),
+      abi.encode(_index)
+    );
   }
 
   /**
@@ -128,7 +164,7 @@ contract MachineVault {
 
     @param _e The configuration, opened.
 
-    @return _ `H(H(app, inbox), H(held, H(outbox, exits)))`.
+    @return _ `H(H(app, inbox), H(H(held, escrow), H(outbox, exits)))`.
   */
   function configuration (
     Envelope memory _e
@@ -136,7 +172,8 @@ contract MachineVault {
     return Codec.hash(
       Codec.hash(_e.app, _e.inbox),
       Codec.hash(
-        bytes32(_e.held), Codec.hash(_e.outbox, bytes32(_e.exits))
+        Codec.hash(bytes32(_e.held), _e.escrow),
+        Codec.hash(_e.outbox, bytes32(_e.exits))
       )
     );
   }
@@ -153,7 +190,8 @@ contract MachineVault {
     bytes32 _app
   ) public pure returns (bytes32) {
     return configuration(Envelope({
-      app: _app, inbox: 0, held: 0, outbox: empty(), exits: 0
+      app: _app, inbox: 0, held: 0, outbox: empty(), exits: 0,
+      escrow: Codec.hash(empty(), 0)
     }));
   }
 

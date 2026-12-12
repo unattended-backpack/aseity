@@ -856,7 +856,7 @@ fn main() {
          \"post_machine\": [{}],\n\"post_first\": [{}],\n\"post_second\": [{}],\n\"post_origin\": [{}],\n\"post_value\": {},\n\"commitments\": {},\n\
          \"configurations\": {},\n\"fourth_configurations\": {},\n\"final_configurations\": {},\n\"queues\": [{}],\n\"inboxes\": {},\n\"outputs\": [{}],\n\"keys\": {},\n\
          \"app_words\": {},\n\"final_apps\": {},\n\"final_inboxes\": {},\n\"final_held\": {},\n\"final_outboxes\": {},\n\
-         \"final_exits\": [{}],\n\"exit_machine\": [{}],\n\"exit_to\": {},\n\"exit_value\": {},\n\
+         \"final_exits\": [{}],\n\"final_escrows\": {},\n\"exit_machine\": [{}],\n\"exit_to\": {},\n\"exit_value\": {},\n\
          \"holding_program\": {},\n\"holding_configuration\": {},\n\"holding_statement\": {},\n\"holding_fact\": {}\n}}\n",
         hex(&contract),
         list(&domains),
@@ -881,6 +881,7 @@ fn main() {
         list(&opened.each_ref().map(|(_, ledger)| ledger.held)),
         list(&opened.each_ref().map(|(_, ledger)| ledger.outbox.root())),
         opened.iter().map(|(_, ledger)| ledger.outbox.exits().to_string()).collect::<Vec<_>>().join(", "),
+        list(&opened.each_ref().map(|(_, ledger)| ledger.escrow_word())),
         exits.iter().map(|(machine, ..)| machine.to_string()).collect::<Vec<_>>().join(", "),
         list(&exits.map(|(_, to, _)| to)),
         list(&exits.map(|(.., value)| value)),

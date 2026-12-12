@@ -99,6 +99,8 @@ export interface Envelope {
   held: string;
   outbox: Hex;
   exits: number;
+  /** The escrow's word: `H(root, entries)`. */
+  escrow: Hex;
 }
 
 export interface Pin {

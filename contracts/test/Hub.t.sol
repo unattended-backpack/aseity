@@ -817,7 +817,8 @@ contract HubTest is
       inbox: vm.parseJsonBytes32Array(session, ".final_inboxes")[_k],
       held: uint256(vm.parseJsonBytes32Array(session, ".final_held")[_k]),
       outbox: vm.parseJsonBytes32Array(session, ".final_outboxes")[_k],
-      exits: vm.parseJsonUintArray(session, ".final_exits")[_k]
+      exits: vm.parseJsonUintArray(session, ".final_exits")[_k],
+      escrow: vm.parseJsonBytes32Array(session, ".final_escrows")[_k]
     });
   }
 

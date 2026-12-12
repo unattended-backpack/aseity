@@ -3,7 +3,7 @@ pragma solidity ^0.8.31;
 
 import { Hub, NotCreator, UnknownMachine } from "../src/hub/Hub.sol";
 import {
-  MachineVault, Envelope, NotPinned, NoExit, Paid, NotSent
+  MachineVault, Envelope, NotPinned, NoExit, Paid, NotSent, Reserved
 } from "../src/hub/MachineVault.sol";
 import { Codec } from "../src/machine/Codec.sol";
 import { Verifier, Program } from "../src/verifier/Verifier.sol";
@@ -109,6 +109,21 @@ contract VaultTest is Test {
     assertEq(_queued, _c);
   }
 
+  function test_only_cancel_posts_a_cancel () public {
+    address _alice = makeAddr("alice");
+    vm.deal(_alice, 1 ether);
+    vm.startPrank(_alice);
+    vm.expectRevert(Reserved.selector);
+    vault.post("pcs/cncl", abi.encode(uint256(3)));
+    // A first byte string that only starts with the tag is any message.
+    vault.post("pcs/cncl!", "");
+    bytes32 _c = vault.cancel{ value: 2 }(3);
+    vm.stopPrank();
+    assertEq(_c, hub.queued(_alice, 2, "pcs/cncl", abi.encode(uint256(3))), "a cancel names its entry in 32 bytes");
+    (bytes32 _queued, ) = hub.queue(vault.machine(), 1);
+    assertEq(_queued, _c);
+  }
+
   /// `Codec.flat` of a one-byte stream: one chunk, then its length.
   function pad (bytes memory _s) internal pure returns (bytes memory) {
     bytes memory _out = new bytes(272 + 32);
@@ -148,9 +163,10 @@ contract VaultTest is Test {
       vault.configuration(Envelope({
         app: bytes32(uint256(0x2222222222222222222222222222222222222222222222222222222222222222)),
         inbox: bytes32(uint256(0x1111111111111111111111111111111111111111111111111111111111111111)),
-        held: 3, outbox: _root, exits: 2
+        held: 3, outbox: _root, exits: 2,
+        escrow: Codec.hash(vault.empty(), 0)
       })),
-      0xcc45de2bb0876fb9cadad0d61dc781fc9b3ef03f4718c5136a62aaf8cffe4f8a,
+      0xca95cdb73fca00b1721867964344a0876003fa2c7e91fc477e0733ba36e13a62,
       "a configuration"
     );
   }
@@ -181,7 +197,7 @@ contract VaultTest is Test {
     (, bytes32[32] memory _path2) = outbox(_leaves, 2);
     Envelope memory _e = Envelope({
       app: APP, inbox: keccak256("inbox"), held: 4 ether, outbox: _root,
-      exits: 3
+      exits: 3, escrow: Codec.hash(vault.empty(), 0)
     });
 
     vm.expectRevert(NotPinned.selector);
