@@ -1634,7 +1634,7 @@ pub(crate) fn bring(
                 keep_pool(shared);
                 // A reveal goes out alone; a peer fetches its node by its id, kept just above.
                 if let Some(gossip) = &shared.gossip {
-                    gossip.spread(machine, &id, first, second, carried_flag(witnessed, reveal));
+                    gossip.spread(machine, &id, first, &carried_second(second, reveal), carried_flag(witnessed, reveal));
                 }
             }
             say(&format!("machine {machine}: message {id} was brought proven by its poster"));
@@ -1653,6 +1653,15 @@ fn carried_flag(witnessed: bool, reveal: Option<Word>) -> u8 {
         (Some(_), _) => gossip::REVEAL,
         (None, true) => gossip::WITNESSED,
         (None, false) => gossip::WHOLE,
+    }
+}
+
+/// The second stream a message travels the gossip network with: a reveal's is the commitment it opens, which a page
+/// names apart from its streams.
+fn carried_second(second: &[u8], reveal: Option<Word>) -> std::borrow::Cow<'_, [u8]> {
+    match reveal {
+        Some(c) => std::borrow::Cow::Owned(c.to_vec()),
+        None => std::borrow::Cow::Borrowed(second),
     }
 }
 
@@ -1675,7 +1684,7 @@ pub(crate) fn submit(shared: &Shared, machine: u64, first: &[u8], second: &[u8],
         // On disk before the page is told it was taken: a restart does not lose it.
         keep_pool(shared);
         if let Some(gossip) = &shared.gossip {
-            gossip.spread(machine, &id, first, second, carried_flag(witnessed, reveal));
+            gossip.spread(machine, &id, first, &carried_second(second, reveal), carried_flag(witnessed, reveal));
         }
     }
     Ok(id)
@@ -1762,7 +1771,7 @@ fn restore_pool(shared: &Shared) {
                     carry_back(shared, machine, &id);
                 }
                 if let Some(gossip) = &shared.gossip {
-                    gossip.publish(machine, &first, &second, carried_flag(witnessed, reveal));
+                    gossip.publish(machine, &first, &carried_second(&second, reveal), carried_flag(witnessed, reveal));
                 }
             }
             _ => dropped += 1,
