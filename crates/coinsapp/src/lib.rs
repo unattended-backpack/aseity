@@ -97,7 +97,7 @@ pub fn library() -> String {
         adapted(
             "verify_lean_sphincs",
             &[
-                ("def verify_lean_sphincs(signer, tabs):", "def cs_verify(k0, k1, m0, m1, sig, tabs):"),
+                ("def verify_lean_sphincs(signer, tabs):", "def cs_verify(k0, k1, m0, m1, m2, sig, tabs):"),
                 (CLAIM_BLOCK, KEY_BLOCK),
                 (DIGEST_BLOCK, CS_DIGEST_BLOCK),
                 (
@@ -209,7 +209,9 @@ const DIGEST_BLOCK: &str = "    rand = StackBuf(3)
 
 /// The message digest's block `R | P | root | FRAME | M` from the stream's values, every value's bytes at an 18-byte
 /// offset: R's last two then P's first 14 (D1), P's last four then the root's first 12 (D2), the root's last six then
-/// FRAME's first ten (D3), FRAME's next 32, the message: the digest then four zero bytes, and the padding.
+/// FRAME's first ten (D3), FRAME's next 32, and the message's 36 bytes: M[0..16] (`m0`), M[16..32] (`m1`), then
+/// `m2`, whose low four bytes are M[32..36] and whose others are zero, under the padding, as upstream's `c[7]`. Coins
+/// passes `m2 = 0`: it signs a digest and four zero bytes.
 const CS_DIGEST_BLOCK: &str = "    tr = CS_T_VALUES + 2 * CS_H_RAND
     ts = CS_T_VALUES + 2 * CS_H_SEED
     tt = CS_T_VALUES + 2 * CS_H_ROOT
@@ -223,7 +225,7 @@ const CS_DIGEST_BLOCK: &str = "    tr = CS_T_VALUES + 2 * CS_H_RAND
     for j in unroll(12, 16):
         d3 = d3 + cs_at(rb[GEN ** j], j - 12)
     d = StackBuf(2)
-    keccak_row([sig[GEN ** CS_H_RAND], d1, d2, d3, SP_FRAME_0, SP_FRAME_1, m0, m1, SP_PAD7], d, out_two=1)
+    keccak_row([sig[GEN ** CS_H_RAND], d1, d2, d3, SP_FRAME_0, SP_FRAME_1, m0, m1, m2 + SP_PAD7], d, out_two=1)
 ";
 
 /// A fact program about a coins machine: a coin is held at a configuration (`guests/holding.py`).

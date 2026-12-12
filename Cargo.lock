@@ -416,6 +416,7 @@ dependencies = [
  "keccak256",
  "lean_sphincs",
  "machine",
+ "serde_json",
  "stable_lean_vm_core",
  "stable_primitives",
  "verifier",

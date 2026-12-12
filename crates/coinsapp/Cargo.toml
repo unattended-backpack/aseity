@@ -19,3 +19,4 @@ isa = { path = "../../vendor/leanVM/crates/isa" }
 lean_vm_core = { package = "stable_lean_vm_core", path = "../../vendor/leanVM/crates/stable_prover/lean_vm_core" }
 zkdsl_compiler = { path = "../../vendor/leanVM/crates/zkdsl_compiler" }
 primitives = { package = "stable_primitives", path = "../../vendor/leanVM/crates/stable_prover/primitives" }
+serde_json = "1"

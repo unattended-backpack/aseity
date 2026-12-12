@@ -18,6 +18,7 @@
 
 use aseity::{Entry, Hints};
 use coins::{BODY_BYTES, CHUNK, Coin, Id, KIND_TRANSFER, KIND_WITHDRAW, Key, Ledger, MINT_BYTES, Posting, SIGNATURE_BYTES, SPENT, Word, ZERO, cell, flat};
+use lean_sphincs::MESSAGE_LEN;
 use lean_sphincs::internals as sp;
 use machine::gpow;
 use verifier::E;
@@ -139,11 +140,25 @@ const TOP_WINDOWS: [u64; 3] = [7, 255 << 3, 127 << 11];
 /// (`sp_roots`, `sp_roots_edges`), and each layer's digits (`sp_digits`). It goes through every layer whatever the
 /// ones below say, as the leaf does.
 fn verify(hints: &mut Hints, owner: &Key, digest: &[u8; 32], stream: &[u8]) -> bool {
+    let good = verify_message(hints, owner, &coins::message(digest), stream);
+    assert_eq!(good, coins::signed(owner, digest, stream), "the leaf's verifier and upstream's agree");
+    good
+}
+
+/// What `cs_verify` is told of a signature of any 36-byte message, as [`verify`] tells it of a coins message, and
+/// whether the signature is good: for the test that runs Ark's vectors through the guest (`tests/vectors.rs`).
+#[doc(hidden)]
+pub fn signature_hints(owner: &Key, message: &[u8; MESSAGE_LEN], stream: &[u8]) -> (Streams, bool) {
+    let mut hints = Hints::default();
+    let good = verify_message(&mut hints, owner, message, stream);
+    (hints.0, good)
+}
+
+fn verify_message(hints: &mut Hints, owner: &Key, message: &[u8; MESSAGE_LEN], stream: &[u8]) -> bool {
     use sp::{CHAIN_LEN, FORS_HEIGHT, MD_BYTES};
     let (key, signature, clean) = coins::unpad(stream);
     let (seed, r) = (sp::pk_seed(&key), sp::sig_randomizer(&signature));
-    let message = coins::message(digest);
-    let hashed = sp::message_digest(r, seed, sp::pk_root(&key), &message);
+    let hashed = sp::message_digest(r, seed, sp::pk_root(&key), message);
     let (idx, leaves) = sp::digest_fields(&hashed);
     let (l0, l1, l2) = (idx % 32, (idx >> 5) % 32, idx >> 10);
     let windows = [
@@ -186,9 +201,7 @@ fn verify(hints: &mut Hints, owner: &Key, digest: &[u8; 32], stream: &[u8]) -> b
         signed = sp::tree_fold(seed, &one_time, sp::wots_pk(seed, &one_time, &ends), path);
     }
     debug_assert!(CHAIN_LEN == 16);
-    let good = clean && coins::key_id(&key) == *owner && codewords && signed == *sp::pk_root(&key);
-    assert_eq!(good, coins::signed(owner, digest, stream), "the leaf's verifier and upstream's agree");
-    good
+    clean && coins::key_id(&key) == *owner && codewords && signed == *sp::pk_root(&key)
 }
 
 /// The leaf's `cs_message`, on the machine itself.

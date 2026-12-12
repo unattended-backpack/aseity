@@ -423,7 +423,8 @@ def cs_transfer(r0, r1, body, sig, dom_0, dom_1, tabs, witnessed, mid, nxt):
     # over (`app_main.py`), so a message signed for another machine, hub or chain is signed for nothing here.
     m = StackBuf(2)
     keccak_cells([dom_0, dom_1, body[1], body[GEN], body[GEN ** 2], body[GEN ** 3], body[GEN ** 4], pk0, pk1, body[GEN ** 7], body[GEN ** 8], body[GEN ** 9], body[GEN ** 10], CS_TAG_SPEND], m)
-    signed = cs_verify(pk0, pk1, m[0], m[1], sig, tabs)
+    # The message is the digest and four zero bytes: the third message cell holds no byte.
+    signed = cs_verify(pk0, pk1, m[0], m[1], 0, sig, tabs)
     # A witnessed message is signed, or no proof includes it.
     assert witnessed * signed == witnessed
     # The coins it makes, named by what was signed: the recipient's, which a withdrawal does not make, then the
