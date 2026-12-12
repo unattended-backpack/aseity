@@ -1,6 +1,7 @@
 # A stand-in kind on the machine standard, for the hub's own tests: its word never changes, and it takes the
 # messages the prover gives, each by its two streams' digests, which the inbox binds. After each it asks for the
-# exit the prover names, which the standard makes only out of what the machine holds.
+# exit the prover names, which the standard makes only out of what the machine holds. A commitment or a cancel the
+# standard rules on alone; a reveal claims the escrow's entry of its commitment.
 from snark_lib import *
 
 
@@ -18,8 +19,20 @@ def app_leaf(out, led, dom_0, dom_1):
         nxt = mid * GEN ** AS_CELLS
         d = StackBuf(4)
         hint_witness(d, "stub_digests")
-        e, o0, o1, v0, v1, paid = as_take(cur, mid, d[0], d[1], d[2], d[3])
-        ask = StackBuf(5)
-        hint_witness(ask, "stub_ask")
-        as_exit(mid, nxt, ask[0], ask[1], ask[2], ask[3], ask[4])
+        reveal = hint_witness("stub_reveal")
+        if reveal == 1:
+            # A reveal: its first digest, and the private commitment it claims the escrow's entry of.
+            r0, r1, w0, w1 = as_reveal(cur, mid, d[0], d[1], d[2], d[3])
+            ask = StackBuf(5)
+            hint_witness(ask, "stub_ask")
+            as_exit(mid, nxt, ask[0], ask[1], ask[2], ask[3], ask[4])
+        else:
+            e, o0, o1, v0, v1, paid = as_take(cur, mid, d[0], d[1], d[2], d[3])
+            special = as_special(d[0], d[1], e)
+            if special == 1:
+                as_wei(mid, nxt, d[0], d[1], d[2], d[3], e, o0, o1, v0, v1, paid, 0)
+            else:
+                ask = StackBuf(5)
+                hint_witness(ask, "stub_ask")
+                as_exit(mid, nxt, ask[0], ask[1], ask[2], ask[3], ask[4])
     return run * count ** (2 * AS_CELLS)

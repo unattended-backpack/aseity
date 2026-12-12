@@ -1,12 +1,21 @@
 # The machine standard in zkDSL (crates/aseity): what every kind's leaf runs under. The hub's wrappers compile it
 # ahead of a kind's own code, so a kind calls it and never restates it. Its names begin `as_` and `AS_`.
 #
-# A ledger is seven heap cells: the inbox's accumulator, the wei the machine holds (`held`, a uint256 word) and the
-# root of its outbox, two cells each, then how many exits the outbox holds, as `g^n`. A configuration's hash is
+# A ledger is ten heap cells: the inbox's accumulator, the wei the machine holds (`held`, a uint256 word) and the
+# root of its outbox, two cells each, then how many exits the outbox holds, as `g^n`; then the root of its escrow,
+# two cells, and how many entries the escrow has had, as `g^m`. A configuration's hash is
 #
-#   H(H(app, inbox), H(held, H(outbox, exits)))
+#   H(H(app, inbox), H(H(held, H(escrow, entries)), H(outbox, exits)))
 #
-# with `exits` the uint256 word of the count. A kind threads ledgers through its messages: `as_take` takes a
+# with `exits` and `entries` the uint256 words of the counts.
+#
+# The escrow holds the wei of private messages through the vault. A queued message whose first stream is empty is a
+# commitment: its wei goes into the escrow under its second stream's digest, and its kind does nothing. A reveal,
+# staged later wherever the run stands, claims it: the prover names the entry, the leaf is cleared, and the kind
+# uses the wei by its own rule. A queued message whose first stream is the tag "pcs/cncl" is a cancel, its second
+# stream the 32-byte number of an entry (the vault posts no other with that tag): an entry its poster made is
+# cleared, and its wei paid back with the cancel's. Nothing else touches the escrow, and an entry waits as long as
+# its poster lets it. A kind threads ledgers through its messages: `as_take` takes a
 # message into one ledger from the one before, `as_exit` appends an exit, or copies the ledger when none is made.
 #
 # Nothing a poster controls is asserted here, so no message stops a machine: a queued message's origin and value
@@ -19,7 +28,7 @@
 # the second cell for `i` below 128, and of the first cell above.
 
 # The cells of a ledger.
-AS_CELLS = 7
+AS_CELLS = 10
 # The outbox's depth, and the most exits it takes: one short of its leaves.
 AS_DEPTH = 32
 AS_MAX_EXITS = 4294967295
@@ -31,6 +40,8 @@ AS_TAG_SEGMENT = 7883381218127078256
 # A private message's commitment's tag, "pcs/priv", and a reveal's, "pcs/rvel" (`as_commit`, `as_take_reveal`).
 AS_TAG_PRIV = 8532476795188110192
 AS_TAG_REVEALED = 7810779361538433904
+# A cancel's first stream, "pcs/cncl" (`as_wei`).
+AS_TAG_CANCEL = 7810207551067480944
 # The tower element `y`: a cell is `c0 + y * c1` for its limbs.
 AS_Y = 18446744073709551616
 
@@ -162,13 +173,21 @@ def as_hash(a0, a1, led):
     count = 0
     for k in unroll(0, 32):
         count = count + bits[k] * const(2 ** (8 * (15 - (k // 8) % 16) + k % 8))
+    ebits = as_count(led[GEN ** 9])
+    entries = 0
+    for k in unroll(0, 32):
+        entries = entries + ebits[k] * const(2 ** (8 * (15 - (k // 8) % 16) + k % 8))
     out = StackBuf(2)
     left = StackBuf(2)
     keccak([a0, a1], led[0:2], left)
     ox = StackBuf(2)
     keccak(led[4:6], [0, count], ox)
+    ew = StackBuf(2)
+    keccak(led[7:9], [0, entries], ew)
+    hw = StackBuf(2)
+    keccak(led[2:4], ew, hw)
     right = StackBuf(2)
-    keccak(led[2:4], ox, right)
+    keccak(hw, ox, right)
     keccak(left, right, out)
     return out[0], out[1]
 
@@ -228,15 +247,14 @@ def as_take(cur, mid, f0, f1, s0, s1):
         mid[GEN ** 2] = cur[GEN ** 2]
         mid[GEN ** 3] = cur[GEN ** 3]
     keccak(cur[0:2], c, mid[0:2])
-    mid[GEN ** 4] = cur[GEN ** 4]
-    mid[GEN ** 5] = cur[GEN ** 5]
-    mid[GEN ** 6] = cur[GEN ** 6]
+    for k in unroll(4, AS_CELLS):
+        mid[GEN ** k] = cur[GEN ** k]
     return e, got[0], got[1], got[2], got[3], got[4]
 
 
 # A private message's commitment: `H(payload | blind | "pcs/priv")`, the payload a word the kind's private run
 # computes of what it hides, the blind the poster's. Posted through the vault as a queued message's second stream,
-# its first empty: a kind that takes it unopened finds no message of its own, and refunds its wei.
+# its first empty: the standard puts its wei in the escrow (`as_wei`), and the reveal claims it (`as_reveal`).
 def as_commit(p0, p1, b0, b1):
     c = StackBuf(2)
     keccak_cells([p0, p1, b0, b1, AS_TAG_PRIV], c)
@@ -251,20 +269,8 @@ def as_flat_word(c0, c1):
     return d[0], d[1]
 
 
-# Open a private message's commitment `c`: take the queued message that holds it (an empty first stream, `c` its
-# second), from the ledger at `cur` into the one at `mid`, its digests computed here, never told. Returns its origin
-# and value, and whether it held wei, as `as_take` does; the kind uses them by its own rule.
-def as_open(cur, mid, c0, c1):
-    empty = StackBuf(2)
-    keccak_cells([0, 0], empty)
-    s0, s1 = as_flat_word(c0, c1)
-    e, o0, o1, v0, v1, paid = as_take(cur, mid, empty[0], empty[1], s0, s1)
-    assert e == 1
-    return o0, o1, v0, v1, paid
-
-
 # Take the reveal of `c`, a private run's public stream of digest `(f0, f1)`, from the ledger at `cur` into the one
-# at `nxt`: its commitment `H(f, H(c, "pcs/rvel"))` is folded into the inbox. Only a run that opened `c` takes one.
+# at `nxt`: its commitment `H(f, H(c, "pcs/rvel"))` is folded into the inbox.
 def as_take_reveal(cur, nxt, f0, f1, c0, c1):
     e = hint_witness("as_entry")
     assert e == GEN ** 3
@@ -321,6 +327,8 @@ def as_append(cur, nxt, t0, t1, v0, v1, d0, d1):
     nxt[GEN ** 4] = new[2 * AS_DEPTH]
     nxt[GEN ** 5] = new[2 * AS_DEPTH + 1]
     nxt[GEN ** 6] = cur[GEN ** 6] * GEN
+    for k in unroll(7, AS_CELLS):
+        nxt[GEN ** k] = cur[GEN ** k]
     return
 
 
@@ -348,3 +356,217 @@ def as_exit(cur, nxt, want, t0, t1, v0, v1):
         as_keep(cur, nxt)
         made[0] = 0
     return made[0]
+
+
+# The escrow's leaf of an entry: the commitment's second digest `(s0, s1)`, its account, its wei.
+# `H(H(s, origin), value)`, never zero, so a cleared leaf matches no entry.
+def as_escrow_leaf(s0, s1, o0, o1, v0, v1):
+    a = StackBuf(2)
+    keccak([s0, s1], [o0, o1], a)
+    leaf = StackBuf(2)
+    keccak(a, [v0, v1], leaf)
+    return leaf[0], leaf[1]
+
+
+# The escrow's roots with the leaf at index `i` (as `g^i`) set to `(o0, o1)` and to `(n0, n1)`: the prover gives the
+# leaf's siblings, which the old root binds.
+def as_escrow_climb(gi, o0, o1, n0, n1):
+    bits = as_count(gi)
+    path = StackBuf(2 * AS_DEPTH)
+    hint_witness(path, "as_epath")
+    old = StackBuf(2 * AS_DEPTH + 2)
+    new = StackBuf(2 * AS_DEPTH + 2)
+    old[0] = o0
+    old[1] = o1
+    new[0] = n0
+    new[1] = n1
+    for k in unroll(0, AS_DEPTH):
+        b = bits[k]
+        s0 = path[2 * k]
+        s1 = path[2 * k + 1]
+        a0 = old[2 * k]
+        a1 = old[2 * k + 1]
+        e0 = b * (a0 + s0)
+        e1 = b * (a1 + s1)
+        x0 = a0 + e0
+        x1 = a1 + e1
+        y0 = s0 + e0
+        y1 = s1 + e1
+        keccak([x0, x1], [y0, y1], old[2 * k + 2:2 * k + 4])
+        m0 = new[2 * k]
+        m1 = new[2 * k + 1]
+        f0 = b * (m0 + s0)
+        f1 = b * (m1 + s1)
+        p0 = m0 + f0
+        p1 = m1 + f1
+        q0 = s0 + f0
+        q1 = s1 + f1
+        keccak([p0, p1], [q0, q1], new[2 * k + 2:2 * k + 4])
+    return old[2 * AS_DEPTH], old[2 * AS_DEPTH + 1], new[2 * AS_DEPTH], new[2 * AS_DEPTH + 1]
+
+
+# The ledger at `cur`, copied to `nxt` but for the escrow's root, `(r0, r1)`, and its count, `n`.
+def as_escrow_set(cur, nxt, r0, r1, n):
+    for k in unroll(0, 7):
+        nxt[GEN ** k] = cur[GEN ** k]
+    nxt[GEN ** 7] = r0
+    nxt[GEN ** 8] = r1
+    nxt[GEN ** 9] = n
+    return
+
+
+# A commitment: put its wei in the escrow at the next index, from the ledger at `cur` into the one at `nxt`. An
+# escrow that has had its most entries takes no more, and the wei is paid back.
+def as_escrow_put(cur, nxt, s0, s1, o0, o1, v0, v1, paid):
+    if cur[GEN ** 9] == GEN ** AS_MAX_EXITS:
+        as_exit(cur, nxt, paid, o0, o1, v0, v1)
+    else:
+        l0, l1 = as_escrow_leaf(s0, s1, o0, o1, v0, v1)
+        r0, r1, n0, n1 = as_escrow_climb(cur[GEN ** 9], 0, 0, l0, l1)
+        assert r0 == cur[GEN ** 7]
+        assert r1 == cur[GEN ** 8]
+        as_escrow_set(cur, nxt, n0, n1, cur[GEN ** 9] * GEN)
+    return
+
+
+# The number in the uint256 word `(w0, w1)` as `g^n`, and 1 if it is below 2^32 (else 0, and `g^n` means nothing).
+def as_slot(w0, w1):
+    hb = as_cell_bits(w1)
+    rest = w1
+    g = 1
+    for i in unroll(0, 32):
+        b = hb[const(8 * (15 - i // 8) + i % 8)]
+        rest = rest + b * const(2 ** (8 * (15 - i // 8) + i % 8))
+        g = g * (1 + b * (GEN ** (2 ** i) + 1))
+    ok = as_zero(w0) * as_zero(rest)
+    return ok, g
+
+
+# Claim the escrow's entry under the private commitment `c`, from the ledger at `cur` into the one at `nxt`: the
+# prover names its index and gives its account and wei, whose leaf must be there; the leaf is cleared. Returns the
+# account and the wei, which the purse already holds.
+def as_claim(cur, nxt, c0, c1):
+    gi = hint_witness("as_eslot")
+    fr = StackBuf(4)
+    hint_witness(fr, "as_efrom")
+    s0, s1 = as_flat_word(c0, c1)
+    l0, l1 = as_escrow_leaf(s0, s1, fr[0], fr[1], fr[2], fr[3])
+    r0, r1, n0, n1 = as_escrow_climb(gi, l0, l1, 0, 0)
+    assert r0 == cur[GEN ** 7]
+    assert r1 == cur[GEN ** 8]
+    as_escrow_set(cur, nxt, n0, n1, cur[GEN ** 9])
+    return fr[0], fr[1], fr[2], fr[3]
+
+
+# Take the reveal of `c`, a private run's public stream of digest `(f0, f1)`, and claim the escrow's entry under
+# `c`, from the ledger at `cur` into the one at `nxt`. Returns the entry's account and wei, for the kind's rule.
+def as_reveal(cur, nxt, f0, f1, c0, c1):
+    mid = HeapBuf(AS_CELLS)
+    as_take_reveal(cur, mid, f0, f1, c0, c1)
+    o0, o1, v0, v1 = as_claim(mid, nxt, c0, c1)
+    return o0, o1, v0, v1
+
+
+# A cancel of the escrow's entry numbered by the word `(w0, w1)`, from `(o0, o1)`, which holds `(v0, v1)` wei
+# itself: from the ledger at `cur` into the one at `nxt`. The prover gives the entry's leaf, which the root binds,
+# and, when it is not cleared, what it hashes, which the leaf binds: no prover can say a cancel misses. An entry of
+# that account is cleared and its wei paid back with the cancel's; any other cancel pays back the cancel's wei.
+def as_cancel(cur, nxt, w0, w1, o0, o1, v0, v1, paid):
+    mid = HeapBuf(AS_CELLS)
+    root = StackBuf(2)
+    amount = StackBuf(2)
+    want = StackBuf(1)
+    ok, g = as_slot(w0, w1)
+    if ok == 1:
+        lf = StackBuf(2)
+        hint_witness(lf, "as_eleaf")
+        r0, r1, n0, n1 = as_escrow_climb(g, lf[0], lf[1], 0, 0)
+        assert r0 == cur[GEN ** 7]
+        assert r1 == cur[GEN ** 8]
+        empty = as_zero(lf[0]) * as_zero(lf[1])
+        if empty == 1:
+            root[0] = cur[GEN ** 7]
+            root[1] = cur[GEN ** 8]
+            amount[0] = v0
+            amount[1] = v1
+            want[0] = paid
+        else:
+            pre = StackBuf(6)
+            hint_witness(pre, "as_epre")
+            k0, k1 = as_escrow_leaf(pre[0], pre[1], pre[2], pre[3], pre[4], pre[5])
+            assert k0 == lf[0]
+            assert k1 == lf[1]
+            mine = as_zero(pre[2] + o0) * as_zero(pre[3] + o1)
+            if mine == 1:
+                t0, t1 = as_add(pre[4], pre[5], v0, v1)
+                root[0] = n0
+                root[1] = n1
+                amount[0] = t0
+                amount[1] = t1
+                want[0] = 1
+            else:
+                root[0] = cur[GEN ** 7]
+                root[1] = cur[GEN ** 8]
+                amount[0] = v0
+                amount[1] = v1
+                want[0] = paid
+    else:
+        root[0] = cur[GEN ** 7]
+        root[1] = cur[GEN ** 8]
+        amount[0] = v0
+        amount[1] = v1
+        want[0] = paid
+    as_escrow_set(cur, mid, root[0], root[1], cur[GEN ** 9])
+    as_exit(mid, nxt, want[0], o0, o1, amount[0], amount[1])
+    return
+
+
+# The wei of a message the kind took (`as_take` gave `e`, the account, the wei and `paid`), from the ledger at `mid`
+# into the one at `nxt`. A queued commitment goes into the escrow, and a queued cancel cancels; for any other
+# message the kind's rule holds, an exit of the wei back to its account if `want`. Returns 1 for a commitment or a
+# cancel, which the kind does nothing with, else 0. The first digest is the kind's own, of the stream it loaded, so
+# the inbox binds which a message is.
+# 1 if the message the kind took (`as_take` gave `e`) is a commitment or a cancel, whose wei the standard alone
+# rules on (`as_wei`), else 0.
+def as_special(f0, f1, e):
+    special = StackBuf(1)
+    empty = StackBuf(2)
+    keccak_cells([0, 0], empty)
+    tag = StackBuf(2)
+    keccak_cells([AS_TAG_CANCEL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0], tag)
+    either = 1 + (1 + as_zero(f0 + empty[0]) * as_zero(f1 + empty[1])) * (1 + as_zero(f0 + tag[0]) * as_zero(f1 + tag[1]))
+    if e == 1:
+        special[0] = either
+    else:
+        special[0] = 0
+    return special[0]
+
+
+def as_wei(mid, nxt, f0, f1, s0, s1, e, o0, o1, v0, v1, paid, want):
+    special = StackBuf(1)
+    empty = StackBuf(2)
+    keccak_cells([0, 0], empty)
+    tag = StackBuf(2)
+    keccak_cells([AS_TAG_CANCEL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0], tag)
+    is_commit = as_zero(f0 + empty[0]) * as_zero(f1 + empty[1])
+    is_cancel = as_zero(f0 + tag[0]) * as_zero(f1 + tag[1])
+    if e == 1:
+        if is_commit == 1:
+            as_escrow_put(mid, nxt, s0, s1, o0, o1, v0, v1, paid)
+            special[0] = 1
+        else:
+            if is_cancel == 1:
+                w = StackBuf(2)
+                hint_witness(w, "as_eword")
+                k0, k1 = as_flat_word(w[0], w[1])
+                assert k0 == s0
+                assert k1 == s1
+                as_cancel(mid, nxt, w[0], w[1], o0, o1, v0, v1, paid)
+                special[0] = 1
+            else:
+                as_exit(mid, nxt, want, o0, o1, v0, v1)
+                special[0] = 0
+    else:
+        as_exit(mid, nxt, want, o0, o1, v0, v1)
+        special[0] = 0
+    return special[0]

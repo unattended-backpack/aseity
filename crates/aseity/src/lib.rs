@@ -54,6 +54,12 @@ pub const WITNESSED: Word = {
     word
 };
 
+/// The hash of a configuration: `H(H(app, inbox), H(H(held, escrow), H(outbox, exits)))`, `escrow` the escrow's
+/// word (`Ledger::escrow_word`) and `exits` the uint256 word of the count (`MachineVault.configuration`).
+pub fn configuration(app: &Word, inbox: &Word, held: &Word, escrow: &Word, outbox: &Word, exits: u64) -> Word {
+    h(&h(app, inbox), &h(&h(held, escrow), &h(outbox, &number(exits.into()))))
+}
+
 /// The standard's one hash: Keccak-256 of two words (`Codec.hash`).
 pub fn h(left: &Word, right: &Word) -> Word {
     keccak256::hash_pair(left, right)
@@ -294,6 +300,35 @@ pub fn exit_leaf(to: &Word, value: &Word) -> Word {
     h(to, value)
 }
 
+/// The nodes of each height of a tree of depth [`DEPTH`] over `leaves`, from the leaves up, each level as long as it
+/// is not wholly empty.
+fn levels_of(leaves: &[Word]) -> Vec<Vec<Word>> {
+    let z = zeros();
+    let mut levels = vec![leaves.to_vec()];
+    for k in 0..DEPTH {
+        let level = &levels[k];
+        let up = level.chunks(2).map(|pair| h(&pair[0], pair.get(1).unwrap_or(&z[k]))).collect();
+        levels.push(up);
+    }
+    levels
+}
+
+fn root_of(leaves: &[Word]) -> Word {
+    if leaves.is_empty() {
+        return zeros()[DEPTH];
+    }
+    levels_of(leaves)[DEPTH][0]
+}
+
+fn path_of(leaves: &[Word], index: u64) -> [Word; DEPTH] {
+    let z = zeros();
+    let levels = levels_of(leaves);
+    std::array::from_fn(|k| {
+        let sibling = ((index >> k) ^ 1) as usize;
+        *levels[k].get(sibling).unwrap_or(&z[k])
+    })
+}
+
 /// An append-only Merkle tree of depth [`DEPTH`] whose leaf `i` is exit `i`.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Outbox {
@@ -304,23 +339,8 @@ pub struct Outbox {
 }
 
 impl Outbox {
-    /// The nodes of each height, from the leaves up, each level as long as it is not wholly empty.
-    fn levels(&self) -> Vec<Vec<Word>> {
-        let z = zeros();
-        let mut levels = vec![self.leaves.clone()];
-        for k in 0..DEPTH {
-            let level = &levels[k];
-            let up = level.chunks(2).map(|pair| h(&pair[0], pair.get(1).unwrap_or(&z[k]))).collect();
-            levels.push(up);
-        }
-        levels
-    }
-
     pub fn root(&self) -> Word {
-        if self.leaves.is_empty() {
-            return zeros()[DEPTH];
-        }
-        self.levels()[DEPTH][0]
+        root_of(&self.leaves)
     }
 
     /// How many exits it holds.
@@ -331,12 +351,7 @@ impl Outbox {
     /// The siblings of leaf `index`, the lowest first: what `MachineVault.withdraw` climbs, and what the guest
     /// climbs to append there.
     pub fn path(&self, index: u64) -> [Word; DEPTH] {
-        let z = zeros();
-        let levels = self.levels();
-        std::array::from_fn(|k| {
-            let sibling = ((index >> k) ^ 1) as usize;
-            *levels[k].get(sibling).unwrap_or(&z[k])
-        })
+        path_of(&self.leaves, index)
     }
 
     /// The root a leaf at `index` climbs to by `path`, as the vault climbs it.
@@ -346,6 +361,79 @@ impl Outbox {
             node = if (index >> k) & 1 == 1 { h(sibling, &node) } else { h(&node, sibling) };
         }
         node
+    }
+}
+
+/// The tag of a cancel's first stream, "pcs/cncl": the vault posts no other message with that first stream.
+pub const TAG_CANCEL: u64 = u64::from_le_bytes(*b"pcs/cncl");
+
+/// A cancel's first stream.
+pub const CANCEL: &[u8] = b"pcs/cncl";
+
+/// The escrow's leaf of an entry: `H(H(s, origin), value)`, `s` the commitment's second digest.
+pub fn escrow_leaf(second: &Word, origin: &Word, value: &Word) -> Word {
+    h(&h(second, origin), value)
+}
+
+/// The escrow: a Merkle tree of depth [`DEPTH`] whose leaf `i` is entry `i`, cleared once claimed or cancelled.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Escrow {
+    pub leaves: Vec<Word>,
+    /// Each open entry's second digest, account and wei, as its leaf hashes them; `None` once cleared.
+    pub entries: Vec<Option<(Word, Word, Word)>>,
+}
+
+impl Escrow {
+    pub fn root(&self) -> Word {
+        root_of(&self.leaves)
+    }
+
+    /// How many entries it has had.
+    pub fn count(&self) -> u64 {
+        self.leaves.len() as u64
+    }
+
+    pub fn path(&self, index: u64) -> [Word; DEPTH] {
+        path_of(&self.leaves, index)
+    }
+
+    /// The leaf at `index`: zero past the last entry.
+    pub fn leaf(&self, index: u64) -> Word {
+        self.leaves.get(index as usize).copied().unwrap_or(ZERO)
+    }
+
+    /// The first open entry under the private commitment `c`: what a reveal of `c` claims.
+    pub fn find(&self, c: &Word) -> Option<u64> {
+        let second = flat(c);
+        self.entries.iter().position(|e| e.is_some_and(|(s, _, _)| s == second)).map(|i| i as u64)
+    }
+
+    /// The open entries: each one's index, private commitment digest, account and wei.
+    pub fn open(&self) -> impl Iterator<Item = (u64, Word, Word, Word)> + '_ {
+        self.entries.iter().enumerate().filter_map(|(i, e)| e.map(|(s, o, v)| (i as u64, s, o, v)))
+    }
+
+    fn clear(&mut self, index: u64) {
+        self.leaves[index as usize] = ZERO;
+        self.entries[index as usize] = None;
+    }
+}
+
+/// What the standard made of a message's wei (`as_wei`).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Wei {
+    /// The kind's rule held: whether an exit was made.
+    Kind(bool),
+    /// A commitment, put in the escrow at this index (`None` if the escrow was full, and the wei paid back).
+    Committed(Option<u64>),
+    /// A cancel of this entry number, and whether it cleared an entry of the poster's.
+    Cancelled(Option<u64>, bool),
+}
+
+impl Wei {
+    /// A commitment or a cancel, which the kind does nothing with.
+    pub fn special(&self) -> bool {
+        !matches!(self, Wei::Kind(_))
     }
 }
 
@@ -396,29 +484,95 @@ pub struct Taken {
     pub paid: bool,
 }
 
-/// The standard's part of a configuration: the inbox, the purse and the outbox.
+/// The standard's part of a configuration: the inbox, the purse, the outbox and the escrow.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Ledger {
     pub inbox: Word,
-    /// The wei deposited and not paid out, as a number.
+    /// The wei deposited and not paid out, as a number: the escrow's entries are part of it.
     pub held: Word,
     pub outbox: Outbox,
+    pub escrow: Escrow,
 }
 
 impl Ledger {
     /// The envelope's hash for a kind whose word is `app`.
     pub fn configuration(&self, app: &Word) -> Word {
-        h(&h(app, &self.inbox), &h(&self.held, &h(&self.outbox.root(), &number(self.outbox.exits().into()))))
+        configuration(app, &self.inbox, &self.held, &self.escrow_word(), &self.outbox.root(), self.outbox.exits())
     }
 
-    /// The seven cells a guest is told the ledger is: the inbox, the purse and the outbox's root, two cells each,
-    /// then the count of exits as `g^n`.
+    /// The escrow's word in the configuration: `H(root, count)`.
+    pub fn escrow_word(&self) -> Word {
+        h(&self.escrow.root(), &number(self.escrow.count().into()))
+    }
+
+    /// The ten cells a guest is told the ledger is: the inbox, the purse and the outbox's root, two cells each, the
+    /// count of exits as `g^n`, the escrow's root, two cells, and its count as `g^m`.
     pub fn cells(&self) -> Vec<E> {
         [cells(&self.inbox), cells(&self.held), cells(&self.outbox.root())]
             .into_iter()
             .flatten()
             .chain([gpow(self.outbox.exits())])
+            .chain(cells(&self.escrow.root()))
+            .chain([gpow(self.escrow.count())])
             .collect()
+    }
+
+    /// The wei of a message the kind took, as `as_wei` decides it: a queued commitment (its first stream empty) goes
+    /// into the escrow, a queued cancel (its first stream [`CANCEL`], its second the 32-byte number of an entry)
+    /// cancels, and any other is paid back to its account if `want`, the kind's rule. `second_stream` is the
+    /// message's second stream, which a cancel names its entry in.
+    pub fn wei(&mut self, first: &Word, second: &Word, second_stream: &[u8], taken: &Taken, want: bool, hints: &mut Hints) -> Wei {
+        if taken.entry == 0 && *first == flat(b"") {
+            if self.escrow.count() >= MAX_EXITS {
+                self.exit(taken.paid, &taken.origin, &taken.value, hints);
+                return Wei::Committed(None);
+            }
+            let index = self.escrow.count();
+            hints.push("as_epath", self.escrow.path(index).iter().flat_map(cells).collect());
+            self.escrow.leaves.push(escrow_leaf(second, &taken.origin, &taken.value));
+            self.escrow.entries.push(Some((*second, taken.origin, taken.value)));
+            return Wei::Committed(Some(index));
+        }
+        if taken.entry == 0 && *first == flat(CANCEL) {
+            let w: Word = second_stream.try_into().expect("the vault posts a cancel with a 32-byte number");
+            hints.push("as_eword", cells(&w).to_vec());
+            let index = w[..28].iter().all(|b| *b == 0).then(|| u64::from(u32::from_be_bytes(w[28..].try_into().unwrap())));
+            let mut cleared = false;
+            let (mut amount, mut pay) = (taken.value, taken.paid);
+            if let Some(i) = index {
+                let leaf = self.escrow.leaf(i);
+                hints.push("as_eleaf", cells(&leaf).to_vec());
+                hints.push("as_epath", self.escrow.path(i).iter().flat_map(cells).collect());
+                if leaf != ZERO {
+                    let (s, origin, value) = self.escrow.entries[i as usize].expect("a leaf that is not cleared is an entry");
+                    hints.push("as_epre", [cells(&s), cells(&origin), cells(&value)].concat());
+                    if origin == taken.origin {
+                        self.escrow.clear(i);
+                        cleared = true;
+                        amount = add(&value, &taken.value);
+                        pay = true;
+                    }
+                }
+            }
+            self.exit(pay, &taken.origin, &amount, hints);
+            return Wei::Cancelled(index, cleared);
+        }
+        Wei::Kind(self.exit(want, &taken.origin, &taken.value, hints))
+    }
+
+    /// Take the reveal of the private commitment `c`, its public stream of digest `first`, and claim the first open
+    /// escrow entry under `c` (`as_reveal`). The entry's account and wei, which the purse already holds, for the
+    /// kind's rule; `None`, and nothing taken, if the escrow holds no entry under `c`.
+    pub fn reveal(&mut self, first: &Word, c: &Word, hints: &mut Hints) -> Option<(Word, Word)> {
+        let index = self.escrow.find(c)?;
+        let entry = Entry::Reveal { c: *c };
+        self.take_committed(&entry, &entry.commitment(first, &ZERO), hints);
+        let (_, origin, value) = self.escrow.entries[index as usize].unwrap();
+        hints.push("as_eslot", vec![gpow(index)]);
+        hints.push("as_efrom", [cells(&origin), cells(&value)].concat());
+        hints.push("as_epath", self.escrow.path(index).iter().flat_map(cells).collect());
+        self.escrow.clear(index);
+        Some((origin, value))
     }
 
     /// Take a message with this entry and these digests: fold its commitment into the inbox and its wei into the
