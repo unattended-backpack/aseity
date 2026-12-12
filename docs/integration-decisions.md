@@ -1,0 +1,73 @@
+# Integration decisions
+
+The judgement calls made on 2026-12-12 while bringing Ark, the post-quantum smart account, the client's WebAssembly prover and the escrow work together, under Tim's standing order to merge it all and make a test of the page with Ark possible. Each says what was decided, why, and what would undo it.
+
+## Where the work is
+
+All of it is on the branch `integration`, in the worktree `/home/tim/ef/pcs-integrate`. It is `dev` (34028bb, the prover) with `escrow` merged in (and with it `parity` and the private messages), Ark under `ark/`, and the goals that put Ark and the hub on one chain. The tags `pre-integration-dev`, `pre-integration-parity` and `pre-integration-escrow` mark where each branch stood before.
+
+### `dev` is not moved
+
+`dev` stays at 34028bb. It is checked out in `/home/tim/ef/pcs`, where the preview's operator (on `pcs-chain`, port 18546) runs. That operator runs `forge script script/HubLand.s.sol` from `contracts/` each time it plans a settlement (`crates/huboperator/src/ws.rs`), against the hub it deployed from `dev`'s contracts. The merge rewrites `Hub.sol` and `HubLander.sol`; moving `dev` would put the new lander under the old hub, and the preview's next settlement would likely fail. Stopping or redeploying the preview is Tim's to decide. No untracked file in `/home/tim/ef/pcs/docs` collides with the merge, and `artifacts/site-live` is untracked, so once the preview may be stopped or redeployed:
+
+```
+git -C /home/tim/ef/pcs merge --ff-only integration
+```
+
+then rebuild there (`make build`) and redeploy the preview (`make clean CONFIRM=1 && make up`), since its hub predates parity.
+
+## Ark
+
+### A snapshot, in `ark/`
+
+`~/ef/pq-smart-account` has no git history, and its session asked that it not be made a repository. It is copied into `ark/` as its own `.gitignore` keeps it, without `node_modules`, `target`, `.output`, `.wxt`, test results, `/artifacts` or `.env`; `.env.example` and `.env.maintainer` (committed defaults, no secrets) come with it. Its two Cargo workspaces stay its own (its PLAN's decision 14), and the root workspace excludes `ark/`. Its verifier's bytecode and compiler settings are untouched, so the CreateX addresses (verifier `0x00000000504c1EB267e761dE9af42eAA3a1ba949`, factory `0x0000000063a9c5AE0D5f1F24a389D17143b82007`) and `wallet/core/tests/vectors.json` hold. `make test` in `ark/` passes here.
+
+Two changes to `ark/Makefile`, both needed to build inside pcs:
+
+- `export RUSTFLAGS ?=`. The root's `.cargo/config.toml` builds for the CPU at hand, and Cargo applies it to every workspace below the root. wasm-bindgen then refuses Ark's core (`__wbindgen_externref_table_dealloc` is missing), and the signer, whose output is compared byte for byte, would be built differently. An empty `RUSTFLAGS` takes precedence over the config file.
+- `ark-deps` builds the core's bindings before `pnpm install` when they are missing: the extension's postinstall (`wxt prepare`) imports them, and a fresh checkout has none.
+
+### One chain for both
+
+Ark's own chain is anvil, with the EntryPoint put in place by `anvil_setCode`. The hub's is reth's development chain, Osaka at genesis. reth has no `anvil_setCode`, so the EntryPoint v0.9 and its SenderCreator go into the genesis instead (`scripts/ark-genesis.sh`, from `ark/contracts/test/vectors/entrypoint-v09.json`): reth's development accounts, chain 1337, every fork through Osaka at block 0. The `chain` goal takes `HUB_GENESIS` to start from such a specification; without it nothing changes. Ark's `make up` skips a chain container that is already running, so `make -C ark up LOCAL_CHAIN=pcs-ark LOCAL_PORT=18571` deploys Ark's contracts onto the hub's chain, at their canonical addresses.
+
+### `make ark-up`
+
+On ports 18571 (node), 18572 (page) and 18573 (operator): the chain from that genesis, a hub, its operator serving `site/dist`, a Brainfuck, a coins and a shielded machine (each with its vault), Ark's verifier and factory, and Ark built for Chrome and Firefox. `make ark-fund TO=...` sends ETH from the development mnemonic's third account. `make ark-down` stops it; `make ark-clean` deletes it. Ark's `suggestions.json` now lists `http://127.0.0.1:18571` first.
+
+### `make test-ark-hub`
+
+Two tests in Chromium (`ark/tests/e2e/tests/hub.spec.ts`):
+
+1. A page on the operator's origin finds Ark by EIP-6963, connects, and has the vault post `+++.` to the Brainfuck machine's vault. Ark's relay sends it, and the operator runs it as the vault's message, in that transaction.
+2. The operator's page itself: its own Connect, the operator box, the program box and Post to Machine Inbox. The page shows the transaction, and the operator runs `++.` from the vault in it.
+
+Both pass. Limits a manual test will meet that these do not:
+
+- The tests answer Ark's approvals through its `arkTest` hooks. By hand, each approval is Ark's own window.
+- Firefox is not driven: Playwright evaluates only Firefox's background page (its issue 2874), and Ark's Firefox harness can reach no tab. Ark's own suite covers its Firefox provider against a page.
+- Ark answers `wallet_switchEthereumChain` but not `wallet_addEthereumChain`. The page asks for the latter only when the wallet's chain 1337 does not hold its hub. So set Ark's node to `http://127.0.0.1:18571` before connecting.
+- The page uses only an operator the reader names: paste `ws://127.0.0.1:18573` into its operator box (the page shows it).
+
+### Testing it by hand
+
+```
+cd /home/tim/ef/pcs-integrate
+make ark-up
+```
+
+In Chrome, load `ark/packages/ark/.output/chrome-mv3` unpacked. In Ark, create the vault and set the node for chain 1337 to `http://127.0.0.1:18571`. Fund the vault and its relay head: `make ark-fund TO=<vault>` and `make ark-fund TO=<head>`. Open `http://127.0.0.1:18572/`, paste the operator, Connect (Ark), open a machine and post.
+
+## The client's prover
+
+`crates/prover-wasm` and `web/prover/` came in with `dev`. After the merge its selftest proves parity's transaction: the shielded machine mints nothing since parity, so `MINT` and the mint flag went, and the test spends two zero-valued outputs. `make prover` builds both modules, `cargo test -p prover-wasm` passes, and `make spend-bench` proves a spend in headless Chromium in 3.7 s on four threads. The merged join is 430,982 instructions (parity's), within `JOIN_LOG = 19`.
+
+The extension harness the prover session left in its scratch is kept as `scripts/prover-ext/`: an MV3 offscreen document, since a service worker cannot host the threaded prover; `run.sh` copies the loader and modules in. Firefox extensions get no `SharedArrayBuffer`, so they run the plain module. The prover is not yet inside Ark: no part of the Ark test needs a proof made in the browser, and the shielded spending key's derivation from Ark's seed (Tim's note to the prover session) is a design not yet made.
+
+## The escrow (D28)
+
+The reveal race is accepted; a reveal names its escrow entry; a cancel's second stream is read whole, and a cancel of any other length refunds. The four choices D28 lists as pending are still Tim's. On `escrow` and again on `integration`: the workspace's tests, forge's, the site's, the WebAssembly check, `test-operator`, `test-gossip` (`SEAL_MS=0`), `test-shielded-operator` and `test-facts` all pass.
+
+## leanSPHINCS at 143 bits
+
+See the section of that name below, kept up to date as the work goes.
