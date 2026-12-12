@@ -436,6 +436,13 @@ fn main() {
     // `hubsettle private-commit <program> <input>`: the commitment a private message is posted through the vault
     // under, and the blind it hides the program and the input with (fresh each time): `{c, blind}`. Post an empty
     // first stream and `c` as the second, then prove with `private ... <blind>`.
+    // `hubsettle hollow-commit <first hex>`: the commitment a coins machine's private message is posted under, the
+    // reveal's digest under the zero blind (`coins::hollow_commitment`).
+    if args.get(1).map(String::as_str) == Some("hollow-commit") {
+        let first = replica::unhex(args.get(2).expect("hubsettle hollow-commit <first hex>")).expect("hex");
+        println!("{}", replica::hex(&coins::hollow_commitment(&first)));
+        return;
+    }
     if args.get(1).map(String::as_str) == Some("private-commit") {
         let read = |k: usize| std::fs::read(args.get(k).expect("hubsettle private-commit <program> <input>")).expect("a file");
         let blind: Word = rand::random();

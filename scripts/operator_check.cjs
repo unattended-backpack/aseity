@@ -329,6 +329,7 @@ const text = (s) => new TextEncoder().encode(s);
   const stale = await bring(secret.first, secret.node);
   check(stale.type === "error" && /proven from/.test(stale.message), `the same node, once the machine has moved on, is refused: prove it again (${stale.message})`);
 
+
   const afterPrivate = new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps));
   afterPrivate.takeLogs(JSON.stringify(await chainLogs(afterPrivate)));
   const bfState = JSON.parse(afterPrivate.state()).machines[bf];
@@ -370,6 +371,30 @@ const text = (s) => new TextEncoder().encode(s);
 
   const r = await fetch(base + "/api/settle", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
   check(r.status === 404, "the operator offers no settle of its own");
+  // Coins' demonstration: a coins machine hides nothing, so its commitment is the reveal's digest under the zero
+  // blind, which the leaf checks; the reveal goes to the operator with no node. The commitment's 6 wei make Alice's
+  // deposit, revealed.
+  const body = W.mintMessage(alice, crypto.getRandomValues(new Uint8Array(16)));
+  const bodyHex = "0x" + Buffer.from(body).toString("hex");
+  const hollow = require("child_process").execFileSync(hubsettle, ["hollow-commit", bodyHex]).toString().trim();
+  await post(cs, new Uint8Array(0), Buffer.from(hollow.slice(2), "hex"), "0x6");
+  let coinsShown;
+  for (let tries = 0; tries < 60; tries++) {
+    const mark = frames.length;
+    say({ type: "submit", machine: cs, first: bodyHex, second: "0x", witnessed: false, reveal: hollow });
+    coinsShown = await next("an answer to submit", (f) => frames.indexOf(f) >= mark && (f.type === "submitted" || (f.type === "error" && f.about === "submit")), 60);
+    if (coinsShown.type === "submitted" || !/commitment/.test(coinsShown.message)) break;
+    await sleep(1000);
+  }
+  check(coinsShown.type === "submitted", `the coins reveal is taken with no node: ${coinsShown.message ?? coinsShown.id}`);
+  const sixth = await settle("asked for the coins reveal");
+  for (const tx of sixth.transactions) await sendTx(tx);
+  const afterCoins = new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps));
+  afterCoins.takeLogs(JSON.stringify(await chainLogs(afterCoins)));
+  const csState = JSON.parse(afterCoins.state()).machines[cs];
+  check(csState.alarm === null && (await held(cs)) === csState.settled.configuration, "the hub holds the coins machine past the opened pair, and a reader agrees");
+  const aliceCoins = JSON.parse(afterCoins.owned(cs, alice)).map(([, v]) => Number(v));
+  check(aliceCoins.includes(6), `the reveal's deposit is made of the commitment's 6 wei: Alice holds ${aliceCoins}`);
   ws.close();
   process.exit(failed ? 1 : 0);
 })().catch((e) => { console.error("FAIL " + e.message); process.exit(1); });
