@@ -869,11 +869,11 @@ fn advance(shared: &Shared, machine: usize, prover: &mut Option<Prover>) -> bool
             .filter(|bound| bound.2)
             .and_then(|bound| followed.records.iter().find(|m| m.taken.id() == bound.0 && m.start == p.at))
             .and_then(|m| {
-                // An opened commitment is its reveal's to prove: without the reveal's node, the reveal leaves, and the
-                // commitment is proven unopened.
+                // An opened commitment goes with its reveal: brought proven, the reveal's node proves the two; brought
+                // with none (a kind whose private run keeps no secret), this operator proves them.
                 let at = followed.records.iter().position(|r| std::ptr::eq(r, m))?;
                 let m = if m.taken.opened { followed.records.get(at + 1)? } else { m };
-                (m.taken.from.is_some() || m.taken.source == replica::Source::Reveal).then(|| m.taken.id())
+                m.taken.from.is_some().then(|| m.taken.id())
             })
     };
     if let Some(id) = brought {
@@ -1503,6 +1503,9 @@ fn take_entry(
     // A message brought proven needs no check of the kind's: its poster's proof answers for it (`bring`).
     if proven.is_none() {
         kind.admit(&domain, first, second, witnessed).map_err(Refused::Invalid)?;
+        if reveal.is_some() && !kind.reveals_alone() {
+            return Err(Refused::Invalid("a reveal on a machine of this kind is brought with its poster's node".to_string()));
+        }
     }
     let mut state = lock(shared);
     let followed = state.replica.machines.get(machine as usize).ok_or(Refused::Not("no such machine".to_string()))?;
@@ -1623,12 +1626,17 @@ pub(crate) fn bring(
 }
 
 /// Take a message a page handed over, and pass it to the operator's peers if it is new here. Returns its id.
-fn submit(shared: &Shared, machine: u64, first: &[u8], second: &[u8], witnessed: bool) -> Result<String, String> {
-    let (id, new) = take(shared, machine, first, second, witnessed).map_err(Refused::text)?;
+fn submit(shared: &Shared, machine: u64, first: &[u8], second: &[u8], witnessed: bool, reveal: Option<Word>) -> Result<String, String> {
+    let (id, new) = match reveal {
+        // A reveal brought with no node, of a kind whose private run keeps no secret: this operator proves it.
+        Some(_) => take_entry(shared, machine, first, second, witnessed, None, None, reveal),
+        None => take(shared, machine, first, second, witnessed),
+    }
+    .map_err(Refused::text)?;
     if new {
         // On disk before the page is told it was taken: a restart does not lose it.
         keep_pool(shared);
-        if let Some(gossip) = &shared.gossip {
+        if let (Some(gossip), None) = (&shared.gossip, reveal) {
             gossip.spread(machine, &id, first, second, witnessed);
         }
     }
@@ -1906,7 +1914,7 @@ fn handle(shared: &Arc<Shared>, mut request: tiny_http::Request) {
             let (status, answer) = match (body["machine"].as_u64(), stream("first"), stream("second")) {
                 (Some(machine), Some(first), Some(second)) => {
                     let witnessed = body["witnessed"].as_bool().unwrap_or(false);
-                    match submit(shared, machine, &first, &second, witnessed) {
+                    match submit(shared, machine, &first, &second, witnessed, None) {
                         Ok(id) => (200, json!({ "machine": machine, "id": id })),
                         Err(error) => (400, json!({ "error": error })),
                     }

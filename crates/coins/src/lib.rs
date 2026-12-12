@@ -256,6 +256,13 @@ pub enum Why {
     Full,
 }
 
+/// The commitment a coins machine's private message is posted under: the standard's private commitment of its
+/// reveal's digest under the zero blind. A demonstration of the mechanism with nothing hidden: the reveal is the whole
+/// message, so the leaf checks the commitment itself and no proof of the poster's is wanted.
+pub fn hollow_commitment(first: &[u8]) -> Word {
+    aseity::private_commitment(&flat(first), &ZERO)
+}
+
 /// What a message did.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Outcome {
@@ -494,6 +501,32 @@ impl Ledger {
             Entry::Witnessed => self.consume_witnessed(domain, &posting.first, &posting.second).ok(),
             entry => Some(self.consume(domain, &posting.first, &posting.second, entry)),
         }
+    }
+
+    /// Consume a private commitment posted through the vault from `origin`, holding `value` wei, and the reveal
+    /// `first` that opens it, together: the reveal is the message, and the commitment's wei is what it holds. A
+    /// coins machine keeps no secret in its private run: its commitment is [`hollow_commitment`], which anyone
+    /// holding the reveal checks, with no proof. `None` if `c` is not the reveal's: then no leaf consumes the reveal,
+    /// and the commitment is taken alone and refunded.
+    pub fn open(&mut self, origin: &Word, value: &Word, c: &Word, first: &[u8]) -> Option<Outcome> {
+        if *c != hollow_commitment(first) {
+            return None;
+        }
+        let queued = Entry::Queued { origin: *origin, value: *value };
+        let taken = self.standard.take(&queued, &flat(b""), &flat(c), &mut Hints::default());
+        self.standard.take(&Entry::Reveal { c: *c }, &flat(first), &ZERO, &mut Hints::default());
+        if !taken.paid {
+            return Some(Outcome::Nothing(Why::Unpaid));
+        }
+        let why = match self.deposit(first, &taken.value) {
+            Ok(id) => return Some(Outcome::Deposited { id }),
+            Err(why) => why,
+        };
+        let exit = self.standard.outbox.exits();
+        if self.standard.exit(true, &taken.origin, &taken.value, &mut Hints::default()) {
+            return Some(Outcome::Refunded { why, exit });
+        }
+        Some(Outcome::Nothing(Why::Full))
     }
 
     /// Consume a message that is not witnessed: queued, or staged whole.

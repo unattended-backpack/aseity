@@ -355,45 +355,78 @@ def cs_stream():
 
 # One message: from the row at `cfg` to the one at `nxt`.
 def cs_message(cfg, nxt, dom_0, dom_1, byte_bits):
+    held = HeapBuf(AS_CELLS)
     f0, f1, body, chunks1, len1 = cs_stream()
     g0, g1, sig, chunks2, len2 = cs_stream()
     led = cfg * GEN ** CS_CELLS
     mid = led * GEN ** AS_CELLS
     after = nxt * GEN ** CS_CELLS
-    e, o0, o1, v0, v1, paid = as_take(led, mid, f0, f1, g0, g1)
-    witnessed = cs_zk(e + GEN ** 2)
     r0 = cfg[1]
     r1 = cfg[GEN]
     # The kind the lengths say: a stream of either length is one chunk, a signature's is its own number.
     one = cs_zk(chunks1 + GEN)
     short = cs_zk(len1 + const(CS_MINT_BYTES)) * one
     full = cs_zk(len1 + const(CS_BODY_BYTES)) * one * cs_zk(len2 + const(CS_SIG_BYTES)) * cs_zk(chunks2 + GEN ** CS_SIG_CHUNKS)
-    # Only a transfer or a withdrawal is witnessed.
-    assert witnessed * full == witnessed
     out = StackBuf(3)
-    if paid == 1:
-        # Wei makes a deposit's coin, or goes back to its account.
-        if short == 1:
-            d0, d1, made = cs_deposit(r0, r1, body, v0, v1)
-            out[0] = d0
-            out[1] = d1
-            out[2] = made
+    opens = hint_witness("cs_opens")
+    assert opens * opens == opens
+    if opens == 1:
+        # A private commitment posted through the vault and the reveal that opens it, the first stream: a coins
+        # machine hides nothing in it, and the commitment is the reveal's digest under the zero blind, checked here.
+        c = StackBuf(2)
+        hint_witness(c, "cs_open_c")
+        k0, k1 = as_commit(f0, f1, 0, 0)
+        assert k0 == c[0]
+        assert k1 == c[1]
+        o0, o1, v0, v1, paid = as_open(led, held, c[0], c[1])
+        as_take_reveal(held, mid, f0, f1, c[0], c[1])
+        # The commitment's wei makes the reveal's deposit, or goes back to its account.
+        if paid == 1:
+            if short == 1:
+                d0, d1, made = cs_deposit(r0, r1, body, v0, v1)
+                out[0] = d0
+                out[1] = d1
+                out[2] = made
+            else:
+                out[0] = r0
+                out[1] = r1
+                out[2] = 0
+            if out[2] == 1:
+                as_keep(mid, after)
+            else:
+                as_exit(mid, after, 1, o0, o1, v0, v1)
         else:
             out[0] = r0
             out[1] = r1
-            out[2] = 0
-        if out[2] == 1:
             as_keep(mid, after)
-        else:
-            as_exit(mid, after, 1, o0, o1, v0, v1)
-    elif full == 1:
-        n0, n1 = cs_transfer(r0, r1, body, sig, dom_0, dom_1, byte_bits, witnessed, mid, after)
-        out[0] = n0
-        out[1] = n1
     else:
-        out[0] = r0
-        out[1] = r1
-        as_keep(mid, after)
+        e, o0, o1, v0, v1, paid = as_take(led, mid, f0, f1, g0, g1)
+        witnessed = cs_zk(e + GEN ** 2)
+        # Only a transfer or a withdrawal is witnessed.
+        assert witnessed * full == witnessed
+        if paid == 1:
+            # Wei makes a deposit's coin, or goes back to its account.
+            if short == 1:
+                d0, d1, made = cs_deposit(r0, r1, body, v0, v1)
+                out[0] = d0
+                out[1] = d1
+                out[2] = made
+            else:
+                out[0] = r0
+                out[1] = r1
+                out[2] = 0
+            if out[2] == 1:
+                as_keep(mid, after)
+            else:
+                as_exit(mid, after, 1, o0, o1, v0, v1)
+        elif full == 1:
+            n0, n1 = cs_transfer(r0, r1, body, sig, dom_0, dom_1, byte_bits, witnessed, mid, after)
+            out[0] = n0
+            out[1] = n1
+        else:
+            out[0] = r0
+            out[1] = r1
+            as_keep(mid, after)
     nxt[1] = out[0]
     nxt[GEN] = out[1]
     return

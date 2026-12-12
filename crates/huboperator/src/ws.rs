@@ -429,14 +429,12 @@ fn client(shared: &Arc<Shared>, stream: TcpStream) {
                                 let witnessed = body["witnessed"].as_bool().unwrap_or(false);
                                 // A node with it: the message brought proven by its poster (`bring`).
                                 let node = body["node"].as_str().map(unhex);
+                                // With `reveal` (hex), the message reveals the commitment it opens.
+                                let reveal = body["reveal"].as_str().and_then(|t| replica::unhex_word(t).ok());
                                 let taken = match node {
-                                    Some(Ok(node)) => {
-                                        // With `reveal` (hex), the message reveals the commitment it opens.
-                                        let reveal = body["reveal"].as_str().and_then(|t| replica::unhex_word(t).ok());
-                                        crate::bring(shared, machine, &first, &second, witnessed, &node, reveal)
-                                    }
+                                    Some(Ok(node)) => crate::bring(shared, machine, &first, &second, witnessed, &node, reveal),
                                     Some(Err(_)) => Err("a node is its bytes, in hex".to_string()),
-                                    None => submit(shared, machine, &first, &second, witnessed),
+                                    None => submit(shared, machine, &first, &second, witnessed, reveal),
                                 };
                                 match taken {
                                     Ok(id) => {

@@ -147,28 +147,49 @@ fn verify(hints: &mut Hints, owner: &Key, digest: &[u8; 32], stream: &[u8]) -> b
 }
 
 /// The leaf's `cs_message`, on the machine itself.
+/// A private commitment posted through the vault, `queued`, and the reveal that opens it, consumed together.
+fn opened(hints: &mut Hints, ledger: &mut Ledger, queued: &Posting, reveal: &Posting) {
+    let Entry::Reveal { c } = reveal.entry else { panic!("an opened commitment is followed by its reveal") };
+    let first = reveal.first.as_slice();
+    stream(hints, first);
+    stream(hints, &[]);
+    hints.push("cs_opens", vec![E::new(1, 0)]);
+    hints.push("cs_open_c", cells(&c));
+    let taken = ledger.standard.take(&queued.entry, &flat(b""), &flat(&c), hints);
+    ledger.standard.take(&reveal.entry, &flat(first), &ZERO, hints);
+    if taken.paid {
+        deposit_or_refund(hints, ledger, first, &taken);
+    }
+}
+
+/// Wei a message holds: a deposit-shaped message's coin, made if its id is free, or paid back.
+fn deposit_or_refund(hints: &mut Hints, ledger: &mut Ledger, first: &[u8], taken: &aseity::Taken) {
+    let mut made = false;
+    if first.len() == MINT_BYTES {
+        let mut deposited = ledger.clone();
+        let owner: Key = first[16..48].try_into().unwrap();
+        let id = coins::mint_id(&owner, first[48..64].try_into().unwrap());
+        let free = make(hints, &mut deposited, &id, &owner, &taken.value);
+        if first[..16] == cell(0) && free {
+            ledger.tree = deposited.tree;
+            ledger.coins = deposited.coins;
+            made = true;
+        }
+    }
+    if !made {
+        ledger.standard.exit(true, &taken.origin, &taken.value, hints);
+    }
+}
+
 fn message(hints: &mut Hints, ledger: &mut Ledger, domain: &Word, posting: &Posting) {
     let (first, second) = (posting.first.as_slice(), posting.second.as_slice());
     stream(hints, first);
     stream(hints, second);
+    hints.push("cs_opens", vec![E::new(0, 0)]);
     let taken = ledger.standard.take(&posting.entry, &flat(first), &flat(second), hints);
     let full = first.len() == BODY_BYTES && second.len() == SIGNATURE_BYTES;
     if taken.paid {
-        let mut made = false;
-        if first.len() == MINT_BYTES {
-            let mut deposited = ledger.clone();
-            let owner: Key = first[16..48].try_into().unwrap();
-            let id = coins::mint_id(&owner, first[48..64].try_into().unwrap());
-            let free = make(hints, &mut deposited, &id, &owner, &taken.value);
-            if first[..16] == cell(0) && free {
-                ledger.tree = deposited.tree;
-                ledger.coins = deposited.coins;
-                made = true;
-            }
-        }
-        if !made {
-            ledger.standard.exit(true, &taken.origin, &taken.value, hints);
-        }
+        deposit_or_refund(hints, ledger, first, &taken);
     } else if full {
         // Everything is computed on a copy: it is the machine's only if every check passes.
         let mut spent = ledger.clone();
@@ -211,11 +232,24 @@ pub fn leaf_of(ledger: &mut Ledger, domain: &Word, postings: &[Posting]) -> Leaf
     assert!(messages.len() <= MAX_MESSAGES);
     let mut hints = Hints::default();
     hints.push("as_ledger", ledger.standard.cells());
-    hints.push("cs_messages", vec![power(messages.len() as u64)]);
+    // A commitment the reveal after it opens is one message with it.
+    hints.push("cs_messages", vec![power(messages.iter().filter(|p| !p.opened).count() as u64)]);
     hints.push("cs_config", cells(&ledger.tree.root()));
     let before = ledger.configuration();
     let mut reference = ledger.clone();
+    let mut pending: Option<&Posting> = None;
     for posting in messages {
+        if posting.opened {
+            pending = Some(posting);
+            continue;
+        }
+        if let Some(queued) = pending.take() {
+            opened(&mut hints, ledger, queued, posting);
+            let (Entry::Queued { origin, value }, Entry::Reveal { c }) = (queued.entry, posting.entry) else { unreachable!() };
+            reference.open(&origin, &value, &c, &posting.first).expect("a reveal the machine may consume");
+            assert_eq!(ledger.configuration(), reference.configuration(), "the leaf's way and the reference's agree");
+            continue;
+        }
         if posting.entry == Entry::Witnessed {
             Ledger::witnessable(domain, &posting.first, &posting.second)
                 .expect("a witnessed posting is one the machine may consume");

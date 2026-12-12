@@ -39,6 +39,11 @@ pub trait ProverKind: Send + Sync {
     fn witness_cap(&self, _witnessed: bool) -> usize {
         machine::MAX_BYTES
     }
+    /// Whether a reveal may come without its poster's node: a kind whose private run keeps no secret, whose leaf
+    /// any operator proves.
+    fn reveals_alone(&self) -> bool {
+        false
+    }
 }
 
 static KINDS: [&dyn ProverKind; 3] = [&Brainfuck, &Coins, &Shielded];
