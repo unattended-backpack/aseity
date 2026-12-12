@@ -618,6 +618,39 @@ impl Ledger {
 
 #[cfg(test)]
 mod tests {
+    /// Two commitments of one `c` are two entries: a reveal claims the lower, the next reveal the other, and a third
+    /// finds none. A cancel of one leaves the other for a reveal.
+    #[test]
+    fn a_reveal_claims_the_lowest_open_entry_of_its_commitment() {
+        use super::*;
+        let (alice, bob) = (address(&[0xa1; 20]), address(&[0xb0; 20]));
+        let c = [0xcc; 32];
+        let commit = |ledger: &mut Ledger, from: Word, wei: u128| {
+            let entry = Entry::Queued { origin: from, value: number(wei) };
+            let (first, second) = (flat(b""), flat(&c));
+            let taken = ledger.take(&entry, &first, &second, &mut Hints::default());
+            ledger.wei(&first, &second, &c, &taken, true, &mut Hints::default())
+        };
+        let mut ledger = Ledger::default();
+        assert_eq!(commit(&mut ledger, alice, 3), Wei::Committed(Some(0)));
+        assert_eq!(commit(&mut ledger, bob, 5), Wei::Committed(Some(1)));
+        let mut twice = ledger.clone();
+        let reveal = flat(b"the reveal");
+        assert_eq!(twice.reveal(&reveal, &c, &mut Hints::default()), Some((alice, number(3))));
+        assert_eq!(twice.reveal(&reveal, &c, &mut Hints::default()), Some((bob, number(5))));
+        assert_eq!(twice.reveal(&reveal, &c, &mut Hints::default()), None);
+        // Alice cancels entry 0: the next reveal of `c` claims Bob's.
+        let mut index = [0u8; 32];
+        index[31] = 0;
+        let cancel = Entry::Queued { origin: alice, value: ZERO };
+        let (first, second) = (flat(CANCEL), flat(&index));
+        let taken = ledger.take(&cancel, &first, &second, &mut Hints::default());
+        assert_eq!(ledger.wei(&first, &second, &index, &taken, true, &mut Hints::default()), Wei::Cancelled(Some(0), true));
+        assert_eq!(ledger.outbox.owed, vec![(alice, number(3))]);
+        assert_eq!(ledger.reveal(&reveal, &c, &mut Hints::default()), Some((bob, number(5))));
+        assert_eq!(ledger.held, number(5), "Alice's wei went out by her cancel; Bob's stays held, for the kind's rule");
+    }
+
     use super::*;
 
     #[test]

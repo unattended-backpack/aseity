@@ -37,7 +37,7 @@ check(fact?.fact === session.holding_fact && fact.index === 1 && fact.machines[0
 // Machine 1's exit, under the configuration the session pinned it at: Alice's withdrawal of 50.
 const finals = session.final_configurations;
 const out = JSON.parse(replica.withdrawal(1, finals[1], 0, "0x" + "ee".repeat(20)));
-check(out.exit.value === "50" && out.exit.to === "0x" + "a1".repeat(20) && out.data.length === 2 + 2 * (4 + 32 * 41), "an exit, shown to the vault under its pin");
+check(out.exit.value === "50" && out.exit.to === "0x" + "a1".repeat(20) && out.data.length === 2 + 2 * (4 + 32 * 42), "an exit, shown to the vault under its pin");
 check(wasm.pinCalldata(3) === "0xb2e8ef1a" + (3).toString(16).padStart(64, "0"), "a pin's calldata: Hub.pin(3)");
 for (let k = 0; k < 4; k++) check(replica.domain(k) === session.domains[k], `machine ${k}'s domain`);
 
