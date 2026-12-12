@@ -42,8 +42,10 @@ unexport L1_RPC ETH_RPC_URL ADMIN_PRIVATE_KEY ETHERSCAN_API_KEY
 #           HUB_PAGE_PORT=18582 HUB_DATA=artifacts/hubop-test
 # ---------------------------------------------------------------------------
 
-# The chain's container; its volume is $(HUB_CHAIN)-data.
+# The chain's container; its volume is $(HUB_CHAIN)-data. HUB_GENESIS, if set, is a chain specification the chain
+# starts from in place of reth's own development chain (`make ark-up` gives one holding the EntryPoint).
 HUB_CHAIN ?= pcs-chain
+HUB_GENESIS ?=
 HUB_CHAIN_PORT ?= 18546
 # The page's port. Pages ask the operator over a WebSocket on the next one.
 HUB_PAGE_PORT ?= 18550
@@ -150,8 +152,9 @@ chain:
 		else \
 			echo "Creating the chain $(HUB_CHAIN) on port $(HUB_CHAIN_PORT) ..."; \
 			docker run -d --name '$(HUB_CHAIN)' -v '$(HUB_CHAIN)-data:/data' \
+				$(if $(HUB_GENESIS),-v '$(abspath $(HUB_GENESIS)):/genesis.json:ro') \
 				-p '127.0.0.1:$(HUB_CHAIN_PORT):8545' $(RETH_IMAGE) \
-				node --dev --dev.block-time 1s --http --http.addr 0.0.0.0 \
+				node --dev --dev.block-time 1s $(if $(HUB_GENESIS),--chain /genesis.json) --http --http.addr 0.0.0.0 \
 				--http.api eth,net,web3,debug,txpool --http.corsdomain '*' --datadir /data >/dev/null; \
 		fi; \
 	fi
@@ -1088,6 +1091,51 @@ test-shielded:
 # Global
 # ---------------------------------------------------------------------------
 
+# ---------------------------------------------------------------------------
+# Ark with the hub: one instance where the page and the post-quantum smart
+# account meet. Its chain is reth's development chain with the EntryPoint in
+# its genesis (scripts/ark-genesis.sh); on it, a hub and its operator serving
+# the page from site/dist, then Ark's verifier and factory (ark/, make -C ark
+# up), and Ark built for Chrome and Firefox. Load ark/packages/ark/.output/
+# chrome-mv3 unpacked, give it the node http://127.0.0.1:$(ARK_CHAIN_PORT),
+# fund its relay head (make ark-fund TO=...), and open the page: it finds Ark
+# by EIP-6963, and the vault posts to machines' vaults as any wallet does.
+# ---------------------------------------------------------------------------
+
+ARK_CHAIN ?= pcs-ark
+ARK_CHAIN_PORT ?= 18571
+ARK_PAGE_PORT ?= 18572
+ARK_DATA ?= artifacts/hubop-ark
+ARK_INSTANCE = HUB_CHAIN=$(ARK_CHAIN) HUB_CHAIN_PORT=$(ARK_CHAIN_PORT) HUB_PAGE_PORT=$(ARK_PAGE_PORT) \
+	HUB_DATA=$(ARK_DATA) HUB_GENESIS=$(ARK_DATA)/genesis.json HUB_WEB=site/dist
+
+.PHONY: ark-up
+ark-up: site
+	@mkdir -p $(ARK_DATA)
+	@[ -f $(ARK_DATA)/genesis.json ] || sh scripts/ark-genesis.sh $(RETH_IMAGE) ark/contracts/test/vectors/entrypoint-v09.json $(ARK_DATA)/genesis.json
+	@$(MAKE) --no-print-directory up $(ARK_INSTANCE)
+	@$(MAKE) --no-print-directory -C ark up LOCAL_CHAIN=$(ARK_CHAIN) LOCAL_PORT=$(ARK_CHAIN_PORT)
+	@$(MAKE) --no-print-directory -C ark ark ark-firefox
+	@echo "Ark and the hub on $(ARK_CHAIN): node http://127.0.0.1:$(ARK_CHAIN_PORT), page http://127.0.0.1:$(ARK_PAGE_PORT)/"
+	@echo "  Chrome: load ark/packages/ark/.output/chrome-mv3 unpacked. Firefox: ark/packages/ark/.output/firefox-mv2."
+
+# Sends ETH (default 10) from the development mnemonic's third account to TO
+# on the Ark instance's chain: a relay head, or a vault.
+ARK_FUND ?= 10ether
+.PHONY: ark-fund
+ark-fund:
+	@[ -n "$(TO)" ] || { echo "Error: make ark-fund TO=<address> [ARK_FUND=10ether]" >&2; exit 1; }
+	@cast send "$(TO)" --value $(ARK_FUND) --rpc-url http://127.0.0.1:$(ARK_CHAIN_PORT) \
+		--private-key "$$(cast wallet private-key "$(MNEMONIC)" 2)" >/dev/null && echo "Sent $(ARK_FUND) to $(TO)."
+
+.PHONY: ark-down
+ark-down:
+	@$(MAKE) --no-print-directory down $(ARK_INSTANCE)
+
+.PHONY: ark-clean
+ark-clean:
+	@$(MAKE) --no-print-directory clean $(ARK_INSTANCE)
+
 .PHONY: help
 help:
 	@echo "PCS"
@@ -1113,6 +1161,10 @@ help:
 	@echo "  shielded-tour    Shielded coins from nothing: wallets, mints, transfers, a refused re-spend, the chain, a lift."
 	@echo "  hub-session      Five machines of three apps, shielded coins among them, settled on a throwaway chain (PROVE=1 reproves)."
 	@echo "  test-shielded    The shielded coins tests."
+	@echo ""
+	@echo "  ark-up           Ark and the hub on one chain: hub, operator and page, Ark's contracts, Ark for Chrome and Firefox."
+	@echo "  ark-fund TO=..   Send ETH on that chain to a relay head or a vault (ARK_FUND, default 10ether)."
+	@echo "  ark-down         Stop that instance; ark-clean deletes it."
 	@echo ""
 	@echo "  wasm             Build the page's WebAssembly module."
 	@echo "  prover           Build the client's prover for WebAssembly into web/prover/pkg."
