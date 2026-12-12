@@ -114,6 +114,17 @@ const text = (s) => new TextEncoder().encode(s);
     console.log(`${label}: root ${found.id} ${((Date.now() - t0) / 1000).toFixed(1)} s after asking: ${found.steps.length} machines, ${found.transactions.length} transactions; ${found.stats.leaves} proofs joined, ${found.stats.prove_seconds.toFixed(1)} s proving`);
     return found;
   };
+  // A settlement of a message just posted: asked again while the operator has not read the post off the chain yet.
+  const settleOnce = async (label) => {
+    for (let tries = 0; ; tries++) {
+      try {
+        return await settle(label);
+      } catch (e) {
+        if (tries >= 60 || !/nothing to settle/.test(String(e.message))) throw e;
+        await sleep(1000);
+      }
+    }
+  };
   if (phase === "kept") {
     // A page that comes later: it posted nothing here, and the operator has been restarted since the proofs were made.
     const saved = JSON.parse(fs.readFileSync(kept, "utf8"));
@@ -360,8 +371,7 @@ const text = (s) => new TextEncoder().encode(s);
   const bfOpened = fourth.steps.find((s) => s.machine === bf);
   check(bfOpened && (await held(bf)) === bfOpened.after, "the hub holds the Brainfuck machine where the opened run left it");
   await post(bf, new Uint8Array(0), Buffer.from(commit.c.slice(2), "hex").map((b) => b ^ 1), "0x5");
-  await next("the unopened commitment", (f) => f.type === "status" && f.messages.some((m) => m.machine === bf && m.status !== "settled"), 120);
-  const fifth = await settle("asked for the unopened commitment");
+  const fifth = await settleOnce("asked for the unopened commitment");
   for (const tx of fifth.transactions) await sendTx(tx);
   const afterVault = new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps));
   afterVault.takeLogs(JSON.stringify(await chainLogs(afterVault)));
@@ -387,7 +397,7 @@ const text = (s) => new TextEncoder().encode(s);
     await sleep(1000);
   }
   check(coinsShown.type === "submitted", `the coins reveal is taken with no node: ${coinsShown.message ?? coinsShown.id}`);
-  const sixth = await settle("asked for the coins reveal");
+  const sixth = await settleOnce("asked for the coins reveal");
   for (const tx of sixth.transactions) await sendTx(tx);
   const afterCoins = new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps));
   afterCoins.takeLogs(JSON.stringify(await chainLogs(afterCoins)));
