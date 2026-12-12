@@ -1537,7 +1537,7 @@ fn take_entry(
     }
     if !followed.applies(&taken) && reveal.is_some() {
         return Err(Refused::Not(
-            "the commitment this reveals is not the machine's last message, or this reveals another message than it holds: post the commitment, and reveal once the operator has read it"
+            "the machine's run holds no commitment this reveals, unsettled and unopened, or this reveals another message than it holds: post the commitment, and reveal once the operator has read it"
                 .to_string(),
         ));
     }
@@ -1598,14 +1598,13 @@ pub(crate) fn bring(
         if program != followed.app || domain != followed.domain {
             return Err("the node is of another machine".to_string());
         }
-        // A reveal is proven from before the commitment it opens, which must be the run's last message, unsettled.
+        // A reveal is proven from before the commitment it opens, which no settlement has consumed.
         let (stands, inbox) = match reveal {
-            Some(_) => {
-                let (before, last) = followed.before_last().ok_or("the machine's run holds no commitment")?;
-                if !replica::opens(&last.taken, &taken) || followed.records.len() <= followed.settled_count {
-                    return Err("the commitment this opens is not the last message of the machine's run, unsettled".to_string());
-                }
-                (before, last.accumulator)
+            Some(c) => {
+                let (before, commitment) = followed
+                    .before_commitment(&c)
+                    .ok_or("the machine's run holds no commitment this opens, unsettled and unopened")?;
+                (before, commitment.accumulator)
             }
             None => (
                 followed.tip_configuration().unwrap_or(followed.settled),

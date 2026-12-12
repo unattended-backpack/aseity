@@ -54,8 +54,9 @@
   <h2>Post privately</h2>
   <p class="note">
     A program and its input kept to their poster: only a commitment to them goes on the chain, with the wei, and then
-    a reveal proven by <span class="mono">hubsettle private</span> opens it. Reveal straight after the commitment
-    shows in the run: a message or a settlement taken first leaves it unopened, and its wei is paid back as an exit.
+    a reveal proven by <span class="mono">hubsettle private</span> opens it. Reveal once the commitment shows in
+    the run, before a settlement takes it: one that takes it first leaves it unopened, and its wei is paid back as an
+    exit.
   </p>
   <label><span>Commitment, from <span class="mono">hubsettle private-commit</span></span>
     <input type="text" spellcheck="false" placeholder="0x and 64 hex digits" aria-label="The private commitment" bind:value={draft.c} /></label>

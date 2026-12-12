@@ -295,16 +295,17 @@ fn private_brainfuck(
     init();
     let mut machine = Machine::on_standard();
     let mut run = followed.run();
-    // Through the vault: the commitment is the run's last message, posted and taken unopened so far; the run is
-    // proven from before it, and opens it.
+    // Through the vault: the commitment is posted, and no settlement has consumed it; the run is proven from before
+    // it, and opens it. What follows it in the run is no concern of this proof.
     let opening = match blind {
         Some(blind) => {
             let c = machine::private::commitment(program, input, &blind).map_err(|why| format!("{why:?}"))?;
-            let last = run.pop().ok_or("the machine's run holds no commitment")?;
-            let aseity::Entry::Queued { origin, value } = last.entry else { return Err("the run's last message is no posted commitment".to_string()) };
-            if !last.first.is_empty() || last.second != c {
-                return Err(format!("the run's last message is not the commitment {}: post it first", replica::hex(&c)));
-            }
+            let k = followed
+                .opened_by(&replica::Taken::revealed(&[], &c))
+                .ok_or_else(|| format!("the machine's run holds no commitment {}, unsettled and unopened: post it first", replica::hex(&c)))?;
+            run.truncate(k + 1);
+            let commitment = run.pop().ok_or("the machine's run holds no commitment")?;
+            let aseity::Entry::Queued { origin, value } = commitment.entry else { return Err("the commitment was not posted".to_string()) };
             Some(machine::private::Opening { origin, value, blind })
         }
         None => None,

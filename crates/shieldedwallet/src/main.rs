@@ -136,10 +136,9 @@ struct Machine {
     run: Vec<Word>,
     settled: usize,
     pool: usize,
-    /// The ledger before the run's last message, and that message's entry: where a reveal of the commitment it holds
-    /// is proven from.
-    before_last: Ledger,
-    last: Value,
+    /// Every commitment a reveal may still open (posted, unsettled, unopened), each with the ledger before it: where
+    /// a reveal of it is proven from.
+    open: Vec<(Ledger, Value)>,
 }
 
 fn state_of(operator: &str) -> Result<Value, String> {
@@ -188,11 +187,11 @@ fn rebuild() -> Machine {
     let mut ledger = Ledger::default();
     let (mut transactions, mut run, mut settled, mut deposits) = (Vec::new(), Vec::new(), 0, Vec::new());
     let mut settled_ledger = None;
-    let mut before_last = ledger.clone();
+    let mut open = Vec::new();
     // A commitment the reveal after it opens: its account and wei, taken with the reveal.
     let mut opening: Option<(Word, Word)> = None;
     for entry in &entries {
-        before_last = ledger.clone();
+        let before = ledger.clone();
         // The settled messages come first: the ledger before the first that is not is the settled machine.
         if entry["settled"] != true && settled_ledger.is_none() {
             settled_ledger = Some(ledger.clone());
@@ -252,6 +251,8 @@ fn rebuild() -> Machine {
         }
         if entry["settled"] == true {
             settled += 1;
+        } else if entry["source"] == "queued" && entry["opened"] != true && entry["first_len"].as_u64() == Some(0) {
+            open.push((before, (*entry).clone()));
         }
     }
     let said = word(&machine["tip"]["configuration"]).unwrap_or_else(|e| fail(e));
@@ -264,8 +265,7 @@ fn rebuild() -> Machine {
     }
     let pool = hub["pool"].as_array().into_iter().flatten().filter(|p| p["machine"].as_u64() == Some(index)).count();
     let settled_ledger = settled_ledger.unwrap_or_else(|| ledger.clone());
-    let last = entries.last().map(|e| (*e).clone()).unwrap_or(Value::Null);
-    Machine { operator, index, domain, ledger, deposits, settled_ledger, transactions, run, settled, pool, before_last, last }
+    Machine { operator, index, domain, ledger, deposits, settled_ledger, transactions, run, settled, pool, open }
 }
 
 fn published_of(transaction: &Value) -> Result<Published, String> {
@@ -740,33 +740,30 @@ fn private(name: &str, to: &str, amount: u128) {
     println!("0x{}", hex(&calldata));
 }
 
-/// Reveal the wallet's private payments whose commitment is the run's last message: the leaf that takes the
-/// commitment and the transaction together is proven here, lifted beside the transaction's proof, and brought to
-/// the operators as one node.
+/// Reveal the wallet's private payments whose commitment is in the run, unsettled: the leaf that takes the
+/// commitment and the transaction together is proven here, from the ledger before the commitment, lifted beside
+/// the transaction's proof, and brought to the operators as one node.
 fn reveal(name: &str) {
     let mut wallet = Wallet::load(name);
     let machine = rebuild();
-    let last = &machine.last;
     let mut left = Vec::new();
     for item in std::mem::take(&mut wallet.private) {
         let c = word(&item["c"]).unwrap_or_else(|e| fail(e));
         let deposit: u128 = item["deposit"].as_str().unwrap_or("0").parse().unwrap_or_else(|_| fail("a deposit is wei"));
         let what = item["what"].as_str().unwrap_or_default().to_string();
-        let origin: Option<[u8; 20]> =
-            unhex(last["origin"].as_str().unwrap_or_default()).ok().and_then(|bytes| bytes.try_into().ok());
-        let value = wei(last["value"].as_str().unwrap_or_default()).ok();
-        let (Some(origin), Some(value)) = (origin, value) else {
-            println!("{what}: its commitment is not the run's last message; post it, or reveal once it is");
+        // The commitment among those a reveal may open: its entry's account and wei, under `c`, make its commitment.
+        let found = machine.open.iter().find_map(|(before, entry)| {
+            let origin: [u8; 20] = unhex(entry["origin"].as_str()?).ok()?.try_into().ok()?;
+            let value = wei(entry["value"].as_str()?).ok()?;
+            let origin = aseity::address(&origin);
+            let queued = aseity::Entry::Queued { origin, value }.commitment(&coins::flat(b""), &coins::flat(&c));
+            (word(&entry["commitment"]).ok() == Some(queued)).then_some((before, origin, value))
+        });
+        let Some((before, origin, value)) = found else {
+            println!("{what}: its commitment is not in the run, unsettled and unopened; post it, or reveal once it is");
             left.push(item);
             continue;
         };
-        let origin = aseity::address(&origin);
-        let queued = aseity::Entry::Queued { origin, value }.commitment(&coins::flat(b""), &coins::flat(&c));
-        if word(&last["commitment"]).ok() != Some(queued) || last["settled"] == true {
-            println!("{what}: its commitment is not the run's last message, unsettled; post it, or reveal once it is");
-            left.push(item);
-            continue;
-        }
         let first = unhex(item["first"].as_str().unwrap_or_default()).unwrap_or_else(|e| fail(e));
         let published = Published::from_message(&first).unwrap_or_else(|| fail("a kept payment is no transaction"));
         let proof = hub::ClaimProof {
@@ -778,7 +775,7 @@ fn reveal(name: &str) {
         let commitment = shielded::Commitment { origin, value, c };
         let message = shieldedapp::Message::Opened { commitment, published };
         let at = Instant::now();
-        let (leaf, _) = shieldedapp::prove_leaf(&machine.before_last, &message, &machine.domain)
+        let (leaf, _) = shieldedapp::prove_leaf(before, &message, &machine.domain)
             .unwrap_or_else(|why| fail(format!("{what}: the pair does not apply: {why:?}")));
         let (node, _) = shieldedapp::lift(&leaf, Some(&tx), shieldedapp::LOG_INV_RATE)
             .unwrap_or_else(|why| fail(format!("{what}: the leaf does not lift beside its proof: {why:?}")));

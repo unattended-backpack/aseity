@@ -355,6 +355,14 @@ const text = (s) => new TextEncoder().encode(s);
   fs.writeFileSync(path.join(scratch, "input"), "vault");
   const commit = JSON.parse(require("child_process").execFileSync(hubsettle, ["private-commit", path.join(scratch, "program"), path.join(scratch, "input")]).toString());
   await post(bf, new Uint8Array(0), Buffer.from(commit.c.slice(2), "hex"), "0x9");
+  // Another message is posted after the commitment, before its reveal: the reveal still opens it, and the message
+  // after runs again from where the opened pair leaves the machine.
+  await post(bf, new TextEncoder().encode(",[.,]"), new TextEncoder().encode("between"));
+  for (let tries = 0; tries < 120; tries++) {
+    const open = (await (await fetch(base + "/api/state")).json()).hub.timeline.filter((e) => e.machine === bf && e.status !== "settled");
+    if (open.length >= 2) break;
+    await sleep(500);
+  }
   const opened = await proveHere(",[.,]", "vault", commit.blind);
   check(opened.opens === commit.c, `the poster proves the run that opens its commitment (a node of ${(opened.node.length - 2) / 2} bytes)`);
   let revealed;
@@ -369,7 +377,13 @@ const text = (s) => new TextEncoder().encode(s);
   const fourth = await settle("asked for the reveal");
   for (const tx of fourth.transactions) await sendTx(tx);
   const bfOpened = fourth.steps.find((s) => s.machine === bf);
-  check(bfOpened && (await held(bf)) === bfOpened.after, "the hub holds the Brainfuck machine where the opened run left it");
+  check(bfOpened && (await held(bf)) === bfOpened.after, "the hub holds the Brainfuck machine where the opened run left it, past the message posted between");
+  {
+    const between = new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps));
+    between.takeLogs(JSON.stringify(await chainLogs(between)));
+    const msgs = JSON.parse(between.state()).machines[bf];
+    check(msgs.alarm === null && msgs.settled.configuration === bfOpened.after, "a reader of the chain alone follows the pair opened behind a later message");
+  }
   await post(bf, new Uint8Array(0), Buffer.from(commit.c.slice(2), "hex").map((b) => b ^ 1), "0x5");
   const fifth = await settleOnce("asked for the unopened commitment");
   for (const tx of fifth.transactions) await sendTx(tx);

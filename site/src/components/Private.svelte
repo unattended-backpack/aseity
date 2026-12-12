@@ -25,7 +25,7 @@
   {:else if part.state === 'unopened'}
     <Fact label="Unopened" value={'settled with no reveal: its ' + (e.value ? number(e.value) + ' ' : '') + 'wei went back to ' + (e.origin ?? 'its poster') + ' as an exit, which that account withdraws under Exits'} />
   {:else}
-    <Fact label="Waiting" value="a reveal taken straight after it opens it; a settlement first takes it alone and pays its wei back" />
+    <Fact label="Waiting" value="a reveal taken before a settlement does opens it; a settlement first takes it alone and pays its wei back" />
   {/if}
 {:else if part?.role === 'reveal'}
   <Fact label="Reveal of" value={part.opens === null ? 'a commitment this page has not placed' : 'the private commitment #' + number(part.opens) + ', taken just before it'} />

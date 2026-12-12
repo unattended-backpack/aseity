@@ -107,8 +107,9 @@
   <h2>Post privately</h2>
   <p class="note">
     A deposit in two parts. Its commitment is posted through the vault with the wei; then the deposit itself is handed
-    to the operator as the reveal that opens it, and the two settle together. Reveal straight after the commitment
-    shows below: a message or a settlement taken first leaves it unopened, and its wei is paid back as an exit. A coins
+    to the operator as the reveal that opens it, and the two settle together. Reveal once the commitment shows
+    below, before a settlement takes it: one that takes it first leaves it unopened, and its wei is paid back as an
+    exit. A coins
     commitment hides nothing; anyone holding the deposit computes it.
   </p>
   <div class="field">

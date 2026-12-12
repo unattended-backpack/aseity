@@ -71,7 +71,7 @@ export function came(part: Part, exit: number | null = null, value: string | nul
     if (value === '0') return 'held no wei: nothing to pay back';
     return 'its ' + (value ? number(value) + ' ' : '') + 'wei paid back to its poster' + (exit === null ? '' : ', exit ' + exit);
   }
-  return 'nothing yet: a reveal taken straight after it opens it';
+  return 'nothing yet: a reveal taken before a settlement does opens it';
 }
 
 /**

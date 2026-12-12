@@ -684,4 +684,13 @@ for this infrastructure. What a kind writes is its private step and its residue;
 - **The prover.** An opened commitment leaves the inbox where the same commitment unopened does: the operator's
   prover knows the last message it was fed by its accumulator, its end and whether it is opened, and stands afresh
   when a reveal opens a commitment it had proven unopened.
-- **First version limit.** A reveal is taken only while its commitment is the run's last message, unsettled.
+- **A reveal anywhere in the unsettled run.** A reveal opens any commitment no settlement has consumed, wherever it
+  stands; `Hub.stage` interleaves staged entries between queued ones, and the leaf asks only that the reveal follow
+  its commitment. The replica puts the reveal straight after its commitment and runs the machine again from there.
+  Every later message runs from where the opened pair leaves the machine: the prover proves them again, and a message
+  brought proven from elsewhere drops out, for its poster to prove again (option (a)). A shielded transaction made
+  against a later root the opening changed no longer applies, and is made again. The cost of a late reveal is bounded:
+  once a settlement takes the commitment unopened, it is refunded.
+- **Reveals on the gossip network.** A reveal has a flag byte of its own on a topic and in pool answers. A peer takes a
+  coins reveal alone; for any other kind it fetches the poster's node by the reveal's id, as it fetches a kept leaf
+  proof, checks it as `bring` does, and pools the reveal, trying again until it has read the commitment.

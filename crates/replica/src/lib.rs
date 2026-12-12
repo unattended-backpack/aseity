@@ -525,14 +525,18 @@ impl Followed {
 
     /// Take one more message into the run.
     fn push(&mut self, taken: Taken) {
-        // A reveal opens the queued commitment just before it, which the run took unopened: the run is taken again
-        // from there with the two together.
+        // A reveal opens a queued commitment no settlement has consumed, which the run took unopened: the reveal goes
+        // in straight after it, and the run is taken again from there with the two together. What follows runs from
+        // where the opened pair leaves the machine; a message brought proven from elsewhere drops out, and its
+        // poster proves it again.
         // (A rebuild has marked the commitment opened already, and pushes the reveal on.)
-        if taken.source == Source::Reveal && self.records.last().is_some_and(|last| !last.taken.opened && opens(&last.taken, &taken)) {
-            let mut run: Vec<Taken> = self.run().into_iter().cloned().collect();
-            run.push(taken);
-            self.rebuild(run);
-            return;
+        if taken.source == Source::Reveal {
+            if let Some(k) = self.opened_by(&taken) {
+                let mut run: Vec<Taken> = self.run().into_iter().cloned().collect();
+                run.insert(k + 1, taken);
+                self.rebuild(run);
+                return;
+            }
         }
         let Some(follow) = &mut self.follow else { return };
         match follow.push(&taken) {
@@ -605,22 +609,30 @@ impl Followed {
     /// starts where its proof does.
     pub fn applies(&self, taken: &Taken) -> bool {
         let Some(follow) = &self.follow else { return true };
-        // A reveal applies straight after the commitment it opens, where the run stood before that commitment.
+        // A reveal applies straight after the commitment it opens, where the run stood before that commitment. The
+        // kinds' checks of a reveal need no state, so the tip answers for that place too.
         if taken.source == Source::Reveal {
-            if !self.records.last().is_some_and(|last| opens(&last.taken, taken)) {
-                return false;
-            }
-            let before = self.records.len().checked_sub(2).map_or(self.genesis, |k| self.records[k].after);
-            return taken.from.is_none_or(|from| from == before) && follow.consumes(taken);
+            let Some(k) = self.opened_by(taken) else { return false };
+            return taken.from.is_none_or(|from| from == self.before(k)) && follow.consumes(taken);
         }
         taken.from.is_none_or(|from| follow.configuration() == from) && follow.consumes(taken)
     }
 
-    /// The configuration the run stood at before its last message, and that message: where a reveal of the
-    /// commitment it holds is proven from.
-    pub fn before_last(&self) -> Option<(Word, &Record)> {
-        let last = self.records.last()?;
-        Some((self.records.len().checked_sub(2).map_or(self.genesis, |k| self.records[k].after), last))
+    /// The place in the run of the commitment `reveal` opens: queued, consumed by no settlement, and not opened yet.
+    pub fn opened_by(&self, reveal: &Taken) -> Option<usize> {
+        (self.settled_count..self.records.len()).find(|&k| !self.records[k].taken.opened && opens(&self.records[k].taken, reveal))
+    }
+
+    /// The configuration the run stood at before its message `k`.
+    pub fn before(&self, k: usize) -> Word {
+        k.checked_sub(1).map_or(self.genesis, |j| self.records[j].after)
+    }
+
+    /// The commitment to `c` a reveal may open, and the configuration the run stood at before it: where the reveal's
+    /// node is proven from.
+    pub fn before_commitment(&self, c: &Word) -> Option<(Word, &Record)> {
+        let k = self.opened_by(&Taken::revealed(&[], c))?;
+        Some((self.before(k), &self.records[k]))
     }
 
     /// Where configuration `after` is in the run.
