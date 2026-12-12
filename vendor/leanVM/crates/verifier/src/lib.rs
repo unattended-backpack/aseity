@@ -33,6 +33,8 @@ macro_rules! stage {
 #[doc(hidden)]
 pub mod bus;
 mod bytecode;
+#[cfg(feature = "factored")]
+mod factored;
 #[cfg(feature = "count")]
 pub mod count;
 pub mod da;
@@ -80,7 +82,7 @@ pub use whir::{
 use bus::{ColumnClaim, N_TREES, table_sumcheck, verify_bus_balance};
 use field::powers;
 use hash::{ROUNDS, STATE_LANES};
-use keccak::{INPUT_WORDS, KeccakShape, LANE_BITS, OUTPUT_WORDS, output_weights, verify_keccak};
+use keccak::{INPUT_WORDS, KeccakShape, LANE_BITS, OUTPUT_WORDS, verify_keccak};
 use layout::{
     GLOBAL_COLUMN_BASES, KECCAK_INW, KECCAK_OUT, MEMORY_0, MEMORY_1, N_TABLES, OP_KECCAK, QKECCAK, build_layout,
 };
@@ -559,8 +561,8 @@ pub fn verify_keccak_batch(
     let instance = transcript.samples(log_steps);
     let lane_weights = eq_kernel(&transcript.samples(LANE_BITS));
     let output = transcript.next_scalar()?;
-    let weights = output_weights(&lane_weights[..STATE_LANES]);
-    let (point, slices) = verify_keccak(&mut transcript, shape, &instance, (&weights, output), (&[], E::ZERO))?;
+    let (point, slices) =
+        verify_keccak(&mut transcript, shape, &instance, (&lane_weights[..STATE_LANES], output), (&[], E::ZERO))?;
     let (target, weight) = ring_switch(point, &slices, &mut transcript)?;
     let claims: Vec<StackClaim> = vec![(Box::new(weight), target), ood];
     // The commitment encodes the lanes the states fill, as an execution proof's does.
@@ -584,13 +586,13 @@ const _: () = assert!(
 );
 
 /// The KECCAK table's claims at its point on the output words, `out`, and the input words, `input`, as one claim on the
-/// output's bits and one on the input words, batched by an `eq` table over [`KECCAK_WORD_BITS`] challenges (degree 7
-/// in them): what the Keccak reduction takes. Each is its weights, per bit and per word, and its value.
+/// output words and one on the input words, batched by an `eq` table over [`KECCAK_WORD_BITS`] challenges (degree 7
+/// in them): what the Keccak reduction takes. Each is its word weights and its value.
 fn keccak_claims(transcript: &mut Transcript, out: &[E], input: &[E]) -> [(Vec<E>, E); 2] {
     let weights = eq_kernel(&transcript.samples(KECCAK_WORD_BITS));
     let (w_out, w_in) = (&weights[..OUTPUT_WORDS], &weights[KECCAK_INPUT_BASE..][..INPUT_WORDS]);
     [
-        (output_weights(w_out), dot(w_out, out)),
+        (w_out.to_vec(), dot(w_out, out)),
         (w_in.to_vec(), dot(w_in, input)),
     ]
 }

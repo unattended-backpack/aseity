@@ -1,6 +1,108 @@
+--- a/crates/fiat_shamir_prover/src/transcript.rs
++++ b/crates/fiat_shamir_prover/src/transcript.rs
+@@ -36,6 +36,14 @@ impl<F: Scalar, S: Search> ProverState<F, S> {
+         }
+     }
+ 
++    /// The proof as it stands: what [`Self::into_proof`] would return now. For a protocol that goes on past a proof
++    /// it must first read back (a program opening, whose claim the verifier's own walk of the proof names).
++    pub fn proof_so_far(&self) -> Vec<u8> {
++        let mut proof = self.proof.clone();
++        proof.extend(self.openings.iter().rev().flatten());
++        proof
++    }
++
+     pub fn into_proof(mut self) -> Vec<u8> {
+         self.proof.extend(self.openings.iter().rev().flatten());
+         self.proof
+--- a/crates/stable_prover/lean_vm_core/src/cpu/mod.rs
++++ b/crates/stable_prover/lean_vm_core/src/cpu/mod.rs
+@@ -125,21 +125,35 @@ pub fn prove(
+     witness: &[(String, Vec<Vec<F128>>)],
+     public_input: [F128; 2],
+     log_inv_rate: usize,
++) -> Result<(Vec<u8>, Stats), ProveError> {
++    prove_then(program, witness, public_input, log_inv_rate, |_| {})
++}
++
++/// [`prove`], then `then` on the transcript the proof leaves, before its bytes are final: for a protocol that goes on
++/// past the execution proof in the same transcript (the opening of a program commitment, which
++/// `verifier::verify_execution_committed` reads after it).
++pub fn prove_then(
++    program: &Program,
++    witness: &[(String, Vec<Vec<F128>>)],
++    public_input: [F128; 2],
++    log_inv_rate: usize,
++    then: impl FnOnce(&mut ProverState),
+ ) -> Result<(Vec<u8>, Stats), ProveError> {
+     if !(pcs::MIN_LOG_INV_RATE..=pcs::MAX_LOG_INV_RATE).contains(&log_inv_rate) {
+         return Err(ProveError::InvalidRate { log_inv_rate });
+     }
+     let exec =
+         crate::stage!("Execute program", || execute(program, witness, public_input)).map_err(ProveError::Execution)?;
+-    prove_execution(program, exec, public_input, log_inv_rate)
++    prove_execution(program, exec, public_input, log_inv_rate, then)
+ }
+ 
+-/// [`prove`], from the program's run.
++/// [`prove_then`], from the program's run.
+ fn prove_execution(
+     program: &Program,
+     exec: Execution,
+     public_input: [F128; 2],
+     log_inv_rate: usize,
++    then: impl FnOnce(&mut ProverState),
+ ) -> Result<(Vec<u8>, Stats), ProveError> {
+     // A value read before anything wrote it is the prover's to choose: the proof would be of a weaker statement than
+     // the program's.
+@@ -205,6 +219,7 @@ fn prove_execution(
+     });
+     let ring = opening.into_pcs_claims(offset);
+     crate::stage!("PCS open", || pcs::open(&mut ps, committed, w.q, &slots, &ring));
++    then(&mut ps);
+     Ok((ps.into_proof(), stats))
+ }
+ 
+@@ -415,7 +430,7 @@ mod tests {
+         primitives::hash::keccak_f(&mut out);
+         exec.mem.cell_mut(60).word = F128::new(out[0], out[1]);
+         exec.mem.cell_mut(61).word = F128::new(out[2], out[3]);
+-        let (proof, _) = prove_execution(&program, exec, pi, crate::pcs::TEST_LOG_INV_RATE).unwrap();
++        let (proof, _) = prove_execution(&program, exec, pi, crate::pcs::TEST_LOG_INV_RATE, |_| {}).unwrap();
+         verify(&program, &pi, &proof).expect_err("a capacity off its cells verifies");
+     }
+ 
+@@ -553,7 +568,7 @@ mod tests {
+         for (k, c) in cells_of(&at4).into_iter().enumerate() {
+             exec.mem.cell_mut(82 + k).word = c;
+         }
+-        let (proof, _) = prove_execution(&program, exec, pi, crate::pcs::TEST_LOG_INV_RATE).unwrap();
++        let (proof, _) = prove_execution(&program, exec, pi, crate::pcs::TEST_LOG_INV_RATE, |_| {}).unwrap();
+         verify(&program, &pi, &proof).expect_err("a node off its slot verifies");
+     }
+ 
+--- a/crates/verifier/src/bytecode.rs
++++ b/crates/verifier/src/bytecode.rs
+@@ -66,6 +66,16 @@ impl Bytecode {
+         })
+     }
+ 
++    /// A program known only by its size and its IV: what [`crate::verify_execution_committed`] walks a proof with. It
++    /// holds no value of the multilinear, so it must never be evaluated.
++    pub(crate) fn unknown(len: usize, fiat_shamir_iv: Digest) -> Self {
++        Self {
++            len,
++            fiat_shamir_iv,
++            blocks: Vec::new(),
++        }
++    }
++
+     pub fn len(&self) -> usize {
+         self.len
+     }
 --- a/crates/verifier/src/lib.rs
 +++ b/crates/verifier/src/lib.rs
-@@ -90,6 +90,10 @@
+@@ -92,6 +92,10 @@ pub enum VerifierError {
      BusCountZero,
      BytecodeShare,
      BytecodeValue,
@@ -11,7 +113,7 @@
      TableSumcheckTerminal,
      AnnouncedTableSizes,
      WhirShape,
-@@ -122,6 +126,8 @@
+@@ -123,6 +127,8 @@ impl std::fmt::Display for VerifierError {
              Self::BusCountZero => "a bus count is zero",
              Self::BytecodeShare => "bytecode sumcheck terminal mismatch",
              Self::BytecodeValue => "bytecode evaluation mismatch",
@@ -20,7 +122,7 @@
              Self::TableSumcheckTerminal => "table sumcheck terminal mismatch",
              Self::AnnouncedTableSizes => "invalid announced table sizes",
              Self::WhirShape => "invalid WHIR shape",
-@@ -215,14 +221,55 @@
+@@ -215,14 +221,55 @@ pub struct Summary {
  
  /// Verify that `proof` shows an execution of `bytecode` (the stacked bytecode multilinear) on the 256-bit `public_input`.
  pub fn verify_execution(bytecode: &Bytecode, public_input: &[u8; 32], proof: &[u8]) -> Result<Summary, VerifierError> {
@@ -78,8 +180,8 @@
  }
  
  /// Exposed for the Keccak reduction's benchmark and tests: a batch of `2^log_steps` permutations proved alone, a state
-@@ -282,7 +329,13 @@
-     transcript.finish().map(drop)
+@@ -305,7 +352,13 @@ fn keccak_claims(transcript: &mut Transcript, out: &[E], input: &[E]) -> [(Vec<E
+     ]
  }
  
 -fn walk(bytecode: &Bytecode, public_input: &[u8; 32], proof: &[u8], checked: bool) -> Result<Summary, VerifierError> {
@@ -93,7 +195,7 @@
      let public_input = Digest(*public_input);
      let mut transcript = Transcript::new(proof, bytecode.fiat_shamir_iv, public_input, checked);
  
-@@ -407,13 +460,52 @@
+@@ -427,13 +480,52 @@ fn walk(bytecode: &Bytecode, public_input: &[u8; 32], proof: &[u8], checked: boo
          &stack_claims,
      )?;
  
@@ -152,28 +254,9 @@
      }
      stage!("9 finish");
      let read = transcript.finish()?;
---- a/crates/verifier/src/bytecode.rs
-+++ b/crates/verifier/src/bytecode.rs
-@@ -66,6 +66,16 @@
-         })
-     }
- 
-+    /// A program known only by its size and its IV: what [`crate::verify_execution_committed`] walks a proof with. It
-+    /// holds no value of the multilinear, so it must never be evaluated.
-+    pub(crate) fn unknown(len: usize, fiat_shamir_iv: Digest) -> Self {
-+        Self {
-+            len,
-+            fiat_shamir_iv,
-+            blocks: Vec::new(),
-+        }
-+    }
-+
-     pub fn len(&self) -> usize {
-         self.len
-     }
 --- a/crates/verifier/src/ring_switch.rs
 +++ b/crates/verifier/src/ring_switch.rs
-@@ -9,6 +9,8 @@
+@@ -9,6 +9,8 @@ use crate::whir::BATCH_GRINDING_BITS;
  
  /// Phi's challenges come in two rows of this many: `f_p` then `g_b`.
  const RING_MAP_WIDTH: usize = 8;
@@ -182,7 +265,7 @@
  
  /// `value^(2^(8 p))`.
  fn frobenius_8(value: E, p: usize) -> E {
-@@ -79,7 +81,7 @@
+@@ -79,7 +81,7 @@ pub fn ring_switch(
      transcript: &mut Transcript,
  ) -> Result<(E, impl Fn(&[E]) -> E + use<>), VerifierError> {
      transcript.grind_check(BATCH_GRINDING_BITS)?;
@@ -191,50 +274,3 @@
      let (f, g) = challenges.split_at(RING_MAP_WIDTH);
      let coefficients = ring_coefficients(f, g);
      let target = ring_target(s, f, g);
---- a/crates/fiat_shamir_prover/src/transcript.rs
-+++ b/crates/fiat_shamir_prover/src/transcript.rs
-@@ -36,6 +36,14 @@
-         }
-     }
- 
-+    /// The proof as it stands: what [`Self::into_proof`] would return now. For a protocol that goes on past a proof
-+    /// it must first read back (a program opening, whose claim the verifier's own walk of the proof names).
-+    pub fn proof_so_far(&self) -> Vec<u8> {
-+        let mut proof = self.proof.clone();
-+        proof.extend(self.openings.iter().rev().flatten());
-+        proof
-+    }
-+
-     pub fn into_proof(mut self) -> Vec<u8> {
-         self.proof.extend(self.openings.iter().rev().flatten());
-         self.proof
---- a/crates/stable_prover/lean_vm_core/src/cpu/mod.rs
-+++ b/crates/stable_prover/lean_vm_core/src/cpu/mod.rs
-@@ -135,6 +135,19 @@
-     public_input: [F128; 2],
-     log_inv_rate: usize,
- ) -> Result<(Vec<u8>, Stats), ProveError> {
-+    prove_then(program, witness, public_input, log_inv_rate, |_| {})
-+}
-+
-+/// [`prove`], then `then` on the transcript the proof leaves, before its bytes are final: for a protocol that goes on
-+/// past the execution proof in the same transcript (the opening of a program commitment, which
-+/// `verifier::verify_execution_committed` reads after it).
-+pub fn prove_then(
-+    program: &Program,
-+    witness: &[(String, Vec<Vec<F128>>)],
-+    public_input: [F128; 2],
-+    log_inv_rate: usize,
-+    then: impl FnOnce(&mut ProverState),
-+) -> Result<(Vec<u8>, Stats), ProveError> {
-     if !(pcs::MIN_LOG_INV_RATE..=pcs::MAX_LOG_INV_RATE).contains(&log_inv_rate) {
-         return Err(ProveError::InvalidRate { log_inv_rate });
-     }
-@@ -207,6 +220,7 @@
-     let (ring, outputs) = openings.into_pcs_claims(offset);
-     slots.extend(outputs);
-     crate::stage!("PCS open", || pcs::open(&mut ps, committed, w.q, &slots, &ring));
-+    then(&mut ps);
-     Ok((ps.into_proof(), stats))
- }
- 

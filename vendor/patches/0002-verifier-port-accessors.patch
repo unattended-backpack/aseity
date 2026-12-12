@@ -1,7 +1,6 @@
-diff -ruN a/crates/verifier/src/count.rs b/crates/verifier/src/count.rs
---- a/crates/verifier/src/count.rs	2026-12-07 19:23:22.911120334 -0500
-+++ b/crates/verifier/src/count.rs	2026-12-07 19:23:22.913844720 -0500
-@@ -47,6 +47,41 @@
+--- a/crates/verifier/src/count.rs
++++ b/crates/verifier/src/count.rs
+@@ -47,6 +47,41 @@ pub struct Counts {
  
  thread_local! {
      static STAGES: RefCell<Vec<(String, Counts)>> = const { RefCell::new(Vec::new()) };
@@ -43,7 +42,7 @@ diff -ruN a/crates/verifier/src/count.rs b/crates/verifier/src/count.rs
  }
  
  /// Forget every count, and open a stage named `name`.
-@@ -55,6 +90,7 @@
+@@ -55,6 +90,7 @@ pub fn reset(name: &str) {
          stages.clear();
          stages.push((name.to_string(), Counts::default()));
      });
@@ -51,25 +50,9 @@ diff -ruN a/crates/verifier/src/count.rs b/crates/verifier/src/count.rs
  }
  
  /// Close the current stage and open one named `name`.
-diff -ruN a/crates/verifier/src/layout.rs b/crates/verifier/src/layout.rs
---- a/crates/verifier/src/layout.rs	2026-12-07 19:23:22.905654666 -0500
-+++ b/crates/verifier/src/layout.rs	2026-12-07 19:23:22.913983401 -0500
-@@ -36,6 +36,11 @@
-         forms.into_iter().fold(Form::default(), |acc, form| acc + form)
-     }
- 
-+    /// Every term: its monomial, as column indices, and its coefficient. For a port that tabulates the forms.
-+    pub fn terms(&self) -> impl Iterator<Item = (&[usize], E)> {
-+        self.terms.iter().map(|(monomial, &coefficient)| (monomial.as_slice(), coefficient))
-+    }
-+
-     pub fn evaluate(&self, column: &[E]) -> E {
-         self.terms
-             .iter()
-diff -ruN a/crates/verifier/src/transcript.rs b/crates/verifier/src/transcript.rs
---- a/crates/verifier/src/transcript.rs	2026-12-07 19:23:22.911360988 -0500
-+++ b/crates/verifier/src/transcript.rs	2026-12-07 19:23:22.914064580 -0500
-@@ -40,6 +40,8 @@
+--- a/crates/verifier/src/transcript.rs
++++ b/crates/verifier/src/transcript.rs
+@@ -40,6 +40,8 @@ impl Sponge {
              state: {
                  count!(sponge_perms += 1);
                  keccak_f(&mut state);
@@ -78,12 +61,12 @@ diff -ruN a/crates/verifier/src/transcript.rs b/crates/verifier/src/transcript.r
                  state
              },
              pending: [(E::ZERO, 0); RATE_SCALARS],
-@@ -56,6 +58,8 @@
+@@ -55,6 +57,8 @@ impl Sponge {
          }
          count!(sponge_perms += 1);
-         keccak_f(&mut input);
+         keccak_f(&mut self.state);
 +        #[cfg(feature = "count")]
-+        crate::count::permuted(&input);
-         self.state = input;
++        crate::count::permuted(&self.state);
          self.n_pending = 0;
      }
+ 

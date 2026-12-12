@@ -172,7 +172,7 @@ fn opening_tables(constants: &str) -> (std::collections::BTreeSet<String>, Strin
 /// The whole guest's source.
 pub(super) fn source() -> String {
     let verifier_end = UPSTREAM
-        .find("\n# =============================== WOTS+C, both schemes")
+        .find("\n# ============================ a raw signature's claim cells")
         .expect("upstream's guest still marks where its signature schemes start");
     let batch = UPSTREAM
         .find("\ndef aggregate_claims(")

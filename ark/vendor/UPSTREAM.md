@@ -6,19 +6,18 @@ same scheme. Both are pre-audit: `ethereum/lean-sphincs` is under audit and may 
 
 ## leanVM (the signer)
 
-Inside pcs, the signer's leanSPHINCS and Keccak-256 are pcs's own vendored crates, shared by both projects:
-`../vendor/lean_sphincs_143` (leanVM `144b-signatures`, `57c8f9814`, the scheme with layers 5, 5 and 18, FORS k = 16,
-WOTS+C w = 16 and one key shape) and `../vendor/leanVM/crates/keccak256` (pcs's, with 144b's additions). Their
-provenance, their local changes and the checks that they are this scheme are in `../vendor/UPSTREAM.md`. The
-crates' Cargo manifests name the package `lean_sphincs_143` and keep calling it `lean_sphincs`.
+Inside pcs, the signer's leanSPHINCS and Keccak-256 are crates of pcs's vendored leanVM, shared by both projects:
+`../vendor/leanVM/crates/lean_sphincs` and `../vendor/leanVM/crates/keccak256`, at leanVM `144b-signatures`
+(`ae93adc71`: layers 5, 5 and 18, FORS k = 16, WOTS+C w = 16, one key shape). Their provenance and pcs's patches,
+none of which touches either crate, are in `../vendor/UPSTREAM.md`.
 
 ### Test vectors
 
-`../vendor/lean_sphincs_143/tests/lean_sphincs` holds upstream's known answer (`known_answer.hex`) and its rejected
+`../vendor/leanVM/crates/lean_sphincs/tests/lean_sphincs` holds upstream's known answer (`known_answer.hex`) and its rejected
 cases (`known_answer_rejects.hex`): the known answer with one field changed, and with one layer's counter replaced by
 the first whose digits sum to one off the target, every chain opened at its digit, so that the target-sum check alone
 rejects it. `make vectors` reads both, with fresh signatures, into `contracts/test/vectors/verify.json`, which the
-verifier's tests check case by case. From the shared crates it writes that file byte for byte as before.
+verifier's tests check case by case. From leanVM's crates it writes that file byte for byte as before.
 
 ## lean-sphincs (the verifier)
 

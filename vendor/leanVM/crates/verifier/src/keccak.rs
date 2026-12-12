@@ -12,6 +12,8 @@ use std::ops::{Add, AddAssign};
 use crate::field::{E, K};
 pub use crate::hash::STATE_LANES;
 use crate::hash::{KECCAK_PI, KECCAK_RC, KECCAK_RHO, ROUNDS};
+#[cfg(feature = "factored")]
+use crate::factored::Weights;
 use crate::layout::{K_BITS, KECCAK_FILL1_COL, KECCAK_FLAG_COL, KECCAK_FLAGS, QKECCAK_SLOTS, QKECCAK_SPARE};
 use crate::multilinear::{dot, eq_eval, eq_kernel, log2_ceil, multilinear_eval, poly_eval};
 use crate::transcript::{Transcript, grinding_bits, sumcheck};
@@ -278,7 +280,10 @@ struct Claim {
     value: E,
     mu: Vec<E>,      // the weight of each instance of a pack
     point: Vec<E>,   // a pack index, then a segment index
+    #[cfg(not(feature = "factored"))]
     weights: Vec<E>, // the weight of each bit position
+    #[cfg(feature = "factored")]
+    weights: Weights, // the same weights, as their word weights, or lane weights and point
 }
 
 /// The position `k` columns along from `j`, in the same row and slice.
@@ -345,11 +350,14 @@ fn verify_layer(
         let mut iota = E::ZERO;
         for (segment, &weight) in segments.iter().enumerate().take(shape.segments()) {
             let constant = KECCAK_RC[shape.depth * (segment + 1) - step - 1];
-            iota += weight
-                * (0..64)
-                    .filter(|z| constant >> z & 1 == 1)
-                    .map(|z| claim.weights[z])
-                    .sum::<E>();
+            #[cfg(not(feature = "factored"))]
+            let flipped = (0..64)
+                .filter(|z| constant >> z & 1 == 1)
+                .map(|z| claim.weights[z])
+                .sum::<E>();
+            #[cfg(feature = "factored")]
+            let flipped = claim.weights.constant_sum(constant);
+            iota += weight * flipped;
         }
         require(
             projected + iota * claim.mu.iter().sum::<E>() == claim.value,
@@ -375,6 +383,9 @@ fn verify_layer(
     // Position `j = 64 lane + z` splits the point in two, so `eq(local, j) = eq_z[z] * eq_lane[lane]`.
     let (eq_z, eq_lane) = (eq_kernel(&local[..6]), eq_kernel(&local[6..]));
     if transcript.checked() {
+        #[cfg(feature = "factored")]
+        let at_local = claim.weights.at(&local[..6], &eq_lane);
+        #[cfg(not(feature = "factored"))]
         let at_local = claim
             .weights
             .chunks(64)
@@ -396,12 +407,15 @@ fn verify_layer(
         let shifted = |k| eq_lane[along(64 * lane, k) / 64];
         eq_lane[lane] + beta * (shifted(4) + beta * shifted(3))
     });
-    let weights: Vec<E> = (0..BITS).map(|j| lane_weights[j / 64] * eq_z[j % 64]).collect();
+    #[cfg(not(feature = "factored"))]
+    let weights = linear_transpose(&(0..BITS).map(|j| lane_weights[j / 64] * eq_z[j % 64]).collect::<Vec<E>>());
+    #[cfg(feature = "factored")]
+    let weights = Weights::rounds(lane_weights, &local[..6], eq_z);
     Ok(Claim {
         value: t[0] + beta * (t[1] + beta * t[2]),
         mu,
         point,
-        weights: linear_transpose(&weights),
+        weights,
     })
 }
 
@@ -410,16 +424,29 @@ fn verify_layer(
 /// `STATE_LANES * (first + m) + l`, for the first `count` segments.
 fn slot_row(shape: KeccakShape, claim: &Claim, first: usize, count: usize, slots: &[E]) -> [E; 64] {
     let segments = eq_kernel(&claim.point[shape.pack_bits()..]);
-    let mut row = [E::ZERO; 64];
-    for segment in 0..count {
-        for (lane, weights) in claim.weights.chunks(64).enumerate() {
-            let scale = segments[segment] * slots[STATE_LANES * (first + segment) + lane];
-            for (out, &w) in row.iter_mut().zip(weights) {
-                *out += scale * w;
+    #[cfg(not(feature = "factored"))]
+    {
+        let mut row = [E::ZERO; 64];
+        for segment in 0..count {
+            for (lane, weights) in claim.weights.chunks(64).enumerate() {
+                let scale = segments[segment] * slots[STATE_LANES * (first + segment) + lane];
+                for (out, &w) in row.iter_mut().zip(weights) {
+                    *out += scale * w;
+                }
             }
         }
+        row
     }
-    row
+    // The weight each lane's positions scale by, summed over the segments, then the claim's weights applied once.
+    #[cfg(feature = "factored")]
+    {
+        let scale: [E; STATE_LANES] = std::array::from_fn(|lane| {
+            (0..count)
+                .map(|segment| segments[segment] * slots[STATE_LANES * (first + segment) + lane])
+                .sum()
+        });
+        claim.weights.row(&scale)
+    }
 }
 
 /// The weights per `64 slot + bit` of a claim combining by `words` the words of `windows`: bit `z` of a word weighs
@@ -458,8 +485,8 @@ pub fn input_slice_weights(rho: &[E], slots: &[E]) -> [E; 64] {
 }
 
 /// The reduction: a claim on every segment's output at `instance`, `depth` layers down to the committed states, then
-/// one opening of them. The last segment's output is the permutation's: `output` weighs its bits (bit `j` is bit
-/// `j % 64` of lane `j / 64`) and `output_value` claims the weighted sum at `instance`. The other segments' outputs are
+/// one opening of them. The last segment's output is the permutation's: `output_words` weighs its words
+/// ([`output_word_windows`], bit `z` of a window weighing `x^(to + z - from)`) and `output_value` claims the weighted sum at `instance`. The other segments' outputs are
 /// committed. `inputs` weighs the input words ([`input_words`]) and `input_value` claims their weighted sum at
 /// `instance`, opened at bit level with the committed states. Returns the opening's point and its 64 slices, the bits
 /// of `q_keccak` there.
@@ -467,14 +494,14 @@ pub(crate) fn verify_keccak(
     transcript: &mut Transcript,
     shape: KeccakShape,
     instance: &[E],
-    (output, output_value): (&[E], E),
+    (output_words, output_value): (&[E], E),
     (inputs, input_value): (&[E], E),
 ) -> Result<(Vec<E>, Vec<E>), VerifierError> {
     // `replay_unchecked` reaches this with a child's announced shape, where the contract is an error and
     // never a panic. The pack bound is what keeps `pack_bits` below from underflowing.
     require(
         instance.len() == shape.log_steps
-            && output.len() == BITS
+            && output_words.len() <= OUTPUT_WORDS
             && inputs.len() <= INPUT_WORDS
             && shape.log_steps >= PACK_BITS,
         VerifierError::AnnouncedTableSizes,
@@ -490,7 +517,10 @@ pub(crate) fn verify_keccak(
         value: committed + eq_kernel(&segment)[shape.segments() - 1] * output_value,
         mu: eq_kernel(&instance[..PACK_BITS]),
         point,
-        weights: output.to_vec(),
+        #[cfg(not(feature = "factored"))]
+        weights: output_weights(output_words),
+        #[cfg(feature = "factored")]
+        weights: Weights::words(output_words),
     };
     let mut claim = verify_layer(transcript, shape, 0, &first)?;
     for step in 1..shape.depth {
