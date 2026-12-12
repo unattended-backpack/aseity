@@ -72,7 +72,7 @@ pub const ZERO: Word = [0; 32];
 /// The depth of the tree of coins: an id's bits.
 pub const DEPTH: usize = 256;
 /// The bytes a stream is hashed in chunks of (`Codec.flat`).
-pub const CHUNK: usize = 272;
+pub use aseity::CHUNK;
 /// The longest stream the inbox takes.
 pub const MAX_BYTES: usize = 32_767;
 /// The bytes of a deposit's first stream.
@@ -100,6 +100,8 @@ pub const TAG_MINT: u64 = u64::from_le_bytes(*b"coins/mi");
 /// What the id of a coin a transfer makes ends with.
 pub const TAG_OUT: u64 = u64::from_le_bytes(*b"coins/ou");
 pub use aseity::WITNESSED;
+/// A message, as every kind on the standard takes it: shared with all of them (`aseity`).
+pub use aseity::{Posting, commitment, flat, witnessed_commitment};
 
 /// A number as a cell: sixteen bytes, little-endian.
 pub fn cell(n: u64) -> [u8; 16] {
@@ -113,62 +115,9 @@ pub fn hash(left: &Word, right: &Word) -> Word {
     aseity::h(left, right)
 }
 
-/// What the inbox hashes of a stream (`Codec.flat`): its bytes zero-padded to whole chunks, then 32 bytes that
-/// start with its length.
-pub fn flat(stream: &[u8]) -> Word {
-    let padded = stream.len().div_ceil(CHUNK) * CHUNK;
-    let mut data = vec![0u8; padded + 32];
-    data[..stream.len()].copy_from_slice(stream);
-    data[padded..padded + 8].copy_from_slice(&(stream.len() as u64).to_le_bytes());
-    keccak256::hash(&data)
-}
-
-/// What the inbox commits to of a message staged whole.
-pub fn commitment(first: &[u8], second: &[u8]) -> Word {
-    Entry::Whole.commitment(&flat(first), &flat(second))
-}
-
-/// What the inbox commits to of a witnessed message: its first stream only.
-pub fn witnessed_commitment(first: &[u8]) -> Word {
-    Entry::Witnessed.commitment(&flat(first), &ZERO)
-}
-
 /// The inbox's accumulator after a message staged whole.
 pub fn accumulate(inbox: &Word, first: &[u8], second: &[u8]) -> Word {
     hash(inbox, &commitment(first, second))
-}
-
-/// A message as a machine consumes it: its streams and its entry. A witnessed one's second stream is known to the
-/// prover only.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Posting {
-    pub first: Vec<u8>,
-    pub second: Vec<u8>,
-    pub entry: Entry,
-}
-
-impl Posting {
-    /// Posted through the vault, from `origin`, holding `value` wei.
-    pub fn queued(first: &[u8], second: &[u8], origin: Word, value: Word) -> Self {
-        Self { first: first.to_vec(), second: second.to_vec(), entry: Entry::Queued { origin, value } }
-    }
-
-    pub fn whole(first: &[u8], second: &[u8]) -> Self {
-        Self { first: first.to_vec(), second: second.to_vec(), entry: Entry::Whole }
-    }
-
-    pub fn witnessed(first: &[u8], second: &[u8]) -> Self {
-        Self { first: first.to_vec(), second: second.to_vec(), entry: Entry::Witnessed }
-    }
-
-    pub fn is_witnessed(&self) -> bool {
-        self.entry == Entry::Witnessed
-    }
-
-    /// What the inbox commits to of it.
-    pub fn commitment(&self) -> Word {
-        self.entry.commitment(&flat(&self.first), &flat(&self.second))
-    }
 }
 
 /// Why a witnessed message cannot be consumed: no proof could include it.

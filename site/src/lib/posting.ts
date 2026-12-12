@@ -20,11 +20,30 @@ export const canSettle = () => canPost() && link.phase === 'open';
 /** How long a post may take to be mined before the form is let go. */
 const PATIENCE = 180_000;
 
+/** `MachineVault.hub()` and `MachineVault.machine()`. */
+const VAULT_HUB = '0x365a86fc';
+const VAULT_MACHINE = '0x75c60225';
+
+/**
+ * Whether the creator of `machine` is its vault on this hub: a contract whose `hub()` is the hub and whose
+ * `machine()` is the machine. Any account or contract may create a machine, and a post holding wei sent to anything
+ * else would lose it.
+ */
+async function vaultOf(machine: number): Promise<Hex> {
+  const creator = hub.state?.machines[machine]?.creator;
+  if (!creator || !hub.cfg) throw new Error('machine ' + machine + ' has no creator this page has seen');
+  const call = (data: string) => hub.rpc<Hex>('eth_call', [{ to: creator, data }, 'latest']).catch(() => '0x' as Hex);
+  const [code, there, index] = await Promise.all([hub.rpc<Hex>('eth_getCode', [creator, 'latest']), call(VAULT_HUB), call(VAULT_MACHINE)]);
+  const word = (n: string) => n.toLowerCase().replace(/^0x/, '').padStart(64, '0');
+  const ours = code.length > 2 && word(there) === word(hub.cfg.hub) && BigInt(index === '0x' ? -1 : index) === BigInt(machine);
+  if (!ours) throw new Error('machine ' + machine + ' was created by ' + short(creator) + ', which is no vault of it on this hub: nothing is sent');
+  return creator;
+}
+
 /** Post a message to a machine: two strings of bytes, whose meaning is the app's. `say` is told how it goes. */
 export async function post(machine: number, first: Uint8Array, second: Uint8Array, say: (words: string) => void, value: Hex = '0x0'): Promise<Receipt> {
   if (!hub.cfg) throw new Error('no hub to post to');
-  const vault = hub.state?.machines[machine]?.creator;
-  if (!vault) throw new Error('machine ' + machine + ' has no vault this page has seen');
+  const vault = await vaultOf(machine);
   if (account.using) say('Waiting for ' + account.using.name);
   const hash = await account.send({ to: vault, data: postCalldata(first, second), value });
   // The operator finds it on the chain anyway: told, it looks now, and sends the proof here.

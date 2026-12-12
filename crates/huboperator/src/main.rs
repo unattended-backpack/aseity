@@ -523,7 +523,7 @@ struct Prover {
 /// A message as a prover takes it: the posting, what names it, the accumulator after it, and where it starts and
 /// ends in the machine's run.
 struct Fed {
-    posting: coins::Posting,
+    posting: aseity::Posting,
     id: String,
     accumulator: Word,
     start: u64,
@@ -860,7 +860,8 @@ fn advance(shared: &Shared, machine: usize, prover: &mut Option<Prover>) -> bool
     let mut report = Report::default();
     let said = |note: String| lock(shared).busy = Some(note);
     let step = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| -> Option<Result<NodeProof, String>> {
-        if p.at >= p.fed_end {
+        // Nothing fed is left, or the next message ends past what a landing under way settles: it waits.
+        if p.at >= p.fed_end || p.bounds.front().is_some_and(|bound| bound.1 > limit) {
             return None;
         }
         let index = p.bounds.front().map_or(String::new(), |bound| bound.0.clone());
@@ -1342,7 +1343,7 @@ fn seal(state: &mut State, gossip: Option<&gossip::Gossip>) -> usize {
         let Some(followed) = state.replica.machines.get_mut(machine as usize) else { continue };
         takens.retain(|taken| !followed.holds_unsettled(&taken.commitment));
         let tip = followed.tip_configuration().unwrap_or(followed.settled);
-        takens.sort_by_key(|taken| coins::hash(&tip, &taken.commitment));
+        takens.sort_by_key(|taken| aseity::h(&tip, &taken.commitment));
         let offered = takens.len();
         let left = followed.admit(takens);
         if offered > left.len() {

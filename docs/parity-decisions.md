@@ -504,11 +504,14 @@ carries a private message to machine 2, in segments, and `Hub.t.sol` settles it;
 after the first segment, and `Hub.t.sol` shows the contract skips it with its run staged, then settles the whole run.
 
 
-## D25. A kind is a trait; the operator and the page are general (Tim)
+## D25. A kind is a trait; the operator and the page are general
 
 **Decision (Tim).** A kind of machine is compiled into the operator behind a trait and registered by its app id. A
-kind will later run as a process of its own, so nothing crosses the trait but bytes, words, JSON, encoded nodes and
-string errors: the host never reaches into a kind's own types.
+kind will later run as a process of its own, so the host never reaches into a kind's own types: the follower half
+passes bytes, words, JSON and string errors. The prover half does not yet: `prove_leaf` takes the `Plan` and a
+`Report` and returns a `NodeProof` (each has a byte form, which a process boundary will carry), and a kind's name is
+a `&'static str`. The standard's own types cross both halves (`aseity::Posting`, `aseity::Entry`, the commitments),
+which every kind shares.
 
 **Two halves.** The follower half lives in `replica` and builds for wasm32: what a page and an operator need to
 follow a machine. The prover half lives in `huboperator`: what an operator needs to prove one. The follower half
@@ -550,8 +553,26 @@ starts message `k` at `k` and ends it at `k + 1`; Brainfuck counts micro-steps. 
 and the count consumed by a position are then one computation for every kind, where today each is three.
 
 **The standard is shared.** Creating a machine through its vault, posting through it with ether, exits, pins and
-withdrawals, private messages brought proven, and facts about a machine are the host's, once, for every kind. The
-hub's `Created` log names the machine's creator (its vault), so a reader of the logs alone knows where to post.
+withdrawals, private messages brought proven, and facts about a machine are the host's, once, for every kind.
+
+**The hub's `Created` log names the creator (not Tim's choice; open).** A reader of the logs alone then knows where
+to post. This changes the event's signature: a hub deployed before it logs the old topic, and a replica built after
+does not follow it. The other way is to read `Hub.creators(i)` for each machine, which keeps the event and costs a
+call a machine.
+
+**What a fourth kind still touches.** Its two `kinds.rs` impls and its page plugin, and besides them: the registry's
+constructors (`Settings::of_apps` in the replica, `kinds::KINDS` and `settings()`'s app ids in the operator,
+`hubsettle kind`); the Brainfuck name in the operator's `span_of`; the coins helpers of the wasm module
+(`Replica::owned`, keys, transfers), which are a page plugin's and live in the shared module; the state's `limits`,
+which name Brainfuck's budget and the coins signature's length; and `machine::MAX_BYTES`, the standard's longest
+stream, which lives in the Brainfuck crate. Each is a step to take when a fourth kind comes, not before.
+
+**Built.** The replica follows every kind behind `Kind` and `Follow`, its state for the session unchanged byte for
+byte. The operator proves every kind behind `ProverKind` and `Prove`, admits off the chain through the kind, and
+refuses a deposit handed over off the chain: a deposit holds the wei it mints, which only a post through the vault
+brings. The page posts through the machine's vault, once it has checked the creator is a vault of this hub and
+machine (`hub()`, `machine()`), so no wei goes to a creator that is not. The four end-to-end tests run on machines
+their vaults created: operator, shielded, gossip and facts. `HubSession.s.sol` lands all four roots on a chain.
 
 **Order.** The operator's end-to-end test first, on machines its vaults create; then the replica behind the trait,
 with its state for the session unchanged byte for byte (`artifacts/hub/replica.json`); then the operator, the wasm

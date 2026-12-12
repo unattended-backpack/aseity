@@ -293,7 +293,7 @@ impl Follow for CoinsMachine {
         };
         let outcome = outcome.unwrap_or_else(|| {
             alarm = Some(format!("message {} is no witnessed transfer", taken.id()));
-            let flat = coins::flat(&taken.first);
+            let flat = aseity::flat(&taken.first);
             ledger.standard.take(&aseity::Entry::Witnessed, &flat, &[0; 32], &mut aseity::Hints::default());
             Outcome::Nothing(Why::Shape)
         });

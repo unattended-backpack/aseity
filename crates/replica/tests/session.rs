@@ -48,7 +48,7 @@ fn the_session_is_rebuilt_from_its_logs() {
     for (k, machine) in machines.iter().enumerate() {
         let index = queues[*machine as usize].len() as u64;
         let entry = aseity::Entry::Queued { origin: origins[k], value: values[k] };
-        assert_eq!(entry.commitment(&coins::flat(&firsts[k]), &coins::flat(&seconds[k])), commitments[k]);
+        assert_eq!(entry.commitment(&aseity::flat(&firsts[k]), &aseity::flat(&seconds[k])), commitments[k]);
         queues[*machine as usize].push(commitments[k]);
         all.push(logs::posted(&hub, *machine, index, &entry, &firsts[k], &seconds[k], 20 + k as u64, 0));
     }
@@ -64,8 +64,8 @@ fn the_session_is_rebuilt_from_its_logs() {
             for entry in &staged.entries {
                 let commitment = match entry.kind {
                     Kind::Queued => queues[machine as usize][reached.queue as usize],
-                    Kind::Whole => coins::commitment(&entry.first, &entry.second),
-                    Kind::Witnessed => coins::witnessed_commitment(&entry.first),
+                    Kind::Whole => aseity::commitment(&entry.first, &entry.second),
+                    Kind::Witnessed => aseity::witnessed_commitment(&entry.first),
                 };
                 reached = reached.after(entry.kind, &commitment);
             }
@@ -88,7 +88,7 @@ fn the_session_is_rebuilt_from_its_logs() {
     let keys = words(&session["keys"]);
     let late = coins::mint(&keys[1], &[9; 16]);
     let late_entry = aseity::Entry::Queued { origin: origins[4], value: aseity::number(100) };
-    queues[1].push(late_entry.commitment(&coins::flat(&late), &coins::flat(b"")));
+    queues[1].push(late_entry.commitment(&aseity::flat(&late), &aseity::flat(b"")));
     all.push(logs::posted(&hub, 1, 3, &late_entry, &late, b"", 65, 0));
     land_root(&mut all, &queues, 70, "fourth");
 

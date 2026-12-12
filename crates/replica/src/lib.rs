@@ -200,9 +200,9 @@ impl Taken {
     /// proves it holds, and no one reading the chain does).
     pub fn carried(first: &[u8], second: &[u8], witnessed: bool) -> Self {
         let (source, entry, commitment) = if witnessed {
-            (Source::Witnessed, Entry::Witnessed, coins::witnessed_commitment(first))
+            (Source::Witnessed, Entry::Witnessed, aseity::witnessed_commitment(first))
         } else {
-            (Source::Whole, Entry::Whole, coins::commitment(first, second))
+            (Source::Whole, Entry::Whole, aseity::commitment(first, second))
         };
         Self { source, entry, first: first.to_vec(), second: second.to_vec(), commitment, at: At::default() }
     }
@@ -216,8 +216,8 @@ impl Taken {
     }
 
     /// The posting a prover consumes, if it holds all of it.
-    pub fn posting(&self) -> coins::Posting {
-        coins::Posting { first: self.first.clone(), second: self.second.clone(), entry: self.entry }
+    pub fn posting(&self) -> aseity::Posting {
+        aseity::Posting { first: self.first.clone(), second: self.second.clone(), entry: self.entry }
     }
 }
 
@@ -700,7 +700,7 @@ impl Replica {
             return Some(());
         }
         let entry = Entry::Queued { origin, value };
-        if entry.commitment(&coins::flat(&first), &coins::flat(&second)) != commitment {
+        if entry.commitment(&aseity::flat(&first), &aseity::flat(&second)) != commitment {
             followed.alarm = Some(format!("message {index} commits otherwise than the hub logged"));
         }
         followed.queue.push(Queued { index, at: at.clone(), commitment, origin, value, first: first.clone(), second: second.clone() });
@@ -1046,7 +1046,7 @@ pub mod logs {
     ) -> Value {
         let padded = |len: usize| len.div_ceil(32) * 32;
         let Entry::Queued { origin, value } = entry else { panic!("only a queued message is posted") };
-        let commitment = entry.commitment(&coins::flat(first), &coins::flat(second));
+        let commitment = entry.commitment(&aseity::flat(first), &aseity::flat(second));
         let mut data = Vec::new();
         data.extend(number(message));
         data.extend(commitment);

@@ -102,7 +102,7 @@ impl Point {
     /// Past an entry whose commitment is `commitment`.
     pub fn after(self, kind: Kind, commitment: &Word) -> Self {
         Self {
-            accumulator: coins::hash(&self.accumulator, commitment),
+            accumulator: aseity::h(&self.accumulator, commitment),
             queue: self.queue + u64::from(kind == Kind::Queued),
             batched: self.batched || kind != Kind::Queued,
         }
@@ -288,8 +288,8 @@ pub fn entries_of(staged: &Staged, calls: &[Vec<u8>], queued: impl Fn(u64) -> Op
         for entry in &candidate.entries {
             let commitment = match entry.kind {
                 Kind::Queued => queued(reached.queue)?,
-                Kind::Whole => coins::commitment(&entry.first, &entry.second),
-                Kind::Witnessed => coins::witnessed_commitment(&entry.first),
+                Kind::Whole => aseity::commitment(&entry.first, &entry.second),
+                Kind::Witnessed => aseity::witnessed_commitment(&entry.first),
             };
             reached = reached.after(entry.kind, &commitment);
         }
@@ -352,8 +352,8 @@ mod tests {
     fn a_staging_reads_back_as_it_was_written() {
         let entries = vec![
             (Entry::queued(), [7u8; 32]),
-            (Entry::whole(b"first", &[9u8; 70]), coins::commitment(b"first", &[9u8; 70])),
-            (Entry::witnessed(&[3u8; 160]), coins::witnessed_commitment(&[3u8; 160])),
+            (Entry::whole(b"first", &[9u8; 70]), aseity::commitment(b"first", &[9u8; 70])),
+            (Entry::witnessed(&[3u8; 160]), aseity::witnessed_commitment(&[3u8; 160])),
         ];
         let from = Point::start([1u8; 32], 4);
         let (calls, reached) = stages(2, from, &entries, 400);
@@ -376,7 +376,7 @@ mod tests {
     fn a_staged_log_takes_its_entries_from_its_call() {
         let entries = vec![
             (Entry::queued(), [7u8; 32]),
-            (Entry::witnessed(&[3u8; 160]), coins::witnessed_commitment(&[3u8; 160])),
+            (Entry::witnessed(&[3u8; 160]), aseity::witnessed_commitment(&[3u8; 160])),
         ];
         let from = Point::start([1u8; 32], 4);
         let (calls, reached) = stages(2, from, &entries, 100_000);

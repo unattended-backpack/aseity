@@ -203,6 +203,63 @@ pub fn segment(domain: &Word, before: &Word, after: &Word, first: &Word, carries
     keccak256::hash(&[&domain[..], before, after, first, carries, &tag_cell(role.number()), &tag_cell(TAG_SEGMENT)].concat())
 }
 
+/// The bytes of a stream's chunk: what the inbox hashes a stream in.
+pub const CHUNK: usize = 272;
+
+/// What the inbox hashes of a stream (`Codec.flat`): its bytes zero-padded to whole chunks, then 32 bytes that
+/// start with its length.
+pub fn flat(stream: &[u8]) -> Word {
+    let padded = stream.len().div_ceil(CHUNK) * CHUNK;
+    let mut data = vec![0u8; padded + 32];
+    data[..stream.len()].copy_from_slice(stream);
+    data[padded..padded + 8].copy_from_slice(&(stream.len() as u64).to_le_bytes());
+    keccak256::hash(&data)
+}
+
+/// What the inbox commits to of a message staged whole.
+pub fn commitment(first: &[u8], second: &[u8]) -> Word {
+    Entry::Whole.commitment(&flat(first), &flat(second))
+}
+
+/// What the inbox commits to of a witnessed message: its first stream only.
+pub fn witnessed_commitment(first: &[u8]) -> Word {
+    Entry::Witnessed.commitment(&flat(first), &ZERO)
+}
+
+/// A message as a machine consumes it: its streams and its entry. A witnessed one's second stream is known to the
+/// prover only.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Posting {
+    pub first: Vec<u8>,
+    pub second: Vec<u8>,
+    pub entry: Entry,
+}
+
+impl Posting {
+    /// Posted through the vault, from `origin`, holding `value` wei.
+    pub fn queued(first: &[u8], second: &[u8], origin: Word, value: Word) -> Self {
+        Self { first: first.to_vec(), second: second.to_vec(), entry: Entry::Queued { origin, value } }
+    }
+
+    pub fn whole(first: &[u8], second: &[u8]) -> Self {
+        Self { first: first.to_vec(), second: second.to_vec(), entry: Entry::Whole }
+    }
+
+    pub fn witnessed(first: &[u8], second: &[u8]) -> Self {
+        Self { first: first.to_vec(), second: second.to_vec(), entry: Entry::Witnessed }
+    }
+
+    pub fn is_witnessed(&self) -> bool {
+        self.entry == Entry::Witnessed
+    }
+
+    /// What the inbox commits to of it.
+    pub fn commitment(&self) -> Word {
+        self.entry.commitment(&flat(&self.first), &flat(&self.second))
+    }
+}
+
+
 /// The leaf of an exit of `value` wei to `to`: `H(to, value)`.
 pub fn exit_leaf(to: &Word, value: &Word) -> Word {
     h(to, value)

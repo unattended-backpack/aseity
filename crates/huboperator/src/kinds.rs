@@ -4,7 +4,8 @@
 //! A kind is found by the name its follower gives it. Nothing crosses these traits but bytes, words, encoded nodes
 //! and string errors: a kind may later run as a process of its own.
 
-use coins::{Ledger, Posting};
+use aseity::Posting;
+use coins::Ledger;
 use hubsettle::{NodeProof, Plan, Report};
 use machine::{Machine, Message};
 use replica::Word;
