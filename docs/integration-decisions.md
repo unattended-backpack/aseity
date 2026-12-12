@@ -66,7 +66,11 @@ The extension harness the prover session left in its scratch is kept as `scripts
 
 ## The escrow (D28)
 
-The reveal race is accepted; a reveal names its escrow entry; a cancel's second stream is read whole, and a cancel of any other length refunds. The four choices D28 lists as pending are still Tim's. On `escrow` and again on `integration`: the workspace's tests, forge's, the site's, the WebAssembly check, `test-operator`, `test-gossip` (`SEAL_MS=0`), `test-shielded-operator` and `test-facts` all pass.
+The reveal race is accepted; a reveal names its escrow entry; a cancel's second stream is read whole, and a cancel of any other length refunds. The four choices D28 lists as pending are still Tim's. On `escrow`: the workspace's tests, forge's, the site's, the WebAssembly check, `test-operator`, `test-gossip` (`SEAL_MS=0`), `test-shielded-operator` and `test-facts` all pass. On `integration`: the workspace's tests (58 suites) and the end-to-end suites listed under Checks below.
+
+## Checks on `integration`
+
+(Filled in as they finish.)
 
 ## leanSPHINCS at 143 bits
 
