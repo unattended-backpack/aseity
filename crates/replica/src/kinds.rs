@@ -549,7 +549,7 @@ impl Follow for ShieldedMachine {
                 "first": clip(&taken.first), "first_len": taken.first.len(), "second_len": taken.second.len(),
                 "transaction": transaction, "outcome": did, "after": hex(&after),
                 // A commitment's or a cancel's: what a wallet replays the escrow from.
-                "escrow": shielded::Escrowed::of(&taken.first, &taken.second).filter(|_| matches!(taken.source, Source::Queued(_))).map(|e| json!({
+                "escrow_streams": shielded::Escrowed::of(&taken.first, &taken.second).filter(|_| matches!(taken.source, Source::Queued(_))).map(|e| json!({
                     "second_digest": hex(&e.second),
                     "second": (e.stream.len() == 32).then(|| hex(&e.stream)),
                 })),

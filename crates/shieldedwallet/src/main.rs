@@ -222,7 +222,7 @@ fn rebuild() -> Machine {
                 .then(|| word(&entry["first"]).unwrap_or_else(|e| fail(e)));
             let before = ledger.inbox();
             // A commitment's or a cancel's streams, for the escrow.
-            let escrow = &entry["escrow"];
+            let escrow = &entry["escrow_streams"];
             let escrow = (!escrow.is_null()).then(|| {
                 let second = word(&escrow["second_digest"]).unwrap_or_else(|e| fail(e));
                 let stream = escrow["second"].as_str().map(|_| word(&escrow["second"]).unwrap_or_else(|e| fail(e)).to_vec());
