@@ -211,6 +211,24 @@ pub fn transfer_outputs(domain: &str, first: &[u8]) -> Result<String, JsError> {
     Ok(serde_json::to_string(&ids).unwrap())
 }
 
+/// The commitment (hex) a coins machine's private message is posted under, for the reveal `first` (a deposit's first
+/// stream, [`mint_message`]): posted through the vault as a message's second stream, its first empty, with the wei
+/// the deposit holds. Nothing is hidden by it: anyone holding the reveal computes the same.
+#[wasm_bindgen(js_name = hollowCommitment)]
+pub fn hollow_commitment(first: &[u8]) -> String {
+    replica::hex(&coins::hollow_commitment(first))
+}
+
+/// The standard's private commitment (hex) of a payload under a blind, each 32 bytes of hex: `H(payload | blind |
+/// "pcs/priv")`. A Brainfuck machine's payload is `h(program_root, input_root)`, which `hubsettle private-commit`
+/// prints with the blind.
+#[wasm_bindgen(js_name = privateCommitment)]
+pub fn private_commitment(payload: &str, blind: &str) -> Result<String, JsError> {
+    let payload = replica::unhex_word(payload).map_err(fail)?;
+    let blind = replica::unhex_word(blind).map_err(fail)?;
+    Ok(replica::hex(&aseity::private_commitment(&payload, &blind)))
+}
+
 /// The calldata of `MachineVault.post(first, second)`, as hex: sent to the machine's vault.
 #[wasm_bindgen(js_name = postCalldata)]
 pub fn post_calldata(first: &[u8], second: &[u8]) -> String {
@@ -238,4 +256,18 @@ pub fn from_hex(text: &str) -> Result<Vec<u8>, JsError> {
 #[wasm_bindgen]
 pub fn selftest() -> Result<String, JsError> {
     replica::selftest().map_err(fail)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_hollow_commitment_is_the_private_commitment_of_its_reveal_under_the_zero_blind() {
+        let first = mint_message(&[7; 32], &[9; 16]).unwrap();
+        let payload = replica::hex(&coins::flat(&first));
+        let zero = replica::hex(&[0; 32]);
+        assert_eq!(hollow_commitment(&first), private_commitment(&payload, &zero).unwrap());
+        assert_eq!(hollow_commitment(&first), replica::hex(&coins::hollow_commitment(&first)));
+    }
 }

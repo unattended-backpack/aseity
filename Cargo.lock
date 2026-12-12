@@ -2811,6 +2811,7 @@ dependencies = [
 name = "replica-wasm"
 version = "0.0.0"
 dependencies = [
+ "aseity",
  "coins",
  "replica",
  "serde_json",

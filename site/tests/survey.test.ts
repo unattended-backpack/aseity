@@ -81,3 +81,15 @@ test('a Posted log', () => {
   const e = posted({ topics: ['0x', '0x' + word(5)], data, blockNumber: '0x10', transactionHash: '0xdead' });
   assert.deepEqual(e, { machine: 5, kind: null, index: 7, id: 'q7', queued: 7, source: 'queued', accumulator: '0x' + 'ab'.repeat(32), first: '0x616263', second: '0x', at: { block: 16, tx: '0xdead' }, settled: false });
 });
+
+test('a private commitment and its reveal are a pair in the survey', () => {
+  const s = sources();
+  s.state.machines = [machine(0, 'coins', '0xc0')];
+  const c = '0x' + 'cd'.repeat(32);
+  s.state.timeline = [
+    { ...message(0, 'coins', 0, 10, false), opened: true, first_len: 0, second_len: 32 },
+    { ...message(0, 'coins', 1, 11, false), source: 'reveal' as const, id: '0xr', queued: null, reveals: c },
+  ] as never;
+  const { all } = survey(s);
+  assert.deepEqual(all.map((e) => e.part), [{ role: 'commitment', state: 'opened', reveal: 1 }, { role: 'reveal', opens: 0, c }]);
+});

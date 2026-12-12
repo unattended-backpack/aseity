@@ -1,0 +1,138 @@
+<!-- Post a deposit privately, through the vault: first its commitment with the wei, then the deposit itself, handed to
+     the operator as the reveal that opens it. A coins machine hides nothing (its commitment is the deposit's digest
+     under the zero blind), so this shows the mechanism and keeps no secret. -->
+<script lang="ts" module>
+  import { Note } from '../../lib/note.svelte';
+  import type { Hex } from '../../lib/types';
+
+  /** A commitment posted from this browser, and the reveal kept to open it. */
+  interface Sealed {
+    hub: Hex;
+    machine: number;
+    c: Hex;
+    first: Hex;
+    owner: Hex;
+    wei: string;
+    /** Handed to the operator. */
+    revealed: boolean;
+  }
+
+  /** Kept in this browser's storage: a reload must not lose the reveal, or the commitment can only be paid back. */
+  const KEPT = 'hub-private';
+  class Kept {
+    list = $state.raw<Sealed[]>([]);
+    constructor() {
+      try { this.list = JSON.parse(localStorage.getItem(KEPT) || '[]'); } catch { /* none kept */ }
+    }
+    set(list: Sealed[]) {
+      this.list = list;
+      try { localStorage.setItem(KEPT, JSON.stringify(list)); } catch { /* for this visit only */ }
+    }
+  }
+  let kept_: Kept | undefined;
+  const sealed = () => (kept_ ??= new Kept());
+
+  class Draft {
+    owner = $state<string>();
+    wei = $state<number | null>(100);
+    note = new Note();
+    reveal = new Note();
+  }
+</script>
+
+<script lang="ts">
+  import { bytes, hexOf, number, short } from '../../lib/format';
+  import { hub } from '../../lib/hub.svelte';
+  import { kept } from '../../lib/kept';
+  import { link } from '../../lib/link.svelte';
+  import { canPost } from '../../lib/posting';
+  import type { Machine } from '../../lib/survey';
+  import { wallets } from '../../lib/wallets.svelte';
+  import { hollowCommitment, mintMessage } from '../../lib/wasm';
+  import NoteLine from '../../components/NoteLine.svelte';
+
+  let { machine: m }: { machine: Machine } = $props();
+
+  const draft = $derived(kept('machine ' + m.index + ' private', () => new Draft()));
+  const none = $derived(!wallets.list.length);
+  const owner = $derived(draft.owner !== undefined && wallets.of(draft.owner) ? draft.owner : wallets.list[0]?.key);
+  const store = sealed();
+  const mine = $derived(store.list.filter((s) => s.hub === hub.cfg?.hub && s.machine === m.index));
+
+  // Where each kept commitment stands in the run: found by its 32 bytes among the commitments posted.
+  const placed = $derived.by(() => {
+    const found = new Map<Hex, (typeof m.messages)[number]>();
+    for (const e of m.messages) {
+      if (e.part?.role !== 'commitment') continue;
+      const c = hub.whole(m.index, e.id)?.second;
+      if (c) found.set(c.toLowerCase(), e);
+    }
+    return found;
+  });
+
+  // The deposit's body is made first: the commitment is its digest, and the commitment's wei is what the deposit holds.
+  // The reveal is kept before the commitment is sent: a commitment mined late must still find it. One never posted
+  // stays listed, not in the run, until it is forgotten.
+  const commit = () => draft.note.post(m.index, () => {
+    const wei = Number(draft.wei);
+    if (!owner) throw new Error('make a wallet to hold the coin');
+    if (!Number.isInteger(wei) || wei < 1) throw new Error('a deposit is a whole number of wei from 1');
+    const first = mintMessage(bytes(owner), crypto.getRandomValues(new Uint8Array(16)));
+    const c = hollowCommitment(first);
+    store.set([...store.list, { hub: hub.cfg!.hub, machine: m.index, c, first: hexOf(first), owner, wei: String(wei), revealed: false }]);
+    return { first: new Uint8Array(0), second: bytes(c), value: '0x' + wei.toString(16), more: '; commitment ' + short(c) };
+  });
+
+  const reveal = (s: Sealed) =>
+    draft.reveal.hand(m.index, () => ({ first: bytes(s.first), second: new Uint8Array(0), more: ', opening ' + short(s.c) }), false, () => ({ reveal: s.c }))
+      .then(() => {
+        if (draft.reveal.kind === 'good') store.set(store.list.map((t) => (t.c === s.c ? { ...t, revealed: true } : t)));
+      });
+  const forget = (s: Sealed) => store.set(store.list.filter((t) => t.c !== s.c));
+
+  const where = (s: Sealed) => {
+    const e = placed.get(s.c.toLowerCase());
+    if (!e?.part || e.part.role !== 'commitment') return 'not in the run yet';
+    if (e.part.state === 'opened') return '#' + e.index + ', opened by #' + e.part.reveal;
+    if (e.part.state === 'unopened') return '#' + e.index + ', unopened: its wei is an exit to withdraw';
+    return '#' + e.index + ', waiting for its reveal';
+  };
+  const ready = (s: Sealed) => {
+    const e = placed.get(s.c.toLowerCase());
+    return e?.part?.role === 'commitment' && e.part.state === 'waiting';
+  };
+</script>
+
+<section>
+  <h2>Post privately</h2>
+  <p class="note">
+    A deposit in two parts. Its commitment is posted through the vault with the wei; then the deposit itself is handed
+    to the operator as the reveal that opens it, and the two settle together. Reveal straight after the commitment
+    shows below: a message or a settlement taken first leaves it unopened, and its wei is paid back as an exit. A coins
+    commitment hides nothing; anyone holding the deposit computes it.
+  </p>
+  <div class="field">
+    <label>
+      <span>A new coin for</span>
+      <select aria-label="Who the private deposit is for" disabled={none} value={owner} onchange={(e) => (draft.owner = e.currentTarget.value)}>
+        {#each wallets.list as w}<option value={w.key}>{w.name}</option>{/each}
+      </select>
+    </label>
+    <label><span>Wei</span><input type="number" min="1" step="1" aria-label="The wei the private deposit holds" disabled={none} bind:value={draft.wei} /></label>
+    <button type="button" disabled={!canPost() || draft.note.busy || none} onclick={commit}>Post the commitment</button>
+  </div>
+  <NoteLine note={draft.note} />
+  {#each mine as s (s.c)}
+    <hr class="split" />
+    <p class="fact"><b>{wallets.who(s.owner)}, {number(s.wei)} wei, {where(s)}</b><span>{s.c}</span></p>
+    <div class="row">
+      {#if !s.revealed}
+        <button type="button" class="primary" disabled={draft.reveal.busy || link.phase !== 'open' || !ready(s)} onclick={() => reveal(s)}>
+          {link.phase === 'open' ? 'Reveal to the operator' : 'Choose an operator to reveal'}
+        </button>
+      {/if}
+      <button type="button" onclick={() => forget(s)}>Forget</button>
+    </div>
+  {/each}
+  <NoteLine note={draft.reveal} />
+</section>

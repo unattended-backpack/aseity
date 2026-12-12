@@ -12,6 +12,12 @@ export interface Streams {
   value?: Hex;
 }
 
+/**
+ * What makes a handed message a reveal: the commitment `c` it opens, and its poster's node of the run that opens it,
+ * for a kind that keeps a secret. Coins keep none, and their reveal comes with no node.
+ */
+export type Opening = () => { reveal: Hex; node?: Hex };
+
 /** What a form says under itself, and whether it is at work. */
 export class Note {
   text = $state('');
@@ -47,12 +53,12 @@ export class Note {
    * settlement carries it to the chain later. A witnessed one's signature never reaches the chain; the proof answers for it. Nothing binds the operator to it:
    * posting is the path no operator can refuse.
    */
-  async hand(machine: number, make: () => Streams | Promise<Streams>, witnessed: boolean) {
+  async hand(machine: number, make: () => Streams | Promise<Streams>, witnessed: boolean, opening?: Opening) {
     if (this.busy) return;
     this.busy = true;
     try {
       const { first, second, more = '' } = await make();
-      const frame = { type: 'submit', machine, first: hexOf(first), second: hexOf(second), witnessed };
+      const frame = { type: 'submit', machine, first: hexOf(first), second: hexOf(second), witnessed, ...(opening?.()) };
       const taken = new Promise<string>((done, fail) => {
         const stop = link.hear((f) => {
           if (f.type === 'submitted' && f.machine === machine) (stop(), done(String(f.id)));
@@ -62,6 +68,11 @@ export class Note {
       });
       if (!link.say(frame)) throw new Error('no operator is connected');
       await taken;
+      if (frame.reveal) {
+        this.say('Reveal handed to the operator' + more + '. It settles with the commitment it opens, at the next settlement asked for.', 'good');
+        this.busy = false;
+        return;
+      }
       this.say('Handed to the operator' + (witnessed ? ', witnessed: its ' + number(second.length) + '-byte signature stays off the chain' : '') + more
         + '. It settles with the next settlement asked for.', 'good');
     } catch (error) {
