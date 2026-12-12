@@ -4,6 +4,7 @@ import { core } from '../lib/core'
 import { fromHex, toHex } from '../lib/hex'
 import { create as createKeystore, open as openKeystore } from '../lib/keystore'
 import type { Answer, Answers, CoreStatus, Request } from '../lib/messages'
+import { panelOpen, panelOpened } from '../background/panel'
 import * as provider from '../background/provider'
 import * as vault from '../background/vault'
 
@@ -146,17 +147,6 @@ const testHooks = {
 // The side panel: the toolbar button opens and closes it
 // ---------------------------------------------------------------------------
 
-/** The windows whose side panel shows Ark, by the panels' own ports. */
-const panels = new Set<number>()
-
-function panelOpened(port: ReturnType<typeof browser.runtime.connect>): void {
-  let windowId: number | undefined
-  port.onMessage.addListener((message: { windowId?: unknown }) => {
-    if (typeof message?.windowId === 'number') panels.add((windowId = message.windowId))
-  })
-  port.onDisconnect.addListener(() => windowId !== undefined && panels.delete(windowId))
-}
-
 /**
  * The toolbar button toggles the panel in its window. Each call is made in the
  * click's own turn, as both browsers require of what opens a panel. A Chrome
@@ -174,7 +164,7 @@ function togglePanel(): void {
     }
     browser.action.onClicked.addListener((tab) => {
       const windowId = tab.windowId
-      if (panels.has(windowId)) void side.close!({ windowId }).catch(() => panels.delete(windowId))
+      if (panelOpen(windowId)) void side.close!({ windowId }).catch(() => undefined)
       else void side.open({ windowId })
     })
   } else {

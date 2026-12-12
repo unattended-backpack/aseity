@@ -1,6 +1,7 @@
 import { browser } from '#imports'
 import '../../styles/ark.css'
 import { ask } from '../../lib/ask'
+import { showApproval } from '../../lib/approval-view'
 import { CHAINS, chainName, explorerTx } from '../../lib/chains'
 import { fact, h, short } from '../../lib/dom'
 import { create, open } from '../../lib/keystore'
@@ -50,6 +51,24 @@ let state: State | undefined
 let view: View = { name: 'home' }
 let note: { text: string; bad: boolean } | undefined
 let busy = ''
+/** A page's request shown in place of the views: in the side panel, which takes it over from the approval window. */
+let answering: string | null = null
+
+/** Shows a page's request in place of the views until it is answered, or answered elsewhere. */
+export function takeOver(id: string): void {
+  answering = id
+  void showApproval(app, id, () => answered(id))
+}
+
+/** Whether a page's request is shown in place of the views. */
+export const answeringNow = (): boolean => answering !== null
+
+/** The request `id` is answered: the views come back. */
+export function answered(id: string): void {
+  if (answering !== id) return
+  answering = null
+  render()
+}
 
 function go(next: View): void {
   view = next
@@ -96,6 +115,7 @@ const copy = (text: string, label = text): HTMLElement =>
   )
 
 function render(): void {
+  if (answering) return
   lockButton.hidden = state?.stage !== 'unlocked'
   if (!state) return app.replaceChildren(h('section', {}, h('p', { class: 'soft' }, 'Loading …')))
   if (busy) return app.replaceChildren(h('section', {}, h('p', { class: 'busy' }, busy)), noteLine())

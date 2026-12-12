@@ -10,6 +10,7 @@ import { core } from '../lib/core'
 import { fromHex } from '../lib/hex'
 import type { Call, Line } from '../lib/types'
 import { ether } from '../lib/units'
+import { panelIn } from './panel'
 import * as shielded from './shielded'
 import * as vault from './vault'
 import { readLocal, writeLocal } from './storage'
@@ -67,7 +68,7 @@ export function broadcast(event: string, value: unknown, origin?: string): void 
 export type { Approval } from '../lib/messages'
 import type { Approval } from '../lib/messages'
 
-const approvals = new Map<string, { approval: Approval; resolve: (approved: boolean) => void; windowId?: number }>()
+const approvals = new Map<string, { approval: Approval; resolve: (approved: boolean) => void; windowId?: number; panel?: Port }>()
 
 export const pendingApprovals = (): Approval[] => [...approvals.values()].map((a) => a.approval)
 
@@ -80,19 +81,55 @@ export function decide(id: string, approved: boolean): void {
   approvals.delete(id)
   pending.resolve(approved)
   if (pending.windowId !== undefined) void browser.windows.remove(pending.windowId).catch(() => undefined)
+  if (pending.panel) {
+    try {
+      pending.panel.postMessage({ ark: 'answered', id })
+    } catch {
+      // The panel closed.
+    }
+  }
 }
 
 browser.windows?.onRemoved.addListener((windowId) => {
   for (const [id, pending] of approvals) if (pending.windowId === windowId) decide(id, false)
 })
 
-/** Asks the holder, in Ark's own window. A window closed without an answer declines. */
+/**
+ * The side panel showing Ark in a window that holds one of the origin's pages: the request is shown there, in place
+ * of an approval window.
+ */
+function panelFor(origin: string): Port | undefined {
+  for (const [port, portOrigin] of ports) {
+    const windowId = port.sender?.tab?.windowId
+    if (portOrigin === origin && windowId !== undefined) {
+      const panel = panelIn(windowId)
+      if (panel) return panel
+    }
+  }
+  return undefined
+}
+
+/**
+ * Asks the holder: in the side panel, if one shows Ark in the page's window, else in Ark's own window. A window, or
+ * a panel, closed without an answer declines.
+ */
 async function ask(approval: Omit<Approval, 'id'>): Promise<boolean> {
   if ([...approvals.values()].filter((a) => a.approval.origin === approval.origin).length >= 4) {
     throw new RpcError(-32002, 'This page already has requests waiting for the holder.')
   }
   const id = crypto.randomUUID()
   const answer = new Promise<boolean>((resolve) => approvals.set(id, { approval: { ...approval, id }, resolve }))
+  const panel = panelFor(approval.origin)
+  if (panel) {
+    try {
+      panel.postMessage({ ark: 'approval', id })
+      approvals.get(id)!.panel = panel
+      panel.onDisconnect.addListener(() => decide(id, false))
+      return answer
+    } catch {
+      // The panel closed as it was asked: a window, then.
+    }
+  }
   try {
     const opened = await browser.windows.create({
       url: browser.runtime.getURL(`/approval.html?id=${id}`),
