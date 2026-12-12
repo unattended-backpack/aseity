@@ -210,20 +210,19 @@ def bf_segment(out, led, nled, dom_0, dom_1):
 
 
 # A first segment's leaf takes the message: off the chain, a witnessed entry of the residue; through the vault, the
-# queued commitment it opens (whose wei Brainfuck refunds, as it refunds every deposit) and the reveal of the
-# residue, in one micro-step. `res` gets the claim's first word, the first digest or its hash with the commitment,
-# and the residue's root.
+# reveal of the residue, which claims the escrow's entry of the commitment (whose wei Brainfuck refunds, as it
+# refunds every deposit), in one micro-step. `res` gets the claim's first word, the first digest or its hash with
+# the commitment, and the residue's root.
 def bf_segment_take(led, nled, res, opens):
     m0 = HeapBuf(AS_CELLS)
-    m1 = HeapBuf(AS_CELLS)
     tab = bf_tables()
     f0, f1, r0, r1 = bf_load(tab, tab * GEN ** (2 * BF_BYTES), 1)
     if opens == 1:
         c = StackBuf(2)
         hint_witness(c, "bf_open_c")
-        o0, o1, v0, v1, paid = as_open(led, m0, c[0], c[1])
-        made = as_exit(m0, m1, paid, o0, o1, v0, v1)
-        as_take_reveal(m1, nled, f0, f1, c[0], c[1])
+        o0, o1, v0, v1 = as_reveal(led, m0, f0, f1, c[0], c[1])
+        paid = 1 + as_zero(v0) * as_zero(v1)
+        made = as_exit(m0, nled, paid, o0, o1, v0, v1)
         fw = StackBuf(2)
         keccak([f0, f1], [c[0], c[1]], fw)
         res[GEN ** 0] = fw[0]

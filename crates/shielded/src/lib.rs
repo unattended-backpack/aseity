@@ -424,6 +424,8 @@ pub enum Refusal {
     Exit,
     /// The commitment it opens holds more wei than a note's value can.
     Deposit,
+    /// A reveal of a commitment the escrow holds no entry of.
+    NoEntry,
 }
 
 /// What a message that is not witnessed did.
@@ -437,19 +439,9 @@ pub enum Taken {
     Passed,
 }
 
-/// A private commitment posted through the vault: the account that posted it, the wei it holds, and `c`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Commitment {
-    pub origin: Word,
-    pub value: Word,
-    pub c: Word,
-}
-
-impl Commitment {
-    /// The wei it holds as a note's value: none if it is too much for one, and then no transaction opens it.
-    pub fn deposit(&self) -> Option<u128> {
-        (self.value[..16] == [0; 16]).then(|| u128::from_be_bytes(self.value[16..].try_into().unwrap()))
-    }
+/// Wei as a note's value: none if it is too much for one.
+pub fn note_value(value: &Word) -> Option<u128> {
+    (value[..16] == [0; 16]).then(|| u128::from_be_bytes(value[16..].try_into().unwrap()))
 }
 
 /// The machine's state.
@@ -573,19 +565,24 @@ impl Ledger {
         Ok(())
     }
 
-    /// Consume a private commitment posted through the vault and the reveal that opens it, a transaction's message,
-    /// together: the commitment's wei is held, as a deposit's is, and the transaction applies. Changes nothing if the
-    /// transaction is refused or the wei is too much for a note; then the reveal is one no leaf consumes, and the
-    /// commitment is taken alone and refunded.
-    pub fn open(&mut self, commitment: &Commitment, published: &Published, hints: &mut Hints) -> Result<(), Refusal> {
-        let deposit = commitment.deposit().ok_or(Refusal::Deposit)?;
-        let held = aseity::add(&self.standard.held, &aseity::number(deposit));
+    /// The wei the escrow's entry under the private commitment `c` would bring a transaction in, if it holds one.
+    pub fn escrowed(&self, c: &Word) -> Option<Word> {
+        let index = self.standard.escrow.find(c)?;
+        self.standard.escrow.entries[index as usize].map(|(_, _, value)| value)
+    }
+
+    /// Consume the reveal of the private commitment `c`, a transaction's message: it claims the escrow's entry, whose
+    /// wei the purse already holds, and goes into the transaction's balance, and the transaction applies. The wei it
+    /// brings in. Changes nothing if the escrow holds no such entry, if the wei is too much for a note, or if the
+    /// transaction is refused; then the reveal is one no leaf consumes, and the entry waits for another, or a cancel.
+    pub fn open(&mut self, c: &Word, published: &Published, hints: &mut Hints) -> Result<u128, Refusal> {
+        let value = self.escrowed(c).ok_or(Refusal::NoEntry)?;
+        let deposit = note_value(&value).ok_or(Refusal::Deposit)?;
+        let held = self.standard.held;
         self.check_holding(published, &held)?;
-        let queued = Entry::Queued { origin: commitment.origin, value: commitment.value };
-        self.standard.take(&queued, &coins::flat(b""), &coins::flat(&commitment.c), hints);
-        self.standard.take(&Entry::Reveal { c: commitment.c }, &coins::flat(&published.message()), &ZERO, hints);
+        self.standard.reveal(&coins::flat(&published.message()), c, hints).expect("the escrow holds the entry");
         self.publish(published, hints);
-        Ok(())
+        Ok(deposit)
     }
 
     /// What a transaction that applies publishes: its nullifiers, its notes and what it pays out.
@@ -605,17 +602,31 @@ impl Ledger {
 
     /// [`Ledger::take`], telling `hints` what the standard's guest functions are told.
     pub fn take_hinted(&mut self, domain: &Word, entry: Entry, first: &[u8], second: &[u8], hints: &mut Hints) -> Taken {
-        let commitment = entry.commitment(&coins::flat(first), &coins::flat(second));
         let inner = (first.len() == DEPOSIT_BYTES).then(|| first.try_into().unwrap());
-        self.take_known(domain, entry, &commitment, inner, hints)
+        self.take_known(domain, entry, &coins::flat(first), &coins::flat(second), second, inner, hints)
     }
 
-    /// [`Ledger::take`] of a message known by its commitment, and by its first stream only if that is 32 bytes (an
-    /// inner commitment): what a reader of a run whose long streams are cut short replays.
-    pub fn take_known(&mut self, domain: &Word, entry: Entry, commitment: &Word, inner: Option<&Word>, hints: &mut Hints) -> Taken {
+    /// [`Ledger::take`] of a message known by its streams' digests, by its second stream only if it is short (a
+    /// cancel's), and by its first only if that is 32 bytes (an inner commitment): what a reader of a run whose long
+    /// streams are cut short replays. A commitment's wei goes into the escrow, and a cancel cancels.
+    #[allow(clippy::too_many_arguments)]
+    pub fn take_known(
+        &mut self,
+        domain: &Word,
+        entry: Entry,
+        first: &Word,
+        second: &Word,
+        second_stream: &[u8],
+        inner: Option<&Word>,
+        hints: &mut Hints,
+    ) -> Taken {
         assert!(entry != Entry::Witnessed, "a witnessed message is applied");
         let accumulator = self.standard.inbox;
-        let taken = self.standard.take_committed(&entry, commitment, hints);
+        let taken = self.standard.take(&entry, first, second, hints);
+        if taken.entry == 0 && (*first == coins::flat(b"") || *first == coins::flat(aseity::CANCEL)) {
+            self.standard.wei(first, second, second_stream, &taken, false, hints);
+            return Taken::Passed;
+        }
         if !taken.paid {
             return Taken::Passed;
         }

@@ -59,12 +59,10 @@ pub struct Run {
     pub opens: Option<Word>,
 }
 
-/// A private message posted through the vault: the account that posted its commitment, the wei it holds, and the
-/// blind the commitment hides the program and the input under.
+/// A private message posted through the vault: the blind its commitment hides the program and the input under. The
+/// commitment's wei waits in the escrow, which the reveal claims.
 #[derive(Clone, Copy, Debug)]
 pub struct Opening {
-    pub origin: Word,
-    pub value: Word,
     pub blind: Word,
 }
 
@@ -84,6 +82,8 @@ pub enum Refused {
     NotIdle,
     /// The run leaves the tape's last cell not zero: no residue holds it.
     Unheld,
+    /// Through the vault: the escrow holds no entry under the commitment.
+    NoEntry,
 }
 
 impl From<TooLong> for Refused {
@@ -232,12 +232,11 @@ impl Machine {
                 streams.push(named("bf_block", blocks));
                 let mut hints = aseity::Hints::default();
                 match (opens, opening) {
-                    (Some(c), Some(opening)) => {
+                    (Some(c), Some(_)) => {
                         streams.push(named("bf_open_c", vec![cells(&[c])]));
-                        let queued = aseity::Entry::Queued { origin: opening.origin, value: opening.value };
-                        let taken = ledger.take(&queued, &flat(b""), &flat(&c), &mut hints);
-                        ledger.exit(taken.paid, &taken.origin, &taken.value, &mut hints);
-                        ledger.take(&aseity::Entry::Reveal { c }, &first, &aseity::ZERO, &mut hints);
+                        // The reveal claims the escrow's entry, whose wei Brainfuck pays back as it does every deposit.
+                        let (origin, value) = ledger.reveal(&first, &c, &mut hints).ok_or(Refused::NoEntry)?;
+                        ledger.exit(value != aseity::ZERO, &origin, &value, &mut hints);
                     }
                     _ => {
                         ledger.take(&aseity::Entry::Witnessed, &first, &aseity::WITNESSED, &mut hints);
@@ -266,13 +265,11 @@ impl Machine {
             });
             before_word = after_word;
         }
-        // The chain's view of the same message: its residue, taken in one micro-step; through the vault, with the
-        // commitment it opens.
+        // The chain's view of the same message: its residue, taken in one micro-step; through the vault, the reveal of
+        // the commitment, which claims the escrow's entry.
         match (opens, opening) {
-            (Some(c), Some(opening)) => {
+            (Some(c), Some(_)) => {
                 self.pending.push_front(Message { entry: aseity::Entry::Reveal { c }, ..Message::new(&residue, &c)? });
-                let queued = Message::queued(b"", &c, opening.origin, opening.value)?;
-                self.pending.push_front(Message { opened: true, ..queued });
             }
             _ => self.pending.push_front(Message { entry: aseity::Entry::Witnessed, ..Message::new(&residue, b"")? }),
         }

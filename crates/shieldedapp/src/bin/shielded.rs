@@ -371,8 +371,8 @@ fn show_chain() {
             (Message::Queued { value, .. }, Ok(())) => {
                 println!("{i:>3}  deposit of {} wei  verified in {elapsed:.0} ms", replica_wei(value))
             }
-            (Message::Opened { commitment, .. }, Ok(())) => {
-                println!("{i:>3}  opened: a transaction through the vault, {} wei in  verified in {elapsed:.0} ms", replica_wei(&commitment.value))
+            (Message::Revealed { c, .. }, Ok(())) => {
+                println!("{i:>3}  revealed: a transaction through the vault, claiming {}  verified in {elapsed:.0} ms", short(c))
             }
             (_, Err(e)) => println!("{i:>3}  REFUSED: {e}"),
         }

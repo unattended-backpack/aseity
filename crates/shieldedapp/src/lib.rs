@@ -278,9 +278,9 @@ pub enum Message {
     Whole { first: Vec<u8>, second: Vec<u8> },
     /// A message posted through the machine's vault from `origin`, bringing `value` wei.
     Queued { first: Vec<u8>, second: Vec<u8>, origin: Word, value: Word },
-    /// A private commitment posted through the vault and the reveal that opens it, a transaction's message: the two
-    /// are consumed together.
-    Opened { commitment: shielded::Commitment, published: Published },
+    /// The reveal of a private commitment posted through the vault, a transaction's message: it claims the escrow's
+    /// entry under `c`, whose wei goes into the transaction's balance.
+    Revealed { c: Word, published: Published },
 }
 
 impl Message {
@@ -290,7 +290,7 @@ impl Message {
             Message::Witnessed(_) => Entry::Witnessed,
             Message::Whole { .. } => Entry::Whole,
             Message::Queued { origin, value, .. } => Entry::Queued { origin: *origin, value: *value },
-            Message::Opened { commitment, .. } => Entry::Reveal { c: commitment.c },
+            Message::Revealed { c, .. } => Entry::Reveal { c: *c },
         }
     }
 
@@ -298,8 +298,7 @@ impl Message {
     pub fn commitment(&self) -> Word {
         match self {
             Message::Witnessed(published) => published.commitment(),
-            // The reveal's: the last the inbox takes of the two.
-            Message::Opened { published, .. } => self.entry().commitment(&coins::flat(&published.message()), &[0; 32]),
+            Message::Revealed { published, .. } => self.entry().commitment(&coins::flat(&published.message()), &[0; 32]),
             Message::Whole { first, second } | Message::Queued { first, second, .. } => {
                 self.entry().commitment(&coins::flat(first), &coins::flat(second))
             }
@@ -314,10 +313,9 @@ impl Message {
                 ledger.apply(published)?;
                 Ok(Some(published.claim(domain)))
             }
-            Message::Opened { commitment, published } => {
-                ledger.open(commitment, published, &mut aseity::Hints::default())?;
-                let deposit = commitment.deposit().ok_or(Refusal::Deposit)?;
-                Ok(Some(published.opened_claim(domain, &commitment.c, deposit)))
+            Message::Revealed { c, published } => {
+                let deposit = ledger.open(c, published, &mut aseity::Hints::default())?;
+                Ok(Some(published.opened_claim(domain, c, deposit)))
             }
             Message::Whole { first, second } | Message::Queued { first, second, .. } => {
                 ledger.take(domain, self.entry(), first, second);
@@ -358,7 +356,7 @@ pub fn leaf_streams(ledger: &Ledger, message: &Message) -> Streams {
     h.push("as_ledger", ledger.standard.cells().into_iter().map(|e| F128::new(e.c0, e.c1)).collect());
     let mut standard = ledger.standard.clone();
     let mut told = aseity::Hints::default();
-    h.push("sh_opens", vec![number(matches!(message, Message::Opened { .. }) as u64)]);
+    h.push("sh_opens", vec![number(matches!(message, Message::Revealed { .. }) as u64)]);
     match message {
         Message::Whole { first, second } | Message::Queued { first, second, .. } => {
             h.stream(first);
@@ -369,16 +367,14 @@ pub fn leaf_streams(ledger: &Ledger, message: &Message) -> Streams {
                 h.push("sh_cm_path", path_cells(&ledger.commitments.path(ledger.count as u32)));
                 h.push("sh_hist_append", path_cells(&ledger.history.path((ledger.count / 2 + 1) as u32)));
             } else {
-                standard.exit(taken.paid, &taken.origin, &taken.value, &mut told);
+                standard.wei(&coins::flat(first), &coins::flat(second), second, &taken, taken.paid, &mut told);
             }
         }
-        Message::Opened { commitment, published } => {
+        Message::Revealed { c, published } => {
             let bytes = published.message();
             h.stream(&bytes);
-            h.push("sh_open_c", word_cells(&commitment.c).to_vec());
-            let queued = Entry::Queued { origin: commitment.origin, value: commitment.value };
-            standard.take(&queued, &coins::flat(b""), &coins::flat(&commitment.c), &mut told);
-            standard.take(&Entry::Reveal { c: commitment.c }, &coins::flat(&bytes), &[0; 32], &mut told);
+            h.push("sh_open_c", word_cells(c).to_vec());
+            standard.reveal(&coins::flat(&bytes), c, &mut told);
             apply_hints(ledger, published, &mut h);
             standard.exit(published.value != 0, &published.to, &aseity::number(published.value), &mut told);
         }

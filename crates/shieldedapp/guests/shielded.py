@@ -28,8 +28,11 @@
 # - A queued message that brings wei, whose first stream is 32 bytes, whose value is below 2^128 and for which the
 #   trees have room, is a deposit: the note of that inner commitment, of that value, with the rho of the domain and
 #   the inbox's accumulator before it, takes the next two slots (the second left empty), and the history the new
-#   root. Any other message that brings wei is paid back to its account. Nothing here is asserted of what the
+#   root. A commitment (its first stream empty) puts its wei in the standard's escrow, and a cancel cancels
+#   (`as_wei`). Any other message that brings wei is paid back to its account. Nothing here is asserted of what the
 #   poster chose, so no message posted on L1 stops the machine.
+# - A reveal is a transaction's published data too: it claims the escrow's entry of its commitment, whose wei goes
+#   into the transaction's balance, and applies as a witnessed message does.
 # - Any other message changes nothing but the inbox.
 #
 # The commitment tree, the nullifier tree and the history are each of depth SH_DEPTH. Every transaction and every
@@ -530,16 +533,15 @@ def app_leaf(out, led, dom_0, dom_1):
     opens = hint_witness("sh_opens")
     assert opens * opens == opens
     if opens == 1:
-        # A private commitment posted through the vault and the transaction that opens it, its reveal, in one
-        # leaf: the commitment's wei is held, as a deposit's is, and goes into the transaction's balance.
+        # The reveal of a private commitment posted through the vault, a transaction's message: it claims the
+        # escrow's entry, whose wei the purse holds already, and that wei goes into the transaction's balance.
         c = StackBuf(2)
         hint_witness(c, "sh_open_c")
-        o0, o1, v0, v1, paid = as_open(led, held, c[0], c[1])
+        o0, o1, v0, v1 = as_reveal(led, held, f0, f1, c[0], c[1])
         assert v0 == 0
         assert chunks == GEN ** SH_MESSAGE_CHUNKS
         assert word == const(SH_MESSAGE_BYTES)
-        as_take_reveal(held, mid, f0, f1, c[0], c[1])
-        sh_apply(cfg, res, data, mid, nxt)
+        sh_apply(cfg, res, data, held, nxt)
         out[GEN ** 4] = 1
         sh_opened_claim(dom_0, dom_1, f0, f1, c[0], c[1], v1, out * GEN ** 5)
     else:
@@ -565,8 +567,9 @@ def app_leaf(out, led, dom_0, dom_1):
             else:
                 for k in unroll(0, SH_CFG):
                     res[GEN ** k] = cfg[GEN ** k]
-                # Wei that makes no note goes back to its account; with none, nothing is paid.
-                made = as_exit(mid, nxt, paid, o0, o1, v0, v1)
+                # A commitment's wei goes into the escrow, and a cancel cancels; any other wei that makes no note goes
+                # back to its account, and with none, nothing is paid.
+                special = as_wei(mid, nxt, f0, f1, second[0], second[1], e, o0, o1, v0, v1, paid, paid)
     sh_hash(res, out * GEN ** 2)
     # A message is one proof: no leaf ends partway through one.
     out[GEN ** 7] = 0

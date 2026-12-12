@@ -274,6 +274,8 @@ pub enum Outcome {
     Sent { spent: Vec<Id>, paid: Option<Id>, change: Option<Id> },
     /// Coins were spent, the amount left as exit `exit`, and the owner's change was made with this id.
     Withdrawn { spent: Vec<Id>, change: Option<Id>, exit: u64 },
+    /// A commitment or a cancel: the standard's escrow took its wei, or cancelled (`aseity::Ledger::wei`).
+    Escrow(aseity::Wei),
     Nothing(Why),
 }
 
@@ -503,27 +505,24 @@ impl Ledger {
         }
     }
 
-    /// Consume a private commitment posted through the vault from `origin`, holding `value` wei, and the reveal
-    /// `first` that opens it, together: the reveal is the message, and the commitment's wei is what it holds. A
-    /// coins machine keeps no secret in its private run: its commitment is [`hollow_commitment`], which anyone
-    /// holding the reveal checks, with no proof. `None` if `c` is not the reveal's: then no leaf consumes the reveal,
-    /// and the commitment is taken alone and refunded.
-    pub fn open(&mut self, origin: &Word, value: &Word, c: &Word, first: &[u8]) -> Option<Outcome> {
+    /// Consume the reveal `first` of the private commitment `c`: it claims the escrow's entry under `c`, and the
+    /// entry's wei is what the reveal holds. A coins machine keeps no secret in its private run: its commitment is
+    /// [`hollow_commitment`], which anyone holding the reveal checks, with no proof. `None`, and nothing done, if `c`
+    /// is not the reveal's or the escrow holds no entry under it: then no leaf consumes the reveal.
+    pub fn reveal(&mut self, c: &Word, first: &[u8]) -> Option<Outcome> {
         if *c != hollow_commitment(first) {
             return None;
         }
-        let queued = Entry::Queued { origin: *origin, value: *value };
-        let taken = self.standard.take(&queued, &flat(b""), &flat(c), &mut Hints::default());
-        self.standard.take(&Entry::Reveal { c: *c }, &flat(first), &ZERO, &mut Hints::default());
-        if !taken.paid {
+        let (origin, value) = self.standard.reveal(&flat(first), c, &mut Hints::default())?;
+        if value == ZERO {
             return Some(Outcome::Nothing(Why::Unpaid));
         }
-        let why = match self.deposit(first, &taken.value) {
+        let why = match self.deposit(first, &value) {
             Ok(id) => return Some(Outcome::Deposited { id }),
             Err(why) => why,
         };
         let exit = self.standard.outbox.exits();
-        if self.standard.exit(true, &taken.origin, &taken.value, &mut Hints::default()) {
+        if self.standard.exit(true, &origin, &value, &mut Hints::default()) {
             return Some(Outcome::Refunded { why, exit });
         }
         Some(Outcome::Nothing(Why::Full))
@@ -533,6 +532,9 @@ impl Ledger {
     pub fn consume(&mut self, domain: &Word, first: &[u8], second: &[u8], entry: Entry) -> Outcome {
         assert!(entry != Entry::Witnessed, "a witnessed message is consumed by `consume_witnessed`");
         let taken = self.standard.take(&entry, &flat(first), &flat(second), &mut Hints::default());
+        if taken.entry == 0 && (first.is_empty() || first == aseity::CANCEL) {
+            return Outcome::Escrow(self.standard.wei(&flat(first), &flat(second), second, &taken, false, &mut Hints::default()));
+        }
         if taken.paid {
             let why = match self.deposit(first, &taken.value) {
                 Ok(id) => return Outcome::Deposited { id },

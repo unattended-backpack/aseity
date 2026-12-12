@@ -19,7 +19,9 @@ def bf_take(cfg, nxt, led, nled):
     mid = HeapBuf(AS_CELLS)
     e, o0, o1, v0, v1, paid = as_take(led, mid, pd0, pd1, id0, id1)
     assert e != GEN ** 2
-    as_exit(mid, nled, paid, o0, o1, v0, v1)
+    # A commitment's wei goes into the escrow and a cancel cancels (their programs do nothing); any other message's
+    # goes back to its account.
+    special = as_wei(mid, nled, pd0, pd1, id0, id1, e, o0, o1, v0, v1, paid, paid)
     for k in unroll(BF_TAPE, BF_PROGRAM):
         nxt[GEN ** k] = cfg[GEN ** k]
     nxt[GEN ** BF_PROGRAM] = pr0

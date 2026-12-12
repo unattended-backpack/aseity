@@ -147,17 +147,17 @@ fn verify(hints: &mut Hints, owner: &Key, digest: &[u8; 32], stream: &[u8]) -> b
 }
 
 /// The leaf's `cs_message`, on the machine itself.
-/// A private commitment posted through the vault, `queued`, and the reveal that opens it, consumed together.
-fn opened(hints: &mut Hints, ledger: &mut Ledger, queued: &Posting, reveal: &Posting) {
-    let Entry::Reveal { c } = reveal.entry else { panic!("an opened commitment is followed by its reveal") };
+/// The reveal of a private commitment posted through the vault: it claims the escrow's entry, whose wei it holds.
+fn revealed(hints: &mut Hints, ledger: &mut Ledger, reveal: &Posting) {
+    let Entry::Reveal { c } = reveal.entry else { panic!("a reveal") };
     let first = reveal.first.as_slice();
     stream(hints, first);
     stream(hints, &[]);
     hints.push("cs_opens", vec![E::new(1, 0)]);
     hints.push("cs_open_c", cells(&c));
-    let taken = ledger.standard.take(&queued.entry, &flat(b""), &flat(&c), hints);
-    ledger.standard.take(&reveal.entry, &flat(first), &ZERO, hints);
-    if taken.paid {
+    let (origin, value) = ledger.standard.reveal(&flat(first), &c, hints).expect("the escrow holds the entry");
+    if value != ZERO {
+        let taken = aseity::Taken { entry: 0, origin, value, paid: true };
         deposit_or_refund(hints, ledger, first, &taken);
     }
 }
@@ -188,7 +188,10 @@ fn message(hints: &mut Hints, ledger: &mut Ledger, domain: &Word, posting: &Post
     hints.push("cs_opens", vec![E::new(0, 0)]);
     let taken = ledger.standard.take(&posting.entry, &flat(first), &flat(second), hints);
     let full = first.len() == BODY_BYTES && second.len() == SIGNATURE_BYTES;
-    if taken.paid {
+    if taken.entry == 0 && (first.is_empty() || first == aseity::CANCEL) {
+        // A commitment, or a cancel: the standard's escrow rules on its wei.
+        ledger.standard.wei(&flat(first), &flat(second), second, &taken, false, hints);
+    } else if taken.paid {
         deposit_or_refund(hints, ledger, first, &taken);
     } else if full {
         // Everything is computed on a copy: it is the machine's only if every check passes.
@@ -232,21 +235,14 @@ pub fn leaf_of(ledger: &mut Ledger, domain: &Word, postings: &[Posting]) -> Leaf
     assert!(messages.len() <= MAX_MESSAGES);
     let mut hints = Hints::default();
     hints.push("as_ledger", ledger.standard.cells());
-    // A commitment the reveal after it opens is one message with it.
-    hints.push("cs_messages", vec![power(messages.iter().filter(|p| !p.opened).count() as u64)]);
+    hints.push("cs_messages", vec![power(messages.len() as u64)]);
     hints.push("cs_config", cells(&ledger.tree.root()));
     let before = ledger.configuration();
     let mut reference = ledger.clone();
-    let mut pending: Option<&Posting> = None;
     for posting in messages {
-        if posting.opened {
-            pending = Some(posting);
-            continue;
-        }
-        if let Some(queued) = pending.take() {
-            opened(&mut hints, ledger, queued, posting);
-            let (Entry::Queued { origin, value }, Entry::Reveal { c }) = (queued.entry, posting.entry) else { unreachable!() };
-            reference.open(&origin, &value, &c, &posting.first).expect("a reveal the machine may consume");
+        if let Entry::Reveal { c } = posting.entry {
+            revealed(&mut hints, ledger, posting);
+            reference.reveal(&c, &posting.first).expect("a reveal the machine may consume");
             assert_eq!(ledger.configuration(), reference.configuration(), "the leaf's way and the reference's agree");
             continue;
         }

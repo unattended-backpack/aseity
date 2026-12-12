@@ -266,22 +266,20 @@ pub struct Posting {
     pub first: Vec<u8>,
     pub second: Vec<u8>,
     pub entry: Entry,
-    /// A queued private commitment that the reveal after it opens: the two are taken together, in one leaf.
-    pub opened: bool,
 }
 
 impl Posting {
     /// Posted through the vault, from `origin`, holding `value` wei.
     pub fn queued(first: &[u8], second: &[u8], origin: Word, value: Word) -> Self {
-        Self { first: first.to_vec(), second: second.to_vec(), entry: Entry::Queued { origin, value }, opened: false }
+        Self { first: first.to_vec(), second: second.to_vec(), entry: Entry::Queued { origin, value } }
     }
 
     pub fn whole(first: &[u8], second: &[u8]) -> Self {
-        Self { first: first.to_vec(), second: second.to_vec(), entry: Entry::Whole, opened: false }
+        Self { first: first.to_vec(), second: second.to_vec(), entry: Entry::Whole }
     }
 
     pub fn witnessed(first: &[u8], second: &[u8]) -> Self {
-        Self { first: first.to_vec(), second: second.to_vec(), entry: Entry::Witnessed, opened: false }
+        Self { first: first.to_vec(), second: second.to_vec(), entry: Entry::Witnessed }
     }
 
     pub fn is_witnessed(&self) -> bool {

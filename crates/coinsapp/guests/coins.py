@@ -355,7 +355,6 @@ def cs_stream():
 
 # One message: from the row at `cfg` to the one at `nxt`.
 def cs_message(cfg, nxt, dom_0, dom_1, byte_bits):
-    held = HeapBuf(AS_CELLS)
     f0, f1, body, chunks1, len1 = cs_stream()
     g0, g1, sig, chunks2, len2 = cs_stream()
     led = cfg * GEN ** CS_CELLS
@@ -371,16 +370,17 @@ def cs_message(cfg, nxt, dom_0, dom_1, byte_bits):
     opens = hint_witness("cs_opens")
     assert opens * opens == opens
     if opens == 1:
-        # A private commitment posted through the vault and the reveal that opens it, the first stream: a coins
-        # machine hides nothing in it, and the commitment is the reveal's digest under the zero blind, checked here.
+        # The reveal of a private commitment posted through the vault, the first stream: a coins machine hides
+        # nothing in it, and the commitment is the reveal's digest under the zero blind, checked here. It claims the
+        # escrow's entry.
         c = StackBuf(2)
         hint_witness(c, "cs_open_c")
         k0, k1 = as_commit(f0, f1, 0, 0)
         assert k0 == c[0]
         assert k1 == c[1]
-        o0, o1, v0, v1, paid = as_open(led, held, c[0], c[1])
-        as_take_reveal(held, mid, f0, f1, c[0], c[1])
-        # The commitment's wei makes the reveal's deposit, or goes back to its account.
+        o0, o1, v0, v1 = as_reveal(led, mid, f0, f1, c[0], c[1])
+        paid = 1 + as_zero(v0) * as_zero(v1)
+        # The entry's wei makes the reveal's deposit, or goes back to its account.
         if paid == 1:
             if short == 1:
                 d0, d1, made = cs_deposit(r0, r1, body, v0, v1)
@@ -404,7 +404,13 @@ def cs_message(cfg, nxt, dom_0, dom_1, byte_bits):
         witnessed = cs_zk(e + GEN ** 2)
         # Only a transfer or a withdrawal is witnessed.
         assert witnessed * full == witnessed
-        if paid == 1:
+        special = as_special(f0, f1, e)
+        if special == 1:
+            # A commitment, or a cancel: the standard's escrow rules on its wei, and the coins are as they were.
+            out[0] = r0
+            out[1] = r1
+            ruled = as_wei(mid, after, f0, f1, g0, g1, e, o0, o1, v0, v1, paid, 0)
+        elif paid == 1:
             # Wei makes a deposit's coin, or goes back to its account.
             if short == 1:
                 d0, d1, made = cs_deposit(r0, r1, body, v0, v1)
