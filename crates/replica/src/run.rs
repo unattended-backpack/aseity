@@ -29,6 +29,7 @@ pub enum Kind {
     Queued,
     Whole,
     Witnessed,
+    Reveal,
 }
 
 impl Kind {
@@ -37,6 +38,7 @@ impl Kind {
             Kind::Queued => 0,
             Kind::Whole => 1,
             Kind::Witnessed => 2,
+            Kind::Reveal => 3,
         }
     }
 
@@ -45,6 +47,7 @@ impl Kind {
             0 => Some(Kind::Queued),
             1 => Some(Kind::Whole),
             2 => Some(Kind::Witnessed),
+            3 => Some(Kind::Reveal),
             _ => None,
         }
     }
@@ -54,6 +57,7 @@ impl Kind {
             Kind::Queued => "queued",
             Kind::Whole => "whole",
             Kind::Witnessed => "witnessed",
+            Kind::Reveal => "reveal",
         }
     }
 }
@@ -102,7 +106,7 @@ impl Point {
     /// Past an entry whose commitment is `commitment`.
     pub fn after(self, kind: Kind, commitment: &Word) -> Self {
         Self {
-            accumulator: coins::hash(&self.accumulator, commitment),
+            accumulator: aseity::h(&self.accumulator, commitment),
             queue: self.queue + u64::from(kind == Kind::Queued),
             batched: self.batched || kind != Kind::Queued,
         }
@@ -288,8 +292,12 @@ pub fn entries_of(staged: &Staged, calls: &[Vec<u8>], queued: impl Fn(u64) -> Op
         for entry in &candidate.entries {
             let commitment = match entry.kind {
                 Kind::Queued => queued(reached.queue)?,
-                Kind::Whole => coins::commitment(&entry.first, &entry.second),
-                Kind::Witnessed => coins::witnessed_commitment(&entry.first),
+                Kind::Whole => aseity::commitment(&entry.first, &entry.second),
+                Kind::Witnessed => aseity::witnessed_commitment(&entry.first),
+                Kind::Reveal => {
+                    let (c, index) = aseity::reveal_of(&entry.second)?;
+                    aseity::Entry::Reveal { c, index }.commitment(&aseity::flat(&entry.first), &aseity::ZERO)
+                }
             };
             reached = reached.after(entry.kind, &commitment);
         }
@@ -352,8 +360,8 @@ mod tests {
     fn a_staging_reads_back_as_it_was_written() {
         let entries = vec![
             (Entry::queued(), [7u8; 32]),
-            (Entry::whole(b"first", &[9u8; 70]), coins::commitment(b"first", &[9u8; 70])),
-            (Entry::witnessed(&[3u8; 160]), coins::witnessed_commitment(&[3u8; 160])),
+            (Entry::whole(b"first", &[9u8; 70]), aseity::commitment(b"first", &[9u8; 70])),
+            (Entry::witnessed(&[3u8; 160]), aseity::witnessed_commitment(&[3u8; 160])),
         ];
         let from = Point::start([1u8; 32], 4);
         let (calls, reached) = stages(2, from, &entries, 400);
@@ -376,7 +384,7 @@ mod tests {
     fn a_staged_log_takes_its_entries_from_its_call() {
         let entries = vec![
             (Entry::queued(), [7u8; 32]),
-            (Entry::witnessed(&[3u8; 160]), coins::witnessed_commitment(&[3u8; 160])),
+            (Entry::witnessed(&[3u8; 160]), aseity::witnessed_commitment(&[3u8; 160])),
         ];
         let from = Point::start([1u8; 32], 4);
         let (calls, reached) = stages(2, from, &entries, 100_000);

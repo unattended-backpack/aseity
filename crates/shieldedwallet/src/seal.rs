@@ -5,7 +5,7 @@
 //! ever sent. An address is the owner (the hash of the spending key) and the ML-KEM encapsulation key.
 //!
 //! A note's ciphertext ([`shielded::NOTE_CIPHERTEXT`] bytes) is an encapsulation to the owner's key (1088 bytes),
-//! then the note's value as a cell and its `rcm`, XORed with a Keccak stream of the shared key (48 bytes), then a tag:
+//! then the note's value as a cell (`shielded::value_cell`) and its `rcm`, XORed with a Keccak stream of the shared key (48 bytes), then a tag:
 //! the first sixteen bytes of the Keccak hash of the shared key, the encapsulation and the encrypted bytes. The key is
 //! fresh for every note, so the stream is never used twice. A ciphertext that does not open under a wallet's key
 //! (the tag fails) is someone else's note.
@@ -76,11 +76,11 @@ impl Recipient {
     }
 
     /// Seal a note of `value` hidden by `rcm` to this recipient, with fresh randomness `m`.
-    pub fn seal(&self, value: u32, rcm: &Word, m: [u8; 32]) -> Ciphertext {
+    pub fn seal(&self, value: u128, rcm: &Word, m: [u8; 32]) -> Ciphertext {
         let (encapsulation, shared) = self.key.encapsulate_deterministic(&B32::from(m));
         let mut out = [0u8; NOTE_CIPHERTEXT];
         out[..KEM_BYTES].copy_from_slice(encapsulation.as_slice());
-        let mut secret = coins::cell(value.into()).to_vec();
+        let mut secret = shielded::value_cell(value).to_vec();
         secret.extend_from_slice(rcm);
         for (byte, k) in secret.iter_mut().zip(stream(shared.as_slice())) {
             *byte ^= k;
@@ -108,10 +108,10 @@ fn change_key(key: &SpendingKey) -> Word {
 
 /// Seal the change note of `value` hidden by `rcm`, whose `rho` is `rho`, by the wallet of spending key `key` to
 /// itself.
-pub fn seal_change(key: &SpendingKey, value: u32, rcm: &Word, rho: &Word) -> ChangeCiphertext {
+pub fn seal_change(key: &SpendingKey, value: u128, rcm: &Word, rho: &Word) -> ChangeCiphertext {
     let shared = keccak(&[&change_key(key), rho]);
     let mut out = [0u8; CHANGE_CIPHERTEXT];
-    let mut secret = coins::cell(value.into()).to_vec();
+    let mut secret = shielded::value_cell(value).to_vec();
     secret.extend_from_slice(rcm);
     for (byte, k) in secret.iter_mut().zip(stream(&shared)) {
         *byte ^= k;
@@ -122,12 +122,9 @@ pub fn seal_change(key: &SpendingKey, value: u32, rcm: &Word, rho: &Word) -> Cha
     out
 }
 
-/// The value and `rcm` of a secret, decrypted, if it is a value and a word.
-fn read_secret(secret: &[u8]) -> Option<(u32, Word)> {
-    if secret[4..16].iter().any(|b| *b != 0) {
-        return None;
-    }
-    Some((u32::from_le_bytes(secret[..4].try_into().unwrap()), secret[16..].try_into().unwrap()))
+/// The value and `rcm` of a secret, decrypted: a value's cell (`shielded::value_cell`) and a word.
+fn read_secret(secret: &[u8]) -> Option<(u128, Word)> {
+    Some((u128::from_be_bytes(secret[..16].try_into().unwrap()), secret[16..].try_into().unwrap()))
 }
 
 /// What a wallet holds to open the notes sealed to it.
@@ -139,7 +136,7 @@ impl Opener {
     }
 
     /// The value and `rcm` of a change note this wallet sealed to itself, whose `rho` is `rho`, or `None`.
-    pub fn open_change(&self, ciphertext: &ChangeCiphertext, rho: &Word) -> Option<(u32, Word)> {
+    pub fn open_change(&self, ciphertext: &ChangeCiphertext, rho: &Word) -> Option<(u128, Word)> {
         let shared = keccak(&[&self.1, rho]);
         if tag(&shared, &ciphertext[..SECRET_BYTES])[..16] != ciphertext[SECRET_BYTES..] {
             return None;
@@ -152,7 +149,7 @@ impl Opener {
     }
 
     /// The value and `rcm` of a note sealed to this wallet, or `None` for a ciphertext that is not.
-    pub fn open(&self, ciphertext: &Ciphertext) -> Option<(u32, Word)> {
+    pub fn open(&self, ciphertext: &Ciphertext) -> Option<(u128, Word)> {
         let encapsulation = ml_kem::Ciphertext::<MlKem768>::try_from(&ciphertext[..KEM_BYTES]).ok()?;
         let shared = self.0.decapsulate(&encapsulation);
         let expected = tag(shared.as_slice(), &ciphertext[..KEM_BYTES + SECRET_BYTES]);

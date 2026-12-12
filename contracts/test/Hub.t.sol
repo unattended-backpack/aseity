@@ -3,10 +3,15 @@ pragma solidity ^0.8.31;
 
 import { Planner } from "../script/Planner.sol";
 import {
-  Hub, Step as Move, Entry, UnknownMachine, UnknownRun, EmptyQueue, BadEntry,
+  Fact, Hub, Step as Move, Entry, UnknownMachine, UnknownRun, EmptyQueue, BadEntry,
   NothingSettled, NotVerified, StepCount
 } from "../src/hub/Hub.sol";
-import { TooLong } from "../src/machine/Codec.sol";
+import {
+  MachineVault, Envelope, Paid
+} from "../src/hub/MachineVault.sol";
+import { MachineFact } from "../src/hub/MachineFact.sol";
+import { Codec, TooLong } from "../src/machine/Codec.sol";
+import { Shapes } from "./Shapes.sol";
 import { StageBus } from "../src/verifier/StageBus.sol";
 import { StageEnd } from "../src/verifier/StageEnd.sol";
 import { StageKeccak } from "../src/verifier/StageKeccak.sol";
@@ -23,21 +28,24 @@ import { Test, console } from "forge-std/Test.sol";
   @custom:terry "Is this too much voodoo for the next ten centuries?"
 
   The hub with five machines of three kinds (two run Brainfuck, two hold coins,
-  one holds shielded coins): messages posted to each, interleaved; the reference
-  machines' runs proven as roots of the hub's proof tree (`cargo run --release
-  -p hubsettle`), a root over two machines, one over all five and one over a
-  single machine, each consuming queued messages; then a root over the two coins
-  machines and the shielded one consuming messages nobody posted, carried whole
-  and witnessed by the runs staged for them. The shielded machine passes the one
-  message posted to it, and applies two transactions whose zero-knowledge proofs
-  never reach the chain: the root answers for them. Each root is verified through the coordinator in transactions under the
-  gas cap, and its machines settled by one call. Then what settles nothing: a run
-  never staged, a root made for another hub, steps in another order, a machine
-  of another kind; a step whose machine moved first, skipped while the rest
-  apply; and the deadline that holds back off-chain messages while a queued one
-  has waited too long.
+  one holds shielded coins), each created by its vault: messages posted through
+  the vaults, interleaved, some with ether; the reference machines' runs proven
+  as roots of the hub's proof tree (`cargo run --release -p hubsettle`), a root
+  over two machines, one over all five and one over a single machine, each
+  consuming queued messages; then a root over the two coins machines and the
+  shielded one consuming messages nobody posted, witnessed by the runs staged
+  for them. The shielded machine passes the junk posted to it, makes Carol's
+  note from her deposit, and applies her payment, whose zero-knowledge proof
+  never reaches the chain: the root answers for it. Each root is verified
+  through the coordinator in transactions under the gas cap, and its machines
+  settled by one call (`settleTree`, in the canonical tree). Then the ether
+  comes out: each configuration pinned, and every exit paid by its vault. Then
+  what settles nothing: a run never staged, a root made for another hub, steps
+  in another order, a machine of another kind; a step whose machine moved
+  first, skipped while the rest apply; and the deadline that holds back
+  off-chain messages while a queued one has waited too long.
 
-  @custom:date December 9th, 2026.
+  @custom:date December 11th, 2026.
 */
 contract HubTest is
   Test,
@@ -74,6 +82,9 @@ contract HubTest is
   /// The hub under test.
   Hub hub;
 
+  /// Each machine's vault, which created it and alone posts to it.
+  MachineVault[] vaults;
+
   /**
     The program every root is of: the hub guest's commitment, from `first.json`.
   */
@@ -107,14 +118,20 @@ contract HubTest is
     hub = Hub(_where);
 
     /*
-      Five machines of three kinds. Two of a kind start from the one genesis:
-      what tells them apart is where they settle.
+      Five machines of three kinds, each created by its vault from the kind's
+      word. Two of a kind start from the one genesis: what tells them apart is
+      where they settle.
     */
     bytes32[] memory _domains = vm.parseJsonBytes32Array(session, ".domains");
     bytes32[] memory _kinds = vm.parseJsonBytes32Array(session, ".apps");
     bytes32[] memory _geneses = vm.parseJsonBytes32Array(session, ".geneses");
+    bytes32[] memory _words = vm.parseJsonBytes32Array(session, ".app_words");
     for (uint256 k = 0; k < _domains.length; ++k) {
-      assertEq(hub.create(_kinds[k], _geneses[k], "machine"), k);
+      MachineVault _vault = new MachineVault(hub, _kinds[k], _words[k], "machine");
+      vaults.push(_vault);
+      assertEq(_vault.machine(), k);
+      assertEq(hub.creators(k), address(_vault));
+      assertEq(_vault.genesis(_words[k]), _geneses[k]);
       assertEq(hub.domain(k), _domains[k]);
     }
     assertEq(hub.count(), 5);
@@ -200,19 +217,25 @@ contract HubTest is
   }
 
   /**
-    Posts the session's eleven messages, in order, and checks each commitment
-    against the reference.
+    Posts the session's messages through the machines' vaults, in order, each
+    sent by the account and with the ether the session gave it, and checks each
+    commitment against the reference.
   */
   function post () private {
     uint256[] memory _machines =
       vm.parseJsonUintArray(session, ".post_machine");
     bytes[] memory _former = vm.parseJsonBytesArray(session, ".post_first");
     bytes[] memory _latter = vm.parseJsonBytesArray(session, ".post_second");
+    address[] memory _origins = vm.parseJsonAddressArray(session, ".post_origin");
+    bytes32[] memory _values = vm.parseJsonBytes32Array(session, ".post_value");
     bytes32[] memory _commitments =
       vm.parseJsonBytes32Array(session, ".commitments");
     for (uint256 k = 0; k < _machines.length; ++k) {
+      uint256 _value = uint256(_values[k]);
+      hoax(_origins[k], _value);
       assertEq(
-        hub.post(_machines[k], _former[k], _latter[k]), _commitments[k],
+        vaults[_machines[k]].post{ value: _value }(_former[k], _latter[k]),
+        _commitments[k],
         "a message commits as the reference"
       );
     }
@@ -270,7 +293,7 @@ contract HubTest is
     stage(_name);
     console.log(_name);
     bytes32 _link = verify(_r);
-    hub.settle(_r.steps, _r.claim, _link);
+    settle(_r.steps, _r.claim, _link);
     return _r;
   }
 
@@ -287,6 +310,42 @@ contract HubTest is
     bytes32 _valueOutput;
     (, _valueOutput, , , ) = hub.machines(_machine);
     return _valueOutput;
+  }
+
+  /**
+    Settle `_steps` by `settleTree`, in the canonical tree the roots were
+    proven in, with no fact.
+
+    @param _steps The steps.
+    @param _claim The claim the root defers.
+    @param _link The link of the verification to settle by.
+  */
+  function settle (
+    Move[] memory _steps,
+    uint256[] memory _claim,
+    bytes32 _link
+  ) private {
+    hub.settleTree(
+      _steps, new Fact[](0), Shapes.canonical(_steps.length), _claim, _link
+    );
+  }
+
+  /**
+    The public input of a root over `_steps` in the canonical tree, with no
+    fact.
+
+    @param _steps The steps.
+    @param _claim The claim the root defers.
+
+    @return _ The public input.
+  */
+  function publicInput (
+    Move[] memory _steps,
+    uint256[] memory _claim
+  ) private view returns (bytes32) {
+    return hub.publicInputTree(
+      _steps, new Fact[](0), Shapes.canonical(_steps.length), _claim
+    );
   }
 
   /**
@@ -308,7 +367,7 @@ contract HubTest is
       configuration(4)
     ];
     vm.expectRevert(_why);
-    hub.settle(_steps, _claim, _link);
+    settle(_steps, _claim, _link);
     for (uint256 k = 0; k < 5; ++k) {
       assertEq(configuration(k), _before[k]);
     }
@@ -318,8 +377,8 @@ contract HubTest is
     Twelve messages, five machines of three kinds, three settlements of queued
     messages, each one root and one call: the first over a Brainfuck machine and
     a coins machine, the second over all five, the third over one. Then a fourth
-    over the two coins machines and the shielded one, of messages carried by
-    their runs.
+    over the two coins machines, the shielded one and a Brainfuck machine, of
+    messages carried by their runs.
   */
   function test_machines_of_three_kinds_settle_under_one_root () public {
     post();
@@ -334,7 +393,7 @@ contract HubTest is
       The contract states what the prover proved: its public input for these
       steps is the root's.
     */
-    assertEq(hub.publicInput(_first.steps, _first.claim), _first.publicInput);
+    assertEq(publicInput(_first.steps, _first.claim), _first.publicInput);
 
     // Verified, and until then nothing settles.
     refused(
@@ -359,7 +418,7 @@ contract HubTest is
     (uint256 _staging, ) = stage("first");
     console.log("  staging: %d gas of execution", _staging);
     uint256 _gas = gasleft();
-    hub.settle(_first.steps, _first.claim, _link);
+    settle(_first.steps, _first.claim, _link);
     console.log("  settle: %d gas of execution", _gas - gasleft());
     assertEq(configuration(0), _first.steps[0].afterwards);
     assertEq(configuration(1), _first.steps[1].afterwards);
@@ -367,7 +426,7 @@ contract HubTest is
     // The same root does not settle twice: its machines stand elsewhere.
     refused(_first.steps, _first.claim, _link, NothingSettled.selector);
     assertEq(
-      hub.publicInput(_second.steps, _second.claim), _second.publicInput
+      publicInput(_second.steps, _second.claim), _second.publicInput
     );
     land("second");
     land("third");
@@ -375,7 +434,7 @@ contract HubTest is
       vm.parseJsonBytes32Array(session, ".configurations");
     bytes32[] memory _inboxes = vm.parseJsonBytes32Array(session, ".inboxes");
     uint256[] memory _queues = vm.parseJsonUintArray(session, ".queues");
-    uint256[5] memory _posted = [uint256(2), 3, 3, 3, 1];
+    uint256[5] memory _posted = [uint256(2), 3, 3, 3, 2];
     for (uint256 k = 0; k < 5; ++k) {
       (
         , bytes32 _settled, bytes32 _inbox, uint256 _messages, uint256 _taken
@@ -384,8 +443,8 @@ contract HubTest is
         _settled, _configurations[k],
         "a machine settled where the reference stands"
       );
-      // The Brainfuck machines are done; the others move again in the fourth.
-      if (k == 0 || k == 2) {
+      // Machine 0 is done; the others move again in the fourth.
+      if (k == 0) {
         assertEq(_inbox, _inboxes[k]);
         assertEq(_taken, _queues[k]);
       }
@@ -394,18 +453,20 @@ contract HubTest is
     }
 
     /*
-      The fourth: two coins machines and the shielded one, each consuming
-      messages that were never posted. Machine 1's run carries a witnessed
-      transfer and a whole mint; machine 3's a witnessed transfer; machine 4's
-      two witnessed shielded transactions, a mint and a payment. A witnessed
-      transfer's signature is not on the chain, nor a shielded transaction's
-      proof: the root answers for both.
+      The fourth: two coins machines, the shielded one and Brainfuck machine
+      2, each consuming messages that were never posted. Machine 1's run
+      carries a witnessed transfer and a witnessed withdrawal; machine 3's a
+      witnessed transfer; machine 4's Carol's witnessed payment, which pays
+      ether out; machine 2's a private message, whose program and input only
+      its poster saw, carried by the tape it leaves. A witnessed transfer's
+      signature is not on the chain, nor a shielded transaction's proof, nor
+      the private message's program: the root answers for all three.
     */
     Root memory _fourth = root("fourth");
-    assertEq(_fourth.steps.length, 3);
+    assertEq(_fourth.steps.length, 4);
     assertTrue(
       _fourth.steps[0].batched && _fourth.steps[1].batched &&
-      _fourth.steps[2].batched
+      _fourth.steps[2].batched && _fourth.steps[3].batched
     );
     (uint256 _gasStaged, uint256 _bytesStaged) = stage("fourth");
 
@@ -423,22 +484,50 @@ contract HubTest is
     assertEq(hub.hindrance(_lied), 2);
     _lied.batched = true;
     console.log(
-      "fourth: staging 5 off-chain messages, %d gas of execution, %d bytes",
+      "fourth: staging 6 off-chain messages, %d gas of execution, %d bytes",
       _gasStaged, _bytesStaged
     );
     _link = verify(_fourth);
-    hub.settle(_fourth.steps, _fourth.claim, _link);
+    settle(_fourth.steps, _fourth.claim, _link);
     bytes32[] memory _fourths =
       vm.parseJsonBytes32Array(session, ".fourth_configurations");
     assertEq(configuration(1), _fourths[0]);
     assertEq(configuration(3), _fourths[1]);
     assertEq(configuration(4), _fourths[2]);
-    uint256[3] memory _moved = [uint256(1), 3, 4];
-    for (uint256 k = 0; k < 3; ++k) {
+    assertEq(configuration(2), _fourths[3]);
+    uint256[4] memory _moved = [uint256(1), 3, 4, 2];
+    for (uint256 k = 0; k < 4; ++k) {
       (, , bytes32 _inbox, , uint256 _taken) = hub.machines(_moved[k]);
       assertEq(_inbox, _inboxes[_moved[k]]);
       assertEq(_taken, _queues[_moved[k]]);
     }
+  }
+
+  /**
+    A root that leaves machine 2 partway through its private message, after its
+    first segment. The run that stages the message is staged, and still the
+    step does not apply: a span that ends partway through a message states an
+    inbox no run consumes. The machine stays where it was, and the whole run
+    settles after.
+  */
+  function test_no_root_leaves_a_machine_partway_through_a_message () public {
+    post();
+    land("first");
+    land("second");
+    land("third");
+    Root memory _midrun = root("midrun");
+    bytes32 _before = configuration(2);
+    assertEq(_midrun.steps[0].before, _before);
+    stage("midrun");
+    assertEq(hub.hindrance(_midrun.steps[0]), 2);
+    bytes32 _link = verify(_midrun);
+    refused(_midrun.steps, _midrun.claim, _link, NothingSettled.selector);
+    assertEq(configuration(2), _before);
+    land("fourth");
+    assertEq(
+      configuration(2),
+      vm.parseJsonBytes32Array(session, ".fourth_configurations")[3]
+    );
   }
 
   /**
@@ -457,7 +546,7 @@ contract HubTest is
     bytes32 _link = verify(_fourth);
     vm.expectEmit(true, false, false, true, address(hub));
     emit Hub.Skipped(3, _fourth.steps[1].before, 1);
-    hub.settle(_fourth.steps, _fourth.claim, _link);
+    settle(_fourth.steps, _fourth.claim, _link);
     assertEq(configuration(1), _fourth.steps[0].afterwards);
     refused(_fourth.steps, _fourth.claim, _link, NothingSettled.selector);
   }
@@ -475,12 +564,12 @@ contract HubTest is
     Root memory _fourth = root("fourth");
     stage("fourth");
     bytes32 _link = verify(_fourth);
-    bytes32 _waiting = hub.post(1, hex"77", "");
+    bytes32 _waiting = vaults[1].post(hex"77", "");
     uint256 _state = vm.snapshotState();
 
     // Within the deadline: both steps apply.
     vm.warp(block.timestamp + hub.DEADLINE());
-    hub.settle(_fourth.steps, _fourth.claim, _link);
+    settle(_fourth.steps, _fourth.claim, _link);
     assertEq(configuration(1), _fourth.steps[0].afterwards);
     assertEq(configuration(3), _fourth.steps[1].afterwards);
     vm.revertToState(_state);
@@ -489,7 +578,7 @@ contract HubTest is
     vm.warp(block.timestamp + hub.DEADLINE() + 1);
     vm.expectEmit(true, false, false, true, address(hub));
     emit Hub.Skipped(1, _fourth.steps[0].before, 3);
-    hub.settle(_fourth.steps, _fourth.claim, _link);
+    settle(_fourth.steps, _fourth.claim, _link);
     assertEq(configuration(1), _fourth.steps[0].before);
     assertEq(configuration(3), _fourth.steps[1].afterwards);
 
@@ -525,7 +614,7 @@ contract HubTest is
     refused(_forged.steps, _forged.claim, _link, NothingSettled.selector);
     uint256 _state = vm.snapshotState();
     stage("forged");
-    hub.settle(_forged.steps, _forged.claim, _link);
+    settle(_forged.steps, _forged.claim, _link);
     assertEq(configuration(1), _forged.steps[0].afterwards);
     vm.revertToState(_state);
 
@@ -535,7 +624,7 @@ contract HubTest is
     */
     Root memory _elsewhere = root("otherhub");
     assertTrue(
-      hub.publicInput(_elsewhere.steps, _elsewhere.claim) !=
+      publicInput(_elsewhere.steps, _elsewhere.claim) !=
       _elsewhere.publicInput
     );
     console.log("otherhub");
@@ -556,9 +645,13 @@ contract HubTest is
       vm.parseJsonUintArray(session, ".post_machine");
     bytes[] memory _former = vm.parseJsonBytesArray(session, ".post_first");
     bytes[] memory _latter = vm.parseJsonBytesArray(session, ".post_second");
+    address[] memory _origins = vm.parseJsonAddressArray(session, ".post_origin");
+    bytes32[] memory _values = vm.parseJsonBytes32Array(session, ".post_value");
     for (uint256 k = 0; k < _machines.length; ++k) {
       if (_machines[k] == 0) {
-        hub.post(_other, _former[k], _latter[k]);
+        hub.post(
+          _other, _origins[k], uint256(_values[k]), _former[k], _latter[k]
+        );
       }
     }
     stage("first");
@@ -578,7 +671,10 @@ contract HubTest is
     _renamed[1] = _first.steps[1];
     refused(_renamed, _first.claim, _link, NotVerified.selector);
 
-    // Steps that name no machine, none at all, and more than a root holds.
+    /*
+      Steps that name no machine, and none at all. Seventeen, one more than a
+      bundle, are a tree like any other: no root of them was verified.
+    */
     _renamed[0].machine = _other + 1;
     refused(_renamed, _first.claim, _link, UnknownMachine.selector);
     refused(new Move[](0), _first.claim, _link, StepCount.selector);
@@ -586,22 +682,22 @@ contract HubTest is
     for (uint256 k = 0; k < _many.length; ++k) {
       _many[k] = _first.steps[0];
     }
-    refused(_many, _first.claim, _link, StepCount.selector);
+    refused(_many, _first.claim, _link, NotVerified.selector);
 
     // The root itself still settles.
-    hub.settle(_first.steps, _first.claim, _link);
+    settle(_first.steps, _first.claim, _link);
     assertEq(configuration(0), _first.steps[0].afterwards);
   }
 
   /// What a post and a staging refuse, and what a run's labels do not bind.
   function test_posts_and_runs () public {
     vm.expectRevert(UnknownMachine.selector);
-    hub.post(5, "", "");
+    hub.post(5, address(0), 0, "", "");
     bytes memory _over = new bytes(32768);
     vm.expectRevert(TooLong.selector);
-    hub.post(0, _over, "");
+    vaults[0].post(_over, "");
     vm.expectRevert(TooLong.selector);
-    hub.post(1, "", _over);
+    vaults[1].post("", _over);
     post();
     bytes[] memory _former = vm.parseJsonBytesArray(session, ".post_first");
     bytes[] memory _latter = vm.parseJsonBytesArray(session, ".post_second");
@@ -621,9 +717,28 @@ contract HubTest is
     vm.expectRevert(EmptyQueue.selector);
     hub.stage(0, 0, 0, 0, 0, false, _three);
     // Entries of no kind, or with bytes their kind has none of.
-    _one[0] = Entry({ kind: 3, first: "", second: "" });
+    _one[0] = Entry({ kind: 4, first: "", second: "" });
     vm.expectRevert(BadEntry.selector);
     hub.stage(1, 0, 0, 0, 0, false, _one);
+    // A reveal holds the commitment it opens and the entry it claims, 64 bytes, and nothing else.
+    _one[0] = Entry({ kind: 3, first: hex"01", second: hex"01" });
+    vm.expectRevert(BadEntry.selector);
+    hub.stage(1, 0, 0, 0, 0, false, _one);
+    _one[0] = Entry({ kind: 3, first: hex"01", second: abi.encodePacked(keccak256("c")) });
+    vm.expectRevert(BadEntry.selector);
+    hub.stage(1, 0, 0, 0, 0, false, _one);
+    {
+      bytes32 _c = keccak256("a private message's commitment");
+      _one[0] = Entry({ kind: 3, first: hex"4b", second: abi.encodePacked(_c, uint256(7)) });
+      (bytes32 _revealed, uint256 _revealedQueue, bool _revealedBatched) =
+        hub.stage(1, 0, 0, 0, 0, false, _one);
+      bytes32 _flat = keccak256(bytes.concat(bytes1(0x4b), new bytes(271), bytes8(uint64(0x0100000000000000)), new bytes(24)));
+      bytes32 _tag = bytes32(bytes8("pcs/rvel"));
+      bytes32 _named = keccak256(abi.encodePacked(keccak256(abi.encodePacked(_c, _tag)), uint256(7)));
+      assertEq(_revealed, keccak256(abi.encodePacked(bytes32(0), keccak256(abi.encodePacked(_flat, _named)))), "a reveal commits to its stream and to H(H(c, REVEALED), n)");
+      assertEq(_revealedQueue, 0);
+      assertTrue(_revealedBatched, "a reveal is no queued message");
+    }
     _one[0] = Entry({ kind: 0, first: hex"01", second: "" });
     vm.expectRevert(BadEntry.selector);
     hub.stage(1, 0, 0, 0, 0, false, _one);
@@ -635,10 +750,10 @@ contract HubTest is
     hub.stage(1, 0, 0, 0, 0, false, _one);
 
     /*
-      Machine 1's first queued message, and the same bytes carried whole: one
-      accumulator, two runs. The labels are not what a proof binds: the queued
-      copy is still the queue's, for a later run to consume again, which is the
-      app's to make nothing of.
+      Machine 1's first queued message, and the same bytes carried whole: two
+      accumulators, two runs. The queued copy commits its origin and its
+      value; the whole copy commits neither, and is an ordinary message of no
+      origin and no value.
     */
     _one[0] = Entry({ kind: 0, first: "", second: "" });
     (bytes32 _queuedAt, uint256 _queuedQueue, bool _queuedBatched) =
@@ -646,7 +761,7 @@ contract HubTest is
     _one[0] = Entry({ kind: 1, first: _former[1], second: _latter[1] });
     (bytes32 _wholeAt, uint256 _wholeQueue, bool _wholeBatched) =
       hub.stage(1, 0, 0, 0, 0, false, _one);
-    assertEq(_queuedAt, _wholeAt);
+    assertTrue(_queuedAt != _wholeAt);
     assertEq(_queuedQueue, 1);
     assertEq(_wholeQueue, 0);
     assertFalse(_queuedBatched);
@@ -667,5 +782,193 @@ contract HubTest is
     _a[0] = bytes32(uint256(7));
     _b[0] = bytes32(uint256(7));
     assertTrue(hub.list(_a) != hub.list(_b));
+  }
+
+  /// The zero hashes of an outbox, `z_0` to `z_32`.
+  function zeros () private pure returns (bytes32[33] memory _z) {
+    for (uint256 k = 0; k < 32; ++k) {
+      _z[k + 1] = Codec.hash(_z[k], _z[k]);
+    }
+  }
+
+  /**
+    The root of an outbox holding `_leaves` from index 0, and the path of leaf
+    `_at`, built here apart from the prover's tree.
+  */
+  function outbox (
+    bytes32[] memory _leaves,
+    uint256 _at
+  ) private pure returns (bytes32 _root, bytes32[32] memory _path) {
+    bytes32[33] memory _z = zeros();
+    bytes32[] memory _level = _leaves;
+    for (uint256 k = 0; k < 32; ++k) {
+      _path[k] = (_at ^ 1) < _level.length ? _level[_at ^ 1] : _z[k];
+      bytes32[] memory _up = new bytes32[]((_level.length + 1) / 2);
+      for (uint256 i = 0; i < _up.length; ++i) {
+        bytes32 _right = 2 * i + 1 < _level.length ? _level[2 * i + 1] : _z[k];
+        _up[i] = Codec.hash(_level[2 * i], _right);
+      }
+      _level = _up;
+      _at >>= 1;
+    }
+    _root = _level.length == 0 ? _z[32] : _level[0];
+  }
+
+  /// Machine `_k` as the session's last settlement leaves it, opened.
+  function opened (uint256 _k) private view returns (Envelope memory) {
+    return Envelope({
+      app: vm.parseJsonBytes32Array(session, ".final_apps")[_k],
+      inbox: vm.parseJsonBytes32Array(session, ".final_inboxes")[_k],
+      held: uint256(vm.parseJsonBytes32Array(session, ".final_held")[_k]),
+      outbox: vm.parseJsonBytes32Array(session, ".final_outboxes")[_k],
+      exits: vm.parseJsonUintArray(session, ".final_exits")[_k],
+      escrow: vm.parseJsonBytes32Array(session, ".final_escrows")[_k]
+    });
+  }
+
+  /**
+    Value in and out, end to end: ether posted through the vaults, the runs
+    settled under proven roots, each machine's configuration pinned, and every
+    exit paid out of its vault by a path built here. Brainfuck pays back the
+    ether sent with its message, machine 1 pays Alice's withdrawal, and the
+    shielded machine pays Carol's payout; each vault then holds exactly what
+    its machine says it holds.
+  */
+  function test_exits_are_paid_from_settled_roots () public {
+    post();
+    land("first");
+    land("second");
+    land("third");
+    land("fourth");
+    bytes32[] memory _finals =
+      vm.parseJsonBytes32Array(session, ".final_configurations");
+    uint256[] memory _machines = vm.parseJsonUintArray(session, ".exit_machine");
+    bytes32[] memory _tos = vm.parseJsonBytes32Array(session, ".exit_to");
+    bytes32[] memory _values = vm.parseJsonBytes32Array(session, ".exit_value");
+    for (uint256 k = 0; k < 5; ++k) {
+      Envelope memory _e = opened(k);
+      assertEq(configuration(k), _finals[k], "settled where the session ends");
+      assertEq(vaults[k].configuration(_e), _finals[k], "the envelope opens it");
+      assertEq(hub.pin(k), _finals[k]);
+
+      // The machine's exits, in order: the outbox built here is the guest's.
+      bytes32[] memory _leaves = new bytes32[](_e.exits);
+      uint256 _n;
+      for (uint256 i = 0; i < _machines.length; ++i) {
+        if (_machines[i] == k) {
+          _leaves[_n++] = vaults[k].exit(_tos[i], uint256(_values[i]));
+        }
+      }
+      assertEq(_n, _e.exits, "every exit the machine owes is listed");
+      (bytes32 _root, ) = outbox(_leaves, 0);
+      assertEq(_root, _e.outbox);
+
+      _n = 0;
+      for (uint256 i = 0; i < _machines.length; ++i) {
+        if (_machines[i] != k) {
+          continue;
+        }
+        (, bytes32[32] memory _path) = outbox(_leaves, _n);
+        address _to = address(uint160(uint256(_tos[i])));
+        uint256 _before = _to.balance;
+        vaults[k].withdraw(_e, _n, _tos[i], uint256(_values[i]), _path, address(0));
+        assertEq(_to.balance, _before + uint256(_values[i]), "the exit is paid");
+        vm.expectRevert(Paid.selector);
+        vaults[k].withdraw(_e, _n, _tos[i], uint256(_values[i]), _path, address(0));
+        ++_n;
+      }
+      // Every message posted was consumed: what the vault holds is the purse.
+      assertEq(address(vaults[k]).balance, _e.held, "the vault holds the purse");
+    }
+  }
+
+  /**
+    A fact about a machine, read on L1. The session proved, in zero knowledge,
+    that machine 1 as the second root leaves it holds Alice's change of 70, and
+    stated it in a root of its own (`holding`). Once the configuration is pinned
+    the fact held there, for good; it holds of the machine's current
+    configuration only until the fourth root spends the coin. Of a machine of
+    another kind, or one never pinned there, it says nothing; of a machine of
+    the right kind made from a forged genesis it reads as true, which is why a
+    reader names the machine it trusts.
+  */
+  function test_a_fact_about_a_machine () public {
+    post();
+    land("first");
+    land("second");
+    bytes32 _configuration =
+      vm.parseJsonBytes32(session, ".holding_configuration");
+    bytes32 _statement = vm.parseJsonBytes32(session, ".holding_statement");
+    bytes32 _program = vm.parseJsonBytes32(session, ".holding_program");
+    assertEq(configuration(1), _configuration, "machine 1 stands where it was read");
+    assertEq(
+      MachineFact.fact(_configuration, _statement),
+      vm.parseJsonBytes32(session, ".holding_fact")
+    );
+    (bytes32 _coins, , , , ) = hub.machines(1);
+
+    // The root states the fact alone, and the hub keeps it as a set of one.
+    Root memory _r = root("holding");
+    string memory _land = vm.readFile(string.concat(DIR, "holding.land.json"));
+    bytes32[] memory _programs =
+      vm.parseJsonBytes32Array(_land, ".fact_programs");
+    bytes32[] memory _facts = vm.parseJsonBytes32Array(_land, ".facts");
+    assertEq(_facts.length, 1);
+    assertEq(_programs[0], _program);
+    Fact[] memory _stated = new Fact[](1);
+    _stated[0] = Fact({ program: _programs[0], fact: _facts[0] });
+    bytes32 _link = verify(_r);
+    hub.settleTree(
+      _r.steps, _stated, vm.parseJsonBytes(_land, ".shape"), _r.claim, _link
+    );
+    bytes32[] memory _words = new bytes32[](1);
+    _words[0] = hub.factWord(_program, _facts[0]);
+    bytes32 _set = hub.factRoot(_words);
+    bytes32[] memory _path = new bytes32[](0);
+
+    // Until it is pinned, the configuration is the machine's only now.
+    assertFalse(MachineFact.heldAt(
+      hub, 1, _coins, _program, _configuration, _statement, _set, 0, _path
+    ));
+    assertTrue(MachineFact.holdsNow(
+      hub, 1, _coins, _program, _configuration, _statement, _set, 0, _path
+    ));
+    hub.pin(1);
+    assertTrue(MachineFact.heldAt(
+      hub, 1, _coins, _program, _configuration, _statement, _set, 0, _path
+    ));
+    // Another statement, another kind, another machine of the kind: nothing.
+    assertFalse(MachineFact.heldAt(
+      hub, 1, _coins, _program, _configuration, bytes32(uint256(1)), _set, 0,
+      _path
+    ));
+    (bytes32 _brainfuck, , , , ) = hub.machines(0);
+    assertFalse(MachineFact.heldAt(
+      hub, 1, _brainfuck, _program, _configuration, _statement, _set, 0, _path
+    ));
+    assertFalse(MachineFact.heldAt(
+      hub, 3, _coins, _program, _configuration, _statement, _set, 0, _path
+    ));
+
+    // The fourth spends the coin: the fact held, and no longer holds.
+    land("third");
+    stage("fourth");
+    Root memory _fourth = root("fourth");
+    settle(_fourth.steps, _fourth.claim, verify(_fourth));
+    assertTrue(configuration(1) != _configuration);
+    assertTrue(MachineFact.heldAt(
+      hub, 1, _coins, _program, _configuration, _statement, _set, 0, _path
+    ));
+    assertFalse(MachineFact.holdsNow(
+      hub, 1, _coins, _program, _configuration, _statement, _set, 0, _path
+    ));
+
+    // A coins machine whose creator wrote the coin into its genesis: the fact
+    // reads true of it. Only the reader's own choice of machine refuses it.
+    uint256 _forged = hub.create(_coins, _configuration, "forged");
+    hub.pin(_forged);
+    assertTrue(MachineFact.heldAt(
+      hub, _forged, _coins, _program, _configuration, _statement, _set, 0, _path
+    ));
   }
 }

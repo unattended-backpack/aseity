@@ -6,6 +6,7 @@ publish = false
 description = "The shielded coins app as a program the hub lifts: its leaf, one transaction proven in zero knowledge by its maker, and the reference's transaction as the leaf's witness."
 
 [dependencies]
+aseity = { path = "../aseity" }
 shielded = { path = "../shielded" }
 coins = { path = "../coins" }
 hub = { path = "../hub" }

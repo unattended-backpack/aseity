@@ -21,6 +21,11 @@
 //!   a machine's settled configuration asks for a span: one node that proves a whole stretch of its run, made by a
 //!   peer that joined those leaves for a settlement of its own.
 //!
+//! - **facts**, on a topic of the hub's own: an operator that takes a fact into its pool announces the fact's word,
+//!   and a peer that does not hold it asks for the fact node, checks it under the join, pools it, and announces it
+//!   in turn. A peer that joins the topic is asked for every fact it holds. Facts depend on nothing, so every
+//!   operator ends up holding every fact, and any of them states any fact in its next settlement.
+//!
 //! Peers are found by Kademlia, from a bootstrap list, and by mDNS on a local network when asked for. The topics
 //! are scoped by chain, the chain's genesis block, and hub, so operators of two hubs, or of two local chains that
 //! share an id and a hub address, never hear each other.
@@ -34,7 +39,7 @@ use libp2p::{Multiaddr, PeerId, StreamProtocol, Swarm, identify, identity, kad, 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 use tokio::sync::mpsc;
 
@@ -91,11 +96,29 @@ impl Config {
     }
 }
 
-/// A message as a topic carries it: a flag byte (1 for witnessed), the first stream's length in four bytes, the
-/// first stream, the second.
-pub fn encode(first: &[u8], second: &[u8], witnessed: bool) -> Vec<u8> {
+/// The flag byte of a message staged whole.
+pub const WHOLE: u8 = 0;
+/// The flag byte of a witnessed message.
+pub const WITNESSED: u8 = 1;
+/// The flag byte of a reveal: its second stream is the commitment `c` it opens and the number of the escrow's entry
+/// it claims, 64 bytes ([`aseity::reveal_stream`]). Its node, made by its
+/// poster, is fetched from a peer by the reveal's id.
+pub const REVEAL: u8 = 2;
+
+/// The flag byte a message travels under.
+pub fn flag_of(taken: &replica::Taken) -> u8 {
+    match taken.source {
+        replica::Source::Witnessed => WITNESSED,
+        replica::Source::Reveal => REVEAL,
+        _ => WHOLE,
+    }
+}
+
+/// A message as a topic carries it: a flag byte ([`WHOLE`], [`WITNESSED`] or [`REVEAL`]), the first stream's
+/// length in four bytes, the first stream, the second.
+pub fn encode(first: &[u8], second: &[u8], flag: u8) -> Vec<u8> {
     let mut out = Vec::with_capacity(5 + first.len() + second.len());
-    out.push(u8::from(witnessed));
+    out.push(flag);
     out.extend_from_slice(&(first.len() as u32).to_be_bytes());
     out.extend_from_slice(first);
     out.extend_from_slice(second);
@@ -103,20 +126,132 @@ pub fn encode(first: &[u8], second: &[u8], witnessed: bool) -> Vec<u8> {
 }
 
 /// A message from its bytes on a topic, or `None` for bytes that are no message.
-pub fn decode(bytes: &[u8]) -> Option<(Vec<u8>, Vec<u8>, bool)> {
-    let witnessed = match *bytes.first()? {
-        0 => false,
-        1 => true,
-        _ => return None,
-    };
+pub fn decode(bytes: &[u8]) -> Option<(Vec<u8>, Vec<u8>, u8)> {
+    let flag = *bytes.first()?;
+    if flag > REVEAL {
+        return None;
+    }
     let length = u32::from_be_bytes(bytes.get(1..5)?.try_into().ok()?) as usize;
     let first = bytes.get(5..5usize.checked_add(length)?)?;
     let second = &bytes[5 + length..];
     // A witness may be a shielded transaction's proof; what a machine takes is checked at its door.
-    if first.len() > machine::MAX_BYTES || second.len() > crate::MAX_SHIELDED_PROOF {
+    if first.len() > machine::MAX_BYTES || second.len() > crate::kinds::MAX_WITNESS {
         return None;
     }
-    Some((first.to_vec(), second.to_vec(), witnessed))
+    if flag == REVEAL && aseity::reveal_of(second).is_none() {
+        return None;
+    }
+    Some((first.to_vec(), second.to_vec(), flag))
+}
+
+/// Take a message a peer sent, as at the door. A reveal is taken by [`reveal_from_peer`]: of a kind that keeps a
+/// secret, with its poster's node, fetched from a peer by the reveal's id; and only once this operator has read the
+/// commitment it opens off the chain. With `wait`, a topic's message, it is taken here, the verdict held until it is
+/// taken or refused (or [`REVEAL_WAIT`] passes): gossipsub relays only what passed. Otherwise, from a pool answer or
+/// an offer, it is taken in the background, and spread from here once taken.
+fn take_carried(shared: &Arc<Shared>, machine: u64, first: &[u8], second: &[u8], flag: u8, wait: bool) -> Result<(String, bool), crate::Refused> {
+    if flag != REVEAL {
+        return crate::take(shared, machine, first, second, flag == WITNESSED);
+    }
+    let (c, index) = aseity::reveal_of(second)
+        .ok_or_else(|| crate::Refused::Invalid("a reveal's second stream is its commitment and an entry's number".to_string()))?;
+    let id = replica::Taken::revealed(first, &c, index).id();
+    if holds(shared, machine, &id) {
+        return Ok((id, false));
+    }
+    // A kind that takes a reveal with no node hides nothing: its commitment is the reveal's digest, checked before
+    // anything else. (Coins is the one such kind.)
+    if crate::reveals_alone(shared, machine) == Some(true) && c != coins::hollow_commitment(first) {
+        return Err(crate::Refused::Invalid("the reveal is not of the commitment it names".to_string()));
+    }
+    let started = {
+        let mut waiting = REVEALS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        waiting.len() < MAX_REVEALS && waiting.insert((machine, id.clone()))
+    };
+    if !started {
+        return Ok((id, false));
+    }
+    if wait {
+        let outcome = reveal_from_peer(shared, machine, first, (c, index), &id, REVEAL_WAIT);
+        REVEALS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&(machine, id.clone()));
+        return match outcome {
+            Revealed::Taken => Ok((id, true)),
+            Revealed::Refused(why) => Err(crate::Refused::Not(why)),
+            Revealed::NotYet => Ok((id, false)),
+        };
+    }
+    let (shared, first, id2) = (shared.clone(), first.to_vec(), id.clone());
+    std::thread::spawn(move || {
+        reveal_from_peer(&shared, machine, &first, (c, index), &id2, REVEAL_PATIENCE);
+        REVEALS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&(machine, id2));
+    });
+    // Not new as it stands: nothing has checked it yet. Once taken, `submit` or `bring` spreads it.
+    Ok((id, false))
+}
+
+/// The reveals being taken, and how many at most.
+static REVEALS: std::sync::LazyLock<Mutex<std::collections::HashSet<(u64, String)>>> =
+    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashSet::new()));
+const MAX_REVEALS: usize = 256;
+/// How long a reveal from a pool answer or an offer is tried in the background, at most.
+const REVEAL_PATIENCE: Duration = Duration::from_secs(600);
+/// How long a reveal on a topic is tried before its verdict, at most: a commitment just posted, a node just brought.
+const REVEAL_WAIT: Duration = Duration::from_secs(90);
+
+/// What came of a reveal a peer sent.
+enum Revealed {
+    Taken,
+    Refused(String),
+    /// Its commitment not read, or its node not found, in the time allowed.
+    NotYet,
+}
+
+/// Take a reveal a peer sent: of a kind whose private run keeps no secret, as a page's reveal with no node; of any
+/// other, with its poster's node, fetched from the peers by the reveal's id and checked by [`crate::bring`]. Tried
+/// again while this operator has not read the commitment off the chain, or while no peer has the node yet.
+fn reveal_from_peer(shared: &Arc<Shared>, machine: u64, first: &[u8], c: ([u8; 32], u64), id: &str, patience: Duration) -> Revealed {
+    let Some(gossip) = &shared.gossip else { return Revealed::NotYet };
+    let began = std::time::Instant::now();
+    let mut node: Option<Vec<u8>> = None;
+    while began.elapsed() < patience {
+        if holds(shared, machine, id) {
+            return Revealed::Taken;
+        }
+        let tried = if crate::reveals_alone(shared, machine) == Some(true) {
+            crate::submit(shared, machine, first, &[], false, Some(c))
+        } else {
+            if node.is_none() {
+                node = gossip.fetch_fresh(machine, id).and_then(|(bytes, _)| node_of_frame(&bytes));
+            }
+            match &node {
+                Some(node) => crate::bring(shared, machine, first, &[], false, node, Some(c)),
+                None => Err("no peer has its node yet".to_string()),
+            }
+        };
+        match tried {
+            Ok(_) => {
+                say(&format!("gossip: machine {machine}: reveal {id} from a peer taken"));
+                return Revealed::Taken;
+            }
+            // Its commitment or machine not read here yet, or no node yet: tried again. A node proven from where
+            // the run no longer stands is fetched again, for its poster may have proven it again. Anything else is
+            // final.
+            Err(why) if why.contains("prove it again") => node = None,
+            Err(why) if why.contains("commitment") || why.contains("no peer") || why.contains("no such machine") || why.contains("does not follow") => {}
+            Err(why) => {
+                say(&format!("gossip: machine {machine}: reveal {id} from a peer refused: {why}"));
+                return Revealed::Refused(why);
+            }
+        }
+        std::thread::sleep(Duration::from_secs(2));
+    }
+    Revealed::NotYet
+}
+
+/// The node of a kept proof's file: its `node` field, in hex.
+fn node_of_frame(bytes: &[u8]) -> Option<Vec<u8>> {
+    let frame: Value = serde_json::from_slice(bytes).ok()?;
+    crate::unhex(frame["node"].as_str()?).ok()
 }
 
 /// A message's id on the network: the hash of all its bytes. It is not the message's inbox commitment, which
@@ -184,6 +319,10 @@ pub enum Request {
     Span { machine: u64, before: String, afters: Vec<String> },
     /// The whole message `id` the peer offered.
     Message { machine: u64, id: String },
+    /// The fact node of the fact whose word is `word`.
+    Fact { word: String },
+    /// The words of every fact the peer pools.
+    Facts,
 }
 
 #[derive(Serialize, Deserialize, Debug)]
@@ -203,6 +342,10 @@ pub enum Response {
     Proof { proof: Option<String> },
     /// The span's file in hex, or none.
     Span { span: Option<String> },
+    /// The fact node in hex, or none.
+    Fact { node: Option<String> },
+    /// The words of the peer's facts.
+    Facts { words: Vec<String> },
 }
 
 use behaviour::{Behaviour, BehaviourEvent};
@@ -237,6 +380,8 @@ enum Command {
     FetchSpan { machine: u64, before: String, afters: Vec<String>, reply: std::sync::mpsc::Sender<Option<(Vec<u8>, PeerId)>> },
     /// A peer sent a proof that did not pass the checks: its offers are not taken again.
     Distrust(PeerId),
+    /// Tell the peers of a fact just pooled, by its word.
+    AnnounceFact(String),
 }
 
 /// What the swarm's own tasks tell its loop: a message's check is done.
@@ -283,15 +428,15 @@ impl Gossip {
     }
 
     /// Send a message a page handed this operator to the operator's peers.
-    pub fn publish(&self, machine: u64, first: &[u8], second: &[u8], witnessed: bool) {
-        let _ = self.commands.send(Command::Publish { machine, data: encode(first, second, witnessed) });
+    pub fn publish(&self, machine: u64, first: &[u8], second: &[u8], flag: u8) {
+        let _ = self.commands.send(Command::Publish { machine, data: encode(first, second, flag) });
     }
 
     /// Pass on a message just taken into the pool: on its topic, or, if it is more than a topic carries, as an offer
     /// peers ask for.
-    pub fn spread(&self, machine: u64, id: &str, first: &[u8], second: &[u8], witnessed: bool) {
+    pub fn spread(&self, machine: u64, id: &str, first: &[u8], second: &[u8], flag: u8) {
         if first.len().max(second.len()) <= machine::MAX_BYTES {
-            self.publish(machine, first, second, witnessed);
+            self.publish(machine, first, second, flag);
         } else {
             self.announce(Announce::Offered { machine, id: id.to_string() });
         }
@@ -307,6 +452,12 @@ impl Gossip {
         if !self.asked.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert((machine, id.to_string())) {
             return None;
         }
+        self.fetch_fresh(machine, id)
+    }
+
+    /// [`Gossip::fetch`], asked however often it was before: a reveal's node, which its poster may bring to a peer
+    /// after this operator first asked.
+    pub fn fetch_fresh(&self, machine: u64, id: &str) -> Option<(Vec<u8>, PeerId)> {
         self.wait_for_peers();
         let (reply, answer) = std::sync::mpsc::channel();
         self.commands.send(Command::Fetch { machine, id: id.to_string(), reply }).ok()?;
@@ -349,6 +500,11 @@ impl Gossip {
             }
             std::thread::sleep(Duration::from_millis(250));
         }
+    }
+
+    /// Tell the peers of a fact just pooled here: those that do not hold it ask for its node.
+    pub fn announce_fact(&self, word: &[u8; 32]) {
+        let _ = self.commands.send(Command::AnnounceFact(crate::hex(word)));
     }
 
     pub fn distrust(&self, peer: PeerId) {
@@ -414,6 +570,11 @@ impl Topics {
 
     fn announce(&self, machine: u64) -> IdentTopic {
         IdentTopic::new(format!("{}/{machine}/announce", self.scope))
+    }
+
+    /// The hub's facts: one topic, for they are of no machine.
+    fn facts(&self) -> IdentTopic {
+        IdentTopic::new(format!("{}/facts", self.scope))
     }
 
     /// The machine and kind a topic of this hub names.
@@ -561,6 +722,11 @@ async fn swarm_loop(starter: Starter, shared: std::sync::Arc<Shared>) -> Result<
     let mut fetching: HashMap<OutboundRequestId, Fetching> = HashMap::new();
     // The messages asked of the peers that offered them, and not yet answered.
     let mut asking: HashMap<OutboundRequestId, (u64, String)> = HashMap::new();
+    // The facts asked of peers, and not yet answered.
+    let mut asking_facts: HashMap<OutboundRequestId, String> = HashMap::new();
+    let facts_topic = topics.facts();
+    let _ = swarm.behaviour_mut().gossipsub.subscribe(&facts_topic);
+    let _ = swarm.behaviour_mut().gossipsub.set_topic_params(facts_topic.clone(), topic_score());
     let mut walk = tokio::time::interval(Duration::from_secs(30));
     let view = |f: &mut dyn FnMut(&mut View)| f(&mut gossip.view.lock().unwrap_or_else(std::sync::PoisonError::into_inner));
 
@@ -618,6 +784,10 @@ async fn swarm_loop(starter: Starter, shared: std::sync::Arc<Shared>) -> Result<
                     peers.truncate(SPAN_PEERS);
                     next_peer(&mut swarm, &mut fetching, Fetching { request: Request::Span { machine, before, afters }, rest: peers, reply });
                 }
+                Command::AnnounceFact(word) => {
+                    let data = serde_json::to_vec(&json!({ "word": word })).unwrap_or_default();
+                    let _ = swarm.behaviour_mut().gossipsub.publish(facts_topic.clone(), data);
+                }
                 Command::Distrust(peer) => {
                     say(&format!("gossip: peer {peer} sent a proof that failed the checks: its offers are ignored"));
                     distrusted.insert(peer);
@@ -669,10 +839,32 @@ async fn swarm_loop(starter: Starter, shared: std::sync::Arc<Shared>) -> Result<
                         }
                     }
                     BehaviourEvent::Gossipsub(gossipsub::Event::Subscribed { peer_id, topic }) => {
+                        // A peer that joins the facts is asked for all it holds.
+                        if topic == facts_topic.hash() {
+                            swarm.behaviour_mut().exchange.send_request(&peer_id, Request::Facts);
+                        }
                         // A peer that joins a machine's messages is asked for its pool, as it asks for this one's.
                         if let Some((machine, true)) = topics.of(&topic) {
                             swarm.behaviour_mut().exchange.send_request(&peer_id, Request::Pool { machine });
                         }
+                    }
+                    BehaviourEvent::Gossipsub(gossipsub::Event::Message { propagation_source, message_id, message })
+                        if message.topic == facts_topic.hash() =>
+                    {
+                        // A fact's word: asked for if it is not held here. Its node is checked whole when it comes.
+                        let word = serde_json::from_slice::<Value>(&message.data)
+                            .ok()
+                            .and_then(|v| v["word"].as_str().map(str::to_string))
+                            .filter(|w| crate::facts::word_of(w).is_some());
+                        let verdict = match word {
+                            Some(word) => {
+                                let from = message.source.unwrap_or(propagation_source);
+                                ask_fact(&mut swarm, &mut asking_facts, &shared, from, word);
+                                MessageAcceptance::Accept
+                            }
+                            None => MessageAcceptance::Reject,
+                        };
+                        let _ = checked_tx.send(Checked::Message { id: message_id, source: propagation_source, verdict });
                     }
                     BehaviourEvent::Gossipsub(gossipsub::Event::Message { propagation_source, message_id, message }) => {
                         let tx = checked_tx.clone();
@@ -736,6 +928,19 @@ async fn swarm_loop(starter: Starter, shared: std::sync::Arc<Shared>) -> Result<
                                     tokio::task::spawn_blocking(move || offered_message(&shared, peer, machine, &id, &text));
                                 }
                             }
+                            Response::Fact { node } => {
+                                if let Some(word) = asking_facts.remove(&request_id)
+                                    && let Some(bytes) = node.and_then(|text| crate::unhex(&text).ok())
+                                {
+                                    let shared = shared.clone();
+                                    tokio::task::spawn_blocking(move || fact_from(&shared, peer, &word, &bytes));
+                                }
+                            }
+                            Response::Facts { words } => {
+                                for word in words.into_iter().filter(|w| crate::facts::word_of(w).is_some()).take(crate::facts::MAX_FACTS) {
+                                    ask_fact(&mut swarm, &mut asking_facts, &shared, peer, word);
+                                }
+                            }
                             Response::Proof { proof } | Response::Span { span: proof } => {
                                 if let Some(fetch) = fetching.remove(&request_id) {
                                     let bytes = proof.and_then(|text| crate::unhex(&text).ok());
@@ -751,6 +956,7 @@ async fn swarm_loop(starter: Starter, shared: std::sync::Arc<Shared>) -> Result<
                     },
                     BehaviourEvent::Exchange(request_response::Event::OutboundFailure { request_id, .. }) => {
                         asking.remove(&request_id);
+                        asking_facts.remove(&request_id);
                         if let Some(fetch) = fetching.remove(&request_id) {
                             next_peer(&mut swarm, &mut fetching, fetch);
                         }
@@ -791,6 +997,42 @@ fn ask_message(
     asking.insert(request, (machine, id));
 }
 
+/// Ask `peer` for the fact node of `word`, unless the pool holds it or it is asked for already.
+fn ask_fact(
+    swarm: &mut Swarm<Behaviour>,
+    asking: &mut HashMap<OutboundRequestId, String>,
+    shared: &Shared,
+    peer: PeerId,
+    word: String,
+) {
+    let Some(bytes) = crate::facts::word_of(&word) else { return };
+    if asking.len() >= MAX_OFFERS || asking.values().any(|w| *w == word) || crate::facts::holds(shared, &bytes) {
+        return;
+    }
+    let request = swarm.behaviour_mut().exchange.send_request(&peer, Request::Fact { word: word.clone() });
+    asking.insert(request, word);
+}
+
+/// Take a fact node a peer sent, checked under the join. A node that proves no fact, or another fact than the
+/// one asked for, costs the peer its standing.
+fn fact_from(shared: &Shared, peer: PeerId, word: &str, bytes: &[u8]) {
+    match crate::facts::take(shared, bytes) {
+        Ok((taken, new)) if crate::hex(&taken) == word => {
+            if new {
+                say(&format!("gossip: fact {word} from peer {peer} taken into the pool"));
+            }
+        }
+        Ok((taken, _)) => say(&format!("gossip: peer {peer} answered for fact {word} with fact {}", crate::hex(&taken))),
+        Err(crate::facts::Refused::Not(why)) => say(&format!("gossip: fact {word} from peer {peer} not taken: {why}")),
+        Err(crate::facts::Refused::Invalid(why)) => {
+            say(&format!("gossip: peer {peer} sent a fact {word} that is none: {why}"));
+            if let Some(gossip) = &shared.gossip {
+                gossip.distrust(peer);
+            }
+        }
+    }
+}
+
 /// Whether the pool, or the machine's run, holds message `id`.
 fn holds(shared: &Shared, machine: u64, id: &str) -> bool {
     let state = lock(shared);
@@ -799,18 +1041,18 @@ fn holds(shared: &Shared, machine: u64, id: &str) -> bool {
 }
 
 /// Take a message a peer sent when asked for one it offered, checked as at the door, and offer it in turn.
-fn offered_message(shared: &Shared, peer: PeerId, machine: u64, id: &str, text: &str) {
-    let Some((first, second, witnessed)) = crate::unhex(text).ok().as_deref().and_then(decode) else {
+fn offered_message(shared: &Arc<Shared>, peer: PeerId, machine: u64, id: &str, text: &str) {
+    let Some((first, second, flag)) = crate::unhex(text).ok().as_deref().and_then(decode) else {
         say(&format!("gossip: peer {peer} answered for message {id} with bytes that are no message"));
         return;
     };
-    match crate::take(shared, machine, &first, &second, witnessed) {
+    match take_carried(shared, machine, &first, &second, flag, false) {
         Ok((taken, true)) if taken == id => {
             crate::keep_pool(shared);
             say(&format!("gossip: machine {machine}: message {id}, offered by peer {peer}, taken into the pool"));
             if let Some(gossip) = &shared.gossip {
                 gossip.view.lock().unwrap_or_else(std::sync::PoisonError::into_inner).offers_taken += 1;
-                gossip.spread(machine, id, &first, &second, witnessed);
+                gossip.spread(machine, id, &first, &second, flag);
             }
         }
         Ok((taken, _)) if taken != id => say(&format!("gossip: peer {peer} answered for message {id} with message {taken}")),
@@ -844,9 +1086,9 @@ fn heard(offers: &mut HashMap<(u64, String), Vec<PeerId>>, gossip: &Gossip, from
 /// Check a message a peer relayed, as a page's message is checked at the door, and take it into the pool. It is
 /// relayed on if it is new here, rejected (and counted against the peer) if it fails a check that needs no state,
 /// and dropped quietly otherwise: a message already held, a full pool, a machine not read yet.
-fn check_message(shared: &Shared, machine: u64, data: &[u8]) -> MessageAcceptance {
-    let Some((first, second, witnessed)) = decode(data) else { return MessageAcceptance::Reject };
-    match crate::take(shared, machine, &first, &second, witnessed) {
+fn check_message(shared: &Arc<Shared>, machine: u64, data: &[u8]) -> MessageAcceptance {
+    let Some((first, second, flag)) = decode(data) else { return MessageAcceptance::Reject };
+    match take_carried(shared, machine, &first, &second, flag, true) {
         Ok((_, true)) => MessageAcceptance::Accept,
         Ok((_, false)) => MessageAcceptance::Ignore,
         Err(crate::Refused::Invalid(_)) => MessageAcceptance::Reject,
@@ -855,7 +1097,7 @@ fn check_message(shared: &Shared, machine: u64, data: &[u8]) -> MessageAcceptanc
 }
 
 /// Take a peer's pool into this one's, and pass on to the other peers what was new here.
-fn pulled(shared: &Shared, peer: PeerId, machine: u64, messages: Vec<String>) {
+fn pulled(shared: &Arc<Shared>, peer: PeerId, machine: u64, messages: Vec<String>) {
     // A peer's pool can arrive before this operator has read the chain and knows its machines: it waits for the
     // first read, or every message in it would be refused as of no machine followed here.
     let waited = std::time::Instant::now();
@@ -864,15 +1106,15 @@ fn pulled(shared: &Shared, peer: PeerId, machine: u64, messages: Vec<String>) {
     }
     let (mut new, mut invalid) = (0, 0);
     for text in messages.into_iter().take(MAX_POOL_ANSWER) {
-        let Some((first, second, witnessed)) = crate::unhex(&text).ok().as_deref().and_then(decode) else {
+        let Some((first, second, flag)) = crate::unhex(&text).ok().as_deref().and_then(decode) else {
             invalid += 1;
             continue;
         };
-        match crate::take(shared, machine, &first, &second, witnessed) {
+        match take_carried(shared, machine, &first, &second, flag, false) {
             Ok((id, true)) => {
                 new += 1;
                 if let Some(gossip) = &shared.gossip {
-                    gossip.spread(machine, &id, &first, &second, witnessed);
+                    gossip.spread(machine, &id, &first, &second, flag);
                 }
             }
             Ok(_) | Err(crate::Refused::Not(_)) => {}
@@ -889,7 +1131,7 @@ fn answer(shared: &Shared, request: Request) -> Response {
     match request {
         Request::Pool { machine } => {
             let state = lock(shared);
-            let frame = |t: &replica::Taken| crate::hex(&encode(&t.first, &t.second, t.source == replica::Source::Witnessed));
+            let frame = |t: &replica::Taken| crate::hex(&encode(&t.first, &t.second, flag_of(t)));
             // What waits in the pool, and what a run carries that no settlement has consumed yet: on the far side
             // of a partition, the second is all another operator has of the messages handed to this one.
             let carried = state.replica.machines.get(machine as usize).map(|f| f.carried_unsettled()).unwrap_or_default();
@@ -929,6 +1171,11 @@ fn answer(shared: &Shared, request: Request) -> Response {
                 .map(|bytes| crate::hex(&bytes));
             Response::Proof { proof }
         }
+        Request::Fact { word } => {
+            let node = crate::facts::word_of(&word).and_then(|w| crate::facts::bytes_of(shared, &w)).map(|b| crate::hex(&b));
+            Response::Fact { node }
+        }
+        Request::Facts => Response::Facts { words: crate::facts::words(shared).iter().map(|w| crate::hex(w)).collect() },
         Request::Message { machine, id } => {
             let state = lock(shared);
             let carried = state.replica.machines.get(machine as usize).map(|f| f.carried_unsettled()).unwrap_or_default();
@@ -939,7 +1186,7 @@ fn answer(shared: &Shared, request: Request) -> Response {
                 .map(|p| &p.taken)
                 .chain(carried)
                 .find(|t| t.id() == id)
-                .map(|t| crate::hex(&encode(&t.first, &t.second, t.source == replica::Source::Witnessed)));
+                .map(|t| crate::hex(&encode(&t.first, &t.second, flag_of(t))));
             Response::Message { machine, message }
         }
     }
@@ -951,18 +1198,24 @@ mod tests {
 
     #[test]
     fn messages_are_framed_and_unframed() {
-        let framed = encode(b"first", b"second", true);
-        assert_eq!(decode(&framed), Some((b"first".to_vec(), b"second".to_vec(), true)));
-        assert_eq!(decode(&encode(b"", b"", false)), Some((vec![], vec![], false)));
+        let framed = encode(b"first", b"second", WITNESSED);
+        assert_eq!(decode(&framed), Some((b"first".to_vec(), b"second".to_vec(), WITNESSED)));
+        assert_eq!(decode(&encode(b"", b"", WHOLE)), Some((vec![], vec![], WHOLE)));
+        // A reveal carries the commitment it opens and the entry it claims, 64 bytes, and nothing else.
+        let named = aseity::reveal_stream(&[7; 32], 5);
+        assert_eq!(decode(&encode(b"tape", &named, REVEAL)), Some((b"tape".to_vec(), named, REVEAL)));
+        assert_eq!(decode(&encode(b"tape", &[7; 32], REVEAL)), None);
+        assert_eq!(decode(&encode(b"tape", &[7; 64], REVEAL)), None, "an entry's number is below 2^32");
+        assert_eq!(decode(&[3, 0, 0, 0, 0]), None);
         // A flag that is neither, a length past the end, a stream too long: no message.
         assert_eq!(decode(&[2, 0, 0, 0, 0]), None);
         assert_eq!(decode(&[0, 0, 0, 0, 9, 1]), None);
         assert_eq!(decode(&[0, 0xff, 0xff, 0xff, 0xff]), None);
         assert_eq!(decode(&[]), None);
         let long = vec![0u8; machine::MAX_BYTES + 1];
-        assert_eq!(decode(&encode(&long, b"", false)), None);
+        assert_eq!(decode(&encode(&long, b"", WHOLE)), None);
         // One transfer signed two ways is two messages on the network.
-        assert_ne!(message_id(&encode(b"t", b"sig-a", true)), message_id(&encode(b"t", b"sig-b", true)));
+        assert_ne!(message_id(&encode(b"t", b"sig-a", WITNESSED)), message_id(&encode(b"t", b"sig-b", WITNESSED)));
         // One announcement from two operators is two.
         let (a, b) = (PeerId::random(), PeerId::random());
         assert_ne!(announcement_id(Some(&a), b"run"), announcement_id(Some(&b), b"run"));

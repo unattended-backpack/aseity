@@ -3,8 +3,8 @@
 //! The hub contract keeps a few words a machine. Everything else is in its logs: `Created` names a machine's app
 //! and where it starts, `Posted` carries each queued message's bytes in the chain's order, `Staged` where a
 //! `Hub.stage` call took a run (the bytes of the messages it carries are that call's calldata, fetched beside the
-//! log as its `stageCalls`), `Settled` which run a proof consumed and where it moved the machine. A [`Replica`] is fed those logs, in order, and runs the reference machines over them: the
-//! Brainfuck machine (`machine`) and the coins (`coins`). What it holds is what anyone can check from the chain,
+//! log as its `stageCalls`), `Settled` which run a proof consumed and where it moved the machine. A [`Replica`] is fed those logs, in order, and runs the reference machines over them: each
+//! machine's kind, as registered ([`kinds`]). What it holds is what anyone can check from the chain,
 //! with no operator to trust and no prover to run.
 //!
 //! It is compiled twice: natively into the operator, and to WebAssembly for a page.
@@ -12,21 +12,29 @@
 //! `create` is anyone's to call, so a machine may be of an app this replica does not know, or start somewhere
 //! other than the app's genesis. Such a machine is not followed, and stops nothing.
 
+pub mod kinds;
 pub mod run;
 
-use coins::{Ledger, Outcome, Why};
-use machine::{End, Inbox, Machine, Message};
+use aseity::Entry;
+use kinds::{Counts, Follow, Kind, Pushed};
 use serde_json::{Value, json};
 use std::collections::HashMap;
+use std::sync::Arc;
 
 pub type Word = [u8; 32];
 
 /// The events of `Hub.sol`.
-pub const CREATED: &str = "Created(uint256,bytes32,bytes32,string)";
-pub const POSTED: &str = "Posted(uint256,uint256,bytes32,bytes,bytes)";
+pub const CREATED: &str = "Created(uint256,bytes32,address,bytes32,string)";
+pub const POSTED: &str = "Posted(uint256,uint256,bytes32,address,uint256,bytes,bytes)";
 pub const SETTLED: &str = "Settled(uint256,bytes32,bytes32,bytes32,uint256,bool)";
-/// `Hub.post`.
-pub const POST: &str = "post(uint256,bytes,bytes)";
+pub const PINNED: &str = "Pinned(uint256,bytes32)";
+pub const STATED: &str = "Stated(bytes32,bytes32,bytes32,uint256)";
+/// `Hub.pin(machine)`: anyone pins a machine's configuration, so its exits can be withdrawn under it.
+pub const PIN: &str = "pin(uint256)";
+/// `MachineVault.withdraw(envelope, index, to, value, path, payee)`.
+pub const WITHDRAW: &str = "withdraw((bytes32,bytes32,uint256,bytes32,uint256,bytes32),uint256,bytes32,uint256,bytes32[32],address)";
+/// `MachineVault.post`: a message is posted through its machine's vault, which holds the wei it sends.
+pub const POST: &str = "post(bytes,bytes)";
 /// The bytes of a stream shown in a state, at most: the whole of it is a message's own to ask for.
 pub const CLIP: usize = 2048;
 
@@ -66,8 +74,8 @@ pub fn domain(chain_id: u64, hub: &[u8; 20], index: u64) -> Word {
     machine::hash(&machine::domain(chain_id, hub), &word)
 }
 
-/// The calldata of `Hub.post(machine, first, second)`.
-pub fn post_calldata(machine: u64, first: &[u8], second: &[u8]) -> Vec<u8> {
+/// The calldata of `MachineVault.post(first, second)`, sent to the machine's vault.
+pub fn post_calldata(first: &[u8], second: &[u8]) -> Vec<u8> {
     let number = |n: usize| {
         let mut word = [0u8; 32];
         word[24..].copy_from_slice(&(n as u64).to_be_bytes());
@@ -75,9 +83,8 @@ pub fn post_calldata(machine: u64, first: &[u8], second: &[u8]) -> Vec<u8> {
     };
     let padded = |len: usize| len.div_ceil(32) * 32;
     let mut out = topic(POST)[..4].to_vec();
-    out.extend(number(machine as usize));
-    out.extend(number(96));
-    out.extend(number(96 + 32 + padded(first.len())));
+    out.extend(number(64));
+    out.extend(number(64 + 32 + padded(first.len())));
     for stream in [first, second] {
         out.extend(number(stream.len()));
         out.extend(stream);
@@ -102,15 +109,56 @@ impl At {
     }
 }
 
-/// What the replica is told to follow: a hub, and the ids of the apps it can run.
-#[derive(Clone, Debug)]
+/// What the replica is told to follow: a hub, and the kinds of machine it can run, each by its app id.
+#[derive(Clone)]
 pub struct Settings {
     pub chain_id: u64,
     pub hub: [u8; 20],
-    pub brainfuck: Word,
-    pub coins: Word,
-    /// The shielded coins app's id; a replica told none follows no shielded machine.
-    pub shielded: Option<Word>,
+    pub kinds: Vec<Arc<dyn Kind>>,
+}
+
+impl Settings {
+    /// A hub's machines of the three kinds this crate knows, by their app ids; with no `shielded`, no shielded
+    /// machine is followed.
+    pub fn standard(chain_id: u64, hub: [u8; 20], brainfuck: Word, coins: Word, shielded: Option<Word>) -> Self {
+        Self { chain_id, hub, kinds: kinds::standard(brainfuck, coins, shielded) }
+    }
+
+    /// A hub's machines of the kinds named in `apps` (a JSON object of name to app id, as an operator's
+    /// `config.json` gives it), of those this crate knows; a name it does not know is passed over.
+    pub fn of_apps(chain_id: u64, hub: [u8; 20], apps: &Value) -> Result<Self, String> {
+        let id = |name: &str| -> Result<Option<Word>, String> {
+            apps.get(name).and_then(Value::as_str).map(unhex_word).transpose().map_err(|why| format!("the {name} app's id: {why}"))
+        };
+        let mut kinds: Vec<Arc<dyn Kind>> = Vec::new();
+        if let Some(app) = id("brainfuck")? {
+            kinds.push(Arc::new(kinds::Brainfuck::new(app)));
+        }
+        if let Some(app) = id("coins")? {
+            kinds.push(Arc::new(kinds::Coins::new(app)));
+        }
+        if let Some(app) = id("shielded")? {
+            kinds.push(Arc::new(kinds::Shielded::new(app)));
+        }
+        Ok(Self { chain_id, hub, kinds })
+    }
+
+    /// The kind of an app id, if it is registered.
+    pub fn kind(&self, app: &Word) -> Option<&Arc<dyn Kind>> {
+        self.kinds.iter().find(|kind| kind.app() == *app)
+    }
+
+    /// The kind of a name, if it is registered.
+    pub fn named(&self, name: &str) -> Option<&Arc<dyn Kind>> {
+        self.kinds.iter().find(|kind| kind.name() == name)
+    }
+}
+
+impl std::fmt::Debug for Settings {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let kinds: Vec<(&str, String)> = self.kinds.iter().map(|kind| (kind.name(), hex(&kind.app()))).collect();
+        f.debug_struct("Settings").field("chain_id", &self.chain_id).field("hub", &hex(&self.hub)).field("kinds", &kinds).finish()
+    }
 }
 
 /// Where a message of a run came from: the machine's queue (by its index there), or a run that carried it
@@ -120,6 +168,8 @@ pub enum Source {
     Queued(u64),
     Whole,
     Witnessed,
+    /// A private run's public stream, opening the commitment the queued message before it holds.
+    Reveal,
 }
 
 impl Source {
@@ -128,6 +178,7 @@ impl Source {
             Source::Queued(_) => run::Kind::Queued,
             Source::Whole => run::Kind::Whole,
             Source::Witnessed => run::Kind::Witnessed,
+            Source::Reveal => run::Kind::Reveal,
         }
     }
 
@@ -145,22 +196,42 @@ impl Source {
 #[derive(Clone, Debug)]
 pub struct Taken {
     pub source: Source,
+    /// How the inbox takes it: for a queued message, with the account that posted it and the wei it holds.
+    pub entry: Entry,
     pub first: Vec<u8>,
     pub second: Vec<u8>,
     pub commitment: Word,
     pub at: At,
+    /// For a message brought proven (its poster's node, which no one else could make): the configuration its proof
+    /// starts at. It applies there alone, so a run that would take it elsewhere leaves it out.
+    pub from: Option<Word>,
 }
 
 impl Taken {
     /// A message carried by a run, not posted: whole, or witnessed with its signature (which the operator that
     /// proves it holds, and no one reading the chain does).
     pub fn carried(first: &[u8], second: &[u8], witnessed: bool) -> Self {
-        let (source, commitment) = if witnessed {
-            (Source::Witnessed, coins::witnessed_commitment(first))
+        let (source, entry, commitment) = if witnessed {
+            (Source::Witnessed, Entry::Witnessed, aseity::witnessed_commitment(first))
         } else {
-            (Source::Whole, coins::commitment(first, second))
+            (Source::Whole, Entry::Whole, aseity::commitment(first, second))
         };
-        Self { source, first: first.to_vec(), second: second.to_vec(), commitment, at: At::default() }
+        Self { source, entry, first: first.to_vec(), second: second.to_vec(), commitment, at: At::default(), from: None }
+    }
+
+    /// A reveal: a private run's public stream `first`, opening the commitment `c` and claiming the escrow's entry
+    /// `index`. Its second stream names both ([`aseity::reveal_stream`]).
+    pub fn revealed(first: &[u8], c: &Word, index: u64) -> Self {
+        let entry = Entry::Reveal { c: *c, index };
+        let commitment = entry.commitment(&aseity::flat(first), &aseity::ZERO);
+        let second = aseity::reveal_stream(c, index);
+        Self { source: Source::Reveal, entry, first: first.to_vec(), second, commitment, at: At::default(), from: None }
+    }
+
+    /// The same, brought proven from configuration `from`.
+    pub fn proven_from(mut self, from: Word) -> Self {
+        self.from = Some(from);
+        self
     }
 
     /// What names it among a machine's messages: `q<index>` for a queued one, the commitment for another.
@@ -172,8 +243,8 @@ impl Taken {
     }
 
     /// The posting a prover consumes, if it holds all of it.
-    pub fn posting(&self) -> coins::Posting {
-        coins::Posting { first: self.first.clone(), second: self.second.clone(), witnessed: self.source == Source::Witnessed }
+    pub fn posting(&self) -> aseity::Posting {
+        aseity::Posting { first: self.first.clone(), second: self.second.clone(), entry: self.entry }
     }
 }
 
@@ -183,8 +254,18 @@ pub struct Queued {
     pub index: u64,
     pub at: At,
     pub commitment: Word,
+    /// The account that posted it through the vault, as a word, and the wei it sent.
+    pub origin: Word,
+    pub value: Word,
     pub first: Vec<u8>,
     pub second: Vec<u8>,
+}
+
+impl Queued {
+    /// How the inbox takes it.
+    pub fn entry(&self) -> Entry {
+        Entry::Queued { origin: self.origin, value: self.value }
+    }
 }
 
 /// One `Hub.stage` call, kept until a settlement consumes its run or moves past where it starts.
@@ -195,19 +276,118 @@ struct Piece {
     logged: At,
 }
 
-/// A message to a Brainfuck machine, and what running it did.
+/// A configuration of the standard, opened: its kind's word and its standard ledger's words, which
+/// `MachineVault.withdraw` reads an exit under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Envelope {
+    pub app: Word,
+    pub inbox: Word,
+    pub held: Word,
+    pub outbox: Word,
+    pub exits: u64,
+    /// The escrow's word, `H(root, entries)`.
+    pub escrow: Word,
+}
+
+impl Envelope {
+    pub fn of(app: &Word, ledger: &aseity::Ledger) -> Self {
+        Self {
+            app: *app,
+            inbox: ledger.inbox,
+            held: ledger.held,
+            outbox: ledger.outbox.root(),
+            exits: ledger.outbox.exits(),
+            escrow: ledger.escrow_word(),
+        }
+    }
+
+    /// Its hash: the configuration it opens.
+    pub fn hash(&self) -> Word {
+        aseity::configuration(&self.app, &self.inbox, &self.held, &self.escrow, &self.outbox, self.exits)
+    }
+
+    pub fn json(&self) -> Value {
+        json!({
+            "app": hex(&self.app), "inbox": hex(&self.inbox), "held": wei(&self.held), "outbox": hex(&self.outbox),
+            "exits": self.exits, "escrow": hex(&self.escrow),
+        })
+    }
+
+    /// Its six words, as `MachineVault.withdraw` takes the struct.
+    fn abi(&self) -> Vec<u8> {
+        [self.app, self.inbox, self.held, self.outbox, aseity_word(self.exits), self.escrow].concat()
+    }
+}
+
+/// A number as a big-endian word, as the EVM has it.
+fn aseity_word(n: u64) -> Word {
+    let mut word = [0; 32];
+    word[24..].copy_from_slice(&n.to_be_bytes());
+    word
+}
+
+/// A configuration a machine's creator, or anyone, pinned on the hub (`Hub.pin`).
 #[derive(Clone, Debug)]
-pub struct Program {
+pub struct Pin {
+    pub configuration: Word,
+    pub at: At,
+    /// The configuration opened, once found: it hashes to the configuration, so it stays right whatever the run
+    /// becomes, and a pin inside a message is run to once.
+    pub envelope: Option<Envelope>,
+}
+
+/// A message of a machine's run, and what taking it did: the accumulator after it, where it starts and ends (in
+/// messages, or micro-steps for a kind that counts them), the configuration after it, and the kind's view of it.
+#[derive(Clone, Debug)]
+pub struct Record {
     pub taken: Taken,
-    /// The inbox's accumulator after it.
     pub accumulator: Word,
-    /// The machine's micro-step when it took this message, and the micro-steps the message ran for.
     pub start: u64,
-    pub steps: u64,
-    pub output: Vec<u8>,
-    pub end: &'static str,
-    /// The machine's configuration once the message has run.
+    pub end: u64,
     pub after: Word,
+    /// The configuration after it, opened.
+    pub envelope: Envelope,
+    pub view: Value,
+    pub detail: Value,
+    /// What it did to the standard's escrow, read off the ledger before and after it.
+    pub escrow: Option<Escrowed>,
+}
+
+/// What a message did to the standard's escrow: whichever kind took it, the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Escrowed {
+    /// A commitment: its wei went in as entry `index`.
+    Put(u64),
+    /// A reveal claimed entry `index`.
+    Claimed(u64),
+    /// A cancel paid entry `index` back to its poster.
+    Cancelled(u64),
+    /// A cancel that found no open entry of its poster's at its index.
+    Idle,
+}
+
+impl Escrowed {
+    /// What `taken` did, the escrow `before` it and `after` it.
+    fn of(taken: &Taken, before: &aseity::Escrow, after: &aseity::Escrow) -> Option<Self> {
+        let cleared = (0..before.entries.len()).find(|&i| before.entries[i].is_some() && after.entries.get(i).is_some_and(Option::is_none));
+        let cancel = matches!(taken.source, Source::Queued(_)) && taken.first == aseity::CANCEL;
+        match cleared {
+            Some(i) if taken.source == Source::Reveal => Some(Self::Claimed(i as u64)),
+            Some(i) => Some(Self::Cancelled(i as u64)),
+            None if after.entries.len() > before.entries.len() => Some(Self::Put(before.entries.len() as u64)),
+            None if cancel => Some(Self::Idle),
+            None => None,
+        }
+    }
+
+    fn json(self) -> Value {
+        match self {
+            Self::Put(index) => json!({ "did": "escrowed", "index": index }),
+            Self::Claimed(index) => json!({ "did": "claimed", "index": index }),
+            Self::Cancelled(index) => json!({ "did": "cancelled", "index": index }),
+            Self::Idle => json!({ "did": "idle", "index": null }),
+        }
+    }
 }
 
 /// Where a message of a run ends: what a span that ends with it claims.
@@ -217,89 +397,6 @@ pub struct Boundary {
     pub index: usize,
     pub after: Word,
     pub accumulator: Word,
-}
-
-/// A message to a coins machine, and what it did.
-#[derive(Clone, Debug)]
-pub struct Payment {
-    pub taken: Taken,
-    pub accumulator: Word,
-    pub outcome: Outcome,
-}
-
-pub struct Brainfuck {
-    pub machine: Machine,
-    inbox: Inbox,
-    /// The micro-steps taken.
-    pub steps: u64,
-    pub messages: Vec<Program>,
-    /// The micro-step at which the machine stood at a configuration: its genesis and the end of each message.
-    boundaries: HashMap<Word, u64>,
-}
-
-impl Default for Brainfuck {
-    fn default() -> Self {
-        let machine = Machine::default();
-        let boundaries = HashMap::from([(machine.config.hash(), 0)]);
-        Self { machine, inbox: Inbox::default(), steps: 0, messages: Vec::new(), boundaries }
-    }
-}
-
-pub struct Coins {
-    pub ledger: Ledger,
-    pub messages: Vec<Payment>,
-    /// The configuration after each count of messages: `configurations[k]` after `k`.
-    pub configurations: Vec<Word>,
-}
-
-impl Default for Coins {
-    fn default() -> Self {
-        let ledger = Ledger::default();
-        let configurations = vec![ledger.configuration()];
-        Self { ledger, messages: Vec::new(), configurations }
-    }
-}
-
-/// A message to a shielded coins machine: a transaction's witnessed message, which it applied, or any other
-/// message, which it passed.
-#[derive(Clone, Debug)]
-pub struct Shielding {
-    pub taken: Taken,
-    pub accumulator: Word,
-    /// What the transaction published, if it is one.
-    pub published: Option<shielded::Published>,
-}
-
-pub struct Shielded {
-    pub ledger: shielded::Ledger,
-    pub messages: Vec<Shielding>,
-    /// The configuration after each count of messages.
-    pub configurations: Vec<Word>,
-}
-
-impl Default for Shielded {
-    fn default() -> Self {
-        let ledger = shielded::Ledger::default();
-        let configurations = vec![ledger.config()];
-        Self { ledger, messages: Vec::new(), configurations }
-    }
-}
-
-impl Shielded {
-    /// Whether the machine, as it stands, can consume `taken`: a witnessed message only if it is a transaction's
-    /// and applies, since no leaf consumes one that does not. Anything else is passed.
-    pub fn consumes(&self, taken: &Taken) -> bool {
-        taken.source != Source::Witnessed
-            || shielded::Published::from_message(&taken.first).is_some_and(|p| self.ledger.check(&p).is_ok())
-    }
-}
-
-pub enum Body {
-    Brainfuck(Box<Brainfuck>),
-    Coins(Box<Coins>),
-    Shielded(Box<Shielded>),
-    /// Not followed, and why.
-    Skipped(&'static str),
 }
 
 /// One settlement of one machine.
@@ -331,10 +428,23 @@ pub struct Followed {
     /// What its creator named it, as the `Created` log has it.
     pub name: String,
     pub app: Word,
+    /// Its kind, if this replica runs it; the machine as the kind runs it; or why it is not followed.
+    pub of: Option<Arc<dyn Kind>>,
+    pub follow: Option<Box<dyn Follow>>,
+    pub skipped: Option<&'static str>,
+    /// Its run: every message it has consumed, settled or projected.
+    pub records: Vec<Record>,
+    /// Where in the run the machine stood at each configuration it ended a message at, and at its genesis.
+    stands: HashMap<Word, u64>,
+    /// Its genesis, opened.
+    genesis_envelope: Option<Envelope>,
+    /// The configurations pinned on the hub, in the chain's order.
+    pub pins: Vec<Pin>,
+    /// What created it, and alone posts to it: on the standard, the machine's vault, which anyone posts through.
+    pub creator: [u8; 20],
     pub genesis: Word,
     pub domain: Word,
     pub created: At,
-    pub body: Body,
     /// The messages posted to its queue, followed or not.
     pub posted: u64,
     pub queue: Vec<Queued>,
@@ -355,54 +465,24 @@ pub struct Followed {
 
 impl Followed {
     pub fn kind(&self) -> Option<&'static str> {
-        match self.body {
-            Body::Brainfuck(_) => Some("brainfuck"),
-            Body::Coins(_) => Some("coins"),
-            Body::Shielded(_) => Some("shielded"),
-            Body::Skipped(_) => None,
-        }
+        self.of.as_ref().map(|kind| kind.name())
     }
 
     /// The run: every message the machine has consumed, settled or projected.
     pub fn run(&self) -> Vec<&Taken> {
-        match &self.body {
-            Body::Brainfuck(body) => body.messages.iter().map(|m| &m.taken).collect(),
-            Body::Coins(body) => body.messages.iter().map(|m| &m.taken).collect(),
-            Body::Shielded(body) => body.messages.iter().map(|m| &m.taken).collect(),
-            Body::Skipped(_) => Vec::new(),
-        }
+        self.records.iter().map(|record| &record.taken).collect()
     }
 
     /// Where the run's messages end past `position`, as far as `limit`: for each, the position it ends at, its
     /// index in the run, the configuration the machine stands at there, and the inbox accumulator. A message the
     /// machine was settled inside is not one a span from `position` can end with.
     pub fn boundaries(&self, position: u64, limit: u64) -> Vec<Boundary> {
-        match &self.body {
-            Body::Brainfuck(body) => body
-                .messages
-                .iter()
-                .enumerate()
-                .filter(|(_, m)| m.start >= position && m.start + m.steps > position && m.start + m.steps <= limit)
-                .map(|(k, m)| Boundary { end: m.start + m.steps, index: k, after: m.after, accumulator: m.accumulator })
-                .collect(),
-            Body::Coins(body) => body
-                .messages
-                .iter()
-                .enumerate()
-                .skip(position as usize)
-                .take_while(|(k, _)| (*k as u64) < limit)
-                .map(|(k, m)| Boundary { end: k as u64 + 1, index: k, after: body.configurations[k + 1], accumulator: m.accumulator })
-                .collect(),
-            Body::Shielded(body) => body
-                .messages
-                .iter()
-                .enumerate()
-                .skip(position as usize)
-                .take_while(|(k, _)| (*k as u64) < limit)
-                .map(|(k, m)| Boundary { end: k as u64 + 1, index: k, after: body.configurations[k + 1], accumulator: m.accumulator })
-                .collect(),
-            Body::Skipped(_) => Vec::new(),
-        }
+        self.records
+            .iter()
+            .enumerate()
+            .filter(|(_, m)| m.start >= position && m.end > position && m.end <= limit)
+            .map(|(k, m)| Boundary { end: m.end, index: k, after: m.after, accumulator: m.accumulator })
+            .collect()
     }
 
     /// The messages never posted in the run's unsettled tail: an operator took them from its pool into a run that
@@ -449,33 +529,18 @@ impl Followed {
 
     /// Where the machine stands with every message of its run taken: the end of its run so far.
     pub fn tip(&self) -> Option<u64> {
-        match &self.body {
-            Body::Brainfuck(body) => Some(body.steps),
-            Body::Coins(body) => Some(body.messages.len() as u64),
-            Body::Shielded(body) => Some(body.messages.len() as u64),
-            Body::Skipped(_) => None,
-        }
+        self.follow.as_ref().map(|_| self.records.last().map_or(0, |record| record.end))
     }
 
     /// The configuration at the tip.
     pub fn tip_configuration(&self) -> Option<Word> {
-        match &self.body {
-            Body::Brainfuck(body) => Some(body.machine.config.hash()),
-            Body::Coins(body) => Some(body.ledger.configuration()),
-            Body::Shielded(body) => Some(body.ledger.config()),
-            Body::Skipped(_) => None,
-        }
+        self.follow.as_ref().map(|follow| follow.configuration())
     }
 
     /// The messages not wholly settled.
     pub fn unsettled(&self) -> u64 {
         let Some(position) = self.position else { return 0 };
-        match &self.body {
-            Body::Brainfuck(body) => body.messages.iter().filter(|m| m.start + m.steps > position).count() as u64,
-            Body::Coins(body) => (body.messages.len() as u64).saturating_sub(position),
-            Body::Shielded(body) => (body.messages.len() as u64).saturating_sub(position),
-            Body::Skipped(_) => 0,
-        }
+        self.records.iter().filter(|m| m.end > position).count() as u64
     }
 
     /// Where the machine's next run starts.
@@ -493,114 +558,68 @@ impl Followed {
                     Source::Queued(_) => run::Entry::queued(),
                     Source::Whole => run::Entry::whole(&taken.first, &taken.second),
                     Source::Witnessed => run::Entry::witnessed(&taken.first),
+                    Source::Reveal => run::Entry { kind: run::Kind::Reveal, first: taken.first.clone(), second: taken.second.clone() },
                 };
                 (entry, taken.commitment)
             })
             .collect()
     }
 
-    /// The count of the run's messages consumed by micro-step `position` (Brainfuck), or `position` (coins).
+    /// The count of the run's messages consumed by `position`: a message of no micro-step at `position` is.
     pub fn consumed_by(&self, position: u64) -> usize {
-        match &self.body {
-            Body::Brainfuck(body) => body.messages.iter().take_while(|m| m.start < position || m.steps == 0 && m.start <= position).count(),
-            Body::Coins(_) | Body::Shielded(_) => position as usize,
-            Body::Skipped(_) => 0,
-        }
+        self.records.iter().take_while(|m| m.start < position || m.start == m.end && m.start <= position).count()
     }
 
     /// Take one more message into the run.
     fn push(&mut self, taken: Taken) {
-        let domain = self.domain;
-        let mut alarm = None;
-        match &mut self.body {
-            Body::Skipped(_) => {}
-            Body::Brainfuck(body) => {
-                // A witnessed message is none Brainfuck can settle: its input would be no one's to read.
-                let message = match Message::new(&taken.first, &taken.second) {
-                    Ok(message) if taken.source != Source::Witnessed => message,
-                    _ => {
-                        alarm = Some(format!("message {} is none a Brainfuck machine can consume", taken.id()));
-                        Message::new(b"", b"").unwrap()
-                    }
-                };
-                let accumulator = hash(body.inbox.accumulators.last().unwrap(), &taken.commitment);
-                body.inbox.accumulators.push(accumulator);
-                body.machine.post(message);
-                let start = body.steps;
-                let (mut output, mut end) = (Vec::new(), "running");
-                while let Some(step) = body.machine.step() {
-                    body.steps += 1;
-                    output.extend(step.output);
-                    if let Some(kind) = step.end {
-                        end = match kind {
-                            End::Halted => "halted",
-                            End::Unmatched => "unmatched bracket",
-                            End::Exhausted => "budget spent",
-                        };
-                    }
+        let Some(follow) = &mut self.follow else { return };
+        let escrow = follow.standard().escrow.clone();
+        match follow.push(&taken) {
+            Pushed::Refused(alarm) => self.alarm = Some(alarm),
+            Pushed::Took(took) => {
+                let start = self.records.last().map_or(0, |record| record.end);
+                let end = start + took.steps;
+                self.stands.entry(took.after).or_insert(end);
+                if took.alarm.is_some() {
+                    self.alarm = took.alarm;
                 }
-                body.boundaries.insert(body.machine.config.hash(), body.steps);
-                let after = body.machine.config.hash();
-                body.messages.push(Program { taken, accumulator, start, steps: body.steps - start, output, end, after });
+                let envelope = Envelope::of(&follow.app(), follow.standard());
+                if envelope.hash() != took.after {
+                    self.alarm = Some(format!("message {}: the configuration after it does not open to the standard's", taken.id()));
+                }
+                let (accumulator, after, view, detail) = (took.accumulator, took.after, took.view, took.detail);
+                let escrow = Escrowed::of(&taken, &escrow, &follow.standard().escrow);
+                self.records.push(Record { taken, accumulator, start, end, after, envelope, view, detail, escrow });
             }
-            Body::Coins(body) => {
-                let outcome = match taken.source {
-                    Source::Witnessed if taken.second.is_empty() => body.ledger.replay_witnessed(&domain, &taken.first),
-                    Source::Witnessed => body.ledger.consume_witnessed(&domain, &taken.first, &taken.second).ok(),
-                    _ => Some(body.ledger.consume(&domain, &taken.first, &taken.second)),
-                };
-                let outcome = outcome.unwrap_or_else(|| {
-                    alarm = Some(format!("message {} is no witnessed transfer", taken.id()));
-                    body.ledger.inbox = hash(&body.ledger.inbox, &taken.commitment);
-                    Outcome::Nothing(Why::Shape)
-                });
-                body.configurations.push(body.ledger.configuration());
-                body.messages.push(Payment { taken, accumulator: body.ledger.inbox, outcome });
-            }
-            Body::Shielded(body) => {
-                // A witnessed message is a transaction's, and is applied; anything else is passed, whatever its
-                // bytes. One that does not apply is consumed by no leaf: a run read from the chain never holds one,
-                // and a projection does not take one in (`Followed::admit`).
-                let published = if taken.source == Source::Witnessed {
-                    match shielded::Published::from_message(&taken.first).map(|p| body.ledger.apply(&p).map(|()| p)) {
-                        Some(Ok(published)) => Some(published),
-                        _ => {
-                            self.alarm = Some(format!("message {} is a witnessed message no leaf consumes", taken.id()));
-                            return;
-                        }
-                    }
-                } else {
-                    body.ledger.pass_committed(&taken.commitment);
-                    None
-                };
-                body.configurations.push(body.ledger.config());
-                body.messages.push(Shielding { taken, accumulator: body.ledger.inbox, published });
-            }
-        }
-        if alarm.is_some() {
-            self.alarm = alarm;
         }
     }
 
     /// Run the machine again from its genesis over `run`.
     fn rebuild(&mut self, run: Vec<Taken>) {
-        self.body = match self.body {
-            Body::Skipped(why) => Body::Skipped(why),
-            Body::Brainfuck(_) => Body::Brainfuck(Box::default()),
-            Body::Coins(_) => Body::Coins(Box::default()),
-            Body::Shielded(_) => Body::Shielded(Box::default()),
-        };
+        let Some(kind) = self.of.clone() else { return };
+        let follow = kind.start(&self.domain);
+        self.stands = HashMap::from([(follow.configuration(), 0)]);
+        self.genesis_envelope = Some(Envelope::of(&follow.app(), follow.standard()));
+        self.follow = Some(follow);
+        self.records.clear();
         for taken in run {
-            // A shielded transaction the projection held that no longer applies (another run spent its note first)
-            // drops out of it.
-            if let Body::Shielded(body) = &self.body
-                && taken.at.tx.is_empty()
-                && !body.consumes(&taken)
-            {
+            // A message the projection held that no longer applies (a shielded transaction whose note another run
+            // spent first) drops out of it.
+            if taken.at.tx.is_empty() && !self.applies(&taken) {
                 continue;
             }
             self.push(taken);
         }
+    }
+
+    /// Take a message no settlement has consumed out of the run, by its id: the run is taken again without it, and
+    /// what no longer applies leaves with it. Whether it was there.
+    pub fn drop_unsettled(&mut self, id: &str) -> bool {
+        let run: Vec<Taken> = self.run().into_iter().cloned().collect();
+        let Some(at) = run.iter().position(|taken| taken.id() == id).filter(|at| *at >= self.settled_count) else { return false };
+        let kept: Vec<Taken> = run.into_iter().enumerate().filter(|(k, _)| *k != at).map(|(_, taken)| taken).collect();
+        self.rebuild(kept);
+        true
     }
 
     /// Take into the run messages that were never posted: an operator's, which a settlement may carry. Returns
@@ -609,46 +628,83 @@ impl Followed {
     pub fn admit(&mut self, messages: Vec<Taken>) -> Vec<Taken> {
         let mut left = Vec::new();
         for taken in messages {
-            match &self.body {
-                Body::Shielded(body) if !body.consumes(&taken) => left.push(taken),
-                _ => self.push(taken),
+            if !self.applies(&taken) {
+                left.push(taken);
+            } else {
+                self.push(taken);
             }
         }
         left
     }
 
-    /// Where configuration `after` is in the run, from `settled_count` messages on.
+    /// Whether a message not posted applies where the run stands: the kind consumes it there, and one brought proven
+    /// starts where its proof does.
+    pub fn applies(&self, taken: &Taken) -> bool {
+        let Some(follow) = &self.follow else { return true };
+        // A reveal is no different: it applies at the tip, while the escrow holds an entry under its commitment.
+        taken.from.is_none_or(|from| follow.configuration() == from) && follow.consumes(taken)
+    }
+
+    /// The configuration the run stood at before its message `k`.
+    pub fn before(&self, k: usize) -> Word {
+        k.checked_sub(1).map_or(self.genesis, |j| self.records[j].after)
+    }
+
+    /// Where configuration `after` is in the run.
     fn locate(&self, after: &Word) -> Option<u64> {
-        match &self.body {
-            Body::Skipped(_) => None,
-            Body::Brainfuck(body) => body.boundaries.get(after).copied().or_else(|| locate(&body.messages, after)),
-            Body::Coins(body) => body.configurations.iter().position(|c| c == after).map(|k| k as u64),
-            Body::Shielded(body) => body.configurations.iter().position(|c| c == after).map(|k| k as u64),
-        }
+        let follow = self.follow.as_ref()?;
+        self.stands.get(after).copied().or_else(|| follow.locate(&self.run(), after))
     }
-}
 
-/// Where a Brainfuck machine sent `messages` stands at `target`, in micro-steps, by running it from its genesis.
-pub fn locate(messages: &[Program], target: &Word) -> Option<u64> {
-    let mut machine = Machine::default();
-    if machine.config.hash() == *target {
-        return Some(0);
+    /// A configuration of the run, opened: at the genesis, after a message, or (for a kind that counts micro-steps)
+    /// inside one, which the kind runs again to find.
+    pub fn envelope_of(&self, configuration: &Word) -> Option<Envelope> {
+        let follow = self.follow.as_ref()?;
+        let found = if self.genesis_envelope.is_some_and(|e| e.hash() == *configuration) {
+            self.genesis_envelope
+        } else if let Some(record) = self.records.iter().find(|record| record.after == *configuration) {
+            Some(record.envelope)
+        } else {
+            let position = self.locate(configuration)?;
+            follow.envelope_at(&self.run(), position).map(|(app, ledger)| Envelope::of(&app, &ledger))
+        };
+        found.filter(|envelope| envelope.hash() == *configuration)
     }
-    for message in messages {
-        machine.post(Message::new(&message.taken.first, &message.taken.second).ok()?);
-    }
-    let mut steps = 0;
-    while machine.step().is_some() {
-        steps += 1;
-        if machine.config.hash() == *target {
-            return Some(steps);
-        }
-    }
-    None
-}
 
-fn hash(left: &Word, right: &Word) -> Word {
-    coins::hash(left, right)
+    /// Whether a settlement has taken the machine to `configuration`, or past it: its genesis, a configuration pinned,
+    /// or one its settled run ended a message at. Not one it is only projected to reach.
+    pub fn stood_at(&self, configuration: &Word) -> bool {
+        self.settled == *configuration
+            || self.genesis == *configuration
+            || self.pins.iter().any(|pin| pin.configuration == *configuration)
+            || self.stands.get(configuration).is_some_and(|at| self.position.is_some_and(|settled| *at <= settled))
+    }
+
+    /// Every exit the run has made, in the outbox's order: each one's account and wei.
+    pub fn exits(&self) -> &[(Word, Word)] {
+        self.follow.as_ref().map_or(&[], |follow| &follow.standard().outbox.owed)
+    }
+
+    /// What `MachineVault.withdraw` is shown to pay exit `index` under the pinned configuration `configuration`:
+    /// the envelope, the exit and its path. `None` if the configuration is not pinned, or holds no such exit.
+    pub fn exit_proof(&self, configuration: &Word, index: u64) -> Option<(Envelope, Word, Word, [Word; aseity::DEPTH])> {
+        let pin = self.pins.iter().find(|pin| pin.configuration == *configuration)?;
+        let envelope = pin.envelope.or_else(|| self.envelope_of(configuration))?;
+        if index >= envelope.exits {
+            return None;
+        }
+        let exits = self.exits();
+        let first = usize::try_from(envelope.exits).ok().filter(|n| *n <= exits.len())?;
+        let outbox = aseity::Outbox {
+            leaves: exits[..first].iter().map(|(to, value)| aseity::exit_leaf(to, value)).collect(),
+            owed: exits[..first].to_vec(),
+        };
+        if outbox.root() != envelope.outbox {
+            return None;
+        }
+        let (to, value) = exits[index as usize];
+        Some((envelope, to, value, outbox.path(index)))
+    }
 }
 
 pub struct Replica {
@@ -663,8 +719,29 @@ pub struct Replica {
     pub next_block: u64,
     /// Logs that were not the hub's own, or did not decode.
     pub strays: u64,
-    topics: [Word; 5],
-    geneses: [Word; 3],
+    /// Every set of facts the hub stated, by its root: each fact's program and word, in the set's order.
+    pub facts: std::collections::BTreeMap<Word, Vec<Option<(Word, Word)>>>,
+    topics: [Word; 7],
+}
+
+/// `Hub.factWord(program, fact)`: a leaf of a set of facts.
+pub fn fact_word(program: &Word, fact: &Word) -> Word {
+    let mut tag = [0u8; 16];
+    tag[..8].copy_from_slice(b"hub/fact");
+    keccak256::hash(&[&program[..], &fact[..], &tag[..]].concat())
+}
+
+/// The siblings of leaf `index` of a set of facts, the lowest first, as `Hub.isFact` climbs them.
+pub fn fact_path(words: &[Word], mut index: usize) -> Vec<Word> {
+    let mut layer = words.to_vec();
+    layer.resize(layer.len().next_power_of_two().max(1), [0; 32]);
+    let mut path = Vec::new();
+    while layer.len() > 1 {
+        path.push(layer[index ^ 1]);
+        layer = layer.chunks(2).map(|pair| keccak256::hash_pair(&pair[0], &pair[1])).collect();
+        index /= 2;
+    }
+    path
 }
 
 fn number(word: &[u8]) -> Option<u64> {
@@ -678,33 +755,54 @@ fn bytes_at(data: &[u8], at: usize) -> Option<Vec<u8>> {
     Some(data.get(offset + 32..(offset + 32).checked_add(len)?)?.to_vec())
 }
 
-fn why(why: Why) -> &'static str {
-    match why {
-        Why::Shape => "its streams are of no kind's lengths",
-        Why::Kind => "its first cell names no kind",
-        Why::Number => "the amount is not a number below 2^32",
-        Why::Absent => "a coin it spends is not there: never made, or spent",
-        Why::Owner => "a coin it spends is another key's",
-        Why::Amount => "the amount is more than its coins hold",
-        Why::Signature => "the signature is not the owner's of this transfer on this machine",
-        Why::Used => "the id of a coin it would make has been used",
-    }
-}
-
 fn clip(bytes: &[u8]) -> String {
     hex(&bytes[..bytes.len().min(CLIP)])
 }
 
-/// A number held as a 16-byte cell, if it is one below 2^32.
-fn small(cell: &[u8]) -> Option<u32> {
-    (cell[4..].iter().all(|byte| *byte == 0)).then(|| u32::from_le_bytes(cell[..4].try_into().unwrap()))
+/// A value in wei from the decimal number it is written as.
+pub fn unwei(text: &str) -> Result<Word, String> {
+    if text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
+        return Err("not a decimal number".to_string());
+    }
+    let mut word = [0u8; 32];
+    for digit in text.bytes() {
+        let mut carry = u32::from(digit - b'0');
+        for byte in word.iter_mut().rev() {
+            let at = u32::from(*byte) * 10 + carry;
+            *byte = at as u8;
+            carry = at >> 8;
+        }
+        if carry != 0 {
+            return Err("more than 2^256 wei".to_string());
+        }
+    }
+    Ok(word)
+}
+
+/// A value in wei, as the decimal number it is.
+pub fn wei(word: &Word) -> String {
+    let mut digits = Vec::new();
+    let mut n = *word;
+    while n.iter().any(|byte| *byte != 0) {
+        let mut rest = 0u32;
+        for byte in n.iter_mut() {
+            let at = (rest << 8) | u32::from(*byte);
+            *byte = (at / 10) as u8;
+            rest = at % 10;
+        }
+        digits.push(b'0' + rest as u8);
+    }
+    if digits.is_empty() {
+        digits.push(b'0');
+    }
+    digits.reverse();
+    String::from_utf8(digits).unwrap()
 }
 
 impl Replica {
     pub fn new(settings: Settings) -> Self {
         Self {
-            topics: [topic(CREATED), topic(POSTED), topic(SETTLED), topic(run::STAGED), topic(run::SKIPPED)],
-            geneses: [Machine::default().config.hash(), Ledger::default().configuration(), shielded::Ledger::default().config()],
+            topics: [topic(CREATED), topic(POSTED), topic(SETTLED), topic(run::STAGED), topic(run::SKIPPED), topic(PINNED), topic(STATED)],
             settings,
             machines: Vec::new(),
             timeline: Vec::new(),
@@ -712,12 +810,13 @@ impl Replica {
             skipped: Vec::new(),
             next_block: 0,
             strays: 0,
+            facts: Default::default(),
         }
     }
 
     /// The topics a filter for the hub's logs names, in the order `Created`, `Posted`, `Settled`, `Staged`,
     /// `Skipped`.
-    pub fn topics(&self) -> [Word; 5] {
+    pub fn topics(&self) -> [Word; 7] {
         self.topics
     }
 
@@ -766,6 +865,8 @@ impl Replica {
             Some(first) if *first == self.topics[2] => self.settled(topics, data, at),
             Some(first) if *first == self.topics[3] => self.staged(topics, data, at, calls),
             Some(first) if *first == self.topics[4] => self.skip(topics, data, at),
+            Some(first) if *first == self.topics[5] => self.pinned(topics, data, at),
+            Some(first) if *first == self.topics[6] => self.stated(topics, data),
             _ => None,
         };
         if taken.is_none() {
@@ -781,30 +882,33 @@ impl Replica {
     fn created(&mut self, topics: &[Word], data: &[u8], at: At) -> Option<()> {
         let index = number(topics.get(1)?)?;
         let app = *topics.get(2)?;
+        let creator: [u8; 20] = topics.get(3)?[12..].try_into().ok()?;
         let genesis: Word = data.get(..32)?.try_into().ok()?;
         let name: String = String::from_utf8_lossy(&bytes_at(data, 32)?).chars().filter(|c| !c.is_control()).take(64).collect();
         if index != self.machines.len() as u64 {
             return None;
         }
-        let known = [Some(self.settings.brainfuck), Some(self.settings.coins), self.settings.shielded]
-            .iter()
-            .position(|id| *id == Some(app));
-        let body = match known {
-            None => Body::Skipped("its app is none this replica runs"),
-            Some(kind) if genesis != self.geneses[kind] => Body::Skipped("it starts elsewhere than its app's genesis"),
-            Some(0) => Body::Brainfuck(Box::default()),
-            Some(1) => Body::Coins(Box::default()),
-            Some(_) => Body::Shielded(Box::default()),
+        let (of, skipped) = match self.settings.kind(&app) {
+            None => (None, Some("its app is none this replica runs")),
+            Some(kind) if genesis != kind.genesis() => (None, Some("it starts elsewhere than its app's genesis")),
+            Some(kind) => (Some(kind.clone()), None),
         };
-        let position = (!matches!(body, Body::Skipped(_))).then_some(0);
-        self.machines.push(Followed {
+        let position = of.is_some().then_some(0);
+        let mut followed = Followed {
             index,
             name,
             app,
+            creator,
             genesis,
             domain: domain(self.settings.chain_id, &self.settings.hub, index),
             created: at,
-            body,
+            of,
+            follow: None,
+            skipped,
+            records: Vec::new(),
+            stands: HashMap::new(),
+            genesis_envelope: None,
+            pins: Vec::new(),
             posted: 0,
             queue: Vec::new(),
             settled: genesis,
@@ -814,7 +918,9 @@ impl Replica {
             position,
             alarm: None,
             pieces: HashMap::new(),
-        });
+        };
+        followed.rebuild(Vec::new());
+        self.machines.push(followed);
         Some(())
     }
 
@@ -822,20 +928,23 @@ impl Replica {
         let machine = number(topics.get(1)?)?;
         let index = number(data.get(..32)?)?;
         let commitment: Word = data.get(32..64)?.try_into().ok()?;
-        let (first, second) = (bytes_at(data, 64)?, bytes_at(data, 96)?);
+        let origin: Word = data.get(64..96)?.try_into().ok()?;
+        let value: Word = data.get(96..128)?.try_into().ok()?;
+        let (first, second) = (bytes_at(data, 128)?, bytes_at(data, 160)?);
         let followed = self.machines.get_mut(usize::try_from(machine).ok()?)?;
         if index != followed.posted {
             followed.alarm = Some(format!("message {index} was logged where message {} belongs", followed.posted));
         }
         followed.posted += 1;
-        if matches!(followed.body, Body::Skipped(_)) {
+        if followed.follow.is_none() {
             return Some(());
         }
-        if coins::commitment(&first, &second) != commitment {
+        let entry = Entry::Queued { origin, value };
+        if entry.commitment(&aseity::flat(&first), &aseity::flat(&second)) != commitment {
             followed.alarm = Some(format!("message {index} commits otherwise than the hub logged"));
         }
-        followed.queue.push(Queued { index, at: at.clone(), commitment, first: first.clone(), second: second.clone() });
-        followed.push(Taken { source: Source::Queued(index), first, second, commitment, at });
+        followed.queue.push(Queued { index, at: at.clone(), commitment, origin, value, first: first.clone(), second: second.clone() });
+        followed.push(Taken { source: Source::Queued(index), entry, first, second, commitment, at, from: None });
         self.timeline.push((machine, index));
         Some(())
     }
@@ -856,6 +965,85 @@ impl Replica {
             followed.pieces.insert((staged.from, staged.at, staged.reached), Piece { at: staged.at, entries: staged.entries, logged: at });
         }
         Some(())
+    }
+
+    fn stated(&mut self, topics: &[Word], data: &[u8]) -> Option<()> {
+        let (program, root) = (*topics.get(1)?, *topics.get(2)?);
+        let fact: Word = data.get(..32)?.try_into().ok()?;
+        let index = usize::try_from(number(data.get(32..64)?.try_into().ok()?)?).ok().filter(|i| *i < 1 << 16)?;
+        let set = self.facts.entry(root).or_default();
+        if set.len() <= index {
+            set.resize(index + 1, None);
+        }
+        set[index] = Some((program, fact));
+        Some(())
+    }
+
+    /// Where the hub stated that program `program` made `fact`: the set's root, the fact's place in it, and its path,
+    /// as `Hub.isFact` takes them. `None` unless a set the replica has seen whole holds it.
+    pub fn fact_place(&self, program: &Word, fact: &Word) -> Option<(Word, usize, Vec<Word>)> {
+        self.facts.iter().find_map(|(root, set)| {
+            let index = set.iter().position(|entry| *entry == Some((*program, *fact)))?;
+            let words: Vec<Word> = set.iter().map(|entry| entry.map(|(p, f)| fact_word(&p, &f))).collect::<Option<_>>()?;
+            Some((*root, index, fact_path(&words, index)))
+        })
+    }
+
+    /// A fact about a machine read back: program `program` stated `statement` of `configuration`. Which machine the
+    /// configuration is of, whether the hub pinned it there (`MachineFact.heldAt`) and whether the machine stands at
+    /// it now (`MachineFact.holdsNow`), and where the hub stated it: the set's root, the fact's place and its path, as
+    /// `Hub.isFact` takes them. `None` if no set the replica has seen whole holds it.
+    pub fn machine_fact(&self, program: &Word, configuration: &Word, statement: &Word) -> Option<Value> {
+        let fact = aseity::h(configuration, statement);
+        let (root, index, path) = self.fact_place(program, &fact)?;
+        let machines: Vec<Value> = self
+            .machines
+            .iter()
+            .filter(|followed| followed.stood_at(configuration))
+            .map(|followed| json!({
+                "machine": followed.index, "kind": hex(&followed.app),
+                "pinned": followed.pins.iter().any(|pin| pin.configuration == *configuration),
+                "now": followed.settled == *configuration,
+            }))
+            .collect();
+        Some(json!({
+            "fact": hex(&fact), "root": hex(&root), "index": index,
+            "path": path.iter().map(|w| hex(w)).collect::<Vec<_>>(), "machines": machines,
+        }))
+    }
+
+    fn pinned(&mut self, topics: &[Word], data: &[u8], at: At) -> Option<()> {
+        let machine = number(topics.get(1)?)?;
+        let configuration: Word = data.get(..32)?.try_into().ok()?;
+        let followed = self.machines.get_mut(usize::try_from(machine).ok()?)?;
+        let envelope = followed.envelope_of(&configuration);
+        followed.pins.push(Pin { configuration, at, envelope });
+        Some(())
+    }
+
+    /// The calldata of `MachineVault.withdraw` for exit `index` of `machine` under the pinned `configuration`,
+    /// paying `payee` when the exit's own account sends it; and what it pays, as JSON.
+    pub fn withdrawal(&self, machine: u64, configuration: &Word, index: u64, payee: &[u8; 20]) -> Result<(Vec<u8>, Value), String> {
+        let followed = self.machines.get(usize::try_from(machine).map_err(|_| "no such machine")?).ok_or("no such machine")?;
+        let (envelope, to, value, path) =
+            followed.exit_proof(configuration, index).ok_or("no such exit under a configuration pinned for that machine")?;
+        let mut calldata = keccak256::hash(WITHDRAW.as_bytes())[..4].to_vec();
+        calldata.extend(envelope.abi());
+        calldata.extend(aseity_word(index));
+        calldata.extend(to);
+        calldata.extend(value);
+        for sibling in path {
+            calldata.extend(sibling);
+        }
+        calldata.extend([0u8; 12]);
+        calldata.extend(payee);
+        let shown = json!({ "envelope": envelope.json(), "index": index, "to": hex(&to[12..]), "value": wei(&value) });
+        Ok((calldata, shown))
+    }
+
+    /// The calldata of `Hub.pin(machine)`.
+    pub fn pin_calldata(machine: u64) -> Vec<u8> {
+        [&keccak256::hash(PIN.as_bytes())[..4], &aseity_word(machine)[..]].concat()
     }
 
     fn skip(&mut self, topics: &[Word], data: &[u8], at: At) -> Option<()> {
@@ -910,11 +1098,22 @@ impl Replica {
                         next_queued += 1;
                         Taken {
                             source: Source::Queued(queued.index),
+                            entry: queued.entry(),
                             first: queued.first.clone(),
                             second: queued.second.clone(),
                             commitment: queued.commitment,
                             at: queued.at.clone(),
+                            from: None,
                         }
+                    }
+                    run::Kind::Reveal => {
+                        let Some((c, index)) = aseity::reveal_of(&entry.second) else {
+                            found = false;
+                            break;
+                        };
+                        let mut taken = Taken::revealed(&entry.first, &c, index);
+                        taken.at = piece.logged.clone();
+                        taken
                     }
                     run::Kind::Whole | run::Kind::Witnessed => {
                         let mut taken = Taken::carried(&entry.first, &entry.second, entry.kind == run::Kind::Witnessed);
@@ -925,7 +1124,7 @@ impl Replica {
                 consumed.push(taken);
             }
         }
-        let skipped = matches!(followed.body, Body::Skipped(_));
+        let skipped = followed.follow.is_none();
         if !found && !skipped {
             followed.alarm = Some("a settlement consumed a run this replica never saw staged".to_string());
         }
@@ -962,10 +1161,12 @@ impl Replica {
                     if queued.index >= queue && have.insert(queued.index) {
                         rest.push(Taken {
                             source: Source::Queued(queued.index),
+                            entry: queued.entry(),
                             first: queued.first.clone(),
                             second: queued.second.clone(),
                             commitment: queued.commitment,
                             at: queued.at.clone(),
+                            from: None,
                         });
                     }
                 }
@@ -1002,88 +1203,39 @@ impl Replica {
     /// One message, whole: its streams and (for a program) its output. `id` is `q<index>` or a commitment.
     pub fn message(&self, machine: u64, id: &str) -> Option<Value> {
         let followed = self.machines.get(usize::try_from(machine).ok()?)?;
-        match &followed.body {
-            Body::Brainfuck(body) => {
-                let m = body.messages.iter().find(|m| m.taken.id() == id)?;
-                Some(json!({
-                    "machine": machine, "id": id, "queued": m.taken.source.queued(),
-                    "first": hex(&m.taken.first), "second": hex(&m.taken.second), "output": hex(&m.output),
-                }))
-            }
-            Body::Coins(body) => {
-                let m = body.messages.iter().find(|m| m.taken.id() == id)?;
-                Some(json!({
-                    "machine": machine, "id": id, "queued": m.taken.source.queued(),
-                    "first": hex(&m.taken.first), "second": hex(&m.taken.second),
-                }))
-            }
-            Body::Shielded(body) => {
-                let m = body.messages.iter().find(|m| m.taken.id() == id)?;
-                Some(json!({
-                    "machine": machine, "id": id, "queued": m.taken.source.queued(),
-                    "first": hex(&m.taken.first), "second_len": m.taken.second.len(),
-                }))
-            }
-            Body::Skipped(_) => None,
+        let record = followed.records.iter().find(|record| record.taken.id() == id)?;
+        let mut out = followed.of.as_ref()?.message(&record.taken, &record.detail);
+        let fields = json!({ "machine": machine, "id": id, "queued": record.taken.source.queued() });
+        out.as_object_mut()?.extend(fields.as_object()?.clone());
+        Some(out)
+    }
+
+    /// Ask a machine's kind a question of its own (coins: `owned`), in JSON.
+    pub fn query(&self, machine: u64, what: &str, argument: &Value) -> Value {
+        match self.machines.get(machine as usize).and_then(|followed| followed.follow.as_ref()) {
+            Some(follow) => follow.query(what, argument),
+            None => Value::Null,
         }
     }
 
-    /// The coins a key holds on a machine: id (hex) and value, by id.
-    pub fn owned(&self, machine: u64, owner: &coins::Key) -> Vec<(String, u32)> {
-        match self.machines.get(machine as usize).map(|followed| &followed.body) {
-            Some(Body::Coins(body)) => body.ledger.owned(owner).into_iter().map(|(id, value)| (hex(&id), value)).collect(),
+    /// The coins a key holds on a machine: id (hex) and value in wei (decimal), by id.
+    pub fn owned(&self, machine: u64, owner: &coins::Key) -> Vec<(String, String)> {
+        let pair = |item: &Value| Some((item[0].as_str()?.to_string(), item[1].as_str()?.to_string()));
+        match self.query(machine, "owned", &json!(hex(owner))) {
+            Value::Array(items) => items.iter().filter_map(pair).collect(),
             _ => Vec::new(),
         }
     }
 
     fn machine_json(&self, followed: &Followed) -> Value {
-        let tip = match &followed.body {
-            Body::Skipped(_) => Value::Null,
-            Body::Brainfuck(body) => {
-                let machine = &body.machine;
-                let cells: Vec<(usize, u8)> =
-                    machine.cells.iter().enumerate().filter(|(_, cell)| **cell != 0).map(|(i, cell)| (i, *cell)).collect();
-                let tail = machine.output.len().saturating_sub(4096);
-                json!({
-                    "configuration": hex(&machine.config.hash()), "inbox": hex(&machine.config.inbox),
-                    "position": body.steps, "dp": machine.config.dp,
-                    "cells": cells.iter().take(512).collect::<Vec<_>>(), "nonzero": cells.len(),
-                    "output_len": machine.output.len(), "output_tail": hex(&machine.output[tail..]),
-                })
-            }
-            Body::Coins(body) => {
-                let ledger = &body.ledger;
-                let coins: Vec<Value> = ledger
-                    .coins
-                    .iter()
-                    .take(1024)
-                    .map(|(id, coin)| json!({ "id": hex(id), "owner": hex(&coin.owner), "value": coin.value }))
-                    .collect();
-                json!({
-                    "configuration": hex(&ledger.configuration()), "inbox": hex(&ledger.inbox),
-                    "position": body.messages.len(), "root": hex(&ledger.tree.root()),
-                    "coins": coins, "live": ledger.coins.len(),
-                    "supply": ledger.coins.values().map(|coin| u64::from(coin.value)).sum::<u64>(),
-                })
-            }
-            Body::Shielded(body) => {
-                let ledger = &body.ledger;
-                let transactions = body.messages.iter().filter(|m| m.published.is_some()).count();
-                json!({
-                    "configuration": hex(&ledger.config()), "inbox": hex(&ledger.inbox),
-                    "position": body.messages.len(), "anchor": hex(&ledger.root()),
-                    "notes": ledger.count, "spent": ledger.nullifiers.leaves.len() - 1, "supply": ledger.supply,
-                    "roots": ledger.anchors.len(), "transactions": transactions,
-                    "nullifier_root": hex(&ledger.nullifiers.root()), "history_root": hex(&ledger.history.root()),
-                })
-            }
+        let tip = match (&followed.follow, followed.tip()) {
+            (Some(follow), Some(position)) => follow.tip(position),
+            _ => Value::Null,
         };
-        let skipped = match followed.body {
-            Body::Skipped(why) => Some(why),
-            _ => None,
-        };
+        let skipped = followed.skipped;
         json!({
             "index": followed.index, "name": followed.name, "app": hex(&followed.app), "kind": followed.kind(), "skipped": skipped,
+            "creator": hex(&followed.creator),
             "domain": hex(&followed.domain), "genesis": hex(&followed.genesis), "created": followed.created.json(),
             "posted": followed.posted, "unsettled": followed.unsettled(), "taken": followed.taken,
             "settled": {
@@ -1091,97 +1243,64 @@ impl Replica {
                 "queue": followed.taken, "messages": followed.settled_count,
             },
             "tip": tip, "alarm": followed.alarm,
+            // The escrow's open entries at the tip: each commitment's index, digest, poster and wei, which a cancel names.
+            "escrow": followed.follow.as_ref().map(|follow| follow.standard().escrow.open().take(1024).map(|(index, s, origin, value)| json!({
+                "index": index, "commitment": hex(&s), "origin": hex(&origin[12..]), "value": wei(&value),
+            })).collect::<Vec<_>>()),
+            // The pinned configurations, opened, and the exits each holds: what a withdrawal reads.
+            "pins": followed.pins.iter().map(|pin| json!({
+                "configuration": hex(&pin.configuration), "at": pin.at.json(),
+                "envelope": pin.envelope.or_else(|| followed.envelope_of(&pin.configuration)).map(|e| e.json()),
+            })).collect::<Vec<_>>(),
+            "exits": followed.exits().iter().take(1024).enumerate().map(|(k, (to, value))| json!({
+                "index": k, "to": hex(&to[12..]), "value": wei(value),
+            })).collect::<Vec<_>>(),
         })
     }
 
     fn taken_json(taken: &Taken) -> Value {
+        let (origin, value) = match &taken.entry {
+            Entry::Queued { origin, value } => (Some(hex(&origin[12..])), Some(wei(value))),
+            _ => (None, None),
+        };
         json!({
             "id": taken.id(), "queued": taken.source.queued(), "source": taken.source.kind().name(),
-            "at": taken.at.json(), "commitment": hex(&taken.commitment),
+            "at": taken.at.json(), "commitment": hex(&taken.commitment), "origin": origin, "value": value,
+            // A reveal names the commitment `c` whose escrowed entry it claims, and that entry's number.
+            "reveals": (taken.source == Source::Reveal).then(|| aseity::reveal_of(&taken.second).map(|(c, _)| hex(&c))).flatten(),
+            "claims": (taken.source == Source::Reveal).then(|| aseity::reveal_of(&taken.second).map(|(_, i)| i)).flatten(),
         })
     }
 
     fn entry_json(followed: &Followed, k: usize) -> Option<Value> {
-        let machine = followed.index;
+        let kind = followed.of.as_ref()?;
+        let m = followed.records.get(k)?;
         let position = followed.position.unwrap_or(0);
-        let mut out = match &followed.body {
-            Body::Skipped(_) => return None,
-            Body::Brainfuck(body) => {
-                let m = body.messages.get(k)?;
-                let done = position.saturating_sub(m.start).min(m.steps);
-                let mut out = Self::taken_json(&m.taken);
-                let fields = json!({
-                    "machine": machine, "kind": "brainfuck", "accumulator": hex(&m.accumulator),
-                    "program": clip(&m.taken.first), "program_len": m.taken.first.len(),
-                    "input": clip(&m.taken.second), "input_len": m.taken.second.len(),
-                    "output": clip(&m.output), "output_len": m.output.len(),
-                    "end": m.end, "start": m.start, "steps": m.steps,
-                    "settled_steps": done, "settled": k < followed.settled_count && position >= m.start + m.steps,
-                });
-                out.as_object_mut()?.extend(fields.as_object()?.clone());
-                out
+        let mut out = Self::taken_json(&m.taken);
+        let mut fields = json!({ "machine": followed.index, "kind": kind.name(), "accumulator": hex(&m.accumulator) });
+        let more = match kind.counts() {
+            // Partway through a message: how far of it is settled.
+            Counts::Steps => {
+                let steps = m.end - m.start;
+                json!({
+                    "start": m.start, "steps": steps, "settled_steps": position.saturating_sub(m.start).min(steps),
+                    "settled": k < followed.settled_count && position >= m.end,
+                })
             }
-            Body::Coins(body) => {
-                let m = body.messages.get(k)?;
-                let first = &m.taken.first;
-                // What the message asks for, read as each kind reads it, whatever came of it.
-                let asks = if first.len() == coins::MINT_BYTES {
-                    json!({
-                        "what": "mint", "owner": hex(&first[16..48]), "salt": hex(&first[48..64]),
-                        "id": hex(&coins::mint_id(first[16..48].try_into().unwrap(), first[48..64].try_into().unwrap())),
-                    })
-                } else if first.len() == coins::BODY_BYTES {
-                    json!({
-                        "what": "transfer",
-                        "coins": [hex(&first[16..48]), hex(&first[48..80])],
-                        "owner": hex(&first[80..112]), "to": hex(&first[112..144]),
-                        "amount": small(&first[144..160]),
-                    })
-                } else {
-                    json!({ "what": "neither" })
-                };
-                let outcome = match &m.outcome {
-                    Outcome::Minted { id } => json!({ "did": "minted", "id": hex(id), "value": coins::MINT }),
-                    Outcome::Sent { spent, paid, change } => json!({
-                        "did": "sent",
-                        "spent": spent.iter().map(|id| hex(id)).collect::<Vec<_>>(),
-                        "paid": paid.map(|id| hex(&id)), "change": change.map(|id| hex(&id)),
-                    }),
-                    Outcome::Nothing(reason) => json!({ "did": "nothing", "why": why(*reason) }),
-                };
-                let mut out = Self::taken_json(&m.taken);
-                let fields = json!({
-                    "machine": machine, "kind": "coins", "accumulator": hex(&m.accumulator),
-                    "first": clip(first), "first_len": first.len(), "second_len": m.taken.second.len(),
-                    "asks": asks, "outcome": outcome, "settled": k < followed.settled_count,
-                });
-                out.as_object_mut()?.extend(fields.as_object()?.clone());
-                out
-            }
-            Body::Shielded(body) => {
-                let m = body.messages.get(k)?;
-                // A transaction's whole published data: what a wallet rebuilds the machine from, and the note
-                // ciphertexts it scans for its own notes.
-                let transaction = m.published.map(|p| {
-                    json!({
-                        "anchor": hex(&p.anchor), "nullifiers": [hex(&p.nullifiers[0]), hex(&p.nullifiers[1])],
-                        "commitments": [hex(&p.commitments[0]), hex(&p.commitments[1])], "mint": p.mint,
-                        "ciphertexts": [hex(&p.sealed.note), hex(&p.sealed.change)],
-                    })
-                });
-                let mut out = Self::taken_json(&m.taken);
-                let fields = json!({
-                    "machine": machine, "kind": "shielded", "accumulator": hex(&m.accumulator),
-                    "first": clip(&m.taken.first), "first_len": m.taken.first.len(), "second_len": m.taken.second.len(),
-                    "transaction": transaction, "after": hex(&body.configurations[k + 1]),
-                    "settled": k < followed.settled_count,
-                });
-                out.as_object_mut()?.extend(fields.as_object()?.clone());
-                out
-            }
+            Counts::Messages => json!({ "settled": k < followed.settled_count }),
         };
+        fields.as_object_mut()?.extend(more.as_object()?.clone());
+        if let Some(view) = m.view.as_object() {
+            fields.as_object_mut()?.extend(view.clone());
+        }
+        out.as_object_mut()?.extend(fields.as_object()?.clone());
         // Its place in the machine's run: what a page counts and orders a machine's messages by.
         out["index"] = json!(k);
+        out["escrow"] = m.escrow.map_or(Value::Null, Escrowed::json);
+        // A commitment's `c`, which its reveal names: a page finds the entry a payment of its own is under by it.
+        if matches!(m.escrow, Some(Escrowed::Put(_))) && m.taken.second.len() == 32 {
+            out["escrow"]["c"] = json!(hex(&m.taken.second));
+        }
         Some(out)
     }
 
@@ -1207,12 +1326,9 @@ impl Replica {
     pub fn state(&self) -> Value {
         json!({
             "chain_id": self.settings.chain_id, "hub": hex(&self.settings.hub),
-            "apps": {
-                "brainfuck": hex(&self.settings.brainfuck), "coins": hex(&self.settings.coins),
-                "shielded": self.settings.shielded.map(|id| hex(&id)),
-            },
+            "apps": self.settings.kinds.iter().map(|kind| (kind.name().to_string(), json!(hex(&kind.app())))).collect::<serde_json::Map<_, _>>(),
             "limits": {
-                "bytes": machine::MAX_BYTES, "budget": machine::BUDGET, "mint": coins::MINT,
+                "bytes": machine::MAX_BYTES, "budget": machine::BUDGET,
                 "signature_bytes": coins::SIGNATURE_BYTES,
             },
             "next_block": self.next_block, "strays": self.strays,
@@ -1248,13 +1364,31 @@ pub mod logs {
         })
     }
 
-    pub fn created(hub: &[u8; 20], machine: u64, app: &Word, genesis: &Word, name: &str, block: u64, index: u64) -> Value {
+    #[allow(clippy::too_many_arguments)]
+    pub fn created(
+        hub: &[u8; 20],
+        machine: u64,
+        app: &Word,
+        creator: &[u8; 20],
+        genesis: &Word,
+        name: &str,
+        block: u64,
+        index: u64,
+    ) -> Value {
         let mut data = genesis.to_vec();
         data.extend(number(64));
         data.extend(number(name.len() as u64));
         data.extend(name.as_bytes());
         data.resize(data.len().div_ceil(32) * 32, 0);
-        log(hub, &[topic(CREATED), number(machine), *app], &data, block, index)
+        log(hub, &[topic(CREATED), number(machine), *app, aseity::address(creator)], &data, block, index)
+    }
+
+    pub fn stated(hub: &[u8; 20], program: &Word, fact: &Word, root: &Word, place: u64, block: u64, index: u64) -> Value {
+        log(hub, &[topic(STATED), *program, *root], &[*fact, number(place)].concat(), block, index)
+    }
+
+    pub fn pinned(hub: &[u8; 20], machine: u64, configuration: &Word, block: u64, index: u64) -> Value {
+        log(hub, &[topic(PINNED), number(machine)], configuration, block, index)
     }
 
     #[allow(clippy::too_many_arguments)]
@@ -1262,18 +1396,22 @@ pub mod logs {
         hub: &[u8; 20],
         machine: u64,
         message: u64,
-        commitment: &Word,
+        entry: &Entry,
         first: &[u8],
         second: &[u8],
         block: u64,
         index: u64,
     ) -> Value {
         let padded = |len: usize| len.div_ceil(32) * 32;
+        let Entry::Queued { origin, value } = entry else { panic!("only a queued message is posted") };
+        let commitment = entry.commitment(&aseity::flat(first), &aseity::flat(second));
         let mut data = Vec::new();
         data.extend(number(message));
         data.extend(commitment);
-        data.extend(number(128));
-        data.extend(number(128 + 32 + padded(first.len()) as u64));
+        data.extend(origin);
+        data.extend(value);
+        data.extend(number(192));
+        data.extend(number(192 + 32 + padded(first.len()) as u64));
         for stream in [first, second] {
             data.extend(number(stream.len() as u64));
             data.extend(stream);
@@ -1322,7 +1460,8 @@ pub mod logs {
 /// Checks that are the same wherever this is compiled: a page runs them in the browser, a test natively, and
 /// the two must say the same. Returns what it computed, to compare, or what failed.
 pub fn selftest() -> Result<String, String> {
-    use coins::{Coin, Transfer};
+    use coins::{Coin, Ledger, Outcome, Transfer, Why};
+    use machine::{Machine, Message};
     let ensure = |ok: bool, what: &str| if ok { Ok(()) } else { Err(what.to_string()) };
     let domain = domain(1337, &[0x11; 20], 3);
     let (alice, bob) = ([0xa1u8; 32], [0xb0u8; 32]);
@@ -1332,7 +1471,7 @@ pub fn selftest() -> Result<String, String> {
     // Coins by id: a mint, a transfer of it, and one that spends the transfer's change ahead of it.
     let salt = [7u8; 16];
     let minted = coins::mint_id(&a, &salt);
-    let pay = Transfer { coins: [minted; 2], owner: a, to: b, amount: 40 };
+    let pay = Transfer::send([minted; 2], a, b, aseity::number(40));
     let signature = pay.sign(&domain, &alice);
     said.push(hex(&keccak256::hash(&signature)));
     ensure(coins::signed(&a, &pay.digest(&domain), &signature), "a signature made here is accepted here")?;
@@ -1340,39 +1479,50 @@ pub fn selftest() -> Result<String, String> {
     flipped[4000] ^= 1;
     ensure(!coins::signed(&a, &pay.digest(&domain), &flipped), "a changed signature is refused")?;
     let [paid, change] = pay.outputs(&domain);
-    let next = Transfer { coins: [change; 2], owner: a, to: b, amount: 60 };
+    let next = Transfer::send([change; 2], a, b, aseity::number(60));
     let next_signature = next.sign(&domain, &alice);
     let mut ledger = Ledger::default();
-    ensure(ledger.consume(&domain, &coins::mint(&a, &salt), &[]) == Outcome::Minted { id: minted }, "a mint")?;
-    ensure(ledger.consume(&domain, &coins::mint(&a, &salt), &[]) == Outcome::Nothing(Why::Used), "a mint again")?;
+    let wallet = aseity::address(&[0xa1; 20]);
+    let deposit = Entry::Queued { origin: wallet, value: aseity::number(100) };
+    let whole = Entry::Whole;
+    ensure(ledger.consume(&domain, &coins::mint(&a, &salt), &[], deposit) == Outcome::Deposited { id: minted }, "a deposit")?;
     ensure(
-        ledger.consume(&domain, &next.body(), &next_signature) == Outcome::Nothing(Why::Absent),
+        ledger.consume(&domain, &coins::mint(&a, &salt), &[], deposit) == Outcome::Refunded { why: Why::Used, exit: 0 },
+        "a deposit again, refunded",
+    )?;
+    ensure(ledger.consume(&domain, &coins::mint(&a, &[8; 16]), &[], whole) == Outcome::Nothing(Why::Unpaid), "a deposit of nothing")?;
+    ensure(
+        ledger.consume(&domain, &next.body(), &next_signature, whole) == Outcome::Nothing(Why::Absent),
         "a transfer ahead of its coin",
     )?;
     ensure(
-        ledger.consume(&domain, &pay.body(), &signature)
+        ledger.consume(&domain, &pay.body(), &signature, whole)
             == Outcome::Sent { spent: vec![minted], paid: Some(paid), change: Some(change) },
         "a transfer",
     )?;
     ensure(
-        matches!(ledger.consume(&domain, &next.body(), &next_signature), Outcome::Sent { change: None, .. }),
+        matches!(ledger.consume(&domain, &next.body(), &next_signature, whole), Outcome::Sent { change: None, .. }),
         "the transfer ahead of its coin, posted again",
     )?;
     ensure(ledger.owned(&a).is_empty(), "the change is spent")?;
-    ensure(ledger.owned(&b).iter().map(|&(_, value)| value).sum::<u32>() == 100, "Bob holds it all")?;
+    let held = ledger.owned(&b).iter().fold([0; 32], |sum, (_, value)| aseity::add(&sum, value));
+    ensure(held == aseity::number(100), "Bob holds it all")?;
+    ensure(ledger.standard.held == aseity::number(100), "the machine holds the first deposit, and paid back the second")?;
     said.push(hex(&ledger.configuration()));
-    let ledger = Ledger::with(&[([0x5a; 32], Coin { owner: a, value: 100 })]);
+    let ledger = Ledger::with(&[([0x5a; 32], Coin { owner: a, value: aseity::number(100) })]);
     said.push(hex(&ledger.configuration()));
 
-    // A Brainfuck machine: Hello World, then an echo, on one tape.
-    let mut machine = Machine::default();
+    // A Brainfuck machine: Hello World, sent with wei it pays back, then an echo, on one tape.
+    let mut machine = Machine::on_standard();
     let hello = b"++++++++[>++++[>++>+++>+++>+<<<<-]>+>+>->>+[<]<-]>>.>---.+++++++..+++.>>.<-.<.+++.------.--------.>>+.>++.";
-    machine.post(Message::new(hello, b"").map_err(|_| "a message")?);
+    machine.post(Message::queued(hello, b"", wallet, aseity::number(7)).map_err(|_| "a message")?);
     machine.post(Message::new(b",[.,]", b"lean").map_err(|_| "a message")?);
     let steps = machine.run(u64::MAX);
     ensure(machine.output == b"Hello World!\nlean", "the machine's output")?;
     said.push(format!("{steps}"));
-    said.push(hex(&machine.config.hash()));
+    let ledger = machine.standard.as_ref().unwrap();
+    ensure(ledger.held == [0; 32] && ledger.outbox.exits() == 1, "the machine paid the wei back")?;
+    said.push(hex(&machine.configuration()));
     Ok(said.join(" "))
 }
 
@@ -1387,12 +1537,25 @@ mod tests {
     }
 
     #[test]
+    fn wei_is_written_and_read() {
+        for text in ["0", "7", "5000000000", "340282366920938463463374607431768211456"] {
+            assert_eq!(wei(&unwei(text).unwrap()), text);
+        }
+        assert_eq!(unwei("340282366920938463463374607431768211456").unwrap(), {
+            let mut word = [0; 32];
+            word[15] = 1;
+            word
+        });
+        assert!(unwei(&"9".repeat(78)).is_err());
+        assert!(unwei("1e9").is_err());
+    }
+
+    #[test]
     fn calldata_is_the_abi_of_post() {
-        let data = post_calldata(3, b"abc", &[7u8; 33]);
+        let data = post_calldata(b"abc", &[7u8; 33]);
         assert_eq!(&data[..4], &topic(POST)[..4]);
-        assert_eq!(data.len(), 4 + 32 * 3 + (32 + 32) + (32 + 64));
-        assert_eq!(number(&data[4..36]), Some(3));
-        assert_eq!(bytes_at(&data[4..], 32).unwrap(), b"abc");
-        assert_eq!(bytes_at(&data[4..], 64).unwrap(), vec![7u8; 33]);
+        assert_eq!(data.len(), 4 + 32 * 2 + (32 + 32) + (32 + 64));
+        assert_eq!(bytes_at(&data[4..], 0).unwrap(), b"abc");
+        assert_eq!(bytes_at(&data[4..], 32).unwrap(), vec![7u8; 33]);
     }
 }

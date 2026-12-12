@@ -12,11 +12,10 @@ export interface Hello {
   protocol: number;
   chain: number;
   hub: Hex;
-  machines: number;
 }
 
 export function readHello(frame: Record<string, unknown>): Hello {
-  return { protocol: count(frame.protocol), chain: count(frame.chain), hub: hex(frame.hub), machines: count(record(frame.limits).machines) || 16 };
+  return { protocol: count(frame.protocol), chain: count(frame.chain), hub: hex(frame.hub) };
 }
 
 export interface Reading {
@@ -64,7 +63,6 @@ export function seen(hello: Hello, r: Reading): Operator {
     alarm: null,
     chain: { hub: hello.hub, error: null },
     prover: { busy: r.busy },
-    limits: { machines: hello.machines },
     network: r.network,
     landing: req && {
       stage: req.stage, note: req.note, sent: 0, total: null, started: 0, finished: null, error: req.error, resumed: false, leaves_proven: 0,
@@ -91,6 +89,8 @@ export interface Transaction {
 export interface Root {
   id: string;
   steps: { machine: number; before: Hex; after: Hex }[];
+  /** The facts it states: each its fact program and its fact. */
+  facts: { program: Hex; fact: Hex }[];
   transactions: Transaction[];
   stats: Stats;
 }
@@ -102,13 +102,20 @@ export function readRoot(frame: Record<string, unknown>): Root {
   return {
     id: words(frame.id) ?? '',
     steps: list(frame.steps).map((s) => ({ machine: count(s.machine), before: hex(s.before), after: hex(s.after) })),
+    facts: list(frame.facts).map((f) => ({ program: hex(f.program), fact: hex(f.fact) })),
     transactions: list(frame.transactions).map((t) => ({ to: hex(t.to), data: hex(t.data) })),
     stats,
   };
 }
 
-/** Hub.settle, and Hub.stage: the calls to the hub a settlement makes, the second for each run it consumes. */
-const SETTLE = '0x790b2154';
+/**
+ * Hub.settleTree, Hub.land, Hub.applyPart and Hub.stage: the calls to the hub a settlement makes. A tree that fits one
+ * transaction settles by the first; a wider one lands by the second and applies in parts by the third; the fourth stages
+ * each run it consumes.
+ */
+const SETTLE_TREE = '0x1f6e1f9c';
+const LAND = '0x011ee053';
+const APPLY_PART = '0xaae00f08';
 const STAGE = '0x85fd63cd';
 
 /**
@@ -119,12 +126,13 @@ const STAGE = '0x85fd63cd';
  */
 export function refusal(root: Root, hub: Hex, verifier: Hex): string | null {
   const bad = (why: string) => 'The operator asked for something that is no settlement, so nothing was sent: ' + why + '.';
-  if (!root.id || !root.steps.length || !root.transactions.length) return bad('it named no step or no transaction');
-  if (root.transactions.length > 64) return bad(root.transactions.length + ' transactions');
+  if (!root.id || !(root.steps.length || root.facts.length) || !root.transactions.length) return bad('it named no step, no fact or no transaction');
+  // The verification's transactions, the tree's landing, a part each and a staging call each, at most.
+  if (root.transactions.length > 64 + 2 * root.steps.length + root.facts.length) return bad(root.transactions.length + ' transactions');
   for (const t of root.transactions) {
     const toHub = t.to === hub.toLowerCase();
     if (!toHub && t.to !== verifier.toLowerCase()) return bad('a transaction to ' + t.to);
-    if (toHub && !t.data.startsWith(SETTLE) && !t.data.startsWith(STAGE)) return bad('a call to the hub that neither stages nor settles');
+    if (toHub && ![SETTLE_TREE, LAND, APPLY_PART, STAGE].some((call) => t.data.startsWith(call))) return bad('a call to the hub that neither stages nor settles');
     if (t.data.length < 10 || t.data.length % 2) return bad('a call that is none');
   }
   return null;

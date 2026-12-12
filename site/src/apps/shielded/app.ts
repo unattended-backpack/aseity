@@ -1,6 +1,7 @@
 // A shielded coins machine: notes nobody can link, spent by transactions each proven in zero knowledge.
 import { number, plural, short } from '../../lib/format.ts';
 import type { Entry, Hex, Tip } from '../../lib/types';
+import { asked, came, partOf } from '../../lib/private.ts';
 import type { App, Column } from '../app';
 
 /** What a transaction published: all the chain, or anyone, learns of it. */
@@ -36,13 +37,25 @@ export interface ShieldedTip extends Tip {
   history_root: Hex;
 }
 
-const asks: App<Shielding>['asks'] = (e) =>
-  e.transaction === null ? (e.source === 'queued' ? 'bytes posted to the queue' : 'bytes carried whole')
+// A private commitment or a cancel is said as what it is; a reveal, as the transaction it carries and the entry it
+// claims. The page posts no reveal for a shielded machine: the wallet proves the transaction.
+const asks: App<Shielding>['asks'] = (e) => {
+  const part = partOf(e);
+  return part && part.role !== 'reveal' ? asked(part) : part ? asked(part) + ', ' + plainly(e) : plainly(e);
+};
+
+const plainly = (e: Shielding) =>
+  !e.transaction ? (e.source === 'queued' ? 'bytes posted to the queue' : 'bytes carried whole')
   : e.transaction.mint ? 'a mint, proven in zero knowledge'
   : 'a shielded transaction, proven in zero knowledge';
 
-const did: App<Shielding>['did'] = (e) =>
-  e.transaction === null ? 'passed: no transaction is posted to the queue'
+const did: App<Shielding>['did'] = (e) => {
+  const part = partOf(e);
+  return (part && came(part)) ?? applied(e);
+};
+
+const applied: App<Shielding>['did'] = (e) =>
+  !e.transaction ? 'passed: no transaction is posted to the queue'
   : e.transaction.mint ? 'two notes made, one of them worth the mint'
   : 'two notes spent, two made';
 

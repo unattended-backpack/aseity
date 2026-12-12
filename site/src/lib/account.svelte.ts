@@ -149,7 +149,7 @@ class Account {
   }
 
   /** Send a transaction, with no value, and give its hash: it is not mined yet. */
-  async send(tx: { to: Hex; data: Hex; gas?: Hex }): Promise<Hex> {
+  async send(tx: { to: Hex; data: Hex; gas?: Hex; value?: Hex }): Promise<Hex> {
     const using = this.using;
     if (!using) throw new Error('no wallet is connected');
     await this.#here(using.provider, using.name);

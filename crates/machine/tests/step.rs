@@ -313,7 +313,7 @@ fn cuts_prove(name: &str) {
     let (mut most, mut total) = (0, 0.0);
     for (cut, statement) in statement.iter().enumerate() {
         let asked = cut_step[cut + 1] - cut_step[cut];
-        let Leaf { before, after, steps, streams } = leaf(&mut machine, asked);
+        let Leaf { before, after, steps, streams, .. } = leaf(&mut machine, asked);
         assert_eq!(steps, asked);
         assert_eq!((before.hash(), after.hash()), (cut_config[cut], cut_config[cut + 1]));
         if steps <= 512 {

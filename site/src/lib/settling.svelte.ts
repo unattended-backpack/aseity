@@ -163,9 +163,10 @@ class Settling {
     try {
       while (this.left.length && !this.#halt) {
         // Other settlements may have been first: the hub applies the steps that still start where their machines
-        // stand, and once none does what is left of this one would only cost its gas.
+        // stand, and once none does what is left of this one would only cost its gas. A root that states facts is
+        // never spent so: a fact holds whatever the machines did.
         const machines = hub.state?.machines;
-        if (machines && this.root?.steps.every((s) => machines[s.machine]?.settled.configuration !== s.before)) {
+        if (machines && this.root && !this.root.facts.length && this.root.steps.every((s) => machines[s.machine]?.settled.configuration !== s.before)) {
           this.left = [];
           throw new Error('other settlements moved every machine first');
         }
@@ -221,7 +222,9 @@ class Settling {
     if (this.phase === 'sending' && this.left.length) return;
     // Landed once some step moved its machine: only the last transaction, the settle, moves any, and the hub skips a
     // step whose machine another settlement moved.
-    if (!root.steps.some((s) => machines[s.machine]?.settled.configuration === s.after)) return;
+    // A root that states facts landed once this page sent the last of it, and the hub took it.
+    const stated = root.facts.length > 0 && this.phase === 'sending' && this.sent > 0 && !this.left.length;
+    if (!stated && !root.steps.some((s) => machines[s.machine]?.settled.configuration === s.after)) return;
     const stats = this.stats!;
     this.phase = 'landed';
     this.error = null;

@@ -1,0 +1,10 @@
+[package]
+name = "aseity"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "The machine standard every kind on the hub runs under: the envelope of a configuration, the inbox's commitments, the purse and the outbox, in Rust and in zkDSL."
+
+[dependencies]
+keccak256 = { path = "../../vendor/leanVM/crates/keccak256" }
+verifier = { path = "../../vendor/leanVM/crates/verifier" }

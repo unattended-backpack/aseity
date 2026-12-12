@@ -11,7 +11,7 @@ export interface Config {
   rpc?: string | null;
   from: number;
   /** The id of each app the replica runs, by the name it gives the app. */
-  apps: { brainfuck: Hex; coins: Hex; shielded?: Hex | null };
+  apps: Record<string, Hex>;
   /** Whether an operator serves the page, which asks it nothing unless it is chosen. */
   operator: boolean;
   /** Where the operator answers over a WebSocket. */
@@ -49,11 +49,40 @@ export interface Entry {
   id: string;
   /** Its index in the machine's queue, or null for one a run carried. */
   queued: number | null;
-  /** Posted to the queue, or carried by a run whole or witnessed (its signature never on the chain). */
-  source: 'queued' | 'whole' | 'witnessed';
+  /**
+   * Posted to the queue, or carried by a run whole or witnessed (its signature never on the chain), or a reveal: the
+   * public stream that claims the escrow's entry of a private commitment posted through the vault.
+   */
+  source: 'queued' | 'whole' | 'witnessed' | 'reveal';
   at: At;
   accumulator: Hex;
   settled: boolean;
+  /** What the inbox commits to of it. */
+  commitment?: Hex;
+  /** For a queued message, the account that posted it through the vault and the wei it holds, a decimal string. */
+  origin?: Hex | null;
+  value?: string | null;
+  /** For a reveal, the commitment `c` whose entry it claims, and the number of the entry it names. */
+  reveals?: Hex | null;
+  claims?: number | null;
+  /** What it did to the standard's escrow, whatever the kind: null for a message that did nothing to it. */
+  escrow?: EscrowDid | null;
+}
+
+/** What a message did to the escrow: a commitment's wei went in as entry `index` (its `c` given when 32 bytes), a
+ *  reveal claimed one, a cancel paid one back, or a cancel found no open entry of its poster's. */
+export type EscrowDid =
+  | { did: 'escrowed'; index: number; c?: Hex }
+  | { did: 'claimed'; index: number }
+  | { did: 'cancelled'; index: number }
+  | { did: 'idle'; index: null };
+
+/** An open entry of a machine's escrow: the digest of its commitment `c`, its poster and its wei. */
+export interface EscrowEntry {
+  index: number;
+  commitment: Hex;
+  origin: Hex;
+  value: string;
 }
 
 export interface ReplicaMachine {
@@ -62,6 +91,8 @@ export interface ReplicaMachine {
   app: Hex;
   kind: string | null;
   skipped: string | null;
+  /** What created it, and alone posts to it: its vault, which anyone posts through. */
+  creator: Hex;
   domain: Hex;
   genesis: Hex;
   created: At;
@@ -71,6 +102,37 @@ export interface ReplicaMachine {
   /** The state with every message run: its shape is the app's. Null for a machine not followed. */
   tip: Tip | null;
   alarm: string | null;
+  /** The configurations pinned on the hub, each opened if this page can: what a withdrawal reads. */
+  pins: Pin[];
+  /** Every exit the run has made, in the outbox's order. */
+  exits: Exit[];
+  /** The escrow's open entries at the tip; null for a machine not followed. */
+  escrow?: EscrowEntry[] | null;
+}
+
+/** A configuration of the standard, opened: what `MachineVault.withdraw` is shown. */
+export interface Envelope {
+  app: Hex;
+  inbox: Hex;
+  /** Wei, as a decimal string. */
+  held: string;
+  outbox: Hex;
+  exits: number;
+  /** The escrow's word: `H(root, entries)`. */
+  escrow: Hex;
+}
+
+export interface Pin {
+  configuration: Hex;
+  at: At;
+  envelope: Envelope | null;
+}
+
+export interface Exit {
+  index: number;
+  to: Hex;
+  /** Wei, as a decimal string. */
+  value: string;
 }
 
 export interface Tip {
@@ -80,7 +142,7 @@ export interface Tip {
 }
 
 export interface ReplicaState {
-  limits: { bytes: number; budget: number; mint: number; signature_bytes: number };
+  limits: { bytes: number; budget: number; signature_bytes: number };
   machines: ReplicaMachine[];
   timeline: Entry[];
   settlements: Settlement[];
@@ -146,7 +208,6 @@ export interface Operator {
   alarm: string | null;
   chain: { hub: Hex; error: string | null };
   prover: { busy: string | null };
-  limits: { machines: number };
   landing: Landing | null;
   /** The gossip network the operator is on, or null for one on none. */
   network?: Network | null;

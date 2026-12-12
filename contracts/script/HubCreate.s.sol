@@ -2,6 +2,7 @@
 pragma solidity ^0.8.31;
 
 import { Hub } from "../src/hub/Hub.sol";
+import { MachineVault } from "../src/hub/MachineVault.sol";
 import { Script, console } from "forge-std/Script.sol";
 
 /**
@@ -10,25 +11,27 @@ import { Script, console } from "forge-std/Script.sol";
   @author Tim Clancy <tim-clancy.gwei>
   @custom:terry "Is this too much voodoo for the next ten centuries?"
 
-  Create one machine on a hub: the one way machines are made, on any hub,
-  however it was deployed. `HUB` is the hub, `KIND` the machine's kind (the id
-  of
-  the program it runs), `GENESIS` the configuration it starts from (as
-  `hubsettle kind` prints both), and
-  `NAME` what it is called. The machine's index is the last line logged.
+  Create one machine of the standard on a hub, through a new vault: the vault
+  creates the machine in its constructor, and is the one contract that posts
+  to it, holds its ether and pays its exits. `HUB` is the hub, `KIND` the
+  machine's kind (the id of the program it runs), `APP` the kind's word in the
+  machine's first configuration, `GENESIS` that configuration (as `hubsettle
+  kind` prints all three, to be checked against the vault's), and `NAME` what
+  it is called. The machine's index and its vault are the last lines logged.
 
-  @custom:date December 9th, 2026.
+  @custom:date December 11th, 2026.
 */
 contract HubCreate is
   Script {
 
   /**
-    Reads `HUB`, `KIND`, `GENESIS` and `NAME` from the environment, creates the
-    machine on the hub, and logs its index.
+    Reads `HUB`, `KIND`, `APP`, `GENESIS` and `NAME` from the environment,
+    creates the machine through a new vault, and logs its index and vault.
   */
   function run () external {
     Hub _hub = Hub(vm.envAddress("HUB"));
     bytes32 _kind = vm.envBytes32("KIND");
+    bytes32 _app = vm.envBytes32("APP");
     bytes32 _genesis = vm.envBytes32("GENESIS");
     string memory _name = vm.envString("NAME");
 
@@ -43,9 +46,10 @@ contract HubCreate is
     } else {
       vm.startBroadcast();
     }
-    uint256 _machine = _hub.create(_kind, _genesis, _name);
+    MachineVault _vault = new MachineVault(_hub, _kind, _app, _name);
     vm.stopBroadcast();
-    console.log("machine", _machine);
+    require(_vault.genesis(_app) == _genesis, "the vault starts the machine elsewhere than its kind's genesis");
+    console.log("machine", _vault.machine());
+    console.log("vault", address(_vault));
   }
 }
-

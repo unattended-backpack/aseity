@@ -22,6 +22,7 @@
 
 pub mod witness;
 
+use coins::{Ledger, Word};
 use hub::{App, upstream_function};
 use std::sync::OnceLock;
 
@@ -176,6 +177,34 @@ pub fn library() -> String {
     out
 }
 
+/// A fact program about a coins machine: a coin is held at a configuration (`guests/holding.py`).
+const HOLDING: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/guests/holding.py"));
+
+/// The holding program, compiled as a fact program of the hub.
+pub fn holding() -> &'static App {
+    static APP: OnceLock<App> = OnceLock::new();
+    APP.get_or_init(|| App::fact(HOLDING).expect("the holding program compiles as a fact program"))
+}
+
+/// What the holding program states of the coin at `id`: `H(id, H(key, value))`.
+pub fn holding_statement(id: &coins::Id, coin: &coins::Coin) -> Word {
+    coins::hash(id, &coin.leaf())
+}
+
+/// The fact the holding program states of `ledger`'s configuration and its coin at `id`, and the program's own
+/// witness for it; `None` if the ledger holds no coin there.
+pub fn holding_fact(ledger: &Ledger, id: &coins::Id) -> Option<(Word, hub::Witness)> {
+    let coin = ledger.coins.get(id)?;
+    let fact = aseity::fact(&ledger.configuration(), &holding_statement(id, coin));
+    let words = |words: &[Word]| -> Vec<verifier::E> { words.iter().flat_map(aseity::cells).collect() };
+    let witness = vec![
+        ("as_ledger".to_string(), vec![ledger.standard.cells()]),
+        ("hd_coin".to_string(), vec![words(&[*id, coin.owner, coin.value])]),
+        ("hd_path".to_string(), vec![words(&ledger.tree.path(id))]),
+    ];
+    Some((fact, witness))
+}
+
 /// The coins app: the program, and the id a machine of it is created with.
 pub fn app() -> &'static App {
     static APP: OnceLock<App> = OnceLock::new();
@@ -197,7 +226,6 @@ mod tests {
             line.split(" = ").nth(1).unwrap().trim().parse().unwrap_or_else(|_| panic!("{name} is a literal"))
         };
         assert_eq!(constant("CS_DEPTH"), coins::DEPTH as u64);
-        assert_eq!(constant("CS_MINT"), u64::from(coins::MINT));
         assert_eq!(constant("CS_CHUNK") * 16, coins::CHUNK as u64);
         assert_eq!(constant("CS_CHUNKS"), (coins::MAX_BYTES.div_ceil(coins::CHUNK) + 1) as u64);
         assert_eq!(constant("CS_MINT_BYTES"), coins::MINT_BYTES as u64);
@@ -205,10 +233,8 @@ mod tests {
         assert_eq!(constant("CS_SIG_BYTES"), coins::SIGNATURE_BYTES as u64);
         assert_eq!(constant("CS_SIG_CHUNKS"), coins::SIGNATURE_BYTES.div_ceil(coins::CHUNK) as u64);
         assert_eq!(constant("CS_TAG_SPEND"), coins::TAG_SPEND);
-        assert_eq!(constant("CS_TAG_CONFIG"), coins::TAG_CONFIG);
         assert_eq!(constant("CS_TAG_MINT"), coins::TAG_MINT);
         assert_eq!(constant("CS_TAG_OUT"), coins::TAG_OUT);
-        assert_eq!(constant("CS_TAG_WITNESS"), coins::TAG_WITNESS);
         assert_eq!(constant("CS_MESSAGES"), witness::MAX_MESSAGES as u64 + 1);
     }
 

@@ -1,25 +1,24 @@
 # The coins app's leaf: zkDSL appended to upstream's constants and to the functions of upstream's guest it uses
-# (`src/guest.rs`), and compiled under the hub's app wrapper.
+# (`src/guest.rs`), and compiled under the hub's app wrapper, on the machine standard (`as_*`, crates/aseity).
 #
 # It proves what `crates/coins` computes: the machine consumes the messages the prover gives, in order, each a
-# pair of streams as posted. Everything a poster controls is read from the streams, which the inbox's hash
-# binds, and every outcome is computed: a message that is not a mint or a transfer, or a transfer that fails
-# any check, moves the accumulator and nothing else. No check a poster can fail is an assertion, since a failed
-# assertion is a message no proof can pass, and the machine would stop there for good.
+# pair of streams as posted. Everything a poster controls is read from the streams and from the entry, which the
+# inbox's hash binds, and every outcome is computed: a message that is not a deposit, a transfer or a withdrawal,
+# or one that fails any check, moves the ledger's inbox and nothing else, and one that holds wei and makes no coin
+# of it pays the wei back to its account. No check a poster can fail is an assertion, since a failed assertion is
+# a message no proof can pass, and the machine would stop there for good.
 #
 # A witnessed message is the exception: its signature is not posted, the prover gives it, and the leaf asserts it
 # verifies. Such a message is consumed only if it may be, by whoever chose to include it.
 #
 # What IS asserted is what holds of every state the machine can reach: a leaf that is neither zero nor the spent
-# marker is the hash of a coin, and a coin's value is below 2^32.
+# marker is the hash of a coin. A coin's value is a uint256 of wei, as the standard's numbers are.
 #
 # The tree of coins is keyed by coin id, 256 bits: the leaf at an id is zero if the id was never used, the coin's
 # hash while it is unspent, the spent marker (the cell 1, then a zero cell) once spent.
 
 # The depth of the tree of coins: an id's bits.
 CS_DEPTH = 256
-# What a mint makes.
-CS_MINT = 100
 # A stream's chunk in cells, and the cells of a sponge's state.
 CS_CHUNK = 17
 CS_STATE = 13
@@ -27,21 +26,20 @@ CS_STATE = 13
 CS_CHUNKS = 122
 # One more than the messages of a leaf.
 CS_MESSAGES = 1025
-# The lengths of the streams of the two kinds, and the chunks of a signature.
+# The lengths of the streams of a deposit and of a transfer or a withdrawal, and the chunks of a signature.
 CS_MINT_BYTES = 64
-CS_BODY_BYTES = 160
+CS_BODY_BYTES = 176
 CS_SIG_BYTES = 7776
 CS_SIG_CHUNKS = 29
-# The last cell of a transfer's digest, of a configuration's preimage, of a mint's id and of the id of a coin a
-# transfer makes: "coins/tx", "coins/c2", "coins/mi" and "coins/ou".
+# The last cell of a transfer's digest, of a deposit's id and of the id of a coin a transfer makes: "coins/tx",
+# "coins/mi" and "coins/ou".
 CS_TAG_SPEND = 8679614554669936483
-CS_TAG_CONFIG = 3630797897410899811
 CS_TAG_MINT = 7596780319264042851
-# What stands for a witnessed message's second stream in its commitment: "pcs/witn", then a zero cell.
-CS_TAG_WITNESS = 7959102402088625008
 CS_TAG_OUT = 8462034397672599395
-# A configuration's cells: the root, the inbox's accumulator.
-CS_CELLS = 4
+# The kind's word: the root of the tree of coins. A message's row holds it, the ledger before the message and the
+# ledger once it is taken; the next row starts with the word and the ledger after.
+CS_CELLS = 2
+CS_ROW = CS_CELLS + 2 * AS_CELLS
 # Where a signature's parts are, in cells: the randomizer first, then each FORS tree's secret and path, then
 # each layer's counter, chain values and path.
 CS_SIG_FORS = 1
@@ -146,7 +144,7 @@ def cs_open(l0, l1, bits, r0, r1):
 
 
 # Spend the coin with the id whose bits are at `bits`, if it is unspent and the key's. Returns the root after,
-# the coin's value, and 1; or the root as it was, zero, and 0.
+# the coin's value (two cells), and 1; or the root as it was, zero, and 0.
 #
 # The leaf is the prover's until it climbs to the root. A leaf that is zero or the spent marker holds no coin,
 # and every other is a coin's, so its coin can be given and must hash to it, and whose it is is compared.
@@ -154,56 +152,62 @@ def cs_spend(r0, r1, bits, pk0, pk1):
     leaf = StackBuf(2)
     hint_witness(leaf, "cs_leaf")
     sib = cs_open(leaf[0], leaf[1], bits, r0, r1)
-    out = StackBuf(4)
+    out = StackBuf(5)
     gone = is_zero(leaf[1]) * (is_zero(leaf[0]) + is_zero(leaf[0] + 1))
     if gone == 1:
         out[0] = r0
         out[1] = r1
         out[2] = 0
         out[3] = 0
+        out[4] = 0
     else:
-        # The owner's two cells and the value: they hash to the leaf, which is marked spent.
-        coin = StackBuf(3)
+        # The owner's two cells and the value's two: they hash to the leaf, which is marked spent.
+        coin = StackBuf(4)
         hint_witness(coin, "cs_coin")
-        keccak_cells(coin, leaf)
+        keccak([coin[0], coin[1]], [coin[2], coin[3]], leaf)
         own = is_zero(coin[0] + pk0) * is_zero(coin[1] + pk1)
         if own == 1:
             n0, n1 = cs_climb(1, 0, bits, sib)
             out[0] = n0
             out[1] = n1
             out[2] = coin[2]
-            out[3] = 1
+            out[3] = coin[3]
+            out[4] = 1
         else:
             out[0] = r0
             out[1] = r1
             out[2] = 0
             out[3] = 0
-    return out[0], out[1], out[2], out[3]
+            out[4] = 0
+    return out[0], out[1], out[2], out[3], out[4]
 
 
 # The second coin of a transfer: nothing to spend if it is the first again (`same` is 1).
 def cs_second(r0, r1, i0, i1, pk0, pk1, same):
-    out = StackBuf(4)
+    out = StackBuf(5)
     if same == 1:
         out[0] = r0
         out[1] = r1
         out[2] = 0
-        out[3] = 1
+        out[3] = 0
+        out[4] = 1
     else:
         bits = cs_key(i0, i1)
-        n0, n1, value, had = cs_spend(r0, r1, bits, pk0, pk1)
+        n0, n1, v0, v1, had = cs_spend(r0, r1, bits, pk0, pk1)
         out[0] = n0
         out[1] = n1
-        out[2] = value
-        out[3] = had
-    return out[0], out[1], out[2], out[3]
+        out[2] = v0
+        out[3] = v1
+        out[4] = had
+    return out[0], out[1], out[2], out[3], out[4]
 
 
-# Make a coin of `value` for the key with the id `i0, i1`, unless the value is zero. Returns the root after and
-# 1, or the root as it was and 0 if the id has been used: its leaf is not zero.
-def cs_make(r0, r1, i0, i1, k0, k1, value):
+# Make a coin of the value `v0, v1` for the key with the id `i0, i1`, unless the value is zero. Returns the root
+# after and 1, or the root as it was and 0 if the id has been used: its leaf is not zero.
+def cs_make(r0, r1, i0, i1, k0, k1, v0, v1):
     out = StackBuf(3)
-    if value == 0:
+    none = is_zero(v0) * is_zero(v1)
+    if none == 1:
         out[0] = r0
         out[1] = r1
         out[2] = 1
@@ -215,7 +219,7 @@ def cs_make(r0, r1, i0, i1, k0, k1, value):
         free = is_zero(cur[0]) * is_zero(cur[1])
         if free == 1:
             leaf = StackBuf(2)
-            keccak_cells([k0, k1, value], leaf)
+            keccak([k0, k1], [v0, v1], leaf)
             n0, n1 = cs_climb(leaf[0], leaf[1], bits, sib)
             out[0] = n0
             out[1] = n1
@@ -225,24 +229,6 @@ def cs_make(r0, r1, i0, i1, k0, k1, value):
             out[1] = r1
             out[2] = 0
     return out[0], out[1], out[2]
-
-
-# What is left of two coins' values after an amount, each number given as its 32 bits. Returns the rest as a
-# cell, and 1 if the values sum to less than 2^32 and to no less than the amount, else 0. Addition here is of
-# integers, bit by bit with its carry: the field's own is XOR.
-def cs_rest(abits, bbits, mbits):
-    carry = 0
-    borrow = 0
-    rest = 0
-    for k in unroll(0, 32):
-        a = abits[GEN ** k]
-        b = bbits[GEN ** k]
-        m = mbits[GEN ** k]
-        s = a + b + carry
-        carry = a * b + carry * (a + b)
-        rest = rest + (s + m + borrow) * const(2 ** k)
-        borrow = (1 + s) * m + borrow * (1 + s + m)
-    return rest, (1 + carry) * (1 + borrow)
 
 
 # The two children of a node's parent in order, into kids[0] and kids[1]: the node on the left at bit 0, on the
@@ -271,58 +257,64 @@ def cs_layer(pp, a0, key, signed, lay, bits1, bits2, lvals, out, off: Const, hei
     return cs_zk(mid) * cs_zk(hi) * cs_zk(product + GEN ** SP_TARGET_SUM)
 
 
-# A mint: the first stream is a zero cell, a key and a salt. Returns the root after.
-def cs_mint(r0, r1, body):
+# A deposit of the wei `v0, v1`: the first stream is a zero cell, a key and a salt. Returns the root after and 1,
+# or the root as it was and 0 if no coin is made.
+def cs_deposit(r0, r1, body, v0, v1):
     k0 = body[GEN]
     k1 = body[GEN ** 2]
     id = StackBuf(2)
     keccak_cells([k0, k1, body[GEN ** 3], CS_TAG_MINT], id)
-    n0, n1, free = cs_make(r0, r1, id[0], id[1], k0, k1, const(CS_MINT))
+    n0, n1, free = cs_make(r0, r1, id[0], id[1], k0, k1, v0, v1)
     ok = is_zero(body[1]) * free
-    out = StackBuf(2)
+    out = StackBuf(3)
     if ok == 1:
         out[0] = n0
         out[1] = n1
+        out[2] = 1
     else:
         out[0] = r0
         out[1] = r1
-    return out[0], out[1]
+        out[2] = 0
+    return out[0], out[1], out[2]
 
 
-# A transfer: the first stream is the cell 1, two coin ids, the owner's key, the recipient's key and an amount;
-# the second is the owner's signature. Returns the root after: the one before, unless every check passes. Each
-# check is computed whatever the others say, on values every message has, and the coins are spent and made on
-# roots that are kept only if all of them pass.
-def cs_transfer(r0, r1, body, sig, dom_0, dom_1, byte_bits, witnessed):
+# A transfer or a withdrawal: the first stream is the cell 1 or 2, two coin ids, the owner's key, the recipient's
+# key or L1 account, and an amount; the second is the owner's signature. The ledger goes from `mid` to `nxt`: a
+# withdrawal's amount leaves as an exit, and only a withdrawal asks for one. Returns the root after: the one before,
+# unless every check passes. Each check is computed whatever the others say, on values every message has, and the
+# coins are spent and made on roots that are kept only if all of them pass, the exit with them.
+def cs_transfer(r0, r1, body, sig, dom_0, dom_1, byte_bits, witnessed, mid, nxt):
     pk0 = body[GEN ** 5]
     pk1 = body[GEN ** 6]
-    # The amount: a number below 2^32.
-    mbits, mlo, mmid, mhi = cs_bits(body[GEN ** 9])
-    numbers = cs_zk(mmid) * cs_zk(mhi)
-    kind = is_zero(body[1] + 1)
+    send = is_zero(body[1] + 1)
+    draw = is_zero(body[1] + 2)
     # The coins: unspent and the owner's, the first and, if it is another, the second.
     abits = cs_key(body[GEN], body[GEN ** 2])
-    s0, s1, va, had_a = cs_spend(r0, r1, abits, pk0, pk1)
+    s0, s1, a0, a1, had_a = cs_spend(r0, r1, abits, pk0, pk1)
     same = is_zero(body[GEN] + body[GEN ** 3]) * is_zero(body[GEN ** 2] + body[GEN ** 4])
-    t0, t1, vb, had_b = cs_second(s0, s1, body[GEN ** 3], body[GEN ** 4], pk0, pk1, same)
-    vabits, va_lo, va_mid, va_hi = cs_bits(va)
-    vbbits, vb_lo, vb_mid, vb_hi = cs_bits(vb)
-    rest, fair = cs_rest(vabits, vbbits, mbits)
+    t0, t1, b0, b1, had_b = cs_second(s0, s1, body[GEN ** 3], body[GEN ** 4], pk0, pk1, same)
+    # What the coins hold, and what is left of it after the amount: wei, as uint256 words.
+    h0, h1 = as_add(a0, a1, b0, b1)
+    e0, e1, borrow = as_sub(h0, h1, body[GEN ** 9], body[GEN ** 10])
+    fair = 1 + borrow
     # What is signed: the first stream in this machine. The domain's cells are the ones the statement is hashed
-    # over (`app_main.py`), so a transfer signed for another machine, hub or chain is signed for nothing here.
+    # over (`app_main.py`), so a message signed for another machine, hub or chain is signed for nothing here.
     m = StackBuf(2)
-    keccak_cells([dom_0, dom_1, body[1], body[GEN], body[GEN ** 2], body[GEN ** 3], body[GEN ** 4], pk0, pk1, body[GEN ** 7], body[GEN ** 8], body[GEN ** 9], CS_TAG_SPEND], m)
+    keccak_cells([dom_0, dom_1, body[1], body[GEN], body[GEN ** 2], body[GEN ** 3], body[GEN ** 4], pk0, pk1, body[GEN ** 7], body[GEN ** 8], body[GEN ** 9], body[GEN ** 10], CS_TAG_SPEND], m)
     signed = cs_verify(pk0, pk1, m[0], m[1], sig, byte_bits)
-    # A witnessed transfer is signed, or no proof includes it.
+    # A witnessed message is signed, or no proof includes it.
     assert witnessed * signed == witnessed
-    # The coins it makes, named by what was signed: the recipient's, then the change.
+    # The coins it makes, named by what was signed: the recipient's, which a withdrawal does not make, then the
+    # change.
     p = StackBuf(2)
     keccak_cells([m[0], m[1], 0, CS_TAG_OUT], p)
     c = StackBuf(2)
     keccak_cells([m[0], m[1], 1, CS_TAG_OUT], c)
-    u0, u1, free_p = cs_make(t0, t1, p[0], p[1], body[GEN ** 7], body[GEN ** 8], mlo)
-    w0, w1, free_c = cs_make(u0, u1, c[0], c[1], pk0, pk1, rest)
-    ok = kind * numbers * had_a * had_b * fair * signed * free_p * free_c
+    u0, u1, free_p = cs_make(t0, t1, p[0], p[1], body[GEN ** 7], body[GEN ** 8], send * body[GEN ** 9], send * body[GEN ** 10])
+    w0, w1, free_c = cs_make(u0, u1, c[0], c[1], pk0, pk1, e0, e1)
+    good = (send + draw) * had_a * had_b * fair * signed * free_p * free_c
+    made = as_exit(mid, nxt, draw * good, body[GEN ** 7], body[GEN ** 8], body[GEN ** 9], body[GEN ** 10])
+    ok = good * (1 + draw + draw * made)
     out = StackBuf(2)
     if ok == 1:
         out[0] = w0
@@ -361,68 +353,109 @@ def cs_stream():
     return d0, d1, data, chunks, word
 
 
-# One message: from the configuration at `cfg` to the one at `nxt`, four cells each.
+# One message: from the row at `cfg` to the one at `nxt`.
 def cs_message(cfg, nxt, dom_0, dom_1, byte_bits):
     f0, f1, body, chunks1, len1 = cs_stream()
     g0, g1, sig, chunks2, len2 = cs_stream()
-    # Witnessed (1) or posted whole (0): a witnessed message's commitment holds the tag where the second stream's
-    # digest would be, so the inbox, and through it the contract, says which it is.
-    witnessed = hint_witness("cs_witnessed")
-    assert witnessed == witnessed * witnessed
-    s0 = g0 + witnessed * (g0 + CS_TAG_WITNESS)
-    s1 = g1 + witnessed * g1
-    commitment = StackBuf(2)
-    keccak([f0, f1], [s0, s1], commitment)
-    keccak(cfg[2:4], commitment, nxt[2:4])
+    led = cfg * GEN ** CS_CELLS
+    mid = led * GEN ** AS_CELLS
+    after = nxt * GEN ** CS_CELLS
     r0 = cfg[1]
     r1 = cfg[GEN]
     # The kind the lengths say: a stream of either length is one chunk, a signature's is its own number.
     one = cs_zk(chunks1 + GEN)
     short = cs_zk(len1 + const(CS_MINT_BYTES)) * one
     full = cs_zk(len1 + const(CS_BODY_BYTES)) * one * cs_zk(len2 + const(CS_SIG_BYTES)) * cs_zk(chunks2 + GEN ** CS_SIG_CHUNKS)
-    # Only a transfer is witnessed.
-    assert witnessed * full == witnessed
-    out = StackBuf(2)
-    if short == 1:
-        n0, n1 = cs_mint(r0, r1, body)
-        out[0] = n0
-        out[1] = n1
-    elif full == 1:
-        n0, n1 = cs_transfer(r0, r1, body, sig, dom_0, dom_1, byte_bits, witnessed)
-        out[0] = n0
-        out[1] = n1
+    out = StackBuf(3)
+    opens = hint_witness("cs_opens")
+    assert opens * opens == opens
+    if opens == 1:
+        # The reveal of a private commitment posted through the vault, the first stream: a coins machine hides
+        # nothing in it, and the commitment is the reveal's digest under the zero blind, checked here. It claims the
+        # escrow's entry.
+        c = StackBuf(2)
+        hint_witness(c, "cs_open_c")
+        k0, k1 = as_commit(f0, f1, 0, 0)
+        assert k0 == c[0]
+        assert k1 == c[1]
+        o0, o1, v0, v1 = as_reveal(led, mid, f0, f1, c[0], c[1])
+        paid = 1 + as_zero(v0) * as_zero(v1)
+        # The entry's wei makes the reveal's deposit, or goes back to its account.
+        if paid == 1:
+            if short == 1:
+                d0, d1, made = cs_deposit(r0, r1, body, v0, v1)
+                out[0] = d0
+                out[1] = d1
+                out[2] = made
+            else:
+                out[0] = r0
+                out[1] = r1
+                out[2] = 0
+            if out[2] == 1:
+                as_keep(mid, after)
+            else:
+                as_exit(mid, after, 1, o0, o1, v0, v1)
+        else:
+            out[0] = r0
+            out[1] = r1
+            as_keep(mid, after)
     else:
-        out[0] = r0
-        out[1] = r1
+        e, o0, o1, v0, v1, paid = as_take(led, mid, f0, f1, g0, g1)
+        witnessed = cs_zk(e + GEN ** 2)
+        # Only a transfer or a withdrawal is witnessed.
+        assert witnessed * full == witnessed
+        special = as_special(f0, f1, e)
+        if special == 1:
+            # A commitment, or a cancel: the standard's escrow rules on its wei, and the coins are as they were.
+            out[0] = r0
+            out[1] = r1
+            ruled = as_wei(mid, after, f0, f1, g0, g1, e, o0, o1, v0, v1, paid, 0)
+        elif paid == 1:
+            # Wei makes a deposit's coin, or goes back to its account.
+            if short == 1:
+                d0, d1, made = cs_deposit(r0, r1, body, v0, v1)
+                out[0] = d0
+                out[1] = d1
+                out[2] = made
+            else:
+                out[0] = r0
+                out[1] = r1
+                out[2] = 0
+            if out[2] == 1:
+                as_keep(mid, after)
+            else:
+                as_exit(mid, after, 1, o0, o1, v0, v1)
+        elif full == 1:
+            n0, n1 = cs_transfer(r0, r1, body, sig, dom_0, dom_1, byte_bits, witnessed, mid, after)
+            out[0] = n0
+            out[1] = n1
+        else:
+            out[0] = r0
+            out[1] = r1
+            as_keep(mid, after)
     nxt[1] = out[0]
     nxt[GEN] = out[1]
     return
 
 
-# The hash of the configuration at `cfg`, into the two cells at `out`.
-def cs_hash(cfg, out):
-    keccak_cells([cfg[1], cfg[GEN], cfg[GEN ** 2], cfg[GEN ** 3], CS_TAG_CONFIG], out[0:2])
-    return
-
-
-# The machine consumes the messages the prover gives, from the configuration the prover gives. Into `out`, six
-# cells the caller owns: the hash of the configuration before, the hash of the one after, and the inbox's
-# accumulator in the one after.
-def app_leaf(out, dom_0, dom_1):
+# The machine consumes the messages the prover gives, from the root the prover gives and the ledger the wrapper
+# reads. Into `out` the root before and after, two cells each; returns the ledger after.
+def app_leaf(out, led, dom_0, dom_1):
     count = hint_witness("cs_messages")
     assert log(count) < CS_MESSAGES
     # byte_bits[g^v] = v, read at a hinted byte's exponent (upstream's `sp_from_bytes`).
     byte_bits = HeapBuf(SP_BYTE_VALUES)
     for v in unroll(0, SP_BYTE_VALUES):
         byte_bits[GEN ** v] = v
-    run = HeapBuf(count ** CS_CELLS * GEN ** CS_CELLS)
+    run = HeapBuf(count ** CS_ROW * GEN ** (CS_CELLS + AS_CELLS))
     hint_witness(run[0:CS_CELLS], "cs_config")
-    cs_hash(run, out)
+    as_keep(led, run * GEN ** CS_CELLS)
+    out[1] = run[1]
+    out[GEN] = run[GEN]
     for i in mul_range(1, count):
-        cfg = run * i ** CS_CELLS
-        cs_message(cfg, cfg * GEN ** CS_CELLS, dom_0, dom_1, byte_bits)
-    last = run * count ** CS_CELLS
-    cs_hash(last, out * GEN ** 2)
-    out[GEN ** 4] = last[GEN ** 2]
-    out[GEN ** 5] = last[GEN ** 3]
-    return
+        cfg = run * i ** CS_ROW
+        cs_message(cfg, cfg * GEN ** CS_ROW, dom_0, dom_1, byte_bits)
+    last = run * count ** CS_ROW
+    out[GEN ** 2] = last[1]
+    out[GEN ** 3] = last[GEN]
+    return last * GEN ** CS_CELLS

@@ -40,6 +40,14 @@
 //! the end of its program, at a bracket with no partner, or when its budget of micro-steps is spent; the tape
 //! stays as the message left it, and the next message starts at cell zero.
 //!
+//! # On the machine standard
+//!
+//! On the hub Brainfuck runs on the standard (`aseity`, [`Machine::on_standard`]): the inbox is the standard's,
+//! which commits to each message with its entry (queued from an L1 account holding wei, or staged whole), and the
+//! configuration's own inbox word stays zero. Brainfuck keeps no value: whatever wei a message holds goes straight
+//! back to its account as an exit, the moment the message is consumed. The configuration's hash is the standard's
+//! envelope around [`Config::hash`] ([`Machine::configuration`]).
+//!
 //! # What a guest may assume
 //!
 //! A program's leaves and an input's leaves come from the bytes posted, by the trees a consuming micro-step
@@ -51,6 +59,7 @@
 use std::collections::VecDeque;
 use verifier::{Digest, E, K};
 
+pub mod private;
 pub mod witness;
 
 /// The depth of every tree.
@@ -228,11 +237,13 @@ pub fn flat(stream: &[u8]) -> Word {
 #[derive(Debug, PartialEq, Eq)]
 pub struct TooLong;
 
-/// A message: a program and the input it reads.
+/// A message: a program and the input it reads, and the entry the inbox takes it as on the standard.
 #[derive(Clone)]
 pub struct Message {
     pub program: Vec<u8>,
     pub input: Vec<u8>,
+    /// Staged whole unless said otherwise ([`Message::queued`]). Only a machine on the standard reads it.
+    pub entry: aseity::Entry,
     program_tree: Tree,
     input_tree: Tree,
 }
@@ -245,9 +256,15 @@ impl Message {
         Ok(Self {
             program: program.to_vec(),
             input: input.to_vec(),
+            entry: aseity::Entry::Whole,
             program_tree: Tree::new(program.iter().map(|&byte| power(opcode(byte) as u64)), power(op::END as u64)),
             input_tree: Tree::new(input.iter().map(|&byte| power(byte as u64)), ZERO),
         })
+    }
+
+    /// A message posted through the machine's vault, from `origin`, holding `value` wei.
+    pub fn queued(program: &[u8], input: &[u8], origin: Word, value: Word) -> Result<Self, TooLong> {
+        Ok(Self { entry: aseity::Entry::Queued { origin, value }, ..Self::new(program, input)? })
     }
 
     pub fn program_root(&self) -> Word {
@@ -390,6 +407,9 @@ pub enum End {
     Unmatched,
     /// The budget of micro-steps was spent.
     Exhausted,
+    /// A private message ([`private`]), which ran where no one saw it: the machine took its residue in one
+    /// micro-step.
+    Private,
 }
 
 /// A read of one leaf of a tree, with what a guest needs to check it.
@@ -419,6 +439,8 @@ pub struct Step {
     pub output: Option<u8>,
     /// Why the message ended, if this micro-step ended it.
     pub end: Option<End>,
+    /// On the standard, what the micro-step that consumed a message told the standard's guest functions.
+    pub standard: Option<aseity::Hints>,
 }
 
 /// The machine: a configuration, and what its roots commit to.
@@ -433,6 +455,8 @@ pub struct Machine {
     pending: VecDeque<Message>,
     /// Every byte output.
     pub output: Vec<u8>,
+    /// On the standard, its ledger: the inbox, the wei held (none, for long) and the outbox of refunds.
+    pub standard: Option<aseity::Ledger>,
 }
 
 impl Default for Machine {
@@ -444,12 +468,27 @@ impl Default for Machine {
             current: None,
             pending: VecDeque::new(),
             output: Vec::new(),
+            standard: None,
         }
     }
 }
 
 impl Machine {
-    /// Queue a message, in the order the inbox holds them.
+    /// A machine on the standard, from its genesis.
+    pub fn on_standard() -> Self {
+        Self { standard: Some(aseity::Ledger::default()), ..Self::default() }
+    }
+
+    /// What the hub holds of the machine: on the standard the envelope of [`Config::hash`], else that hash.
+    pub fn configuration(&self) -> Word {
+        match &self.standard {
+            Some(ledger) => ledger.configuration(&self.config.hash()),
+            None => self.config.hash(),
+        }
+    }
+
+    /// Queue a message, in the order the inbox holds them. On the standard a witnessed message is a private one, by
+    /// its residue alone, as the chain shows it: its program is the residue and its input is empty.
     pub fn post(&mut self, message: Message) {
         self.pending.push_back(message);
     }
@@ -487,8 +526,25 @@ impl Machine {
         let mut step = Step::default();
         if self.config.mode == Mode::Idle {
             let message = self.pending.pop_front()?;
+            if matches!(message.entry, aseity::Entry::Witnessed | aseity::Entry::Reveal { .. }) && self.standard.is_some() {
+                self.take_residue(&message.program, &message.entry, aseity::Hints::default(), &mut step);
+                return Some(step);
+            }
+            match &mut self.standard {
+                Some(ledger) => {
+                    let mut hints = aseity::Hints::default();
+                    // Brainfuck keeps no value: a message's wei goes back to its account. A commitment's goes into
+                    // the escrow, and a cancel cancels; their programs (none, and "pcs/cncl") do nothing.
+                    let (first, second) = (flat(&message.program), flat(&message.input));
+                    let taken = ledger.take(&message.entry, &first, &second, &mut hints);
+                    ledger.wei(&first, &second, &message.input, &taken, taken.paid, &mut hints);
+                    step.standard = Some(hints);
+                }
+                // A private message's run ([`private`]): the standard's inbox took it, and the run's own word stays.
+                None if message.entry == aseity::Entry::Witnessed => {}
+                None => self.config.inbox = hash(&self.config.inbox, &message.commitment()),
+            }
             let c = &mut self.config;
-            c.inbox = hash(&c.inbox, &message.commitment());
             c.program = message.program_root();
             c.input = message.input_root();
             (c.dp, c.ip, c.depth, c.cursor) = (0, 0, 0, 0);
@@ -624,6 +680,34 @@ impl Machine {
             step.end = Some(End::Exhausted);
         }
         Some(step)
+    }
+
+    /// A private message, as the chain shows it: the standard takes its residue as a witnessed entry, and the machine
+    /// stands on the residue's tape, its output, inbox word and counters as they were, the message's roots zero
+    /// (`bf_private_end` of `guests/private.py`). What [`Machine::run_private`] proves in segments, in one micro-step.
+    fn take_residue(&mut self, residue: &[u8], entry: &aseity::Entry, mut hints: aseity::Hints, step: &mut Step) {
+        let ledger = self.standard.as_mut().unwrap();
+        match entry {
+            // Through the vault: the reveal claims the escrow's entry, and its wei goes back, as every deposit's does.
+            aseity::Entry::Reveal { c, index } => {
+                let (origin, value) = ledger
+                    .reveal(&flat(residue), c, *index, &mut hints)
+                    .expect("a reveal is taken only of an entry the escrow holds under its commitment");
+                ledger.exit(value != aseity::ZERO, &origin, &value, &mut hints);
+            }
+            _ => {
+                ledger.take(entry, &flat(residue), &aseity::WITNESSED, &mut hints);
+            }
+        }
+        self.cells = vec![0; LEAVES];
+        self.cells[..residue.len()].copy_from_slice(residue);
+        self.tape = Tree::new(residue.iter().map(|&byte| power(byte as u64)), power(0));
+        let c = &mut self.config;
+        c.tape = self.tape.root();
+        (c.program, c.input) = (ZERO, ZERO);
+        (c.dp, c.ip, c.depth, c.cursor, c.steps) = (0, 0, 0, 0, 0);
+        step.end = Some(End::Private);
+        step.standard = Some(hints);
     }
 
     /// One opcode back, while walking to a `[`. At the program's first opcode there is none: the `]` had no

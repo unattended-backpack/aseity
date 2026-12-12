@@ -2,7 +2,7 @@
 
 use super::deferred::DeferredBytecodeClaim;
 use super::guest::unified_guest;
-use super::statement::{Ends, Word, statement, statement_digest, word_list, word_one};
+use super::statement::{Ends, Word, statement, statement_digest, word_fact, word_list, word_one};
 use lean_vm_core::cpu::{from_scalar, public_input_bytes, to_scalar};
 
 /// What a node proves.
@@ -13,6 +13,8 @@ pub enum Claim {
     One { program: Word, domain: Word, ends: Ends },
     /// Each of these words is some node's, in order: a bundle's claim.
     List(Vec<Word>),
+    /// The fact program `program` states `fact`: a fact node's claim. It is about no machine.
+    Fact { program: Word, fact: Word },
 }
 
 impl Claim {
@@ -21,11 +23,12 @@ impl Claim {
         match self {
             Claim::One { program, domain, ends } => word_one(program, &statement(domain, ends)),
             Claim::List(words) => word_list(words),
+            Claim::Fact { program, fact } => word_fact(program, fact),
         }
     }
 }
 
-/// A proof of the hub's bytecode: a lift, a chain or a bundle.
+/// A proof of the hub's bytecode: a lift, a fact, a chain or a bundle.
 #[derive(Clone, Debug)]
 pub struct NodeProof {
     pub claim: Claim,

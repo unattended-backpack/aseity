@@ -18,12 +18,9 @@ fn cells(word: &Word) -> Vec<verifier::E> {
 /// The stand-in's step: the value after is the hash of the value before with itself, and so is the inbox word.
 fn stub(before: Word) -> (Ends, Witness) {
     let after = keccak256::hash_pair(&before, &before);
-    let ends = Ends {
-        before,
-        after,
-        inbox: after,
-    };
-    (ends, vec![("stub_before".to_string(), vec![cells(&before)])])
+    let ledger = aseity::Ledger::default();
+    let ends = Ends::of(&before, &ledger, &after, &ledger);
+    (ends, vec![("stub_before".to_string(), vec![cells(&before)]), ("as_ledger".to_string(), vec![aseity::Ledger::default().cells()])])
 }
 
 fn leaf(app: &App, domain: &Word, before: Word, rate: usize) -> LeafProof {
@@ -51,7 +48,7 @@ fn lifts(app: &App, domain: &Word, start: Word, n: usize, rate: usize) -> Vec<No
     let mut at = start;
     for _ in 0..n {
         let proof = leaf(app, domain, at, rate);
-        at = proof.ends.after;
+        at = keccak256::hash_pair(&at, &at);
         out.push(lift(app, &proof, rate));
     }
     out
@@ -86,7 +83,7 @@ fn bundle(children: &[NodeProof], rate: usize) -> NodeProof {
 fn span(node: &NodeProof) -> (Word, Word, Ends) {
     match &node.claim {
         Claim::One { program, domain, ends } => (*program, *domain, *ends),
-        Claim::List(_) => panic!("a node of one machine"),
+        Claim::List(_) | Claim::Fact { .. } => panic!("a node of one machine"),
     }
 }
 
@@ -152,13 +149,15 @@ fn a_lift_answers_for_the_app_it_names() {
 
     // The attack the id stops. The checkless app proves a span the stand-in never made, and is told the stand-in's
     // id is its own: its proof is a valid execution, and it publishes the stand-in's id.
-    let lie = Ends {
-        before: [7; 32],
-        after: [8; 32],
-        inbox: [9; 32],
-    };
-    let told = [lie.before, lie.after, lie.inbox].iter().flat_map(cells).collect();
-    let witness = vec![("evil_ends".to_string(), vec![told])];
+    let from = aseity::Ledger::default();
+    let to = aseity::Ledger { inbox: [9; 32], ..Default::default() };
+    let lie = Ends::of(&[7; 32], &from, &[8; 32], &to);
+    let told = [[7; 32], [8; 32]].iter().flat_map(cells).collect();
+    let witness = vec![
+        ("evil_ends".to_string(), vec![told]),
+        ("as_ledger".to_string(), vec![from.cells()]),
+        ("evil_ledger".to_string(), vec![to.cells()]),
+    ];
     let (forged, _) = evil
         .prove_leaf_as::<StableProver>(&app.id(), &DOMAIN, lie, None, witness.clone(), 1)
         .expect("the checkless app proves what it is told");

@@ -283,13 +283,13 @@ peer: build
 	@$(OPERATOR_START)
 
 # A machine on this instance's hub: make machine KIND=coins NAME="Coins". The
-# same route as on a public chain (deploy-machine): HubCreate, one machine a
-# call. A new hub has none until one is made.
-MACHINE_CREATE = read -r kind genesis < <(./target/release/hubsettle kind "$(KIND)"); \
-	echo "Creating the machine \"$(NAME)\" ($(KIND)) on the hub $$hub ..."; \
-	(cd contracts && HUB="$$hub" KIND="$$kind" GENESIS="$$genesis" NAME="$(NAME)" FOUNDRY_SCRIPT_EXECUTION_PROTECTION=false \
+# same route as on a public chain (deploy-machine): HubCreate, one machine and
+# its vault a call. A new hub has none until one is made.
+MACHINE_CREATE = read -r kind genesis app < <(./target/release/hubsettle kind "$(KIND)"); \
+	echo "Creating the machine \"$(NAME)\" ($(KIND)) on the hub $$hub, through a vault ..."; \
+	(cd contracts && HUB="$$hub" KIND="$$kind" APP="$$app" GENESIS="$$genesis" NAME="$(NAME)" FOUNDRY_SCRIPT_EXECUTION_PROTECTION=false \
 		forge script script/HubCreate.s.sol:HubCreate --rpc-url "$$rpc" --broadcast --slow --skip-simulation --non-interactive $$wallet 2>&1) | \
-		sed -n 's/^ *machine \([0-9]*\)$$/  Machine \1 created./p; /rror/p'
+		sed -n 's/^ *machine \([0-9]*\)$$/  Machine \1 created./p; s/^ *vault \(0x[0-9a-fA-F]*\)$$/  Its vault: \1./p; /rror/p'
 .PHONY: machine
 machine: build
 	@[ -n "$(KIND)" ] && [ -n "$(NAME)" ] || { echo 'Usage: make machine KIND=brainfuck|coins|shielded NAME="a name"' >&2; exit 1; }
@@ -299,9 +299,11 @@ machine: build
 	$(MACHINE_CREATE)
 
 # The hub session on a throwaway chain: five machines of three apps
-# (Brainfuck, coins, shielded coins), fourteen messages, and three roots
-# settled through the verifier and the hub, two of them over all three apps;
-# every machine is then checked against the reference (HubSession.s.sol). The
+# (Brainfuck, coins, shielded coins), their messages, and four roots settled
+# through the verifier and the hub, the fourth carrying a private Brainfuck
+# message in segments; every machine is then checked against the reference
+# (HubSession.s.sol). Throwaway chains run on ports 1857x and 1858x:
+# make hub-session SESSION_PORT=18577. The
 # roots are artifacts/hub's; PROVE=1 proves them again first (about a
 # minute), rewriting those tracked fixtures under fresh randomness. The chain
 # is a container of its own with no volume, removed after.
@@ -318,7 +320,7 @@ hub-session: deps
 		echo "Proving the session's roots ..."; \
 		out=$$(./target/release/hubsettle artifacts/hub $(LOCAL_CHAIN_ID) $(SESSION_HUB) 2>&1) || { echo "$$out" | tail -20 >&2; exit 1; }; \
 		echo "$$out" | grep -E '^[a-z]+:'; \
-		for name in first second third fourth fourth3 forged otherhub; do \
+		for name in first second third fourth fourth3 forged otherhub holding midrun; do \
 			./target/release/portgen committed artifacts/hub $$name > /dev/null || exit 1; \
 		done; \
 	fi
@@ -857,7 +859,9 @@ test-operator: wasm
 	@$(MAKE) --no-print-directory machine $(TEST_INSTANCE) KIND=brainfuck NAME=Brainfuck
 	@$(MAKE) --no-print-directory machine $(TEST_INSTANCE) KIND=coins NAME=Coins
 	@code=0; \
-	EXPECT_HUB=$$(cut -d' ' -f1 $(TEST_DATA)/deployment) node scripts/operator_check.cjs http://127.0.0.1:$(TEST_PAGE_PORT) || code=$$?; \
+	EXPECT_HUB=$$(cut -d' ' -f1 $(TEST_DATA)/deployment) RESTART='$(MAKE) --no-print-directory up $(TEST_INSTANCE)' \
+	node scripts/operator_check.cjs http://127.0.0.1:$(TEST_PAGE_PORT) || code=$$?; \
+	cp -f $(TEST_DATA)/operator.log artifacts/test-operator.log 2>/dev/null; \
 	$(MAKE) --no-print-directory clean $(TEST_INSTANCE); \
 	exit $$code
 
@@ -883,6 +887,7 @@ test-shielded-operator: wasm
 	EXPECT_HUB=$$hub SHIELDED_WALLETS=$(TEST_DATA)/wallets A_LOG=$(TEST_DATA)/operator.log \
 	RESTART='$(MAKE) --no-print-directory up $(TEST_INSTANCE) HUB_P2P=/ip4/127.0.0.1/tcp/$(call GOSSIP_PORT,4)' \
 	node scripts/shielded_check.cjs http://127.0.0.1:$(TEST_PAGE_PORT) http://127.0.0.1:$(call GOSSIP_PORT,6) || code=1; \
+	cp -f $(TEST_DATA)/operator.log artifacts/test-shielded-operator.log 2>/dev/null; \
 	$(MAKE) --no-print-directory stop HUB_CHAIN=$(TEST_CHAIN) HUB_CHAIN_PORT=$(TEST_CHAIN_PORT) HUB_DATA=$(TEST_DATA)/peer-b >/dev/null; \
 	$(MAKE) --no-print-directory clean $(TEST_INSTANCE); \
 	exit $$code
@@ -938,10 +943,47 @@ test-gossip: wasm
 	$(MAKE) --no-print-directory peer $(call GOSSIP_LONE,e,18,20) && \
 	EXPECT_HUB=$$hub SPAN_DIR=$(TEST_DATA)/peer-e/$$hub E_LOG=$(TEST_DATA)/peer-e/operator.log node scripts/gossip_check.cjs restart $(TEST_DATA)/gossip.json $$pages http://127.0.0.1:$(call GOSSIP_PORT,14) http://127.0.0.1:$(call GOSSIP_PORT,18) && \
 	$(MAKE) --no-print-directory peer $(call GOSSIP_LONE,f,22,24) HUB_BOOTSTRAP=$$first,$$lone && \
-	EXPECT_HUB=$$hub FOLD_LOG=$(TEST_DATA)/operator.log SPAN_DIR=$(TEST_DATA)/peer-e/$$hub E_LOG=$(TEST_DATA)/peer-e/operator.log node scripts/gossip_check.cjs fold2 $(TEST_DATA)/gossip.json $$pages http://127.0.0.1:$(call GOSSIP_PORT,14) http://127.0.0.1:$(call GOSSIP_PORT,18) http://127.0.0.1:$(call GOSSIP_PORT,22) || code=1; \
+	EXPECT_HUB=$$hub FOLD_LOG=$(TEST_DATA)/operator.log SPAN_DIR=$(TEST_DATA)/peer-e/$$hub E_LOG=$(TEST_DATA)/peer-e/operator.log node scripts/gossip_check.cjs fold2 $(TEST_DATA)/gossip.json $$pages http://127.0.0.1:$(call GOSSIP_PORT,14) http://127.0.0.1:$(call GOSSIP_PORT,18) http://127.0.0.1:$(call GOSSIP_PORT,22) && \
+	EXPECT_HUB=$$hub REVEAL_LOGS=$(TEST_DATA)/peer-b/operator.log,$(TEST_DATA)/peer-c/operator.log,$(TEST_DATA)/peer-d/operator.log,$(TEST_DATA)/peer-e/operator.log,$(TEST_DATA)/peer-f/operator.log node scripts/gossip_check.cjs reveal $(TEST_DATA)/gossip.json $$pages http://127.0.0.1:$(call GOSSIP_PORT,14) http://127.0.0.1:$(call GOSSIP_PORT,18) http://127.0.0.1:$(call GOSSIP_PORT,22) || code=1; \
 	for peer in b c d e f; do \
 		$(MAKE) --no-print-directory stop HUB_CHAIN=$(TEST_CHAIN) HUB_CHAIN_PORT=$(TEST_CHAIN_PORT) HUB_DATA=$(TEST_DATA)/peer-$$peer >/dev/null; \
 	done; \
+	mkdir -p artifacts/test-gossip-logs; (cd $(TEST_DATA) && find . -name operator.log | while read f; do cp -f "$$f" "$(CURDIR)/artifacts/test-gossip-logs/$$(echo $$f | cut -c3- | tr / _)"; done); \
+	$(MAKE) --no-print-directory clean $(TEST_INSTANCE); \
+	exit $$code
+
+# Facts through two operators of one hub on the test chain (docs/parity.md):
+# seventeen Brainfuck machines and a FactVault for a lock, paid on lock facts.
+# A fact handed to one operator reaches the other over the gossip network and
+# survives a restart; one operator settles it alone through settleTree, and the
+# vault pays on it once; then a message to every machine and a fact in zero
+# knowledge settle in one root, past the sixteen machines a settlement once
+# took, and the vault pays on the fact recorded for good.
+FACT_MACHINES ?= 17
+FACT_SECRET = 0x5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e5e
+.PHONY: test-facts
+test-facts: wasm
+	@$(TEST_FREE)
+	@$(MAKE) --no-print-directory up $(TEST_INSTANCE) HUB_P2P=/ip4/127.0.0.1/tcp/$(call GOSSIP_PORT,4)
+	@for i in $$(seq $(FACT_MACHINES)); do \
+		$(MAKE) --no-print-directory machine $(TEST_INSTANCE) KIND=brainfuck NAME=Brainfuck$$i >/dev/null || exit 1; \
+	done
+	@code=0; hub=$$(cut -d' ' -f1 $(TEST_DATA)/deployment); first=""; \
+	read -r program lock < <(./target/release/hubsettle lock $(FACT_SECRET) | paste -sd' '); \
+	vault=$$(cd contracts && forge create src/hub/FactVault.sol:FactVault --rpc-url http://127.0.0.1:$(TEST_CHAIN_PORT) \
+		--private-key "$$(cast wallet private-key "$(MNEMONIC)" 2)" --broadcast --value 1ether \
+		--constructor-args "$$hub" "$$program" "$$lock" 2>&1 | sed -n 's/^Deployed to: \(0x[0-9a-fA-F]*\)$$/\1/p'); \
+	for _ in $$(seq 30); do \
+		first=$$(curl -s -m 2 http://127.0.0.1:$(TEST_PAGE_PORT)/api/state | jq -r '.gossip.listening[0] // empty'); \
+		[ -z "$$first" ] || break; sleep 1; \
+	done; \
+	{ [ -n "$$vault" ] || { echo "FAIL the vault was not deployed"; false; }; } && \
+	{ [ -n "$$first" ] || { echo "FAIL the first operator names no gossip address"; false; }; } && \
+	$(MAKE) --no-print-directory peer $(call GOSSIP_PEER,b,6,8) && \
+	EXPECT_HUB=$$hub VAULT=$$vault SECRET=$(FACT_SECRET) HUBSETTLE=./target/release/hubsettle \
+	RESTART='$(MAKE) --no-print-directory up $(TEST_INSTANCE) HUB_P2P=/ip4/127.0.0.1/tcp/$(call GOSSIP_PORT,4)' \
+	node scripts/facts_check.cjs http://127.0.0.1:$(TEST_PAGE_PORT) http://127.0.0.1:$(call GOSSIP_PORT,6) || code=1; \
+	$(MAKE) --no-print-directory stop HUB_CHAIN=$(TEST_CHAIN) HUB_CHAIN_PORT=$(TEST_CHAIN_PORT) HUB_DATA=$(TEST_DATA)/peer-b >/dev/null; \
 	$(MAKE) --no-print-directory clean $(TEST_INSTANCE); \
 	exit $$code
 
