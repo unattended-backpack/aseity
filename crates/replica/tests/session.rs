@@ -102,9 +102,43 @@ fn the_session_is_rebuilt_from_its_logs() {
     assert_eq!(replica.machines[1].position, Some(2));
     assert_eq!(replica.machines[1].unsettled(), 1);
     assert_eq!(replica.machines[2].position, Some(0));
+    // Machine 0, pinned where the first settlement left it, inside its first message: opened by running it again.
+    let inside = replica.machines[0].settled;
+    let pin = logs::pinned(&hub, 0, &inside, 50, 9);
+    replica.take_rpc_log(&pin).unwrap();
+    // The logs in the order this replica took them, for the page's module to take the same (`wasm_check.cjs`).
+    let mut written: Vec<Value> = all[..cut].to_vec();
+    written.push(pin);
+    written.extend(all[cut..].iter().cloned());
+    let opened = replica.machines[0].envelope_of(&inside).expect("a configuration inside a message opens");
+    assert_eq!(opened.hash(), inside);
     for log in &all[cut..] {
         replica.take_rpc_log(log).unwrap();
     }
+    // Every machine pinned where the session leaves it: each opens to the words the reference gives, and every exit
+    // the session owes is one a vault pays under its pin.
+    let finals = words(&session["final_configurations"]);
+    for (k, configuration) in finals.iter().enumerate() {
+        let pin = logs::pinned(&hub, k as u64, configuration, 80, k as u64);
+        replica.take_rpc_log(&pin).unwrap();
+        written.push(pin);
+        let envelope = replica.machines[k].envelope_of(configuration).expect("a settled configuration opens");
+        assert_eq!(envelope.app, words(&session["final_apps"])[k], "machine {k}'s word");
+        assert_eq!(envelope.held, words(&session["final_held"])[k], "machine {k}'s purse");
+        assert_eq!(envelope.outbox, words(&session["final_outboxes"])[k], "machine {k}'s outbox");
+        assert_eq!(envelope.exits, session["final_exits"][k].as_u64().unwrap(), "machine {k}'s exits");
+    }
+    let owed: Vec<u64> = session["exit_machine"].as_array().unwrap().iter().map(|m| m.as_u64().unwrap()).collect();
+    for (k, machine) in owed.iter().enumerate() {
+        let followed = &replica.machines[*machine as usize];
+        let (envelope, to, value, path) = followed.exit_proof(&finals[*machine as usize], 0).expect("the exit is shown");
+        assert_eq!((to, value), (words(&session["exit_to"])[k], words(&session["exit_value"])[k]));
+        assert_eq!(aseity::Outbox::climb(&aseity::exit_leaf(&to, &value), 0, &path), envelope.outbox);
+        let (calldata, _) = replica.withdrawal(*machine, &finals[*machine as usize], 0, &[0xee; 20]).unwrap();
+        assert_eq!(calldata.len(), 4 + 32 * (5 + 3 + 32 + 1));
+    }
+    assert!(replica.machines[2].exit_proof(&finals[2], 0).is_none(), "machine 2 owes no exit");
+    assert!(replica.machines[1].exit_proof(&replica.machines[1].genesis, 0).is_none(), "an exit under a configuration never pinned");
 
     let (configurations, fourths, inboxes, domains) = (
         words(&session["configurations"]),
@@ -200,7 +234,7 @@ fn the_session_is_rebuilt_from_its_logs() {
     assert_eq!(replica.strays, 2);
     assert_eq!(replica.state()["machines"], state["machines"]);
 
-    std::fs::write(dir.join("logs.json"), serde_json::to_string(&all).unwrap()).unwrap();
+    std::fs::write(dir.join("logs.json"), serde_json::to_string(&written).unwrap()).unwrap();
     std::fs::write(dir.join("replica.json"), serde_json::to_string(&state).unwrap()).unwrap();
     std::fs::write(dir.join("selftest.txt"), replica::selftest().unwrap()).unwrap();
 }

@@ -269,6 +269,9 @@ pub fn exit_leaf(to: &Word, value: &Word) -> Word {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Outbox {
     pub leaves: Vec<Word>,
+    /// Each exit's account and wei, as its leaf hashes them: what a withdrawal shows the vault. Kept by a replica;
+    /// no guest reads it.
+    pub owed: Vec<(Word, Word)>,
 }
 
 impl Outbox {
@@ -426,6 +429,7 @@ impl Ledger {
         let path = self.outbox.path(index);
         hints.push("as_path", path.iter().flat_map(cells).collect());
         self.outbox.leaves.push(exit_leaf(to, value));
+        self.outbox.owed.push((*to, *value));
         self.held = left;
         true
     }

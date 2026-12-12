@@ -32,7 +32,7 @@ impl Replica {
         Ok(Replica(replica::Replica::new(replica::Settings::of_apps(chain_id as u64, hub, &apps).map_err(fail)?)))
     }
 
-    /// The hub's event topics, as a JSON array of five: `Created`, `Posted`, `Settled`, `Staged`, `Skipped`.
+    /// The hub's event topics, as a JSON array of six: `Created`, `Posted`, `Settled`, `Staged`, `Skipped`, `Pinned`.
     pub fn topics(&self) -> String {
         serde_json::to_string(&self.0.topics().map(|topic| replica::hex(&topic))).unwrap()
     }
@@ -93,6 +93,17 @@ impl Replica {
     /// Where a machine settles, as hex: what a transfer on it is signed for.
     pub fn domain(&self, machine: u32) -> Option<String> {
         self.0.machines.get(machine as usize).map(|followed| replica::hex(&followed.domain))
+    }
+
+    /// What withdraws exit `index` of a machine under the configuration `configuration` (hex) pinned for it, as
+    /// JSON text: `{ to, data, exit }`, `to` the machine's vault (its creator), `data` the calldata of
+    /// `MachineVault.withdraw` paying `payee` (hex) if the exit's own account sends it, `exit` what it pays.
+    pub fn withdrawal(&self, machine: u32, configuration: &str, index: f64, payee: &str) -> Result<String, JsError> {
+        let configuration = replica::unhex_word(configuration).map_err(fail)?;
+        let payee: [u8; 20] = replica::unhex(payee).map_err(fail)?.try_into().map_err(|_| fail("an address is 20 bytes"))?;
+        let (data, exit) = self.0.withdrawal(machine.into(), &configuration, index as u64, &payee).map_err(fail)?;
+        let vault = self.0.machines.get(machine as usize).map(|followed| replica::hex(&followed.creator));
+        Ok(serde_json::json!({ "to": vault, "data": replica::hex(&data), "exit": exit }).to_string())
     }
 
     /// The coins a key holds on a machine, as JSON text: an array of `[id, value]`, the id hex.
@@ -184,6 +195,12 @@ pub fn transfer_outputs(domain: &str, first: &[u8]) -> Result<String, JsError> {
 #[wasm_bindgen(js_name = postCalldata)]
 pub fn post_calldata(first: &[u8], second: &[u8]) -> String {
     replica::hex(&replica::post_calldata(first, second))
+}
+
+/// The calldata of `Hub.pin(machine)`, as hex: sent to the hub, by anyone.
+#[wasm_bindgen(js_name = pinCalldata)]
+pub fn pin_calldata(machine: u32) -> String {
+    replica::hex(&replica::Replica::pin_calldata(machine.into()))
 }
 
 #[wasm_bindgen(js_name = toHex)]

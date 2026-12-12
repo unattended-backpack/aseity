@@ -27,6 +27,11 @@ pub type Word = [u8; 32];
 pub const CREATED: &str = "Created(uint256,bytes32,address,bytes32,string)";
 pub const POSTED: &str = "Posted(uint256,uint256,bytes32,address,uint256,bytes,bytes)";
 pub const SETTLED: &str = "Settled(uint256,bytes32,bytes32,bytes32,uint256,bool)";
+pub const PINNED: &str = "Pinned(uint256,bytes32)";
+/// `Hub.pin(machine)`: anyone pins a machine's configuration, so its exits can be withdrawn under it.
+pub const PIN: &str = "pin(uint256)";
+/// `MachineVault.withdraw(envelope, index, to, value, path, payee)`.
+pub const WITHDRAW: &str = "withdraw((bytes32,bytes32,uint256,bytes32,uint256),uint256,bytes32,uint256,bytes32[32],address)";
 /// `MachineVault.post`: a message is posted through its machine's vault, which holds the wei it sends.
 pub const POST: &str = "post(bytes,bytes)";
 /// The bytes of a stream shown in a state, at most: the whole of it is a message's own to ask for.
@@ -249,6 +254,55 @@ struct Piece {
     logged: At,
 }
 
+/// A configuration of the standard, opened: its kind's word and its standard ledger's words, which
+/// `MachineVault.withdraw` reads an exit under.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Envelope {
+    pub app: Word,
+    pub inbox: Word,
+    pub held: Word,
+    pub outbox: Word,
+    pub exits: u64,
+}
+
+impl Envelope {
+    pub fn of(app: &Word, ledger: &aseity::Ledger) -> Self {
+        Self { app: *app, inbox: ledger.inbox, held: ledger.held, outbox: ledger.outbox.root(), exits: ledger.outbox.exits() }
+    }
+
+    /// Its hash: the configuration it opens.
+    pub fn hash(&self) -> Word {
+        let h = aseity::h;
+        h(&h(&self.app, &self.inbox), &h(&self.held, &h(&self.outbox, &aseity::number(self.exits.into()))))
+    }
+
+    pub fn json(&self) -> Value {
+        json!({
+            "app": hex(&self.app), "inbox": hex(&self.inbox), "held": wei(&self.held), "outbox": hex(&self.outbox),
+            "exits": self.exits,
+        })
+    }
+
+    /// Its five words, as `MachineVault.withdraw` takes the struct.
+    fn abi(&self) -> Vec<u8> {
+        [self.app, self.inbox, self.held, self.outbox, aseity_word(self.exits)].concat()
+    }
+}
+
+/// A number as a big-endian word, as the EVM has it.
+fn aseity_word(n: u64) -> Word {
+    let mut word = [0; 32];
+    word[24..].copy_from_slice(&n.to_be_bytes());
+    word
+}
+
+/// A configuration a machine's creator, or anyone, pinned on the hub (`Hub.pin`).
+#[derive(Clone, Debug)]
+pub struct Pin {
+    pub configuration: Word,
+    pub at: At,
+}
+
 /// A message of a machine's run, and what taking it did: the accumulator after it, where it starts and ends (in
 /// messages, or micro-steps for a kind that counts them), the configuration after it, and the kind's view of it.
 #[derive(Clone, Debug)]
@@ -258,6 +312,8 @@ pub struct Record {
     pub start: u64,
     pub end: u64,
     pub after: Word,
+    /// The configuration after it, opened.
+    pub envelope: Envelope,
     pub view: Value,
     pub detail: Value,
 }
@@ -308,6 +364,10 @@ pub struct Followed {
     pub records: Vec<Record>,
     /// Where in the run the machine stood at each configuration it ended a message at, and at its genesis.
     stands: HashMap<Word, u64>,
+    /// Its genesis, opened.
+    genesis_envelope: Option<Envelope>,
+    /// The configurations pinned on the hub, in the chain's order.
+    pub pins: Vec<Pin>,
     /// What created it, and alone posts to it: on the standard, the machine's vault, which anyone posts through.
     pub creator: [u8; 20],
     pub genesis: Word,
@@ -449,8 +509,12 @@ impl Followed {
                 if took.alarm.is_some() {
                     self.alarm = took.alarm;
                 }
+                let envelope = Envelope::of(&follow.app(), follow.standard());
+                if envelope.hash() != took.after {
+                    self.alarm = Some(format!("message {}: the configuration after it does not open to the standard's", taken.id()));
+                }
                 let (accumulator, after, view, detail) = (took.accumulator, took.after, took.view, took.detail);
-                self.records.push(Record { taken, accumulator, start, end, after, view, detail });
+                self.records.push(Record { taken, accumulator, start, end, after, envelope, view, detail });
             }
         }
     }
@@ -460,6 +524,7 @@ impl Followed {
         let Some(kind) = self.of.clone() else { return };
         let follow = kind.start(&self.domain);
         self.stands = HashMap::from([(follow.configuration(), 0)]);
+        self.genesis_envelope = Some(Envelope::of(&follow.app(), follow.standard()));
         self.follow = Some(follow);
         self.records.clear();
         for taken in run {
@@ -492,6 +557,47 @@ impl Followed {
         let follow = self.follow.as_ref()?;
         self.stands.get(after).copied().or_else(|| follow.locate(&self.run(), after))
     }
+
+    /// A configuration of the run, opened: at the genesis, after a message, or (for a kind that counts micro-steps)
+    /// inside one, which the kind runs again to find.
+    pub fn envelope_of(&self, configuration: &Word) -> Option<Envelope> {
+        let follow = self.follow.as_ref()?;
+        let found = if self.genesis_envelope.is_some_and(|e| e.hash() == *configuration) {
+            self.genesis_envelope
+        } else if let Some(record) = self.records.iter().find(|record| record.after == *configuration) {
+            Some(record.envelope)
+        } else {
+            let position = self.locate(configuration)?;
+            follow.envelope_at(&self.run(), position).map(|(app, ledger)| Envelope::of(&app, &ledger))
+        };
+        found.filter(|envelope| envelope.hash() == *configuration)
+    }
+
+    /// Every exit the run has made, in the outbox's order: each one's account and wei.
+    pub fn exits(&self) -> &[(Word, Word)] {
+        self.follow.as_ref().map_or(&[], |follow| &follow.standard().outbox.owed)
+    }
+
+    /// What `MachineVault.withdraw` is shown to pay exit `index` under the pinned configuration `configuration`:
+    /// the envelope, the exit and its path. `None` if the configuration is not pinned, or holds no such exit.
+    pub fn exit_proof(&self, configuration: &Word, index: u64) -> Option<(Envelope, Word, Word, [Word; aseity::DEPTH])> {
+        self.pins.iter().find(|pin| pin.configuration == *configuration)?;
+        let envelope = self.envelope_of(configuration)?;
+        if index >= envelope.exits {
+            return None;
+        }
+        let exits = self.exits();
+        let first = usize::try_from(envelope.exits).ok().filter(|n| *n <= exits.len())?;
+        let outbox = aseity::Outbox {
+            leaves: exits[..first].iter().map(|(to, value)| aseity::exit_leaf(to, value)).collect(),
+            owed: exits[..first].to_vec(),
+        };
+        if outbox.root() != envelope.outbox {
+            return None;
+        }
+        let (to, value) = exits[index as usize];
+        Some((envelope, to, value, outbox.path(index)))
+    }
 }
 
 pub struct Replica {
@@ -506,7 +612,7 @@ pub struct Replica {
     pub next_block: u64,
     /// Logs that were not the hub's own, or did not decode.
     pub strays: u64,
-    topics: [Word; 5],
+    topics: [Word; 6],
 }
 
 fn number(word: &[u8]) -> Option<u64> {
@@ -567,7 +673,7 @@ pub fn wei(word: &Word) -> String {
 impl Replica {
     pub fn new(settings: Settings) -> Self {
         Self {
-            topics: [topic(CREATED), topic(POSTED), topic(SETTLED), topic(run::STAGED), topic(run::SKIPPED)],
+            topics: [topic(CREATED), topic(POSTED), topic(SETTLED), topic(run::STAGED), topic(run::SKIPPED), topic(PINNED)],
             settings,
             machines: Vec::new(),
             timeline: Vec::new(),
@@ -580,7 +686,7 @@ impl Replica {
 
     /// The topics a filter for the hub's logs names, in the order `Created`, `Posted`, `Settled`, `Staged`,
     /// `Skipped`.
-    pub fn topics(&self) -> [Word; 5] {
+    pub fn topics(&self) -> [Word; 6] {
         self.topics
     }
 
@@ -629,6 +735,7 @@ impl Replica {
             Some(first) if *first == self.topics[2] => self.settled(topics, data, at),
             Some(first) if *first == self.topics[3] => self.staged(topics, data, at, calls),
             Some(first) if *first == self.topics[4] => self.skip(topics, data, at),
+            Some(first) if *first == self.topics[5] => self.pinned(topics, data, at),
             _ => None,
         };
         if taken.is_none() {
@@ -669,6 +776,8 @@ impl Replica {
             skipped,
             records: Vec::new(),
             stands: HashMap::new(),
+            genesis_envelope: None,
+            pins: Vec::new(),
             posted: 0,
             queue: Vec::new(),
             settled: genesis,
@@ -725,6 +834,39 @@ impl Replica {
             followed.pieces.insert((staged.from, staged.at, staged.reached), Piece { at: staged.at, entries: staged.entries, logged: at });
         }
         Some(())
+    }
+
+    fn pinned(&mut self, topics: &[Word], data: &[u8], at: At) -> Option<()> {
+        let machine = number(topics.get(1)?)?;
+        let configuration: Word = data.get(..32)?.try_into().ok()?;
+        let followed = self.machines.get_mut(usize::try_from(machine).ok()?)?;
+        followed.pins.push(Pin { configuration, at });
+        Some(())
+    }
+
+    /// The calldata of `MachineVault.withdraw` for exit `index` of `machine` under the pinned `configuration`,
+    /// paying `payee` when the exit's own account sends it; and what it pays, as JSON.
+    pub fn withdrawal(&self, machine: u64, configuration: &Word, index: u64, payee: &[u8; 20]) -> Result<(Vec<u8>, Value), String> {
+        let followed = self.machines.get(usize::try_from(machine).map_err(|_| "no such machine")?).ok_or("no such machine")?;
+        let (envelope, to, value, path) =
+            followed.exit_proof(configuration, index).ok_or("no such exit under a configuration pinned for that machine")?;
+        let mut calldata = keccak256::hash(WITHDRAW.as_bytes())[..4].to_vec();
+        calldata.extend(envelope.abi());
+        calldata.extend(aseity_word(index));
+        calldata.extend(to);
+        calldata.extend(value);
+        for sibling in path {
+            calldata.extend(sibling);
+        }
+        calldata.extend([0u8; 12]);
+        calldata.extend(payee);
+        let shown = json!({ "envelope": envelope.json(), "index": index, "to": hex(&to[12..]), "value": wei(&value) });
+        Ok((calldata, shown))
+    }
+
+    /// The calldata of `Hub.pin(machine)`.
+    pub fn pin_calldata(machine: u64) -> Vec<u8> {
+        [&keccak256::hash(PIN.as_bytes())[..4], &aseity_word(machine)[..]].concat()
     }
 
     fn skip(&mut self, topics: &[Word], data: &[u8], at: At) -> Option<()> {
@@ -913,6 +1055,14 @@ impl Replica {
                 "queue": followed.taken, "messages": followed.settled_count,
             },
             "tip": tip, "alarm": followed.alarm,
+            // The pinned configurations, opened, and the exits each holds: what a withdrawal reads.
+            "pins": followed.pins.iter().map(|pin| json!({
+                "configuration": hex(&pin.configuration), "at": pin.at.json(),
+                "envelope": followed.envelope_of(&pin.configuration).map(|e| e.json()),
+            })).collect::<Vec<_>>(),
+            "exits": followed.exits().iter().take(1024).enumerate().map(|(k, (to, value))| json!({
+                "index": k, "to": hex(&to[12..]), "value": wei(value),
+            })).collect::<Vec<_>>(),
         })
     }
 
@@ -1031,6 +1181,10 @@ pub mod logs {
         data.extend(name.as_bytes());
         data.resize(data.len().div_ceil(32) * 32, 0);
         log(hub, &[topic(CREATED), number(machine), *app, aseity::address(creator)], &data, block, index)
+    }
+
+    pub fn pinned(hub: &[u8; 20], machine: u64, configuration: &Word, block: u64, index: u64) -> Value {
+        log(hub, &[topic(PINNED), number(machine)], configuration, block, index)
     }
 
     #[allow(clippy::too_many_arguments)]

@@ -78,6 +78,14 @@ pub trait Follow: Send {
     fn locate(&self, _run: &[&Taken], _after: &Word) -> Option<u64> {
         None
     }
+    /// The kind's own word in its configuration, and its standard ledger: the configuration, opened.
+    fn app(&self) -> Word;
+    fn standard(&self) -> &aseity::Ledger;
+    /// The configuration at `position` of a run, opened, if it is inside a message: a kind that counts micro-steps
+    /// runs `run` again from its genesis to find it.
+    fn envelope_at(&self, _run: &[&Taken], _position: u64) -> Option<(Word, aseity::Ledger)> {
+        None
+    }
     /// A question of the kind's own (coins: `owned`, what a key holds), answered in JSON.
     fn query(&self, _what: &str, _argument: &Value) -> Value {
         Value::Null
@@ -189,6 +197,24 @@ impl Follow for BrainfuckMachine {
 
     fn configuration(&self) -> Word {
         self.machine.configuration()
+    }
+
+    fn app(&self) -> Word {
+        self.machine.config.hash()
+    }
+
+    fn standard(&self) -> &aseity::Ledger {
+        self.machine.standard.as_ref().expect("a followed Brainfuck machine is on the standard")
+    }
+
+    fn envelope_at(&self, run: &[&Taken], position: u64) -> Option<(Word, aseity::Ledger)> {
+        let mut machine = Machine::on_standard();
+        for taken in run {
+            let mut posted = Message::new(&taken.first, &taken.second).ok()?;
+            posted.entry = taken.entry;
+            machine.post(posted);
+        }
+        (machine.run(position) == position).then(|| (machine.config.hash(), machine.standard.clone().expect("on the standard")))
     }
 
     fn tip(&self, position: u64) -> Value {
@@ -352,6 +378,14 @@ impl Follow for CoinsMachine {
         self.ledger.configuration()
     }
 
+    fn app(&self) -> Word {
+        self.ledger.tree.root()
+    }
+
+    fn standard(&self) -> &aseity::Ledger {
+        &self.ledger.standard
+    }
+
     fn tip(&self, position: u64) -> Value {
         let ledger = &self.ledger;
         let coins: Vec<Value> = ledger
@@ -474,6 +508,14 @@ impl Follow for ShieldedMachine {
 
     fn configuration(&self) -> Word {
         self.ledger.config()
+    }
+
+    fn app(&self) -> Word {
+        self.ledger.app()
+    }
+
+    fn standard(&self) -> &aseity::Ledger {
+        &self.ledger.standard
     }
 
     fn tip(&self, position: u64) -> Value {

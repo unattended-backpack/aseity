@@ -149,7 +149,8 @@ const text = (s) => new TextEncoder().encode(s);
   const before = frames.filter((f) => f.type === "proof").length;
   const at = Date.now();
   const gas = [];
-  gas.push((await post(bf, text(",[.,]"), text("keyless"))).gas);
+  // The program holds 7 wei, which a Brainfuck machine pays back: an exit, withdrawn once the machine is pinned.
+  gas.push((await post(bf, text(",[.,]"), text("keyless"), "0x7")).gas);
   gas.push((await post(cs, W.mintMessage(alice, crypto.getRandomValues(new Uint8Array(16))), new Uint8Array(0), "0x64")).gas);
   // The transfer is signed for this machine's domain, which the page's replica computes from the chain.
   const logs = await chainLogs(replica);
@@ -197,6 +198,25 @@ const text = (s) => new TextEncoder().encode(s);
   for (const s of root.steps) check((await held(s.machine)) === s.after, `machine ${s.machine}: the hub holds what the root proved`);
   const done = await next("the operator to see it", (f) => f.type === "status" && f.messages.length === 0 && f.request?.stage === "done", 30);
   check(done.machines.every((m) => m.settled === m.tip), "the operator shows every machine settled at its tip");
+
+  // The exit: the hub pins the Brainfuck machine where it stands, and its vault pays the 7 wei under the pin, to the
+  // payee the exit's own account names; never twice.
+  const pinned = await held(bf);
+  await sendTx({ to: cfg.hub, data: W.pinCalldata(bf) });
+  const exiting = new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps));
+  exiting.takeLogs(JSON.stringify(await chainLogs(exiting)));
+  const shown = JSON.parse(exiting.state()).machines[bf];
+  check(shown.pins.length === 1 && shown.pins[0].configuration === pinned && shown.pins[0].envelope?.exits === 1,
+    "a reader of the chain finds the pin, and opens the pinned configuration: one exit");
+  const payee = "0x" + "be".repeat(20);
+  const withdraw = JSON.parse(exiting.withdrawal(bf, pinned, 0, payee));
+  check(withdraw.exit.value === "7" && withdraw.exit.to === account.toLowerCase(), `the exit pays 7 wei to the account that posted: ${withdraw.exit.to}`);
+  await sendTx({ to: withdraw.to, data: withdraw.data });
+  const paid = BigInt(await rpc("eth_getBalance", [payee, "latest"]));
+  check(paid === 7n, `the vault paid it to the payee the account named: ${paid} wei`);
+  let refusedAgain = null;
+  try { await sendTx({ to: withdraw.to, data: withdraw.data }); } catch (e) { refusedAgain = e.message; }
+  check(refusedAgain !== null, "and not twice");
 
   // Off the chain: Bob pays Alice 10 of his 30, witnessed, and Alice mints, whole; both handed to the operator.
   const hand = async (machine, first, second, witnessed) => {
