@@ -118,7 +118,7 @@ pub fn decode(bytes: &[u8]) -> Option<(Vec<u8>, Vec<u8>, bool)> {
     let first = bytes.get(5..5usize.checked_add(length)?)?;
     let second = &bytes[5 + length..];
     // A witness may be a shielded transaction's proof; what a machine takes is checked at its door.
-    if first.len() > machine::MAX_BYTES || second.len() > crate::MAX_SHIELDED_PROOF {
+    if first.len() > machine::MAX_BYTES || second.len() > crate::kinds::MAX_WITNESS {
         return None;
     }
     Some((first.to_vec(), second.to_vec(), witnessed))
