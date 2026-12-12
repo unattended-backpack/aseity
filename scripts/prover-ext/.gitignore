@@ -1,0 +1,5 @@
+ext/*.wasm
+ext/prover.js
+ext/dispatcher.js
+ext/thread.js
+ext/wasi.js
