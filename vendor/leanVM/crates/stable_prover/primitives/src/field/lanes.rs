@@ -216,6 +216,28 @@ mod tests {
         core::array::from_fn(f)
     }
 
+    /// The portable carry-less product against the schoolbook, on random operands and on the corners where the combs
+    /// fill: every bit set, the top nibble, single bits.
+    #[test]
+    fn portable_product_matches_the_schoolbook() {
+        let corners = [0, 1, u64::MAX, 1 << 63, 0xF000_0000_0000_0000, 0x8888_8888_8888_8888, 0x1111_1111_1111_1111];
+        for &a in &corners {
+            for &b in &corners {
+                assert_eq!(portable::mul_wide(a, b), portable::schoolbook(a, b), "{a:#x} * {b:#x}");
+            }
+        }
+        for i in 0..64 {
+            for j in 0..64 {
+                assert_eq!(portable::mul_wide(1 << i, 1 << j), 1u128 << (i + j));
+            }
+        }
+        let mut rng = StdRng::seed_from_u64(0xC1A0);
+        for _ in 0..100_000 {
+            let (a, b): (u64, u64) = rng.random();
+            assert_eq!(portable::mul_wide(a, b), portable::schoolbook(a, b), "{a:#x} * {b:#x}");
+        }
+    }
+
     /// Every field operation against the portable body: the scalar operation, lane by lane.
     #[test]
     fn field_lanes_match_the_scalar_field() {

@@ -1,3 +1,19 @@
+=== 2026-12-11: the zero-knowledge spend proof off the vector kernels (patch 0008, the portable multiply) ===
+
+One shielded transaction proven by its maker (`shielded send`, prove_zk at rate 1/2, about 282 KB), i9-13900K,
+load average 9 to 17 from other work. Steady state; a process's first proof carries a one-time setup.
+
+  build                                                 before 0008      after 0008
+  native, all cores, AVX2 + VPCLMULQDQ kernels          0.12 s           unchanged (never runs the portable product)
+  native, one core, same kernels                        0.38 to 0.42 s   unchanged
+  native, one core, x86-64-v2 + PCLMULQDQ (no vectors)  not measured     0.74 s (all cores 0.19 s)
+  native, one core, target-cpu=x86-64 (portable)        22.2 to 24.4 s   4.78 to 4.82 s
+  wasm32-wasip1 in node 22 (V8), one core               53.7 to 57.2 s   6.35 to 6.39 s (one run 10.5 s under load)
+
+  verification in WebAssembly 33 to 41 ms; the process's resident memory about 490 MiB at its end.
+  V8 profile of the WebAssembly proof before 0008: 30% in __ashlti3 (the schoolbook's 128-bit shifts), about half
+  or more in multiplication. After: the E products (mul_unreduced, mul_base_unreduced) about 48%, NTT butterflies 18%.
+
 === 2026-12-09, 02:45 UTC: the operator's image, and the Makefile's goals ===
 
 Dockerfile.operator (make image): 197 MB, built for x86-64-v3 with +aes,+pclmulqdq,+vpclmulqdq; rust 1.100.1,

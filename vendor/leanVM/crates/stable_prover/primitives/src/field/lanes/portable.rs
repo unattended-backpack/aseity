@@ -5,8 +5,37 @@
 use super::Linear16;
 use crate::field::{F64, F128, F128Unreduced};
 
-/// The carry-less product by schoolbook: `b * x^i` for every set bit `i` of `a`.
+/// The carry-less product from integer products, as `verifier::field::clmul` computes it: no branch on the operands
+/// and no variable shift, so a target without a carry-less multiplier (WebAssembly among them) pays 32 integer
+/// products and three bit reversals where the schoolbook paid 64 steps of 128-bit shifts.
+#[inline(always)]
 pub const fn mul_wide(a: u64, b: u64) -> u128 {
+    let low = clmul_low(a, b);
+    let high = clmul_low(a.reverse_bits(), b.reverse_bits()).reverse_bits() >> 1;
+    (high as u128) << 64 | low as u128
+}
+
+/// The low 64 bits of the carry-less product. Each operand is split into four combs of every fourth bit, so an
+/// integer product of two combs sums at most 16 terms in a column; a sum of 16 carries four places up, into the
+/// comb's own class, only from columns 60 to 63, whose carries leave the low 64 bits.
+#[inline(always)]
+const fn clmul_low(a: u64, b: u64) -> u64 {
+    const M0: u64 = 0x1111_1111_1111_1111;
+    const M1: u64 = M0 << 1;
+    const M2: u64 = M0 << 2;
+    const M3: u64 = M0 << 3;
+    let (x0, x1, x2, x3) = (a & M0, a & M1, a & M2, a & M3);
+    let (y0, y1, y2, y3) = (b & M0, b & M1, b & M2, b & M3);
+    let z0 = x0.wrapping_mul(y0) ^ x1.wrapping_mul(y3) ^ x2.wrapping_mul(y2) ^ x3.wrapping_mul(y1);
+    let z1 = x0.wrapping_mul(y1) ^ x1.wrapping_mul(y0) ^ x2.wrapping_mul(y3) ^ x3.wrapping_mul(y2);
+    let z2 = x0.wrapping_mul(y2) ^ x1.wrapping_mul(y1) ^ x2.wrapping_mul(y0) ^ x3.wrapping_mul(y3);
+    let z3 = x0.wrapping_mul(y3) ^ x1.wrapping_mul(y2) ^ x2.wrapping_mul(y1) ^ x3.wrapping_mul(y0);
+    z0 & M0 | z1 & M1 | z2 & M2 | z3 & M3
+}
+
+/// The carry-less product by schoolbook: `b * x^i` for every set bit `i` of `a`. The reference [`mul_wide`] is held to.
+#[cfg(test)]
+pub const fn schoolbook(a: u64, b: u64) -> u128 {
     let mut acc = 0u128;
     let mut i = 0;
     while i < 64 {
