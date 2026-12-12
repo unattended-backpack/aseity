@@ -3088,6 +3088,8 @@ version = "0.0.0"
 dependencies = [
  "aseity",
  "coins",
+ "hub",
+ "hubsettle",
  "keccak256",
  "ml-kem",
  "rand 0.9.5",
