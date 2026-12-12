@@ -176,8 +176,10 @@ class Operator {
   check(await reverts(pay(1, word)), "and not on a fact never stated");
 
   // A message to every machine, and a fact in zero knowledge handed to B: A settles all of them in one root.
+  // Each through the machine's vault, which alone posts to the hub.
+  const vaults = (await A.state()).hub.machines.map((m) => m.creator);
   for (const machine of machines) {
-    const sent = await sendTx({ to: cfg.hub, data: W.postCalldata(machine, Buffer.from(",[.,]"), Buffer.from([0x61 + (machine % 26)])) });
+    const sent = await sendTx({ to: vaults[machine], data: W.postCalldata(Buffer.from(",[.,]"), Buffer.from([0x61 + (machine % 26)])) });
     A.say({ type: "posted", tx: sent.hash });
   }
   t0 = Date.now();
