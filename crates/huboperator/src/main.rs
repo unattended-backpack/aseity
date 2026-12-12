@@ -1906,7 +1906,7 @@ fn handle(shared: &Arc<Shared>, mut request: tiny_http::Request) {
                 None => respond(request, 404, JSON, b"{\"error\":\"no such message\"}".to_vec()),
             }
         }
-        // `{machine, first, second, witnessed}`, the streams in hex: a message handed over for the pool, as a page's
+        // `{machine, first, second, witnessed, reveal?, node?}`, the streams in hex: a message handed over for the pool, as a page's
         // `submit` hands one over the WebSocket. For a client that holds no WebSocket, such as the shielded wallet.
         (_, true, "/api/submit") => {
             let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -1914,7 +1914,13 @@ fn handle(shared: &Arc<Shared>, mut request: tiny_http::Request) {
             let (status, answer) = match (body["machine"].as_u64(), stream("first"), stream("second")) {
                 (Some(machine), Some(first), Some(second)) => {
                     let witnessed = body["witnessed"].as_bool().unwrap_or(false);
-                    match submit(shared, machine, &first, &second, witnessed, None) {
+                    // With `reveal` (hex), a reveal of the commitment it opens; with `node`, brought proven.
+                    let reveal = body["reveal"].as_str().and_then(|t| replica::unhex_word(t).ok());
+                    let taken = match stream("node") {
+                        Some(node) => bring(shared, machine, &first, &second, witnessed, &node, reveal),
+                        None => submit(shared, machine, &first, &second, witnessed, reveal),
+                    };
+                    match taken {
                         Ok(id) => (200, json!({ "machine": machine, "id": id })),
                         Err(error) => (400, json!({ "error": error })),
                     }

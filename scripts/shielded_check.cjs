@@ -202,5 +202,25 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   check(spendable(wallet("alice", A, "balance", "alice").out) === 190 && spendable(wallet("bob", B, "balance", "bob").out) === 10, "Alice holds 190, Bob 10");
   check(wallet("alice", A, "status").ok && wallet("bob", B, "status").ok, "each wallet's rebuilt machine is its operator's");
   check((await held(m)) === (await tip(A)).configuration && (await held(m)) === (await tip(B)).configuration, "the hub holds both operators' tip");
+
+  // Through the vault: Alice pays Bob 25 new wei privately. Her wallet proves the transaction and gives the calldata
+  // of its commitment, which her account posts with the wei: the chain sees wei go into the vault, and no payee.
+  // Once the commitment is the run's last message she reveals it, with the node her own computer proves, to both
+  // operators; a settlement takes the two together, and Bob finds 25 more, sealed to his key.
+  const made = wallet("alice", `${A},${B}`, "private", "alice", addresses.bob, "25");
+  const calldata = (/^(0x[0-9a-f]+)$/m.exec(made.out) || [])[1];
+  check(made.ok && calldata, "Alice's wallet proves a private payment to Bob and gives its commitment's calldata");
+  await sendTx({ to: (await state(A)).hub.machines[m].creator, data: calldata, value: "0x19" });
+  let revealed = null;
+  for (let tries = 0; tries < 60 && !revealed; tries++) {
+    const out = wallet("alice", `${A},${B}`, "reveal", "alice");
+    if (/revealed to/.test(out.out)) revealed = out.out;
+    else await sleep(1000);
+  }
+  check(revealed && revealed.includes(`revealed to ${A}, ${B}`), `once the commitment is in the run, she reveals it with her node to both operators: ${(revealed || "").trim().split("\n").pop()}`);
+  check(await until(() => runs(4, 12), 60), "the pair is one transaction in both runs, two notes made");
+  check(spendable(wallet("bob", B, "balance", "bob").out) === 35, "Bob finds 25 more in the run, before any settlement");
+  await settle("Alice's private payment, settled by B", B);
+  check(spendable(wallet("bob", B, "balance", "bob").out) === 35 && (await held(m)) === (await tip(A)).configuration, "settled, Bob holds 35 and the hub holds the opened payment");
   process.exit(failed ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -1246,6 +1246,9 @@ impl Replica {
         json!({
             "id": taken.id(), "queued": taken.source.queued(), "source": taken.source.kind().name(),
             "at": taken.at.json(), "commitment": hex(&taken.commitment), "origin": origin, "value": value,
+            // A private commitment the reveal after it opens; a reveal names the commitment `c` it opens.
+            "opened": taken.opened,
+            "reveals": (taken.source == Source::Reveal).then(|| hex(&taken.second)),
         })
     }
 

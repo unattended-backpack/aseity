@@ -9,6 +9,8 @@ description = "A wallet for a shielded coins machine of a hub: it rebuilds the m
 shielded = { path = "../shielded" }
 aseity = { path = "../aseity" }
 shieldedapp = { path = "../shieldedapp" }
+hub = { path = "../hub" }
+hubsettle = { path = "../hubsettle" }
 coins = { path = "../coins" }
 keccak256 = { path = "../../vendor/leanVM/crates/keccak256" }
 ml-kem = "0.3.7"
