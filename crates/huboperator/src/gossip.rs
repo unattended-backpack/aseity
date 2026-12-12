@@ -143,9 +143,12 @@ pub fn decode(bytes: &[u8]) -> Option<(Vec<u8>, Vec<u8>, u8)> {
     Some((first.to_vec(), second.to_vec(), flag))
 }
 
-/// Take a message a peer sent, as at the door. A reveal is taken by [`reveal_from_peer`], in the background: its
-/// node is fetched from a peer, and it waits until this operator has read its commitment off the chain.
-fn take_carried(shared: &Arc<Shared>, machine: u64, first: &[u8], second: &[u8], flag: u8) -> Result<(String, bool), crate::Refused> {
+/// Take a message a peer sent, as at the door. A reveal is taken by [`reveal_from_peer`]: of a kind that keeps a
+/// secret, with its poster's node, fetched from a peer by the reveal's id; and only once this operator has read the
+/// commitment it opens off the chain. With `wait`, a topic's message, it is taken here, the verdict held until it is
+/// taken or refused (or [`REVEAL_WAIT`] passes): gossipsub relays only what passed. Otherwise, from a pool answer or
+/// an offer, it is taken in the background, and spread from here once taken.
+fn take_carried(shared: &Arc<Shared>, machine: u64, first: &[u8], second: &[u8], flag: u8, wait: bool) -> Result<(String, bool), crate::Refused> {
     if flag != REVEAL {
         return crate::take(shared, machine, first, second, flag == WITNESSED);
     }
@@ -154,45 +157,68 @@ fn take_carried(shared: &Arc<Shared>, machine: u64, first: &[u8], second: &[u8],
     if holds(shared, machine, &id) {
         return Ok((id, false));
     }
+    // A kind that takes a reveal with no node hides nothing: its commitment is the reveal's digest, checked before
+    // anything else. (Coins is the one such kind.)
+    if crate::reveals_alone(shared, machine) == Some(true) && c != coins::hollow_commitment(first) {
+        return Err(crate::Refused::Invalid("the reveal is not of the commitment it names".to_string()));
+    }
     let started = {
         let mut waiting = REVEALS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         waiting.len() < MAX_REVEALS && waiting.insert((machine, id.clone()))
     };
-    if started {
-        let (shared, first, id2) = (shared.clone(), first.to_vec(), id.clone());
-        std::thread::spawn(move || {
-            reveal_from_peer(&shared, machine, &first, c, &id2);
-            REVEALS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&(machine, id2));
-        });
+    if !started {
+        return Ok((id, false));
     }
-    Ok((id, started))
+    if wait {
+        let outcome = reveal_from_peer(shared, machine, first, c, &id, REVEAL_WAIT);
+        REVEALS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&(machine, id.clone()));
+        return match outcome {
+            Revealed::Taken => Ok((id, true)),
+            Revealed::Refused(why) => Err(crate::Refused::Not(why)),
+            Revealed::NotYet => Ok((id, false)),
+        };
+    }
+    let (shared, first, id2) = (shared.clone(), first.to_vec(), id.clone());
+    std::thread::spawn(move || {
+        reveal_from_peer(&shared, machine, &first, c, &id2, REVEAL_PATIENCE);
+        REVEALS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&(machine, id2));
+    });
+    // Not new as it stands: nothing has checked it yet. Once taken, `submit` or `bring` spreads it.
+    Ok((id, false))
 }
 
-/// The reveals being taken in the background, and how many at most.
+/// The reveals being taken, and how many at most.
 static REVEALS: std::sync::LazyLock<Mutex<std::collections::HashSet<(u64, String)>>> =
     std::sync::LazyLock::new(|| Mutex::new(std::collections::HashSet::new()));
 const MAX_REVEALS: usize = 256;
-/// How long a reveal from a peer is tried, at most: until a settlement takes its commitment, it can be opened.
-const REVEAL_PATIENCE: Duration = Duration::from_secs(1800);
+/// How long a reveal from a pool answer or an offer is tried in the background, at most.
+const REVEAL_PATIENCE: Duration = Duration::from_secs(600);
+/// How long a reveal on a topic is tried before its verdict, at most: a commitment just posted, a node just brought.
+const REVEAL_WAIT: Duration = Duration::from_secs(90);
+
+/// What came of a reveal a peer sent.
+enum Revealed {
+    Taken,
+    Refused(String),
+    /// Its commitment not read, or its node not found, in the time allowed.
+    NotYet,
+}
 
 /// Take a reveal a peer sent: of a kind whose private run keeps no secret, as a page's reveal with no node; of any
 /// other, with its poster's node, fetched from the peers by the reveal's id and checked by [`crate::bring`]. Tried
 /// again while this operator has not read the commitment off the chain, or while no peer has the node yet.
-fn reveal_from_peer(shared: &Arc<Shared>, machine: u64, first: &[u8], c: [u8; 32], id: &str) {
-    let Some(gossip) = &shared.gossip else { return };
+fn reveal_from_peer(shared: &Arc<Shared>, machine: u64, first: &[u8], c: [u8; 32], id: &str, patience: Duration) -> Revealed {
+    let Some(gossip) = &shared.gossip else { return Revealed::NotYet };
     let began = std::time::Instant::now();
     let mut node: Option<Vec<u8>> = None;
-    let mut asked = 0;
-    while began.elapsed() < REVEAL_PATIENCE {
+    while began.elapsed() < patience {
         if holds(shared, machine, id) {
-            return;
+            return Revealed::Taken;
         }
-        let alone = crate::reveals_alone(shared, machine);
-        let tried = if alone == Some(true) {
+        let tried = if crate::reveals_alone(shared, machine) == Some(true) {
             crate::submit(shared, machine, first, &[], false, Some(c))
         } else {
-            if node.is_none() && asked < 30 {
-                asked += 1;
+            if node.is_none() {
                 node = gossip.fetch_fresh(machine, id).and_then(|(bytes, _)| node_of_frame(&bytes));
             }
             match &node {
@@ -203,7 +229,7 @@ fn reveal_from_peer(shared: &Arc<Shared>, machine: u64, first: &[u8], c: [u8; 32
         match tried {
             Ok(_) => {
                 say(&format!("gossip: machine {machine}: reveal {id} from a peer taken"));
-                return;
+                return Revealed::Taken;
             }
             // Its commitment or machine not read here yet, or no node yet: tried again. A node proven from where
             // the run no longer stands is fetched again, for its poster may have proven it again. Anything else is
@@ -212,11 +238,12 @@ fn reveal_from_peer(shared: &Arc<Shared>, machine: u64, first: &[u8], c: [u8; 32
             Err(why) if why.contains("commitment") || why.contains("no peer") || why.contains("no such machine") || why.contains("does not follow") => {}
             Err(why) => {
                 say(&format!("gossip: machine {machine}: reveal {id} from a peer refused: {why}"));
-                return;
+                return Revealed::Refused(why);
             }
         }
         std::thread::sleep(Duration::from_secs(2));
     }
+    Revealed::NotYet
 }
 
 /// The node of a kept proof's file: its `node` field, in hex.
@@ -1017,7 +1044,7 @@ fn offered_message(shared: &Arc<Shared>, peer: PeerId, machine: u64, id: &str, t
         say(&format!("gossip: peer {peer} answered for message {id} with bytes that are no message"));
         return;
     };
-    match take_carried(shared, machine, &first, &second, flag) {
+    match take_carried(shared, machine, &first, &second, flag, false) {
         Ok((taken, true)) if taken == id => {
             crate::keep_pool(shared);
             say(&format!("gossip: machine {machine}: message {id}, offered by peer {peer}, taken into the pool"));
@@ -1059,7 +1086,7 @@ fn heard(offers: &mut HashMap<(u64, String), Vec<PeerId>>, gossip: &Gossip, from
 /// and dropped quietly otherwise: a message already held, a full pool, a machine not read yet.
 fn check_message(shared: &Arc<Shared>, machine: u64, data: &[u8]) -> MessageAcceptance {
     let Some((first, second, flag)) = decode(data) else { return MessageAcceptance::Reject };
-    match take_carried(shared, machine, &first, &second, flag) {
+    match take_carried(shared, machine, &first, &second, flag, true) {
         Ok((_, true)) => MessageAcceptance::Accept,
         Ok((_, false)) => MessageAcceptance::Ignore,
         Err(crate::Refused::Invalid(_)) => MessageAcceptance::Reject,
@@ -1081,7 +1108,7 @@ fn pulled(shared: &Arc<Shared>, peer: PeerId, machine: u64, messages: Vec<String
             invalid += 1;
             continue;
         };
-        match take_carried(shared, machine, &first, &second, flag) {
+        match take_carried(shared, machine, &first, &second, flag, false) {
             Ok((id, true)) => {
                 new += 1;
                 if let Some(gossip) = &shared.gossip {

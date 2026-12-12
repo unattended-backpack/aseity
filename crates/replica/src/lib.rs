@@ -611,8 +611,14 @@ impl Followed {
         let Some(follow) = &self.follow else { return true };
         // A reveal applies straight after the commitment it opens, where the run stood before that commitment. The
         // kinds' checks of a reveal need no state, so the tip answers for that place too.
+        // A rebuild marks the commitment opened before it pushes the reveal on: then the commitment is the last
+        // record, opened, with no reveal after it yet.
         if taken.source == Source::Reveal {
-            let Some(k) = self.opened_by(taken) else { return false };
+            let rebuilt = self.records.len().checked_sub(1).filter(|&k| {
+                let last = &self.records[k].taken;
+                k >= self.settled_count && last.opened && opens(last, taken)
+            });
+            let Some(k) = self.opened_by(taken).or(rebuilt) else { return false };
             return taken.from.is_none_or(|from| from == self.before(k)) && follow.consumes(taken);
         }
         taken.from.is_none_or(|from| follow.configuration() == from) && follow.consumes(taken)
