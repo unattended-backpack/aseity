@@ -599,8 +599,8 @@ fn every_cell(
     for (stream, (name, held)) in streams.iter().enumerate().take(read) {
         for entry in 0..held.len() {
             let len = held[entry].len();
-            // Every cell of a short entry; of a long one, its ends and two inside.
-            let picks: Vec<usize> = if len <= 7 { (0..len).collect() } else { vec![0, 1, len / 2, len - 1] };
+            // Every cell of a short entry (the standard's ledger is one); of a long one, its ends and two inside.
+            let picks: Vec<usize> = if len <= 10 { (0..len).collect() } else { vec![0, 1, len / 2, len - 1] };
             for cell in picks {
                 for change in 0..2 {
                     let mut told = streams.clone();
@@ -610,10 +610,10 @@ fn every_cell(
                     if *slot == was {
                         continue;
                     }
-                    // The count of exits is `g^n`; one up is no power of the generator. The standard's `as_count`
-                    // asserts it is one, but the prover's machine computes its bits natively and refuses first,
-                    // which is no evidence of a check.
-                    if name == "as_ledger" && cell == 6 && change == 0 {
+                    // The counts of exits and of escrow entries are `g^n`; one up is no power of the generator. The
+                    // standard's `as_count` asserts it is one, but the prover's machine computes its bits natively
+                    // and refuses first, which is no evidence of a check.
+                    if name == "as_ledger" && (cell == 6 || cell == 9) && change == 0 {
                         continue;
                     }
                     // A witnessed message is committed with the witness tag in place of a second stream: the
@@ -621,8 +621,8 @@ fn every_cell(
                     if name == "sh_second" && claim.is_some() {
                         continue;
                     }
-                    // Told it opens a commitment, the leaf takes the opened path and reads what this message was
-                    // never told (`sh_open_c`): that path's own bindings are `tests/private.rs`'s.
+                    // Told it is a reveal, the leaf takes the reveal's path and reads what this message was never told
+                    // (`sh_open_c`): that path's own bindings are `tests/private.rs`'s.
                     if name == "sh_opens" {
                         continue;
                     }

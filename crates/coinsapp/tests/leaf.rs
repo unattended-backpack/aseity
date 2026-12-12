@@ -589,14 +589,14 @@ fn every_cell(leaf: &witness::Leaf, only: &[&str], kinds: &mut std::collections:
                     if *slot == was {
                         continue;
                     }
-                    // The count of exits, `g^0`, one up is zero: no power of the generator. The standard's
-                    // `as_count` asserts the count is a product of powers of it, which no bits make zero, but the
-                    // prover's machine computes those bits and refuses first, which is no evidence of a check.
-                    if name == "as_ledger" && cell == 6 && *slot == E::new(0, 0) {
+                    // The count of exits or of escrow entries, `g^0`, one up is zero: no power of the generator. The
+                    // standard's `as_count` asserts the count is a product of powers of it, which no bits make zero,
+                    // but the prover's machine computes those bits and refuses first, which is no evidence of a check.
+                    if name == "as_ledger" && (cell == 6 || cell == 9) && *slot == E::new(0, 0) {
                         continue;
                     }
-                    // Told a message opens a commitment, the leaf takes the opened path and reads what it was never
-                    // told (`cs_open_c`): that path's own bindings are `tests/standard.rs`'s.
+                    // Told a message is a reveal, the leaf takes the reveal's path and reads what it was never told
+                    // (`cs_open_c`): that path's own bindings are `tests/standard.rs`'s.
                     if name == "cs_opens" {
                         continue;
                     }

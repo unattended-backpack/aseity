@@ -137,7 +137,7 @@ fn the_session_is_rebuilt_from_its_logs() {
         assert_eq!((to, value), (words(&session["exit_to"])[k], words(&session["exit_value"])[k]));
         assert_eq!(aseity::Outbox::climb(&aseity::exit_leaf(&to, &value), 0, &path), envelope.outbox);
         let (calldata, _) = replica.withdrawal(*machine, &finals[*machine as usize], 0, &[0xee; 20]).unwrap();
-        assert_eq!(calldata.len(), 4 + 32 * (5 + 3 + 32 + 1));
+        assert_eq!(calldata.len(), 4 + 32 * (6 + 3 + 32 + 1));
     }
     assert!(replica.machines[2].exit_proof(&finals[2], 0).is_none(), "machine 2 owes no exit");
 
