@@ -428,6 +428,64 @@ class Operator {
     await until("E to delete its spent span", async () => !fs.readdirSync(spans).some((f) => f.startsWith(`${saved.bf}-`)), 60);
     check(/spans of runs the hub has moved past were deleted/.test(fs.readFileSync(process.env.E_LOG, "utf8")), "E deleted its span once the hub moved past where it starts");
     void F;
+  } else if (phase === "reveal") {
+    // A reveal handed to one operator reaches every one. A coins reveal travels alone; a Brainfuck reveal travels
+    // with no node, and each peer fetches its poster's node by the reveal's id and checks it before pooling it.
+    const os = require("os");
+    const { execFileSync } = require("child_process");
+    const scratch = fs.mkdtempSync(path.join(os.tmpdir(), "pcs-gossip-reveal-"));
+    const hubsettle = path.join(__dirname, "../target/release/hubsettle");
+    const handReveal = async (op, frame) => {
+      for (let tries = 0; tries < 60; tries++) {
+        const mark = op.frames.length;
+        op.say({ type: "submit", second: "0x", witnessed: false, ...frame });
+        const got = await op.next("an answer to submit", (f) => op.frames.indexOf(f) >= mark && (f.type === "submitted" || (f.type === "error" && f.about === "submit")), 60);
+        if (got.type === "submitted" || !/commitment/.test(got.message)) return got;
+        await sleep(1000);
+      }
+      return { type: "error", message: "the commitment was never read" };
+    };
+    const pooledEverywhere = (id, seconds) => Promise.all(ops.map((op) => until(`${op.name}'s pool to hold reveal ${id}`, async () => {
+      const s = await op.state();
+      return s.hub.pool.some((p) => p.id === id) || s.hub.timeline.some((e) => e.id === id);
+    }, seconds)));
+
+    const body = W.mintMessage(alice, crypto.getRandomValues(new Uint8Array(16)));
+    const bodyHex = "0x" + Buffer.from(body).toString("hex");
+    const hollow = execFileSync(hubsettle, ["hollow-commit", bodyHex]).toString().trim();
+    await post(cs, new Uint8Array(0), Buffer.from(hollow.slice(2), "hex"), "0x6");
+    const coinsReveal = await handReveal(A, { machine: cs, first: bodyHex, reveal: hollow });
+    check(coinsReveal.type === "submitted", `A takes a coins reveal with no node: ${coinsReveal.message ?? coinsReveal.id}`);
+    await pooledEverywhere(coinsReveal.id, 90);
+    check(true, `the coins reveal reaches all ${ops.length} operators`);
+
+    fs.writeFileSync(path.join(scratch, "program"), ",[.,]");
+    fs.writeFileSync(path.join(scratch, "input"), "gossip");
+    const commit = JSON.parse(execFileSync(hubsettle, ["private-commit", path.join(scratch, "program"), path.join(scratch, "input")]).toString());
+    await post(bf, new Uint8Array(0), Buffer.from(commit.c.slice(2), "hex"), "0x9");
+    for (const op of ops) await until(`${op.name} to read the commitment`, async () => (await op.state()).hub.timeline.filter((e) => e.machine === bf && e.status !== "settled").length > 0, 60);
+    fs.writeFileSync(path.join(scratch, "config.json"), JSON.stringify(cfg));
+    fs.writeFileSync(path.join(scratch, "logs.json"), JSON.stringify(await chainLogs(new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps)))));
+    const opened = JSON.parse(execFileSync(hubsettle, ["private", ...["config.json", "logs.json"].map((f) => path.join(scratch, f)), String(bf), ...["program", "input"].map((f) => path.join(scratch, f)), commit.blind], { stdio: ["ignore", "pipe", "inherit"] }).toString());
+    check(opened.opens === commit.c, `the poster proves the run that opens its commitment (a node of ${(opened.node.length - 2) / 2} bytes)`);
+    const bfReveal = await handReveal(A, { machine: bf, first: opened.first, node: opened.node, reveal: commit.c });
+    check(bfReveal.type === "submitted", `A takes the Brainfuck reveal, brought proven: ${bfReveal.message ?? bfReveal.id}`);
+    await pooledEverywhere(bfReveal.id, 180);
+    check(true, `the Brainfuck reveal reaches all ${ops.length} operators, each with the node it fetched`);
+    const fetchedLog = (process.env.REVEAL_LOGS || "").split(",").filter(Boolean).map((f) => fs.readFileSync(f, "utf8")).join("\n");
+    check(new RegExp(`reveal ${bfReveal.id} from a peer taken`).test(fetchedLog), "a peer's log says it took the reveal from a peer");
+
+    // Any operator settles both pairs: here B, which was handed neither reveal.
+    const B = ops[1];
+    const root = await B.settle();
+    for (const tx of root.transactions) await sendTx(tx);
+    for (const s of root.steps) check((await held(s.machine)) === s.after, `machine ${s.machine}: the hub holds what B's root proved`);
+    check(root.steps.some((s) => s.machine === bf) && root.steps.some((s) => s.machine === cs), "B's root settles both opened pairs");
+    await settledAll("B's root over both reveals", 180);
+    check(true, "every operator shows both pairs settled, their pools empty, no alarm");
+    const r = await reader();
+    const aliceCoins = JSON.parse(r.owned(cs, alice)).map(([, v]) => Number(v));
+    check(aliceCoins.includes(6), `a reader of the chain alone finds the reveal's deposit: Alice holds ${aliceCoins}`);
   } else {
     throw new Error(`no phase ${phase}`);
   }

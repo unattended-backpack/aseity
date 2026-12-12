@@ -1633,9 +1633,9 @@ pub(crate) fn bring(
         Ok((id, new)) => {
             if new {
                 keep_pool(shared);
-                // A reveal is no message a peer takes alone: it goes with its node, which peers fetch by its id.
-                if let (Some(gossip), None) = (&shared.gossip, reveal) {
-                    gossip.spread(machine, &id, first, second, witnessed);
+                // A reveal goes out alone; a peer fetches its node by its id, kept just above.
+                if let Some(gossip) = &shared.gossip {
+                    gossip.spread(machine, &id, first, second, carried_flag(witnessed, reveal));
                 }
             }
             say(&format!("machine {machine}: message {id} was brought proven by its poster"));
@@ -1648,8 +1648,24 @@ pub(crate) fn bring(
     }
 }
 
+/// The flag a message travels the gossip network under.
+fn carried_flag(witnessed: bool, reveal: Option<Word>) -> u8 {
+    match (reveal, witnessed) {
+        (Some(_), _) => gossip::REVEAL,
+        (None, true) => gossip::WITNESSED,
+        (None, false) => gossip::WHOLE,
+    }
+}
+
+/// Whether machine `machine`'s kind takes a reveal with no node, if this operator follows it.
+pub(crate) fn reveals_alone(shared: &Shared, machine: u64) -> Option<bool> {
+    let state = lock(shared);
+    let followed = state.replica.machines.get(machine as usize)?;
+    prover_of(followed).map(|kind| kind.reveals_alone())
+}
+
 /// Take a message a page handed over, and pass it to the operator's peers if it is new here. Returns its id.
-fn submit(shared: &Shared, machine: u64, first: &[u8], second: &[u8], witnessed: bool, reveal: Option<Word>) -> Result<String, String> {
+pub(crate) fn submit(shared: &Shared, machine: u64, first: &[u8], second: &[u8], witnessed: bool, reveal: Option<Word>) -> Result<String, String> {
     let (id, new) = match reveal {
         // A reveal brought with no node, of a kind whose private run keeps no secret: this operator proves it.
         Some(_) => take_entry(shared, machine, first, second, witnessed, None, None, reveal),
@@ -1659,8 +1675,8 @@ fn submit(shared: &Shared, machine: u64, first: &[u8], second: &[u8], witnessed:
     if new {
         // On disk before the page is told it was taken: a restart does not lose it.
         keep_pool(shared);
-        if let (Some(gossip), None) = (&shared.gossip, reveal) {
-            gossip.spread(machine, &id, first, second, witnessed);
+        if let Some(gossip) = &shared.gossip {
+            gossip.spread(machine, &id, first, second, carried_flag(witnessed, reveal));
         }
     }
     Ok(id)
@@ -1746,8 +1762,8 @@ fn restore_pool(shared: &Shared) {
                 if message["came"].is_null() {
                     carry_back(shared, machine, &id);
                 }
-                if let (Some(gossip), None) = (&shared.gossip, reveal) {
-                    gossip.publish(machine, &first, &second, witnessed);
+                if let Some(gossip) = &shared.gossip {
+                    gossip.publish(machine, &first, &second, carried_flag(witnessed, reveal));
                 }
             }
             _ => dropped += 1,
