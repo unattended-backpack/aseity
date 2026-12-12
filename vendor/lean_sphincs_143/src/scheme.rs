@@ -370,7 +370,7 @@ pub fn sign(secret_key: &SecretKey, message: &Message) -> LeanSphincsSignature {
 
 /// `Tree.fold`: the root a key's leaf and its path reach.
 pub fn tree_fold(pk_seed: &PkSeed, key: &OtsKey, leaf: Digest, path: &[Digest]) -> Digest {
-    keccak256::path_fold(leaf, key.leaf as usize, path, |z, i, pair| {
+    keccak256::path_fold(leaf, key.leaf as usize, path, |_| {}, |z, i, pair| {
         tree_node(pk_seed, key, z, i as u32, pair)
     })
 }

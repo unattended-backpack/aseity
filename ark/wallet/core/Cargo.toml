@@ -7,7 +7,7 @@ license-file.workspace = true
 publish.workspace = true
 
 [dependencies]
-keccak256 = { path = "../../vendor/leanVM/crates/keccak256" }
+keccak256 = { path = "../../../vendor/leanVM/crates/keccak256" }
 k256 = { version = "0.13", default-features = false, features = ["ecdsa", "arithmetic"] }
 serde_json = "1"
 

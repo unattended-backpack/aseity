@@ -195,7 +195,7 @@ The Makefile reads [`.env.maintainer`](./.env.maintainer), which pins the images
 - [`wallet`](./wallet): a Cargo workspace of its own: `ark-core`, the relay chain's decisions and Ethereum's encoding; `pqsa-relay`, the relay chain's tool; `ark-wasm`, the core for the Ark extension.
 - [`packages/ark`](./packages/ark): Ark, the wallet, a browser extension; [`PLAN.md`](./PLAN.md) is its plan.
 - [`scripts/test-relay.sh`](./scripts/test-relay.sh): `make test-relay`.
-- [`vendor`](./vendor): leanSPHINCS and Keccak-256 from leanVM at a pinned commit, unchanged; see [`vendor/UPSTREAM.md`](./vendor/UPSTREAM.md), which also records the verifier's commit.
+- [`vendor`](./vendor): [`vendor/UPSTREAM.md`](./vendor/UPSTREAM.md) records the verifier's commit. The signer's leanSPHINCS and Keccak-256 are pcs's vendored crates (`../vendor/lean_sphincs_143`, `../vendor/leanVM/crates/keccak256`), shared with it.
 - [`Dockerfile`](./Dockerfile): the signer's image.
 
 # Security
@@ -210,4 +210,4 @@ Permissive open source licenses are tools for the corporate subversion of libre 
 
 For art assets specifically, in case you want to further split hairs or attempt to weasel out of this virality, we explicitly license those under the viral and copyleft [Free Art License 1.3](./licenses/FreeArtLicense-1.3).
 
-The vendored leanVM code in [`vendor/leanVM`](./vendor/leanVM) is upstream's, under its own [MIT](./vendor/leanVM/LICENSE-MIT) and [Apache 2.0](./vendor/leanVM/LICENSE-APACHE) licenses. The vendored verifier in [`contracts/src/vendor/lean-sphincs`](./contracts/src/vendor/lean-sphincs) is `ethereum/lean-sphincs`'s, under its own [MIT](./contracts/src/vendor/lean-sphincs/LICENSE-MIT) or [Apache 2.0](./contracts/src/vendor/lean-sphincs/LICENSE-APACHE) license.
+The vendored leanVM code the signer builds on (`../vendor/lean_sphincs_143`, `../vendor/leanVM`) is upstream's, under its own MIT and Apache 2.0 licenses. The vendored verifier in [`contracts/src/vendor/lean-sphincs`](./contracts/src/vendor/lean-sphincs) is `ethereum/lean-sphincs`'s, under its own [MIT](./contracts/src/vendor/lean-sphincs/LICENSE-MIT) or [Apache 2.0](./contracts/src/vendor/lean-sphincs/LICENSE-APACHE) license.

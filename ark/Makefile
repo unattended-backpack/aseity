@@ -149,7 +149,7 @@ test: build
 # fresh signatures.
 .PHONY: vectors
 vectors: signer
-	$(PQSA_BIN) vectors vendor/leanVM/crates/lean_sphincs/tests/lean_sphincs contracts/test/vectors/verify.json
+	$(PQSA_BIN) vectors ../vendor/lean_sphincs_143/tests/lean_sphincs contracts/test/vectors/verify.json
 
 # Mines a CreateX salt for each contract whose salt in
 # contracts/script/Addresses.sol is stale (its creation code changed since it
@@ -783,8 +783,8 @@ relay: build
 # ---------------------------------------------------------------------------
 # The signer's image
 #
-# `pqsa` alone, built from this tree's sources and the vendored leanVM subset,
-# run as an unprivileged user. It needs no network and is run with none.
+# `pqsa` alone, built from this tree's sources and pcs's vendored leanSPHINCS
+# and Keccak-256 (the context is pcs's root), run as an unprivileged user. It needs no network and is run with none.
 # ---------------------------------------------------------------------------
 
 .PHONY: image
@@ -795,7 +795,7 @@ image:
 		--build-arg RUNTIME_IMAGE=$(RUNTIME_IMAGE) \
 		--build-arg PQSA_UID=$(PQSA_UID) \
 		-t $(IMAGE) \
-		.
+		-f Dockerfile ..
 	@echo "Build complete: $(IMAGE)"
 
 # The image signs as this tree's signer verifies: a throwaway key made and

@@ -6,5 +6,5 @@ publish = false
 license-file = "../../LICENSE"
 
 [dependencies]
-lean_sphincs = { path = "../../vendor/leanVM/crates/lean_sphincs" }
-keccak256 = { path = "../../vendor/leanVM/crates/keccak256" }
+lean_sphincs = { package = "lean_sphincs_143", path = "../../../vendor/lean_sphincs_143" }
+keccak256 = { path = "../../../vendor/leanVM/crates/keccak256" }

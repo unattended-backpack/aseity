@@ -1,7 +1,7 @@
 # Local configuration.
 .env
 
-# Build artifacts. (vendor/leanVM keeps no build output of its own.)
+# Build artifacts.
 /target
 /wallet/target
 node_modules/
@@ -10,7 +10,6 @@ node_modules/
 /packages/ark/src/wasm/
 /packages/ark/public/core_bg.wasm
 /tests/e2e/test-results/
-/vendor/leanVM/target
 /contracts/out
 /contracts/cache
 /contracts/broadcast

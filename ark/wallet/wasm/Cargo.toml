@@ -16,7 +16,7 @@ ark-core = { path = "../core" }
 argon2 = { version = "0.5", default-features = false, features = ["alloc"] }
 chacha20poly1305 = { version = "0.10", default-features = false, features = ["alloc"] }
 js-sys = "=0.3.82"
-lean_sphincs = { path = "../../vendor/leanVM/crates/lean_sphincs" }
+lean_sphincs = { package = "lean_sphincs_143", path = "../../../vendor/lean_sphincs_143" }
 serde_json = "1"
 wasm-bindgen = "=0.2.105"
 wasm-bindgen-futures = "=0.4.55"

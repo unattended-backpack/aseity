@@ -14,22 +14,26 @@ ARG RUNTIME_IMAGE=debian:trixie-slim
 
 # Build from the base image.
 FROM ${BUILD_IMAGE} AS builder
-WORKDIR /pqsa
-COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
-COPY crates/ crates/
-COPY vendor/leanVM/ vendor/leanVM/
+# The context is pcs's root (`make image`): the signer's leanSPHINCS and Keccak-256 are pcs's vendored crates, reached
+# from ark/ by path, so both keep their places. Dockerfile.dockerignore lets in only what the signer builds from.
+WORKDIR /pqsa/ark
+COPY ark/Cargo.toml ark/Cargo.lock ark/rust-toolchain.toml ./
+COPY ark/crates/ crates/
+COPY vendor/leanVM/Cargo.toml vendor/leanVM/LICENSE-MIT vendor/leanVM/LICENSE-APACHE /pqsa/vendor/leanVM/
+COPY vendor/leanVM/crates/keccak256/ /pqsa/vendor/leanVM/crates/keccak256/
+COPY vendor/lean_sphincs_143/ /pqsa/vendor/lean_sphincs_143/
 
 # Build from source, keeping Cargo's downloads and build cache between builds.
 # Every source is made new before it is built, and the binary required to be
 # newer than this step's beginning: Cargo takes a source for unchanged while it
 # is older than what it built last, and the build cache outlives the build.
 RUN --mount=type=cache,target=/usr/local/cargo/registry \
-  --mount=type=cache,id=pqsa-target,target=/pqsa/target \
+  --mount=type=cache,id=pqsa-target,target=/pqsa/ark/target \
   touch /pqsa/began && \
-  find /pqsa/Cargo.toml /pqsa/crates /pqsa/vendor -type f -exec touch {} + && \
+  find /pqsa/ark/Cargo.toml /pqsa/ark/crates /pqsa/vendor -type f -exec touch {} + && \
   cargo build --release --locked -p pqsa && \
-  { [ /pqsa/target/release/pqsa -nt /pqsa/began ] || { echo "ERROR: cargo built no binary anew from these sources." >&2; exit 1; }; } && \
-  mkdir -p /out && cp /pqsa/target/release/pqsa /out/
+  { [ /pqsa/ark/target/release/pqsa -nt /pqsa/began ] || { echo "ERROR: cargo built no binary anew from these sources." >&2; exit 1; }; } && \
+  mkdir -p /out && cp /pqsa/ark/target/release/pqsa /out/
 
 # Prepare a runtime container.
 FROM ${RUNTIME_IMAGE} AS runtime

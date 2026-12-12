@@ -42,7 +42,7 @@ dependencies = [
  "ark-core",
  "chacha20poly1305",
  "js-sys",
- "lean_sphincs",
+ "lean_sphincs_143",
  "pollster",
  "serde_json",
  "wasm-bindgen",
@@ -355,7 +355,7 @@ name = "keccak256"
 version = "0.1.0"
 
 [[package]]
-name = "lean_sphincs"
+name = "lean_sphincs_143"
 version = "0.1.0"
 dependencies = [
  "keccak256",
@@ -430,7 +430,7 @@ name = "pqsa-relay"
 version = "0.1.0"
 dependencies = [
  "ark-core",
- "lean_sphincs",
+ "lean_sphincs_143",
  "pollster",
  "rustls",
  "ureq",

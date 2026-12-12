@@ -95,7 +95,7 @@ pub fn fors_recover(pk_seed: &PkSeed, key: &OtsKey, leaves: &[usize; FORS_TREES]
     let roots = core::array::from_fn(|c| {
         let (s, tree) = (leaves[c], &opening[c]);
         let leaf = fors_leaf(pk_seed, key, c, s as u32, &tree.secret);
-        keccak256::path_fold(leaf, s, &tree.path, |z, i, pair| {
+        keccak256::path_fold(leaf, s, &tree.path, |_| {}, |z, i, pair| {
             fors_node(pk_seed, key, c, z, i as u32, pair)
         })
     });
@@ -113,7 +113,7 @@ pub fn fors_roots(
     core::array::from_fn(|c| {
         let (s, tree) = (leaves[c], &opening[c]);
         let leaf = fors_leaf(pk_seed, key, c, s as u32, &tree.secret);
-        keccak256::path_fold(leaf, s, &tree.path, |z, i, pair| {
+        keccak256::path_fold(leaf, s, &tree.path, |_| {}, |z, i, pair| {
             fors_node(pk_seed, key, c, z, i as u32, pair)
         })
     })

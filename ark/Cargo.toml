@@ -1,5 +1,4 @@
-# The signer. The vendored leanVM subset (vendor/leanVM, see vendor/UPSTREAM.md) is its own workspace and is reached
-# by path; its manifests inherit their settings from its own root.
+# The signer. Its leanSPHINCS and Keccak-256 are pcs's vendored crates, reached by path (../vendor/UPSTREAM.md).
 [workspace]
 members = ["crates/pqsa"]
 exclude = ["vendor"]

@@ -1,0 +1,15 @@
+# The signer's image is built from its own sources and the two vendored crates it signs with, from pcs's root.
+# Nothing else enters the build context: not .env, not a key, not artifacts/, not a build's output.
+*
+!ark/Cargo.toml
+!ark/Cargo.lock
+!ark/rust-toolchain.toml
+!ark/crates
+!vendor/leanVM/Cargo.toml
+!vendor/leanVM/LICENSE-MIT
+!vendor/leanVM/LICENSE-APACHE
+!vendor/leanVM/crates/keccak256
+!vendor/lean_sphincs_143
+**/target
+**/*.key
+vendor/lean_sphincs_143/Cargo.lock
