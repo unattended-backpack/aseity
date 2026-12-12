@@ -595,6 +595,11 @@ fn every_cell(leaf: &witness::Leaf, only: &[&str], kinds: &mut std::collections:
                     if name == "as_ledger" && cell == 6 && *slot == E::new(0, 0) {
                         continue;
                     }
+                    // Told a message opens a commitment, the leaf takes the opened path and reads what it was never
+                    // told (`cs_open_c`): that path's own bindings are `tests/standard.rs`'s.
+                    if name == "cs_opens" {
+                        continue;
+                    }
                     refused(&format!("{name} entry {entry} cell {cell}"), kinds, &DOMAIN, ends(leaf), &streams);
                     tried += 1;
                 }

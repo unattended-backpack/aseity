@@ -59,6 +59,8 @@ fn the_shielded_state_is_rebuilt_from_the_chain_alone() {
                         ledger.apply(&published).expect("a settled transaction applies");
                         applied += 1;
                     }
+                    // The session posts no private message through the vault.
+                    Kind::Reveal => panic!("the session stages no reveal"),
                 }
             }
         }
