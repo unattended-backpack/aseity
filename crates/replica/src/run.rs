@@ -29,6 +29,7 @@ pub enum Kind {
     Queued,
     Whole,
     Witnessed,
+    Reveal,
 }
 
 impl Kind {
@@ -37,6 +38,7 @@ impl Kind {
             Kind::Queued => 0,
             Kind::Whole => 1,
             Kind::Witnessed => 2,
+            Kind::Reveal => 3,
         }
     }
 
@@ -45,6 +47,7 @@ impl Kind {
             0 => Some(Kind::Queued),
             1 => Some(Kind::Whole),
             2 => Some(Kind::Witnessed),
+            3 => Some(Kind::Reveal),
             _ => None,
         }
     }
@@ -54,6 +57,7 @@ impl Kind {
             Kind::Queued => "queued",
             Kind::Whole => "whole",
             Kind::Witnessed => "witnessed",
+            Kind::Reveal => "reveal",
         }
     }
 }
@@ -290,6 +294,7 @@ pub fn entries_of(staged: &Staged, calls: &[Vec<u8>], queued: impl Fn(u64) -> Op
                 Kind::Queued => queued(reached.queue)?,
                 Kind::Whole => aseity::commitment(&entry.first, &entry.second),
                 Kind::Witnessed => aseity::witnessed_commitment(&entry.first),
+                Kind::Reveal => aseity::Entry::Reveal { c: entry.second.as_slice().try_into().ok()? }.commitment(&aseity::flat(&entry.first), &aseity::ZERO),
             };
             reached = reached.after(entry.kind, &commitment);
         }

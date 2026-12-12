@@ -411,6 +411,7 @@ contract Hub {
   uint8 public constant QUEUED = 0;
   uint8 public constant WHOLE = 1;
   uint8 public constant WITNESSED = 2;
+  uint8 public constant REVEAL = 3;
 
   /**
     The tags that end the hash of one machine's word and of a root's list of
@@ -705,7 +706,11 @@ contract Hub {
       queued one beyond the queue, `BadEntry` on an entry of no kind or with
       bytes its kind has none of, and `TooLong` on a stream too long. A whole
       entry commits to `H(flat(first), flat(second))` and a witnessed one to
-      `H(flat(first), WITNESSED)`. Neither is ever a queued message's
+      `H(flat(first), WITNESSED)`. A reveal opens the commitment `c` a
+      private message posted through the vault, its first stream public and
+      its second `c` (32 bytes), and commits to `H(flat(first), H(c,
+      REVEALED))`: only the run that opens `c` takes it, straight after the
+      queued message that holds `c`. None is ever a queued message's
       commitment (`post`): its left half hashes 64 bytes where `flat` hashes
       at least 304, and its right half is no tag. So a whole copy of a queued
       message's bytes is a message of no origin and no value.
@@ -759,6 +764,15 @@ contract Hub {
           revert BadEntry();
         }
         _commitment = Codec.hash(Codec.flat(_entry.first), Codec.WITNESSED);
+        _batched = true;
+      } else if (_entry.kind == REVEAL) {
+        if (_entry.second.length != 32) {
+          revert BadEntry();
+        }
+        _commitment = Codec.hash(
+          Codec.flat(_entry.first),
+          Codec.hash(bytes32(_entry.second), Codec.REVEALED)
+        );
         _batched = true;
       } else {
         revert BadEntry();

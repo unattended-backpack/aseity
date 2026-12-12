@@ -168,6 +168,8 @@ pub enum Source {
     Queued(u64),
     Whole,
     Witnessed,
+    /// A private run's public stream, opening the commitment the queued message before it holds.
+    Reveal,
 }
 
 impl Source {
@@ -176,6 +178,7 @@ impl Source {
             Source::Queued(_) => run::Kind::Queued,
             Source::Whole => run::Kind::Whole,
             Source::Witnessed => run::Kind::Witnessed,
+            Source::Reveal => run::Kind::Reveal,
         }
     }
 
@@ -214,6 +217,13 @@ impl Taken {
             (Source::Whole, Entry::Whole, aseity::commitment(first, second))
         };
         Self { source, entry, first: first.to_vec(), second: second.to_vec(), commitment, at: At::default(), from: None }
+    }
+
+    /// A reveal: a private run's public stream `first`, opening the commitment `c`.
+    pub fn revealed(first: &[u8], c: &Word) -> Self {
+        let entry = Entry::Reveal { c: *c };
+        let commitment = entry.commitment(&aseity::flat(first), &aseity::ZERO);
+        Self { source: Source::Reveal, entry, first: first.to_vec(), second: c.to_vec(), commitment, at: At::default(), from: None }
     }
 
     /// The same, brought proven from configuration `from`.
@@ -499,6 +509,7 @@ impl Followed {
                     Source::Queued(_) => run::Entry::queued(),
                     Source::Whole => run::Entry::whole(&taken.first, &taken.second),
                     Source::Witnessed => run::Entry::witnessed(&taken.first),
+                    Source::Reveal => run::Entry { kind: run::Kind::Reveal, first: taken.first.clone(), second: taken.second.clone() },
                 };
                 (entry, taken.commitment)
             })
@@ -1037,6 +1048,15 @@ impl Replica {
                             at: queued.at.clone(),
                             from: None,
                         }
+                    }
+                    run::Kind::Reveal => {
+                        let Ok(c) = <[u8; 32]>::try_from(entry.second.as_slice()) else {
+                            found = false;
+                            break;
+                        };
+                        let mut taken = Taken::revealed(&entry.first, &c);
+                        taken.at = piece.logged.clone();
+                        taken
                     }
                     run::Kind::Whole | run::Kind::Witnessed => {
                         let mut taken = Taken::carried(&entry.first, &entry.second, entry.kind == run::Kind::Witnessed);

@@ -30,6 +30,18 @@ pub const DEPTH: usize = 32;
 /// The most exits an outbox takes: one short of its leaves, so that the count stays below `2^32`.
 pub const MAX_EXITS: u64 = (1 << DEPTH) - 1;
 
+/// The tag "pcs/rvel" as a cell, then a zero cell: what a reveal's commitment `c` is hashed with.
+pub const REVEALED: Word = {
+    let mut word = [0; 32];
+    let tag = *b"pcs/rvel";
+    let mut i = 0;
+    while i < 8 {
+        word[i] = tag[i];
+        i += 1;
+    }
+    word
+};
+
 /// The tag "pcs/witn" as a cell, then a zero cell: what stands for a witnessed message's second stream.
 pub const WITNESSED: Word = {
     let mut word = [0; 32];
@@ -117,6 +129,9 @@ pub enum Entry {
     Whole,
     /// Staged with its first stream only: the second is the prover's.
     Witnessed,
+    /// A private run's public stream, opening the commitment `c` the queued message before it holds: staged with its
+    /// first stream and `c`.
+    Reveal { c: Word },
 }
 
 impl Entry {
@@ -126,6 +141,7 @@ impl Entry {
             Entry::Queued { .. } => 0,
             Entry::Whole => 1,
             Entry::Witnessed => 2,
+            Entry::Reveal { .. } => 3,
         }
     }
 
@@ -136,6 +152,7 @@ impl Entry {
             Entry::Queued { origin, value } => h(&h(first, second), &h(origin, value)),
             Entry::Whole => h(first, second),
             Entry::Witnessed => h(first, &WITNESSED),
+            Entry::Reveal { c } => h(first, &h(c, &REVEALED)),
         }
     }
 }
