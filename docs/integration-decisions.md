@@ -81,6 +81,9 @@ All pass, on 2026-12-12:
 | `cargo test -p coinsapp --test spike143` | 205 cycles a 143-bit step, 1 aligned |
 | `cargo test -p coins --test sphincs143` | Ark's 34 vectors, as expected |
 | After the shared crates: workspace, `make wasm`, `make prover`, `wasm_check`, Ark `make test`, `make test-ark-hub`, the signer image | 60 suites ok; ok; ok; ok; ok; 2 passed; verifies |
+| After the shared crates: `make -C ark test-ark` | 10 passed in Chrome and Firefox (the extension's WebAssembly signs as the native signer) |
+| After the shared crates: `test-operator`, `test-shielded-operator`, `test-facts`, `test-gossip` | 50, 20, 28, 85 ok; all exit 0 |
+| After the shared crates: the operator and wallet images, throwaway tags | build (`pcs-operator:latest` untouched) |
 | `make test-ark-hub` (through make, Ark rebuilt) | 2 passed (Chromium) |
 | `make test-operator HUB_WEB=site/dist` | exit 0, 50 ok |
 | `make test-shielded-operator HUB_WEB=site/dist` | exit 0, 20 ok |
