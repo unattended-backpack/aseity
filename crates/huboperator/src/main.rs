@@ -924,6 +924,11 @@ fn advance(shared: &Shared, machine: usize, prover: &mut Option<Prover>) -> bool
     };
     if let Some(node) = node {
         p.parts.push(node);
+        // A message of no steps the leaf went past (a commitment opened by the reveal after it, proven with it) is
+        // proven by the reveal's node.
+        while p.bounds.len() > 1 && p.bounds.front().is_some_and(|bound| bound.1 < p.at) {
+            p.bounds.pop_front();
+        }
         // The message's last micro-step is proven: its leaves are one node, which is the message's proof.
         if let Some((index, end, whole)) = p.bounds.front().filter(|bound| bound.1 == p.at).cloned() {
             let parts = std::mem::take(&mut p.parts);
