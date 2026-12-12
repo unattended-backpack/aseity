@@ -85,11 +85,21 @@ async function saveHistory(chainId: number, entries: Entry[]): Promise<void> {
 const NODE_TIMEOUT_MS = 20_000
 const CHECK_TIMEOUT_MS = 10_000
 
+/**
+ * Locked, Ark says nothing to any node: not the background's look at what was sent, not a page's read. Every request
+ * to a node passes here or through `probe`, and is refused until the holder unlocks. The code is EIP-1193's
+ * "unauthorized", which the provider gives the page.
+ */
+async function awake(): Promise<void> {
+  if (!(await unlocked())) throw Object.assign(new Error('Ark is locked: it asks nothing of the node until you unlock it.'), { code: 4100 })
+}
+
 /** The node at the settings' URL, for the core. Its errors never quote the URL, which may hold a key. */
 function host(s: Settings) {
   if (!s.rpcUrl) throw new Error(`Ark has no RPC URL for ${chainName(s.chainId)}: give it one in Ark's popup.`)
   return {
     async post(body: string): Promise<[number, string]> {
+      await awake()
       // A node that never answers would hold the vault, which waits on it, for good: it is given up on.
       try {
         const response = await fetch(s.rpcUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body, signal: AbortSignal.timeout(NODE_TIMEOUT_MS) })
@@ -112,7 +122,7 @@ function relayStore(chainId: number) {
 
 const config = (s: Settings, account: string): string => JSON.stringify({ chainId: s.chainId, account, tip: TIP })
 
-/** One JSON-RPC read, for what is shown while locked. */
+/** One JSON-RPC read. */
 async function read(s: Settings, method: string, params: unknown[]): Promise<unknown> {
   const [status, text] = await host(s).post(JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }))
   const answer = JSON.parse(text) as { result?: unknown; error?: { message?: string } }
@@ -164,14 +174,8 @@ export async function state(): Promise<State> {
   const open = await unlocked()
   // No node given: nothing is read.
   if (!s.rpcUrl) return open ? { ...common, stage: 'unlocked', keyCount: open.secrets.keys.length } : { ...common, stage: 'locked' }
-  if (!open) {
-    try {
-      const balance = BigInt((await read(s, 'eth_getBalance', [vault.account, 'latest'])) as string).toString()
-      return { ...common, stage: 'locked', balance }
-    } catch (error) {
-      return { ...common, stage: 'locked', error: message(error) }
-    }
-  }
+  // Locked, nothing of the vault is read from the node, and the extension's pages show nothing of it.
+  if (!open) return { ...common, stage: 'locked' }
   try {
     const st = await status(s, vault, open)
     const live = liveKey(open, st, (pk) => ark.keyWords(fromHex(pk)))
@@ -308,20 +312,55 @@ async function reconcile(chainId: number, account: string): Promise<void> {
   if (changed) await saveHistory(chainId, entries)
 }
 
-/** Settles what was sent; when unlocked, also moves on what the address before the head holds. */
+/**
+ * Settles the core's pending record and marks in the history what landed. A send and a re-signing settle first in
+ * the core, which forgets what landed and reports nothing of it: settled here before them, nothing that landed is
+ * left pending in the history.
+ */
+async function settleFirst(s: Settings, account: string): Promise<void> {
+  const ark = await core()
+  const text = await ark.walletSettle(config(s, account), host(s), relayStore(s.chainId))
+  await apply(s.chainId, JSON.parse(text) as Refreshed, account)
+}
+
+/**
+ * The history's pending entries the core no longer waits on (settled by a send before `settleFirst`, which reported
+ * nothing): each is marked by its receipt, or as replaced when there is none, since the core forgets a sender's
+ * records only once one of them has landed.
+ */
+async function heal(s: Settings, chainId: number): Promise<void> {
+  const records = JSON.parse((await readLocal<string>(`relay:${chainId}:records`)) ?? '[]') as { hash: string }[]
+  const waiting = new Set(records.map((r) => r.hash.toLowerCase()))
+  const entries = await history(chainId)
+  let changed = false
+  for (const e of entries) {
+    if (e.status !== 'pending' || waiting.has(e.hash.toLowerCase())) continue
+    const receipt = (await read(s, 'eth_getTransactionReceipt', [e.hash])) as { status?: string; gasUsed?: string } | null
+    if (receipt) {
+      e.status = receipt.status === '0x1' ? 'landed' : 'reverted'
+      if (receipt.gasUsed) e.gasUsed = Number(BigInt(receipt.gasUsed))
+    } else {
+      e.status = 'replaced'
+    }
+    changed = true
+  }
+  if (changed) await saveHistory(chainId, entries)
+}
+
+/** Settles what was sent, and moves on what the address before the head holds. Locked, it does nothing. */
 export async function refresh(): Promise<State> {
   return exclusive(async () => {
     const s = await settings()
     const vault = await kept()
-    if (!vault || !s.rpcUrl) return state()
-    const ark = await core()
     const open = await unlocked()
+    // Locked, nothing is settled: the node is not asked until the holder unlocks.
+    if (!vault || !s.rpcUrl || !open) return state()
+    const ark = await core()
     try {
       await reconcile(s.chainId, vault.account)
-      const text = open
-        ? await ark.walletRefresh(config(s, vault.account), host(s), relayStore(s.chainId), fromHex(open.secrets.relaySeed))
-        : await ark.walletSettle(config(s, vault.account), host(s), relayStore(s.chainId))
+      const text = await ark.walletRefresh(config(s, vault.account), host(s), relayStore(s.chainId), fromHex(open.secrets.relaySeed))
       await apply(s.chainId, JSON.parse(text) as Refreshed, vault.account)
+      await heal(s, s.chainId)
     } catch (error) {
       return { ...(await state()), error: message(error) }
     }
@@ -345,6 +384,7 @@ export async function send(calls: Call[], origin?: string): Promise<{ state: Sta
     const st = await status(s, vault, open)
     const live = liveKey(open, st, (pk) => ark.keyWords(fromHex(pk)))
     const lines = JSON.parse(ark.describeSend(vault.account, JSON.stringify(calls), st.next)) as Line[]
+    await settleFirst(s, vault.account)
     await writeLocal(`intent:${s.chainId}`, { calls, lines, ...(origin ? { origin } : {}), at: Math.floor(Date.now() / 1000) })
     let text: string
     try {
@@ -401,6 +441,7 @@ export async function resign(hash: string, fee: string): Promise<State> {
   return exclusive(async () => {
     const { vault, open, s } = await need()
     const ark = await core()
+    await settleFirst(s, vault.account)
     const found = await pendingEntry(s.chainId, hash)
     let text: string
     try {
@@ -483,6 +524,7 @@ export async function saveSettings(given: Omit<Settings, 'rpcUrl'> & { rpcUrl?: 
 
 /** One request to a node that is not yet the settings' own. */
 async function probe<T>(url: string, method: string, params: unknown[]): Promise<T> {
+  await awake()
   const response = await fetch(url, {
     method: 'POST',
     headers: { 'content-type': 'application/json' },

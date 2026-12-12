@@ -101,7 +101,7 @@ function render(): void {
   if (busy) return app.replaceChildren(h('section', {}, h('p', { class: 'busy' }, busy)), noteLine())
   const screens = {
     new: () => (view.name === 'import' ? importView() : welcome()),
-    locked: () => lockedView(state!),
+    locked: () => lockedView(),
     unlocked: () => unlockedView(state!),
   }
   app.replaceChildren(...screens[state.stage]())
@@ -217,7 +217,7 @@ function importView(): HTMLElement[] {
   ]
 }
 
-function lockedView(s: State): HTMLElement[] {
+function lockedView(): HTMLElement[] {
   const password = h('input', { type: 'password', id: 'password', autocomplete: 'current-password' })
   const submit = async (event: Event) => {
     event.preventDefault()
@@ -230,13 +230,14 @@ function lockedView(s: State): HTMLElement[] {
       return ask({ type: 'ark:unlock', opened })
     })
   }
+  // Locked, Ark shows nothing of the vault: not its address, its balance or its history. Only the way back in.
+  queueMicrotask(() => password.focus())
   return [
     h(
       'section',
       {},
-      h('h2', {}, `Vault · ${chainName(s.settings.chainId)}`),
-      fact('Address', copy(s.account!)),
-      s.balance !== undefined ? fact('Balance', `${ether(s.balance)} ETH`) : false,
+      h('h2', {}, 'Locked'),
+      h('p', { class: 'soft small' }, 'Ark is locked. Unlock it with your password to see and use the vault.'),
       h(
         'form',
         { onsubmit: (e) => void submit(e) },
@@ -246,9 +247,7 @@ function lockedView(s: State): HTMLElement[] {
       ),
     ),
     noteLine(),
-    !s.settings.rpcUrl ? rpcBox(s) : false,
-    pendingSection(s, false),
-  ].filter(Boolean) as HTMLElement[]
+  ]
 }
 
 // ---------------------------------------------------------------------------
@@ -625,7 +624,9 @@ async function start(): Promise<void> {
 async function poll(): Promise<void> {
   for (;;) {
     await new Promise((r) => setTimeout(r, 5000))
-    if (busy || !state || state.stage === 'new' || view.name !== 'home') continue
+    // Never under a form being filled: a redraw replaces the field typed in. Locked, there is nothing to show.
+    if (busy || !state || state.stage !== 'unlocked' || view.name !== 'home') continue
+    if (document.activeElement instanceof HTMLInputElement || document.activeElement instanceof HTMLTextAreaElement) continue
     try {
       state = await ask({ type: 'ark:refresh' })
       if (!note?.bad || state.error) note = state.error ? { text: state.error, bad: true } : note

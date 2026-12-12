@@ -49,7 +49,8 @@ async function show(): Promise<void> {
       h('h2', {}, approval.title),
       h('p', { class: 'origin' }, approval.origin),
       fact('Chain', chainName(state.settings.chainId)),
-      state.account ? fact('Vault', state.account, state.balance ? ` · ${ether(state.balance)} ETH` : '') : false,
+      // Locked, the window shows nothing of the vault until the holder unlocks it here.
+      !locked && state.account ? fact('Vault', state.account, state.balance ? ` · ${ether(state.balance)} ETH` : '') : false,
       ...approval.lines.map((l) => h('p', { class: l.warning ? 'line warning' : 'line' }, l.warning ? '⚠ ' : '', l.text)),
       approval.detail ? h('pre', { class: 'detail' }, approval.detail) : false,
       approval.needsVault && state.status && !state.status.deployed
