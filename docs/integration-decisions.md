@@ -4,19 +4,11 @@ The judgement calls made on 2026-12-12 while bringing Ark, the post-quantum smar
 
 ## Where the work is
 
-All of it is on the branch `integration`, in the worktree `/home/tim/ef/pcs-integrate`. It is `dev` (34028bb, the prover) with `escrow` merged in (and with it `parity` and the private messages), Ark under `ark/`, and the goals that put Ark and the hub on one chain. The tags `pre-integration-dev`, `pre-integration-parity` and `pre-integration-escrow` mark where each branch stood before.
+All of it is on the branch `integration`, checked out in `/home/tim/ef/pcs`: `dev` (34028bb, the prover) with `escrow` merged in (and with it `parity` and the private messages), Ark under `ark/`, the goals that put Ark and the hub on one chain, the Solidity verifier on leanVM 144b (`sol144`) and the move to 144b (`leanvm144`). The tags `pre-integration-dev`, `pre-integration-parity`, `pre-integration-escrow` and `pre-144b-integration` mark where each line stood before.
 
-The move to leanVM 144b (below) was made on `leanvm144`, in `/home/tim/ef/pcs-144`, and `integration` was fast-forwarded to it: one branch carries the hub, Ark, the client's prover and the one leanSPHINCS. The tag `pre-144b-integration` marks where `integration` stood before.
+### One branch (2026-12-12)
 
-### `dev` is not moved
-
-`dev` stays at 34028bb. It is checked out in `/home/tim/ef/pcs`, where the preview's operator (on `pcs-chain`, port 18546) runs. That operator runs `forge script script/HubLand.s.sol` from `contracts/` each time it plans a settlement (`crates/huboperator/src/ws.rs`), against the hub it deployed from `dev`'s contracts. The merge rewrites `Hub.sol` and `HubLander.sol`; moving `dev` would put the new lander under the old hub, and the preview's next settlement would likely fail. Stopping or redeploying the preview is Tim's to decide. No untracked file in `/home/tim/ef/pcs/docs` collides with the merge, and `artifacts/site-live` is untracked, so once the preview may be stopped or redeployed:
-
-```
-git -C /home/tim/ef/pcs merge --ff-only integration
-```
-
-then rebuild there (`make build`) and redeploy the preview (`make clean CONFIRM=1 && make up`), since its hub predates parity.
+At Tim's word every other local branch was deleted and every other worktree removed: `dev`, `escrow`, `parity`, `portable-mul`, `private-page`, `reveal`, `shielded-private`, `sol144` and `leanvm144` are all inside `integration`, and `guest143`, the shelved hand port of the 143-bit verifier, was dropped. `master` stays where GitHub has it (PR #1), one empty merge commit whose content `integration` holds. The previews were deleted with their chains: `pcs-chain` (whose hub predated parity), `pcs-ark` and Ark's `pqsa-chain`. Nothing was pushed; GitHub's `dev` lacks the prover's last seven commits, which `integration` carries.
 
 ## Ark
 
@@ -54,7 +46,7 @@ Both pass. Limits a manual test will meet that these do not:
 ### Testing it by hand
 
 ```
-cd /home/tim/ef/pcs-integrate
+cd /home/tim/ef/pcs
 make ark-up
 ```
 
@@ -94,7 +86,7 @@ All pass, on 2026-12-12:
 | `make prover`, `cargo test -p prover-wasm` | ok, 3 passed |
 | `make spend-bench` | a spend proved in 3.67 s, 4 threads |
 
-The instance `pcs-ark` is left running (node 18571, page 18572, operator 18573) for Tim's hand test; `make ark-down` stops it. A fresh worktree has no `artifacts/site-live` (the page the preview publishes), so the end-to-end goals there take `HUB_WEB=site/dist`.
+The instance `pcs-ark` ran on node 18571, page 18572, operator 18573; `make ark-down` stops it. A fresh worktree has no `artifacts/site-live` (the page the preview publishes), so the end-to-end goals there take `HUB_WEB=site/dist`.
 
 ## Checks on leanVM 144b
 
@@ -114,12 +106,11 @@ All pass on `leanvm144`, 2026-12-12:
 | `make -C ark test`, `make -C ark test-ark` | 57 forge passed; 10 passed in Chrome and Firefox |
 | `make test-ark-hub` | 2 passed |
 
-`pcs-ark` was rebuilt from this branch (node 18571, page 18572, operator 18573) and is left running for Tim's hand test. Not regenerated: `artifacts/shapes` and `artifacts/capacity`, which only opt-in measurements read. All 34 of Ark's vectors also run through the coins leaf's verifier in the VM (`cargo test -p coinsapp --test vectors`): `cs_verify` takes the message's last four bytes as a third cell, as upstream's verifier does, and coins passes zero, which leaves the app's bytecode as it was. Each case runs when the guest is told upstream's answer and does not run when told the other, at about 32,000 cycles.
+`pcs-ark` was rebuilt from this branch (node 18571, page 18572, operator 18573), passed `test-ark-hub`, and was then deleted with the other previews. Not regenerated: `artifacts/shapes` and `artifacts/capacity`, which only opt-in measurements read. All 34 of Ark's vectors also run through the coins leaf's verifier in the VM (`cargo test -p coinsapp --test vectors`): `cs_verify` takes the message's last four bytes as a third cell, as upstream's verifier does, and coins passes zero, which leaves the app's bytecode as it was. Each case runs when the guest is told upstream's answer and does not run when told the other, at about 32,000 cycles.
 
 ## One leanSPHINCS: leanVM 144b
 
-Tim chose the move to upstream's `144b-signatures` (route A) over a hand port. It is on branch `leanvm144` (worktree
-`/home/tim/ef/pcs-144`, off `integration`). `vendor/leanVM` is leanVM `ae93adc71` with pcs's nine patches, and its
+Tim chose the move to upstream's `144b-signatures` (route A) over a hand port. It was made on branch `leanvm144`, off `integration`, which now carries it. `vendor/leanVM` is leanVM `ae93adc71` with pcs's nine patches, and its
 `crates/lean_sphincs` is the one leanSPHINCS in the repository: ark/ signs with it, the coins machine verifies it.
 `vendor/lean_sphincs_143` and patch 0010 are gone. `vendor/UPSTREAM.md` lists the patches and how to check them.
 
