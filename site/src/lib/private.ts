@@ -1,31 +1,23 @@
-// Private messages through the vault. One is two entries of a machine's run: a commitment, posted through the vault
-// with wei (its first stream empty, its second the 32-byte commitment `c`), and the reveal that opens it, handed to an
-// operator and taken straight after it. Settled together, the commitment's wei goes as the kind says; a commitment
-// no reveal opened is settled alone, and its wei is paid back to its poster as an exit.
+// Private messages through the vault. A commitment is posted through the vault with wei (its first stream empty, its
+// second the 32-byte commitment `c`): the standard holds the wei in its escrow, as an entry under `c`. Its reveal is
+// handed to an operator whenever its poster is ready and taken at the tip of the run, wherever that stands: it claims
+// the entry, and the wei goes as the kind says. An entry no reveal claims waits until its poster cancels it, through
+// the vault, by its index; the cancel pays the wei back as an exit.
 import { number } from './format.ts';
 import type { Entry, Hex } from './types';
 
-/** What part of a private message an entry is, if it is one. */
+/** What part of a private message an entry is, if it is one. Places are the run's, as the table numbers them. */
 export type Part =
-  /** A commitment the reveal after it opens: `reveal` is that reveal's place in the run. */
-  | { role: 'commitment'; state: 'opened'; reveal: number }
-  /** A commitment with no reveal yet, which one may still open. */
-  | { role: 'commitment'; state: 'waiting' }
-  /** A commitment settled alone: no reveal opened it, and its wei went back to its poster. */
-  | { role: 'commitment'; state: 'unopened' }
-  /** A reveal: `opens` is the place in the run of the commitment it opens, and `c` that commitment, if known. */
-  | { role: 'reveal'; opens: number | null; c: Hex | null };
-
-/** An entry with the lengths of its streams, under whichever names its app gives them. */
-type Sized = Entry & { first_len?: number; second_len?: number; program_len?: number; input_len?: number };
-
-const lengths = (e: Sized): [number | undefined, number | undefined] => [e.first_len ?? e.program_len, e.second_len ?? e.input_len];
-
-/** Whether an entry has the shape of a private commitment: queued, its first stream empty and its second 32 bytes. */
-export function committing(e: Sized): boolean {
-  const [first, second] = lengths(e);
-  return e.source === 'queued' && first === 0 && second === 32;
-}
+  /** A commitment whose entry is open: a reveal may still claim it, or its poster cancel it. */
+  | { role: 'commitment'; state: 'waiting'; entry: number }
+  /** A commitment whose entry the reveal at `by` claimed. */
+  | { role: 'commitment'; state: 'claimed'; entry: number; by: number | null }
+  /** A commitment whose entry the cancel at `by` paid back. */
+  | { role: 'commitment'; state: 'cancelled'; entry: number; by: number | null }
+  /** A reveal: `of` is the place of the commitment whose entry it claimed, and `c` that commitment. */
+  | { role: 'reveal'; of: number | null; c: Hex | null }
+  /** A cancel: `of` is the place of the commitment it paid back, or null for one that found no entry of its poster's. */
+  | { role: 'cancel'; of: number | null };
 
 /** A 32-byte word in hex, or null. */
 export const word = (text: string): Hex | null => {
@@ -33,45 +25,64 @@ export const word = (text: string): Hex | null => {
   return /^0x[0-9a-fA-F]{64}$/.test(t) ? t.toLowerCase() : null;
 };
 
-/**
- * The private parts of one machine's run, by place in it. The replica says which commitment is opened (`opened`) and
- * which commitment a reveal opens (`reveals`); where it does not, a reveal opens the commitment just before it, which
- * is the one place an operator takes it.
- */
-export function partsOf(run: Sized[]): Map<number, Part> {
+/** The private parts of one machine's run, by place in it: the replica says what each message did to the escrow. */
+export function partsOf(run: Entry[]): Map<number, Part> {
   const parts = new Map<number, Part>();
-  const at = new Map(run.map((e) => [e.index, e]));
+  const put = new Map<number, number>();
+  const ended = new Map<number, Entry>();
   for (const e of run) {
+    if (e.escrow?.did === 'escrowed') put.set(e.escrow.index, e.index);
+    if (e.escrow?.did === 'claimed' || e.escrow?.did === 'cancelled') ended.set(e.escrow.index, e);
+  }
+  for (const e of run) {
+    const d = e.escrow;
     if (e.source === 'reveal') {
-      const before = at.get(e.index - 1);
-      const opens = before && (before.opened ?? committing(before)) ? before.index : null;
-      parts.set(e.index, { role: 'reveal', opens, c: e.reveals ?? null });
-    } else if (e.opened === true || committing(e)) {
-      const after = at.get(e.index + 1);
-      if (e.opened || after?.source === 'reveal') parts.set(e.index, { role: 'commitment', state: 'opened', reveal: e.index + 1 });
-      else parts.set(e.index, { role: 'commitment', state: e.settled ? 'unopened' : 'waiting' });
+      parts.set(e.index, { role: 'reveal', of: d?.did === 'claimed' ? (put.get(d.index) ?? null) : null, c: e.reveals ?? null });
+    } else if (d?.did === 'escrowed') {
+      const end = ended.get(d.index);
+      if (!end) parts.set(e.index, { role: 'commitment', state: 'waiting', entry: d.index });
+      else parts.set(e.index, { role: 'commitment', state: end.escrow?.did === 'claimed' ? 'claimed' : 'cancelled', entry: d.index, by: end.index });
+    } else if (d?.did === 'cancelled') {
+      parts.set(e.index, { role: 'cancel', of: put.get(d.index) ?? null });
+    } else if (d?.did === 'idle') {
+      parts.set(e.index, { role: 'cancel', of: null });
     }
   }
   return parts;
 }
 
-/** A private part, as the table's message column says it: run places are numbered as the table numbers them. */
-export function asked(part: Part): string {
-  if (part.role === 'reveal') return part.opens === null ? 'a reveal' : 'the reveal of #' + part.opens;
-  if (part.state === 'opened') return 'a private commitment, opened by #' + part.reveal;
-  if (part.state === 'unopened') return 'a private commitment, unopened';
-  return 'a private commitment, waiting for its reveal';
+/** The escrow's entry under the commitment `c` in a run, if a commitment of it went in and is still open. */
+export function entryOf(run: Entry[], c: Hex): number | null {
+  const parts = partsOf(run);
+  for (const e of run) {
+    const part = parts.get(e.index);
+    if (e.escrow?.did === 'escrowed' && e.escrow.c?.toLowerCase() === c.toLowerCase() && part?.role === 'commitment' && part.state === 'waiting') {
+      return part.entry;
+    }
+  }
+  return null;
 }
 
-/** What came of a commitment: its reveal decides, or its wei was paid back. Null for a reveal, whose own result is the app's. */
+/** A private part, as the table's message column says it. */
+export function asked(part: Part): string {
+  if (part.role === 'reveal') return part.of === null ? 'a reveal' : 'the reveal of #' + part.of;
+  if (part.role === 'cancel') return part.of === null ? 'a cancel' : 'the cancel of #' + part.of;
+  if (part.state === 'claimed') return 'a private commitment, escrow entry ' + part.entry + ', claimed by #' + part.by;
+  if (part.state === 'cancelled') return 'a private commitment, escrow entry ' + part.entry + ', cancelled by #' + part.by;
+  return 'a private commitment, escrow entry ' + part.entry + ', waiting for its reveal';
+}
+
+/** What came of a commitment or a cancel. Null for a reveal, whose own result is the app's. */
 export function came(part: Part, exit: number | null = null, value: string | null = null): string | null {
   if (part.role === 'reveal') return null;
-  if (part.state === 'opened') return 'its wei goes with the reveal after it';
-  if (part.state === 'unopened') {
-    if (value === '0') return 'held no wei: nothing to pay back';
-    return 'its ' + (value ? number(value) + ' ' : '') + 'wei paid back to its poster' + (exit === null ? '' : ', exit ' + exit);
+  if (part.role === 'cancel') {
+    if (part.of === null) return 'no open entry of its poster\'s at that index: nothing changed';
+    return 'the wei of #' + part.of + ' paid back to its poster' + (exit === null ? '' : ', exit ' + exit);
   }
-  return 'nothing yet: a reveal taken before a settlement does opens it';
+  const wei = value ? number(value) + ' ' : '';
+  if (part.state === 'claimed') return 'its ' + wei + 'wei went with the reveal #' + part.by;
+  if (part.state === 'cancelled') return 'its ' + wei + 'wei paid back by the cancel #' + part.by;
+  return 'its ' + wei + 'wei held in the escrow until a reveal claims it or its poster cancels';
 }
 
 /**

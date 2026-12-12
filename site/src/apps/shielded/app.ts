@@ -37,11 +37,11 @@ export interface ShieldedTip extends Tip {
   history_root: Hex;
 }
 
-// A private commitment is said as what it is; a reveal, as the transaction it carries and what it opens. The page
-// posts neither for a shielded machine: the wallet proves the transaction.
+// A private commitment or a cancel is said as what it is; a reveal, as the transaction it carries and the entry it
+// claims. The page posts no reveal for a shielded machine: the wallet proves the transaction.
 const asks: App<Shielding>['asks'] = (e) => {
   const part = partOf(e);
-  return part?.role === 'commitment' ? asked(part) : part ? asked(part) + ', ' + plainly(e) : plainly(e);
+  return part && part.role !== 'reveal' ? asked(part) : part ? asked(part) + ', ' + plainly(e) : plainly(e);
 };
 
 const plainly = (e: Shielding) =>

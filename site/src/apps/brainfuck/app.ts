@@ -25,15 +25,15 @@ export interface BrainfuckTip extends Tip {
   nonzero: number;
 }
 
-// A private commitment's streams are an empty program and its 32 bytes: it is said as what it is. A reveal's program
-// is the public stream of a run proven in private.
+// A private commitment's streams are an empty program and its 32 bytes, and a cancel's are the cancel tag and an
+// index: each is said as what it is. A reveal's program is the public stream of a run proven in private.
 const program = (e: Program) => {
   const part = partOf(e);
-  return part?.role === 'commitment' ? asked(part) : part ? asked(part) + ': ' + clipped(e.program, e.program_len) : clipped(e.program, e.program_len);
+  return part && part.role !== 'reveal' ? asked(part) : part ? asked(part) + ': ' + clipped(e.program, e.program_len) : clipped(e.program, e.program_len);
 };
 const ended = (e: Program) => {
   const part = partOf(e);
-  return part?.role === 'commitment' ? (came(part, e.refund, e.value ?? null) ?? e.end) : e.end;
+  return part && part.role !== 'reveal' ? (came(part, e.refund, e.value ?? null) ?? e.end) : e.end;
 };
 
 export const brainfuck: App<Program> = {
@@ -42,7 +42,7 @@ export const brainfuck: App<Program> = {
   unit: (n) => plural(n, 'micro-step'),
   end: (e) => e.start + e.steps,
   asks: (e) => (partOf(e) ? program(e) : (e.program_len ? clipped(e.program, e.program_len) : 'an empty program') + (e.input_len ? ' on ' + clipped(e.input, e.input_len) : '')),
-  did: (e) => (partOf(e)?.role === 'commitment' ? ended(e) : [e.output_len ? clipped(e.output, e.output_len) : e.end === 'halted' ? 'no output' : '', e.end === 'halted' ? '' : e.end].filter(Boolean).join('; ')),
+  did: (e) => (partOf(e) && partOf(e)?.role !== 'reveal' ? ended(e) : [e.output_len ? clipped(e.output, e.output_len) : e.end === 'halted' ? 'no output' : '', e.end === 'halted' ? '' : e.end].filter(Boolean).join('; ')),
   columns: [
     { head: '#', kind: 'num', text: (e) => number(e.index) },
     { head: 'Status', kind: 'status' },

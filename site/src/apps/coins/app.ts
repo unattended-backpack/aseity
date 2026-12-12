@@ -5,8 +5,8 @@ import type { Entry, Hex, Tip } from '../../lib/types';
 import type { App, Column } from '../app';
 
 /**
- * A message to a coins machine: what it asks for, and what it did. Wei are decimal strings. An opened private
- * commitment comes with its lengths and outcome alone (no `first`, no `asks`): its reveal is the message.
+ * A message to a coins machine: what it asks for, and what it did. Wei are decimal strings. A private commitment or a
+ * cancel says what the escrow did with it.
  */
 export interface Payment extends Entry {
   first: Hex;
@@ -21,9 +21,9 @@ export interface Payment extends Entry {
     | { did: 'refunded'; why: string; exit: number }
     | { did: 'withdrew'; spent: Hex[]; change: Hex | null; exit: number }
     | { did: 'sent'; spent: Hex[]; paid: Hex | null; change: Hex | null }
-    | { did: 'nothing'; why: string }
-    /** A private commitment the reveal after it opens: the reveal's own row says what came of them. */
-    | { did: 'opened by the reveal after it' };
+    | { did: 'nothing'; why?: string; index?: number | null }
+    | { did: 'escrowed'; index: number }
+    | { did: 'cancelled'; index: number };
 }
 
 export interface Coin {
@@ -45,7 +45,7 @@ const via = (e: Payment) => (e.source === 'witnessed' ? ', witnessed' : e.source
 
 const asks: App<Payment>['asks'] = (e, who) => {
   const part = partOf(e);
-  if (part?.role === 'commitment') return asked(part);
+  if (part && part.role !== 'reveal') return asked(part);
   return what(e, who) + (part ? ', ' + asked(part) : via(e));
 };
 
@@ -58,10 +58,10 @@ const what: App<Payment>['asks'] = ({ asks: a }, who) =>
 const did: App<Payment>['did'] = (e) => {
   const o = e.outcome;
   const part = partOf(e);
-  if (part?.role === 'commitment') return came(part, o?.did === 'refunded' ? o.exit : null, e.value ?? null) ?? '';
+  if (part && part.role !== 'reveal') return came(part, o?.did === 'refunded' ? o.exit : null, e.value ?? null) ?? '';
   return o.did === 'deposited' ? 'a coin of ' + number(o.value) + ', ' + tag(o.id)
     : o.did === 'refunded' ? 'paid back as exit ' + o.exit + ': ' + o.why
-    : o.did === 'nothing' ? 'nothing: ' + o.why
+    : o.did === 'nothing' ? 'nothing' + (o.why ? ': ' + o.why : '')
     : o.did === 'withdrew' ? listed(['spent ' + listed(o.spent.map(tag)), 'paid out as exit ' + o.exit, o.change === null ? '' : 'change ' + tag(o.change)].filter(Boolean))
     : o.did === 'sent' ? listed(['spent ' + listed(o.spent.map(tag)), o.paid === null ? '' : 'paid ' + tag(o.paid), o.change === null ? '' : 'change ' + tag(o.change)].filter(Boolean))
     : o.did;

@@ -8,7 +8,7 @@
 
   let { message: e }: { message: Message<Payment> } = $props();
 
-  // An opened private commitment says what it asks for in its reveal's row, not its own.
+  // A private commitment or a cancel asks for nothing of the coins: its asks are `neither`.
   const a = $derived(e.asks ?? { what: 'neither' });
   const all = $derived(hub.whole(e.machine, e.id));
   const named = (key: string) => wallets.of(key)?.name ?? '';

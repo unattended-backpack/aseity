@@ -347,6 +347,45 @@ pub struct Record {
     pub envelope: Envelope,
     pub view: Value,
     pub detail: Value,
+    /// What it did to the standard's escrow, read off the ledger before and after it.
+    pub escrow: Option<Escrowed>,
+}
+
+/// What a message did to the standard's escrow: whichever kind took it, the same.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Escrowed {
+    /// A commitment: its wei went in as entry `index`.
+    Put(u64),
+    /// A reveal claimed entry `index`.
+    Claimed(u64),
+    /// A cancel paid entry `index` back to its poster.
+    Cancelled(u64),
+    /// A cancel that found no open entry of its poster's at its index.
+    Idle,
+}
+
+impl Escrowed {
+    /// What `taken` did, the escrow `before` it and `after` it.
+    fn of(taken: &Taken, before: &aseity::Escrow, after: &aseity::Escrow) -> Option<Self> {
+        let cleared = (0..before.entries.len()).find(|&i| before.entries[i].is_some() && after.entries.get(i).is_some_and(Option::is_none));
+        let cancel = matches!(taken.source, Source::Queued(_)) && taken.first == aseity::CANCEL;
+        match cleared {
+            Some(i) if taken.source == Source::Reveal => Some(Self::Claimed(i as u64)),
+            Some(i) => Some(Self::Cancelled(i as u64)),
+            None if after.entries.len() > before.entries.len() => Some(Self::Put(before.entries.len() as u64)),
+            None if cancel => Some(Self::Idle),
+            None => None,
+        }
+    }
+
+    fn json(self) -> Value {
+        match self {
+            Self::Put(index) => json!({ "did": "escrowed", "index": index }),
+            Self::Claimed(index) => json!({ "did": "claimed", "index": index }),
+            Self::Cancelled(index) => json!({ "did": "cancelled", "index": index }),
+            Self::Idle => json!({ "did": "idle", "index": null }),
+        }
+    }
 }
 
 /// Where a message of a run ends: what a span that ends with it claims.
@@ -532,6 +571,7 @@ impl Followed {
     /// Take one more message into the run.
     fn push(&mut self, taken: Taken) {
         let Some(follow) = &mut self.follow else { return };
+        let escrow = follow.standard().escrow.clone();
         match follow.push(&taken) {
             Pushed::Refused(alarm) => self.alarm = Some(alarm),
             Pushed::Took(took) => {
@@ -546,7 +586,8 @@ impl Followed {
                     self.alarm = Some(format!("message {}: the configuration after it does not open to the standard's", taken.id()));
                 }
                 let (accumulator, after, view, detail) = (took.accumulator, took.after, took.view, took.detail);
-                self.records.push(Record { taken, accumulator, start, end, after, envelope, view, detail });
+                let escrow = Escrowed::of(&taken, &escrow, &follow.standard().escrow);
+                self.records.push(Record { taken, accumulator, start, end, after, envelope, view, detail, escrow });
             }
         }
     }
@@ -1200,6 +1241,10 @@ impl Replica {
                 "queue": followed.taken, "messages": followed.settled_count,
             },
             "tip": tip, "alarm": followed.alarm,
+            // The escrow's open entries at the tip: each commitment's index, digest, poster and wei, which a cancel names.
+            "escrow": followed.follow.as_ref().map(|follow| follow.standard().escrow.open().take(1024).map(|(index, s, origin, value)| json!({
+                "index": index, "commitment": hex(&s), "origin": hex(&origin[12..]), "value": wei(&value),
+            })).collect::<Vec<_>>()),
             // The pinned configurations, opened, and the exits each holds: what a withdrawal reads.
             "pins": followed.pins.iter().map(|pin| json!({
                 "configuration": hex(&pin.configuration), "at": pin.at.json(),
@@ -1248,6 +1293,11 @@ impl Replica {
         out.as_object_mut()?.extend(fields.as_object()?.clone());
         // Its place in the machine's run: what a page counts and orders a machine's messages by.
         out["index"] = json!(k);
+        out["escrow"] = m.escrow.map_or(Value::Null, Escrowed::json);
+        // A commitment's `c`, which its reveal names: a page finds the entry a payment of its own is under by it.
+        if matches!(m.escrow, Some(Escrowed::Put(_))) && m.taken.second.len() == 32 {
+            out["escrow"]["c"] = json!(hex(&m.taken.second));
+        }
         Some(out)
     }
 

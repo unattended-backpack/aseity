@@ -51,7 +51,7 @@ export interface Entry {
   queued: number | null;
   /**
    * Posted to the queue, or carried by a run whole or witnessed (its signature never on the chain), or a reveal: the
-   * public stream that opens the private commitment queued just before it.
+   * public stream that claims the escrow's entry of a private commitment posted through the vault.
    */
   source: 'queued' | 'whole' | 'witnessed' | 'reveal';
   at: At;
@@ -62,10 +62,26 @@ export interface Entry {
   /** For a queued message, the account that posted it through the vault and the wei it holds, a decimal string. */
   origin?: Hex | null;
   value?: string | null;
-  /** A private commitment that the reveal after it opens. Older replicas do not say. */
-  opened?: boolean;
-  /** For a reveal, the commitment `c` it opens. Older replicas do not say. */
+  /** For a reveal, the commitment `c` whose entry it claims. */
   reveals?: Hex | null;
+  /** What it did to the standard's escrow, whatever the kind: null for a message that did nothing to it. */
+  escrow?: EscrowDid | null;
+}
+
+/** What a message did to the escrow: a commitment's wei went in as entry `index` (its `c` given when 32 bytes), a
+ *  reveal claimed one, a cancel paid one back, or a cancel found no open entry of its poster's. */
+export type EscrowDid =
+  | { did: 'escrowed'; index: number; c?: Hex }
+  | { did: 'claimed'; index: number }
+  | { did: 'cancelled'; index: number }
+  | { did: 'idle'; index: null };
+
+/** An open entry of a machine's escrow: the digest of its commitment `c`, its poster and its wei. */
+export interface EscrowEntry {
+  index: number;
+  commitment: Hex;
+  origin: Hex;
+  value: string;
 }
 
 export interface ReplicaMachine {
@@ -89,6 +105,8 @@ export interface ReplicaMachine {
   pins: Pin[];
   /** Every exit the run has made, in the outbox's order. */
   exits: Exit[];
+  /** The escrow's open entries at the tip; null for a machine not followed. */
+  escrow?: EscrowEntry[] | null;
 }
 
 /** A configuration of the standard, opened: what `MachineVault.withdraw` is shown. */

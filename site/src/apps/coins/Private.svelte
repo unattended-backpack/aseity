@@ -1,6 +1,6 @@
-<!-- Post a deposit privately, through the vault: first its commitment with the wei, then the deposit itself, handed to
-     the operator as the reveal that opens it. A coins machine hides nothing (its commitment is the deposit's digest
-     under the zero blind), so this shows the mechanism and keeps no secret. -->
+<!-- Post a deposit privately, through the vault: first its commitment with the wei, which the escrow holds, then the
+     deposit itself, handed to the operator as the reveal that claims it. A coins machine hides nothing (its commitment
+     is the deposit's digest under the zero blind), so this shows the mechanism and keeps no secret. -->
 <script lang="ts" module>
   import { Note } from '../../lib/note.svelte';
   import type { Hex } from '../../lib/types';
@@ -17,7 +17,7 @@
     revealed: boolean;
   }
 
-  /** Kept in this browser's storage: a reload must not lose the reveal, or the commitment can only be paid back. */
+  /** Kept in this browser's storage: a reload must not lose the reveal, or the commitment can only be cancelled. */
   const KEPT = 'hub-private';
   class Kept {
     list = $state.raw<Sealed[]>([]);
@@ -37,6 +37,7 @@
     wei = $state<number | null>(100);
     note = new Note();
     reveal = new Note();
+    cancel = new Note();
   }
 </script>
 
@@ -59,13 +60,15 @@
   const store = sealed();
   const mine = $derived(store.list.filter((s) => s.hub === hub.cfg?.hub && s.machine === m.index));
 
-  // Where each kept commitment stands in the run: found by its 32 bytes among the commitments posted.
+  // Where each kept commitment stands in the run: found by its 32 bytes among the commitments posted. Two of one `c`
+  // are two entries; the first open one is the one a reveal claims.
   const placed = $derived.by(() => {
     const found = new Map<Hex, (typeof m.messages)[number]>();
     for (const e of m.messages) {
       if (e.part?.role !== 'commitment') continue;
-      const c = hub.whole(m.index, e.id)?.second;
-      if (c) found.set(c.toLowerCase(), e);
+      const c = (e.escrow?.did === 'escrowed' ? e.escrow.c : undefined) ?? hub.whole(m.index, e.id)?.second;
+      const had = c ? found.get(c.toLowerCase()) : undefined;
+      if (c && (!had || (had.part?.role === 'commitment' && had.part.state !== 'waiting'))) found.set(c.toLowerCase(), e);
     }
     return found;
   });
@@ -84,7 +87,7 @@
   });
 
   const reveal = (s: Sealed) =>
-    draft.reveal.hand(m.index, () => ({ first: bytes(s.first), second: new Uint8Array(0), more: ', opening ' + short(s.c) }), false, () => ({ reveal: s.c }))
+    draft.reveal.hand(m.index, () => ({ first: bytes(s.first), second: new Uint8Array(0), more: ', claiming ' + short(s.c) }), false, () => ({ reveal: s.c }))
       .then(() => {
         if (draft.reveal.kind === 'good') store.set(store.list.map((t) => (t.c === s.c ? { ...t, revealed: true } : t)));
       });
@@ -93,24 +96,25 @@
   const where = (s: Sealed) => {
     const e = placed.get(s.c.toLowerCase());
     if (!e?.part || e.part.role !== 'commitment') return 'not in the run yet';
-    if (e.part.state === 'opened') return '#' + e.index + ', opened by #' + e.part.reveal;
-    if (e.part.state === 'unopened') return '#' + e.index + ', unopened: its wei is an exit to withdraw';
-    return '#' + e.index + ', waiting for its reveal';
+    if (e.part.state === 'claimed') return '#' + e.index + ', claimed by #' + e.part.by;
+    if (e.part.state === 'cancelled') return '#' + e.index + ', cancelled by #' + e.part.by + ': its wei is an exit to withdraw';
+    return '#' + e.index + ', escrow entry ' + e.part.entry + ', waiting for its reveal';
   };
-  const ready = (s: Sealed) => {
+  /** The escrow entry a kept commitment waits in, if it does. */
+  const waiting = (s: Sealed) => {
     const e = placed.get(s.c.toLowerCase());
-    return e?.part?.role === 'commitment' && e.part.state === 'waiting';
+    return e?.part?.role === 'commitment' && e.part.state === 'waiting' ? e.part.entry : null;
   };
+  const ready = (s: Sealed) => waiting(s) !== null;
 </script>
 
 <section>
   <h2>Post privately</h2>
   <p class="note">
-    A deposit in two parts. Its commitment is posted through the vault with the wei; then the deposit itself is handed
-    to the operator as the reveal that opens it, and the two settle together. Reveal once the commitment shows
-    below, before a settlement takes it: one that takes it first leaves it unopened, and its wei is paid back as an
-    exit. A coins
-    commitment hides nothing; anyone holding the deposit computes it.
+    A deposit in two parts. Its commitment is posted through the vault with the wei, which the machine's escrow holds;
+    then the deposit itself is handed to the operator as the reveal that claims it, taken at the tip of the run
+    whenever it comes. Until a reveal claims it, the account that posted the commitment may cancel it and take the wei
+    back. A coins commitment hides nothing; anyone holding the deposit computes it.
   </p>
   <div class="field">
     <label>
@@ -132,8 +136,12 @@
           {link.phase === 'open' ? 'Reveal to the operator' : 'Choose an operator to reveal'}
         </button>
       {/if}
+      {#if waiting(s) !== null}
+        <button type="button" disabled={!canPost() || draft.cancel.busy} onclick={() => draft.cancel.cancel(m.index, waiting(s)!)}>Cancel</button>
+      {/if}
       <button type="button" onclick={() => forget(s)}>Forget</button>
     </div>
   {/each}
   <NoteLine note={draft.reveal} />
+  <NoteLine note={draft.cancel} />
 </section>

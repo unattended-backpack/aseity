@@ -41,11 +41,27 @@ async function vaultOf(machine: number): Promise<Hex> {
 }
 
 /** Post a message to a machine: two strings of bytes, whose meaning is the app's. `say` is told how it goes. */
-export async function post(machine: number, first: Uint8Array, second: Uint8Array, say: (words: string) => void, value: Hex = '0x0'): Promise<Receipt> {
+export function post(machine: number, first: Uint8Array, second: Uint8Array, say: (words: string) => void, value: Hex = '0x0'): Promise<Receipt> {
+  return call(machine, postCalldata(first, second), say, value);
+}
+
+/** `MachineVault.cancel(uint256)`. */
+const VAULT_CANCEL = '0x40e58ee5';
+
+/**
+ * Cancel entry `index` of a machine's escrow: the vault posts the cancel, and the machine pays the entry's wei back if
+ * this account posted its commitment. Anyone else's cancel changes nothing.
+ */
+export function cancel(machine: number, index: number, say: (words: string) => void): Promise<Receipt> {
+  return call(machine, (VAULT_CANCEL + BigInt(index).toString(16).padStart(64, '0')) as Hex, say, '0x0');
+}
+
+/** Call a machine's vault with `data` and `value`, and wait for the block. */
+async function call(machine: number, data: Hex, say: (words: string) => void, value: Hex): Promise<Receipt> {
   if (!hub.cfg) throw new Error('no hub to post to');
   const vault = await vaultOf(machine);
   if (account.using) say('Waiting for ' + account.using.name);
-  const hash = await account.send({ to: vault, data: postCalldata(first, second), value });
+  const hash = await account.send({ to: vault, data, value });
   // The operator finds it on the chain anyway: told, it looks now, and sends the proof here.
   link.say({ type: 'posted', tx: hash });
   say('Sent, waiting for a block: ' + short(hash));

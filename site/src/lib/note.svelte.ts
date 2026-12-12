@@ -1,6 +1,6 @@
 import { hexOf, messageOf, number } from './format';
 import { link } from './link.svelte';
-import { post } from './posting';
+import { cancel, post } from './posting';
 import type { Hex } from './types';
 
 /** A message's two strings of bytes, and words to add once it is posted. */
@@ -13,8 +13,8 @@ export interface Streams {
 }
 
 /**
- * What makes a handed message a reveal: the commitment `c` it opens, and its poster's node of the run that opens it,
- * for a kind that keeps a secret. Coins keep none, and their reveal comes with no node.
+ * What makes a handed message a reveal: the commitment `c` whose escrowed entry it claims, and its poster's node of the
+ * run, proven at the tip, for a kind that keeps a secret. Coins keep none, and their reveal comes with no node.
  */
 export type Opening = () => { reveal: Hex; node?: Hex };
 
@@ -48,6 +48,21 @@ export class Note {
     this.busy = false;
   }
 
+  /** Cancel entry `index` of a machine's escrow, through the vault, and say how it went. */
+  async cancel(machine: number, index: number) {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      this.say('Sending the cancel to the chain');
+      const receipt = await cancel(machine, index, (words) => this.say(words));
+      this.say('Cancel posted in block ' + number(receipt.block) + ': entry ' + index + '\'s wei comes back as an exit once a settlement takes it.', 'good');
+      this.tx = receipt.hash;
+    } catch (error) {
+      this.say('Not posted: ' + messageOf(error), 'bad');
+    }
+    this.busy = false;
+  }
+
   /**
    * Hand a message to the operator, off the chain: the operator seals it into its machine's run within seconds, and a
    * settlement carries it to the chain later. A witnessed one's signature never reaches the chain; the proof answers for it. Nothing binds the operator to it:
@@ -69,7 +84,7 @@ export class Note {
       if (!link.say(frame)) throw new Error('no operator is connected');
       await taken;
       if (frame.reveal) {
-        this.say('Reveal handed to the operator' + more + '. It settles with the commitment it opens, at the next settlement asked for.', 'good');
+        this.say('Reveal handed to the operator' + more + '. It claims its escrowed wei at the tip, and settles at the next settlement asked for.', 'good');
         this.busy = false;
         return;
       }

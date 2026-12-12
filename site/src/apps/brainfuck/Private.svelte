@@ -1,5 +1,5 @@
-<!-- A private message to a Brainfuck machine, through the vault: its commitment posted here with the wei, and the
-     reveal that opens it handed to the operator. The run that opens it is proven by the CLI, not in this page:
+<!-- A private message to a Brainfuck machine, through the vault: its commitment posted here with the wei, which the
+     escrow holds, and the reveal that claims it handed to the operator. The run is proven at the tip by the CLI:
      `hubsettle private-commit <program> <input>` prints the commitment and its blind, and after the commitment is
      posted, `hubsettle private <config.json> <logs.json> <machine> <program> <input> <blind>` prints the reveal. -->
 <script lang="ts" module>
@@ -45,7 +45,7 @@
     draft.reveal.hand(machine, () => {
       const printed = cliReveal(draft.printed);
       node = printed.node;
-      return { first: bytes(printed.first), second: new Uint8Array(0), more: ', opening ' + short(given()) };
+      return { first: bytes(printed.first), second: new Uint8Array(0), more: ', claiming ' + short(given()) };
     }, false, () => ({ reveal: given(), node }));
   };
 </script>
@@ -53,10 +53,10 @@
 <section>
   <h2>Post privately</h2>
   <p class="note">
-    A program and its input kept to their poster: only a commitment to them goes on the chain, with the wei, and then
-    a reveal proven by <span class="mono">hubsettle private</span> opens it. Reveal once the commitment shows in
-    the run, before a settlement takes it: one that takes it first leaves it unopened, and its wei is paid back as an
-    exit.
+    A program and its input kept to their poster: only a commitment to them goes on the chain, with the wei, which the
+    machine's escrow holds. A reveal proven by <span class="mono">hubsettle private</span> at the tip of the run
+    claims it; if the run moves on before an operator takes it, prove it again. Until a reveal claims it, the account
+    that posted the commitment cancels it from its message in the run, and the wei comes back.
   </p>
   <label><span>Commitment, from <span class="mono">hubsettle private-commit</span></span>
     <input type="text" spellcheck="false" placeholder="0x and 64 hex digits" aria-label="The private commitment" bind:value={draft.c} /></label>
