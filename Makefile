@@ -404,28 +404,40 @@ wasm:
 	@wasm-bindgen --target nodejs --out-dir target/wasm-node --out-name replica \
 		target/wasm32-unknown-unknown/release/replica_wasm.wasm
 
-# The spend proof in a headless browser, built for WebAssembly with threads (rustup target wasm32-wasip1-threads).
+# The client's prover for a page or an extension (crates/prover-wasm under the loader in web/prover): one build with
+# threads (rustup target wasm32-wasip1-threads) and one without (wasm32-wasip1), into web/prover/pkg.
+.PHONY: prover
+prover:
+	@echo "Building the client's prover for WebAssembly ..."
+	@RUSTFLAGS="" cargo build --release -q -p prover-wasm --target wasm32-wasip1-threads
+	@RUSTFLAGS="" cargo build --release -q -p prover-wasm --target wasm32-wasip1
+	@mkdir -p web/prover/pkg
+	@cp target/wasm32-wasip1-threads/release/prover_wasm.wasm web/prover/pkg/prover-threaded.wasm
+	@cp target/wasm32-wasip1/release/prover_wasm.wasm web/prover/pkg/prover-plain.wasm
+
+# The loader checked and the spend proof timed in a headless browser (SPEND_PLAIN=1: the one-thread module). Under
+# the shell's -e, every wait is guarded: Firefox stopped by TERM exits 143, and a failed run must still stop the
+# browser and remove its profile.
 SPEND_BROWSER ?= chromium
 SPEND_THREADS ?= 4
 SPEND_PROOFS ?= 3
 SPEND_PORT ?= 18577
+SPEND_PLAIN ?=
 
 .PHONY: spend-bench
-spend-bench:
-	@echo "Building the spend prover for WebAssembly with threads ..."
-	@RUSTFLAGS="" cargo build --release -q -p shieldedapp --bin spendbench --target wasm32-wasip1-threads
-	@rm -rf target/spend-prover && mkdir -p target/spend-prover
-	@cp scripts/spend-prover/*.html scripts/spend-prover/wasi.js scripts/spend-prover/main.js \
-		scripts/spend-prover/thread.js target/wasm32-wasip1-threads/release/spendbench.wasm target/spend-prover/
+spend-bench: prover
+	@rm -rf target/prover-bench && mkdir -p target/prover-bench
+	@cp web/prover/*.js web/prover/pkg/*.wasm scripts/prover-bench/index.html target/prover-bench/
 	@echo "Proving in $(SPEND_BROWSER), $(SPEND_THREADS) threads ..."
 	@profile=$$(mktemp -d); \
-	node scripts/spend-prover/server.mjs target/spend-prover $(SPEND_PORT) & server=$$!; \
-	url="http://127.0.0.1:$(SPEND_PORT)/?threads=$(SPEND_THREADS)&proofs=$(SPEND_PROOFS)"; \
+	node scripts/prover-bench/server.mjs target/prover-bench $(SPEND_PORT) & server=$$!; \
+	url="http://127.0.0.1:$(SPEND_PORT)/?threads=$(SPEND_THREADS)&proofs=$(SPEND_PROOFS)$(if $(SPEND_PLAIN),&plain=1)"; \
 	case "$(SPEND_BROWSER)" in \
 		firefox) firefox --headless --no-remote --profile $$profile "$$url" >/dev/null 2>&1 & browser=$$! ;; \
 		*) $(SPEND_BROWSER) --headless=new --user-data-dir=$$profile "$$url" >/dev/null 2>&1 & browser=$$! ;; \
 	esac; \
-	wait $$server; status=$$?; kill $$browser 2>/dev/null; wait $$browser 2>/dev/null; rm -rf $$profile; exit $$status
+	status=0; wait $$server || status=$$?; kill $$browser 2>/dev/null || true; wait $$browser 2>/dev/null || true; \
+	sleep 1; rm -rf $$profile 2>/dev/null; exit $$status
 
 .PHONY: site
 site: wasm
@@ -1061,7 +1073,8 @@ help:
 	@echo "  test-shielded    The shielded coins tests."
 	@echo ""
 	@echo "  wasm             Build the page's WebAssembly module."
-	@echo "  spend-bench      Time the shielded spend proof in a headless browser (SPEND_BROWSER, SPEND_THREADS, SPEND_PROOFS)."
+	@echo "  prover           Build the client's prover for WebAssembly into web/prover/pkg."
+	@echo "  spend-bench      Check the prover's loader and time the spend proof in a headless browser (SPEND_BROWSER, SPEND_THREADS, SPEND_PROOFS, SPEND_PLAIN)."
 	@echo "  site             Build the page into SITE_OUT (default site/dist)."
 	@echo "  publish-site     Replace the page the local operator serves with that build."
 	@echo "  static-local OUT=dir  The local hub's page as a folder for a static host."

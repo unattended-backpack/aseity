@@ -7,6 +7,7 @@
 /contracts/cache
 /contracts/broadcast
 /web/pkg
+/web/prover/pkg
 
 # The contracts' dependencies, restored from contracts/soldeer.lock by `make
 # deps` (which `make build` and `make image` run).

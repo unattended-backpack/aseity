@@ -1,5 +1,5 @@
 // node server.mjs <dir> <port>: serve <dir> cross-origin isolated (shared memory needs it), print each line the page
-// POSTs to /log, and exit after DONE or an error.
+// POSTs to /log, and exit after a line DONE (0) or one starting with "error" (1).
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
 import { extname, join } from 'node:path';
@@ -13,7 +13,7 @@ createServer(async (req, res) => {
     for await (const chunk of req) line += chunk;
     console.log(line);
     res.writeHead(204, isolated).end();
-    if (line.includes('DONE') || line.includes('error')) setTimeout(() => process.exit(line.includes('DONE') ? 0 : 1), 200);
+    if (line === 'DONE' || line.startsWith('error')) setTimeout(() => process.exit(line === 'DONE' ? 0 : 1), 200);
     return;
   }
   const path = join(root, new URL(req.url, 'http://page').pathname.replace(/\/$/, '/index.html'));

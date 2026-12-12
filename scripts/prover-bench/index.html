@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<!-- The loader in web/prover, timed and checked in a page (make spend-bench): ?threads=N (default the machine's
+     count, at most 16) &proofs=K &plain=1 (the one-thread module even where shared memory is). Each line it logs is
+     POSTed to the server that serves it, which prints it; a line starting "error" fails the run. -->
+<html><head><meta charset="utf-8"><title>prover bench</title></head><body><pre id="out"></pre><script type="module">
+import { startProver, ProverRefusal, ProverCrash, ProverOutdated } from './prover.js';
+
+const q = new URLSearchParams(location.search);
+const proofs = +(q.get('proofs') ?? 3);
+const out = document.getElementById('out');
+const say = (line) => { out.textContent += line + '\n'; return fetch('/log', { method: 'POST', body: line }); };
+const seconds = (t) => ((performance.now() - t) / 1000).toFixed(2);
+const expectRejection = async (promise, Kind, what) => {
+  try { await promise; } catch (e) { if (e instanceof Kind) return say(`check: ${what}`); throw e; }
+  throw new Error(`${what}: not rejected`);
+};
+
+try {
+  await say(`${navigator.userAgent}; hardwareConcurrency ${navigator.hardwareConcurrency}`);
+  let t = performance.now();
+  const prover = await startProver({
+    threaded: q.get('plain') ? undefined : 'prover-threaded.wasm',
+    plain: 'prover-plain.wasm',
+    threads: q.get('threads') ? +q.get('threads') : undefined,
+    onLog: (line) => say(`module: ${line}`),
+  });
+  await say(`started ${JSON.stringify(prover.info)} in ${seconds(t)} s`);
+
+  t = performance.now();
+  const { apps } = await prover.identity();
+  await say(`identity in ${seconds(t)} s (it builds the app: the page's one setup)`);
+  await prover.check(apps);
+  await say(`check: the module proves for its own app ids (shielded ${apps.shielded.slice(0, 14)}..)`);
+  await expectRejection(prover.check({ shielded: '0x00' }), ProverOutdated, 'another app id is refused as outdated');
+  await expectRejection(prover.call('nothing'), ProverRefusal, 'an unknown call is refused');
+
+  await prover.call('prepare');
+  for (let i = 0; i < proofs; i++) {
+    t = performance.now();
+    const proof = await prover.call('selftest');
+    await say(`proof ${i}: ${seconds(t)} s, ${(proof.length / 1000).toFixed(0)} KB`);
+  }
+
+  await expectRejection(prover.call('panic'), ProverCrash, 'a trap rejects its call');
+  t = performance.now();
+  const again = await prover.call('selftest');
+  await say(`check: a fresh instance proves after the trap (${seconds(t)} s with its start, ${(again.length / 1000).toFixed(0)} KB, ${JSON.stringify(prover.info)})`);
+  prover.close();
+  await say('DONE');
+} catch (e) {
+  await say(`error: ${e?.stack ?? e}`);
+}
+</script></body></html>
