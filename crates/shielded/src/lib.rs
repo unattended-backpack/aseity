@@ -585,22 +585,23 @@ impl Ledger {
         Ok(())
     }
 
-    /// The wei the escrow's entry under the private commitment `c` would bring a transaction in, if it holds one.
-    pub fn escrowed(&self, c: &Word) -> Option<Word> {
-        let index = self.standard.escrow.find(c)?;
-        self.standard.escrow.entries[index as usize].map(|(_, _, value)| value)
+    /// The wei the escrow's entry `index` would bring a transaction in, if it is open under the private commitment
+    /// `c`.
+    pub fn escrowed(&self, c: &Word, index: u64) -> Option<Word> {
+        self.standard.escrow.holds(index, c).then(|| self.standard.escrow.entries[index as usize].unwrap().2)
     }
 
-    /// Consume the reveal of the private commitment `c`, a transaction's message: it claims the escrow's entry, whose
-    /// wei the purse already holds, and goes into the transaction's balance, and the transaction applies. The wei it
-    /// brings in. Changes nothing if the escrow holds no such entry, if the wei is too much for a note, or if the
-    /// transaction is refused; then the reveal is one no leaf consumes, and the entry waits for another, or a cancel.
-    pub fn open(&mut self, c: &Word, published: &Published, hints: &mut Hints) -> Result<u128, Refusal> {
-        let value = self.escrowed(c).ok_or(Refusal::NoEntry)?;
+    /// Consume the reveal of the private commitment `c`, a transaction's message: it claims the escrow's entry
+    /// `index`, whose wei the purse already holds, and goes into the transaction's balance, and the transaction
+    /// applies. The wei it brings in. Changes nothing if that entry is not open under `c`, if the wei is too much for
+    /// a note, or if the transaction is refused; then the reveal is one no leaf consumes, and the entry waits for
+    /// another, or a cancel.
+    pub fn open(&mut self, c: &Word, index: u64, published: &Published, hints: &mut Hints) -> Result<u128, Refusal> {
+        let value = self.escrowed(c, index).ok_or(Refusal::NoEntry)?;
         let deposit = note_value(&value).ok_or(Refusal::Deposit)?;
         let held = self.standard.held;
         self.check_holding(published, &held)?;
-        self.standard.reveal(&coins::flat(&published.message()), c, hints).expect("the escrow holds the entry");
+        self.standard.reveal(&coins::flat(&published.message()), c, index, hints).expect("the escrow holds the entry");
         self.publish(published, hints);
         Ok(deposit)
     }

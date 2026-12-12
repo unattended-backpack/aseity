@@ -55,15 +55,16 @@ pub struct Run {
     pub public: Config,
     pub after: Config,
     pub segments: Vec<Segment>,
-    /// The commitment it opens, if it was posted through the vault.
-    pub opens: Option<Word>,
+    /// The commitment it opens and the escrow's entry it claims, if it was posted through the vault.
+    pub opens: Option<(Word, u64)>,
 }
 
-/// A private message posted through the vault: the blind its commitment hides the program and the input under. The
-/// commitment's wei waits in the escrow, which the reveal claims.
+/// A private message posted through the vault: the blind its commitment hides the program and the input under, and
+/// the number of the escrow's entry the commitment's wei waits in, which the reveal claims.
 #[derive(Clone, Copy, Debug)]
 pub struct Opening {
     pub blind: Word,
+    pub entry: u64,
 }
 
 /// The commitment a private message of `program` and `input` is posted under: `H(H(program's root, input's root) |
@@ -136,7 +137,7 @@ impl Machine {
     ) -> Result<Run, Refused> {
         let message = Message { entry: aseity::Entry::Witnessed, ..Message::new(program, input)? };
         let opens = match opening {
-            Some(opening) => Some(commitment(program, input, &opening.blind)?),
+            Some(opening) => Some((commitment(program, input, &opening.blind)?, opening.entry)),
             None => None,
         };
         if self.config.mode != Mode::Idle || self.standard.is_none() {
@@ -232,10 +233,10 @@ impl Machine {
                 streams.push(named("bf_block", blocks));
                 let mut hints = aseity::Hints::default();
                 match (opens, opening) {
-                    (Some(c), Some(_)) => {
+                    (Some((c, entry)), Some(_)) => {
                         streams.push(named("bf_open_c", vec![cells(&[c])]));
                         // The reveal claims the escrow's entry, whose wei Brainfuck pays back as it does every deposit.
-                        let (origin, value) = ledger.reveal(&first, &c, &mut hints).ok_or(Refused::NoEntry)?;
+                        let (origin, value) = ledger.reveal(&first, &c, entry, &mut hints).ok_or(Refused::NoEntry)?;
                         ledger.exit(value != aseity::ZERO, &origin, &value, &mut hints);
                     }
                     _ => {
@@ -247,7 +248,7 @@ impl Machine {
                 streams.push(named("bf_residue", vec![residue_cells.clone()]));
             }
             let claimed_first = match opens {
-                Some(c) if role.opens => aseity::h(&first, &c),
+                Some((c, _)) if role.opens => aseity::h(&first, &c),
                 _ => first,
             };
             let claim = aseity::segment(domain, &before_word, &after_word, &claimed_first, &root, role);
@@ -268,8 +269,9 @@ impl Machine {
         // The chain's view of the same message: its residue, taken in one micro-step; through the vault, the reveal of
         // the commitment, which claims the escrow's entry.
         match (opens, opening) {
-            (Some(c), Some(_)) => {
-                self.pending.push_front(Message { entry: aseity::Entry::Reveal { c }, ..Message::new(&residue, &c)? });
+            (Some((c, index)), Some(_)) => {
+                let second = aseity::reveal_stream(&c, index);
+                self.pending.push_front(Message { entry: aseity::Entry::Reveal { c, index }, ..Message::new(&residue, &second)? });
             }
             _ => self.pending.push_front(Message { entry: aseity::Entry::Witnessed, ..Message::new(&residue, b"")? }),
         }

@@ -62,8 +62,9 @@ export interface Entry {
   /** For a queued message, the account that posted it through the vault and the wei it holds, a decimal string. */
   origin?: Hex | null;
   value?: string | null;
-  /** For a reveal, the commitment `c` whose entry it claims. */
+  /** For a reveal, the commitment `c` whose entry it claims, and the number of the entry it names. */
   reveals?: Hex | null;
+  claims?: number | null;
   /** What it did to the standard's escrow, whatever the kind: null for a message that did nothing to it. */
   escrow?: EscrowDid | null;
 }

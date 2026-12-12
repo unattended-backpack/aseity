@@ -279,8 +279,8 @@ pub enum Message {
     /// A message posted through the machine's vault from `origin`, bringing `value` wei.
     Queued { first: Vec<u8>, second: Vec<u8>, origin: Word, value: Word },
     /// The reveal of a private commitment posted through the vault, a transaction's message: it claims the escrow's
-    /// entry under `c`, whose wei goes into the transaction's balance.
-    Revealed { c: Word, published: Published },
+    /// entry `index`, open under `c`, whose wei goes into the transaction's balance.
+    Revealed { c: Word, index: u64, published: Published },
 }
 
 impl Message {
@@ -290,7 +290,7 @@ impl Message {
             Message::Witnessed(_) => Entry::Witnessed,
             Message::Whole { .. } => Entry::Whole,
             Message::Queued { origin, value, .. } => Entry::Queued { origin: *origin, value: *value },
-            Message::Revealed { c, .. } => Entry::Reveal { c: *c },
+            Message::Revealed { c, index, .. } => Entry::Reveal { c: *c, index: *index },
         }
     }
 
@@ -313,8 +313,8 @@ impl Message {
                 ledger.apply(published)?;
                 Ok(Some(published.claim(domain)))
             }
-            Message::Revealed { c, published } => {
-                let deposit = ledger.open(c, published, &mut aseity::Hints::default())?;
+            Message::Revealed { c, index, published } => {
+                let deposit = ledger.open(c, *index, published, &mut aseity::Hints::default())?;
                 Ok(Some(published.opened_claim(domain, c, deposit)))
             }
             Message::Whole { first, second } | Message::Queued { first, second, .. } => {
@@ -370,11 +370,11 @@ pub fn leaf_streams(ledger: &Ledger, message: &Message) -> Streams {
                 standard.wei(&coins::flat(first), &coins::flat(second), second, &taken, taken.paid, &mut told);
             }
         }
-        Message::Revealed { c, published } => {
+        Message::Revealed { c, index, published } => {
             let bytes = published.message();
             h.stream(&bytes);
             h.push("sh_open_c", word_cells(c).to_vec());
-            standard.reveal(&coins::flat(&bytes), c, &mut told);
+            standard.reveal(&coins::flat(&bytes), c, *index, &mut told);
             apply_hints(ledger, published, &mut h);
             standard.exit(published.value != 0, &published.to, &aseity::number(published.value), &mut told);
         }

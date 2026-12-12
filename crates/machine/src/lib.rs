@@ -689,9 +689,10 @@ impl Machine {
         let ledger = self.standard.as_mut().unwrap();
         match entry {
             // Through the vault: the reveal claims the escrow's entry, and its wei goes back, as every deposit's does.
-            aseity::Entry::Reveal { c } => {
-                let (origin, value) =
-                    ledger.reveal(&flat(residue), c, &mut hints).expect("a reveal is taken only of an entry the escrow holds");
+            aseity::Entry::Reveal { c, index } => {
+                let (origin, value) = ledger
+                    .reveal(&flat(residue), c, *index, &mut hints)
+                    .expect("a reveal is taken only of an entry the escrow holds under its commitment");
                 ledger.exit(value != aseity::ZERO, &origin, &value, &mut hints);
             }
             _ => {

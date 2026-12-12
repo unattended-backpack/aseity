@@ -13,10 +13,11 @@ export interface Streams {
 }
 
 /**
- * What makes a handed message a reveal: the commitment `c` whose escrowed entry it claims, and its poster's node of the
- * run, proven at the tip, for a kind that keeps a secret. Coins keep none, and their reveal comes with no node.
+ * What makes a handed message a reveal: the commitment `c` whose escrowed entry it claims, that entry's number, and its
+ * poster's node of the run, proven at the tip, for a kind that keeps a secret. Coins keep none, and their reveal comes
+ * with no node.
  */
-export type Opening = () => { reveal: Hex; node?: Hex };
+export type Opening = () => { reveal: Hex; entry: number; node?: Hex };
 
 /** What a form says under itself, and whether it is at work. */
 export class Note {

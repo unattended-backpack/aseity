@@ -145,9 +145,10 @@ struct BrainfuckMachine {
     machine: Machine,
 }
 
-/// Whether the escrow of `ledger` holds an entry under the commitment of the reveal `taken`, its second stream.
+/// Whether the escrow of `ledger` holds the entry the reveal `taken` names open under its commitment: both in its
+/// second stream.
 fn escrow_holds(ledger: &aseity::Ledger, taken: &Taken) -> bool {
-    <Word>::try_from(taken.second.as_slice()).is_ok_and(|c| ledger.escrow.find(&c).is_some())
+    aseity::reveal_of(&taken.second).is_some_and(|(c, index)| ledger.escrow.holds(index, &c))
 }
 
 /// The message a Brainfuck machine takes for `taken`: a witnessed one is private, carried by its residue alone
@@ -337,15 +338,15 @@ impl Follow for CoinsMachine {
         let mut brought = None;
         let outcome = match taken.source {
             Source::Reveal => {
-                let Ok(c) = <Word>::try_from(taken.second.as_slice()) else {
-                    return Pushed::Refused(format!("message {} is a reveal with no commitment", taken.id()));
+                let Some((c, index)) = aseity::reveal_of(&taken.second) else {
+                    return Pushed::Refused(format!("message {} is a reveal that names no commitment and entry", taken.id()));
                 };
-                brought = ledger.standard.escrow.find(&c).and_then(|i| ledger.standard.escrow.entries[i as usize]).map(|e| e.2);
-                match ledger.reveal(&c, &taken.first) {
+                brought = ledger.standard.escrow.holds(index, &c).then(|| ledger.standard.escrow.entries[index as usize].unwrap().2);
+                match ledger.reveal(&c, index, &taken.first) {
                     Some(outcome) => Some(outcome),
                     None => {
                         return Pushed::Refused(format!(
-                            "message {} reveals a commitment the escrow holds no entry of, or another message than its own",
+                            "message {} names an entry the escrow does not hold open under its commitment, or reveals another message than its own",
                             taken.id()
                         ));
                     }
@@ -507,9 +508,8 @@ impl Follow for ShieldedMachine {
     fn push(&mut self, taken: &Taken) -> Pushed {
         let ledger = &mut self.ledger;
         let (published, outcome) = if taken.source == Source::Reveal {
-            let c = <Word>::try_from(taken.second.as_slice()).ok();
-            match (c, shielded::Published::from_message(&taken.first)) {
-                (Some(c), Some(p)) if ledger.open(&c, &p, &mut aseity::Hints::default()).is_ok() => (Some(p), None),
+            match (aseity::reveal_of(&taken.second), shielded::Published::from_message(&taken.first)) {
+                (Some((c, index)), Some(p)) if ledger.open(&c, index, &p, &mut aseity::Hints::default()).is_ok() => (Some(p), None),
                 _ => return Pushed::Refused(format!("message {} reveals a transaction no leaf consumes", taken.id())),
             }
         } else if taken.source == Source::Witnessed {
@@ -562,11 +562,10 @@ impl Follow for ShieldedMachine {
     fn consumes(&self, taken: &Taken) -> bool {
         match taken.source {
             Source::Witnessed => shielded::Published::from_message(&taken.first).is_some_and(|p| self.ledger.check(&p).is_ok()),
-            // A reveal claims the escrow's entry under its commitment, and its transaction must apply.
+            // A reveal claims the escrow's entry it names, open under its commitment, and its transaction must apply.
             Source::Reveal => {
-                let c = <Word>::try_from(taken.second.as_slice()).ok();
-                match (c, shielded::Published::from_message(&taken.first)) {
-                    (Some(c), Some(p)) => self.ledger.clone().open(&c, &p, &mut aseity::Hints::default()).is_ok(),
+                match (aseity::reveal_of(&taken.second), shielded::Published::from_message(&taken.first)) {
+                    (Some((c, index)), Some(p)) => self.ledger.clone().open(&c, index, &p, &mut aseity::Hints::default()).is_ok(),
                     _ => false,
                 }
             }

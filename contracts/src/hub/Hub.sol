@@ -706,13 +706,14 @@ contract Hub {
       queued one beyond the queue, `BadEntry` on an entry of no kind or with
       bytes its kind has none of, and `TooLong` on a stream too long. A whole
       entry commits to `H(flat(first), flat(second))` and a witnessed one to
-      `H(flat(first), WITNESSED)`. A reveal opens the commitment `c` a
-      private message posted through the vault, its first stream public and
-      its second `c` (32 bytes), and commits to `H(flat(first), H(c,
-      REVEALED))`: only the run that opens `c` takes it, straight after the
-      queued message that holds `c`. None is ever a queued message's
-      commitment (`post`): its left half hashes 64 bytes where `flat` hashes
-      at least 304, and its right half is no tag. So a whole copy of a queued
+      `H(flat(first), WITNESSED)`. A reveal opens the commitment `c` of a
+      private message posted through the vault and claims the escrow's entry
+      `n` its wei waits in: its first stream is public and its second is `c`
+      then `n` as a uint256 (64 bytes), and it commits to `H(flat(first),
+      H(H(c, REVEALED), n))`. Only a leaf whose escrow holds entry `n` open
+      under `c` takes it. None is ever a queued message's commitment
+      (`post`): its left half hashes 64 bytes where `flat` hashes at least
+      304, and its right half is no tag. So a whole copy of a queued
       message's bytes is a message of no origin and no value.
 
     @return _reached The accumulator the run reaches.
@@ -766,12 +767,15 @@ contract Hub {
         _commitment = Codec.hash(Codec.flat(_entry.first), Codec.WITNESSED);
         _batched = true;
       } else if (_entry.kind == REVEAL) {
-        if (_entry.second.length != 32) {
+        if (_entry.second.length != 64) {
           revert BadEntry();
         }
         _commitment = Codec.hash(
           Codec.flat(_entry.first),
-          Codec.hash(bytes32(_entry.second), Codec.REVEALED)
+          Codec.hash(
+            Codec.hash(bytes32(_entry.second[0:32]), Codec.REVEALED),
+            bytes32(_entry.second[32:64])
+          )
         );
         _batched = true;
       } else {

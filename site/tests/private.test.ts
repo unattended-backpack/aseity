@@ -29,6 +29,14 @@ test('a reveal claims the entry its commitment put in the escrow, wherever it co
   const run = [entry(0, 'queued', 0, 32, { escrow: { did: 'escrowed', index: 0, c } })];
   assert.equal(entryOf(run, c), 0);
   assert.equal(entryOf([...run, entry(1, 'reveal', 64, 32, { escrow: { did: 'claimed', index: 0 } })], c), null);
+  // A copy of `c` posted first with 1 wei is passed over by the entry of the poster's 9.
+  const copied = [
+    entry(0, 'queued', 0, 32, { value: '1', escrow: { did: 'escrowed', index: 0, c } }),
+    entry(1, 'queued', 0, 32, { value: '9', escrow: { did: 'escrowed', index: 1, c } }),
+  ];
+  assert.equal(entryOf(copied, c), 0);
+  assert.equal(entryOf(copied, c, '9'), 1);
+  assert.equal(entryOf(copied, c, '5'), null);
 });
 
 test('a cancel pays its entry back, and one of no open entry of its poster changes nothing', () => {
@@ -50,14 +58,16 @@ test('a commitment is 0x and 64 hex digits', () => {
   assert.equal(word('ab'.repeat(32)), null);
 });
 
-test("the CLI's reveal, pasted whole or as its two fields", () => {
-  const printed = JSON.stringify({ first: '0x0102', node: '0xaabb', before: '0x00', opens: true });
-  assert.deepEqual(cliReveal(printed), { first: '0x0102', node: '0xaabb' });
-  assert.deepEqual(cliReveal('0x0102\n0xaabb'), { first: '0x0102', node: '0xaabb' });
-  assert.deepEqual(cliReveal('0x, 0xaabb'), { first: '0x', node: '0xaabb' });
-  assert.throws(() => cliReveal('{"first":"0x01"}'));
+test("the CLI's reveal, pasted whole or as its three fields", () => {
+  const printed = JSON.stringify({ first: '0x0102', node: '0xaabb', before: '0x00', opens: '0x' + 'cc'.repeat(32), entry: 3 });
+  assert.deepEqual(cliReveal(printed), { first: '0x0102', node: '0xaabb', entry: 3 });
+  assert.deepEqual(cliReveal('0x0102\n0xaabb\n3'), { first: '0x0102', node: '0xaabb', entry: 3 });
+  assert.deepEqual(cliReveal('0x, 0xaabb, 0'), { first: '0x', node: '0xaabb', entry: 0 });
+  assert.throws(() => cliReveal('{"first":"0x01","node":"0xaabb"}'), 'a reveal names its entry');
+  assert.throws(() => cliReveal('0x0102 0xaabb'));
   assert.throws(() => cliReveal('0x0102 0xaabb 0xcc'));
-  assert.throws(() => cliReveal('0x012 0xaabb'));
+  assert.throws(() => cliReveal('0x0102 0xaabb 3 4'));
+  assert.throws(() => cliReveal('0x012 0xaabb 3'));
 });
 
 test('coins and shielded say a private commitment as what it is, and what came of its wei', () => {

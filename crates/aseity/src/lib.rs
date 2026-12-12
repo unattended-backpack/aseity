@@ -135,9 +135,9 @@ pub enum Entry {
     Whole,
     /// Staged with its first stream only: the second is the prover's.
     Witnessed,
-    /// A private run's public stream, opening the commitment `c` the queued message before it holds: staged with its
-    /// first stream and `c`.
-    Reveal { c: Word },
+    /// A private run's public stream, opening the commitment `c` and claiming the escrow's entry `index`, which
+    /// holds it: carried with its first stream, and `c` and the index as its second ([`reveal_stream`]).
+    Reveal { c: Word, index: u64 },
 }
 
 impl Entry {
@@ -158,7 +158,7 @@ impl Entry {
             Entry::Queued { origin, value } => h(&h(first, second), &h(origin, value)),
             Entry::Whole => h(first, second),
             Entry::Witnessed => h(first, &WITNESSED),
-            Entry::Reveal { c } => h(first, &h(c, &REVEALED)),
+            Entry::Reveal { c, index } => h(first, &h(&h(c, &REVEALED), &index_word(*index))),
         }
     }
 }
@@ -368,6 +368,30 @@ pub const TAG_CANCEL: u64 = u64::from_le_bytes(*b"pcs/cncl");
 /// A cancel's first stream.
 pub const CANCEL: &[u8] = b"pcs/cncl";
 
+/// An entry's number as a uint256 word, as a cancel and a reveal name it.
+pub fn index_word(index: u64) -> Word {
+    let mut w = ZERO;
+    w[24..].copy_from_slice(&index.to_be_bytes());
+    w
+}
+
+/// The number a uint256 word names, if it is below `2^32`, as `as_slot` reads it.
+pub fn word_index(w: &Word) -> Option<u64> {
+    w[..28].iter().all(|b| *b == 0).then(|| u64::from(u32::from_be_bytes(w[28..].try_into().unwrap())))
+}
+
+/// A reveal's second stream: the commitment `c` it opens, then the number of the escrow's entry it claims.
+pub fn reveal_stream(c: &Word, index: u64) -> Vec<u8> {
+    [c.as_slice(), &index_word(index)].concat()
+}
+
+/// The commitment and the entry a reveal's second stream names; `None` if it is not 64 bytes, or names a number
+/// past `2^32`, which no entry has.
+pub fn reveal_of(second: &[u8]) -> Option<(Word, u64)> {
+    let (c, w): (Word, Word) = (second.get(..32)?.try_into().ok()?, second.get(32..)?.try_into().ok()?);
+    Some((c, word_index(&w)?))
+}
+
 /// The escrow's leaf of an entry: `H(H(s, origin), value)`, `s` the commitment's second digest.
 pub fn escrow_leaf(second: &Word, origin: &Word, value: &Word) -> Word {
     h(&h(second, origin), value)
@@ -400,10 +424,18 @@ impl Escrow {
         self.leaves.get(index as usize).copied().unwrap_or(ZERO)
     }
 
-    /// The first open entry under the private commitment `c`: what a reveal of `c` claims.
-    pub fn find(&self, c: &Word) -> Option<u64> {
+    /// Whether entry `index` is open and under the private commitment `c`: what a reveal of `c` naming it claims.
+    pub fn holds(&self, index: u64, c: &Word) -> bool {
         let second = flat(c);
-        self.entries.iter().position(|e| e.is_some_and(|(s, _, _)| s == second)).map(|i| i as u64)
+        self.entries.get(index as usize).is_some_and(|e| e.is_some_and(|(s, _, _)| s == second))
+    }
+
+    /// The open entries under the private commitment `c`: each one's index, account and wei, lowest first. A
+    /// client's lookup, to name its own entry in a reveal or a cancel: anyone may post a commitment of a `c` they
+    /// saw, and the standard claims only the entry a reveal names.
+    pub fn under(&self, c: &Word) -> Vec<(u64, Word, Word)> {
+        let second = flat(c);
+        self.open().filter(|(_, s, _, _)| *s == second).map(|(i, _, o, v)| (i, o, v)).collect()
     }
 
     /// The open entries: each one's index, private commitment digest, account and wei.
@@ -424,7 +456,8 @@ pub enum Wei {
     Kind(bool),
     /// A commitment, put in the escrow at this index (`None` if the escrow was full, and the wei paid back).
     Committed(Option<u64>),
-    /// A cancel of this entry number, and whether it cleared an entry of the poster's.
+    /// A cancel of this entry number, and whether it cleared an entry of the poster's: `None` if its second stream
+    /// names no number below `2^32`, or is no 32-byte word at all.
     Cancelled(Option<u64>, bool),
 }
 
@@ -455,6 +488,30 @@ impl Hints {
                 self.push(&name, cells);
             }
         }
+    }
+}
+
+/// What `as_stream_word` reads of a stream: its chunks as `g^n`, its length and its chunks' cells.
+fn stream_hints(hints: &mut Hints, stream: &[u8]) {
+    let count = stream.len().div_ceil(CHUNK);
+    let mut length = ZERO;
+    length[..8].copy_from_slice(&(stream.len() as u64).to_le_bytes());
+    hints.push("as_chunks", vec![gpow(count as u64)]);
+    hints.push("as_length", vec![cells(&length)[0]]);
+    let mut padded = stream.to_vec();
+    padded.resize(count * CHUNK, 0);
+    for chunk in padded.chunks(CHUNK) {
+        let mut cs = Vec::new();
+        for half in chunk.chunks(32) {
+            let mut w = ZERO;
+            w[..half.len()].copy_from_slice(half);
+            let [a, b] = cells(&w);
+            cs.push(a);
+            if half.len() > 16 {
+                cs.push(b);
+            }
+        }
+        hints.push("as_block", cs);
     }
 }
 
@@ -517,7 +574,8 @@ impl Ledger {
 
     /// The wei of a message the kind took, as `as_wei` decides it: a queued commitment (its first stream empty) goes
     /// into the escrow, a queued cancel (its first stream [`CANCEL`], its second the 32-byte number of an entry)
-    /// cancels, and any other is paid back to its account if `want`, the kind's rule. `second_stream` is the
+    /// cancels, a cancel of any other second stream pays back its own wei, and any other message is paid back to
+    /// its account if `want`, the kind's rule. `second_stream` is the
     /// message's second stream, which a cancel names its entry in.
     pub fn wei(&mut self, first: &Word, second: &Word, second_stream: &[u8], taken: &Taken, want: bool, hints: &mut Hints) -> Wei {
         if taken.entry == 0 && *first == flat(b"") {
@@ -532,9 +590,8 @@ impl Ledger {
             return Wei::Committed(Some(index));
         }
         if taken.entry == 0 && *first == flat(CANCEL) {
-            let w: Word = second_stream.try_into().expect("the vault posts a cancel with a 32-byte number");
-            hints.push("as_eword", cells(&w).to_vec());
-            let index = w[..28].iter().all(|b| *b == 0).then(|| u64::from(u32::from_be_bytes(w[28..].try_into().unwrap())));
+            stream_hints(hints, second_stream);
+            let index = <Word>::try_from(second_stream).ok().and_then(|w| word_index(&w));
             let mut cleared = false;
             let (mut amount, mut pay) = (taken.value, taken.paid);
             if let Some(i) = index {
@@ -558,15 +615,17 @@ impl Ledger {
         Wei::Kind(self.exit(want, &taken.origin, &taken.value, hints))
     }
 
-    /// Take the reveal of the private commitment `c`, its public stream of digest `first`, and claim the first open
-    /// escrow entry under `c` (`as_reveal`). The entry's account and wei, which the purse already holds, for the
-    /// kind's rule; `None`, and nothing taken, if the escrow holds no entry under `c`.
-    pub fn reveal(&mut self, first: &Word, c: &Word, hints: &mut Hints) -> Option<(Word, Word)> {
-        let index = self.escrow.find(c)?;
-        let entry = Entry::Reveal { c: *c };
+    /// Take the reveal of the private commitment `c`, its public stream of digest `first`, and claim the escrow's
+    /// entry `index` it names (`as_reveal`). The entry's account and wei, which the purse already holds, for the
+    /// kind's rule; `None`, and nothing taken, if that entry is not open under `c`.
+    pub fn reveal(&mut self, first: &Word, c: &Word, index: u64, hints: &mut Hints) -> Option<(Word, Word)> {
+        if !self.escrow.holds(index, c) {
+            return None;
+        }
+        let entry = Entry::Reveal { c: *c, index };
+        hints.push("as_eindex", cells(&index_word(index)).to_vec());
         self.take_committed(&entry, &entry.commitment(first, &ZERO), hints);
         let (_, origin, value) = self.escrow.entries[index as usize].unwrap();
-        hints.push("as_eslot", vec![gpow(index)]);
         hints.push("as_efrom", [cells(&origin), cells(&value)].concat());
         hints.push("as_epath", self.escrow.path(index).iter().flat_map(cells).collect());
         self.escrow.clear(index);
@@ -618,10 +677,10 @@ impl Ledger {
 
 #[cfg(test)]
 mod tests {
-    /// Two commitments of one `c` are two entries: a reveal claims the lower, the next reveal the other, and a third
-    /// finds none. A cancel of one leaves the other for a reveal.
+    /// Two commitments of one `c` are two entries: a reveal claims the one it names, and only while it is open
+    /// under `c`. Bob's copy of Alice's `c` takes no reveal of hers. A cancel of one leaves the other for its reveal.
     #[test]
-    fn a_reveal_claims_the_lowest_open_entry_of_its_commitment() {
+    fn a_reveal_claims_the_entry_it_names() {
         use super::*;
         let (alice, bob) = (address(&[0xa1; 20]), address(&[0xb0; 20]));
         let c = [0xcc; 32];
@@ -632,23 +691,49 @@ mod tests {
             ledger.wei(&first, &second, &c, &taken, true, &mut Hints::default())
         };
         let mut ledger = Ledger::default();
-        assert_eq!(commit(&mut ledger, alice, 3), Wei::Committed(Some(0)));
-        assert_eq!(commit(&mut ledger, bob, 5), Wei::Committed(Some(1)));
-        let mut twice = ledger.clone();
+        assert_eq!(commit(&mut ledger, bob, 1), Wei::Committed(Some(0)));
+        assert_eq!(commit(&mut ledger, alice, 3), Wei::Committed(Some(1)));
+        assert_eq!(ledger.escrow.under(&c), vec![(0, bob, number(1)), (1, alice, number(3))]);
         let reveal = flat(b"the reveal");
-        assert_eq!(twice.reveal(&reveal, &c, &mut Hints::default()), Some((alice, number(3))));
-        assert_eq!(twice.reveal(&reveal, &c, &mut Hints::default()), Some((bob, number(5))));
-        assert_eq!(twice.reveal(&reveal, &c, &mut Hints::default()), None);
-        // Alice cancels entry 0: the next reveal of `c` claims Bob's.
-        let mut index = [0u8; 32];
-        index[31] = 0;
-        let cancel = Entry::Queued { origin: alice, value: ZERO };
+        let mut twice = ledger.clone();
+        assert_eq!(twice.reveal(&reveal, &c, 1, &mut Hints::default()), Some((alice, number(3))));
+        assert_eq!(twice.reveal(&reveal, &c, 1, &mut Hints::default()), None, "a claimed entry is claimed once");
+        assert_eq!(twice.reveal(&reveal, &[0xdd; 32], 0, &mut Hints::default()), None, "entry 0 is under another c");
+        assert_eq!(twice.reveal(&reveal, &c, 2, &mut Hints::default()), None, "no entry 2");
+        // The two reveals of one stream naming two entries are two commitments in the inbox.
+        assert_ne!(Entry::Reveal { c, index: 0 }.commitment(&reveal, &ZERO), Entry::Reveal { c, index: 1 }.commitment(&reveal, &ZERO));
+        // Bob cancels entry 0, his: Alice's reveal still claims hers.
+        let index = index_word(0);
+        let cancel = Entry::Queued { origin: bob, value: ZERO };
         let (first, second) = (flat(CANCEL), flat(&index));
         let taken = ledger.take(&cancel, &first, &second, &mut Hints::default());
         assert_eq!(ledger.wei(&first, &second, &index, &taken, true, &mut Hints::default()), Wei::Cancelled(Some(0), true));
-        assert_eq!(ledger.outbox.owed, vec![(alice, number(3))]);
-        assert_eq!(ledger.reveal(&reveal, &c, &mut Hints::default()), Some((bob, number(5))));
-        assert_eq!(ledger.held, number(5), "Alice's wei went out by her cancel; Bob's stays held, for the kind's rule");
+        assert_eq!(ledger.outbox.owed, vec![(bob, number(1))]);
+        assert_eq!(ledger.reveal(&reveal, &c, 1, &mut Hints::default()), Some((alice, number(3))));
+        assert_eq!(ledger.held, number(3), "Bob's wei went out by his cancel; Alice's stays held, for the kind's rule");
+    }
+
+    /// A cancel whose second stream is no 32-byte word pays back its own wei and leaves the escrow: the bytes on the
+    /// chain decide, whoever posted them.
+    #[test]
+    fn a_cancel_of_any_other_length_pays_back_its_wei() {
+        use super::*;
+        let alice = address(&[0xa1; 20]);
+        let c = [0xcc; 32];
+        let mut ledger = Ledger::default();
+        let entry = Entry::Queued { origin: alice, value: number(3) };
+        let taken = ledger.take(&entry, &flat(b""), &flat(&c), &mut Hints::default());
+        ledger.wei(&flat(b""), &flat(&c), &c, &taken, true, &mut Hints::default());
+        for stream in [vec![], vec![0u8; 5], vec![0u8; 31], vec![0u8; 33], vec![0u8; 64], vec![7u8; 32_767]] {
+            let cancel = Entry::Queued { origin: alice, value: number(2) };
+            let (first, second) = (flat(CANCEL), flat(&stream));
+            let taken = ledger.take(&cancel, &first, &second, &mut Hints::default());
+            let mut hints = Hints::default();
+            assert_eq!(ledger.wei(&first, &second, &stream, &taken, true, &mut hints), Wei::Cancelled(None, false), "{} bytes", stream.len());
+        }
+        assert_eq!(ledger.escrow.under(&c), vec![(0, alice, number(3))], "the entry stays open");
+        assert_eq!(ledger.outbox.owed.len(), 6);
+        assert!(ledger.outbox.owed.iter().all(|(o, v)| *o == alice && *v == number(2)));
     }
 
     use super::*;

@@ -505,15 +505,15 @@ impl Ledger {
         }
     }
 
-    /// Consume the reveal `first` of the private commitment `c`: it claims the escrow's entry under `c`, and the
-    /// entry's wei is what the reveal holds. A coins machine keeps no secret in its private run: its commitment is
+    /// Consume the reveal `first` of the private commitment `c`: it claims the escrow's entry `index`, which must be
+    /// open under `c`, and the entry's wei is what the reveal holds. A coins machine keeps no secret in its private run: its commitment is
     /// [`hollow_commitment`], which anyone holding the reveal checks, with no proof. `None`, and nothing done, if `c`
-    /// is not the reveal's or the escrow holds no entry under it: then no leaf consumes the reveal.
-    pub fn reveal(&mut self, c: &Word, first: &[u8]) -> Option<Outcome> {
+    /// is not the reveal's or entry `index` is not open under it: then no leaf consumes the reveal.
+    pub fn reveal(&mut self, c: &Word, index: u64, first: &[u8]) -> Option<Outcome> {
         if *c != hollow_commitment(first) {
             return None;
         }
-        let (origin, value) = self.standard.reveal(&flat(first), c, &mut Hints::default())?;
+        let (origin, value) = self.standard.reveal(&flat(first), c, index, &mut Hints::default())?;
         if value == ZERO {
             return Some(Outcome::Nothing(Why::Unpaid));
         }

@@ -40,7 +40,8 @@ fn run(from: &Ledger, messages: &[Message]) -> (Ledger, Ends, Witness, Vec<bool>
         let reveal = matches!(message.entry, Entry::Reveal { .. });
         hints.push("stub_reveal", vec![verifier::E::new(u64::from(reveal), 0)]);
         if reveal {
-            ledger.reveal(&message.first, &message.second, &mut hints).expect("the escrow holds the entry");
+            let Entry::Reveal { c, index } = message.entry else { unreachable!() };
+            ledger.reveal(&message.first, &c, index, &mut hints).expect("the escrow holds the entry");
         } else {
             let taken = ledger.take(&message.entry, &message.first, &message.second, &mut hints);
             if taken.entry == 0 && (message.first == flat(b"") || message.first == flat(CANCEL)) {
@@ -120,25 +121,30 @@ fn the_escrow_takes_commitments_and_pays_reveals_and_cancels() {
     let (c, d, e) = ([0xc1; 32], [0xd1; 32], [0xe1; 32]);
     let commit = |origin: Word, value: u128, c: &Word| message(Entry::Queued { origin, value: number(value) }, flat(b""), flat(c), None);
     let messages = vec![
-        // Three commitments: Alice's 10 wei, Bob's 5, Eve's 3.
+        // Eve copies Alice's `c` with 1 wei before Alice's commitment lands; then Alice's 10 wei, Bob's 5, Eve's 3.
+        commit(eve, 1, &c),
         commit(alice, 10, &c),
         commit(bob, 5, &d),
         commit(eve, 3, &e),
-        // Alice's reveal, staged later: it claims her entry, and the kind's rule pays the 10 back.
-        message(Entry::Reveal { c }, [7; 32], c, Some((alice, number(10)))),
+        // Alice's reveal, staged later, names her entry: it claims it, and the kind's rule pays the 10 back.
+        message(Entry::Reveal { c, index: 1 }, [7; 32], c, Some((alice, number(10)))),
         // Bob cancels his entry, holding 2 wei: 7 go back.
-        cancel(bob, 2, 1),
+        cancel(bob, 2, 2),
         // Alice cancels her entry, already claimed, and Eve's, not hers, and an entry past 2^32: each is nothing.
-        cancel(alice, 0, 0),
-        cancel(alice, 0, 2),
+        cancel(alice, 0, 1),
+        cancel(alice, 0, 3),
         cancel(alice, 0, 1 << 40),
+        // A cancel whose second stream is no 32-byte word, which no vault posts, holding 4 wei: they go back.
+        garbled(alice, 4, &[0x55; 5]),
+        garbled(alice, 0, &[]),
+        garbled(alice, 0, &[0x66; 600]),
     ];
     let (ledger, ends, witness, _) = run(&Ledger::default(), &messages);
-    assert_eq!(ledger.escrow.count(), 3);
+    assert_eq!(ledger.escrow.count(), 4);
     let open: Vec<_> = ledger.escrow.open().map(|(i, _, o, v)| (i, o, v)).collect();
-    assert_eq!(open, [(2, eve, number(3))], "only Eve's entry is open");
-    assert_eq!(ledger.outbox.owed, [(alice, number(10)), (bob, number(7))]);
-    assert_eq!(ledger.held, number(3));
+    assert_eq!(open, [(0, eve, number(1)), (3, eve, number(3))], "only Eve's entries are open: her copy of c took nothing");
+    assert_eq!(ledger.outbox.owed, [(alice, number(10)), (bob, number(7)), (alice, number(4))]);
+    assert_eq!(ledger.held, number(4));
     let (proof, stats) = KIND.prove_leaf::<StableProver>(&DOMAIN, ends, witness.clone(), 1).expect("the leaf proves");
     println!("escrow stand-in: {} messages, {} cycles", messages.len(), stats.cycles);
     assert!(proof.verify(&KIND));
@@ -148,7 +154,25 @@ fn the_escrow_takes_commitments_and_pays_reveals_and_cancels() {
     let leaves = lying.iter_mut().find(|(name, _)| name == "as_eleaf").expect("the cancels name leaves");
     leaves.1[0] = cells(&[0; 32]).to_vec();
     assert!(KIND.leaf_refusal::<StableProver>(&DOMAIN, ends, lying).is_some(), "the root binds the leaf");
-    // A reveal of a claimed entry finds none.
+    // A prover that says Alice's reveal names Eve's copy, entry 0 under the same `c`, folds another commitment
+    // into the inbox than the run's: refused.
+    let mut swapped = witness.clone();
+    let named = swapped.iter_mut().find(|(name, _)| name == "as_eindex").expect("the reveal names its entry");
+    named.1[0] = cells(&aseity::index_word(0)).to_vec();
+    assert!(KIND.leaf_refusal::<StableProver>(&DOMAIN, ends, swapped).is_some(), "the inbox binds the entry a reveal names");
+    // A prover that calls the five-byte cancel a 32-byte one has no bytes whose digest is the inbox's: refused.
+    let mut short = witness.clone();
+    let lengths = short.iter_mut().find(|(name, _)| name == "as_length").expect("the cancels are read whole");
+    let k = lengths.1.len() - 3;
+    lengths.1[k] = vec![verifier::E::new(32, 0)];
+    assert!(KIND.leaf_refusal::<StableProver>(&DOMAIN, ends, short).is_some(), "the digest binds the length");
+    // A reveal of a claimed entry finds none, and nor does one naming an entry under another commitment.
     let mut again = ledger.clone();
-    assert!(again.reveal(&[7; 32], &c, &mut Hints::default()).is_none());
+    assert!(again.reveal(&[7; 32], &c, 1, &mut Hints::default()).is_none());
+    assert!(again.reveal(&[7; 32], &c, 3, &mut Hints::default()).is_none());
+}
+
+/// A cancel whose second stream is `stream`, from `origin`, holding `value` wei.
+fn garbled(origin: Word, value: u128, stream: &[u8]) -> Message {
+    Message { entry: Entry::Queued { origin, value: number(value) }, first: flat(CANCEL), second: flat(stream), stream: stream.to_vec(), ask: None }
 }

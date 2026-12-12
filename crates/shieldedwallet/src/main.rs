@@ -196,11 +196,12 @@ fn rebuild() -> Machine {
         let transaction = &entry["transaction"];
         if entry["source"] == "reveal" {
             let Ok(c) = word(&entry["reveals"]) else { fail(format!("message {} reveals no commitment", entry["index"])) };
+            let Some(index) = entry["claims"].as_u64() else { fail(format!("message {} names no entry", entry["index"])) };
             let published =
                 published_of(transaction).unwrap_or_else(|e| fail(format!("message {}: {e}", entry["index"])));
             let slot = ledger.count as u32;
             ledger
-                .open(&c, &published, &mut aseity::Hints::default())
+                .open(&c, index, &published, &mut aseity::Hints::default())
                 .unwrap_or_else(|why| fail(format!("message {} of the run does not apply: {why:?}", entry["index"])));
             transactions.push(Made { published, slot });
         } else if transaction.is_null() {
@@ -740,30 +741,37 @@ fn private(name: &str, to: &str, amount: u128) {
 }
 
 /// The calldata that cancels each of the wallet's private payments the escrow holds, by its entry's index: posted from
-/// the account that posted the commitment, it pays the wei back to that account. The wallet keeps the payment until
-/// it is revealed, so a cancel never sent loses nothing.
+/// the account that posted the commitment, it pays the wei back to that account. Anyone may post a commitment of a
+/// `c` they saw, so every open entry under the payment's `c` is listed with its account. The wallet keeps the payment
+/// until it is revealed, so a cancel never sent loses nothing.
 fn cancel(name: &str) {
     let wallet = Wallet::load(name);
     let machine = rebuild();
     for item in &wallet.private {
         let c = word(&item["c"]).unwrap_or_else(|e| fail(e));
         let what = item["what"].as_str().unwrap_or_default().to_string();
-        let Some(index) = machine.ledger.standard.escrow.find(&c) else {
+        let under = machine.ledger.standard.escrow.under(&c);
+        if under.is_empty() {
             println!("{what}: the escrow holds no entry under its commitment; nothing to cancel yet");
-            continue;
-        };
-        let mut calldata = keccak256::hash(b"cancel(uint256)")[..4].to_vec();
-        let mut word = [0u8; 32];
-        word[24..].copy_from_slice(&index.to_be_bytes());
-        calldata.extend(word);
-        println!("{what}: entry {index} of the escrow; from the account that posted it, call the vault with:");
-        println!("0x{}", hex(&calldata));
+        }
+        for (index, origin, value) in under {
+            let mut calldata = keccak256::hash(b"cancel(uint256)")[..4].to_vec();
+            calldata.extend(aseity::index_word(index));
+            println!(
+                "{what}: entry {index} of the escrow, {} wei from 0x{}; from that account, call the vault with:",
+                shielded::note_value(&value).map_or_else(|| format!("0x{}", hex(&value)), |v| v.to_string()),
+                hex(&origin[12..])
+            );
+            println!("0x{}", hex(&calldata));
+        }
     }
 }
 
 /// Reveal the wallet's private payments whose commitment the escrow holds: the leaf that claims the entry and applies
 /// the transaction is proven here, at the run's tip, lifted beside the transaction's proof, and brought to the
-/// operators as one node. The run may move on before an operator takes it; then it is proven again.
+/// operators as one node. The reveal names the first open entry under its commitment that holds the wei the payment
+/// brings in, so another account's commitment of the same `c` with other wei is passed over. The run may move on
+/// before an operator takes it; then it is proven again.
 fn reveal(name: &str) {
     let mut wallet = Wallet::load(name);
     let machine = rebuild();
@@ -772,16 +780,17 @@ fn reveal(name: &str) {
         let c = word(&item["c"]).unwrap_or_else(|e| fail(e));
         let deposit: u128 = item["deposit"].as_str().unwrap_or("0").parse().unwrap_or_else(|_| fail("a deposit is wei"));
         let what = item["what"].as_str().unwrap_or_default().to_string();
-        let Some(value) = machine.ledger.escrowed(&c) else {
+        let under = machine.ledger.standard.escrow.under(&c);
+        if under.is_empty() {
             println!("{what}: the escrow holds no entry under its commitment; post it, or reveal once the run takes it");
             left.push(item);
             continue;
-        };
-        if shielded::note_value(&value) != Some(deposit) {
-            println!("{what}: its commitment holds other wei than the {deposit} the payment brings in: cancel it");
+        }
+        let Some(&(index, _, _)) = under.iter().find(|(_, _, value)| shielded::note_value(value) == Some(deposit)) else {
+            println!("{what}: no entry under its commitment holds the {deposit} wei the payment brings in: cancel it");
             left.push(item);
             continue;
-        }
+        };
         let first = unhex(item["first"].as_str().unwrap_or_default()).unwrap_or_else(|e| fail(e));
         let published = Published::from_message(&first).unwrap_or_else(|| fail("a kept payment is no transaction"));
         let proof = hub::ClaimProof {
@@ -790,7 +799,7 @@ fn reveal(name: &str) {
             proof: unhex(item["proof"].as_str().unwrap_or_default()).unwrap_or_else(|e| fail(e)),
         };
         let tx = shieldedapp::TxProof { domain: machine.domain, published, proof, opens: Some((c, deposit)) };
-        let message = shieldedapp::Message::Revealed { c, published };
+        let message = shieldedapp::Message::Revealed { c, index, published };
         let at = Instant::now();
         let (leaf, _) = shieldedapp::prove_leaf(&machine.ledger, &message, &machine.domain)
             .unwrap_or_else(|why| fail(format!("{what}: the reveal does not apply at the tip: {why:?}")));
@@ -800,7 +809,7 @@ fn reveal(name: &str) {
         println!("{what}: the leaf proven and lifted here in {:.2} s, a node of {} KB", at.elapsed().as_secs_f64(), bytes.len() / 1000);
         let took = hand_over_body(json!({
             "machine": machine.index, "first": hex(&first), "second": "", "witnessed": false,
-            "reveal": hex(&c), "node": hex(&bytes),
+            "reveal": hex(&c), "entry": index, "node": hex(&bytes),
         }));
         if took.is_empty() {
             println!("{what}: no operator took the reveal");

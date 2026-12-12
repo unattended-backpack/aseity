@@ -366,7 +366,7 @@ const text = (s) => new TextEncoder().encode(s);
   let revealed;
   for (let tries = 0; tries < 60; tries++) {
     const mark = frames.length;
-    say({ type: "submit", machine: bf, first: opened.first, second: "0x", witnessed: false, node: opened.node, reveal: commit.c });
+    say({ type: "submit", machine: bf, first: opened.first, second: "0x", witnessed: false, node: opened.node, reveal: commit.c, entry: opened.entry });
     revealed = await next("an answer to submit", (f) => frames.indexOf(f) >= mark && (f.type === "submitted" || (f.type === "error" && f.about === "submit")), 60);
     if (revealed.type === "submitted" || !/commitment/.test(revealed.message)) break;
     await sleep(1000);
@@ -410,10 +410,13 @@ const text = (s) => new TextEncoder().encode(s);
   const bodyHex = "0x" + Buffer.from(body).toString("hex");
   const hollow = require("child_process").execFileSync(hubsettle, ["hollow-commit", bodyHex]).toString().trim();
   await post(cs, new Uint8Array(0), Buffer.from(hollow.slice(2), "hex"), "0x6");
+  // The reveal names the escrow's entry its commitment went into: the open one holding its 6 wei, once read.
   let coinsShown;
   for (let tries = 0; tries < 60; tries++) {
+    const mine = ((await (await fetch(base + "/api/state")).json()).hub.machines[cs].escrow || []).find((e) => e.value === "6");
+    if (!mine) { await sleep(1000); continue; }
     const mark = frames.length;
-    say({ type: "submit", machine: cs, first: bodyHex, second: "0x", witnessed: false, reveal: hollow });
+    say({ type: "submit", machine: cs, first: bodyHex, second: "0x", witnessed: false, reveal: hollow, entry: mine.index });
     coinsShown = await next("an answer to submit", (f) => frames.indexOf(f) >= mark && (f.type === "submitted" || (f.type === "error" && f.about === "submit")), 60);
     if (coinsShown.type === "submitted" || !/commitment/.test(coinsShown.message)) break;
     await sleep(1000);

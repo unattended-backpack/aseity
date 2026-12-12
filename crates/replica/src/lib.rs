@@ -219,11 +219,13 @@ impl Taken {
         Self { source, entry, first: first.to_vec(), second: second.to_vec(), commitment, at: At::default(), from: None }
     }
 
-    /// A reveal: a private run's public stream `first`, opening the commitment `c`.
-    pub fn revealed(first: &[u8], c: &Word) -> Self {
-        let entry = Entry::Reveal { c: *c };
+    /// A reveal: a private run's public stream `first`, opening the commitment `c` and claiming the escrow's entry
+    /// `index`. Its second stream names both ([`aseity::reveal_stream`]).
+    pub fn revealed(first: &[u8], c: &Word, index: u64) -> Self {
+        let entry = Entry::Reveal { c: *c, index };
         let commitment = entry.commitment(&aseity::flat(first), &aseity::ZERO);
-        Self { source: Source::Reveal, entry, first: first.to_vec(), second: c.to_vec(), commitment, at: At::default(), from: None }
+        let second = aseity::reveal_stream(c, index);
+        Self { source: Source::Reveal, entry, first: first.to_vec(), second, commitment, at: At::default(), from: None }
     }
 
     /// The same, brought proven from configuration `from`.
@@ -1105,11 +1107,11 @@ impl Replica {
                         }
                     }
                     run::Kind::Reveal => {
-                        let Ok(c) = <[u8; 32]>::try_from(entry.second.as_slice()) else {
+                        let Some((c, index)) = aseity::reveal_of(&entry.second) else {
                             found = false;
                             break;
                         };
-                        let mut taken = Taken::revealed(&entry.first, &c);
+                        let mut taken = Taken::revealed(&entry.first, &c, index);
                         taken.at = piece.logged.clone();
                         taken
                     }
@@ -1264,8 +1266,9 @@ impl Replica {
         json!({
             "id": taken.id(), "queued": taken.source.queued(), "source": taken.source.kind().name(),
             "at": taken.at.json(), "commitment": hex(&taken.commitment), "origin": origin, "value": value,
-            // A reveal names the commitment `c` whose escrowed entry it claims.
-            "reveals": (taken.source == Source::Reveal).then(|| hex(&taken.second)),
+            // A reveal names the commitment `c` whose escrowed entry it claims, and that entry's number.
+            "reveals": (taken.source == Source::Reveal).then(|| aseity::reveal_of(&taken.second).map(|(c, _)| hex(&c))).flatten(),
+            "claims": (taken.source == Source::Reveal).then(|| aseity::reveal_of(&taken.second).map(|(_, i)| i)).flatten(),
         })
     }
 

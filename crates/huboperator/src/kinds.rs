@@ -139,8 +139,8 @@ struct CoinsProver {
 /// A coins machine takes a message as the chain has it: a witnessed one read from the chain has no signature,
 /// and was judged by the proof that settled it.
 fn take_coins(ledger: &mut Ledger, domain: &Word, posting: &Posting) {
-    if let aseity::Entry::Reveal { c } = posting.entry {
-        let _ = ledger.reveal(&c, &posting.first);
+    if let aseity::Entry::Reveal { c, index } = posting.entry {
+        let _ = ledger.reveal(&c, index, &posting.first);
     } else if !posting.is_witnessed() {
         ledger.consume(domain, &posting.first, &posting.second, posting.entry);
     } else if posting.second.is_empty() {
@@ -214,9 +214,9 @@ struct ShieldedProver {
 /// (the proof that settled it answered for it); anything else deposits the wei it brings, pays it back, or moves
 /// only the inbox.
 fn take_shielded(ledger: &mut shielded::Ledger, domain: &Word, posting: &Posting) {
-    if let aseity::Entry::Reveal { c } = posting.entry {
+    if let aseity::Entry::Reveal { c, index } = posting.entry {
         if let Some(published) = shielded::Published::from_message(&posting.first) {
-            let _ = ledger.open(&c, &published, &mut aseity::Hints::default());
+            let _ = ledger.open(&c, index, &published, &mut aseity::Hints::default());
         }
     } else if posting.is_witnessed() {
         if let Some(published) = shielded::Published::from_message(&posting.first) {

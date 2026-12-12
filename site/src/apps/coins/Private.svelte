@@ -60,18 +60,23 @@
   const store = sealed();
   const mine = $derived(store.list.filter((s) => s.hub === hub.cfg?.hub && s.machine === m.index));
 
-  // Where each kept commitment stands in the run: found by its 32 bytes among the commitments posted. Two of one `c`
-  // are two entries; the first open one is the one a reveal claims.
-  const placed = $derived.by(() => {
-    const found = new Map<Hex, (typeof m.messages)[number]>();
+  // Each commitment in the run, by its 32 bytes. Two of one `c` are two entries, and a reveal names the one it claims:
+  // anyone may post a copy of a `c` they saw.
+  const posted = $derived.by(() => {
+    const found = new Map<Hex, (typeof m.messages)[number][]>();
     for (const e of m.messages) {
       if (e.part?.role !== 'commitment') continue;
-      const c = (e.escrow?.did === 'escrowed' ? e.escrow.c : undefined) ?? hub.whole(m.index, e.id)?.second;
-      const had = c ? found.get(c.toLowerCase()) : undefined;
-      if (c && (!had || (had.part?.role === 'commitment' && had.part.state !== 'waiting'))) found.set(c.toLowerCase(), e);
+      const c = ((e.escrow?.did === 'escrowed' ? e.escrow.c : undefined) ?? hub.whole(m.index, e.id)?.second)?.toLowerCase();
+      if (c) found.set(c, [...(found.get(c) ?? []), e]);
     }
     return found;
   });
+  // Where a kept commitment stands: the first still open of its `c` that holds its wei, else the last of its `c`
+  // holding its wei, whatever came of it.
+  const placed = (s: Sealed) => {
+    const ours = (posted.get(s.c.toLowerCase()) ?? []).filter((e) => e.value === s.wei);
+    return ours.find((e) => e.part?.role === 'commitment' && e.part.state === 'waiting') ?? ours.at(-1);
+  };
 
   // The deposit's body is made first: the commitment is its digest, and the commitment's wei is what the deposit holds.
   // The reveal is kept before the commitment is sent: a commitment mined late must still find it. One never posted
@@ -87,14 +92,17 @@
   });
 
   const reveal = (s: Sealed) =>
-    draft.reveal.hand(m.index, () => ({ first: bytes(s.first), second: new Uint8Array(0), more: ', claiming ' + short(s.c) }), false, () => ({ reveal: s.c }))
+    draft.reveal.hand(m.index, () => {
+      if (waiting(s) === null) throw new Error('no open entry under its commitment holds its wei');
+      return { first: bytes(s.first), second: new Uint8Array(0), more: ', claiming escrow entry ' + waiting(s) + ' under ' + short(s.c) };
+    }, false, () => ({ reveal: s.c, entry: waiting(s)! }))
       .then(() => {
         if (draft.reveal.kind === 'good') store.set(store.list.map((t) => (t.c === s.c ? { ...t, revealed: true } : t)));
       });
   const forget = (s: Sealed) => store.set(store.list.filter((t) => t.c !== s.c));
 
   const where = (s: Sealed) => {
-    const e = placed.get(s.c.toLowerCase());
+    const e = placed(s);
     if (!e?.part || e.part.role !== 'commitment') return 'not in the run yet';
     if (e.part.state === 'claimed') return '#' + e.index + ', claimed by #' + e.part.by;
     if (e.part.state === 'cancelled') return '#' + e.index + ', cancelled by #' + e.part.by + ': its wei is an exit to withdraw';
@@ -102,7 +110,7 @@
   };
   /** The escrow entry a kept commitment waits in, if it does. */
   const waiting = (s: Sealed) => {
-    const e = placed.get(s.c.toLowerCase());
+    const e = placed(s);
     return e?.part?.role === 'commitment' && e.part.state === 'waiting' ? e.part.entry : null;
   };
   const ready = (s: Sealed) => waiting(s) !== null;

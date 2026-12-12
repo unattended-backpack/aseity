@@ -100,7 +100,8 @@ impl Config {
 pub const WHOLE: u8 = 0;
 /// The flag byte of a witnessed message.
 pub const WITNESSED: u8 = 1;
-/// The flag byte of a reveal: its second stream is the commitment `c` it opens, 32 bytes. Its node, made by its
+/// The flag byte of a reveal: its second stream is the commitment `c` it opens and the number of the escrow's entry
+/// it claims, 64 bytes ([`aseity::reveal_stream`]). Its node, made by its
 /// poster, is fetched from a peer by the reveal's id.
 pub const REVEAL: u8 = 2;
 
@@ -137,7 +138,7 @@ pub fn decode(bytes: &[u8]) -> Option<(Vec<u8>, Vec<u8>, u8)> {
     if first.len() > machine::MAX_BYTES || second.len() > crate::kinds::MAX_WITNESS {
         return None;
     }
-    if flag == REVEAL && second.len() != 32 {
+    if flag == REVEAL && aseity::reveal_of(second).is_none() {
         return None;
     }
     Some((first.to_vec(), second.to_vec(), flag))
@@ -152,8 +153,9 @@ fn take_carried(shared: &Arc<Shared>, machine: u64, first: &[u8], second: &[u8],
     if flag != REVEAL {
         return crate::take(shared, machine, first, second, flag == WITNESSED);
     }
-    let c: [u8; 32] = second.try_into().map_err(|_| crate::Refused::Invalid("a reveal's second stream is 32 bytes".to_string()))?;
-    let id = replica::Taken::revealed(first, &c).id();
+    let (c, index) = aseity::reveal_of(second)
+        .ok_or_else(|| crate::Refused::Invalid("a reveal's second stream is its commitment and an entry's number".to_string()))?;
+    let id = replica::Taken::revealed(first, &c, index).id();
     if holds(shared, machine, &id) {
         return Ok((id, false));
     }
@@ -170,7 +172,7 @@ fn take_carried(shared: &Arc<Shared>, machine: u64, first: &[u8], second: &[u8],
         return Ok((id, false));
     }
     if wait {
-        let outcome = reveal_from_peer(shared, machine, first, c, &id, REVEAL_WAIT);
+        let outcome = reveal_from_peer(shared, machine, first, (c, index), &id, REVEAL_WAIT);
         REVEALS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&(machine, id.clone()));
         return match outcome {
             Revealed::Taken => Ok((id, true)),
@@ -180,7 +182,7 @@ fn take_carried(shared: &Arc<Shared>, machine: u64, first: &[u8], second: &[u8],
     }
     let (shared, first, id2) = (shared.clone(), first.to_vec(), id.clone());
     std::thread::spawn(move || {
-        reveal_from_peer(&shared, machine, &first, c, &id2, REVEAL_PATIENCE);
+        reveal_from_peer(&shared, machine, &first, (c, index), &id2, REVEAL_PATIENCE);
         REVEALS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&(machine, id2));
     });
     // Not new as it stands: nothing has checked it yet. Once taken, `submit` or `bring` spreads it.
@@ -207,7 +209,7 @@ enum Revealed {
 /// Take a reveal a peer sent: of a kind whose private run keeps no secret, as a page's reveal with no node; of any
 /// other, with its poster's node, fetched from the peers by the reveal's id and checked by [`crate::bring`]. Tried
 /// again while this operator has not read the commitment off the chain, or while no peer has the node yet.
-fn reveal_from_peer(shared: &Arc<Shared>, machine: u64, first: &[u8], c: [u8; 32], id: &str, patience: Duration) -> Revealed {
+fn reveal_from_peer(shared: &Arc<Shared>, machine: u64, first: &[u8], c: ([u8; 32], u64), id: &str, patience: Duration) -> Revealed {
     let Some(gossip) = &shared.gossip else { return Revealed::NotYet };
     let began = std::time::Instant::now();
     let mut node: Option<Vec<u8>> = None;
@@ -1199,9 +1201,11 @@ mod tests {
         let framed = encode(b"first", b"second", WITNESSED);
         assert_eq!(decode(&framed), Some((b"first".to_vec(), b"second".to_vec(), WITNESSED)));
         assert_eq!(decode(&encode(b"", b"", WHOLE)), Some((vec![], vec![], WHOLE)));
-        // A reveal carries the 32 bytes of the commitment it opens, and nothing else.
-        assert_eq!(decode(&encode(b"tape", &[7; 32], REVEAL)), Some((b"tape".to_vec(), vec![7; 32], REVEAL)));
-        assert_eq!(decode(&encode(b"tape", &[7; 31], REVEAL)), None);
+        // A reveal carries the commitment it opens and the entry it claims, 64 bytes, and nothing else.
+        let named = aseity::reveal_stream(&[7; 32], 5);
+        assert_eq!(decode(&encode(b"tape", &named, REVEAL)), Some((b"tape".to_vec(), named, REVEAL)));
+        assert_eq!(decode(&encode(b"tape", &[7; 32], REVEAL)), None);
+        assert_eq!(decode(&encode(b"tape", &[7; 64], REVEAL)), None, "an entry's number is below 2^32");
         assert_eq!(decode(&[3, 0, 0, 0, 0]), None);
         // A flag that is neither, a length past the end, a stream too long: no message.
         assert_eq!(decode(&[2, 0, 0, 0, 0]), None);

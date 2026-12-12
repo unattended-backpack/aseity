@@ -42,11 +42,13 @@
   // settles it in the place of a proof of its own.
   const reveal = () => {
     let node = '';
+    let entry = 0;
     draft.reveal.hand(machine, () => {
       const printed = cliReveal(draft.printed);
       node = printed.node;
-      return { first: bytes(printed.first), second: new Uint8Array(0), more: ', claiming ' + short(given()) };
-    }, false, () => ({ reveal: given(), node }));
+      entry = printed.entry;
+      return { first: bytes(printed.first), second: new Uint8Array(0), more: ', claiming escrow entry ' + entry + ' under ' + short(given()) };
+    }, false, () => ({ reveal: given(), entry, node }));
   };
 </script>
 

@@ -149,13 +149,13 @@ fn verify(hints: &mut Hints, owner: &Key, digest: &[u8; 32], stream: &[u8]) -> b
 /// The leaf's `cs_message`, on the machine itself.
 /// The reveal of a private commitment posted through the vault: it claims the escrow's entry, whose wei it holds.
 fn revealed(hints: &mut Hints, ledger: &mut Ledger, reveal: &Posting) {
-    let Entry::Reveal { c } = reveal.entry else { panic!("a reveal") };
+    let Entry::Reveal { c, index } = reveal.entry else { panic!("a reveal") };
     let first = reveal.first.as_slice();
     stream(hints, first);
     stream(hints, &[]);
     hints.push("cs_opens", vec![E::new(1, 0)]);
     hints.push("cs_open_c", cells(&c));
-    let (origin, value) = ledger.standard.reveal(&flat(first), &c, hints).expect("the escrow holds the entry");
+    let (origin, value) = ledger.standard.reveal(&flat(first), &c, index, hints).expect("the escrow holds the entry");
     if value != ZERO {
         let taken = aseity::Taken { entry: 0, origin, value, paid: true };
         deposit_or_refund(hints, ledger, first, &taken);
@@ -240,9 +240,9 @@ pub fn leaf_of(ledger: &mut Ledger, domain: &Word, postings: &[Posting]) -> Leaf
     let before = ledger.configuration();
     let mut reference = ledger.clone();
     for posting in messages {
-        if let Entry::Reveal { c } = posting.entry {
+        if let Entry::Reveal { c, index } = posting.entry {
             revealed(&mut hints, ledger, posting);
-            reference.reveal(&c, &posting.first).expect("a reveal the machine may consume");
+            reference.reveal(&c, index, &posting.first).expect("a reveal the machine may consume");
             assert_eq!(ledger.configuration(), reference.configuration(), "the leaf's way and the reference's agree");
             continue;
         }

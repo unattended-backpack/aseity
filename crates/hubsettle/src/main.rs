@@ -290,18 +290,28 @@ fn private_brainfuck(
     program: &[u8],
     input: &[u8],
     blind: Option<Word>,
-) -> Result<(Vec<u8>, NodeProof, Word, Option<Word>), String> {
+    entry: Option<u64>,
+) -> Result<(Vec<u8>, NodeProof, Word, Option<(Word, u64)>), String> {
     init();
     let mut machine = Machine::on_standard();
     let run = followed.run();
-    // Through the vault: the escrow holds the commitment's entry, and the reveal claims it at the run's tip.
+    // Through the vault: the escrow holds the commitment's entry, and the reveal names it and claims it at the run's
+    // tip. Anyone may post a commitment of a `c` they saw: of several entries under `c`, the poster names its own.
     let opening = match blind {
         Some(blind) => {
             let c = machine::private::commitment(program, input, &blind).map_err(|why| format!("{why:?}"))?;
-            if followed.follow.as_ref().is_none_or(|f| f.standard().escrow.find(&c).is_none()) {
-                return Err(format!("the machine's escrow holds no entry under the commitment {}: post it first", replica::hex(&c)));
-            }
-            Some(machine::private::Opening { blind })
+            let under = followed.follow.as_ref().map(|f| f.standard().escrow.under(&c)).unwrap_or_default();
+            let entry = match (entry, under.as_slice()) {
+                (_, []) => return Err(format!("the machine's escrow holds no entry under the commitment {}: post it first", replica::hex(&c))),
+                (Some(entry), _) if under.iter().any(|(i, _, _)| *i == entry) => entry,
+                (Some(entry), _) => return Err(format!("entry {entry} of the escrow is not open under the commitment {}", replica::hex(&c))),
+                (None, [(i, _, _)]) => *i,
+                (None, _) => {
+                    let list: Vec<String> = under.iter().map(|(i, o, v)| format!("entry {i} from 0x{} holding {} wei", replica::hex(&o[12..]), replica::wei(v))).collect();
+                    return Err(format!("the escrow holds several entries under the commitment {}: {}; name yours", replica::hex(&c), list.join(", ")));
+                }
+            };
+            Some(machine::private::Opening { blind, entry })
         }
         None => None,
     };
@@ -430,7 +440,7 @@ fn main() {
     // node, in hex, which an operator takes as a message brought proven, and the configuration it starts at.
     // `hubsettle private-commit <program> <input>`: the commitment a private message is posted through the vault
     // under, and the blind it hides the program and the input with (fresh each time): `{c, blind}`. Post an empty
-    // first stream and `c` as the second, then prove with `private ... <blind>`.
+    // first stream and `c` as the second, then prove with `private ... <blind> [entry]`.
     // `hubsettle hollow-commit <first hex>`: the commitment a coins machine's private message is posted under, the
     // reveal's digest under the zero blind (`coins::hollow_commitment`).
     if args.get(1).map(String::as_str) == Some("hollow-commit") {
@@ -451,8 +461,10 @@ fn main() {
         let logs: Vec<serde_json::Value> = serde_json::from_slice(&read(3)).expect("logs.json");
         let machine: usize = args.get(4).expect("machine").parse().expect("machine");
         let (program, input) = (read(5), read(6));
-        // A seventh argument, the blind: the message was posted through the vault as `private-commit` gave it.
+        // A seventh argument, the blind: the message was posted through the vault as `private-commit` gave it. An
+        // eighth, the number of the escrow's entry its commitment went into, if the escrow holds several under it.
         let blind = args.get(7).map(|text| replica::unhex_word(text).expect("a blind is 32 bytes in hex"));
+        let entry = args.get(8).map(|text| text.parse().expect("an entry is a number"));
         let hub: [u8; 20] = replica::unhex(config["hub"].as_str().expect("hub")).unwrap().try_into().expect("an address");
         let settings = replica::Settings::of_apps(config["chain"].as_u64().expect("chain"), hub, &config["apps"]).expect("apps");
         let mut replica = replica::Replica::new(settings);
@@ -462,7 +474,7 @@ fn main() {
         let followed = replica.machines.get(machine).expect("no such machine");
         let kind = followed.of.as_ref().map(|kind| kind.name()).unwrap_or("none");
         let node = match kind {
-            "brainfuck" => private_brainfuck(followed, &program, &input, blind),
+            "brainfuck" => private_brainfuck(followed, &program, &input, blind, entry),
             _ => Err(format!("a machine of kind {kind} has no private run yet")),
         };
         match node {
@@ -470,7 +482,7 @@ fn main() {
                 "{}",
                 serde_json::json!({
                     "first": replica::hex(&first), "node": replica::hex(&node_bytes(&node)), "before": replica::hex(&before),
-                    "opens": opens.map(|c| replica::hex(&c)),
+                    "opens": opens.map(|(c, _)| replica::hex(&c)), "entry": opens.map(|(_, i)| i),
                 })
             ),
             Err(why) => {

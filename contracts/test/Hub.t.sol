@@ -720,18 +720,22 @@ contract HubTest is
     _one[0] = Entry({ kind: 4, first: "", second: "" });
     vm.expectRevert(BadEntry.selector);
     hub.stage(1, 0, 0, 0, 0, false, _one);
-    // A reveal holds the commitment it opens, 32 bytes, and nothing else.
+    // A reveal holds the commitment it opens and the entry it claims, 64 bytes, and nothing else.
     _one[0] = Entry({ kind: 3, first: hex"01", second: hex"01" });
+    vm.expectRevert(BadEntry.selector);
+    hub.stage(1, 0, 0, 0, 0, false, _one);
+    _one[0] = Entry({ kind: 3, first: hex"01", second: abi.encodePacked(keccak256("c")) });
     vm.expectRevert(BadEntry.selector);
     hub.stage(1, 0, 0, 0, 0, false, _one);
     {
       bytes32 _c = keccak256("a private message's commitment");
-      _one[0] = Entry({ kind: 3, first: hex"4b", second: abi.encodePacked(_c) });
+      _one[0] = Entry({ kind: 3, first: hex"4b", second: abi.encodePacked(_c, uint256(7)) });
       (bytes32 _revealed, uint256 _revealedQueue, bool _revealedBatched) =
         hub.stage(1, 0, 0, 0, 0, false, _one);
       bytes32 _flat = keccak256(bytes.concat(bytes1(0x4b), new bytes(271), bytes8(uint64(0x0100000000000000)), new bytes(24)));
       bytes32 _tag = bytes32(bytes8("pcs/rvel"));
-      assertEq(_revealed, keccak256(abi.encodePacked(bytes32(0), keccak256(abi.encodePacked(_flat, keccak256(abi.encodePacked(_c, _tag)))))), "a reveal commits to its stream and to H(c, REVEALED)");
+      bytes32 _named = keccak256(abi.encodePacked(keccak256(abi.encodePacked(_c, _tag)), uint256(7)));
+      assertEq(_revealed, keccak256(abi.encodePacked(bytes32(0), keccak256(abi.encodePacked(_flat, _named)))), "a reveal commits to its stream and to H(H(c, REVEALED), n)");
       assertEq(_revealedQueue, 0);
       assertTrue(_revealedBatched, "a reveal is no queued message");
     }

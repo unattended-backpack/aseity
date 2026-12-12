@@ -294,7 +294,10 @@ pub fn entries_of(staged: &Staged, calls: &[Vec<u8>], queued: impl Fn(u64) -> Op
                 Kind::Queued => queued(reached.queue)?,
                 Kind::Whole => aseity::commitment(&entry.first, &entry.second),
                 Kind::Witnessed => aseity::witnessed_commitment(&entry.first),
-                Kind::Reveal => aseity::Entry::Reveal { c: entry.second.as_slice().try_into().ok()? }.commitment(&aseity::flat(&entry.first), &aseity::ZERO),
+                Kind::Reveal => {
+                    let (c, index) = aseity::reveal_of(&entry.second)?;
+                    aseity::Entry::Reveal { c, index }.commitment(&aseity::flat(&entry.first), &aseity::ZERO)
+                }
             };
             reached = reached.after(entry.kind, &commitment);
         }

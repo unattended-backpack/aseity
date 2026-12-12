@@ -454,7 +454,10 @@ class Operator {
     const bodyHex = "0x" + Buffer.from(body).toString("hex");
     const hollow = execFileSync(hubsettle, ["hollow-commit", bodyHex]).toString().trim();
     await post(cs, new Uint8Array(0), Buffer.from(hollow.slice(2), "hex"), "0x6");
-    const coinsReveal = await handReveal(A, { machine: cs, first: bodyHex, reveal: hollow });
+    // The reveal names the escrow's entry its commitment went into: the open one holding its 6 wei, once A reads it.
+    const coinsEntry = await until("A to read the coins commitment", async () =>
+      ((await A.state()).hub.machines[cs].escrow || []).find((e) => e.value === "6"), 90);
+    const coinsReveal = await handReveal(A, { machine: cs, first: bodyHex, reveal: hollow, entry: coinsEntry.index });
     check(coinsReveal.type === "submitted", `A takes a coins reveal with no node: ${coinsReveal.message ?? coinsReveal.id}`);
     await pooledEverywhere(coinsReveal.id, 90);
     check(true, `the coins reveal reaches all ${ops.length} operators`);
@@ -468,7 +471,7 @@ class Operator {
     fs.writeFileSync(path.join(scratch, "logs.json"), JSON.stringify(await chainLogs(new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps)))));
     const opened = JSON.parse(execFileSync(hubsettle, ["private", ...["config.json", "logs.json"].map((f) => path.join(scratch, f)), String(bf), ...["program", "input"].map((f) => path.join(scratch, f)), commit.blind], { stdio: ["ignore", "pipe", "inherit"] }).toString());
     check(opened.opens === commit.c, `the poster proves the run that claims its commitment at the tip (a node of ${(opened.node.length - 2) / 2} bytes)`);
-    const bfReveal = await handReveal(A, { machine: bf, first: opened.first, node: opened.node, reveal: commit.c });
+    const bfReveal = await handReveal(A, { machine: bf, first: opened.first, node: opened.node, reveal: commit.c, entry: opened.entry });
     check(bfReveal.type === "submitted", `A takes the Brainfuck reveal, brought proven: ${bfReveal.message ?? bfReveal.id}`);
     await pooledEverywhere(bfReveal.id, 180);
     check(true, `the Brainfuck reveal reaches all ${ops.length} operators, each with the node it fetched`);

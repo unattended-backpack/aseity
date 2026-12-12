@@ -429,9 +429,13 @@ fn client(shared: &Arc<Shared>, stream: TcpStream) {
                                 let witnessed = body["witnessed"].as_bool().unwrap_or(false);
                                 // A node with it: the message brought proven by its poster (`bring`).
                                 let node = body["node"].as_str().map(unhex);
-                                // With `reveal` (hex), the message reveals the commitment it opens.
-                                let reveal = body["reveal"].as_str().and_then(|t| replica::unhex_word(t).ok());
+                                // With `reveal` (hex) and `entry`, the message reveals the commitment it opens and
+                                // names the escrow's entry it claims.
+                                let reveal = body["reveal"].as_str().and_then(|t| replica::unhex_word(t).ok()).zip(body["entry"].as_u64());
                                 let taken = match node {
+                                    _ if reveal.is_none() && !body["reveal"].is_null() => {
+                                        Err("a reveal names its commitment, 32 bytes in hex, and its entry, a number".to_string())
+                                    }
                                     Some(Ok(node)) => crate::bring(shared, machine, &first, &second, witnessed, &node, reveal),
                                     Some(Err(_)) => Err("a node is its bytes, in hex".to_string()),
                                     None => submit(shared, machine, &first, &second, witnessed, reveal),

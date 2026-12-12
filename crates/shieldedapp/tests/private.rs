@@ -71,12 +71,12 @@ fn a_transaction_through_the_vault_claims_its_escrowed_wei() {
     // The commitment, holding 9 wei, goes into the escrow; other messages follow it before the reveal comes.
     proven(&mut ledger, &committed(c, origin(), 9));
     assert_eq!(ledger.held(), aseity::number(9));
-    assert_eq!(ledger.escrowed(&c), Some(aseity::number(9)));
+    assert_eq!(ledger.escrowed(&c, 0), Some(aseity::number(9)));
     proven(&mut ledger, &Message::Whole { first: b"between".to_vec(), second: vec![] });
     proven(&mut ledger, &committed(word(0xcc), origin(), 4));
 
     // The reveal, at the tip.
-    let message = Message::Revealed { c, published: proof.published };
+    let message = Message::Revealed { c, index: 0, published: proof.published };
     let (leaf, stats) = prove_leaf(&ledger, &message, &DOMAIN).expect("the reveal is consumed");
     println!("leaf of the reveal: {} cycles", stats.cycles);
     assert_eq!(leaf.proof.claim, Some(proof.claim()));
@@ -84,10 +84,10 @@ fn a_transaction_through_the_vault_claims_its_escrowed_wei() {
     let before = ledger.clone();
     leaf.verify(&mut ledger).expect("the leaf verifies");
     assert_eq!(ledger.held(), aseity::number(13), "the machine holds the wei, in a note no one sees the owner of");
-    assert_eq!(ledger.escrowed(&c), None, "the entry is claimed");
-    assert_eq!(ledger.escrowed(&word(0xcc)), Some(aseity::number(4)), "another entry waits");
+    assert_eq!(ledger.escrowed(&c, 0), None, "the entry is claimed");
+    assert_eq!(ledger.escrowed(&word(0xcc), 1), Some(aseity::number(4)), "another entry waits");
     assert_eq!(ledger.standard.outbox.exits(), 0);
-    let reveal = aseity::Entry::Reveal { c }.commitment(&coins::flat(&proof.published.message()), &[0; 32]);
+    let reveal = aseity::Entry::Reveal { c, index: 0 }.commitment(&coins::flat(&proof.published.message()), &[0; 32]);
     assert_eq!(ledger.inbox(), aseity::h(&before.inbox(), &reveal));
     assert_eq!(ledger.commitments.leaf(0), tx.outputs[0].commitment());
     // Claimed once: the same reveal again claims nothing.
@@ -108,11 +108,11 @@ fn an_opened_proof_is_no_plain_transactions() {
     let other = tx.published().private_commitment(&[0x0c; 32]);
     let mut more = ledger.clone();
     proven(&mut ledger, &committed(other, origin(), 9));
-    let (leaf, _) = prove_leaf(&ledger, &Message::Revealed { c: other, published: proof.published }, &DOMAIN).unwrap();
+    let (leaf, _) = prove_leaf(&ledger, &Message::Revealed { c: other, index: 0, published: proof.published }, &DOMAIN).unwrap();
     assert!(lift(&leaf, Some(&proof), 1).is_err(), "another commitment's leaf does not lift beside it");
     let c = proof.opens.unwrap().0;
     proven(&mut more, &committed(c, origin(), 10));
-    let (leaf, _) = prove_leaf(&more, &Message::Revealed { c, published: proof.published }, &DOMAIN).unwrap();
+    let (leaf, _) = prove_leaf(&more, &Message::Revealed { c, index: 0, published: proof.published }, &DOMAIN).unwrap();
     assert!(lift(&leaf, Some(&proof), 1).is_err(), "a commitment of other wei's leaf does not lift beside it");
 }
 
@@ -126,19 +126,19 @@ fn a_commitment_waits_until_its_poster_cancels_it() {
     proven(&mut ledger, &committed(c, origin(), 5));
     assert_eq!(ledger.count, 0, "it makes no note");
     assert_eq!(ledger.standard.outbox.exits(), 0, "nothing is paid back yet");
-    assert_eq!(ledger.escrowed(&c), Some(aseity::number(5)));
+    assert_eq!(ledger.escrowed(&c, 0), Some(aseity::number(5)));
 
     let eve = aseity::address(&[0xe5; 20]);
     proven(&mut ledger, &cancel(0, eve));
-    assert_eq!(ledger.escrowed(&c), Some(aseity::number(5)), "another account's cancel does nothing");
+    assert_eq!(ledger.escrowed(&c, 0), Some(aseity::number(5)), "another account's cancel does nothing");
     proven(&mut ledger, &cancel(0, origin()));
-    assert_eq!(ledger.escrowed(&c), None);
+    assert_eq!(ledger.escrowed(&c, 0), None);
     assert_eq!(ledger.standard.outbox.owed, vec![(origin(), aseity::number(5))]);
     assert_eq!(ledger.held(), aseity::ZERO);
 
     let tx = bringing(&ledger, word(0xb0), 9, 30);
     let mine = tx.published().private_commitment(&BLIND);
-    let revealed = Message::Revealed { c: mine, published: tx.published() };
+    let revealed = Message::Revealed { c: mine, index: 1, published: tx.published() };
     assert_eq!(revealed.consume(&mut ledger.clone(), &DOMAIN), Err(Refusal::NoEntry));
     let mut huge = aseity::number(9);
     huge[0] = 1;
@@ -148,7 +148,8 @@ fn a_commitment_waits_until_its_poster_cancels_it() {
 }
 
 /// Every cell the reveal's path is told that its ends and claim depend on is bound: changed, the leaf refuses to prove
-/// the honest ends and claim. The commitment `c`, the escrow's slot, account, wei and path, and the path bit itself.
+/// the honest ends and claim. The commitment `c`, the entry the reveal names, the escrow's account, wei and path, and
+/// the path bit itself.
 #[test]
 fn every_cell_the_reveal_is_told_is_bound() {
     let mut ledger = Ledger::default();
@@ -157,14 +158,14 @@ fn every_cell_the_reveal_is_told_is_bound() {
     let c = proof.opens.unwrap().0;
     proven(&mut ledger, &committed(word(0xcc), origin(), 3));
     proven(&mut ledger, &committed(c, origin(), 9));
-    let message = Message::Revealed { c, published: proof.published };
+    let message = Message::Revealed { c, index: 1, published: proof.published };
     let (ends, claim, streams) = shieldedapp::leaf_witness(&ledger, &message, &DOMAIN).unwrap();
     let refusal = |streams: &shieldedapp::Streams| {
         shieldedapp::app().claim_leaf_refusal::<lean_vm_core::StableProver>(&DOMAIN, ends, claim, shieldedapp::to_witness(streams.clone()))
     };
     assert_eq!(refusal(&streams), None, "the honest witness proves");
     let mut tried = 0;
-    for name in ["sh_open_c", "as_eslot", "as_efrom", "as_epath", "sh_opens"] {
+    for name in ["sh_open_c", "as_eindex", "as_efrom", "as_epath", "sh_opens"] {
         let at = streams.iter().position(|(n, _)| n == name).unwrap_or_else(|| panic!("the leaf is told {name}"));
         for entry in 0..streams[at].1.len() {
             for cell in 0..streams[at].1[entry].len() {

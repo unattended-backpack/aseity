@@ -51,12 +51,16 @@ export function partsOf(run: Entry[]): Map<number, Part> {
   return parts;
 }
 
-/** The escrow's entry under the commitment `c` in a run, if a commitment of it went in and is still open. */
-export function entryOf(run: Entry[], c: Hex): number | null {
+/**
+ * The escrow's entry under the commitment `c` in a run that a reveal of the poster's names: the first still open whose
+ * commitment held `wei`, if given. Anyone may post a commitment of a `c` they saw; a copy with other wei is passed over.
+ */
+export function entryOf(run: Entry[], c: Hex, wei?: string): number | null {
   const parts = partsOf(run);
   for (const e of run) {
     const part = parts.get(e.index);
-    if (e.escrow?.did === 'escrowed' && e.escrow.c?.toLowerCase() === c.toLowerCase() && part?.role === 'commitment' && part.state === 'waiting') {
+    if (e.escrow?.did === 'escrowed' && e.escrow.c?.toLowerCase() === c.toLowerCase() && part?.role === 'commitment' && part.state === 'waiting'
+      && (wei === undefined || e.value === wei)) {
       return part.entry;
     }
   }
@@ -86,21 +90,24 @@ export function came(part: Part, exit: number | null = null, value: string | nul
 }
 
 /**
- * The `first` and `node` of what `hubsettle private` prints, pasted whole (its other fields are let be), or the two
- * given bare, first then node, apart by spaces, commas or lines.
+ * The `first`, `node` and `entry` of what `hubsettle private` prints, pasted whole (its other fields are let be), or
+ * the three given bare, first, node and entry, apart by spaces, commas or lines. The entry is the escrow's the reveal
+ * claims: the node was proven naming it.
  */
-export function cliReveal(text: string): { first: Hex; node: Hex } {
+export function cliReveal(text: string): { first: Hex; node: Hex; entry: number } {
   const hex = (v: unknown): v is Hex => typeof v === 'string' && /^0x([0-9a-fA-F]{2})*$/.test(v);
-  let given: { first?: unknown; node?: unknown };
+  let given: { first?: unknown; node?: unknown; entry?: unknown };
   try {
     given = JSON.parse(text) ?? {};
   } catch {
-    const [first, node, ...more] = text.trim().split(/[\s,]+/);
-    given = more.length ? {} : { first, node };
+    const [first, node, entry, ...more] = text.trim().split(/[\s,]+/);
+    given = more.length || !/^[0-9]+$/.test(entry ?? '') ? {} : { first, node, entry: Number(entry) };
   }
-  const { first, node } = given;
-  if (!hex(first) || !hex(node) || node === '0x') throw new Error('the reveal is a first stream and a node, each 0x and hex, as hubsettle private prints them');
-  return { first, node };
+  const { first, node, entry } = given;
+  if (!hex(first) || !hex(node) || node === '0x' || !Number.isSafeInteger(entry) || (entry as number) < 0) {
+    throw new Error('the reveal is a first stream and a node, each 0x and hex, and the escrow entry it claims, as hubsettle private prints them');
+  }
+  return { first, node, entry: entry as number };
 }
 
 /** The private part a message of the table is, if it is one: survey.ts sets it on every message. */

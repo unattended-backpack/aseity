@@ -74,9 +74,9 @@ fn a_private_message_through_the_vault_claims_its_escrow() {
     machine.run(u64::MAX);
     assert!(machine.standard.as_ref().unwrap().outbox.owed.is_empty(), "the escrow holds the wei");
     let before = machine.configuration();
-    let opening = machine::private::Opening { blind: [0x0b; 32] };
+    let opening = machine::private::Opening { blind: [0x0b; 32], entry: 0 };
     let run = machine.run_private(SECRET, b"#", WEIGHT, &DOMAIN, &SEED, Some(&opening)).expect("the message runs");
-    assert_eq!(run.opens, Some(c));
+    assert_eq!(run.opens, Some((c, 0)));
     assert!(run.segments[0].role.opens && run.segments.iter().skip(1).all(|s| !s.role.opens));
     let ledger = machine.standard.as_ref().unwrap().clone();
     assert_eq!(ledger.outbox.owed, vec![(origin, aseity::number(7))], "the wei goes back to the account that posted it");
@@ -93,7 +93,7 @@ fn a_private_message_through_the_vault_claims_its_escrow() {
         Claim::One { program: brainfuck().id(), domain: DOMAIN, ends: Ends { before, after: machine.configuration(), inbox: ledger.inbox } }
     );
     // The inbox took the reveal at the tip.
-    let reveal = aseity::Entry::Reveal { c }.commitment(&aseity::flat(&run.residue), &aseity::ZERO);
+    let reveal = aseity::Entry::Reveal { c, index: 0 }.commitment(&aseity::flat(&run.residue), &aseity::ZERO);
     let start = run.segments[0].ledgers.0.inbox;
     assert_eq!(ledger.inbox, aseity::h(&start, &reveal));
     assert!(ledger.escrow.open().next().is_none(), "the entry is claimed");
@@ -112,9 +112,9 @@ fn a_leaf_cannot_open_a_commitment_its_proof_did_not_make() {
     machine.post(committed(&c, origin, 7));
     machine.post(committed(&other, origin, 7));
     machine.run(u64::MAX);
-    let opening = machine::private::Opening { blind: [0x0b; 32] };
+    let opening = machine::private::Opening { blind: [0x0b; 32], entry: 0 };
     let run = machine.run_private(SECRET, b"#", WEIGHT, &DOMAIN, &SEED, Some(&opening)).expect("the message runs");
-    assert_ne!(Some(other), run.opens);
+    assert_ne!(Some(other), run.opens.map(|(c, _)| c));
     let mut segment = run.segments[0].clone();
     let told = segment.leaf.iter_mut().find(|(name, _)| name == "bf_open_c").expect("the leaf is told c");
     told.1 = vec![machine::witness::cells(&[other])];

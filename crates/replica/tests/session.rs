@@ -66,8 +66,10 @@ fn the_session_is_rebuilt_from_its_logs() {
                     Kind::Queued => queues[machine as usize][reached.queue as usize],
                     Kind::Whole => aseity::commitment(&entry.first, &entry.second),
                     Kind::Witnessed => aseity::witnessed_commitment(&entry.first),
-                    Kind::Reveal => aseity::Entry::Reveal { c: entry.second.as_slice().try_into().unwrap() }
-                        .commitment(&aseity::flat(&entry.first), &aseity::ZERO),
+                    Kind::Reveal => {
+                        let (c, index) = aseity::reveal_of(&entry.second).unwrap();
+                        aseity::Entry::Reveal { c, index }.commitment(&aseity::flat(&entry.first), &aseity::ZERO)
+                    }
                 };
                 reached = reached.after(entry.kind, &commitment);
             }

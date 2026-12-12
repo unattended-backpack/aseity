@@ -1490,7 +1490,7 @@ fn take_entry(
     witnessed: bool,
     origin: Option<(u64, usize)>,
     proven: Option<Word>,
-    reveal: Option<Word>,
+    reveal: Option<(Word, u64)>,
 ) -> Result<(String, bool), Refused> {
     // The kind's own checks first, with the state let go: a witness only the operator holds (a shielded
     // transaction's proof) is verified natively, for no one reading the chain sees it.
@@ -1518,7 +1518,7 @@ fn take_entry(
     let followed = state.replica.machines.get(machine as usize).ok_or(Refused::Not("no such machine".to_string()))?;
     // Whether it applies where the run stands now; the settlement that takes it in checks again.
     let mut taken = match reveal {
-        Some(c) => replica::Taken::revealed(first, &c),
+        Some((c, index)) => replica::Taken::revealed(first, &c, index),
         None => replica::Taken::carried(first, second, witnessed),
     };
     taken.from = proven;
@@ -1527,7 +1527,7 @@ fn take_entry(
     }
     if !followed.applies(&taken) && reveal.is_some() {
         return Err(Refused::Not(
-            "the machine's escrow holds no entry under the commitment this reveals, or this reveals another message than its commitment: post the commitment, and reveal once the operator has read it"
+            "the machine's escrow does not hold the entry this reveal names open under its commitment, or this reveals another message than its commitment: post the commitment, and reveal once the operator has read it"
                 .to_string(),
         ));
     }
@@ -1571,7 +1571,7 @@ pub(crate) fn bring(
     second: &[u8],
     witnessed: bool,
     node: &[u8],
-    reveal: Option<Word>,
+    reveal: Option<(Word, u64)>,
 ) -> Result<String, String> {
     if node.len() > MAX_BROUGHT {
         return Err("the node is longer than a node may be".to_string());
@@ -1579,7 +1579,7 @@ pub(crate) fn bring(
     let node = std::panic::catch_unwind(|| ws::node_of(node)).ok().flatten().ok_or("these bytes are no node")?;
     let hubsettle::Claim::One { program, domain, ends } = node.claim.clone() else { return Err("the node claims no machine".to_string()) };
     let taken = match reveal {
-        Some(c) => replica::Taken::revealed(first, &c),
+        Some((c, index)) => replica::Taken::revealed(first, &c, index),
         None => replica::Taken::carried(first, second, witnessed),
     };
     {
@@ -1588,10 +1588,10 @@ pub(crate) fn bring(
         if program != followed.app || domain != followed.domain {
             return Err("the node is of another machine".to_string());
         }
-        // Proven at the tip, a reveal as any other: a reveal claims the escrow's entry under its commitment there.
-        if let Some(c) = reveal {
-            if followed.follow.as_ref().is_some_and(|f| f.standard().escrow.find(&c).is_none()) {
-                return Err("the machine's escrow holds no entry under the commitment this reveals".to_string());
+        // Proven at the tip, a reveal as any other: a reveal claims the escrow's entry it names there.
+        if let Some((c, index)) = reveal {
+            if followed.follow.as_ref().is_some_and(|f| !f.standard().escrow.holds(index, &c)) {
+                return Err("the machine's escrow does not hold the entry this reveal names open under its commitment".to_string());
             }
         }
         let (stands, inbox) = (
@@ -1635,7 +1635,7 @@ pub(crate) fn bring(
 }
 
 /// The flag a message travels the gossip network under.
-fn carried_flag(witnessed: bool, reveal: Option<Word>) -> u8 {
+fn carried_flag(witnessed: bool, reveal: Option<(Word, u64)>) -> u8 {
     match (reveal, witnessed) {
         (Some(_), _) => gossip::REVEAL,
         (None, true) => gossip::WITNESSED,
@@ -1643,11 +1643,11 @@ fn carried_flag(witnessed: bool, reveal: Option<Word>) -> u8 {
     }
 }
 
-/// The second stream a message travels the gossip network with: a reveal's is the commitment whose entry it claims,
-/// which a page names apart from its streams.
-fn carried_second(second: &[u8], reveal: Option<Word>) -> std::borrow::Cow<'_, [u8]> {
+/// The second stream a message travels the gossip network with: a reveal's is the commitment whose entry it claims
+/// and that entry's number ([`aseity::reveal_stream`]), which a page names apart from its streams.
+fn carried_second(second: &[u8], reveal: Option<(Word, u64)>) -> std::borrow::Cow<'_, [u8]> {
     match reveal {
-        Some(c) => std::borrow::Cow::Owned(c.to_vec()),
+        Some((c, index)) => std::borrow::Cow::Owned(aseity::reveal_stream(&c, index)),
         None => std::borrow::Cow::Borrowed(second),
     }
 }
@@ -1660,7 +1660,7 @@ pub(crate) fn reveals_alone(shared: &Shared, machine: u64) -> Option<bool> {
 }
 
 /// Take a message a page handed over, and pass it to the operator's peers if it is new here. Returns its id.
-pub(crate) fn submit(shared: &Shared, machine: u64, first: &[u8], second: &[u8], witnessed: bool, reveal: Option<Word>) -> Result<String, String> {
+pub(crate) fn submit(shared: &Shared, machine: u64, first: &[u8], second: &[u8], witnessed: bool, reveal: Option<(Word, u64)>) -> Result<String, String> {
     let (id, new) = match reveal {
         // A reveal brought with no node, of a kind whose private run keeps no secret: this operator proves it.
         Some(_) => take_entry(shared, machine, first, second, witnessed, None, None, reveal),
@@ -1750,7 +1750,7 @@ fn restore_pool(shared: &Shared) {
         let witnessed = message["witnessed"].as_bool().unwrap_or(false);
         let origin = (message["came"].as_u64().unwrap_or_else(now), message["from"].as_u64().unwrap_or(0) as usize);
         let proven = message["proven_from"].as_str().and_then(|t| replica::unhex_word(t).ok());
-        let reveal = message["reveal"].as_bool().unwrap_or(false).then(|| second.as_slice().try_into().ok()).flatten();
+        let reveal = message["reveal"].as_bool().unwrap_or(false).then(|| aseity::reveal_of(&second)).flatten();
         match take_entry(shared, machine, &first, &second, witnessed, Some(origin), proven, reveal) {
             Ok((id, true)) => {
                 back += 1;
@@ -1948,9 +1948,13 @@ fn handle(shared: &Arc<Shared>, mut request: tiny_http::Request) {
             let (status, answer) = match (body["machine"].as_u64(), stream("first"), stream("second")) {
                 (Some(machine), Some(first), Some(second)) => {
                     let witnessed = body["witnessed"].as_bool().unwrap_or(false);
-                    // With `reveal` (hex), a reveal of the commitment it opens; with `node`, brought proven.
-                    let reveal = body["reveal"].as_str().and_then(|t| replica::unhex_word(t).ok());
+                    // With `reveal` (hex) and `entry`, a reveal of the commitment it opens, naming the escrow's entry it
+                    // claims; with `node`, brought proven.
+                    let reveal = body["reveal"].as_str().and_then(|t| replica::unhex_word(t).ok()).zip(body["entry"].as_u64());
                     let taken = match stream("node") {
+                        _ if reveal.is_none() && !body["reveal"].is_null() => {
+                            Err("a reveal names its commitment, 32 bytes in hex, and its entry, a number".to_string())
+                        }
                         Some(node) => bring(shared, machine, &first, &second, witnessed, &node, reveal),
                         None => submit(shared, machine, &first, &second, witnessed, reveal),
                     };

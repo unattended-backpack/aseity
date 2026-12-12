@@ -93,21 +93,29 @@ fn a_private_message_through_the_vault_is_a_hollow_demonstration() {
     let body = mint(&a, &[9; 16]);
     let c = coins::hollow_commitment(&body);
     let commitment = Posting::queued(b"", &c, address(&ALICE_L1), number(9));
-    let reveal = Posting { first: body.to_vec(), second: c.to_vec(), entry: Entry::Reveal { c } };
-    let mut index = [0u8; 32];
-    index[31] = 2;
-    let cancel = Posting::queued(aseity::CANCEL, &index, address(&ALICE_L1), number(0));
+    let reveal = Posting { first: body.to_vec(), second: aseity::reveal_stream(&c, 0), entry: Entry::Reveal { c, index: 0 } };
+    let cancel = Posting::queued(aseity::CANCEL, &aseity::index_word(2), address(&ALICE_L1), number(0));
+    // A cancel whose number is no 32-byte word, which no vault posts: its own 2 wei go back, and the escrow stays.
+    let garbled = Posting::queued(aseity::CANCEL, &[1, 2, 3, 4, 5], address(&ALICE_L1), number(2));
     let postings =
-        [commitment, queued(&mint(&a, &[8; 16]), 3), queued(b"", 4), reveal.clone(), queued(b"", 5), cancel];
-    println!("a commitment, a deposit, a commitment, the first's reveal, a commitment and a cancel: {} cycles", prove(&mut ledger, &postings));
+        [commitment, queued(&mint(&a, &[8; 16]), 3), queued(b"", 4), reveal.clone(), queued(b"", 5), cancel, garbled];
+    println!(
+        "a commitment, a deposit, a commitment, the first's reveal, a commitment, a cancel and a garbled cancel: {} cycles",
+        prove(&mut ledger, &postings)
+    );
     assert_eq!(ledger.owned(&a).len(), 2, "the escrowed wei made the reveal's coin");
     assert!(ledger.owned(&a).contains(&(mint_id(&a, &[9; 16]), number(9))));
-    assert_eq!(ledger.standard.outbox.owed, vec![(address(&ALICE_L1), number(5))], "only the cancelled entry is paid back");
+    assert_eq!(
+        ledger.standard.outbox.owed,
+        vec![(address(&ALICE_L1), number(5)), (address(&ALICE_L1), number(2))],
+        "the cancelled entry is paid back, and the garbled cancel's own wei"
+    );
     let open: Vec<_> = ledger.standard.escrow.open().map(|(i, _, _, value)| (i, value)).collect();
     assert_eq!(open, vec![(1, number(4))], "the second commitment waits; the third is cancelled");
 
     let other = mint(&a, &[10; 16]);
     let mut reference = ledger.clone();
-    assert_eq!(reference.reveal(&c, &other), None, "another message claims nothing");
-    assert_eq!(reference.reveal(&c, &body), None, "a claimed entry is claimed once");
+    assert_eq!(reference.reveal(&c, 0, &other), None, "another message claims nothing");
+    assert_eq!(reference.reveal(&c, 0, &body), None, "a claimed entry is claimed once");
+    assert_eq!(reference.reveal(&c, 1, &body), None, "entry 1 is under another commitment");
 }
