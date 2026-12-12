@@ -2,13 +2,17 @@
 
 One shielded mint proven by `spendbench` (wasm32-wasip1-threads) in a cross-origin-isolated page: the dispatcher on
 a worker, the pool pre-spawned as workers on one shared memory, a WASI shim of args, env, clocks, randomness and
-output. Headless, i9-13900K, load average 4 to 13 (runs under heavier load, to 24, read 1.8 to 2.4 s at 8 threads).
+output. Headless, i9-13900K, other projects' builds running: the Chromium sweep began at load average 24 and
+ended at 13.5, the Firefox sweep's load was not recorded, and runs under load 20 to 50 read 1.7 to 3.6 s at 8 threads.
 
   threads   Chromium 149        Firefox 150
   1         6.07 to 6.10 s      6.43 to 6.57 s
   4         1.92 to 1.94 s      2.04 to 2.09 s
   8         1.35 to 1.39 s      1.39 to 1.42 s
   16        1.08 to 1.10 s      1.02 to 1.05 s
+  quiet rerun through make spend-bench (load average 7, Chromium): 1 thread 5.95 s, 4 threads 1.88 to 2.08 s (one
+  run 2.36 to 2.57 s, workers likely on the E-cores), 8 threads 1.31 to 1.44 s, 16 threads 1.03 s; the scratch
+  harness the goal came from read 1.31 to 1.35 s at 8 threads beside it.
   (node 22 under the same module: 6.3, 3.4 at 2, 2.0 at 4, 1.4 at 8, 1.1 at 16)
 
   setup, once a page: 0.41 to 0.55 s, from 3.3 s before the join's size became a constant (guest::JOIN_LOG); the
