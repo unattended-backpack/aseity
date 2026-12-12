@@ -853,6 +853,28 @@ fn advance(shared: &Shared, machine: usize, prover: &mut Option<Prover>) -> bool
         Kept::None => {}
     }
 
+    // A message brought proven is proven by its poster's node alone, which no one else could make: with none that
+    // holds here, it leaves the run, and its poster proves it again from where the machine then stands.
+    let brought = {
+        let state = lock(shared);
+        let followed = &state.replica.machines[machine];
+        p.bounds
+            .front()
+            .filter(|bound| bound.2)
+            .and_then(|bound| followed.records.iter().find(|m| m.taken.id() == bound.0 && m.start == p.at))
+            .filter(|m| m.taken.from.is_some())
+            .map(|m| m.taken.id())
+    };
+    if let Some(id) = brought {
+        let mut state = lock(shared);
+        if state.replica.machines[machine].drop_unsettled(&id) {
+            say(&format!("machine {machine}: message {id} was brought proven, and no node of it holds here: it leaves the run"));
+        }
+        drop(state);
+        *prover = None;
+        return true;
+    }
+
     // Prove one leaf of what the engine has. A leaf holds micro-steps of one message only, so that each message
     // ends in a node of its own. The provers stop by panicking when a witness is not what they expect: that stops
     // this machine's proving and no other's.
@@ -1344,6 +1366,9 @@ fn seal(state: &mut State, gossip: Option<&gossip::Gossip>) -> usize {
         takens.retain(|taken| !followed.holds_unsettled(&taken.commitment));
         let tip = followed.tip_configuration().unwrap_or(followed.settled);
         takens.sort_by_key(|taken| aseity::h(&tip, &taken.commitment));
+        // A message brought proven applies only where its proof starts, which is where the run stood when it was
+        // brought: it goes first.
+        takens.sort_by_key(|taken| taken.from.is_none());
         let offered = takens.len();
         let left = followed.admit(takens);
         if offered > left.len() {
@@ -1424,7 +1449,7 @@ impl Refused {
 /// machine, a witnessed message is a transfer, a Brainfuck message is posted whole). A message the pool, the
 /// queue or a run already holds is not taken twice. Returns its id, and whether it is new here.
 fn take(shared: &Shared, machine: u64, first: &[u8], second: &[u8], witnessed: bool) -> Result<(String, bool), Refused> {
-    take_at(shared, machine, first, second, witnessed, None)
+    take_at(shared, machine, first, second, witnessed, None, None)
 }
 
 /// Take a message into the pool, as `take` does; one a previous run kept comes with when it came and how many of
@@ -1436,6 +1461,7 @@ fn take_at(
     second: &[u8],
     witnessed: bool,
     origin: Option<(u64, usize)>,
+    proven: Option<Word>,
 ) -> Result<(String, bool), Refused> {
     // The kind's own checks first, with the state let go: a witness only the operator holds (a shielded
     // transaction's proof) is verified natively, for no one reading the chain sees it.
@@ -1448,17 +1474,24 @@ fn take_at(
     if first.len() > machine::MAX_BYTES || second.len() > kind.witness_cap(witnessed) {
         return Err(Refused::Invalid("a stream is longer than a message may be".to_string()));
     }
-    kind.admit(&domain, first, second, witnessed).map_err(Refused::Invalid)?;
+    // A message brought proven needs no check of the kind's: its poster's proof answers for it (`bring`).
+    if proven.is_none() {
+        kind.admit(&domain, first, second, witnessed).map_err(Refused::Invalid)?;
+    }
     let mut state = lock(shared);
     let followed = state.replica.machines.get(machine as usize).ok_or(Refused::Not("no such machine".to_string()))?;
     // Whether it applies where the run stands now; the settlement that takes it in checks again.
-    if followed.follow.as_ref().is_some_and(|follow| !follow.consumes(&replica::Taken::carried(first, second, witnessed))) {
+    let mut taken = replica::Taken::carried(first, second, witnessed);
+    taken.from = proven;
+    if !followed.applies(&taken) && proven.is_some() {
+        return Err(Refused::Not("the run was proven from a configuration the machine's run no longer stands at: prove it again".to_string()));
+    }
+    if !followed.applies(&taken) {
         return Err(Refused::Not(
             "the message does not apply where the machine stands, so no leaf would consume it (a shielded transaction: a note it spends is spent, it is anchored to no root the machine has had, or its notes are not yet in the run)"
                 .to_string(),
         ));
     }
-    let taken = replica::Taken::carried(first, second, witnessed);
     let id = taken.id();
     // A message whose bytes wait in the queue is consumed from there, and one the run already carries is carried:
     // the copy is dropped. One settled before is a repost, and is taken.
@@ -1475,6 +1508,65 @@ fn take_at(
     say(&format!("machine {machine}: a {} message joined the pool", taken.source.kind().name()));
     state.pool.push(Pending { machine, taken, came, from });
     Ok((id, true))
+}
+
+/// The longest node a poster brings with a message.
+const MAX_BROUGHT: usize = 2 * 1024 * 1024;
+
+/// Take a message a page brings proven: its streams, and a node its poster made of the run that takes it (a private
+/// message's segments, lifted and chained), which no one else could make. It is the standard's, for every kind: the
+/// node claims the machine's program and domain, starts where the machine's run stands, consumes the inbox exactly
+/// as far as this message, and verifies; its proof answers for the message, so the kind checks nothing. It is
+/// kept as a proof of the message, which the prover takes in the place of a leaf, and the message applies only
+/// where its proof starts: a run that would take it elsewhere leaves it out, and its poster proves it again.
+pub(crate) fn bring(shared: &Shared, machine: u64, first: &[u8], second: &[u8], witnessed: bool, node: &[u8]) -> Result<String, String> {
+    if node.len() > MAX_BROUGHT {
+        return Err("the node is longer than a node may be".to_string());
+    }
+    let node = std::panic::catch_unwind(|| ws::node_of(node)).ok().flatten().ok_or("these bytes are no node")?;
+    let hubsettle::Claim::One { program, domain, ends } = node.claim.clone() else { return Err("the node claims no machine".to_string()) };
+    let taken = replica::Taken::carried(first, second, witnessed);
+    {
+        let state = lock(shared);
+        let followed = state.replica.machines.get(machine as usize).ok_or("no such machine")?;
+        if program != followed.app || domain != followed.domain {
+            return Err("the node is of another machine".to_string());
+        }
+        let stands = followed.tip_configuration().unwrap_or(followed.settled);
+        if ends.before != stands {
+            return Err(format!(
+                "the run was proven from {}, and the machine's run stands at {}: prove it again from there",
+                replica::hex(&ends.before),
+                replica::hex(&stands)
+            ));
+        }
+        let inbox = followed.records.last().map_or(followed.settled_inbox, |record| record.accumulator);
+        if ends.inbox != aseity::h(&inbox, &taken.commitment) {
+            return Err("the node does not consume this message, and it alone, where the run stands".to_string());
+        }
+    }
+    if !std::panic::catch_unwind(|| node.verify()).unwrap_or(false) {
+        return Err("the node does not verify".to_string());
+    }
+    // The proof first: the prover may come to the message as soon as it is sealed.
+    let id = taken.id();
+    ws::publish(shared, machine, &id, &node);
+    match take_at(shared, machine, first, second, witnessed, None, Some(ends.before)) {
+        Ok((id, new)) => {
+            if new {
+                keep_pool(shared);
+                if let Some(gossip) = &shared.gossip {
+                    gossip.spread(machine, &id, first, second, witnessed);
+                }
+            }
+            say(&format!("machine {machine}: message {id} was brought proven by its poster"));
+            Ok(id)
+        }
+        Err(refused) => {
+            ws::forget(shared, machine, &id);
+            Err(refused.text())
+        }
+    }
 }
 
 /// Take a message a page handed over, and pass it to the operator's peers if it is new here. Returns its id.
@@ -1523,6 +1615,7 @@ fn keep_pool(shared: &Shared) {
             json!({
                 "machine": machine, "first": replica::hex(&taken.first), "second": replica::hex(&taken.second),
                 "witnessed": taken.source == replica::Source::Witnessed, "came": came, "from": from,
+                "proven_from": taken.from.map(|w| replica::hex(&w)),
             })
         };
         let mut messages: Vec<Value> = state.pool.iter().map(|p| entry(p.machine, &p.taken, Some(p.came), p.from)).collect();
@@ -1560,7 +1653,8 @@ fn restore_pool(shared: &Shared) {
         };
         let witnessed = message["witnessed"].as_bool().unwrap_or(false);
         let origin = (message["came"].as_u64().unwrap_or_else(now), message["from"].as_u64().unwrap_or(0) as usize);
-        match take_at(shared, machine, &first, &second, witnessed, Some(origin)) {
+        let proven = message["proven_from"].as_str().and_then(|t| replica::unhex_word(t).ok());
+        match take_at(shared, machine, &first, &second, witnessed, Some(origin), proven) {
             Ok((id, true)) => {
                 back += 1;
                 if message["came"].is_null() {

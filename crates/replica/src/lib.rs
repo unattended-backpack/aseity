@@ -199,6 +199,9 @@ pub struct Taken {
     pub second: Vec<u8>,
     pub commitment: Word,
     pub at: At,
+    /// For a message brought proven (its poster's node, which no one else could make): the configuration its proof
+    /// starts at. It applies there alone, so a run that would take it elsewhere leaves it out.
+    pub from: Option<Word>,
 }
 
 impl Taken {
@@ -210,7 +213,13 @@ impl Taken {
         } else {
             (Source::Whole, Entry::Whole, aseity::commitment(first, second))
         };
-        Self { source, entry, first: first.to_vec(), second: second.to_vec(), commitment, at: At::default() }
+        Self { source, entry, first: first.to_vec(), second: second.to_vec(), commitment, at: At::default(), from: None }
+    }
+
+    /// The same, brought proven from configuration `from`.
+    pub fn proven_from(mut self, from: Word) -> Self {
+        self.from = Some(from);
+        self
     }
 
     /// What names it among a machine's messages: `q<index>` for a queued one, the commitment for another.
@@ -534,11 +543,21 @@ impl Followed {
         for taken in run {
             // A message the projection held that no longer applies (a shielded transaction whose note another run
             // spent first) drops out of it.
-            if taken.at.tx.is_empty() && self.follow.as_ref().is_some_and(|follow| !follow.consumes(&taken)) {
+            if taken.at.tx.is_empty() && !self.applies(&taken) {
                 continue;
             }
             self.push(taken);
         }
+    }
+
+    /// Take a message no settlement has consumed out of the run, by its id: the run is taken again without it, and
+    /// what no longer applies leaves with it. Whether it was there.
+    pub fn drop_unsettled(&mut self, id: &str) -> bool {
+        let run: Vec<Taken> = self.run().into_iter().cloned().collect();
+        let Some(at) = run.iter().position(|taken| taken.id() == id).filter(|at| *at >= self.settled_count) else { return false };
+        let kept: Vec<Taken> = run.into_iter().enumerate().filter(|(k, _)| *k != at).map(|(_, taken)| taken).collect();
+        self.rebuild(kept);
+        true
     }
 
     /// Take into the run messages that were never posted: an operator's, which a settlement may carry. Returns
@@ -547,13 +566,20 @@ impl Followed {
     pub fn admit(&mut self, messages: Vec<Taken>) -> Vec<Taken> {
         let mut left = Vec::new();
         for taken in messages {
-            if self.follow.as_ref().is_some_and(|follow| !follow.consumes(&taken)) {
+            if !self.applies(&taken) {
                 left.push(taken);
             } else {
                 self.push(taken);
             }
         }
         left
+    }
+
+    /// Whether a message not posted applies where the run stands: the kind consumes it there, and one brought proven
+    /// starts where its proof does.
+    pub fn applies(&self, taken: &Taken) -> bool {
+        let Some(follow) = &self.follow else { return true };
+        taken.from.is_none_or(|from| follow.configuration() == from) && follow.consumes(taken)
     }
 
     /// Where configuration `after` is in the run.
@@ -850,7 +876,7 @@ impl Replica {
             followed.alarm = Some(format!("message {index} commits otherwise than the hub logged"));
         }
         followed.queue.push(Queued { index, at: at.clone(), commitment, origin, value, first: first.clone(), second: second.clone() });
-        followed.push(Taken { source: Source::Queued(index), entry, first, second, commitment, at });
+        followed.push(Taken { source: Source::Queued(index), entry, first, second, commitment, at, from: None });
         self.timeline.push((machine, index));
         Some(())
     }
@@ -1009,6 +1035,7 @@ impl Replica {
                             second: queued.second.clone(),
                             commitment: queued.commitment,
                             at: queued.at.clone(),
+                            from: None,
                         }
                     }
                     run::Kind::Whole | run::Kind::Witnessed => {
@@ -1062,6 +1089,7 @@ impl Replica {
                             second: queued.second.clone(),
                             commitment: queued.commitment,
                             at: queued.at.clone(),
+                            from: None,
                         });
                     }
                 }

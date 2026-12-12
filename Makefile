@@ -824,7 +824,8 @@ test-operator: wasm
 	@$(MAKE) --no-print-directory machine $(TEST_INSTANCE) KIND=brainfuck NAME=Brainfuck
 	@$(MAKE) --no-print-directory machine $(TEST_INSTANCE) KIND=coins NAME=Coins
 	@code=0; \
-	EXPECT_HUB=$$(cut -d' ' -f1 $(TEST_DATA)/deployment) node scripts/operator_check.cjs http://127.0.0.1:$(TEST_PAGE_PORT) || code=$$?; \
+	EXPECT_HUB=$$(cut -d' ' -f1 $(TEST_DATA)/deployment) RESTART='$(MAKE) --no-print-directory up $(TEST_INSTANCE)' \
+	node scripts/operator_check.cjs http://127.0.0.1:$(TEST_PAGE_PORT) || code=$$?; \
 	$(MAKE) --no-print-directory clean $(TEST_INSTANCE); \
 	exit $$code
 

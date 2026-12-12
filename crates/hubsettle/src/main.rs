@@ -283,6 +283,35 @@ fn word(bytes: &[u8]) -> String {
     format!("0x{}", bytes.iter().map(|b| format!("{b:02x}")).collect::<String>())
 }
 
+/// A private message to a Brainfuck machine where its run stands: its residue, the node of its segments, and the
+/// configuration it starts at.
+fn private_brainfuck(followed: &replica::Followed, program: &[u8], input: &[u8]) -> Result<(Vec<u8>, NodeProof, Word), String> {
+    init();
+    let mut machine = Machine::on_standard();
+    for taken in followed.run() {
+        let mut posted = machine::Message::new(&taken.first, &taken.second).map_err(|_| "a message of the run is too long")?;
+        posted.entry = taken.entry;
+        machine.post(posted);
+    }
+    machine.run(u64::MAX);
+    let before = machine.configuration();
+    let seed: [u8; 32] = rand::random();
+    let run = machine
+        .run_private(program, input, machine::private::SEGMENT_WEIGHT, &followed.domain, &seed)
+        .map_err(|why| format!("the message does not run: {why:?}"))?;
+    let plan = Plan::default();
+    let mut report = Report::default();
+    let nodes = run
+        .segments
+        .iter()
+        .map(|segment| brainfuck_segment(&followed.domain, segment, &plan, &mut report))
+        .collect::<Result<Vec<_>, _>>()?;
+    eprintln!("{} segments", nodes.len());
+    let node = chain_down(nodes, &plan, &mut report, &mut |_| ());
+    eprintln!("{}", report.lines());
+    Ok((run.residue, node, before))
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("program") {
@@ -375,6 +404,41 @@ fn main() {
             }
         };
         println!("{} {} {}", word(&kind), word(&genesis), word(&app));
+        return;
+    }
+    // `hubsettle private <config.json> <logs.json> <machine> <program> <input>`: a private message, proven by its
+    // poster. The machine is followed from the hub's logs (`eth_getLogs`' answer) with the operator's settings
+    // (`config.json`), to where its run stands; the message runs there in segments, each proven in zero knowledge,
+    // lifted and chained to one node. Prints `{first, node, before}`: the message's public first stream and the
+    // node, in hex, which an operator takes as a message brought proven, and the configuration it starts at.
+    if args.get(1).map(String::as_str) == Some("private") {
+        let read = |k: usize| std::fs::read(args.get(k).expect("hubsettle private <config.json> <logs.json> <machine> <program> <input>")).expect("a file");
+        let config: serde_json::Value = serde_json::from_slice(&read(2)).expect("config.json");
+        let logs: Vec<serde_json::Value> = serde_json::from_slice(&read(3)).expect("logs.json");
+        let machine: usize = args.get(4).expect("machine").parse().expect("machine");
+        let (program, input) = (read(5), read(6));
+        let hub: [u8; 20] = replica::unhex(config["hub"].as_str().expect("hub")).unwrap().try_into().expect("an address");
+        let settings = replica::Settings::of_apps(config["chain"].as_u64().expect("chain"), hub, &config["apps"]).expect("apps");
+        let mut replica = replica::Replica::new(settings);
+        for log in &logs {
+            replica.take_rpc_log(log).expect("a log");
+        }
+        let followed = replica.machines.get(machine).expect("no such machine");
+        let kind = followed.of.as_ref().map(|kind| kind.name()).unwrap_or("none");
+        let node = match kind {
+            "brainfuck" => private_brainfuck(followed, &program, &input),
+            _ => Err(format!("a machine of kind {kind} has no private run yet")),
+        };
+        match node {
+            Ok((first, node, before)) => println!(
+                "{}",
+                serde_json::json!({ "first": replica::hex(&first), "node": replica::hex(&node_bytes(&node)), "before": replica::hex(&before) })
+            ),
+            Err(why) => {
+                eprintln!("hubsettle: {why}");
+                std::process::exit(1);
+            }
+        }
         return;
     }
     let out = Path::new(args.get(1).expect("out_dir"));

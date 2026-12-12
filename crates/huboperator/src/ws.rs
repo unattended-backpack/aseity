@@ -18,7 +18,9 @@
 //! - `submit {machine, first, second, witnessed}`: take this message into the pool, which the next seal takes into
 //!   its machine's run, for a settlement to carry. The operator answers `submitted {machine, id}`, or an error if the message fails the checks a relay
 //!   makes. A witnessed message's signature never reaches the chain: the proof answers for it. Nothing binds the
-//!   operator to settle it: `Hub.post` is the path no operator can refuse.
+//!   operator to settle it: `Hub.post` is the path no operator can refuse. With `node` (hex), the message is brought
+//!   proven: its poster's node of the run that takes it, which the operator checks and settles in the place of a
+//!   leaf (a private message's segments, lifted and chained).
 //! - `proof {machine, id}`: send that message's proof (`id` is `q<index>` for a queued message, or the message's
 //!   commitment).
 //! - `settle {}`: prove a root over every message not settled and every fact pooled, and send it with its
@@ -425,7 +427,14 @@ fn client(shared: &Arc<Shared>, stream: TcpStream) {
                             _ if submitted >= MAX_WAITING => out.push(error("submit", "this page has handed over enough messages")),
                             (Some(machine), Some(first), Some(second)) => {
                                 let witnessed = body["witnessed"].as_bool().unwrap_or(false);
-                                match submit(shared, machine, &first, &second, witnessed) {
+                                // A node with it: the message brought proven by its poster (`bring`).
+                                let node = body["node"].as_str().map(unhex);
+                                let taken = match node {
+                                    Some(Ok(node)) => crate::bring(shared, machine, &first, &second, witnessed, &node),
+                                    Some(Err(_)) => Err("a node is its bytes, in hex".to_string()),
+                                    None => submit(shared, machine, &first, &second, witnessed),
+                                };
+                                match taken {
                                     Ok(id) => {
                                         submitted += 1;
                                         out.push(Frame::Text(json!({ "type": "submitted", "machine": machine, "id": id }).to_string()));

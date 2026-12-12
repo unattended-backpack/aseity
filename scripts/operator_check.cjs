@@ -74,13 +74,17 @@ const text = (s) => new TextEncoder().encode(s);
   // The operator, over its WebSocket.
   const frames = [];
   const waiters = [];
-  const ws = new WebSocket(cfg.ws);
-  ws.addEventListener("message", (event) => {
-    const frame = JSON.parse(event.data);
-    frames.push(frame);
-    for (const w of [...waiters]) if (w.test(frame)) { waiters.splice(waiters.indexOf(w), 1); w.resolve(frame); }
-  });
-  await new Promise((resolve, reject) => { ws.addEventListener("open", resolve); ws.addEventListener("error", () => reject(new Error(`no WebSocket at ${cfg.ws}`))); });
+  let ws;
+  const connect = async () => {
+    ws = new WebSocket(cfg.ws);
+    ws.addEventListener("message", (event) => {
+      const frame = JSON.parse(event.data);
+      frames.push(frame);
+      for (const w of [...waiters]) if (w.test(frame)) { waiters.splice(waiters.indexOf(w), 1); w.resolve(frame); }
+    });
+    await new Promise((resolve, reject) => { ws.addEventListener("open", resolve); ws.addEventListener("error", () => reject(new Error(`no WebSocket at ${cfg.ws}`))); });
+  };
+  await connect();
   const next = (what, test, seconds = 300) => new Promise((resolve, reject) => {
     const already = frames.find(test);
     if (already) return resolve(already);
@@ -256,6 +260,7 @@ const text = (s) => new TextEncoder().encode(s);
   }
   console.log(`the wallet sent ${second.transactions.length} transactions, ${spent2} gas; staging the run took ${stageGas.join(", ")} gas, against ${gas[2]} for the posted transfer`);
   for (const s of second.steps) check((await held(s.machine)) === s.after, `machine ${s.machine}: the hub holds what the second root proved`);
+
   const later = new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps));
   const logs3 = await chainLogs(later);
   later.takeLogs(JSON.stringify(logs3));
@@ -275,6 +280,58 @@ const text = (s) => new TextEncoder().encode(s);
   say({ type: "settle" });
   const none = await next("a settle with nothing to do", (f) => frames.indexOf(f) > frames.indexOf(late) && f.type === "error" && f.about === "settle", 30);
   check(/nothing to settle/.test(none.message), `with nothing unsettled a settle is refused: ${none.message}`);
+
+  // A private message, brought proven: its poster runs a program and an input no one else sees on the Brainfuck
+  // machine where its run stands, proves it in segments, lifts and chains them to one node (`hubsettle private`),
+  // and hands the operator the residue and the node. The operator checks the node and settles it in the place of a
+  // leaf; a copy proven from where the machine stood before is refused, and so is a node of another message.
+  const scratch = fs.mkdtempSync(path.join(require("os").tmpdir(), "private-"));
+  const proveHere = (program, input) => {
+    fs.writeFileSync(path.join(scratch, "config.json"), JSON.stringify(cfg));
+    fs.writeFileSync(path.join(scratch, "program"), program);
+    fs.writeFileSync(path.join(scratch, "input"), input);
+    return chainLogs(new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps))).then((logs) => {
+      fs.writeFileSync(path.join(scratch, "logs.json"), JSON.stringify(logs));
+      const out = require("child_process").execFileSync(path.join(__dirname, "../target/release/hubsettle"),
+        ["private", ...["config.json", "logs.json"].map((f) => path.join(scratch, f)), String(bf), ...["program", "input"].map((f) => path.join(scratch, f))],
+        { stdio: ["ignore", "pipe", "inherit"] });
+      return JSON.parse(out.toString());
+    });
+  };
+  const bfAt = await held(bf);
+  const t0p = Date.now();
+  const secret = await proveHere(",>++++++++++[<+>-]<.", "A");
+  check(secret.before === bfAt, `the poster proves from where the hub holds the machine (${((Date.now() - t0p) / 1000).toFixed(1)} s, a node of ${(secret.node.length - 2) / 2} bytes)`);
+  const bring = async (first, node) => {
+    const mark = frames.length;
+    say({ type: "submit", machine: bf, first, second: "0x", witnessed: true, node });
+    return next("an answer to submit", (f) => frames.indexOf(f) >= mark && (f.type === "submitted" || (f.type === "error" && f.about === "submit")), 60);
+  };
+  const wrong = await bring("0x" + "07".repeat(3), secret.node);
+  check(wrong.type === "error" && /consume this message/.test(wrong.message), `a node of another message is refused: ${wrong.message}`);
+  const brought = await bring(secret.first, secret.node);
+  check(brought.type === "submitted", `the private message is taken, brought proven: ${brought.message ?? brought.id}`);
+  if (process.env.RESTART) {
+    // Restarted before it settles: the message comes back from what the operator kept, still brought proven.
+    ws.close();
+    const restartMark = frames.length;
+    require("child_process").execFileSync("bash", ["-c", process.env.RESTART], { stdio: "inherit" });
+    for (let tries = 0; ; tries++) {
+      try { await connect(); break; } catch (e) { if (tries > 120) throw e; await sleep(1000); }
+    }
+    const back = await next("the private message back in the pool", (f) => frames.indexOf(f) >= restartMark && f.type === "status" && f.synced && f.messages.some((m) => m.id === brought.id), 120);
+    check(!!back, "restarted, the operator holds the private message from its disk");
+  }
+  const third = await settle("asked for the private message");
+  for (const tx of third.transactions) await sendTx(tx);
+  const bfStep = third.steps.find((s) => s.machine === bf);
+  check(bfStep && (await held(bf)) === bfStep.after && bfStep.before === bfAt, "the hub holds the Brainfuck machine where the private message left it");
+  const stale = await bring(secret.first, secret.node);
+  check(stale.type === "error" && /proven from/.test(stale.message), `the same node, once the machine has moved on, is refused: prove it again (${stale.message})`);
+  const afterPrivate = new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps));
+  afterPrivate.takeLogs(JSON.stringify(await chainLogs(afterPrivate)));
+  const bfState = JSON.parse(afterPrivate.state()).machines[bf];
+  check(bfState.settled.configuration === bfStep.after && bfState.alarm === null, "a reader of the chain follows the machine past the private message, from its residue alone");
 
   const r = await fetch(base + "/api/settle", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
   check(r.status === 404, "the operator offers no settle of its own");

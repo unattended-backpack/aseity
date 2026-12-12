@@ -626,3 +626,39 @@ forge test reads the same fact on the chain.
   sequencing is already anarchic, and contention wastes work either way.
 - Built in general: the standard's part (the entry, the commitment, the running word, admission of a proven node) is
   the host's and every kind's; a kind supplies only its own program's private run.
+
+**No priority (Tim).** A queued private message must never freeze its machine, so anyone takes it unopened, and the
+standard refunds its wei to its origin. Whoever settles first decides: a poster whose run is beaten to the queue gets
+the wei back and posts again. No lapse period: nothing stalls the queue behind a private message.
+
+**Every kind (Tim).** The standard's: the private entry (a queued commitment and a witnessed reveal of what the run
+makes public), the unopened refund, admission of a proven node, the follower and the page. Each kind's: its private
+run, the program and its public residue. Coins and shielded each get one.
+
+**Design (built in this order).**
+
+- **The commitment.** Posted through the vault: an empty first stream and a second of 32 bytes, `c = H(payload |
+  blind | "pcs/priv")`, the payload a word the kind's private run computes of what it hides (Brainfuck: the program's
+  and the input's roots). Every kind takes it as an ordinary queued message when no run opens it: Brainfuck runs an
+  empty program and refunds, coins and shielded find no deposit and refund. So the unopened refund is each kind's
+  own rule already; the tests hold each kind to it, in the reference and in a proven leaf.
+- **The reveal is an entry of its own.** `Hub.stage` takes a fourth kind, `REVEAL`: its first stream public (the
+  kind's residue), its second `c`, committed as `H(flat(first), H(c, "pcs/rvel"))`, which no other entry's
+  commitment can be. So a reader of the chain alone tells a run that opened a commitment from one that did not: an
+  opened commitment is a queued entry followed at once by a reveal of its `c`. A reveal staged anywhere else is one
+  no leaf takes, and its run never settles (D24): it costs its stager alone.
+- **Who opens.** The run's first segment takes the queued entry and the reveal in one leaf. The leaf computes the
+  queued entry's digests itself (the empty stream's, and the 32-byte stream of `c`), never told them; the claim
+  carries `c`, and the proof derives `c` from the payload it runs and a blind it knows. No one else opens it.
+- **The wei.** The leaf takes the queued entry as a public take does, so its wei goes into the purse, and hands the
+  origin and the value to the kind's leaf code, which uses them by its own public rule. Brainfuck refunds.
+- **Off the chain.** A private message handed to an operator is a reveal with no commitment before it: unchanged, a
+  witnessed entry.
+- **The follower and the operator.** One record per inbox entry. The replica projects a queued commitment unopened;
+  a reveal brought for it replaces the projection from that record. `bring` checks a node whose run starts before
+  the commitment and folds both entries.
+
+**Coins gets a private run, hollow by design (Tim).** A coins ledger is public, so whatever a private coins run does,
+the state it leaves shows which coin was spent and who was paid: it hides nothing a witnessed transfer does not. It is
+built anyway, as the smallest private run of the standard: coins is the demonstration a learner reads to make a kind
+for this infrastructure. What a kind writes is its private step and its residue; the rest is the standard's.
