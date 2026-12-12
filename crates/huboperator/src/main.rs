@@ -1529,6 +1529,12 @@ fn take_entry(
     if !followed.applies(&taken) && proven.is_some() {
         return Err(Refused::Not("the run was proven from a configuration the machine's run no longer stands at: prove it again".to_string()));
     }
+    if !followed.applies(&taken) && reveal.is_some() {
+        return Err(Refused::Not(
+            "the commitment this reveals is not the machine's last message, or this reveals another message than it holds: post the commitment, and reveal once the operator has read it"
+                .to_string(),
+        ));
+    }
     if !followed.applies(&taken) {
         return Err(Refused::Not(
             "the message does not apply where the machine stands, so no leaf would consume it (a shielded transaction: a note it spends is spent, it is anchored to no root the machine has had, or its notes are not yet in the run)"
