@@ -995,6 +995,12 @@ fn close(shared: &Arc<Shared>, provers: &mut [Option<Prover>]) -> bool {
             if Some(prover.base) != followed.position {
                 return false;
             }
+            // A prover whose last message is no longer the run's (a reveal opened a commitment it proved unopened,
+            // whose leaf ends where the pair does) holds nodes of another run: it stands afresh first.
+            let last = prover.fed.checked_sub(1).and_then(|k| followed.records.get(k));
+            if prover.fed > 0 && last.map(|m| (m.accumulator, m.end, m.taken.opened)) != prover.fed_accumulator {
+                return false;
+            }
             match prover.held.iter().position(|held| held.1 == *target) {
                 Some(through) => {
                     ready.push((*machine, *target, through));
