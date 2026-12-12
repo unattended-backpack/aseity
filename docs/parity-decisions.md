@@ -612,6 +612,9 @@ forge test reads the same fact on the chain.
 
 ## D27. Private messages through the vault, for every kind (Tim)
 
+*Superseded in part by D28 on branch `escrow`: the unopened refund and the reveal that reorders the run give way to
+an escrow that a reveal claims at the tip.*
+
 **Decided (Tim).**
 
 - A private message may be posted through the machine's vault, holding wei, as any message: censorship resistance
@@ -714,7 +717,9 @@ through the vault. No lapse and no deadline: an entry waits as long as its poste
 - **A reveal** (entry `REVEAL`, unchanged) runs `as_reveal`: it takes the entry, then the prover names a slot, its
   account and wei, and its path; the leaf `H(H(flat(c), origin), value)` must climb to the root, and is cleared. The
   kind applies the wei by its own rule: Brainfuck pays it back, coins makes the reveal's deposit, shielded brings it
-  into the transaction's balance. A reveal of `c` claims the lowest open entry under `c`.
+  into the transaction's balance. The followers claim the lowest open entry under `c`; the guest checks only that
+  the slot is open and under `c`, so a prover may claim another, and a settlement no follower follows lands (open,
+  below).
 - **A cancel** is a queued message whose first stream is `"pcs/cncl"` and whose second is `abi.encode(uint256
   index)`. If the entry at `index` is open and its account is the cancel's, the leaf is cleared and its wei, with the
   cancel's own, exits to the poster. Otherwise only the cancel's own wei goes back. A prover cannot hide a cancel: the
@@ -730,8 +735,20 @@ an ordinary message of the run, consumed where it stands.
 first makes the poster prove again; D27's "no reservation" stands for now. Coins proves its own reveals, and shielded
 proves the transaction once and the leaf at the tip in a second, so the race costs a Brainfuck poster most.
 
-**Choices made for Tim to confirm.** The envelope's new field; cancel by entry index; the lowest open entry under a
-`c` is the one a reveal claims; the vault enforcing the cancel's shape; every queued message of an empty first stream
+**Two holes found in review (open).**
+
+- *Which entry a reveal claims.* With two entries under one `c`, the guest takes whichever slot the prover names.
+  Anyone who sees `c` in the mempool can also post the same `c` first with 1 wei: under "lowest", the true reveal
+  claims the griever's entry, a shielded proof (whose claim binds the deposit) never lifts, and the poster's wei waits
+  for a cancel. The fix we recommend: the reveal names its entry's index, and the leaf asserts that slot. It closes
+  both.
+- *A cancel-tagged post that is not 32 bytes.* `MachineVault` refuses one, but any contract may create a machine and
+  post to it. Such a post stops the machine: the guest's `as_eword` cannot hold, and the followers panic. A sound fix
+  digests the cancel's second stream in the guest, so the leaf itself sees its length; a prover's word that it is no
+  cancel would let it hide real ones.
+
+**Choices made for Tim to confirm.** The envelope's new field; cancel by entry index; how a reveal names its entry
+(above); the vault enforcing the cancel's shape; every queued message of an empty first stream
 being an escrow entry, whatever its second stream.
 
 **Built (branch `escrow`).** The guest's `as_wei` rules on a queued message's wei for every kind: commitment, cancel,
