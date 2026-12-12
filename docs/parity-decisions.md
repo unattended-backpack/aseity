@@ -662,3 +662,26 @@ run, the program and its public residue. Coins and shielded each get one.
 the state it leaves shows which coin was spent and who was paid: it hides nothing a witnessed transfer does not. It is
 built anyway, as the smallest private run of the standard: coins is the demonstration a learner reads to make a kind
 for this infrastructure. What a kind writes is its private step and its residue; the rest is the standard's.
+
+**Built (branches `reveal`, `shielded-private`).**
+
+- **Brainfuck.** The first segment opens the commitment: `as_open` takes the queued entry, `as_exit` refunds it,
+  `as_take_reveal` takes the reveal, in one micro-step; the claim's first word is `H(f, c)` and the role number gains
+  4. The poster runs `hubsettle private-commit` for `c` and its blind, posts, then `hubsettle private ... <blind>`
+  for the node. A leaf told another `c` than its proof derives does not prove.
+- **Shielded: the wei enters the balance.** A shielded machine already turns a deposit into a note, so a transaction
+  posted through the vault brings its commitment's wei into its own balance: spent plus deposit equals made plus paid.
+  The note it makes hides its owner, which a public deposit does not. Three bindings make this safe. The amount: the
+  leaf names the queued entry's value cell in the claim, and the proof counts the same cell. The claim: an opened
+  proof claims `H(domain, digest, c, deposit, "shld/opn")`, a tag no plain transaction's leaf names, so it cannot be
+  replayed as a plain transaction to mint the deposit from nothing; told a deposit without an opening, the program
+  refuses. The payload: `c = H(digest | blind | "pcs/priv")`, so the reveal's message is the one committed to. Wei
+  too large for a note is never opened, and the commitment is refunded. The wallet's `private` and `reveal` do it.
+- **Coins: hollow.** A coins machine hides nothing, so its commitment is the reveal's digest under the zero blind,
+  which the leaf computes and compares. No poster's proof is wanted: an operator takes a coins reveal with no node and
+  proves the pair itself (`reveals_alone`). Kinds that keep a secret refuse a reveal without its node. The
+  commitment's wei makes the reveal's deposit, or goes back.
+- **The prover.** An opened commitment leaves the inbox where the same commitment unopened does: the operator's
+  prover knows the last message it was fed by its accumulator, its end and whether it is opened, and stands afresh
+  when a reveal opens a commitment it had proven unopened.
+- **First version limit.** A reveal is taken only while its commitment is the run's last message, unsettled.
