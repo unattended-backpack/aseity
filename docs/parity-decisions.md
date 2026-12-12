@@ -555,10 +555,12 @@ and the count consumed by a position are then one computation for every kind, wh
 **The standard is shared.** Creating a machine through its vault, posting through it with ether, exits, pins and
 withdrawals, private messages brought proven, and facts about a machine are the host's, once, for every kind.
 
-**The hub's `Created` log names the creator (not Tim's choice; open).** A reader of the logs alone then knows where
-to post. This changes the event's signature: a hub deployed before it logs the old topic, and a replica built after
-does not follow it. The other way is to read `Hub.creators(i)` for each machine, which keeps the event and costs a
-call a machine.
+**The hub's `Created` log names the creator (Tim agreed).** A reader of the logs alone then knows where to post. A hub
+deployed before logs the old topic, and a replica built after does not follow it: breaking changes are allowed while
+this is a prototype.
+
+**No deposit off the chain (Tim agreed).** A post straight to the inbox is L1's force-inclusion; a deposit is posted
+through the vault, holding its wei, and the operator refuses one handed to it off the chain.
 
 **What a fourth kind still touches.** Its two `kinds.rs` impls and its page plugin, and besides them: the registry's
 constructors (`Settings::of_apps` in the replica, `kinds::KINDS` and `settings()`'s app ids in the operator,
