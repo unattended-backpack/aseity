@@ -527,7 +527,8 @@ impl Followed {
     fn push(&mut self, taken: Taken) {
         // A reveal opens the queued commitment just before it, which the run took unopened: the run is taken again
         // from there with the two together.
-        if taken.source == Source::Reveal && self.records.last().is_some_and(|last| opens(&last.taken, &taken)) {
+        // (A rebuild has marked the commitment opened already, and pushes the reveal on.)
+        if taken.source == Source::Reveal && self.records.last().is_some_and(|last| !last.taken.opened && opens(&last.taken, &taken)) {
             let mut run: Vec<Taken> = self.run().into_iter().cloned().collect();
             run.push(taken);
             self.rebuild(run);

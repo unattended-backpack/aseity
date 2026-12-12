@@ -504,7 +504,7 @@ struct Prover {
     /// a run that has another there now has been projected again, and the prover stands afresh.
     fed: usize,
     fed_end: u64,
-    fed_accumulator: Option<Word>,
+    fed_accumulator: Option<(Word, u64, bool)>,
     /// Where the engine stands.
     at: u64,
     /// Where the held nodes start: the settled position they were anchored at.
@@ -542,8 +542,10 @@ fn feed(shared: &Shared, machine: usize, from: usize) -> Vec<Fed> {
 }
 
 /// The accumulator after the run's message `k`, if there is one.
-fn accumulator_after(shared: &Shared, machine: usize, k: usize) -> Option<Word> {
-    lock(shared).replica.machines[machine].records.get(k).map(|m| m.accumulator)
+/// What the prover knows the `k`-th message of the run by: the inbox after it, where it ends, and whether a reveal
+/// opened it (an opened commitment leaves the inbox where the same commitment unopened does, and ends elsewhere).
+fn accumulator_after(shared: &Shared, machine: usize, k: usize) -> Option<(Word, u64, bool)> {
+    lock(shared).replica.machines[machine].records.get(k).map(|m| (m.accumulator, m.end, m.taken.opened))
 }
 
 impl Prover {
@@ -569,7 +571,7 @@ impl Prover {
                 prover.broken = Some(error);
             }
             (prover.fed, prover.fed_end) = (prover.fed + 1, message.end);
-            prover.fed_accumulator = Some(message.accumulator);
+            prover.fed_accumulator = Some((message.accumulator, message.end, message.posting.opened));
             // Settled inside this message: what is left of it is proven, and is no proof of the whole.
             if message.end > position {
                 prover.bounds.push_back((message.id.clone(), message.end, false));
@@ -835,7 +837,7 @@ fn advance(shared: &Shared, machine: usize, prover: &mut Option<Prover>) -> bool
             return true;
         }
         (p.fed, p.fed_end) = (p.fed + 1, message.end);
-        p.fed_accumulator = Some(message.accumulator);
+        p.fed_accumulator = Some((message.accumulator, message.end, message.posting.opened));
         p.bounds.push_back((message.id.clone(), message.end, true));
     }
 
