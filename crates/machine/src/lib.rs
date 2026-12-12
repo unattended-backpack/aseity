@@ -244,6 +244,8 @@ pub struct Message {
     pub input: Vec<u8>,
     /// Staged whole unless said otherwise ([`Message::queued`]). Only a machine on the standard reads it.
     pub entry: aseity::Entry,
+    /// A queued private commitment that the reveal posted after it opens: the machine takes the two together.
+    pub opened: bool,
     program_tree: Tree,
     input_tree: Tree,
 }
@@ -257,6 +259,7 @@ impl Message {
             program: program.to_vec(),
             input: input.to_vec(),
             entry: aseity::Entry::Whole,
+            opened: false,
             program_tree: Tree::new(program.iter().map(|&byte| power(opcode(byte) as u64)), power(op::END as u64)),
             input_tree: Tree::new(input.iter().map(|&byte| power(byte as u64)), ZERO),
         })
@@ -525,9 +528,24 @@ impl Machine {
     pub fn step(&mut self) -> Option<Step> {
         let mut step = Step::default();
         if self.config.mode == Mode::Idle {
+            // A private message through the vault: the commitment, opened, and its reveal, in one micro-step. The
+            // commitment's wei goes back to its account, as every deposit's does; then the residue's tape.
+            if self.standard.is_some() && self.pending.front().is_some_and(|message| message.opened) {
+                if self.pending.len() < 2 {
+                    return None;
+                }
+                let queued = self.pending.pop_front().unwrap();
+                let reveal = self.pending.pop_front().unwrap();
+                let ledger = self.standard.as_mut().unwrap();
+                let mut hints = aseity::Hints::default();
+                let taken = ledger.take(&queued.entry, &flat(&queued.program), &flat(&queued.input), &mut hints);
+                ledger.exit(taken.paid, &taken.origin, &taken.value, &mut hints);
+                self.take_residue(&reveal.program, &reveal.entry, hints, &mut step);
+                return Some(step);
+            }
             let message = self.pending.pop_front()?;
-            if message.entry == aseity::Entry::Witnessed && self.standard.is_some() {
-                self.take_residue(&message.program, &mut step);
+            if matches!(message.entry, aseity::Entry::Witnessed | aseity::Entry::Reveal { .. }) && self.standard.is_some() {
+                self.take_residue(&message.program, &message.entry, aseity::Hints::default(), &mut step);
                 return Some(step);
             }
             match &mut self.standard {
@@ -682,10 +700,9 @@ impl Machine {
     /// A private message, as the chain shows it: the standard takes its residue as a witnessed entry, and the machine
     /// stands on the residue's tape, its output, inbox word and counters as they were, the message's roots zero
     /// (`bf_private_end` of `guests/private.py`). What [`Machine::run_private`] proves in segments, in one micro-step.
-    fn take_residue(&mut self, residue: &[u8], step: &mut Step) {
+    fn take_residue(&mut self, residue: &[u8], entry: &aseity::Entry, mut hints: aseity::Hints, step: &mut Step) {
         let ledger = self.standard.as_mut().unwrap();
-        let mut hints = aseity::Hints::default();
-        ledger.take(&aseity::Entry::Witnessed, &flat(residue), &aseity::WITNESSED, &mut hints);
+        ledger.take(entry, &flat(residue), &aseity::WITNESSED, &mut hints);
         self.cells = vec![0; LEAVES];
         self.cells[..residue.len()].copy_from_slice(residue);
         self.tape = Tree::new(residue.iter().map(|&byte| power(byte as u64)), power(0));

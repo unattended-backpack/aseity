@@ -120,12 +120,15 @@ def bf_private_end(end, pub, r0, r1):
 # the public configuration the message was taken at, the first digest and the residue's root are hinted, and all of
 # them are in the claim; the leaf that names it acts on them.
 def app_proof(out, dom_0, dom_1):
-    role = StackBuf(2)
+    role = StackBuf(3)
     hint_witness(role, "bf_role")
     first = role[0]
     last = role[1]
+    opens = role[2]
     assert first * first == first
     assert last * last == last
+    # Only the segment that takes the message opens a commitment.
+    assert opens * first == opens
     res = StackBuf(4)
     hint_witness(res, "bf_residue")
     count = hint_witness("bf_steps")
@@ -136,11 +139,26 @@ def app_proof(out, dom_0, dom_1):
     hint_witness(pub[0:BF_CELLS], "bf_public")
     bf_hash(pub, pw)
     ends = StackBuf(4)
+    # The claim's first word: the message's first digest, or, for a run that opens a commitment, its hash with the
+    # commitment this proof derives from the program and the input it loaded and a blind the poster knows.
+    fw = StackBuf(2)
     if first == 1:
         bf_private_take(pub, run)
         ends[0] = pw[GEN ** 0]
         ends[1] = pw[GEN ** 1]
+        if opens == 1:
+            payload = StackBuf(2)
+            keccak([run[GEN ** BF_PROGRAM], run[GEN ** (BF_PROGRAM + 1)]], [run[GEN ** BF_INPUT], run[GEN ** (BF_INPUT + 1)]], payload)
+            blind = StackBuf(2)
+            hint_witness(blind, "bf_open_blind")
+            c0, c1 = as_commit(payload[0], payload[1], blind[0], blind[1])
+            keccak([res[0], res[1]], [c0, c1], fw)
+        else:
+            fw[0] = res[0]
+            fw[1] = res[1]
     else:
+        fw[0] = res[0]
+        fw[1] = res[1]
         b0, b1 = bf_private_open(run, pw, res[0], res[1], res[2], res[3])
         ends[0] = b0
         ends[1] = b1
@@ -156,7 +174,7 @@ def app_proof(out, dom_0, dom_1):
         s0, s1 = bf_private_seal(end, pw, res[0], res[1], res[2], res[3])
         ends[2] = s0
         ends[3] = s1
-    as_segment(dom_0, dom_1, ends[0], ends[1], ends[2], ends[3], res[0], res[1], res[2], res[3], first + 2 * last, out)
+    as_segment(dom_0, dom_1, ends[0], ends[1], ends[2], ends[3], fw[0], fw[1], res[2], res[3], first + 2 * last + 4 * opens, out)
     return
 
 
@@ -164,17 +182,19 @@ def app_proof(out, dom_0, dom_1):
 # first segment loads the residue, as an input's tree padded with the zero cell's leaf, which is the tape's: its
 # digest is the message's first, which the standard takes as a witnessed entry's.
 def bf_segment(out, led, nled, dom_0, dom_1):
-    role = StackBuf(2)
+    role = StackBuf(3)
     hint_witness(role, "bf_role")
     first = role[0]
     last = role[1]
+    opens = role[2]
     assert first * first == first
     assert last * last == last
+    assert opens * first == opens
     ends = StackBuf(4)
     hint_witness(ends, "bf_ends")
     res = HeapBuf(4)
     if first == 1:
-        bf_segment_take(led, nled, res)
+        bf_segment_take(led, nled, res, opens)
     else:
         hint_witness(res[0:4], "bf_residue")
         as_keep(led, nled)
@@ -183,19 +203,36 @@ def bf_segment(out, led, nled, dom_0, dom_1):
     out[GEN ** 2] = ends[2]
     out[GEN ** 3] = ends[3]
     out[GEN ** 4] = 1
-    as_segment(dom_0, dom_1, ends[0], ends[1], ends[2], ends[3], res[GEN ** 0], res[GEN ** 1], res[GEN ** 2], res[GEN ** 3], first + 2 * last, out * GEN ** 5)
+    as_segment(dom_0, dom_1, ends[0], ends[1], ends[2], ends[3], res[GEN ** 0], res[GEN ** 1], res[GEN ** 2], res[GEN ** 3], first + 2 * last + 4 * opens, out * GEN ** 5)
     # Partway through the run unless it ends it (one minus `last`, which is one plus it in this field).
     out[GEN ** 7] = 1 + last
     return 1
 
 
-def bf_segment_take(led, nled, res):
+# A first segment's leaf takes the message: off the chain, a witnessed entry of the residue; through the vault, the
+# queued commitment it opens (whose wei Brainfuck refunds, as it refunds every deposit) and the reveal of the
+# residue, in one micro-step. `res` gets the claim's first word, the first digest or its hash with the commitment,
+# and the residue's root.
+def bf_segment_take(led, nled, res, opens):
+    m0 = HeapBuf(AS_CELLS)
+    m1 = HeapBuf(AS_CELLS)
     tab = bf_tables()
     f0, f1, r0, r1 = bf_load(tab, tab * GEN ** (2 * BF_BYTES), 1)
-    e, o0, o1, v0, v1, paid = as_take(led, nled, f0, f1, AS_TAG_WITNESS, 0)
-    assert e == GEN ** 2
-    res[GEN ** 0] = f0
-    res[GEN ** 1] = f1
+    if opens == 1:
+        c = StackBuf(2)
+        hint_witness(c, "bf_open_c")
+        o0, o1, v0, v1, paid = as_open(led, m0, c[0], c[1])
+        made = as_exit(m0, m1, paid, o0, o1, v0, v1)
+        as_take_reveal(m1, nled, f0, f1, c[0], c[1])
+        fw = StackBuf(2)
+        keccak([f0, f1], [c[0], c[1]], fw)
+        res[GEN ** 0] = fw[0]
+        res[GEN ** 1] = fw[1]
+    else:
+        e, o0, o1, v0, v1, paid = as_take(led, nled, f0, f1, AS_TAG_WITNESS, 0)
+        assert e == GEN ** 2
+        res[GEN ** 0] = f0
+        res[GEN ** 1] = f1
     res[GEN ** 2] = r0
     res[GEN ** 3] = r1
     return

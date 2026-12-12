@@ -55,6 +55,24 @@ pub struct Run {
     pub public: Config,
     pub after: Config,
     pub segments: Vec<Segment>,
+    /// The commitment it opens, if it was posted through the vault.
+    pub opens: Option<Word>,
+}
+
+/// A private message posted through the vault: the account that posted its commitment, the wei it holds, and the
+/// blind the commitment hides the program and the input under.
+#[derive(Clone, Copy, Debug)]
+pub struct Opening {
+    pub origin: Word,
+    pub value: Word,
+    pub blind: Word,
+}
+
+/// The commitment a private message of `program` and `input` is posted under: `H(H(program's root, input's root) |
+/// blind | "pcs/priv")`, the second stream of a queued message whose first is empty.
+pub fn commitment(program: &[u8], input: &[u8], blind: &Word) -> Result<Word, Refused> {
+    let message = Message::new(program, input)?;
+    Ok(aseity::private_commitment(&aseity::h(&message.program_root(), &message.input_root()), blind))
 }
 
 /// Why a private message cannot be run.
@@ -114,8 +132,13 @@ impl Machine {
         weight: u64,
         domain: &Word,
         seed: &Word,
+        opening: Option<&Opening>,
     ) -> Result<Run, Refused> {
         let message = Message { entry: aseity::Entry::Witnessed, ..Message::new(program, input)? };
+        let opens = match opening {
+            Some(opening) => Some(commitment(program, input, &opening.blind)?),
+            None => None,
+        };
         if self.config.mode != Mode::Idle || self.standard.is_none() {
             return Err(Refused::NotIdle);
         }
@@ -162,7 +185,7 @@ impl Machine {
         let mut before_word = public_word;
         let count = leaves.len();
         for (index, mut leaf) in leaves.into_iter().enumerate() {
-            let role = aseity::Role { first: index == 0, last: index + 1 == count };
+            let role = aseity::Role { first: index == 0, last: index + 1 == count, opens: index == 0 && opens.is_some() };
             let blind = |k: usize| aseity::h(seed, &aseity::number(k as u128));
             let (hidden_after, after_word) = if role.last {
                 (None, after.hash())
@@ -173,7 +196,7 @@ impl Machine {
             let steps = if role.first { leaf.steps - 1 } else { leaf.steps };
             // The proof's streams: the run's own, from the cut.
             let mut proof: Streams = vec![
-                named("bf_role", vec![vec![bit(role.first), bit(role.last)]]),
+                named("bf_role", vec![vec![bit(role.first), bit(role.last), bit(role.opens)]]),
                 named("bf_residue", vec![residue_cells.clone()]),
                 named("bf_steps", vec![vec![crate::gpow(steps).into()]]),
                 named("bf_public", vec![cells(&public.words())]),
@@ -187,6 +210,9 @@ impl Machine {
                 blinds.push(cells(&[blind(index)]));
             }
             proof.push(named("bf_blind", blinds));
+            if let (true, Some(opening)) = (role.opens, opening) {
+                proof.push(named("bf_open_blind", vec![cells(&[opening.blind])]));
+            }
             for name in ["bf_len", "bf_chunks", "bf_block", "bf_op", "bf_path", "bf_byte", "bf_cell"] {
                 proof.push(named(name, take(&mut leaf.streams, name)));
             }
@@ -194,7 +220,7 @@ impl Machine {
             let from = ledger.clone();
             let mut streams: Streams = vec![
                 named("bf_leaf", vec![vec![crate::gpow(1).into()]]),
-                named("bf_role", vec![vec![bit(role.first), bit(role.last)]]),
+                named("bf_role", vec![vec![bit(role.first), bit(role.last), bit(role.opens)]]),
                 named("bf_ends", vec![cells(&[before_word, after_word])]),
                 named("as_ledger", vec![from.cells()]),
             ];
@@ -205,12 +231,27 @@ impl Machine {
                 streams.push(named("bf_chunks", chunks));
                 streams.push(named("bf_block", blocks));
                 let mut hints = aseity::Hints::default();
-                ledger.take(&aseity::Entry::Witnessed, &first, &aseity::WITNESSED, &mut hints);
+                match (opens, opening) {
+                    (Some(c), Some(opening)) => {
+                        streams.push(named("bf_open_c", vec![cells(&[c])]));
+                        let queued = aseity::Entry::Queued { origin: opening.origin, value: opening.value };
+                        let taken = ledger.take(&queued, &flat(b""), &flat(&c), &mut hints);
+                        ledger.exit(taken.paid, &taken.origin, &taken.value, &mut hints);
+                        ledger.take(&aseity::Entry::Reveal { c }, &first, &aseity::ZERO, &mut hints);
+                    }
+                    _ => {
+                        ledger.take(&aseity::Entry::Witnessed, &first, &aseity::WITNESSED, &mut hints);
+                    }
+                }
                 streams.extend(hints.0);
             } else {
                 streams.push(named("bf_residue", vec![residue_cells.clone()]));
             }
-            let claim = aseity::segment(domain, &before_word, &after_word, &first, &root, role);
+            let claimed_first = match opens {
+                Some(c) if role.opens => aseity::h(&first, &c),
+                _ => first,
+            };
+            let claim = aseity::segment(domain, &before_word, &after_word, &claimed_first, &root, role);
             segments.push(Segment {
                 role,
                 start: leaf.before.clone(),
@@ -225,11 +266,19 @@ impl Machine {
             });
             before_word = after_word;
         }
-        // The chain's view of the same message: its residue, taken in one micro-step.
-        self.pending.push_front(Message { entry: aseity::Entry::Witnessed, ..Message::new(&residue, b"")? });
+        // The chain's view of the same message: its residue, taken in one micro-step; through the vault, with the
+        // commitment it opens.
+        match (opens, opening) {
+            (Some(c), Some(opening)) => {
+                self.pending.push_front(Message { entry: aseity::Entry::Reveal { c }, ..Message::new(&residue, &c)? });
+                let queued = Message::queued(b"", &c, opening.origin, opening.value)?;
+                self.pending.push_front(Message { opened: true, ..queued });
+            }
+            _ => self.pending.push_front(Message { entry: aseity::Entry::Witnessed, ..Message::new(&residue, b"")? }),
+        }
         self.step();
         assert_eq!((&self.config, self.standard.as_ref()), (&after, Some(&ledger)), "the residue stands for the run");
         assert_eq!(self.cells, scratch.cells);
-        Ok(Run { residue, public, after, segments })
+        Ok(Run { residue, public, after, segments, opens })
     }
 }

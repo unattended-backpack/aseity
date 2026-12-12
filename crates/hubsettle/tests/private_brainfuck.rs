@@ -21,7 +21,7 @@ fn a_private_message_runs_in_segments_and_the_machine_goes_on() {
     machine.run(u64::MAX);
     let before = machine.configuration();
     let output = machine.config.output;
-    let run = machine.run_private(SECRET, b">", WEIGHT, &DOMAIN, &SEED).expect("the message runs");
+    let run = machine.run_private(SECRET, b">", WEIGHT, &DOMAIN, &SEED, None).expect("the message runs");
     println!("{} segments, residue {:?}", run.segments.len(), run.residue);
     assert!(run.segments.len() >= 3, "the message spans segments");
     assert_eq!(machine.config.output, output, "a private message prints nothing the machine keeps");
@@ -54,6 +54,46 @@ fn a_private_message_runs_in_segments_and_the_machine_goes_on() {
     print!("{}", report.lines());
 }
 
+/// A private message posted through the vault: its commitment, holding 7 wei, is opened by the run's first segment,
+/// which takes it and the reveal in one leaf and pays the wei back, as Brainfuck pays back every deposit. The chain's
+/// view takes the same two entries in one micro-step, and the proof's ends are where it stands.
+#[test]
+fn a_private_message_through_the_vault_opens_its_commitment() {
+    let mut machine = Machine::on_standard();
+    machine.post(Message::new(b"+>++", b"").unwrap());
+    machine.run(u64::MAX);
+    let before = machine.configuration();
+    let origin = aseity::address(&[0xa1; 20]);
+    let opening = machine::private::Opening { origin, value: aseity::number(7), blind: [0x0b; 32] };
+    let run = machine.run_private(SECRET, b"#", WEIGHT, &DOMAIN, &SEED, Some(&opening)).expect("the message runs");
+    let c = run.opens.expect("it opens a commitment");
+    assert_eq!(c, machine::private::commitment(SECRET, b"#", &[0x0b; 32]).unwrap());
+    assert!(run.segments[0].role.opens && run.segments.iter().skip(1).all(|s| !s.role.opens));
+    let ledger = machine.standard.as_ref().unwrap().clone();
+    assert_eq!(ledger.outbox.owed, vec![(origin, aseity::number(7))], "the wei goes back to the account that posted it");
+    let plan = Plan::default();
+    let mut report = Report::default();
+    let nodes: Vec<_> = run
+        .segments
+        .iter()
+        .map(|segment| brainfuck_segment(&DOMAIN, segment, &plan, &mut report).expect("the segment proves"))
+        .collect();
+    let node = chain_down(nodes, &plan, &mut report, &mut |_| ());
+    assert_eq!(
+        node.claim,
+        Claim::One { program: brainfuck().id(), domain: DOMAIN, ends: Ends { before, after: machine.configuration(), inbox: ledger.inbox } }
+    );
+    // The inbox took the commitment, queued, and then its reveal.
+    let queued = aseity::Entry::Queued { origin, value: aseity::number(7) }.commitment(&aseity::flat(b""), &aseity::flat(&c));
+    let reveal = aseity::Entry::Reveal { c }.commitment(&aseity::flat(&run.residue), &aseity::ZERO);
+    let start = run.segments[0].ledgers.0.inbox;
+    assert_eq!(ledger.inbox, aseity::h(&aseity::h(&start, &queued), &reveal));
+    // A blind that is not the poster's makes another commitment: the claim no longer holds of the posted one.
+    let other = machine::private::commitment(SECRET, b"#", &[0x0c; 32]).unwrap();
+    assert_ne!(other, c);
+    print!("{}", report.lines());
+}
+
 /// A segment cut at [`SEGMENT_WEIGHT`] proves in zero knowledge, for the cheapest micro-steps and for the dearest (an
 /// input byte read), and its cycles stay under the weight the estimates gave it. Slow: a whole budget of each.
 #[test]
@@ -63,7 +103,7 @@ fn segments_cut_by_weight_fit_one_proof() {
     let reads = vec![b','; 12_000];
     for (program, input) in [(&b"+[]"[..], &b""[..]), (&reads[..], &[7u8; 4096][..])] {
         let mut machine = Machine::on_standard();
-        let run = machine.run_private(program, input, SEGMENT_WEIGHT, &DOMAIN, &SEED).unwrap();
+        let run = machine.run_private(program, input, SEGMENT_WEIGHT, &DOMAIN, &SEED, None).unwrap();
         let steps: u64 = run.segments.iter().map(|segment| segment.steps).sum();
         println!("{} bytes of program: {} segments, {steps} micro-steps", program.len(), run.segments.len());
         // The fullest segment, and the first, which also loads the message.
@@ -98,7 +138,7 @@ fn a_private_run_takes_no_other_course() {
     let mut machine = Machine::on_standard();
     let public = machine.config.clone();
     let p = public.hash();
-    let run = machine.run_private(SECRET, b">", WEIGHT, &DOMAIN, &SEED).unwrap();
+    let run = machine.run_private(SECRET, b">", WEIGHT, &DOMAIN, &SEED, None).unwrap();
     let (s0, s1, s2) = (&run.segments[0], &run.segments[1], &run.segments[2]);
     let (first, root) = (machine::flat(&run.residue), machine::private::residue_root(&run.residue));
     let blind = |k: u128| aseity::h(&SEED, &aseity::number(k));
@@ -107,13 +147,13 @@ fn a_private_run_takes_no_other_course() {
     assert!(proves(&s1.claim, s1.proof.clone()));
     // Another state under the running word: the hidden commitment is the state's, and opens to no other.
     let mut other = Machine::on_standard();
-    let elsewhere = other.run_private(b",>+++++[<+>-]<.", b"?", WEIGHT, &DOMAIN, &SEED).unwrap();
+    let elsewhere = other.run_private(b",>+++++[<+>-]<.", b"?", WEIGHT, &DOMAIN, &SEED, None).unwrap();
     let mut spliced = s1.proof.clone();
     let state = elsewhere.segments[1].proof.iter().find(|(n, _)| n == "bf_state").unwrap().1.clone();
     set(&mut spliced, "bf_state", state);
     assert!(!proves(&s1.claim, spliced), "a state that is not the one sealed");
     // A later segment taken for a first, at the public word: it opens a running word, which the public word is not.
-    let as_first = segment(&DOMAIN, &p, &s1.after, &first, &root, Role { first: false, last: false });
+    let as_first = segment(&DOMAIN, &p, &s1.after, &first, &root, Role { first: false, last: false, opens: false });
     assert!(!proves(&as_first, s1.proof.clone()), "a middle segment from the public word");
     // A run ended before it is over: the first segment said to be the last, with a residue of the tape it does
     // reach, so that only the machine, which is not idle, stops it.
@@ -124,7 +164,7 @@ fn a_private_run_takes_no_other_course() {
     set(&mut early, "bf_residue", vec![cells(&[first, reached])]);
     let mut halfway = machine.config.clone();
     halfway.tape = reached;
-    let ended = segment(&DOMAIN, &p, &halfway.hash(), &first, &reached, Role { first: true, last: true });
+    let ended = segment(&DOMAIN, &p, &halfway.hash(), &first, &reached, Role { first: true, last: true, opens: false });
     assert!(!proves(&ended, early), "a first segment that ends a run not over");
     // A residue that is not the tape: the last segment, consistent with it from its start, ends on another tape.
     let wrong = machine::private::residue_root(&[1, 2, 3]);
@@ -133,7 +173,7 @@ fn a_private_run_takes_no_other_course() {
     let before = running(&p, &hidden(&s2.start, &first, &wrong, &blind(1)));
     let mut after = machine.config.clone();
     after.tape = wrong;
-    let lie = segment(&DOMAIN, &before, &after.hash(), &first, &wrong, Role { first: false, last: true });
+    let lie = segment(&DOMAIN, &before, &after.hash(), &first, &wrong, Role { first: false, last: true, opens: false });
     assert!(!proves(&lie, lying), "a residue that is not the tape the run leaves");
     // The control for the last: as made.
     assert!(proves(&s2.claim, s2.proof.clone()));
@@ -170,9 +210,9 @@ fn a_private_run_takes_no_other_course() {
 fn a_private_message_of_one_segment() {
     let mut machine = Machine::on_standard();
     let before = machine.configuration();
-    let run = machine.run_private(SECRET, b"!", SEGMENT_WEIGHT, &DOMAIN, &SEED).unwrap();
+    let run = machine.run_private(SECRET, b"!", SEGMENT_WEIGHT, &DOMAIN, &SEED, None).unwrap();
     assert_eq!(run.segments.len(), 1);
-    assert_eq!(run.segments[0].role, aseity::Role { first: true, last: true });
+    assert_eq!(run.segments[0].role, aseity::Role { first: true, last: true, opens: false });
     let plan = Plan::default();
     let mut report = Report::default();
     let node = brainfuck_segment(&DOMAIN, &run.segments[0], &plan, &mut report).expect("the segment proves");
@@ -196,7 +236,7 @@ fn residues_blank_and_past_a_chunk() {
     for (program, length) in [(b"+-".to_vec(), 0), (far, 301)] {
         let mut machine = Machine::on_standard();
         let before = machine.configuration();
-        let run = machine.run_private(&program, b"", SEGMENT_WEIGHT, &DOMAIN, &SEED).unwrap();
+        let run = machine.run_private(&program, b"", SEGMENT_WEIGHT, &DOMAIN, &SEED, None).unwrap();
         assert_eq!(run.residue.len(), length);
         let plan = Plan::default();
         let mut report = Report::default();

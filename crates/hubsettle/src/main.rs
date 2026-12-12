@@ -78,6 +78,7 @@ fn shielded_queued(posting: &Posting) -> Shielded {
 fn program(posting: &Posting) -> Message {
     let mut message = Message::new(&posting.first, &posting.second).expect("a message within the limits");
     message.entry = posting.entry;
+    message.opened = posting.opened;
     message
 }
 
@@ -285,19 +286,40 @@ fn word(bytes: &[u8]) -> String {
 
 /// A private message to a Brainfuck machine where its run stands: its residue, the node of its segments, and the
 /// configuration it starts at.
-fn private_brainfuck(followed: &replica::Followed, program: &[u8], input: &[u8]) -> Result<(Vec<u8>, NodeProof, Word), String> {
+fn private_brainfuck(
+    followed: &replica::Followed,
+    program: &[u8],
+    input: &[u8],
+    blind: Option<Word>,
+) -> Result<(Vec<u8>, NodeProof, Word, Option<Word>), String> {
     init();
     let mut machine = Machine::on_standard();
-    for taken in followed.run() {
+    let mut run = followed.run();
+    // Through the vault: the commitment is the run's last message, posted and taken unopened so far; the run is
+    // proven from before it, and opens it.
+    let opening = match blind {
+        Some(blind) => {
+            let c = machine::private::commitment(program, input, &blind).map_err(|why| format!("{why:?}"))?;
+            let last = run.pop().ok_or("the machine's run holds no commitment")?;
+            let aseity::Entry::Queued { origin, value } = last.entry else { return Err("the run's last message is no posted commitment".to_string()) };
+            if !last.first.is_empty() || last.second != c {
+                return Err(format!("the run's last message is not the commitment {}: post it first", replica::hex(&c)));
+            }
+            Some(machine::private::Opening { origin, value, blind })
+        }
+        None => None,
+    };
+    for taken in run {
         let mut posted = machine::Message::new(&taken.first, &taken.second).map_err(|_| "a message of the run is too long")?;
         posted.entry = taken.entry;
+        posted.opened = taken.opened;
         machine.post(posted);
     }
     machine.run(u64::MAX);
     let before = machine.configuration();
     let seed: [u8; 32] = rand::random();
     let run = machine
-        .run_private(program, input, machine::private::SEGMENT_WEIGHT, &followed.domain, &seed)
+        .run_private(program, input, machine::private::SEGMENT_WEIGHT, &followed.domain, &seed, opening.as_ref())
         .map_err(|why| format!("the message does not run: {why:?}"))?;
     let plan = Plan::default();
     let mut report = Report::default();
@@ -309,7 +331,7 @@ fn private_brainfuck(followed: &replica::Followed, program: &[u8], input: &[u8])
     eprintln!("{} segments", nodes.len());
     let node = chain_down(nodes, &plan, &mut report, &mut |_| ());
     eprintln!("{}", report.lines());
-    Ok((run.residue, node, before))
+    Ok((run.residue, node, before, run.opens))
 }
 
 fn main() {
@@ -411,12 +433,24 @@ fn main() {
     // (`config.json`), to where its run stands; the message runs there in segments, each proven in zero knowledge,
     // lifted and chained to one node. Prints `{first, node, before}`: the message's public first stream and the
     // node, in hex, which an operator takes as a message brought proven, and the configuration it starts at.
+    // `hubsettle private-commit <program> <input>`: the commitment a private message is posted through the vault
+    // under, and the blind it hides the program and the input with (fresh each time): `{c, blind}`. Post an empty
+    // first stream and `c` as the second, then prove with `private ... <blind>`.
+    if args.get(1).map(String::as_str) == Some("private-commit") {
+        let read = |k: usize| std::fs::read(args.get(k).expect("hubsettle private-commit <program> <input>")).expect("a file");
+        let blind: Word = rand::random();
+        let c = machine::private::commitment(&read(2), &read(3), &blind).expect("a program and an input that fit");
+        println!("{}", serde_json::json!({ "c": replica::hex(&c), "blind": replica::hex(&blind) }));
+        return;
+    }
     if args.get(1).map(String::as_str) == Some("private") {
         let read = |k: usize| std::fs::read(args.get(k).expect("hubsettle private <config.json> <logs.json> <machine> <program> <input>")).expect("a file");
         let config: serde_json::Value = serde_json::from_slice(&read(2)).expect("config.json");
         let logs: Vec<serde_json::Value> = serde_json::from_slice(&read(3)).expect("logs.json");
         let machine: usize = args.get(4).expect("machine").parse().expect("machine");
         let (program, input) = (read(5), read(6));
+        // A seventh argument, the blind: the message was posted through the vault as `private-commit` gave it.
+        let blind = args.get(7).map(|text| replica::unhex_word(text).expect("a blind is 32 bytes in hex"));
         let hub: [u8; 20] = replica::unhex(config["hub"].as_str().expect("hub")).unwrap().try_into().expect("an address");
         let settings = replica::Settings::of_apps(config["chain"].as_u64().expect("chain"), hub, &config["apps"]).expect("apps");
         let mut replica = replica::Replica::new(settings);
@@ -426,13 +460,16 @@ fn main() {
         let followed = replica.machines.get(machine).expect("no such machine");
         let kind = followed.of.as_ref().map(|kind| kind.name()).unwrap_or("none");
         let node = match kind {
-            "brainfuck" => private_brainfuck(followed, &program, &input),
+            "brainfuck" => private_brainfuck(followed, &program, &input, blind),
             _ => Err(format!("a machine of kind {kind} has no private run yet")),
         };
         match node {
-            Ok((first, node, before)) => println!(
+            Ok((first, node, before, opens)) => println!(
                 "{}",
-                serde_json::json!({ "first": replica::hex(&first), "node": replica::hex(&node_bytes(&node)), "before": replica::hex(&before) })
+                serde_json::json!({
+                    "first": replica::hex(&first), "node": replica::hex(&node_bytes(&node)), "before": replica::hex(&before),
+                    "opens": opens.map(|c| replica::hex(&c)),
+                })
             ),
             Err(why) => {
                 eprintln!("hubsettle: {why}");
@@ -670,7 +707,7 @@ fn main() {
     let seed: Word = rand::random();
     let tape_before = brainfuck_machines[1].cells[..3].to_vec();
     let private = brainfuck_machines[1]
-        .run_private(SECRET, SECRET_INPUT, SEGMENT, &domains[2], &seed)
+        .run_private(SECRET, SECRET_INPUT, SEGMENT, &domains[2], &seed, None)
         .expect("the private message runs");
     assert!(private.segments.len() > 1, "the private message spans segments");
     let segments: Vec<NodeProof> = private

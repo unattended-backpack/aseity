@@ -178,6 +178,14 @@ pub fn fact(configuration: &Word, statement: &Word) -> Word {
 /// The tag of a running word, "pcs/runs", and of a segment's claim, "pcs/segm", each the low half of a cell.
 pub const TAG_RUNS: u64 = u64::from_le_bytes(*b"pcs/runs");
 pub const TAG_SEGMENT: u64 = u64::from_le_bytes(*b"pcs/segm");
+/// A private message's commitment's tag (`as_commit`).
+pub const TAG_PRIV: u64 = u64::from_le_bytes(*b"pcs/priv");
+
+/// A private message's commitment, `H(payload | blind | "pcs/priv")`: posted through the vault as a queued message's
+/// second stream, its first empty (`as_commit`).
+pub fn private_commitment(payload: &Word, blind: &Word) -> Word {
+    keccak256::hash(&[&payload[..], blind, &tag_cell(TAG_PRIV)].concat())
+}
 
 /// The inbox a span states when it ends partway through a message run in segments: `H(inbox, "pcs/runs" | 0)`, which
 /// no run of the hub's consumes, so no settlement takes the span (`crates/hub/guests/app_claim_main.py`).
@@ -205,12 +213,14 @@ pub fn running(public: &Word, hidden: &Word) -> Word {
 pub struct Role {
     pub first: bool,
     pub last: bool,
+    /// The first segment of a run that opens a commitment posted through the vault.
+    pub opens: bool,
 }
 
 impl Role {
-    /// As the claim holds it: 1 if it takes the message, plus 2 if it ends it.
+    /// As the claim holds it: 1 if it takes the message, plus 2 if it ends it, plus 4 if it opens a commitment.
     pub fn number(&self) -> u64 {
-        self.first as u64 + 2 * self.last as u64
+        self.first as u64 + 2 * self.last as u64 + 4 * self.opens as u64
     }
 }
 
@@ -250,20 +260,22 @@ pub struct Posting {
     pub first: Vec<u8>,
     pub second: Vec<u8>,
     pub entry: Entry,
+    /// A queued private commitment that the reveal after it opens: the two are taken together, in one leaf.
+    pub opened: bool,
 }
 
 impl Posting {
     /// Posted through the vault, from `origin`, holding `value` wei.
     pub fn queued(first: &[u8], second: &[u8], origin: Word, value: Word) -> Self {
-        Self { first: first.to_vec(), second: second.to_vec(), entry: Entry::Queued { origin, value } }
+        Self { first: first.to_vec(), second: second.to_vec(), entry: Entry::Queued { origin, value }, opened: false }
     }
 
     pub fn whole(first: &[u8], second: &[u8]) -> Self {
-        Self { first: first.to_vec(), second: second.to_vec(), entry: Entry::Whole }
+        Self { first: first.to_vec(), second: second.to_vec(), entry: Entry::Whole, opened: false }
     }
 
     pub fn witnessed(first: &[u8], second: &[u8]) -> Self {
-        Self { first: first.to_vec(), second: second.to_vec(), entry: Entry::Witnessed }
+        Self { first: first.to_vec(), second: second.to_vec(), entry: Entry::Witnessed, opened: false }
     }
 
     pub fn is_witnessed(&self) -> bool {

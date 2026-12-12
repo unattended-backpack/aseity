@@ -151,6 +151,7 @@ fn program(taken: &Taken) -> Option<Message> {
     let private = taken.source == Source::Witnessed;
     let mut message = Message::new(&taken.first, &taken.second).ok().filter(|_| !private || taken.second.is_empty())?;
     message.entry = taken.entry;
+    message.opened = taken.opened;
     Some(message)
 }
 
@@ -181,10 +182,15 @@ impl Follow for BrainfuckMachine {
         }
         let ledger = machine.standard.as_ref().expect("a followed Brainfuck machine is on the standard");
         let refund = (ledger.outbox.exits() > exits).then_some(exits);
+        // An opened commitment waits for its reveal, which takes the two in one micro-step: the inbox has taken it.
+        let accumulator = if taken.opened { aseity::h(&ledger.inbox, &taken.commitment) } else { ledger.inbox };
+        if taken.opened {
+            end = "opened by the reveal after it";
+        }
         Pushed::Took(Took {
             steps,
             after: machine.configuration(),
-            accumulator: ledger.inbox,
+            accumulator,
             view: json!({
                 "program": clip(&taken.first), "program_len": taken.first.len(),
                 "input": clip(&taken.second), "input_len": taken.second.len(),
@@ -212,6 +218,7 @@ impl Follow for BrainfuckMachine {
         for taken in run {
             let mut posted = Message::new(&taken.first, &taken.second).ok()?;
             posted.entry = taken.entry;
+            posted.opened = taken.opened;
             machine.post(posted);
         }
         (machine.run(position) == position).then(|| (machine.config.hash(), machine.standard.clone().expect("on the standard")))
@@ -240,6 +247,7 @@ impl Follow for BrainfuckMachine {
         for taken in run {
             let mut posted = Message::new(&taken.first, &taken.second).ok()?;
             posted.entry = taken.entry;
+            posted.opened = taken.opened;
             machine.post(posted);
         }
         let mut steps = 0;

@@ -75,6 +75,7 @@ fn wei_comes_in_moves_and_leaves() {
         first: again.body().to_vec(),
         second: again.sign(&DOMAIN, &BOB),
         entry: Entry::Queued { origin: address(&ALICE_L1), value: number(7) },
+        opened: false,
     };
     prove(&mut ledger, &[posting]);
     assert_eq!(ledger.owned(&b), vec![(paid, number(ether / 3))]);

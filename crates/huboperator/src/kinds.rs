@@ -77,6 +77,7 @@ impl Prove for BrainfuckProver {
     fn feed(&mut self, posting: &Posting) -> Result<(), String> {
         let mut message = Message::new(&posting.first, &posting.second).map_err(|_| "a message is longer than a message may be")?;
         message.entry = posting.entry;
+        message.opened = posting.opened;
         self.machine.post(message);
         Ok(())
     }

@@ -28,6 +28,9 @@ AS_TAG_WITNESS = 7959102402088625008
 # A running word's tag, "pcs/runs", and a segment claim's, "pcs/segm" (`as_running`, `as_segment`).
 AS_TAG_RUNS = 8317714695082697584
 AS_TAG_SEGMENT = 7883381218127078256
+# A private message's commitment's tag, "pcs/priv", and a reveal's, "pcs/rvel" (`as_commit`, `as_take_reveal`).
+AS_TAG_PRIV = 8532476795188110192
+AS_TAG_REVEALED = 7810779361538433904
 # The tower element `y`: a cell is `c0 + y * c1` for its limbs.
 AS_Y = 18446744073709551616
 
@@ -229,6 +232,50 @@ def as_take(cur, mid, f0, f1, s0, s1):
     mid[GEN ** 5] = cur[GEN ** 5]
     mid[GEN ** 6] = cur[GEN ** 6]
     return e, got[0], got[1], got[2], got[3], got[4]
+
+
+# A private message's commitment: `H(payload | blind | "pcs/priv")`, the payload a word the kind's private run
+# computes of what it hides, the blind the poster's. Posted through the vault as a queued message's second stream,
+# its first empty: a kind that takes it unopened finds no message of its own, and refunds its wei.
+def as_commit(p0, p1, b0, b1):
+    c = StackBuf(2)
+    keccak_cells([p0, p1, b0, b1, AS_TAG_PRIV], c)
+    return c[0], c[1]
+
+
+# `flat` of the 32-byte stream of the word `(c0, c1)`: one chunk of seventeen cells, the word and zeros, then the
+# length's two cells.
+def as_flat_word(c0, c1):
+    d = StackBuf(2)
+    keccak_cells([c0, c1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32, 0], d)
+    return d[0], d[1]
+
+
+# Open a private message's commitment `c`: take the queued message that holds it (an empty first stream, `c` its
+# second), from the ledger at `cur` into the one at `mid`, its digests computed here, never told. Returns its origin
+# and value, and whether it held wei, as `as_take` does; the kind uses them by its own rule.
+def as_open(cur, mid, c0, c1):
+    empty = StackBuf(2)
+    keccak_cells([0, 0], empty)
+    s0, s1 = as_flat_word(c0, c1)
+    e, o0, o1, v0, v1, paid = as_take(cur, mid, empty[0], empty[1], s0, s1)
+    assert e == 1
+    return o0, o1, v0, v1, paid
+
+
+# Take the reveal of `c`, a private run's public stream of digest `(f0, f1)`, from the ledger at `cur` into the one
+# at `nxt`: its commitment `H(f, H(c, "pcs/rvel"))` is folded into the inbox. Only a run that opened `c` takes one.
+def as_take_reveal(cur, nxt, f0, f1, c0, c1):
+    e = hint_witness("as_entry")
+    assert e == GEN ** 3
+    t = StackBuf(2)
+    keccak([c0, c1], [AS_TAG_REVEALED, 0], t)
+    c = StackBuf(2)
+    keccak([f0, f1], t, c)
+    keccak(cur[0:2], c, nxt[0:2])
+    for k in unroll(2, AS_CELLS):
+        nxt[GEN ** k] = cur[GEN ** k]
+    return
 
 
 # Append the exit `H(to, value)` at the outbox's next index, from the ledger at `cur` into the one at `nxt`, whose
