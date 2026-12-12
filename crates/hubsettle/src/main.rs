@@ -78,7 +78,6 @@ fn shielded_queued(posting: &Posting) -> Shielded {
 fn program(posting: &Posting) -> Message {
     let mut message = Message::new(&posting.first, &posting.second).expect("a message within the limits");
     message.entry = posting.entry;
-    message.opened = posting.opened;
     message
 }
 
@@ -294,26 +293,21 @@ fn private_brainfuck(
 ) -> Result<(Vec<u8>, NodeProof, Word, Option<Word>), String> {
     init();
     let mut machine = Machine::on_standard();
-    let mut run = followed.run();
-    // Through the vault: the commitment is posted, and no settlement has consumed it; the run is proven from before
-    // it, and opens it. What follows it in the run is no concern of this proof.
+    let run = followed.run();
+    // Through the vault: the escrow holds the commitment's entry, and the reveal claims it at the run's tip.
     let opening = match blind {
         Some(blind) => {
             let c = machine::private::commitment(program, input, &blind).map_err(|why| format!("{why:?}"))?;
-            let k = followed
-                .opened_by(&replica::Taken::revealed(&[], &c))
-                .ok_or_else(|| format!("the machine's run holds no commitment {}, unsettled and unopened: post it first", replica::hex(&c)))?;
-            run.truncate(k + 1);
-            let commitment = run.pop().ok_or("the machine's run holds no commitment")?;
-            let aseity::Entry::Queued { origin, value } = commitment.entry else { return Err("the commitment was not posted".to_string()) };
-            Some(machine::private::Opening { origin, value, blind })
+            if followed.follow.as_ref().is_none_or(|f| f.standard().escrow.find(&c).is_none()) {
+                return Err(format!("the machine's escrow holds no entry under the commitment {}: post it first", replica::hex(&c)));
+            }
+            Some(machine::private::Opening { blind })
         }
         None => None,
     };
     for taken in run {
         let mut posted = machine::Message::new(&taken.first, &taken.second).map_err(|_| "a message of the run is too long")?;
         posted.entry = taken.entry;
-        posted.opened = taken.opened;
         machine.post(posted);
     }
     machine.run(u64::MAX);

@@ -1,9 +1,9 @@
-//! A shielded transaction posted through the vault: its private commitment holds wei, and the transaction that
-//! opens it brings that wei into its balance, the note it makes hiding whose it is. A commitment no transaction opens
-//! is taken alone, and its wei paid back.
+//! A shielded transaction posted through the vault: its private commitment puts wei in the standard's escrow, and
+//! the transaction that reveals it, at the tip of the run whenever it comes, claims that wei into its balance, the
+//! note it makes hiding whose it is. A commitment no transaction reveals waits until its poster cancels it.
 
 use rand::{SeedableRng, rngs::StdRng};
-use shielded::{Commitment, Ledger, Refusal, Spend, Transaction, Word};
+use shielded::{Ledger, Refusal, Spend, Transaction, Word};
 use shieldedapp::{Message, lift, output_for, proof_streams, prove_claim, prove_leaf, prove_opened, prove_transaction};
 
 const DOMAIN: Word = [7; 32];
@@ -35,13 +35,31 @@ fn bringing(ledger: &Ledger, to: Word, deposit: u128, seed: u8) -> Transaction {
     }
 }
 
+/// The commitment `c`, posted through the vault from `from` with `value` wei.
+fn committed(c: Word, from: Word, value: u128) -> Message {
+    Message::Queued { first: vec![], second: c.to_vec(), origin: from, value: aseity::number(value) }
+}
+
+/// A cancel of the escrow's entry `index`, posted through the vault from `from`.
+fn cancel(index: u64, from: Word) -> Message {
+    let mut word = [0u8; 32];
+    word[24..].copy_from_slice(&index.to_be_bytes());
+    Message::Queued { first: aseity::CANCEL.to_vec(), second: word.to_vec(), origin: from, value: aseity::ZERO }
+}
+
+/// Consume `message` as the leaf does, proving it.
+fn proven(ledger: &mut Ledger, message: &Message) {
+    let (leaf, _) = prove_leaf(ledger, message, &DOMAIN).expect("it is consumed");
+    leaf.verify(ledger).expect("the leaf verifies");
+}
+
 #[test]
-fn a_transaction_through_the_vault_brings_its_commitments_wei_in() {
+fn a_transaction_through_the_vault_claims_its_escrowed_wei() {
     let mut ledger = Ledger::default();
     let bob = word(0xb0);
     let tx = bringing(&ledger, bob, 9, 10);
     tx.check().expect("the deposit balances the note");
-    assert!(prove_transaction(&tx, &DOMAIN, &mut StdRng::seed_from_u64(1)).is_err(), "only an opening brings wei in");
+    assert!(prove_transaction(&tx, &DOMAIN, &mut StdRng::seed_from_u64(1)).is_err(), "only a reveal brings wei in");
     // Told the deposit without an opening, the program itself refuses: no plain claim brings wei in.
     let plain = tx.published().claim(&DOMAIN);
     assert!(prove_claim(&DOMAIN, &plain, proof_streams(&tx, None), &mut StdRng::seed_from_u64(4)).is_err());
@@ -50,83 +68,103 @@ fn a_transaction_through_the_vault_brings_its_commitments_wei_in() {
     let (c, deposit) = proof.opens.unwrap();
     assert_eq!((c, deposit), (tx.published().private_commitment(&BLIND), 9));
 
-    // What was posted: the commitment, holding 9 wei; then the reveal, the transaction's message.
-    let commitment = Commitment { origin: origin(), value: aseity::number(9), c };
-    let message = Message::Opened { commitment, published: proof.published };
-    let (leaf, stats) = prove_leaf(&ledger, &message, &DOMAIN).expect("the pair is consumed");
-    println!("leaf of the pair: {} cycles", stats.cycles);
+    // The commitment, holding 9 wei, goes into the escrow; other messages follow it before the reveal comes.
+    proven(&mut ledger, &committed(c, origin(), 9));
+    assert_eq!(ledger.held(), aseity::number(9));
+    assert_eq!(ledger.escrowed(&c), Some(aseity::number(9)));
+    proven(&mut ledger, &Message::Whole { first: b"between".to_vec(), second: vec![] });
+    proven(&mut ledger, &committed(word(0xcc), origin(), 4));
+
+    // The reveal, at the tip.
+    let message = Message::Revealed { c, published: proof.published };
+    let (leaf, stats) = prove_leaf(&ledger, &message, &DOMAIN).expect("the reveal is consumed");
+    println!("leaf of the reveal: {} cycles", stats.cycles);
     assert_eq!(leaf.proof.claim, Some(proof.claim()));
     lift(&leaf, Some(&proof), 1).expect("the leaf lifts beside the opened proof");
     let before = ledger.clone();
     leaf.verify(&mut ledger).expect("the leaf verifies");
-    assert_eq!(ledger.held(), aseity::number(9), "the machine holds the wei, in a note no one sees the owner of");
+    assert_eq!(ledger.held(), aseity::number(13), "the machine holds the wei, in a note no one sees the owner of");
+    assert_eq!(ledger.escrowed(&c), None, "the entry is claimed");
+    assert_eq!(ledger.escrowed(&word(0xcc)), Some(aseity::number(4)), "another entry waits");
     assert_eq!(ledger.standard.outbox.exits(), 0);
-    let queued = aseity::Entry::Queued { origin: origin(), value: aseity::number(9) }
-        .commitment(&coins::flat(b""), &coins::flat(&c));
     let reveal = aseity::Entry::Reveal { c }.commitment(&coins::flat(&proof.published.message()), &[0; 32]);
-    assert_eq!(ledger.inbox(), aseity::h(&aseity::h(&before.inbox(), &queued), &reveal));
+    assert_eq!(ledger.inbox(), aseity::h(&before.inbox(), &reveal));
     assert_eq!(ledger.commitments.leaf(0), tx.outputs[0].commitment());
+    // Claimed once: the same reveal again claims nothing.
+    assert_eq!(message.consume(&mut ledger.clone(), &DOMAIN), Err(Refusal::NoEntry));
 }
 
 /// An opened proof counts wei brought in: as a plain transaction's it would mint them from nothing. Its claim is
 /// another, and no leaf of the transaction alone lifts beside it.
 #[test]
 fn an_opened_proof_is_no_plain_transactions() {
-    let ledger = Ledger::default();
+    let mut ledger = Ledger::default();
     let tx = bringing(&ledger, word(0xb0), 9, 20);
     let proof = prove_opened(&tx, &DOMAIN, &BLIND, &mut StdRng::seed_from_u64(3)).unwrap();
     assert_ne!(proof.claim(), proof.published.claim(&DOMAIN));
     let (leaf, _) = prove_leaf(&ledger, &Message::Witnessed(proof.published), &DOMAIN).expect("the message applies");
     assert!(lift(&leaf, Some(&proof), 1).is_err(), "a plain leaf does not lift beside an opened proof");
-    // Opening a commitment of another blind, or holding other wei, names another claim.
-    let other = Commitment { origin: origin(), value: aseity::number(9), c: tx.published().private_commitment(&[0x0c; 32]) };
-    let (leaf, _) = prove_leaf(&ledger, &Message::Opened { commitment: other, published: proof.published }, &DOMAIN).unwrap();
+    // Revealing a commitment of another blind, or one holding other wei, names another claim.
+    let other = tx.published().private_commitment(&[0x0c; 32]);
+    let mut more = ledger.clone();
+    proven(&mut ledger, &committed(other, origin(), 9));
+    let (leaf, _) = prove_leaf(&ledger, &Message::Revealed { c: other, published: proof.published }, &DOMAIN).unwrap();
     assert!(lift(&leaf, Some(&proof), 1).is_err(), "another commitment's leaf does not lift beside it");
-    let more = Commitment { value: aseity::number(10), c: proof.opens.unwrap().0, ..other };
-    let (leaf, _) = prove_leaf(&ledger, &Message::Opened { commitment: more, published: proof.published }, &DOMAIN).unwrap();
+    let c = proof.opens.unwrap().0;
+    proven(&mut more, &committed(c, origin(), 10));
+    let (leaf, _) = prove_leaf(&more, &Message::Revealed { c, published: proof.published }, &DOMAIN).unwrap();
     assert!(lift(&leaf, Some(&proof), 1).is_err(), "a commitment of other wei's leaf does not lift beside it");
 }
 
-/// A commitment no transaction opens, an empty first stream and 32 bytes, is taken alone: no deposit, whatever the 32
-/// bytes are, and its wei paid back. A commitment of more wei than a note holds is never opened.
+/// A commitment no transaction reveals, an empty first stream and 32 bytes, waits in the escrow: no deposit, whatever
+/// the 32 bytes are, and no refund. Its poster's cancel pays it back; anyone else's cancel does nothing. A reveal of no
+/// entry, or of one holding more wei than a note, is consumed by no leaf.
 #[test]
-fn an_unopened_commitment_is_refunded() {
+fn a_commitment_waits_until_its_poster_cancels_it() {
     let mut ledger = Ledger::default();
     let c = word(0xcc);
-    let message = Message::Queued { first: vec![], second: c.to_vec(), origin: origin(), value: aseity::number(5) };
-    let (leaf, _) = prove_leaf(&ledger, &message, &DOMAIN).expect("it is consumed");
-    leaf.verify(&mut ledger).expect("the leaf verifies");
+    proven(&mut ledger, &committed(c, origin(), 5));
     assert_eq!(ledger.count, 0, "it makes no note");
+    assert_eq!(ledger.standard.outbox.exits(), 0, "nothing is paid back yet");
+    assert_eq!(ledger.escrowed(&c), Some(aseity::number(5)));
+
+    let eve = aseity::address(&[0xe5; 20]);
+    proven(&mut ledger, &cancel(0, eve));
+    assert_eq!(ledger.escrowed(&c), Some(aseity::number(5)), "another account's cancel does nothing");
+    proven(&mut ledger, &cancel(0, origin()));
+    assert_eq!(ledger.escrowed(&c), None);
     assert_eq!(ledger.standard.outbox.owed, vec![(origin(), aseity::number(5))]);
+    assert_eq!(ledger.held(), aseity::ZERO);
 
     let tx = bringing(&ledger, word(0xb0), 9, 30);
+    let mine = tx.published().private_commitment(&BLIND);
+    let revealed = Message::Revealed { c: mine, published: tx.published() };
+    assert_eq!(revealed.consume(&mut ledger.clone(), &DOMAIN), Err(Refusal::NoEntry));
     let mut huge = aseity::number(9);
     huge[0] = 1;
-    let commitment = Commitment { origin: origin(), value: huge, c: tx.published().private_commitment(&BLIND) };
     let mut after = ledger.clone();
-    assert_eq!(
-        Message::Opened { commitment, published: tx.published() }.consume(&mut after, &DOMAIN),
-        Err(Refusal::Deposit)
-    );
+    after.take(&DOMAIN, aseity::Entry::Queued { origin: origin(), value: huge }, b"", &mine);
+    assert_eq!(revealed.consume(&mut after, &DOMAIN), Err(Refusal::Deposit));
 }
 
-/// Every cell the opened path is told that its ends and claim depend on is bound: changed, the leaf refuses to prove
-/// the honest ends and claim. The commitment `c`, the queued entry's account and wei, the reveal's entry, and the
-/// path bit itself.
+/// Every cell the reveal's path is told that its ends and claim depend on is bound: changed, the leaf refuses to prove
+/// the honest ends and claim. The commitment `c`, the escrow's slot, account, wei and path, and the path bit itself.
 #[test]
-fn every_cell_the_opened_path_is_told_is_bound() {
-    let ledger = Ledger::default();
+fn every_cell_the_reveal_is_told_is_bound() {
+    let mut ledger = Ledger::default();
     let tx = bringing(&ledger, word(0xb0), 9, 40);
     let proof = prove_opened(&tx, &DOMAIN, &BLIND, &mut StdRng::seed_from_u64(5)).unwrap();
-    let commitment = Commitment { origin: origin(), value: aseity::number(9), c: proof.opens.unwrap().0 };
-    let message = Message::Opened { commitment, published: proof.published };
+    let c = proof.opens.unwrap().0;
+    proven(&mut ledger, &committed(word(0xcc), origin(), 3));
+    proven(&mut ledger, &committed(c, origin(), 9));
+    let message = Message::Revealed { c, published: proof.published };
     let (ends, claim, streams) = shieldedapp::leaf_witness(&ledger, &message, &DOMAIN).unwrap();
     let refusal = |streams: &shieldedapp::Streams| {
         shieldedapp::app().claim_leaf_refusal::<lean_vm_core::StableProver>(&DOMAIN, ends, claim, shieldedapp::to_witness(streams.clone()))
     };
     assert_eq!(refusal(&streams), None, "the honest witness proves");
     let mut tried = 0;
-    for name in ["sh_open_c", "as_entry", "as_from", "sh_opens"] {
+    for name in ["sh_open_c", "as_eslot", "as_efrom", "as_epath", "sh_opens"] {
         let at = streams.iter().position(|(n, _)| n == name).unwrap_or_else(|| panic!("the leaf is told {name}"));
         for entry in 0..streams[at].1.len() {
             for cell in 0..streams[at].1[entry].len() {

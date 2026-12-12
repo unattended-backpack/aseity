@@ -54,20 +54,29 @@ fn a_private_message_runs_in_segments_and_the_machine_goes_on() {
     print!("{}", report.lines());
 }
 
-/// A private message posted through the vault: its commitment, holding 7 wei, is opened by the run's first segment,
-/// which takes it and the reveal in one leaf and pays the wei back, as Brainfuck pays back every deposit. The chain's
-/// view takes the same two entries in one micro-step, and the proof's ends are where it stands.
+/// The commitment `c`, posted through the vault from `origin` with `value` wei.
+fn committed(c: &[u8; 32], origin: aseity::Word, value: u128) -> Message {
+    let mut message = Message::new(b"", c).unwrap();
+    message.entry = aseity::Entry::Queued { origin, value: aseity::number(value) };
+    message
+}
+
+/// A private message posted through the vault: its commitment, holding 7 wei, goes into the escrow, and other
+/// messages run after it. The run's first segment, proven at the tip, claims the entry with the reveal and pays the
+/// wei back, as Brainfuck pays back every deposit; the proof's ends are where the chain's view stands.
 #[test]
-fn a_private_message_through_the_vault_opens_its_commitment() {
+fn a_private_message_through_the_vault_claims_its_escrow() {
     let mut machine = Machine::on_standard();
+    let origin = aseity::address(&[0xa1; 20]);
+    let c = machine::private::commitment(SECRET, b"#", &[0x0b; 32]).unwrap();
+    machine.post(committed(&c, origin, 7));
     machine.post(Message::new(b"+>++", b"").unwrap());
     machine.run(u64::MAX);
+    assert!(machine.standard.as_ref().unwrap().outbox.owed.is_empty(), "the escrow holds the wei");
     let before = machine.configuration();
-    let origin = aseity::address(&[0xa1; 20]);
-    let opening = machine::private::Opening { origin, value: aseity::number(7), blind: [0x0b; 32] };
+    let opening = machine::private::Opening { blind: [0x0b; 32] };
     let run = machine.run_private(SECRET, b"#", WEIGHT, &DOMAIN, &SEED, Some(&opening)).expect("the message runs");
-    let c = run.opens.expect("it opens a commitment");
-    assert_eq!(c, machine::private::commitment(SECRET, b"#", &[0x0b; 32]).unwrap());
+    assert_eq!(run.opens, Some(c));
     assert!(run.segments[0].role.opens && run.segments.iter().skip(1).all(|s| !s.role.opens));
     let ledger = machine.standard.as_ref().unwrap().clone();
     assert_eq!(ledger.outbox.owed, vec![(origin, aseity::number(7))], "the wei goes back to the account that posted it");
@@ -83,11 +92,11 @@ fn a_private_message_through_the_vault_opens_its_commitment() {
         node.claim,
         Claim::One { program: brainfuck().id(), domain: DOMAIN, ends: Ends { before, after: machine.configuration(), inbox: ledger.inbox } }
     );
-    // The inbox took the commitment, queued, and then its reveal.
-    let queued = aseity::Entry::Queued { origin, value: aseity::number(7) }.commitment(&aseity::flat(b""), &aseity::flat(&c));
+    // The inbox took the reveal at the tip.
     let reveal = aseity::Entry::Reveal { c }.commitment(&aseity::flat(&run.residue), &aseity::ZERO);
     let start = run.segments[0].ledgers.0.inbox;
-    assert_eq!(ledger.inbox, aseity::h(&aseity::h(&start, &queued), &reveal));
+    assert_eq!(ledger.inbox, aseity::h(&start, &reveal));
+    assert!(ledger.escrow.open().next().is_none(), "the entry is claimed");
     print!("{}", report.lines());
 }
 
@@ -97,9 +106,14 @@ fn a_private_message_through_the_vault_opens_its_commitment() {
 fn a_leaf_cannot_open_a_commitment_its_proof_did_not_make() {
     let mut machine = Machine::on_standard();
     let origin = aseity::address(&[0xa1; 20]);
-    let opening = machine::private::Opening { origin, value: aseity::number(7), blind: [0x0b; 32] };
-    let run = machine.run_private(SECRET, b"#", WEIGHT, &DOMAIN, &SEED, Some(&opening)).expect("the message runs");
+    let c = machine::private::commitment(SECRET, b"#", &[0x0b; 32]).unwrap();
     let other = machine::private::commitment(SECRET, b"#", &[0x0c; 32]).unwrap();
+    // Both are in the escrow: the leaf told the other claims nothing its proof made.
+    machine.post(committed(&c, origin, 7));
+    machine.post(committed(&other, origin, 7));
+    machine.run(u64::MAX);
+    let opening = machine::private::Opening { blind: [0x0b; 32] };
+    let run = machine.run_private(SECRET, b"#", WEIGHT, &DOMAIN, &SEED, Some(&opening)).expect("the message runs");
     assert_ne!(Some(other), run.opens);
     let mut segment = run.segments[0].clone();
     let told = segment.leaf.iter_mut().find(|(name, _)| name == "bf_open_c").expect("the leaf is told c");

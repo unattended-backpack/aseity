@@ -75,7 +75,6 @@ fn wei_comes_in_moves_and_leaves() {
         first: again.body().to_vec(),
         second: again.sign(&DOMAIN, &BOB),
         entry: Entry::Queued { origin: address(&ALICE_L1), value: number(7) },
-        opened: false,
     };
     prove(&mut ledger, &[posting]);
     assert_eq!(ledger.owned(&b), vec![(paid, number(ether / 3))]);
@@ -83,24 +82,32 @@ fn wei_comes_in_moves_and_leaves() {
 }
 
 /// The demonstration of a private message through the vault: a coins machine hides nothing, so its commitment is the
-/// reveal's digest under the zero blind, and the leaf checks it itself. The commitment's 9 wei make the reveal's
-/// deposit, a message before and one after it in the same leaf. A commitment no reveal opens, whatever its 32 bytes,
-/// is refunded; a reveal of another message than the commitment's is consumed by no leaf.
+/// reveal's digest under the zero blind, and the leaf checks it itself. The commitment's 9 wei wait in the escrow
+/// while other messages run, and the reveal, at the tip, claims them as its deposit. A commitment no reveal claims,
+/// whatever its 32 bytes, waits until its poster cancels it; a reveal of another message than the commitment's, or of
+/// a claimed entry, is consumed by no leaf.
 #[test]
 fn a_private_message_through_the_vault_is_a_hollow_demonstration() {
     let a = public_key(&ALICE);
     let mut ledger = Ledger::default();
     let body = mint(&a, &[9; 16]);
     let c = coins::hollow_commitment(&body);
-    let commitment = Posting { opened: true, ..Posting::queued(b"", &c, address(&ALICE_L1), number(9)) };
-    let reveal = Posting { first: body.to_vec(), second: c.to_vec(), entry: Entry::Reveal { c }, opened: false };
-    let postings = [queued(&mint(&a, &[8; 16]), 3), commitment.clone(), reveal, queued(b"", 4)];
-    println!("a deposit, an opened pair, and an unopened commitment: {} cycles", prove(&mut ledger, &postings));
-    assert_eq!(ledger.owned(&a).len(), 2, "the opened commitment's wei made the reveal's coin");
+    let commitment = Posting::queued(b"", &c, address(&ALICE_L1), number(9));
+    let reveal = Posting { first: body.to_vec(), second: c.to_vec(), entry: Entry::Reveal { c } };
+    let mut index = [0u8; 32];
+    index[31] = 2;
+    let cancel = Posting::queued(aseity::CANCEL, &index, address(&ALICE_L1), number(0));
+    let postings =
+        [commitment, queued(&mint(&a, &[8; 16]), 3), queued(b"", 4), reveal.clone(), queued(b"", 5), cancel];
+    println!("a commitment, a deposit, a commitment, the first's reveal, a commitment and a cancel: {} cycles", prove(&mut ledger, &postings));
+    assert_eq!(ledger.owned(&a).len(), 2, "the escrowed wei made the reveal's coin");
     assert!(ledger.owned(&a).contains(&(mint_id(&a, &[9; 16]), number(9))));
-    assert_eq!(ledger.standard.outbox.owed, vec![(address(&ALICE_L1), number(4))], "the unopened commitment is refunded");
+    assert_eq!(ledger.standard.outbox.owed, vec![(address(&ALICE_L1), number(5))], "only the cancelled entry is paid back");
+    let open: Vec<_> = ledger.standard.escrow.open().map(|(i, _, _, value)| (i, value)).collect();
+    assert_eq!(open, vec![(1, number(4))], "the second commitment waits; the third is cancelled");
 
     let other = mint(&a, &[10; 16]);
     let mut reference = ledger.clone();
-    assert_eq!(reference.open(&address(&ALICE_L1), &number(9), &c, &other), None, "another message opens nothing");
+    assert_eq!(reference.reveal(&c, &other), None, "another message claims nothing");
+    assert_eq!(reference.reveal(&c, &body), None, "a claimed entry is claimed once");
 }

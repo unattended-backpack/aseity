@@ -439,6 +439,26 @@ pub enum Taken {
     Passed,
 }
 
+/// A message the standard's escrow rules on when it is posted through the vault: a commitment (its first stream
+/// empty) or a cancel. Its streams' digests and its second stream.
+pub struct Escrowed {
+    pub first: Word,
+    pub second: Word,
+    pub stream: Vec<u8>,
+}
+
+impl Escrowed {
+    /// The escrow's part of a message of these streams, if it is a commitment or a cancel.
+    pub fn of(first: &[u8], second: &[u8]) -> Option<Self> {
+        (first.is_empty() || first == aseity::CANCEL)
+            .then(|| Self { first: coins::flat(first), second: coins::flat(second), stream: second.to_vec() })
+    }
+
+    pub fn streams(&self) -> (&Word, &Word, &[u8]) {
+        (&self.first, &self.second, &self.stream)
+    }
+}
+
 /// Wei as a note's value: none if it is too much for one.
 pub fn note_value(value: &Word) -> Option<u128> {
     (value[..16] == [0; 16]).then(|| u128::from_be_bytes(value[16..].try_into().unwrap()))
@@ -602,31 +622,33 @@ impl Ledger {
 
     /// [`Ledger::take`], telling `hints` what the standard's guest functions are told.
     pub fn take_hinted(&mut self, domain: &Word, entry: Entry, first: &[u8], second: &[u8], hints: &mut Hints) -> Taken {
+        let commitment = entry.commitment(&coins::flat(first), &coins::flat(second));
         let inner = (first.len() == DEPOSIT_BYTES).then(|| first.try_into().unwrap());
-        self.take_known(domain, entry, &coins::flat(first), &coins::flat(second), second, inner, hints)
+        let escrow = Escrowed::of(first, second);
+        self.take_known(domain, entry, &commitment, inner, escrow.as_ref().map(Escrowed::streams), hints)
     }
 
-    /// [`Ledger::take`] of a message known by its streams' digests, by its second stream only if it is short (a
-    /// cancel's), and by its first only if that is 32 bytes (an inner commitment): what a reader of a run whose long
-    /// streams are cut short replays. A commitment's wei goes into the escrow, and a cancel cancels.
-    #[allow(clippy::too_many_arguments)]
+    /// [`Ledger::take`] of a message known by its commitment, by its first stream only if that is 32 bytes (an inner
+    /// commitment), and by its streams' digests and its second stream only if it is the escrow's (a commitment or a
+    /// cancel, [`Escrowed`]): what a reader of a run whose long streams are cut short replays.
     pub fn take_known(
         &mut self,
         domain: &Word,
         entry: Entry,
-        first: &Word,
-        second: &Word,
-        second_stream: &[u8],
+        commitment: &Word,
         inner: Option<&Word>,
+        escrow: Option<(&Word, &Word, &[u8])>,
         hints: &mut Hints,
     ) -> Taken {
         assert!(entry != Entry::Witnessed, "a witnessed message is applied");
         let accumulator = self.standard.inbox;
-        let taken = self.standard.take(&entry, first, second, hints);
-        if taken.entry == 0 && (*first == coins::flat(b"") || *first == coins::flat(aseity::CANCEL)) {
-            self.standard.wei(first, second, second_stream, &taken, false, hints);
+        if let (Entry::Queued { .. }, Some((first, second, stream))) = (entry, escrow) {
+            assert_eq!(entry.commitment(first, second), *commitment, "the escrow's streams are the message's");
+            let taken = self.standard.take(&entry, first, second, hints);
+            self.standard.wei(first, second, stream, &taken, false, hints);
             return Taken::Passed;
         }
+        let taken = self.standard.take_committed(&entry, commitment, hints);
         if !taken.paid {
             return Taken::Passed;
         }

@@ -24,8 +24,10 @@
 //!     shieldedwallet status                      the machine as rebuilt, against the operator's word
 //!     shieldedwallet private <name> <to> <wei>   a payment of new wei through the vault, its payee hidden: proves
 //!                                                the transaction, and prints the calldata of its commitment
-//!     shieldedwallet reveal <name>               once the commitment is the run's last message, prove the leaf
-//!                                                that opens it and bring the reveal with that node
+//!     shieldedwallet reveal <name>               once the commitment is in the escrow, prove the leaf that
+//!                                                claims it at the run's tip and bring the reveal with that node
+//!     shieldedwallet cancel <name>               the calldata that cancels the wallet's escrowed payments and
+//!                                                pays their wei back
 //!
 //! `SHIELDED_OPERATOR` names the operators, comma-separated (default `http://127.0.0.1:18550`): the machine is read
 //! from the first that answers, and a transaction is handed to all of them, so no one operator can sit on it.
@@ -136,9 +138,6 @@ struct Machine {
     run: Vec<Word>,
     settled: usize,
     pool: usize,
-    /// Every commitment a reveal may still open (posted, unsettled, unopened), each with the ledger before it: where
-    /// a reveal of it is proven from.
-    open: Vec<(Ledger, Value)>,
 }
 
 fn state_of(operator: &str) -> Result<Value, String> {
@@ -187,11 +186,7 @@ fn rebuild() -> Machine {
     let mut ledger = Ledger::default();
     let (mut transactions, mut run, mut settled, mut deposits) = (Vec::new(), Vec::new(), 0, Vec::new());
     let mut settled_ledger = None;
-    let mut open = Vec::new();
-    // A commitment the reveal after it opens: its account and wei, taken with the reveal.
-    let mut opening: Option<(Word, Word)> = None;
     for entry in &entries {
-        let before = ledger.clone();
         // The settled messages come first: the ledger before the first that is not is the settled machine.
         if entry["settled"] != true && settled_ledger.is_none() {
             settled_ledger = Some(ledger.clone());
@@ -199,22 +194,13 @@ fn rebuild() -> Machine {
         let commitment = word(&entry["commitment"]).unwrap_or_else(|e| fail(e));
         run.push(commitment);
         let transaction = &entry["transaction"];
-        if entry["opened"] == true {
-            let origin: [u8; 20] = unhex(entry["origin"].as_str().unwrap_or_default())
-                .ok()
-                .and_then(|bytes| bytes.try_into().ok())
-                .unwrap_or_else(|| fail(format!("message {} is opened and has no origin", entry["index"])));
-            let value = wei(entry["value"].as_str().unwrap_or_default()).unwrap_or_else(|why| fail(why));
-            opening = Some((aseity::address(&origin), value));
-        } else if entry["source"] == "reveal" {
-            let (Some((origin, value)), Ok(c)) = (opening.take(), word(&entry["reveals"])) else {
-                fail(format!("message {} reveals no commitment just before it", entry["index"]))
-            };
+        if entry["source"] == "reveal" {
+            let Ok(c) = word(&entry["reveals"]) else { fail(format!("message {} reveals no commitment", entry["index"])) };
             let published =
                 published_of(transaction).unwrap_or_else(|e| fail(format!("message {}: {e}", entry["index"])));
             let slot = ledger.count as u32;
             ledger
-                .open(&shielded::Commitment { origin, value, c }, &published, &mut aseity::Hints::default())
+                .open(&c, &published, &mut aseity::Hints::default())
                 .unwrap_or_else(|why| fail(format!("message {} of the run does not apply: {why:?}", entry["index"])));
             transactions.push(Made { published, slot });
         } else if transaction.is_null() {
@@ -235,7 +221,22 @@ fn rebuild() -> Machine {
             let inner: Option<Word> = (entry["first_len"].as_u64() == Some(shielded::DEPOSIT_BYTES as u64))
                 .then(|| word(&entry["first"]).unwrap_or_else(|e| fail(e)));
             let before = ledger.inbox();
-            let did = ledger.take_known(&domain, taken, &commitment, inner.as_ref(), &mut aseity::Hints::default());
+            // A commitment's or a cancel's streams, for the escrow.
+            let escrow = &entry["escrow"];
+            let escrow = (!escrow.is_null()).then(|| {
+                let second = word(&escrow["second_digest"]).unwrap_or_else(|e| fail(e));
+                let stream = escrow["second"].as_str().map(|_| word(&escrow["second"]).unwrap_or_else(|e| fail(e)).to_vec());
+                let first = if entry["first_len"].as_u64() == Some(0) { aseity::flat(b"") } else { aseity::flat(aseity::CANCEL) };
+                (first, second, stream.unwrap_or_default())
+            });
+            let did = ledger.take_known(
+                &domain,
+                taken,
+                &commitment,
+                inner.as_ref(),
+                escrow.as_ref().map(|(f, s, w)| (f, s, w.as_slice())),
+                &mut aseity::Hints::default(),
+            );
             if let (Taken::Deposited { commitment, slot }, aseity::Entry::Queued { value, .. }) = (did, taken) {
                 let value = u128::from_be_bytes(value[16..].try_into().unwrap());
                 deposits.push((commitment, slot, value, deposit_rho(&domain, &before)));
@@ -251,8 +252,6 @@ fn rebuild() -> Machine {
         }
         if entry["settled"] == true {
             settled += 1;
-        } else if entry["source"] == "queued" && entry["opened"] != true && entry["first_len"].as_u64() == Some(0) {
-            open.push((before, (*entry).clone()));
         }
     }
     let said = word(&machine["tip"]["configuration"]).unwrap_or_else(|e| fail(e));
@@ -265,7 +264,7 @@ fn rebuild() -> Machine {
     }
     let pool = hub["pool"].as_array().into_iter().flatten().filter(|p| p["machine"].as_u64() == Some(index)).count();
     let settled_ledger = settled_ledger.unwrap_or_else(|| ledger.clone());
-    Machine { operator, index, domain, ledger, deposits, settled_ledger, transactions, run, settled, pool, open }
+    Machine { operator, index, domain, ledger, deposits, settled_ledger, transactions, run, settled, pool }
 }
 
 fn published_of(transaction: &Value) -> Result<Published, String> {
@@ -740,9 +739,31 @@ fn private(name: &str, to: &str, amount: u128) {
     println!("0x{}", hex(&calldata));
 }
 
-/// Reveal the wallet's private payments whose commitment is in the run, unsettled: the leaf that takes the
-/// commitment and the transaction together is proven here, from the ledger before the commitment, lifted beside
-/// the transaction's proof, and brought to the operators as one node.
+/// The calldata that cancels each of the wallet's private payments the escrow holds, by its entry's index: posted from
+/// the account that posted the commitment, it pays the wei back to that account. The wallet keeps the payment until
+/// it is revealed, so a cancel never sent loses nothing.
+fn cancel(name: &str) {
+    let wallet = Wallet::load(name);
+    let machine = rebuild();
+    for item in &wallet.private {
+        let c = word(&item["c"]).unwrap_or_else(|e| fail(e));
+        let what = item["what"].as_str().unwrap_or_default().to_string();
+        let Some(index) = machine.ledger.standard.escrow.find(&c) else {
+            println!("{what}: the escrow holds no entry under its commitment; nothing to cancel yet");
+            continue;
+        };
+        let mut calldata = keccak256::hash(b"cancel(uint256)")[..4].to_vec();
+        let mut word = [0u8; 32];
+        word[24..].copy_from_slice(&index.to_be_bytes());
+        calldata.extend(word);
+        println!("{what}: entry {index} of the escrow; from the account that posted it, call the vault with:");
+        println!("0x{}", hex(&calldata));
+    }
+}
+
+/// Reveal the wallet's private payments whose commitment the escrow holds: the leaf that claims the entry and applies
+/// the transaction is proven here, at the run's tip, lifted beside the transaction's proof, and brought to the
+/// operators as one node. The run may move on before an operator takes it; then it is proven again.
 fn reveal(name: &str) {
     let mut wallet = Wallet::load(name);
     let machine = rebuild();
@@ -751,19 +772,16 @@ fn reveal(name: &str) {
         let c = word(&item["c"]).unwrap_or_else(|e| fail(e));
         let deposit: u128 = item["deposit"].as_str().unwrap_or("0").parse().unwrap_or_else(|_| fail("a deposit is wei"));
         let what = item["what"].as_str().unwrap_or_default().to_string();
-        // The commitment among those a reveal may open: its entry's account and wei, under `c`, make its commitment.
-        let found = machine.open.iter().find_map(|(before, entry)| {
-            let origin: [u8; 20] = unhex(entry["origin"].as_str()?).ok()?.try_into().ok()?;
-            let value = wei(entry["value"].as_str()?).ok()?;
-            let origin = aseity::address(&origin);
-            let queued = aseity::Entry::Queued { origin, value }.commitment(&coins::flat(b""), &coins::flat(&c));
-            (word(&entry["commitment"]).ok() == Some(queued)).then_some((before, origin, value))
-        });
-        let Some((before, origin, value)) = found else {
-            println!("{what}: its commitment is not in the run, unsettled and unopened; post it, or reveal once it is");
+        let Some(value) = machine.ledger.escrowed(&c) else {
+            println!("{what}: the escrow holds no entry under its commitment; post it, or reveal once the run takes it");
             left.push(item);
             continue;
         };
+        if shielded::note_value(&value) != Some(deposit) {
+            println!("{what}: its commitment holds other wei than the {deposit} the payment brings in: cancel it");
+            left.push(item);
+            continue;
+        }
         let first = unhex(item["first"].as_str().unwrap_or_default()).unwrap_or_else(|e| fail(e));
         let published = Published::from_message(&first).unwrap_or_else(|| fail("a kept payment is no transaction"));
         let proof = hub::ClaimProof {
@@ -772,11 +790,10 @@ fn reveal(name: &str) {
             proof: unhex(item["proof"].as_str().unwrap_or_default()).unwrap_or_else(|e| fail(e)),
         };
         let tx = shieldedapp::TxProof { domain: machine.domain, published, proof, opens: Some((c, deposit)) };
-        let commitment = shielded::Commitment { origin, value, c };
-        let message = shieldedapp::Message::Opened { commitment, published };
+        let message = shieldedapp::Message::Revealed { c, published };
         let at = Instant::now();
-        let (leaf, _) = shieldedapp::prove_leaf(before, &message, &machine.domain)
-            .unwrap_or_else(|why| fail(format!("{what}: the pair does not apply: {why:?}")));
+        let (leaf, _) = shieldedapp::prove_leaf(&machine.ledger, &message, &machine.domain)
+            .unwrap_or_else(|why| fail(format!("{what}: the reveal does not apply at the tip: {why:?}")));
         let (node, _) = shieldedapp::lift(&leaf, Some(&tx), shieldedapp::LOG_INV_RATE)
             .unwrap_or_else(|why| fail(format!("{what}: the leaf does not lift beside its proof: {why:?}")));
         let bytes = hubsettle::node_bytes(&node);
@@ -898,6 +915,7 @@ fn main() {
         ["status"] => status(),
         ["private", name, to, amount] => private(name, to, amount.parse().unwrap_or_else(|_| fail("an amount is wei below 2^128"))),
         ["reveal", name] => reveal(name),
+        ["cancel", name] => cancel(name),
         _ => {
             eprintln!(
                 "usage: shieldedwallet key|address|balance|resubmit <name> | deposit <name> <wei> | send <from> <to> <wei> | withdraw <name> <wei> <to> | status"

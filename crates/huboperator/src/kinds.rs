@@ -82,7 +82,6 @@ impl Prove for BrainfuckProver {
     fn feed(&mut self, posting: &Posting) -> Result<(), String> {
         let mut message = Message::new(&posting.first, &posting.second).map_err(|_| "a message is longer than a message may be")?;
         message.entry = posting.entry;
-        message.opened = posting.opened;
         self.machine.post(message);
         Ok(())
     }
@@ -124,10 +123,10 @@ impl Fed {
         Self { domain: *domain, fed: VecDeque::new(), taken: 0 }
     }
 
-    /// The next message fed, counted as taken; a commitment the reveal after it opens is counted with that reveal.
+    /// The next message fed, counted as taken.
     fn next(&mut self) -> Option<Posting> {
         let posting = self.fed.pop_front()?;
-        self.taken += u64::from(!posting.opened);
+        self.taken += 1;
         Some(posting)
     }
 }
@@ -135,19 +134,13 @@ impl Fed {
 struct CoinsProver {
     ledger: Ledger,
     run: Fed,
-    /// A commitment taken opened, which the reveal after it consumes with it.
-    opening: Option<Posting>,
 }
 
 /// A coins machine takes a message as the chain has it: a witnessed one read from the chain has no signature,
 /// and was judged by the proof that settled it.
-fn take_coins(ledger: &mut Ledger, domain: &Word, posting: &Posting, opening: &mut Option<Posting>) {
-    if posting.opened {
-        *opening = Some(posting.clone());
-    } else if let aseity::Entry::Reveal { c } = posting.entry {
-        if let Some(Posting { entry: aseity::Entry::Queued { origin, value }, .. }) = opening.take() {
-            let _ = ledger.open(&origin, &value, &c, &posting.first);
-        }
+fn take_coins(ledger: &mut Ledger, domain: &Word, posting: &Posting) {
+    if let aseity::Entry::Reveal { c } = posting.entry {
+        let _ = ledger.reveal(&c, &posting.first);
     } else if !posting.is_witnessed() {
         ledger.consume(domain, &posting.first, &posting.second, posting.entry);
     } else if posting.second.is_empty() {
@@ -162,7 +155,7 @@ impl ProverKind for Coins {
         "coins"
     }
     fn engine(&self, domain: &Word) -> Box<dyn Prove> {
-        Box::new(CoinsProver { ledger: Ledger::default(), run: Fed::new(domain), opening: None })
+        Box::new(CoinsProver { ledger: Ledger::default(), run: Fed::new(domain) })
     }
     fn admit(&self, domain: &Word, first: &[u8], second: &[u8], _witnessed: bool) -> Result<(), String> {
         // A deposit holds the wei it mints, which only a post through the machine's vault brings.
@@ -191,7 +184,7 @@ impl Prove for CoinsProver {
     fn run_to(&mut self, end: u64) -> bool {
         while self.run.taken < end {
             let Some(posting) = self.run.next() else { return false };
-            take_coins(&mut self.ledger, &self.run.domain, &posting, &mut self.opening);
+            take_coins(&mut self.ledger, &self.run.domain, &posting);
         }
         true
     }
@@ -200,18 +193,8 @@ impl Prove for CoinsProver {
         if posting.is_witnessed() && Ledger::witnessable(domain, &posting.first, &posting.second).is_err() {
             return Some(Err("the message is witnessed and no proof can include it".to_string()));
         }
-        // An opened commitment and its reveal are one message of a leaf, which this operator proves: a coins machine's
-        // private run keeps no secret.
-        let postings = if posting.opened {
-            let Some(reveal) = self.run.next() else {
-                self.run.fed.push_front(posting);
-                return None;
-            };
-            vec![posting, reveal]
-        } else {
-            vec![posting]
-        };
-        let leaf = coinsapp::witness::leaf_of(&mut self.ledger, domain, &postings);
+        // A reveal is proven here like any message: a coins machine's private run keeps no secret.
+        let leaf = coinsapp::witness::leaf_of(&mut self.ledger, domain, std::slice::from_ref(&posting));
         let ends = hubsettle::Ends { before: leaf.before, after: leaf.after, inbox: leaf.inbox };
         Some(hubsettle::lifted(coinsapp::app(), domain, ends, leaf.streams, plan, report).map(|node| (node, 1)))
     }
@@ -225,21 +208,15 @@ pub struct Shielded;
 struct ShieldedProver {
     ledger: shielded::Ledger,
     run: Fed,
-    /// A commitment taken opened, which the reveal after it consumes with it.
-    opening: Option<shielded::Commitment>,
 }
 
 /// A shielded machine takes a message as the chain has it: a witnessed one is a transaction's, which it applies
 /// (the proof that settled it answered for it); anything else deposits the wei it brings, pays it back, or moves
 /// only the inbox.
-fn take_shielded(ledger: &mut shielded::Ledger, domain: &Word, posting: &Posting, opening: &mut Option<shielded::Commitment>) {
-    if posting.opened {
-        if let (aseity::Entry::Queued { origin, value }, Ok(c)) = (posting.entry, <Word>::try_from(posting.second.as_slice())) {
-            *opening = Some(shielded::Commitment { origin, value, c });
-        }
-    } else if let aseity::Entry::Reveal { .. } = posting.entry {
-        if let (Some(commitment), Some(published)) = (opening.take(), shielded::Published::from_message(&posting.first)) {
-            let _ = ledger.open(&commitment, &published, &mut aseity::Hints::default());
+fn take_shielded(ledger: &mut shielded::Ledger, domain: &Word, posting: &Posting) {
+    if let aseity::Entry::Reveal { c } = posting.entry {
+        if let Some(published) = shielded::Published::from_message(&posting.first) {
+            let _ = ledger.open(&c, &published, &mut aseity::Hints::default());
         }
     } else if posting.is_witnessed() {
         if let Some(published) = shielded::Published::from_message(&posting.first) {
@@ -274,7 +251,7 @@ impl ProverKind for Shielded {
         "shielded"
     }
     fn engine(&self, domain: &Word) -> Box<dyn Prove> {
-        Box::new(ShieldedProver { ledger: shielded::Ledger::default(), run: Fed::new(domain), opening: None })
+        Box::new(ShieldedProver { ledger: shielded::Ledger::default(), run: Fed::new(domain) })
     }
     /// A transaction's proof is checked natively: it is the witness of its message, which no one reading the chain
     /// sees, so the operator answers for it.
@@ -308,15 +285,15 @@ impl Prove for ShieldedProver {
     fn run_to(&mut self, end: u64) -> bool {
         while self.run.taken < end {
             let Some(posting) = self.run.next() else { return false };
-            take_shielded(&mut self.ledger, &self.run.domain, &posting, &mut self.opening);
+            take_shielded(&mut self.ledger, &self.run.domain, &posting);
         }
         true
     }
     fn prove_leaf(&mut self, domain: &Word, plan: &Plan, report: &mut Report) -> Option<Result<(NodeProof, u64), String>> {
         let posting = self.run.next()?;
-        if posting.opened || matches!(posting.entry, aseity::Entry::Reveal { .. }) {
+        if matches!(posting.entry, aseity::Entry::Reveal { .. }) {
             // Its poster proves it, and the node it brought is kept: this prover only follows it.
-            take_shielded(&mut self.ledger, domain, &posting, &mut self.opening);
+            take_shielded(&mut self.ledger, domain, &posting);
             return Some(Err("a private message through the vault is proven by its poster".to_string()));
         }
         let proven = (|| -> Result<NodeProof, String> {

@@ -205,8 +205,6 @@ pub struct Taken {
     /// For a message brought proven (its poster's node, which no one else could make): the configuration its proof
     /// starts at. It applies there alone, so a run that would take it elsewhere leaves it out.
     pub from: Option<Word>,
-    /// A queued private commitment that the reveal after it opens: the two are taken together.
-    pub opened: bool,
 }
 
 impl Taken {
@@ -218,14 +216,14 @@ impl Taken {
         } else {
             (Source::Whole, Entry::Whole, aseity::commitment(first, second))
         };
-        Self { source, entry, first: first.to_vec(), second: second.to_vec(), commitment, at: At::default(), from: None, opened: false }
+        Self { source, entry, first: first.to_vec(), second: second.to_vec(), commitment, at: At::default(), from: None }
     }
 
     /// A reveal: a private run's public stream `first`, opening the commitment `c`.
     pub fn revealed(first: &[u8], c: &Word) -> Self {
         let entry = Entry::Reveal { c: *c };
         let commitment = entry.commitment(&aseity::flat(first), &aseity::ZERO);
-        Self { source: Source::Reveal, entry, first: first.to_vec(), second: c.to_vec(), commitment, at: At::default(), from: None, opened: false }
+        Self { source: Source::Reveal, entry, first: first.to_vec(), second: c.to_vec(), commitment, at: At::default(), from: None }
     }
 
     /// The same, brought proven from configuration `from`.
@@ -244,7 +242,7 @@ impl Taken {
 
     /// The posting a prover consumes, if it holds all of it.
     pub fn posting(&self) -> aseity::Posting {
-        aseity::Posting { first: self.first.clone(), second: self.second.clone(), entry: self.entry, opened: self.opened }
+        aseity::Posting { first: self.first.clone(), second: self.second.clone(), entry: self.entry }
     }
 }
 
@@ -533,19 +531,6 @@ impl Followed {
 
     /// Take one more message into the run.
     fn push(&mut self, taken: Taken) {
-        // A reveal opens a queued commitment no settlement has consumed, which the run took unopened: the reveal goes
-        // in straight after it, and the run is taken again from there with the two together. What follows runs from
-        // where the opened pair leaves the machine; a message brought proven from elsewhere drops out, and its
-        // poster proves it again.
-        // (A rebuild has marked the commitment opened already, and pushes the reveal on.)
-        if taken.source == Source::Reveal {
-            if let Some(k) = self.opened_by(&taken) {
-                let mut run: Vec<Taken> = self.run().into_iter().cloned().collect();
-                run.insert(k + 1, taken);
-                self.rebuild(run);
-                return;
-            }
-        }
         let Some(follow) = &mut self.follow else { return };
         match follow.push(&taken) {
             Pushed::Refused(alarm) => self.alarm = Some(alarm),
@@ -567,11 +552,7 @@ impl Followed {
     }
 
     /// Run the machine again from its genesis over `run`.
-    fn rebuild(&mut self, mut run: Vec<Taken>) {
-        for k in 1..run.len() {
-            let pair = opens(&run[k - 1], &run[k]);
-            run[k - 1].opened = pair;
-        }
+    fn rebuild(&mut self, run: Vec<Taken>) {
         let Some(kind) = self.of.clone() else { return };
         let follow = kind.start(&self.domain);
         self.stands = HashMap::from([(follow.configuration(), 0)]);
@@ -617,36 +598,13 @@ impl Followed {
     /// starts where its proof does.
     pub fn applies(&self, taken: &Taken) -> bool {
         let Some(follow) = &self.follow else { return true };
-        // A reveal applies straight after the commitment it opens, where the run stood before that commitment. The
-        // kinds' checks of a reveal need no state, so the tip answers for that place too.
-        // A rebuild marks the commitment opened before it pushes the reveal on: then the commitment is the last
-        // record, opened, with no reveal after it yet.
-        if taken.source == Source::Reveal {
-            let rebuilt = self.records.len().checked_sub(1).filter(|&k| {
-                let last = &self.records[k].taken;
-                k >= self.settled_count && last.opened && opens(last, taken)
-            });
-            let Some(k) = self.opened_by(taken).or(rebuilt) else { return false };
-            return taken.from.is_none_or(|from| from == self.before(k)) && follow.consumes(taken);
-        }
+        // A reveal is no different: it applies at the tip, while the escrow holds an entry under its commitment.
         taken.from.is_none_or(|from| follow.configuration() == from) && follow.consumes(taken)
-    }
-
-    /// The place in the run of the commitment `reveal` opens: queued, consumed by no settlement, and not opened yet.
-    pub fn opened_by(&self, reveal: &Taken) -> Option<usize> {
-        (self.settled_count..self.records.len()).find(|&k| !self.records[k].taken.opened && opens(&self.records[k].taken, reveal))
     }
 
     /// The configuration the run stood at before its message `k`.
     pub fn before(&self, k: usize) -> Word {
         k.checked_sub(1).map_or(self.genesis, |j| self.records[j].after)
-    }
-
-    /// The commitment to `c` a reveal may open, and the configuration the run stood at before it: where the reveal's
-    /// node is proven from.
-    pub fn before_commitment(&self, c: &Word) -> Option<(Word, &Record)> {
-        let k = self.opened_by(&Taken::revealed(&[], c))?;
-        Some((self.before(k), &self.records[k]))
     }
 
     /// Where configuration `after` is in the run.
@@ -721,16 +679,6 @@ pub struct Replica {
     /// Every set of facts the hub stated, by its root: each fact's program and word, in the set's order.
     pub facts: std::collections::BTreeMap<Word, Vec<Option<(Word, Word)>>>,
     topics: [Word; 7],
-}
-
-/// Whether `reveal` opens the private commitment `queued` holds: a queued message of an empty first stream and a second
-/// of 32 bytes, followed at once by a reveal of those 32 bytes.
-pub fn opens(queued: &Taken, reveal: &Taken) -> bool {
-    matches!(queued.source, Source::Queued(_))
-        && queued.first.is_empty()
-        && queued.second.len() == 32
-        && reveal.source == Source::Reveal
-        && reveal.second == queued.second
 }
 
 /// `Hub.factWord(program, fact)`: a leaf of a set of facts.
@@ -953,7 +901,7 @@ impl Replica {
             followed.alarm = Some(format!("message {index} commits otherwise than the hub logged"));
         }
         followed.queue.push(Queued { index, at: at.clone(), commitment, origin, value, first: first.clone(), second: second.clone() });
-        followed.push(Taken { source: Source::Queued(index), entry, first, second, commitment, at, from: None, opened: false });
+        followed.push(Taken { source: Source::Queued(index), entry, first, second, commitment, at, from: None });
         self.timeline.push((machine, index));
         Some(())
     }
@@ -1113,7 +1061,6 @@ impl Replica {
                             commitment: queued.commitment,
                             at: queued.at.clone(),
                             from: None,
-                            opened: false,
                         }
                     }
                     run::Kind::Reveal => {
@@ -1177,7 +1124,6 @@ impl Replica {
                             commitment: queued.commitment,
                             at: queued.at.clone(),
                             from: None,
-                            opened: false,
                         });
                     }
                 }
@@ -1273,8 +1219,7 @@ impl Replica {
         json!({
             "id": taken.id(), "queued": taken.source.queued(), "source": taken.source.kind().name(),
             "at": taken.at.json(), "commitment": hex(&taken.commitment), "origin": origin, "value": value,
-            // A private commitment the reveal after it opens; a reveal names the commitment `c` it opens.
-            "opened": taken.opened,
+            // A reveal names the commitment `c` whose escrowed entry it claims.
             "reveals": (taken.source == Source::Reveal).then(|| hex(&taken.second)),
         })
     }

@@ -504,7 +504,7 @@ struct Prover {
     /// a run that has another there now has been projected again, and the prover stands afresh.
     fed: usize,
     fed_end: u64,
-    fed_accumulator: Option<(Word, u64, bool)>,
+    fed_accumulator: Option<(Word, u64)>,
     /// Where the engine stands.
     at: u64,
     /// Where the held nodes start: the settled position they were anchored at.
@@ -542,10 +542,9 @@ fn feed(shared: &Shared, machine: usize, from: usize) -> Vec<Fed> {
 }
 
 /// The accumulator after the run's message `k`, if there is one.
-/// What the prover knows the `k`-th message of the run by: the inbox after it, where it ends, and whether a reveal
-/// opened it (an opened commitment leaves the inbox where the same commitment unopened does, and ends elsewhere).
-fn accumulator_after(shared: &Shared, machine: usize, k: usize) -> Option<(Word, u64, bool)> {
-    lock(shared).replica.machines[machine].records.get(k).map(|m| (m.accumulator, m.end, m.taken.opened))
+/// What the prover knows the `k`-th message of the run by: the inbox after it, and where it ends.
+fn accumulator_after(shared: &Shared, machine: usize, k: usize) -> Option<(Word, u64)> {
+    lock(shared).replica.machines[machine].records.get(k).map(|m| (m.accumulator, m.end))
 }
 
 impl Prover {
@@ -571,7 +570,7 @@ impl Prover {
                 prover.broken = Some(error);
             }
             (prover.fed, prover.fed_end) = (prover.fed + 1, message.end);
-            prover.fed_accumulator = Some((message.accumulator, message.end, message.posting.opened));
+            prover.fed_accumulator = Some((message.accumulator, message.end));
             // Settled inside this message: what is left of it is proven, and is no proof of the whole.
             if message.end > position {
                 prover.bounds.push_back((message.id.clone(), message.end, false));
@@ -621,7 +620,6 @@ fn kept(shared: &Shared, machine: usize, p: &mut Prover, domain: &Word, limit: u
         return Kept::None;
     }
     // The message, from the chain: its index, where it starts and ends, its streams, its accumulator, its app.
-    // A commitment opened by the reveal after it is proven with it, by one node kept under the reveal's id.
     let found = {
         let state = lock(shared);
         let followed = &state.replica.machines[machine];
@@ -630,7 +628,6 @@ fn kept(shared: &Shared, machine: usize, p: &mut Prover, domain: &Word, limit: u
             .front()
             .filter(|bound| bound.2)
             .and_then(|bound| followed.records.iter().position(|m| m.taken.id() == bound.0 && m.start == p.at))
-            .map(|at| if followed.records[at].taken.opened { (at + 1).min(followed.records.len() - 1) } else { at })
             .map(|at| &followed.records[at])
             .filter(|m| m.end <= limit)
             .map(|m| (m.taken.id(), m.end, m.accumulator, app))
@@ -837,7 +834,7 @@ fn advance(shared: &Shared, machine: usize, prover: &mut Option<Prover>) -> bool
             return true;
         }
         (p.fed, p.fed_end) = (p.fed + 1, message.end);
-        p.fed_accumulator = Some((message.accumulator, message.end, message.posting.opened));
+        p.fed_accumulator = Some((message.accumulator, message.end));
         p.bounds.push_back((message.id.clone(), message.end, true));
     }
 
@@ -870,13 +867,7 @@ fn advance(shared: &Shared, machine: usize, prover: &mut Option<Prover>) -> bool
             .front()
             .filter(|bound| bound.2)
             .and_then(|bound| followed.records.iter().find(|m| m.taken.id() == bound.0 && m.start == p.at))
-            .and_then(|m| {
-                // An opened commitment goes with its reveal: brought proven, the reveal's node proves the two; brought
-                // with none (a kind whose private run keeps no secret), this operator proves them.
-                let at = followed.records.iter().position(|r| std::ptr::eq(r, m))?;
-                let m = if m.taken.opened { followed.records.get(at + 1)? } else { m };
-                m.taken.from.is_some().then(|| m.taken.id())
-            })
+            .and_then(|m| m.taken.from.is_some().then(|| m.taken.id()))
     };
     if let Some(id) = brought {
         let mut state = lock(shared);
@@ -924,8 +915,7 @@ fn advance(shared: &Shared, machine: usize, prover: &mut Option<Prover>) -> bool
     };
     if let Some(node) = node {
         p.parts.push(node);
-        // A message of no steps the leaf went past (a commitment opened by the reveal after it, proven with it) is
-        // proven by the reveal's node.
+        // A message of no steps the leaf went past is proven by the node of the message it ends inside.
         while p.bounds.len() > 1 && p.bounds.front().is_some_and(|bound| bound.1 < p.at) {
             p.bounds.pop_front();
         }
@@ -995,10 +985,10 @@ fn close(shared: &Arc<Shared>, provers: &mut [Option<Prover>]) -> bool {
             if Some(prover.base) != followed.position {
                 return false;
             }
-            // A prover whose last message is no longer the run's (a reveal opened a commitment it proved unopened,
-            // whose leaf ends where the pair does) holds nodes of another run: it stands afresh first.
+            // A prover whose last message is no longer the run's (the run was taken again without a message it
+            // proved) holds nodes of another run: it stands afresh first.
             let last = prover.fed.checked_sub(1).and_then(|k| followed.records.get(k));
-            if prover.fed > 0 && last.map(|m| (m.accumulator, m.end, m.taken.opened)) != prover.fed_accumulator {
+            if prover.fed > 0 && last.map(|m| (m.accumulator, m.end)) != prover.fed_accumulator {
                 return false;
             }
             match prover.held.iter().position(|held| held.1 == *target) {
@@ -1537,7 +1527,7 @@ fn take_entry(
     }
     if !followed.applies(&taken) && reveal.is_some() {
         return Err(Refused::Not(
-            "the machine's run holds no commitment this reveals, unsettled and unopened, or this reveals another message than it holds: post the commitment, and reveal once the operator has read it"
+            "the machine's escrow holds no entry under the commitment this reveals, or this reveals another message than its commitment: post the commitment, and reveal once the operator has read it"
                 .to_string(),
         ));
     }
@@ -1598,19 +1588,16 @@ pub(crate) fn bring(
         if program != followed.app || domain != followed.domain {
             return Err("the node is of another machine".to_string());
         }
-        // A reveal is proven from before the commitment it opens, which no settlement has consumed.
-        let (stands, inbox) = match reveal {
-            Some(c) => {
-                let (before, commitment) = followed
-                    .before_commitment(&c)
-                    .ok_or("the machine's run holds no commitment this opens, unsettled and unopened")?;
-                (before, commitment.accumulator)
+        // Proven at the tip, a reveal as any other: a reveal claims the escrow's entry under its commitment there.
+        if let Some(c) = reveal {
+            if followed.follow.as_ref().is_some_and(|f| f.standard().escrow.find(&c).is_none()) {
+                return Err("the machine's escrow holds no entry under the commitment this reveals".to_string());
             }
-            None => (
-                followed.tip_configuration().unwrap_or(followed.settled),
-                followed.records.last().map_or(followed.settled_inbox, |record| record.accumulator),
-            ),
-        };
+        }
+        let (stands, inbox) = (
+            followed.tip_configuration().unwrap_or(followed.settled),
+            followed.records.last().map_or(followed.settled_inbox, |record| record.accumulator),
+        );
         if ends.before != stands {
             return Err(format!(
                 "the run was proven from {}, and the machine's run stands at {}: prove it again from there",
@@ -1656,8 +1643,8 @@ fn carried_flag(witnessed: bool, reveal: Option<Word>) -> u8 {
     }
 }
 
-/// The second stream a message travels the gossip network with: a reveal's is the commitment it opens, which a page
-/// names apart from its streams.
+/// The second stream a message travels the gossip network with: a reveal's is the commitment whose entry it claims,
+/// which a page names apart from its streams.
 fn carried_second(second: &[u8], reveal: Option<Word>) -> std::borrow::Cow<'_, [u8]> {
     match reveal {
         Some(c) => std::borrow::Cow::Owned(c.to_vec()),
