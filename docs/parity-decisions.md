@@ -694,3 +694,47 @@ for this infrastructure. What a kind writes is its private step and its residue;
 - **Reveals on the gossip network.** A reveal has a flag byte of its own on a topic and in pool answers. A peer takes a
   coins reveal alone; for any other kind it fetches the poster's node by the reveal's id, as it fetches a kept leaf
   proof, checks it as `bring` does, and pools the reveal, trying again until it has read the commitment.
+
+## D28. The escrow: a reveal claims at the tip (Tim; choices pending his word)
+
+**Decided (Tim).** Forced re-proving is the cost D27's pairing pays: a late reveal reorders the run, and every message
+after it is proven again. We take the alternative. The commitment's wei is held in an escrow under `c`; the reveal
+lands at the tip of the run whenever it arrives and claims the escrow; the poster takes the wei back by a cancel
+through the vault. No lapse and no deadline: an entry waits as long as its poster lets it.
+
+**The standard.**
+
+- **The ledger grows from 7 cells to 10.** Cells 7 and 8 are the escrow's root, a Merkle tree of the outbox's depth,
+  and cell 9 its count as `g^m`. The configuration hashes the escrow beside the held wei:
+  `H(H(app, inbox), H(H(held, H(escrow_root, entries)), H(outbox, exits)))`. The vault's envelope gains `escrow`, the
+  word `H(escrow_root, entries)`, as its last field.
+- **A commitment** is a queued message whose first stream is empty. The standard appends the leaf
+  `H(H(s, origin), value)`, `s` the digest of its second stream, and the wei stays in `held`. The kind does nothing
+  with it. A full escrow pays the wei back as an exit.
+- **A reveal** (entry `REVEAL`, unchanged) runs `as_reveal`: it takes the entry, then the prover names a slot, its
+  account and wei, and its path; the leaf `H(H(flat(c), origin), value)` must climb to the root, and is cleared. The
+  kind applies the wei by its own rule: Brainfuck pays it back, coins makes the reveal's deposit, shielded brings it
+  into the transaction's balance. A reveal of `c` claims the lowest open entry under `c`.
+- **A cancel** is a queued message whose first stream is `"pcs/cncl"` and whose second is `abi.encode(uint256
+  index)`. If the entry at `index` is open and its account is the cancel's, the leaf is cleared and its wei, with the
+  cancel's own, exits to the poster. Otherwise only the cancel's own wei goes back. A prover cannot hide a cancel: the
+  root binds the leaf, and keccak binds its preimage.
+- **The vault enforces the shapes.** `post()` refuses a first stream of exactly `"pcs/cncl"` (`Reserved`), and
+  `cancel(index)` posts the tag with the index. Only the vault's own cancel is a cancel.
+
+**What went away.** The pairing: `opened` on postings and messages, the rebuild that put a reveal after its commitment,
+the prover's key of whether a message was opened, the wait before close, and a coins leaf of two messages. A reveal is
+an ordinary message of the run, consumed where it stands.
+
+**The race (open, Tim to decide).** A kind that keeps a secret proves its reveal at the tip, so a message that lands
+first makes the poster prove again; D27's "no reservation" stands for now. Coins proves its own reveals, and shielded
+proves the transaction once and the leaf at the tip in a second, so the race costs a Brainfuck poster most.
+
+**Choices made for Tim to confirm.** The envelope's new field; cancel by entry index; the lowest open entry under a
+`c` is the one a reveal claims; the vault enforcing the cancel's shape; every queued message of an empty first stream
+being an escrow entry, whatever its second stream.
+
+**Built (branch `escrow`).** The guest's `as_wei` rules on a queued message's wei for every kind: commitment, cancel,
+or the kind's own. The replica records what each message did to the escrow, read off the ledger before and after it,
+and lists the open entries; the page shows them and offers the poster a cancel. The shielded wallet reveals at the tip
+and gives a cancel's calldata (`shieldedwallet cancel`).
