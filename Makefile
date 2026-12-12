@@ -912,6 +912,7 @@ test-gossip: wasm
 	for peer in b c d e f; do \
 		$(MAKE) --no-print-directory stop HUB_CHAIN=$(TEST_CHAIN) HUB_CHAIN_PORT=$(TEST_CHAIN_PORT) HUB_DATA=$(TEST_DATA)/peer-$$peer >/dev/null; \
 	done; \
+	mkdir -p artifacts/test-gossip-logs; (cd $(TEST_DATA) && find . -name operator.log | while read f; do cp -f "$$f" "$(CURDIR)/artifacts/test-gossip-logs/$$(echo $$f | cut -c3- | tr / _)"; done); \
 	$(MAKE) --no-print-directory clean $(TEST_INSTANCE); \
 	exit $$code
 
