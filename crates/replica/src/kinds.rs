@@ -427,7 +427,8 @@ impl Follow for CoinsMachine {
     /// only while the escrow holds an entry under it.
     fn consumes(&self, taken: &Taken) -> bool {
         taken.source != Source::Reveal
-            || (taken.second == coins::hollow_commitment(&taken.first) && escrow_holds(&self.ledger.standard, taken))
+            || (aseity::reveal_of(&taken.second).is_some_and(|(c, _)| c == coins::hollow_commitment(&taken.first))
+                && escrow_holds(&self.ledger.standard, taken))
     }
 
     fn standard(&self) -> &aseity::Ledger {
