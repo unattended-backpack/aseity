@@ -20,7 +20,7 @@ then rebuild there (`make build`) and redeploy the preview (`make clean CONFIRM=
 
 ### A snapshot, in `ark/`
 
-`~/ef/pq-smart-account` has no git history, and its session asked that it not be made a repository. It is copied into `ark/` as its own `.gitignore` keeps it, without `node_modules`, `target`, `.output`, `.wxt`, test results, `/artifacts` or `.env`; `.env.example` and `.env.maintainer` (committed defaults, no secrets) come with it. Its two Cargo workspaces stay its own (its PLAN's decision 14), and the root workspace excludes `ark/`. Its verifier's bytecode and compiler settings are untouched, so the CreateX addresses (verifier `0x00000000504c1EB267e761dE9af42eAA3a1ba949`, factory `0x0000000063a9c5AE0D5f1F24a389D17143b82007`) and `wallet/core/tests/vectors.json` hold. `make test` in `ark/` passes here.
+`~/ef/pq-smart-account` has no git history, and its session asked that it not be made a repository. It is copied into `ark/` as its own `.gitignore` keeps it, without `node_modules`, `target`, `.output`, `.wxt`, test results, `/artifacts` or `.env`; `.env.example` and `.env.maintainer` (committed defaults, no secrets) come with it. Its two Cargo workspaces stay its own (its PLAN's decision 14), and the root workspace excludes `ark/`. Its verifier's bytecode and compiler settings are untouched, so the CreateX addresses (verifier `0x00000000504c1EB267e761dE9af42eAA3a1ba949`, factory `0x0000000063a9c5AE0D5f1F24a389D17143b82007`) and `wallet/core/tests/vectors.json` hold. `make test` in `ark/` passes here. Its copy of leanVM's leanSPHINCS and Keccak-256 (`ark/vendor/leanVM`) was later replaced by pcs's shared crates (see leanSPHINCS at 143 bits).
 
 Two changes to `ark/Makefile`, both needed to build inside pcs:
 
@@ -79,6 +79,8 @@ All pass, on 2026-12-12:
 | `make -C ark test-ark` (its own chain, 18545) | 10 passed in Chrome and Firefox; the 2 hub tests skip without `ark-up` |
 | `make ark-fund` | sends to an address on `pcs-ark` |
 | `cargo test -p coinsapp --test spike143` | 205 cycles a 143-bit step, 1 aligned |
+| `cargo test -p coins --test sphincs143` | Ark's 34 vectors, as expected |
+| After the shared crates: workspace, `make wasm`, `make prover`, `wasm_check`, Ark `make test`, `make test-ark-hub`, the signer image | 60 suites ok; ok; ok; ok; ok; 2 passed; verifies |
 | `make test-ark-hub` (through make, Ark rebuilt) | 2 passed (Chromium) |
 | `make test-operator HUB_WEB=site/dist` | exit 0, 50 ok |
 | `make test-shielded-operator HUB_WEB=site/dist` | exit 0, 20 ok |
@@ -91,7 +93,16 @@ The instance `pcs-ark` is left running (node 18571, page 18572, operator 18573) 
 
 ## leanSPHINCS at 143 bits
 
-Not done. Nothing on `integration` changes which leanSPHINCS anything uses: Ark signs and verifies with upstream's 143-bit scheme (its own `ark/vendor/leanVM`, branch `144b-signatures` at `57c8f9814`), and pcs's coins still sign and verify with the older scheme of the leanVM it vendors (`b813e679`). What stands in the way, measured before any code was written:
+Half done. The implementation is unified; the coins machine's in-guest verifier is not.
+
+**Done: one 143-bit leanSPHINCS in the repository.** Upstream's `lean_sphincs` at leanVM `144b-signatures` (`57c8f9814`) is vendored once, at `vendor/lean_sphincs_143`, over pcs's own `keccak256`, to which patch 0010 adds what 144b's crate needs (`shake256`, `adrs`, `th`, `frame`, `pad`) and from which nothing is taken. Ark's signer, core, relay and WebAssembly build on these two crates; Ark's own copy of the subset is gone, and its signer image builds from pcs's root (`ark/Dockerfile.dockerignore`). It is its own package, `lean_sphincs_143`, beside the older `lean_sphincs` of `vendor/leanVM`, because leanVM's `aggregation`, `claims` and `lean_vm`, which pcs builds, are built on the older one. The two local changes to upstream's crate (a standalone manifest, and `|_| {}` for the visitor that pcs's `path_fold` keeps) are in `vendor/UPSTREAM.md`. Checked:
+
+- the crate's own tests, upstream's known answer and its rejects, pass on pcs's `keccak256`;
+- `cargo test -p coins --test sphincs143`: all 34 cases of Ark's `verify.json` (7 signatures, 27 tampers and wrong messages) are accepted or refused as expected, in pcs;
+- Ark's `make vectors` writes `verify.json` byte for byte as before; Ark's `make test` and `make test-ark-hub` (Ark rebuilt) pass; the signer image builds and its signature verifies;
+- the join's root is unchanged (`0x445e…df61`), and pcs's workspace passes, 60 suites.
+
+**Not done: the coins machine still signs with the older scheme.** Its signatures are verified inside the guest, and that verifier was not ported. What stands in the way:
 
 **The coins machine verifies its signatures inside the guest, and the 143-bit scheme's layout is expensive in pcs's VM.** The coins guest is built from the vendored `lean_ethereum.py`'s `sp_*` functions, text-patched (`crates/coinsapp/src/lib.rs`), over the VM's `keccak(a, b, out, tail=, len=)`, which reads whole 16-byte cells. The old scheme was laid out for that: `N = 16` and a 32-byte address keep every value on a cell, and a tweakable hash is one KECCAK instruction. The 143-bit scheme's tweakable hash is `Truncate_18(Keccak-256(P ‖ ADRSc ‖ x))` with an 18-byte `P`, a 22-byte compressed address and 18-byte values, so every value starts 8 bytes into a cell and ends 2 bytes into the next. Upstream's own 144b guest handles this with a new instruction form, `keccak_row(..., x0=, x1=, out_two=1, place=)`, "a bytecode word the verifier accepts": a change to the VM and its verifier, 295 commits past the leanVM pcs vendors.
 
@@ -106,11 +117,9 @@ Estimated from that, not measured: a signature is about 830 tweakable hashes (36
 
 Route 1 sized: on a `git archive` of `57c8f9814`, pcs's patches 0006, 0008 and 0009 apply (each checked alone) and 0001 to 0005 and 0007, the zero-knowledge stack, do not. Moving means porting those six again.
 
-**What either route needs first, and what was found on the way:**
+**What either route needs, beyond what is done:**
 
-- `keccak256` cannot be swapped for 144b's: 144b removes `prefixed_hasher` and `digest_halves_from` (which `lean_xmss` uses), changes `path_fold`'s signature (which `lean_xmss` and the old `lean_sphincs` call), and changes `first_nonce` from writing the nonce into a lane to XORing it in (which the provers grind with). Under route 2 it would be a superset: pcs's crate, with 144b's `shake256`, `adrs`, `th`, `frame` and `pad` added.
-- The old `lean_sphincs` stays in pcs's graph under route 2: leanVM's `aggregation`, `claims` and `lean_vm` are built on it and assert 32-byte keys and messages, and pcs uses `aggregation`. The 143-bit crate would sit beside it under another package name, and Ark would point at that one.
 - The 143-bit key is 36 bytes and its message 36 bytes. Ark signs a 32-byte digest followed by four zero bytes (`crates/pqsa`); coins would do the same. A coin's owner is two cells today (`pk0, pk1`); we would make it the digest of the 36-byte key and carry the key with the signature, which leaves the ledger's leaf, the first stream and the page as they are.
-- A pcs signature check would be gated on Ark's own vectors (`ark/wallet/core/tests/vectors.json`): the same signature accepted natively and in the guest, and a flipped bit in each part refused.
+- The guest verifier, either route, is gated on the same 34 vectors the native test runs: each accepted or refused in the guest as natively.
 
-The order Tim gave was to unify behind the 143-bit scheme. We judged that a hand port of a novel signature verifier at about five times the cost, rushed and unreviewed, would serve that order worse than an exact account of what it takes. The rest of the integration does not wait on it.
+The order Tim gave was to unify behind the 143-bit scheme. We judged that a hand port of a novel signature verifier at about five times the cost, rushed and unreviewed, would serve that order worse than an exact account of what it takes. The rest of the integration does not wait on it, and the native half was done without any decision of Tim's.
