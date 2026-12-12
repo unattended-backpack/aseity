@@ -70,7 +70,21 @@ The reveal race is accepted; a reveal names its escrow entry; a cancel's second 
 
 ## Checks on `integration`
 
-(Filled in as they finish.)
+All pass, on 2026-12-12:
+
+| Check | Result |
+|---|---|
+| `cargo test --workspace --release` | 58 suites ok |
+| `make -C ark test` | ok (forge 57 passed, signer, wallet core) |
+| `make test-ark-hub` | 2 passed (Chromium) |
+| `make test-operator HUB_WEB=site/dist` | exit 0, 50 ok |
+| `make test-shielded-operator HUB_WEB=site/dist` | exit 0, 20 ok |
+| `make test-facts HUB_WEB=site/dist` | exit 0, 28 ok |
+| `make test-gossip SEAL_MS=0 HUB_WEB=site/dist` | exit 0, 85 ok |
+| `make prover`, `cargo test -p prover-wasm` | ok, 3 passed |
+| `make spend-bench` | a spend proved in 3.67 s, 4 threads |
+
+A fresh worktree has no `artifacts/site-live` (the page the preview publishes), so the end-to-end goals there take `HUB_WEB=site/dist`.
 
 ## leanSPHINCS at 143 bits
 
