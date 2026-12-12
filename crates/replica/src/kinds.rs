@@ -293,13 +293,15 @@ impl Kind for Coins {
         self.genesis
     }
     fn start(&self, domain: &Word) -> Box<dyn Follow> {
-        Box::new(CoinsMachine { ledger: Ledger::default(), domain: *domain })
+        Box::new(CoinsMachine { ledger: Ledger::default(), domain: *domain, opening: None })
     }
 }
 
 struct CoinsMachine {
     ledger: Ledger,
     domain: Word,
+    /// A commitment taken opened, which the reveal after it consumes with it: its account, its wei and `c`.
+    opening: Option<(Word, Word, Word)>,
 }
 
 fn why(why: Why) -> &'static str {
@@ -318,9 +320,37 @@ fn why(why: Why) -> &'static str {
 
 impl Follow for CoinsMachine {
     fn push(&mut self, taken: &Taken) -> Pushed {
+        // A commitment the reveal after it opens waits for it: the two are one message of a leaf.
+        if taken.opened {
+            let (aseity::Entry::Queued { origin, value }, Ok(c)) = (taken.entry, <Word>::try_from(taken.second.as_slice())) else {
+                return Pushed::Refused(format!("message {} is opened and is no commitment posted through the vault", taken.id()));
+            };
+            self.opening = Some((origin, value, c));
+            let accumulator = aseity::h(&self.ledger.inbox(), &taken.commitment);
+            return Pushed::Took(Took {
+                steps: 0,
+                after: self.ledger.configuration(),
+                accumulator,
+                view: json!({ "first_len": 0, "second_len": 32, "outcome": { "did": "opened by the reveal after it" } }),
+                detail: Value::Null,
+                alarm: None,
+            });
+        }
+        let opening = self.opening.take();
         let (ledger, domain) = (&mut self.ledger, &self.domain);
         let mut alarm = None;
+        let mut brought = None;
         let outcome = match taken.source {
+            Source::Reveal => match opening {
+                Some((origin, value, c)) => {
+                    brought = Some(value);
+                    match ledger.open(&origin, &value, &c, &taken.first) {
+                        Some(outcome) => Some(outcome),
+                        None => return Pushed::Refused(format!("message {} reveals another message than its commitment", taken.id())),
+                    }
+                }
+                None => return Pushed::Refused(format!("message {} reveals no commitment just before it", taken.id())),
+            },
             Source::Witnessed if taken.second.is_empty() => ledger.replay_witnessed(domain, &taken.first),
             Source::Witnessed => ledger.consume_witnessed(domain, &taken.first, &taken.second).ok(),
             _ => Some(ledger.consume(domain, &taken.first, &taken.second, taken.entry)),
@@ -350,8 +380,9 @@ impl Follow for CoinsMachine {
         } else {
             json!({ "what": "neither" })
         };
-        let value = match &taken.entry {
-            aseity::Entry::Queued { value, .. } => wei(value),
+        let value = match (&taken.entry, brought) {
+            (aseity::Entry::Queued { value, .. }, _) => wei(value),
+            (_, Some(value)) => wei(&value),
             _ => "0".to_string(),
         };
         let did = match &outcome {
@@ -388,6 +419,11 @@ impl Follow for CoinsMachine {
 
     fn app(&self) -> Word {
         self.ledger.tree.root()
+    }
+
+    /// A reveal is consumed only of its own commitment, which anyone checks: a coins machine hides nothing.
+    fn consumes(&self, taken: &Taken) -> bool {
+        taken.source != Source::Reveal || taken.second == coins::hollow_commitment(&taken.first)
     }
 
     fn standard(&self) -> &aseity::Ledger {

@@ -610,7 +610,7 @@ impl Followed {
                 return false;
             }
             let before = self.records.len().checked_sub(2).map_or(self.genesis, |k| self.records[k].after);
-            return taken.from.is_none_or(|from| from == before);
+            return taken.from.is_none_or(|from| from == before) && follow.consumes(taken);
         }
         taken.from.is_none_or(|from| follow.configuration() == from) && follow.consumes(taken)
     }

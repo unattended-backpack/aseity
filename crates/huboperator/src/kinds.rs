@@ -135,12 +135,20 @@ impl Fed {
 struct CoinsProver {
     ledger: Ledger,
     run: Fed,
+    /// A commitment taken opened, which the reveal after it consumes with it.
+    opening: Option<Posting>,
 }
 
 /// A coins machine takes a message as the chain has it: a witnessed one read from the chain has no signature,
 /// and was judged by the proof that settled it.
-fn take_coins(ledger: &mut Ledger, domain: &Word, posting: &Posting) {
-    if !posting.is_witnessed() {
+fn take_coins(ledger: &mut Ledger, domain: &Word, posting: &Posting, opening: &mut Option<Posting>) {
+    if posting.opened {
+        *opening = Some(posting.clone());
+    } else if let aseity::Entry::Reveal { c } = posting.entry {
+        if let Some(Posting { entry: aseity::Entry::Queued { origin, value }, .. }) = opening.take() {
+            let _ = ledger.open(&origin, &value, &c, &posting.first);
+        }
+    } else if !posting.is_witnessed() {
         ledger.consume(domain, &posting.first, &posting.second, posting.entry);
     } else if posting.second.is_empty() {
         ledger.replay_witnessed(domain, &posting.first);
@@ -154,7 +162,7 @@ impl ProverKind for Coins {
         "coins"
     }
     fn engine(&self, domain: &Word) -> Box<dyn Prove> {
-        Box::new(CoinsProver { ledger: Ledger::default(), run: Fed::new(domain) })
+        Box::new(CoinsProver { ledger: Ledger::default(), run: Fed::new(domain), opening: None })
     }
     fn admit(&self, domain: &Word, first: &[u8], second: &[u8], _witnessed: bool) -> Result<(), String> {
         // A deposit holds the wei it mints, which only a post through the machine's vault brings.
@@ -165,6 +173,10 @@ impl ProverKind for Coins {
             coins::Unwitnessed::Shape => "a coins message is a mint or a transfer".to_string(),
             coins::Unwitnessed::Signature => "the transfer is not signed by its owner for this machine".to_string(),
         })
+    }
+    /// A coins machine's private run hides nothing: its leaf checks the commitment, and any operator proves it.
+    fn reveals_alone(&self) -> bool {
+        true
     }
 }
 
@@ -179,7 +191,7 @@ impl Prove for CoinsProver {
     fn run_to(&mut self, end: u64) -> bool {
         while self.run.taken < end {
             let Some(posting) = self.run.next() else { return false };
-            take_coins(&mut self.ledger, &self.run.domain, &posting);
+            take_coins(&mut self.ledger, &self.run.domain, &posting, &mut self.opening);
         }
         true
     }
@@ -188,7 +200,18 @@ impl Prove for CoinsProver {
         if posting.is_witnessed() && Ledger::witnessable(domain, &posting.first, &posting.second).is_err() {
             return Some(Err("the message is witnessed and no proof can include it".to_string()));
         }
-        let leaf = coinsapp::witness::leaf_of(&mut self.ledger, domain, std::slice::from_ref(&posting));
+        // An opened commitment and its reveal are one message of a leaf, which this operator proves: a coins machine's
+        // private run keeps no secret.
+        let postings = if posting.opened {
+            let Some(reveal) = self.run.next() else {
+                self.run.fed.push_front(posting);
+                return None;
+            };
+            vec![posting, reveal]
+        } else {
+            vec![posting]
+        };
+        let leaf = coinsapp::witness::leaf_of(&mut self.ledger, domain, &postings);
         let ends = hubsettle::Ends { before: leaf.before, after: leaf.after, inbox: leaf.inbox };
         Some(hubsettle::lifted(coinsapp::app(), domain, ends, leaf.streams, plan, report).map(|node| (node, 1)))
     }
