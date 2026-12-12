@@ -467,7 +467,7 @@ class Operator {
     fs.writeFileSync(path.join(scratch, "config.json"), JSON.stringify(cfg));
     fs.writeFileSync(path.join(scratch, "logs.json"), JSON.stringify(await chainLogs(new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps)))));
     const opened = JSON.parse(execFileSync(hubsettle, ["private", ...["config.json", "logs.json"].map((f) => path.join(scratch, f)), String(bf), ...["program", "input"].map((f) => path.join(scratch, f)), commit.blind], { stdio: ["ignore", "pipe", "inherit"] }).toString());
-    check(opened.opens === commit.c, `the poster proves the run that opens its commitment (a node of ${(opened.node.length - 2) / 2} bytes)`);
+    check(opened.opens === commit.c, `the poster proves the run that claims its commitment at the tip (a node of ${(opened.node.length - 2) / 2} bytes)`);
     const bfReveal = await handReveal(A, { machine: bf, first: opened.first, node: opened.node, reveal: commit.c });
     check(bfReveal.type === "submitted", `A takes the Brainfuck reveal, brought proven: ${bfReveal.message ?? bfReveal.id}`);
     await pooledEverywhere(bfReveal.id, 180);
@@ -475,14 +475,14 @@ class Operator {
     const fetchedLog = (process.env.REVEAL_LOGS || "").split(",").filter(Boolean).map((f) => fs.readFileSync(f, "utf8")).join("\n");
     check(new RegExp(`reveal ${bfReveal.id} from a peer taken`).test(fetchedLog), "a peer's log says it took the reveal from a peer");
 
-    // Any operator settles both pairs: here B, which was handed neither reveal.
+    // Any operator settles both commitments and their reveals: here B, which was handed neither reveal.
     const B = ops[1];
     const root = await B.settle();
     for (const tx of root.transactions) await sendTx(tx);
     for (const s of root.steps) check((await held(s.machine)) === s.after, `machine ${s.machine}: the hub holds what B's root proved`);
-    check(root.steps.some((s) => s.machine === bf) && root.steps.some((s) => s.machine === cs), "B's root settles both opened pairs");
+    check(root.steps.some((s) => s.machine === bf) && root.steps.some((s) => s.machine === cs), "B's root settles both reveals");
     await settledAll("B's root over both reveals", 180);
-    check(true, "every operator shows both pairs settled, their pools empty, no alarm");
+    check(true, "every operator shows both reveals settled, their pools empty, no alarm");
     const r = await reader();
     const aliceCoins = JSON.parse(r.owned(cs, alice)).map(([, v]) => Number(v));
     check(aliceCoins.includes(6), `a reader of the chain alone finds the reveal's deposit: Alice holds ${aliceCoins}`);

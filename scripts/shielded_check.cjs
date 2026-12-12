@@ -205,8 +205,9 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
 
   // Through the vault: Alice pays Bob 25 new wei privately. Her wallet proves the transaction and gives the calldata
   // of its commitment, which her account posts with the wei: the chain sees wei go into the vault, and no payee.
-  // Once the commitment is the run's last message she reveals it, with the node her own computer proves, to both
-  // operators; a settlement takes the two together, and Bob finds 25 more, sealed to his key.
+  // The escrow holds the wei; once the operators have read the commitment she reveals it at the tip, with the node her
+  // own computer proves, to both operators. The reveal claims the escrowed wei, and Bob finds 25 more, sealed to his
+  // key.
   const made = wallet("alice", `${A},${B}`, "private", "alice", addresses.bob, "25");
   const calldata = (/^(0x[0-9a-f]+)$/m.exec(made.out) || [])[1];
   check(made.ok && calldata, "Alice's wallet proves a private payment to Bob and gives its commitment's calldata");
@@ -218,9 +219,28 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
     else await sleep(1000);
   }
   check(revealed && revealed.includes(`revealed to ${A}, ${B}`), `once the commitment is in the run, she reveals it with her node to both operators: ${(revealed || "").trim().split("\n").pop()}`);
-  check(await until(() => runs(4, 12), 60), "the pair is one transaction in both runs, two notes made");
+  check(await until(() => runs(4, 12), 60), "the reveal is one transaction in both runs, two notes made");
   check(spendable(wallet("bob", B, "balance", "bob").out) === 35, "Bob finds 25 more in the run, before any settlement");
   await settle("Alice's private payment, settled by B", B);
-  check(spendable(wallet("bob", B, "balance", "bob").out) === 35 && (await held(m)) === (await tip(A)).configuration, "settled, Bob holds 35 and the hub holds the opened payment");
+  check(spendable(wallet("bob", B, "balance", "bob").out) === 35 && (await held(m)) === (await tip(A)).configuration, "settled, Bob holds 35 and the hub holds the revealed payment");
+
+  // A private payment never revealed: its 7 wei wait in the escrow until Alice's wallet gives the calldata of its
+  // cancel, which her account sends to the vault; the cancel pays the 7 wei back as an exit.
+  const unrevealed = wallet("alice", `${A},${B}`, "private", "alice", addresses.bob, "7");
+  const keptCalldata = (/^(0x[0-9a-f]+)$/m.exec(unrevealed.out) || [])[1];
+  await sendTx({ to: (await state(A)).hub.machines[m].creator, data: keptCalldata, value: "0x7" });
+  let cancel = null;
+  for (let tries = 0; tries < 60 && !cancel; tries++) {
+    const out = wallet("alice", A, "cancel", "alice");
+    const found = /entry (\d+) of the escrow[^\n]*\n(0x40e58ee5[0-9a-f]{64})/.exec(out.out);
+    if (found) cancel = found;
+    else await sleep(1000);
+  }
+  check(!!cancel, `her wallet finds the payment's entry in the escrow and gives its cancel: entry ${cancel && cancel[1]}`);
+  await sendTx({ to: (await state(A)).hub.machines[m].creator, data: cancel[2] });
+  check(await until(async () => (await state(A)).hub.machines[m].escrow.length === 0, 60), "the cancel empties the escrow in the operator's run");
+  await settle("Alice's cancel, settled by A", A);
+  const exits = (await state(A)).hub.machines[m].exits.map((e) => e.value);
+  check(exits.includes("7") && spendable(wallet("bob", B, "balance", "bob").out) === 35, `settled, the 7 wei are an exit to withdraw, and Bob holds 35 still: exits ${exits.join(", ")}`);
   process.exit(failed ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

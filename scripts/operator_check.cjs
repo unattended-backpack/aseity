@@ -346,17 +346,15 @@ const text = (s) => new TextEncoder().encode(s);
   const bfState = JSON.parse(afterPrivate.state()).machines[bf];
   check(bfState.settled.configuration === bfStep.after && bfState.alarm === null, "a reader of the chain follows the machine past the private message, from its residue alone");
 
-  // Through the vault: the poster commits to a program and an input, posts the commitment holding 9 wei, proves the
-  // run that opens it, and brings the reveal. The settlement takes the commitment and the reveal together, and
-  // Brainfuck pays the 9 wei back, as it pays back every deposit. A second commitment, holding 5 wei, is never
-  // opened: a settlement takes it unopened, and refunds it.
+  // Through the vault: the poster commits to a program and an input and posts the commitment holding 9 wei, which the
+  // standard's escrow holds. Another message is posted after it; then the poster proves the run at the tip and brings
+  // the reveal, which claims the entry, and Brainfuck pays the 9 wei back, as it pays back every deposit. A second
+  // commitment, holding 5 wei, is never revealed: it waits in the escrow until its poster cancels it through the vault.
   const hubsettle = path.join(__dirname, "../target/release/hubsettle");
   fs.writeFileSync(path.join(scratch, "program"), ",[.,]");
   fs.writeFileSync(path.join(scratch, "input"), "vault");
   const commit = JSON.parse(require("child_process").execFileSync(hubsettle, ["private-commit", path.join(scratch, "program"), path.join(scratch, "input")]).toString());
   await post(bf, new Uint8Array(0), Buffer.from(commit.c.slice(2), "hex"), "0x9");
-  // Another message is posted after the commitment, before its reveal: the reveal still opens it, and the message
-  // after runs again from where the opened pair leaves the machine.
   await post(bf, new TextEncoder().encode(",[.,]"), new TextEncoder().encode("between"));
   for (let tries = 0; tries < 120; tries++) {
     const open = (await (await fetch(base + "/api/state")).json()).hub.timeline.filter((e) => e.machine === bf && e.status !== "settled");
@@ -364,7 +362,7 @@ const text = (s) => new TextEncoder().encode(s);
     await sleep(500);
   }
   const opened = await proveHere(",[.,]", "vault", commit.blind);
-  check(opened.opens === commit.c, `the poster proves the run that opens its commitment (a node of ${(opened.node.length - 2) / 2} bytes)`);
+  check(opened.opens === commit.c, `the poster proves the run that claims its commitment at the tip (a node of ${(opened.node.length - 2) / 2} bytes)`);
   let revealed;
   for (let tries = 0; tries < 60; tries++) {
     const mark = frames.length;
@@ -373,31 +371,41 @@ const text = (s) => new TextEncoder().encode(s);
     if (revealed.type === "submitted" || !/commitment/.test(revealed.message)) break;
     await sleep(1000);
   }
-  check(revealed.type === "submitted", `the reveal is taken, brought proven: ${revealed.message ?? revealed.id}`);
+  check(revealed.type === "submitted", `the reveal is taken at the tip, brought proven: ${revealed.message ?? revealed.id}`);
   const fourth = await settle("asked for the reveal");
   for (const tx of fourth.transactions) await sendTx(tx);
   const bfOpened = fourth.steps.find((s) => s.machine === bf);
-  check(bfOpened && (await held(bf)) === bfOpened.after, "the hub holds the Brainfuck machine where the opened run left it, past the message posted between");
+  check(bfOpened && (await held(bf)) === bfOpened.after, "the hub holds the Brainfuck machine where the reveal left it, after the message posted between");
+  const readBf = async () => {
+    const reader = new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps));
+    reader.takeLogs(JSON.stringify(await chainLogs(reader)));
+    return JSON.parse(reader.state()).machines[bf];
+  };
   {
-    const between = new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps));
-    between.takeLogs(JSON.stringify(await chainLogs(between)));
-    const msgs = JSON.parse(between.state()).machines[bf];
-    check(msgs.alarm === null && msgs.settled.configuration === bfOpened.after, "a reader of the chain alone follows the pair opened behind a later message");
+    const msgs = await readBf();
+    check(msgs.alarm === null && msgs.settled.configuration === bfOpened.after, "a reader of the chain alone follows the reveal taken after a later message");
+    check(msgs.escrow.length === 0 && msgs.exits.some((e) => e.value === "9"), `the reveal claimed the escrow's entry, and its 9 wei are owed back: escrow ${JSON.stringify(msgs.escrow)}`);
   }
   await post(bf, new Uint8Array(0), Buffer.from(commit.c.slice(2), "hex").map((b) => b ^ 1), "0x5");
-  const fifth = await settleOnce("asked for the unopened commitment");
+  const fifth = await settleOnce("asked for the commitment no one reveals");
   for (const tx of fifth.transactions) await sendTx(tx);
-  const afterVault = new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps));
-  afterVault.takeLogs(JSON.stringify(await chainLogs(afterVault)));
-  const exits = JSON.parse(afterVault.state()).machines[bf].exits.map((e) => e.value);
-  check(exits.includes("9") && exits.includes("5"), `both commitments' wei is owed back, opened or not: exits ${exits.join(", ")}`);
-  check(JSON.parse(afterVault.state()).machines[bf].alarm === null, "and a reader of the chain alone agrees, with no alarm");
+  const waiting = await readBf();
+  const entry = waiting.escrow.find((e) => e.value === "5");
+  check(entry && !waiting.exits.some((e) => e.value === "5"), `the unrevealed commitment waits in the escrow, settled, its wei not paid back: escrow ${JSON.stringify(waiting.escrow)}`);
+  const index = BigInt(entry ? entry.index : 0).toString(16).padStart(64, "0");
+  const cancelled = await sendTx({ to: vaults[bf], data: "0x40e58ee5" + index });
+  say({ type: "posted", tx: cancelled.hash });
+  const sixthBf = await settleOnce("asked for the cancel");
+  for (const tx of sixthBf.transactions) await sendTx(tx);
+  const afterVault = await readBf();
+  check(afterVault.escrow.length === 0 && afterVault.exits.some((e) => e.value === "5"), `the poster's cancel pays the 5 wei back: exits ${afterVault.exits.map((e) => e.value).join(", ")}`);
+  check(afterVault.alarm === null, "and a reader of the chain alone agrees, with no alarm");
 
   const r = await fetch(base + "/api/settle", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
   check(r.status === 404, "the operator offers no settle of its own");
   // Coins' demonstration: a coins machine hides nothing, so its commitment is the reveal's digest under the zero
-  // blind, which the leaf checks; the reveal goes to the operator with no node. The commitment's 6 wei make Alice's
-  // deposit, revealed.
+  // blind, which the leaf checks; the reveal goes to the operator with no node. The commitment's 6 wei wait in the
+  // escrow, and the reveal claims them as Alice's deposit.
   const body = W.mintMessage(alice, crypto.getRandomValues(new Uint8Array(16)));
   const bodyHex = "0x" + Buffer.from(body).toString("hex");
   const hollow = require("child_process").execFileSync(hubsettle, ["hollow-commit", bodyHex]).toString().trim();
@@ -416,9 +424,9 @@ const text = (s) => new TextEncoder().encode(s);
   const afterCoins = new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps));
   afterCoins.takeLogs(JSON.stringify(await chainLogs(afterCoins)));
   const csState = JSON.parse(afterCoins.state()).machines[cs];
-  check(csState.alarm === null && (await held(cs)) === csState.settled.configuration, "the hub holds the coins machine past the opened pair, and a reader agrees");
+  check(csState.alarm === null && (await held(cs)) === csState.settled.configuration, "the hub holds the coins machine past the commitment and its reveal, and a reader agrees");
   const aliceCoins = JSON.parse(afterCoins.owned(cs, alice)).map(([, v]) => Number(v));
-  check(aliceCoins.includes(6), `the reveal's deposit is made of the commitment's 6 wei: Alice holds ${aliceCoins}`);
+  check(aliceCoins.includes(6), `the reveal's deposit is made of the escrowed 6 wei: Alice holds ${aliceCoins}`);
   ws.close();
   process.exit(failed ? 1 : 0);
 })().catch((e) => { console.error("FAIL " + e.message); process.exit(1); });
