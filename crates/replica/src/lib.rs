@@ -28,6 +28,7 @@ pub const CREATED: &str = "Created(uint256,bytes32,address,bytes32,string)";
 pub const POSTED: &str = "Posted(uint256,uint256,bytes32,address,uint256,bytes,bytes)";
 pub const SETTLED: &str = "Settled(uint256,bytes32,bytes32,bytes32,uint256,bool)";
 pub const PINNED: &str = "Pinned(uint256,bytes32)";
+pub const STATED: &str = "Stated(bytes32,bytes32,bytes32,uint256)";
 /// `Hub.pin(machine)`: anyone pins a machine's configuration, so its exits can be withdrawn under it.
 pub const PIN: &str = "pin(uint256)";
 /// `MachineVault.withdraw(envelope, index, to, value, path, payee)`.
@@ -612,7 +613,29 @@ pub struct Replica {
     pub next_block: u64,
     /// Logs that were not the hub's own, or did not decode.
     pub strays: u64,
-    topics: [Word; 6],
+    /// Every set of facts the hub stated, by its root: each fact's program and word, in the set's order.
+    pub facts: std::collections::BTreeMap<Word, Vec<Option<(Word, Word)>>>,
+    topics: [Word; 7],
+}
+
+/// `Hub.factWord(program, fact)`: a leaf of a set of facts.
+pub fn fact_word(program: &Word, fact: &Word) -> Word {
+    let mut tag = [0u8; 16];
+    tag[..8].copy_from_slice(b"hub/fact");
+    keccak256::hash(&[&program[..], &fact[..], &tag[..]].concat())
+}
+
+/// The siblings of leaf `index` of a set of facts, the lowest first, as `Hub.isFact` climbs them.
+pub fn fact_path(words: &[Word], mut index: usize) -> Vec<Word> {
+    let mut layer = words.to_vec();
+    layer.resize(layer.len().next_power_of_two().max(1), [0; 32]);
+    let mut path = Vec::new();
+    while layer.len() > 1 {
+        path.push(layer[index ^ 1]);
+        layer = layer.chunks(2).map(|pair| keccak256::hash_pair(&pair[0], &pair[1])).collect();
+        index /= 2;
+    }
+    path
 }
 
 fn number(word: &[u8]) -> Option<u64> {
@@ -673,7 +696,7 @@ pub fn wei(word: &Word) -> String {
 impl Replica {
     pub fn new(settings: Settings) -> Self {
         Self {
-            topics: [topic(CREATED), topic(POSTED), topic(SETTLED), topic(run::STAGED), topic(run::SKIPPED), topic(PINNED)],
+            topics: [topic(CREATED), topic(POSTED), topic(SETTLED), topic(run::STAGED), topic(run::SKIPPED), topic(PINNED), topic(STATED)],
             settings,
             machines: Vec::new(),
             timeline: Vec::new(),
@@ -681,12 +704,13 @@ impl Replica {
             skipped: Vec::new(),
             next_block: 0,
             strays: 0,
+            facts: Default::default(),
         }
     }
 
     /// The topics a filter for the hub's logs names, in the order `Created`, `Posted`, `Settled`, `Staged`,
     /// `Skipped`.
-    pub fn topics(&self) -> [Word; 6] {
+    pub fn topics(&self) -> [Word; 7] {
         self.topics
     }
 
@@ -736,6 +760,7 @@ impl Replica {
             Some(first) if *first == self.topics[3] => self.staged(topics, data, at, calls),
             Some(first) if *first == self.topics[4] => self.skip(topics, data, at),
             Some(first) if *first == self.topics[5] => self.pinned(topics, data, at),
+            Some(first) if *first == self.topics[6] => self.stated(topics, data),
             _ => None,
         };
         if taken.is_none() {
@@ -834,6 +859,46 @@ impl Replica {
             followed.pieces.insert((staged.from, staged.at, staged.reached), Piece { at: staged.at, entries: staged.entries, logged: at });
         }
         Some(())
+    }
+
+    fn stated(&mut self, topics: &[Word], data: &[u8]) -> Option<()> {
+        let (program, root) = (*topics.get(1)?, *topics.get(2)?);
+        let fact: Word = data.get(..32)?.try_into().ok()?;
+        let index = usize::try_from(number(data.get(32..64)?.try_into().ok()?)?).ok().filter(|i| *i < 1 << 16)?;
+        let set = self.facts.entry(root).or_default();
+        if set.len() <= index {
+            set.resize(index + 1, None);
+        }
+        set[index] = Some((program, fact));
+        Some(())
+    }
+
+    /// A fact about a machine read back: program `program` stated `statement` of `configuration`. Which machine the
+    /// configuration is of, whether the hub pinned it there (`MachineFact.heldAt`) and whether the machine stands at
+    /// it now (`MachineFact.holdsNow`), and where the hub stated it: the set's root, the fact's place and its path, as
+    /// `Hub.isFact` takes them. `None` if no set the replica has seen whole holds it.
+    pub fn machine_fact(&self, program: &Word, configuration: &Word, statement: &Word) -> Option<Value> {
+        let fact = aseity::h(configuration, statement);
+        let (root, set, index) = self.facts.iter().find_map(|(root, set)| {
+            let index = set.iter().position(|entry| *entry == Some((*program, fact)))?;
+            Some((root, set, index))
+        })?;
+        let words: Vec<Word> = set.iter().map(|entry| entry.map(|(p, f)| fact_word(&p, &f))).collect::<Option<_>>()?;
+        let path = fact_path(&words, index);
+        let machines: Vec<Value> = self
+            .machines
+            .iter()
+            .filter(|followed| followed.settled == *configuration || followed.envelope_of(configuration).is_some())
+            .map(|followed| json!({
+                "machine": followed.index, "kind": hex(&followed.app),
+                "pinned": followed.pins.iter().any(|pin| pin.configuration == *configuration),
+                "now": followed.settled == *configuration,
+            }))
+            .collect();
+        Some(json!({
+            "fact": hex(&fact), "root": hex(root), "index": index,
+            "path": path.iter().map(|w| hex(w)).collect::<Vec<_>>(), "machines": machines,
+        }))
     }
 
     fn pinned(&mut self, topics: &[Word], data: &[u8], at: At) -> Option<()> {
@@ -1181,6 +1246,10 @@ pub mod logs {
         data.extend(name.as_bytes());
         data.resize(data.len().div_ceil(32) * 32, 0);
         log(hub, &[topic(CREATED), number(machine), *app, aseity::address(creator)], &data, block, index)
+    }
+
+    pub fn stated(hub: &[u8; 20], program: &Word, fact: &Word, root: &Word, place: u64, block: u64, index: u64) -> Value {
+        log(hub, &[topic(STATED), *program, *root], &[*fact, number(place)].concat(), block, index)
     }
 
     pub fn pinned(hub: &[u8; 20], machine: u64, configuration: &Word, block: u64, index: u64) -> Value {

@@ -579,3 +579,30 @@ their vaults created: operator, shielded, gossip and facts. `HubSession.s.sol` l
 **Order.** The operator's end-to-end test first, on machines its vaults create; then the replica behind the trait,
 with its state for the session unchanged byte for byte (`artifacts/hub/replica.json`); then the operator, the wasm
 module and the page; then the standard's parts.
+
+## D26. Exits, pins and facts read back
+
+**The replica opens every configuration.** `MachineVault.withdraw` is shown the configuration opened: the kind's word,
+the inbox, the purse, the outbox's root and its count. A kind tells the host its word and its standard ledger
+(`Follow::app`, `Follow::standard`), and the host keeps the opened configuration beside each message's record, and the
+genesis's. A configuration inside a message, which only a kind that counts micro-steps settles at, is opened by running
+the kind again to that position (`Follow::envelope_at`); Brainfuck does. The replica raises an alarm if a kind's
+configuration does not hash to what the standard opens.
+
+**The outbox keeps what it owes.** `aseity::Outbox` keeps each exit's account and wei beside its leaf, since a
+withdrawal shows both and a leaf hides them. Every kind exits through `aseity::Ledger::exit`, so this is the standard's
+once. No guest reads it.
+
+**Pins are followed.** The hub's `Pinned` log is one of the replica's topics, and a pin is kept on its machine. An
+exit is shown under a pinned configuration when the configuration holds it: its path is built over the first `exits`
+of the outbox, which is the outbox as it stood there, since an outbox only grows. The page pins where a machine
+settled, lists its exits with whether the vault paid each (`paid(i)`), and withdraws one under the last pin holding it,
+to the connected account. The operator test posts 7 wei to Brainfuck, pins after the settlement, withdraws the refund
+to a payee the exit's account names, and is refused a second time.
+
+**Facts read back.** The replica follows `Stated` and keeps each set of facts whole by its root. Given a program, a
+configuration and a statement, it finds the fact `H(configuration, statement)`, its set, its place and its path
+(`Hub.isFact`'s), and the machines that stood at the configuration, each pinned there or not and standing there now or
+not: what `MachineFact.heldAt` and `holdsNow` read. The page has the reader under each machine. The session test states
+its holding fact about machine 1 in a set of two and reads it back before and after the configuration is pinned; the
+forge test reads the same fact on the chain.

@@ -32,7 +32,7 @@ impl Replica {
         Ok(Replica(replica::Replica::new(replica::Settings::of_apps(chain_id as u64, hub, &apps).map_err(fail)?)))
     }
 
-    /// The hub's event topics, as a JSON array of six: `Created`, `Posted`, `Settled`, `Staged`, `Skipped`, `Pinned`.
+    /// The hub's event topics, as a JSON array of seven: `Created`, `Posted`, `Settled`, `Staged`, `Skipped`, `Pinned`, `Stated`.
     pub fn topics(&self) -> String {
         serde_json::to_string(&self.0.topics().map(|topic| replica::hex(&topic))).unwrap()
     }
@@ -104,6 +104,15 @@ impl Replica {
         let (data, exit) = self.0.withdrawal(machine.into(), &configuration, index as u64, &payee).map_err(fail)?;
         let vault = self.0.machines.get(machine as usize).map(|followed| replica::hex(&followed.creator));
         Ok(serde_json::json!({ "to": vault, "data": replica::hex(&data), "exit": exit }).to_string())
+    }
+
+    /// A fact about a machine read back, as JSON text, or null: that program `program` stated `statement` of
+    /// `configuration` (all hex). Which machines stand or stood there, pinned or now, and the set's root, the fact's
+    /// place and its path, as `MachineFact.heldAt` and `holdsNow` take them.
+    #[wasm_bindgen(js_name = machineFact)]
+    pub fn machine_fact(&self, program: &str, configuration: &str, statement: &str) -> Result<String, JsError> {
+        let word = |text: &str| replica::unhex_word(text).map_err(fail);
+        Ok(self.0.machine_fact(&word(program)?, &word(configuration)?, &word(statement)?).unwrap_or(serde_json::Value::Null).to_string())
     }
 
     /// The coins a key holds on a machine, as JSON text: an array of `[id, value]`, the id hex.

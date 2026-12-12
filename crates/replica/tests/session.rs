@@ -6,7 +6,7 @@
 //! The logs and the state it rebuilds are written beside the session, for the same check in WebAssembly.
 use replica::run::{Kind, Point, decode_stage_call};
 use replica::{Replica, Settings, Word, hex, logs, unhex, unhex_word};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 fn words(value: &Value) -> Vec<Word> {
     value.as_array().unwrap().iter().map(|w| unhex_word(w.as_str().unwrap()).unwrap()).collect()
@@ -138,6 +138,30 @@ fn the_session_is_rebuilt_from_its_logs() {
         assert_eq!(calldata.len(), 4 + 32 * (5 + 3 + 32 + 1));
     }
     assert!(replica.machines[2].exit_proof(&finals[2], 0).is_none(), "machine 2 owes no exit");
+
+    // The session's fact about machine 1, stated in a set of two: read back to the machine, the configuration and
+    // the path `Hub.isFact` climbs; pinned once the configuration is, never the machine's now, which moved on.
+    let word = |name: &str| replica::unhex_word(session[name].as_str().unwrap()).unwrap();
+    let (program, configuration, statement) = (word("holding_program"), word("holding_configuration"), word("holding_statement"));
+    assert_eq!(aseity::h(&configuration, &statement), word("holding_fact"));
+    let other = [0x5a; 32];
+    let leaves = [replica::fact_word(&other, &other), replica::fact_word(&program, &word("holding_fact"))];
+    let set = keccak256::hash_pair(&leaves[0], &leaves[1]);
+    for (place, (p, f)) in [(other, other), (program, word("holding_fact"))].iter().enumerate() {
+        let log = logs::stated(&hub, p, f, &set, place as u64, 81, 10 + place as u64);
+        replica.take_rpc_log(&log).unwrap();
+        written.push(log);
+    }
+    let read = replica.machine_fact(&program, &configuration, &statement).expect("the fact is read back");
+    assert_eq!(read["root"], hex(&set));
+    assert_eq!(read["index"], 1);
+    assert_eq!(read["path"], json!([hex(&leaves[0])]));
+    assert_eq!(read["machines"], json!([{ "machine": 1, "kind": hex(&replica.machines[1].app), "pinned": false, "now": false }]));
+    let pin = logs::pinned(&hub, 1, &configuration, 82, 12);
+    replica.take_rpc_log(&pin).unwrap();
+    written.push(pin);
+    assert_eq!(replica.machine_fact(&program, &configuration, &statement).unwrap()["machines"][0]["pinned"], true);
+    assert!(replica.machine_fact(&program, &configuration, &other).is_none(), "a statement never stated");
     assert!(replica.machines[1].exit_proof(&replica.machines[1].genesis, 0).is_none(), "an exit under a configuration never pinned");
 
     let (configurations, fourths, inboxes, domains) = (
