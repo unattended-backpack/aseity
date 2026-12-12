@@ -8,22 +8,23 @@
 
   let { message: e }: { message: Message<Payment> } = $props();
 
-  const a = $derived(e.asks);
+  // An opened private commitment says what it asks for in its reveal's row, not its own.
+  const a = $derived(e.asks ?? { what: 'neither' });
   const all = $derived(hub.whole(e.machine, e.id));
   const named = (key: string) => wallets.of(key)?.name ?? '';
 </script>
 
-{#if a.what === 'mint'}
-  <Fact label={'Mint to ' + named(a.owner)} value={a.owner} />
+{#if a.what === 'deposit'}
+  <Fact label={'Deposit to ' + named(a.owner)} value={a.owner} />
   <Fact label="Coin" value={a.id} />
-{:else if a.what === 'transfer'}
+{:else if a.what === 'transfer' || a.what === 'withdrawal'}
   <Fact label={'From ' + named(a.owner)} value={a.owner} />
   <Fact label={a.coins[0] === a.coins[1] ? 'Coin spent' : 'Coins spent'} value={a.coins[0] === a.coins[1] ? a.coins[0] : a.coins.join(' ')} />
-  <Fact label={'To ' + named(a.to)} value={a.to} />
+  <Fact label={a.what === 'withdrawal' ? 'To the account' : 'To ' + named(a.to)} value={a.to} />
   <Fact label="Amount" value={a.amount === null ? 'not a number' : number(a.amount)} />
 {/if}
 <Fact label="Result" value={coins.did(e)} />
-<Fact label={'First part, ' + plural(e.first_len, 'byte')} value={all && e.first_len <= 512 ? all.first : e.first.slice(0, 514) + ' …'} />
+{#if e.first !== undefined}<Fact label={'First part, ' + plural(e.first_len, 'byte')} value={all && e.first_len <= 512 ? all.first : e.first.slice(0, 514) + ' …'} />{/if}
 {#if e.second_len}
-  <Fact label={(a.what === 'transfer' ? 'Signature, ' : 'Second part, ') + plural(e.second_len, 'byte')} value={(all ? all.second.slice(0, 258) : '') + (e.second_len > 128 ? ' …' : '')} />
+  <Fact label={(a.what === 'transfer' || a.what === 'withdrawal' ? 'Signature, ' : 'Second part, ') + plural(e.second_len, 'byte')} value={(all ? all.second.slice(0, 258) : '') + (e.second_len > 128 ? ' …' : '')} />
 {/if}

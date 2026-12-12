@@ -10,6 +10,7 @@
   import { wallets } from '../lib/wallets.svelte';
   import Badge from './Badge.svelte';
   import Fact from './Fact.svelte';
+  import Private from './Private.svelte';
   import Proof from './Proof.svelte';
 
   let { view, columns, messages }: { view: string; columns: Column[]; messages: Message[] } = $props();
@@ -48,6 +49,7 @@
             {@const { Opened } = viewsOf(e.kind)}
             <tr class="open">
               <td colspan={columns.length}>
+                <Private message={e} />
                 <Opened message={e} />
                 <Fact label="Inbox accumulator after it" value={e.accumulator} />
                 <Fact label={'Posted in block ' + number(e.at.block)} value={e.at.tx} />

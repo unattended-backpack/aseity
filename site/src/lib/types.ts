@@ -49,11 +49,23 @@ export interface Entry {
   id: string;
   /** Its index in the machine's queue, or null for one a run carried. */
   queued: number | null;
-  /** Posted to the queue, or carried by a run whole or witnessed (its signature never on the chain). */
-  source: 'queued' | 'whole' | 'witnessed';
+  /**
+   * Posted to the queue, or carried by a run whole or witnessed (its signature never on the chain), or a reveal: the
+   * public stream that opens the private commitment queued just before it.
+   */
+  source: 'queued' | 'whole' | 'witnessed' | 'reveal';
   at: At;
   accumulator: Hex;
   settled: boolean;
+  /** What the inbox commits to of it. */
+  commitment?: Hex;
+  /** For a queued message, the account that posted it through the vault and the wei it holds, a decimal string. */
+  origin?: Hex | null;
+  value?: string | null;
+  /** A private commitment that the reveal after it opens. Older replicas do not say. */
+  opened?: boolean;
+  /** For a reveal, the commitment `c` it opens. Older replicas do not say. */
+  reveals?: Hex | null;
 }
 
 export interface ReplicaMachine {
