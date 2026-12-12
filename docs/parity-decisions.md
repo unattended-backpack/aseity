@@ -698,7 +698,7 @@ for this infrastructure. What a kind writes is its private step and its residue;
   coins reveal alone; for any other kind it fetches the poster's node by the reveal's id, as it fetches a kept leaf
   proof, checks it as `bring` does, and pools the reveal, trying again until it has read the commitment.
 
-## D28. The escrow: a reveal claims at the tip (Tim; one choice pending his word)
+## D28. The escrow: a reveal claims at the tip (Tim)
 
 **Decided (Tim).** Forced re-proving is the cost D27's pairing pays: a late reveal reorders the run, and every message
 after it is proven again. We take the alternative. The commitment's wei is held in an escrow under `c`; the reveal
@@ -756,9 +756,9 @@ the transaction once and the leaf at the tip in a second, so the race costs a Br
   crashed every follower on it (an `expect`), on every restart, taking every other machine down with it. The cancel's
   second stream is now read whole (above), and the followers decide as the guest does.
 
-**Choices made for Tim to confirm.** Confirmed by Tim (2026-12-12): the envelope's new field; cancel by entry index;
-the vault enforcing the cancel's shape. Still his to confirm: every queued message of an empty first stream being an
-escrow entry, whatever its second stream.
+**Choices confirmed (Tim, 2026-12-12).** The envelope's new field; cancel by entry index; the vault enforcing the
+cancel's shape; every queued message of an empty first stream being an escrow entry, whatever its second stream. No
+kind gives an empty first stream a meaning of its own, and a mistaken one is held in escrow until its poster cancels.
 
 **Built (branch `escrow`).** The guest's `as_wei` rules on a queued message's wei for every kind: commitment, cancel,
 or the kind's own. The replica records what each message did to the escrow, read off the ledger before and after it,
