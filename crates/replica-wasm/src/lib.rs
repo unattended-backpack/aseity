@@ -106,6 +106,17 @@ impl Replica {
         Ok(serde_json::json!({ "to": vault, "data": replica::hex(&data), "exit": exit }).to_string())
     }
 
+    /// Where the hub stated that program `program` made `fact` (hex), as JSON text, or null: `{ root, index, path }`,
+    /// as `Hub.isFact` takes them.
+    #[wasm_bindgen(js_name = factPlace)]
+    pub fn fact_place(&self, program: &str, fact: &str) -> Result<String, JsError> {
+        let word = |text: &str| replica::unhex_word(text).map_err(fail);
+        let place = self.0.fact_place(&word(program)?, &word(fact)?).map(|(root, index, path)| {
+            serde_json::json!({ "root": replica::hex(&root), "index": index, "path": path.iter().map(|w| replica::hex(w)).collect::<Vec<_>>() })
+        });
+        Ok(place.unwrap_or(serde_json::Value::Null).to_string())
+    }
+
     /// A fact about a machine read back, as JSON text, or null: that program `program` stated `statement` of
     /// `configuration` (all hex). Which machines stand or stood there, pinned or now, and the set's root, the fact's
     /// place and its path, as `MachineFact.heldAt` and `holdsNow` take them.

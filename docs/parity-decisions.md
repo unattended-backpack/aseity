@@ -567,7 +567,8 @@ constructors (`Settings::of_apps` in the replica, `kinds::KINDS` and `settings()
 `hubsettle kind`); the Brainfuck name in the operator's `span_of`; the coins helpers of the wasm module
 (`Replica::owned`, keys, transfers), which are a page plugin's and live in the shared module; the state's `limits`,
 which name Brainfuck's budget and the coins signature's length; and `machine::MAX_BYTES`, the standard's longest
-stream, which lives in the Brainfuck crate. Each is a step to take when a fourth kind comes, not before.
+stream, which lives in the Brainfuck crate. Not a kind's but still kept thrice: a set of facts' path, in
+`hubsettle::fact_path`, the operator's `facts.rs` (which reads `Stated` back itself) and the replica. Each is a step to take when a fourth kind comes, not before.
 
 **Built.** The replica follows every kind behind `Kind` and `Follow`, its state for the session unchanged byte for
 byte. The operator proves every kind behind `ProverKind` and `Prove`, admits off the chain through the kind, and
@@ -595,14 +596,33 @@ once. No guest reads it.
 
 **Pins are followed.** The hub's `Pinned` log is one of the replica's topics, and a pin is kept on its machine. An
 exit is shown under a pinned configuration when the configuration holds it: its path is built over the first `exits`
-of the outbox, which is the outbox as it stood there, since an outbox only grows. The page pins where a machine
-settled, lists its exits with whether the vault paid each (`paid(i)`), and withdraws one under the last pin holding it,
+of the outbox, which is the outbox as it stood there, since an outbox only grows. A pin's configuration is opened
+once, when its log is taken: it hashes to the configuration, so it stays right whatever the run becomes. The page
+pins where a machine settled, lists its exits with whether the vault paid each (`paid(i)`), and withdraws one under the last pin holding it,
 to the connected account. The operator test posts 7 wei to Brainfuck, pins after the settlement, withdraws the refund
 to a payee the exit's account names, and is refused a second time.
 
 **Facts read back.** The replica follows `Stated` and keeps each set of facts whole by its root. Given a program, a
 configuration and a statement, it finds the fact `H(configuration, statement)`, its set, its place and its path
-(`Hub.isFact`'s), and the machines that stood at the configuration, each pinned there or not and standing there now or
+(`Hub.isFact`'s), and the machines a settlement took to the configuration (never one a machine is only projected to reach), each
+pinned there or not and standing there now or
 not: what `MachineFact.heldAt` and `holdsNow` read. The page has the reader under each machine. The session test states
 its holding fact about machine 1 in a set of two and reads it back before and after the configuration is pinned; the
 forge test reads the same fact on the chain.
+
+## D27. Private messages through the vault, for every kind (Tim)
+
+**Decided (Tim).**
+
+- A private message may be posted through the machine's vault, holding wei, as any message: censorship resistance
+  and value for private messages, on every kind of machine. Its streams on L1 are a hiding commitment to what it
+  hides; the run's first proof opens the commitment and takes the queued entry; what the run makes public is published
+  when it is staged.
+- The poster brings one node: the segments' proofs lifted and chained. The operator verifies one proof, whatever the
+  run's length. Measured on one full segment: its proof is 387 KB and proves natively in 13 to 15 s; lifted it is a
+  node of 313 KB (4.0M cycles, 2.25 s); a node verifies in 27 ms. Sixteen raw segments would be 6.2 MB and 36 s of
+  lifting at the operator.
+- A run proven from a configuration the machine has left is refused, and the poster proves it again. No reservation:
+  sequencing is already anarchic, and contention wastes work either way.
+- Built in general: the standard's part (the entry, the commitment, the running word, admission of a proven node) is
+  the host's and every kind's; a kind supplies only its own program's private run.

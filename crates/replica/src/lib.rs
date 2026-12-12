@@ -302,6 +302,9 @@ fn aseity_word(n: u64) -> Word {
 pub struct Pin {
     pub configuration: Word,
     pub at: At,
+    /// The configuration opened, once found: it hashes to the configuration, so it stays right whatever the run
+    /// becomes, and a pin inside a message is run to once.
+    pub envelope: Option<Envelope>,
 }
 
 /// A message of a machine's run, and what taking it did: the accumulator after it, where it starts and ends (in
@@ -574,6 +577,15 @@ impl Followed {
         found.filter(|envelope| envelope.hash() == *configuration)
     }
 
+    /// Whether a settlement has taken the machine to `configuration`, or past it: its genesis, a configuration pinned,
+    /// or one its settled run ended a message at. Not one it is only projected to reach.
+    pub fn stood_at(&self, configuration: &Word) -> bool {
+        self.settled == *configuration
+            || self.genesis == *configuration
+            || self.pins.iter().any(|pin| pin.configuration == *configuration)
+            || self.stands.get(configuration).is_some_and(|at| self.position.is_some_and(|settled| *at <= settled))
+    }
+
     /// Every exit the run has made, in the outbox's order: each one's account and wei.
     pub fn exits(&self) -> &[(Word, Word)] {
         self.follow.as_ref().map_or(&[], |follow| &follow.standard().outbox.owed)
@@ -582,8 +594,8 @@ impl Followed {
     /// What `MachineVault.withdraw` is shown to pay exit `index` under the pinned configuration `configuration`:
     /// the envelope, the exit and its path. `None` if the configuration is not pinned, or holds no such exit.
     pub fn exit_proof(&self, configuration: &Word, index: u64) -> Option<(Envelope, Word, Word, [Word; aseity::DEPTH])> {
-        self.pins.iter().find(|pin| pin.configuration == *configuration)?;
-        let envelope = self.envelope_of(configuration)?;
+        let pin = self.pins.iter().find(|pin| pin.configuration == *configuration)?;
+        let envelope = pin.envelope.or_else(|| self.envelope_of(configuration))?;
         if index >= envelope.exits {
             return None;
         }
@@ -873,22 +885,27 @@ impl Replica {
         Some(())
     }
 
+    /// Where the hub stated that program `program` made `fact`: the set's root, the fact's place in it, and its path,
+    /// as `Hub.isFact` takes them. `None` unless a set the replica has seen whole holds it.
+    pub fn fact_place(&self, program: &Word, fact: &Word) -> Option<(Word, usize, Vec<Word>)> {
+        self.facts.iter().find_map(|(root, set)| {
+            let index = set.iter().position(|entry| *entry == Some((*program, *fact)))?;
+            let words: Vec<Word> = set.iter().map(|entry| entry.map(|(p, f)| fact_word(&p, &f))).collect::<Option<_>>()?;
+            Some((*root, index, fact_path(&words, index)))
+        })
+    }
+
     /// A fact about a machine read back: program `program` stated `statement` of `configuration`. Which machine the
     /// configuration is of, whether the hub pinned it there (`MachineFact.heldAt`) and whether the machine stands at
     /// it now (`MachineFact.holdsNow`), and where the hub stated it: the set's root, the fact's place and its path, as
     /// `Hub.isFact` takes them. `None` if no set the replica has seen whole holds it.
     pub fn machine_fact(&self, program: &Word, configuration: &Word, statement: &Word) -> Option<Value> {
         let fact = aseity::h(configuration, statement);
-        let (root, set, index) = self.facts.iter().find_map(|(root, set)| {
-            let index = set.iter().position(|entry| *entry == Some((*program, fact)))?;
-            Some((root, set, index))
-        })?;
-        let words: Vec<Word> = set.iter().map(|entry| entry.map(|(p, f)| fact_word(&p, &f))).collect::<Option<_>>()?;
-        let path = fact_path(&words, index);
+        let (root, index, path) = self.fact_place(program, &fact)?;
         let machines: Vec<Value> = self
             .machines
             .iter()
-            .filter(|followed| followed.settled == *configuration || followed.envelope_of(configuration).is_some())
+            .filter(|followed| followed.stood_at(configuration))
             .map(|followed| json!({
                 "machine": followed.index, "kind": hex(&followed.app),
                 "pinned": followed.pins.iter().any(|pin| pin.configuration == *configuration),
@@ -896,7 +913,7 @@ impl Replica {
             }))
             .collect();
         Some(json!({
-            "fact": hex(&fact), "root": hex(root), "index": index,
+            "fact": hex(&fact), "root": hex(&root), "index": index,
             "path": path.iter().map(|w| hex(w)).collect::<Vec<_>>(), "machines": machines,
         }))
     }
@@ -905,7 +922,8 @@ impl Replica {
         let machine = number(topics.get(1)?)?;
         let configuration: Word = data.get(..32)?.try_into().ok()?;
         let followed = self.machines.get_mut(usize::try_from(machine).ok()?)?;
-        followed.pins.push(Pin { configuration, at });
+        let envelope = followed.envelope_of(&configuration);
+        followed.pins.push(Pin { configuration, at, envelope });
         Some(())
     }
 
@@ -1123,7 +1141,7 @@ impl Replica {
             // The pinned configurations, opened, and the exits each holds: what a withdrawal reads.
             "pins": followed.pins.iter().map(|pin| json!({
                 "configuration": hex(&pin.configuration), "at": pin.at.json(),
-                "envelope": followed.envelope_of(&pin.configuration).map(|e| e.json()),
+                "envelope": pin.envelope.or_else(|| followed.envelope_of(&pin.configuration)).map(|e| e.json()),
             })).collect::<Vec<_>>(),
             "exits": followed.exits().iter().take(1024).enumerate().map(|(k, (to, value))| json!({
                 "index": k, "to": hex(&to[12..]), "value": wei(value),

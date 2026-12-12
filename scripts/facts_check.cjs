@@ -215,6 +215,12 @@ class Operator {
   const pathTo = await A.path(program, second.fact);
   check(pathTo.type === "path" && pathTo.path.length === 1 && factSet(pathTo.root) === 2, `A names the set the hub states the fact in, and its path: ${pathTo.message ?? "a set of " + factSet(pathTo.root)}`);
   check(call(cfg.hub, "isFact(bytes32,bytes32,bytes32,uint256,bytes32[])(bool)", program, second.fact, pathTo.root, String(pathTo.index), `[${pathTo.path.join(",")}]`) === "true", "the hub finds the fact by that path");
+  // A page's replica reads the same place off the chain's logs alone, and the hub finds the fact by it.
+  const reader = new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps));
+  reader.takeLogs(JSON.stringify(await rpc("eth_getLogs", [{ address: cfg.hub, fromBlock: "0x" + Number(cfg.from ?? 0).toString(16), toBlock: "latest" }])));
+  const place = JSON.parse(reader.factPlace(program, second.fact));
+  check(place?.root === pathTo.root && place.index === pathTo.index && call(cfg.hub, "isFact(bytes32,bytes32,bytes32,uint256,bytes32[])(bool)", program, second.fact, place.root, String(place.index), `[${place.path.join(",")}]`) === "true",
+    "a replica reads the fact's place off the logs, and the hub finds the fact by it");
   const unknown = await A.path(program, "0x" + "ab".repeat(32));
   check(unknown.type === "error", `and names none for a fact never stated: ${unknown.message}`);
   const calls = (selector) => receipts.filter((r) => r.data.startsWith(selector)).map((r) => [r, r]);

@@ -11,6 +11,7 @@
   import { pinCalldata } from '../lib/wasm';
   import type { Machine } from '../lib/survey';
   import NoteLine from './NoteLine.svelte';
+  import { untrack } from 'svelte';
 
   let { machine: m }: { machine: Machine } = $props();
 
@@ -27,6 +28,8 @@
     const count = m.exits.length;
     void m.pins.length;
     for (let k = 0; k < count; k++) {
+      // Only an exit under a pin can be paid, and a paid one stays paid.
+      if (untrack(() => paid[k]) || !under(k)) continue;
       hub.rpc<Hex>('eth_call', [{ to: vault, data: PAID + k.toString(16).padStart(64, '0') }, 'latest'])
         .then((word) => (paid[k] = BigInt(word) !== 0n))
         .catch(() => {});
