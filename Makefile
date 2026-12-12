@@ -299,9 +299,11 @@ machine: build
 	$(MACHINE_CREATE)
 
 # The hub session on a throwaway chain: five machines of three apps
-# (Brainfuck, coins, shielded coins), fourteen messages, and three roots
-# settled through the verifier and the hub, two of them over all three apps;
-# every machine is then checked against the reference (HubSession.s.sol). The
+# (Brainfuck, coins, shielded coins), their messages, and four roots settled
+# through the verifier and the hub, the fourth carrying a private Brainfuck
+# message in segments; every machine is then checked against the reference
+# (HubSession.s.sol). Throwaway chains run on ports 1857x and 1858x:
+# make hub-session SESSION_PORT=18577. The
 # roots are artifacts/hub's; PROVE=1 proves them again first (about a
 # minute), rewriting those tracked fixtures under fresh randomness. The chain
 # is a container of its own with no volume, removed after.

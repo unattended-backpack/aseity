@@ -468,8 +468,8 @@ Brainfuck now compiles under the claim wrapper, so its program id moved and ever
 - **The chain's view.** On the standard a witnessed message to the reference machine is taken in one micro-step: the
   residue's tape, at once (`Machine::take_residue`). The replica follows it so, and `run_private` checks that the run
   it proves ends where that one micro-step does. Since a run settles whole, a settled witnessed message is always one
-  that finished. Before settlement the replica still takes a staged witnessed message as finished, though no one may
-  ever prove it; the operator step must tell staged from settled there.
+  that finished. A staged run does not enter the replica's run: its entries wait
+  apart until a `Settled` log consumes them, so a private message no one proves never shows as run.
 - **A limit.** A stream holds 32,767 bytes, so a run that leaves the tape's last cell not zero has no residue and is
   refused before it is proven.
 
