@@ -3,7 +3,7 @@ pragma solidity ^0.8.31;
 
 import { Tables } from "../src/generated/Tables.sol";
 import { GkrLayer, BusCountZero, BytecodeValue, WhirFinalQuery, WhirTerminal,
-KeccakProduct, KeccakLayer, KeccakOutputOpening, KeccakInputOpening,
+KeccakProduct, KeccakLayer, KeccakOpening,
 BytecodeShape, ProgramRoot, ProgramClaim } from "../src/verifier/Errors.sol";
 import { F } from "../src/verifier/F.sol";
 import { State, Ph, Hd } from "../src/verifier/S.sol";
@@ -37,6 +37,13 @@ import { Test, console } from "forge-std/Test.sol";
 */
 contract StagedTest is
   Test {
+
+  /**
+    The word weights the Keccak stage holds at the end of `State.x`: the first
+    claim's output words', then the input words'.
+  */
+  uint256 internal constant WEIGHTS =
+    Tables.OUTPUT_WORDS + Tables.INPUT_WORDS;
 
   /**
     A proof's fixture, as `crates/portgen` writes it: the program, the public
@@ -1624,10 +1631,11 @@ contract StagedTest is
   }
 
   /**
-    The Keccak stage never holds a claim's 1600 position weights. It holds 25
-    lane weights: the first claim's in `State.x`, a later claim's in `State.y`
-    with the point of `z` and that point's kernel. At every layer, and at the
-    two openings, each check that reads them fails when one of them changes.
+    The Keccak stage never holds a claim's 1600 position weights. The first
+    claim's are its output word weights in `State.x`, beside the input words';
+    a later claim's are 25 lane weights in `State.y` with the point of `z` and
+    that point's kernel. At every layer, and at the opening, each check that
+    reads them fails when one of them changes.
   */
   function test_keccak_held_weights_are_checked_at_every_layer () public view {
     (Fixture memory f, , bytes memory _proof, bytes memory _bytecode) = load(
@@ -1649,7 +1657,7 @@ contract StagedTest is
           assertEq(
             s.y.length, 0, "the first claim holds no weights of its own"
           );
-          s.x[s.x.length - 25] ^= 1;
+          s.x[s.x.length - WEIGHTS] ^= 1;
           expectFrom(
             _proof, _bytecode, abi.encode(s), _front, _back,
             KeccakProduct.selector
@@ -1698,13 +1706,15 @@ contract StagedTest is
         );
         State memory s = abi.decode(_raw, (State));
         uint256[] memory _held = _layer == 0 ? s.x : s.y;
-        uint256 _from = _layer == 0 ? s.x.length - 25 : 0;
+        uint256 _from = _layer == 0 ? s.x.length - WEIGHTS : 0;
 
         /*
-          The 25 lane weights, then for a later claim the six coordinates of its
-          point.
+          The first claim's output word weights, or a later claim's 25 lane
+          weights and the six coordinates of its point.
         */
-        for (uint256 k = 0; k < (_layer == 0 ? 25 : 31); ++k) {
+        for (
+          uint256 k = 0; k < (_layer == 0 ? Tables.OUTPUT_WORDS : 31); ++k
+        ) {
           _held[_from + k] ^= 1 << (k % 128);
           expectFrom(
             _proof, _bytecode, abi.encode(s), _front, _back,
@@ -1717,26 +1727,29 @@ contract StagedTest is
     }
     {
 
-      // The committed outputs' opening reads the first claim's lanes.
+      /*
+        The opening reads the first claim's output word weights, through the
+        committed outputs' row, and the input words' weights.
+      */
       (bytes memory _raw, uint256 _front, uint256 _back) = this.seek(
-        _proof, _bytecode, f, Ph.K_OPEN, Tables.KECCAK_DEPTH
+        _proof, _bytecode, f, Ph.K_SLICES, Tables.KECCAK_DEPTH
       );
       State memory s = abi.decode(_raw, (State));
-      for (uint256 _lane = 0; _lane < 25; ++_lane) {
-        s.x[s.x.length - 25 + _lane] ^= 1;
+      for (uint256 k = 0; k < WEIGHTS; ++k) {
+        s.x[s.x.length - WEIGHTS + k] ^= 1;
         expectFrom(
           _proof, _bytecode, abi.encode(s), _front, _back,
-          KeccakOutputOpening.selector
+          KeccakOpening.selector
         );
-        s.x[s.x.length - 25 + _lane] ^= 1;
+        s.x[s.x.length - WEIGHTS + k] ^= 1;
         ++_tampered;
       }
     }
     {
 
       /*
-        The committed inputs' opening reads the last claim's row: every lane
-        weight and every kernel entry.
+        The opening reads the last claim's row: every lane weight and every
+        kernel entry.
       */
       (bytes memory _raw, uint256 _front, uint256 _back) = this.seek(
         _proof, _bytecode, f, Ph.K_ROW, Tables.KECCAK_DEPTH
@@ -1752,7 +1765,7 @@ contract StagedTest is
         s.y[k] ^= 1;
         expectFrom(
           _proof, _bytecode, abi.encode(s), _front, _back,
-          KeccakInputOpening.selector
+          KeccakOpening.selector
         );
         s.y[k] ^= 1;
         ++_tampered;

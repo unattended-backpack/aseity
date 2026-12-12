@@ -181,8 +181,7 @@ contract StageEnd is
     scaled by its power of the batching challenge. A claim's weight is eq at its
     point over its column's variables, times the selector of its column's block.
     Claims share few points: the bus point's two prefixes, each table's prefix
-    of the table sumcheck's point, the public input's line, and the Keccak
-    outputs' point.
+    of the table sumcheck's point, and the public input's line.
 
     @param _s The state, advanced in place.
   */
@@ -201,9 +200,9 @@ contract StageEnd is
 
       /*
         eq at each shared point: 0 memory, 1 bytecode, 2..8 the tables, 8 the
-        public line, 9 the Keccak outputs.
+        public line.
       */
-      uint256[10] memory _eq;
+      uint256[9] memory _eq;
       _eq[0] = P.eqEval(_s.zeta, 0, x, 0, _logMemory);
       _eq[1] = P.eqEval(_s.zeta, 0, x, 0, _s.head[Hd.LOG_BYTECODE]);
       for (uint256 _table = 0; _table < Lay.N_TABLES; ++_table) {
@@ -217,10 +216,6 @@ contract StageEnd is
           _line = F.mul(_line, 1 ^ x[n]);
         }
         _eq[8] = _line;
-        _eq[9] = F.mul(
-          _eq[2 + Lay.OP_KECCAK],
-          P.eqEval(_s.kslot, 0, x, h[Lay.OP_KECCAK], Lay.SLOT_BITS)
-        );
       }
       uint8[6] memory _bases = Tables.bases();
       uint256 _gamma = _s.head[Hd.GAMMA];
@@ -238,7 +233,7 @@ contract StageEnd is
           _group = 2 + Lay.N_TABLES - 1;
           while (_bases[_group - 2] > _column) --_group;
         } else {
-          _group = k < Vl.KECCAK ? 8 : 9;
+          _group = 8;
         }
         uint256 _placement = _placements[_column];
         uint256 _weight =
@@ -400,7 +395,6 @@ contract StageEnd is
       _s.head[Hd.GAMMA] = _gamma;
       _s.head[Hd.CLAIM] = _target;
       _s.tpoint = new uint256[](0);
-      _s.kslot = new uint256[](0);
       _s.i = 0;
       _s.phase = Ph.W_FOLD;
     }
@@ -532,7 +526,6 @@ contract StageEnd is
       _s.zeta = new uint256[](0);
       _s.bslot = new uint256[](0);
       _s.tpoint = new uint256[](0);
-      _s.kslot = new uint256[](0);
       _s.oodz = new uint256[](0);
       _s.phase = Ph.DONE;
     }

@@ -53,7 +53,7 @@ fn encode_side(blocks: &[BusBlock]) -> Vec<u8> {
 /// placed (0 a block of its own, 1 a slot of q_keccak, 2 not committed), and that slot.
 fn encode_columns(columns: usize) -> Vec<u8> {
     let base = layout::GLOBAL_COLUMN_BASES[layout::OP_KECCAK];
-    let outputs = base + layout::KECCAK_OUT..base + layout::KECCAK_OUT + 25;
+    let outputs = base + layout::KECCAK_OUT..base + layout::KECCAK_CNT;
     let mut out = Vec::new();
     for column in 0..columns {
         let source = match column {
@@ -91,7 +91,7 @@ fn write_tables(path: &Path, bytecode: &Bytecode) {
     let root_words: Vec<u64> = roots.iter().map(|root| root.0).collect();
     let inverse_words: Vec<u64> = roots.iter().map(|root| root.inv().0).collect();
     let tables = layout::tables();
-    let padding: Vec<u64> = tables[layout::OP_KECCAK].padding[layout::KECCAK_OUT..layout::KECCAK_OUT + 25]
+    let padding: Vec<u64> = tables[layout::OP_KECCAK].padding[layout::KECCAK_OUT..layout::KECCAK_INW]
         .iter()
         .map(|lane| {
             assert_eq!(lane.c1, 0);
@@ -100,12 +100,45 @@ fn write_tables(path: &Path, bytecode: &Bytecode) {
         .collect();
     for table in &tables {
         let outside: Vec<usize> = (0..table.width())
-            .filter(|&i| table.padding[i] != E::ZERO && !(table.opcode == layout::OP_KECCAK && i >= layout::KECCAK_OUT))
+            .filter(|&i| {
+                table.padding[i] != E::ZERO
+                    && !(table.opcode == layout::OP_KECCAK && (layout::KECCAK_OUT..layout::KECCAK_INW).contains(&i))
+            })
             .collect();
-        assert!(outside.is_empty(), "a padding row is zero outside KECCAK's output lanes");
+        assert!(outside.is_empty(), "a padding row is zero outside KECCAK's output words");
     }
+    assert_eq!(
+        [
+            layout::KECCAK_FLAG_IN_ODD,
+            layout::KECCAK_FLAG_OUT_ODD,
+            layout::KECCAK_FLAG_OUT_TWO,
+            layout::KECCAK_FLAG_OUT_ALL,
+            layout::KECCAK_FLAG_VAL,
+            layout::KECCAK_FLAG_PLACE,
+        ],
+        [0, 1, 2, 3, 4, 5],
+        "the port's flag check names the flags by these bits"
+    );
+    assert_eq!(verifier::KECCAK_BYTECODE_FLAG_SLOT, 14, "the port reads the flag word from slot 14");
     let constraints: Vec<usize> = tables.iter().map(|table| table.n_constraints()).collect();
     assert_eq!(constraints, [0, 0, 0, 0, 2, 0], "only JUMP has constraints, and the port writes them by hand");
+    // A window is five bytes: its word, its slot, its first bit, its length and the bit it lands on. The output words'
+    // are those past the 25 lanes, which a lane weight covers whole; the input words' are all of them.
+    let encode_windows = |words: std::ops::Range<usize>, windows: fn(usize) -> &'static [verifier::keccak::Window]| {
+        let mut out = Vec::new();
+        for word in words {
+            for window in windows(word) {
+                let fields = [word, window.slot, window.from, window.len, window.to];
+                out.extend(fields.map(|field| u8::try_from(field).unwrap()));
+            }
+        }
+        out
+    };
+    let output_windows = encode_windows(
+        verifier::keccak::STATE_LANES..verifier::keccak::OUTPUT_WORDS,
+        verifier::keccak::output_word_windows,
+    );
+    let input_windows = encode_windows(0..verifier::keccak::INPUT_WORDS, verifier::keccak::input_word_windows);
     let embed: Vec<u8> = verifier::keccak::RMFE_EMBED.iter().flat_map(|word| word.to_be_bytes()).collect();
 
     // The file is the template, its documentation included, with each generated value put in its place.
@@ -116,6 +149,12 @@ fn write_tables(path: &Path, bytecode: &Bytecode) {
         ("BUS_BITS", layout::BUS_BITS.to_string()),
         ("KECCAK_IN", layout::KECCAK_IN.to_string()),
         ("KECCAK_OUT", layout::KECCAK_OUT.to_string()),
+        ("KECCAK_INW", layout::KECCAK_INW.to_string()),
+        ("OUTPUT_WORDS", verifier::keccak::OUTPUT_WORDS.to_string()),
+        ("INPUT_WORDS", verifier::keccak::INPUT_WORDS.to_string()),
+        ("KECCAK_WORD_BITS", verifier::KECCAK_WORD_BITS.to_string()),
+        ("KECCAK_INPUT_BASE", verifier::KECCAK_INPUT_BASE.to_string()),
+        ("KECCAK_FLAGS", layout::KECCAK_FLAGS.to_string()),
         ("KECCAK_DEPTH", layout::KECCAK_DEPTH.to_string()),
         ("KECCAK_MIN_STEPS_LOG", layout::KECCAK_MIN_STEPS_LOG.to_string()),
         ("QKECCAK_SLOTS", layout::QKECCAK_SLOTS.to_string()),
@@ -151,6 +190,8 @@ fn write_tables(path: &Path, bytecode: &Bytecode) {
         ("SUBSPACE_ROOTS", be64(&root_words)),
         ("SUBSPACE_INVERSES", be64(&inverse_words)),
         ("KECCAK_PADDING", be64(&padding)),
+        ("OUTPUT_WINDOWS", hex(&output_windows)),
+        ("INPUT_WINDOWS", hex(&input_windows)),
         ("RMFE_EMBED", hex(&embed)),
         ("RMFE_PROJECT", be64(&verifier::keccak::RMFE_PROJECT)),
         ("KECCAK_RC", be64(&keccak256::RC)),

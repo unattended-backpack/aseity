@@ -327,7 +327,7 @@ contract StageBus is
       uint256[6] memory h = Lay.heights(_s.head);
 
       /*
-        A padding row is zero, but for KECCAK's output lanes: a padding row
+        A padding row is zero, but for KECCAK's output words: a padding row
         permutes zeros.
       */
       uint256[][] memory _padding = new uint256[][](Lay.N_TABLES);
@@ -340,13 +340,13 @@ contract StageBus is
             _zeta, h[_table], _s.head[Hd.ROWS + _table]
           );
         }
-        bytes memory _lanes = Tables.KECCAK_PADDING;
-        for (uint256 _lane = 0; _lane < 25; ++_lane) {
+        bytes memory _words = Tables.KECCAK_PADDING;
+        for (uint256 _index = 0; _index < Tables.OUTPUT_WORDS; ++_index) {
           uint256 _word;
           assembly ("memory-safe") {
-            _word := shr(192, mload(add(add(_lanes, 32), shl(3, _lane))))
+            _word := shr(192, mload(add(add(_words, 32), shl(3, _index))))
           }
-          _padding[Lay.OP_KECCAK][Tables.KECCAK_OUT + _lane] = _word;
+          _padding[Lay.OP_KECCAK][Tables.KECCAK_OUT + _index] = _word;
         }
       }
       uint256[3][2] memory _framework;

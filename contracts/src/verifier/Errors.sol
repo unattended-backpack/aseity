@@ -98,13 +98,10 @@ error KeccakProduct ();
 error KeccakLayer ();
 
 /**
-  The opening of the Keccak reduction's committed outputs ends on the wrong
-  value.
+  The Keccak reduction's one opening of q_keccak, its inputs, its committed
+  outputs and its input words batched, ends on the wrong value.
 */
-error KeccakOutputOpening ();
-
-/// The opening of the Keccak reduction's inputs ends on the wrong value.
-error KeccakInputOpening ();
+error KeccakOpening ();
 
 /// An announced size has a nonzero high limb: it does not fit in 64 bits.
 error AnnouncedHighLimb ();
