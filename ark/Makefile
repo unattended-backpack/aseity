@@ -15,6 +15,12 @@
 # Load configuration from `.env` if it exists.
 -include .env
 
+# Inside the pcs repository, its .cargo/config.toml builds for the CPU at hand,
+# and Cargo applies it to every workspace below it: the signer's build, which
+# is verified byte for byte, and the WebAssembly core, which wasm-bindgen then
+# refuses. An empty RUSTFLAGS takes precedence over it.
+export RUSTFLAGS ?=
+
 SHELL := /bin/bash
 .SHELLFLAGS := -eu -o pipefail -c
 
@@ -235,6 +241,11 @@ ark-deps:
 	@command -v pnpm >/dev/null || { echo "Error: Ark needs pnpm (https://pnpm.io)." >&2; exit 1; }
 	@command -v wasm-pack >/dev/null || { echo "Error: Ark needs wasm-pack (https://rustwasm.github.io/wasm-pack/)." >&2; exit 1; }
 	@rustup target add wasm32-unknown-unknown >/dev/null
+	@# The extension's postinstall (wxt prepare) imports the core's bindings: a
+	@# fresh checkout builds them first.
+	@[ -f packages/ark/src/wasm/core.js ] || { mkdir -p packages/ark/public && \
+		wasm-pack build wallet/wasm --release --target web --out-dir ../../packages/ark/src/wasm --out-name core && \
+		cp packages/ark/src/wasm/core_bg.wasm packages/ark/public/core_bg.wasm; }
 	@pnpm install --frozen-lockfile
 
 # The extension for Chrome, into packages/ark/.output/chrome-mv3; load it
