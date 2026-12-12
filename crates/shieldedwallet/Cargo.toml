@@ -10,10 +10,19 @@ shielded = { path = "../shielded" }
 aseity = { path = "../aseity" }
 shieldedapp = { path = "../shieldedapp" }
 hub = { path = "../hub" }
-hubsettle = { path = "../hubsettle" }
-coins = { path = "../coins" }
 keccak256 = { path = "../../vendor/leanVM/crates/keccak256" }
 ml-kem = "0.3.7"
 rand = "0.9"
 serde_json = "1"
-ureq = { version = "2", default-features = false, features = ["json", "tls"] }
+ureq = { version = "2", default-features = false, features = ["json", "tls"], optional = true }
+
+[features]
+# The command-line wallet, which reads operators over HTTP. The library alone (for the client's WebAssembly prover)
+# touches no network.
+default = ["cli"]
+cli = ["dep:ureq"]
+
+[[bin]]
+name = "shieldedwallet"
+path = "src/main.rs"
+required-features = ["cli"]

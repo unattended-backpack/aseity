@@ -49,7 +49,7 @@ pub use node::{
     prove_fact_as, prove_lift, prove_claim_lift, prove_claim_lift_as, prove_lift_as,
 };
 pub use program::{RootProof, commitment, prove_root_bundle};
-pub use proof::{Claim, NodeProof};
+pub use proof::{Claim, NodeProof, node_bytes, node_of};
 pub use statement::{
     Ends, TAG_CLAIM, TAG_FACT, TAG_LIST, TAG_ONE, TAG_PROGRAM, TAG_PROOF, Word, statement, statement_digest_bytes,
     word_claimed, word_fact, word_list, word_one, word_proof,

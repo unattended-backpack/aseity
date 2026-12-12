@@ -142,6 +142,50 @@ const testHooks = {
   },
 }
 
+// ---------------------------------------------------------------------------
+// The side panel: the toolbar button opens and closes it
+// ---------------------------------------------------------------------------
+
+/** The windows whose side panel shows Ark, by the panels' own ports. */
+const panels = new Set<number>()
+
+function panelOpened(port: ReturnType<typeof browser.runtime.connect>): void {
+  let windowId: number | undefined
+  port.onMessage.addListener((message: { windowId?: unknown }) => {
+    if (typeof message?.windowId === 'number') panels.add((windowId = message.windowId))
+  })
+  port.onDisconnect.addListener(() => windowId !== undefined && panels.delete(windowId))
+}
+
+/**
+ * The toolbar button toggles the panel in its window. Each call is made in the
+ * click's own turn, as both browsers require of what opens a panel. A Chrome
+ * without `sidePanel.close` opens the panel on a click and leaves closing it to
+ * the panel's own button.
+ */
+function togglePanel(): void {
+  if (import.meta.env.MANIFEST_VERSION === 3) {
+    const side = (globalThis as { chrome?: typeof chrome }).chrome!.sidePanel as typeof chrome.sidePanel & {
+      close?: (options: { windowId: number }) => Promise<void>
+    }
+    if (typeof side.close !== 'function') {
+      void side.setPanelBehavior({ openPanelOnActionClick: true })
+      return
+    }
+    browser.action.onClicked.addListener((tab) => {
+      const windowId = tab.windowId
+      if (panels.has(windowId)) void side.close!({ windowId }).catch(() => panels.delete(windowId))
+      else void side.open({ windowId })
+    })
+  } else {
+    const firefox = browser as unknown as {
+      browserAction: { onClicked: { addListener(f: () => void): void } }
+      sidebarAction: { toggle(): Promise<void> }
+    }
+    firefox.browserAction.onClicked.addListener(() => void firefox.sidebarAction.toggle())
+  }
+}
+
 export type TestHooks = typeof testHooks
 export type { Answers }
 
@@ -161,10 +205,13 @@ export default defineBackground({
       },
     )
 
-    // A web page's provider requests, on their own port: never the pages' messages above.
+    // A web page's provider requests, on their own port: never the pages' messages above. The side panel's own
+    // port says which window holds it.
     browser.runtime.onConnect.addListener((port) => {
       if (port.name === 'ark-provider') provider.connect(port)
+      if (port.name === 'ark-panel' && ownPage(port.sender ?? {})) panelOpened(port)
     })
+    togglePanel()
     vault.events.chainChanged = (chainId) => provider.broadcast('chainChanged', '0x' + chainId.toString(16))
 
     browser.alarms.onAlarm.addListener((alarm) => {

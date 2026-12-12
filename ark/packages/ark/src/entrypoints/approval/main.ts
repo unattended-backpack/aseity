@@ -68,7 +68,7 @@ async function show(): Promise<void> {
     h(
       'div',
       { class: 'row' },
-      h('button', { type: 'button', class: 'primary', id: 'approve', disabled: locked && approval.kind !== 'connect', onclick: () => answer(true) }, approval.kind === 'connect' ? 'Connect' : approval.kind === 'switch' ? 'Switch' : approval.kind === 'send' ? 'Sign and send' : 'Sign'),
+      h('button', { type: 'button', class: 'primary', id: 'approve', disabled: locked && approval.kind !== 'connect', onclick: () => answer(true) }, approval.kind === 'connect' ? 'Connect' : approval.kind === 'switch' ? 'Switch' : approval.kind === 'send' ? 'Sign and send' : approval.kind === 'shielded' ? 'Prove and hand over' : 'Sign'),
       h('button', { type: 'button', id: 'decline', onclick: () => answer(false) }, 'Decline'),
     ),
   ]

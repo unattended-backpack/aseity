@@ -53,7 +53,9 @@ body { margin: 0; background: var(--bg); color: var(--ink); font: 400 14px/20px 
 @supports not selector(::-webkit-scrollbar) { * { scrollbar-width: thin; scrollbar-color: var(--thumb) transparent; } }
 
 /* The popup: a fixed box, so that it never resizes as its views change. */
-body.popup { width: 360px; height: 540px; display: flex; flex-direction: column; overflow: hidden; }
+body.popup { width: 480px; height: 560px; display: flex; flex-direction: column; overflow: hidden; }
+/* The side panel: as wide as the holder drags it, as tall as the window. */
+body.panel { height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
 main { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 12px 14px 16px; display: flex; flex-direction: column; gap: 12px; }
 section { background: var(--panel); border: 1px solid var(--rule); padding: 14px 16px; min-width: 0; }
 h1 { font-size: 20px; line-height: 28px; margin: 0; font-weight: 400; }
@@ -139,3 +141,8 @@ pre.detail { font: 12px/17px var(--face); background: var(--well); border: 1px s
 .suggested button.copy { margin-left: auto; color: var(--link); font-size: 12px; }
 .standing { display: flex; align-items: center; }
 .standing button { margin-left: auto; }
+
+/* An address is never wrapped: 42 characters of a monospace face, about 0.6em each, in the width left inside the
+   page's and a section's padding. Its type shrinks to fit a narrow side panel. */
+p.address { white-space: nowrap; overflow-wrap: normal; font-size: min(15px, calc((100vw - 64px) / 25.5)); }
+button.copy.hex { white-space: nowrap; overflow-wrap: normal; font-size: min(13px, calc((100vw - 64px) / 25.5)); }

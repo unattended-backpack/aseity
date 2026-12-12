@@ -11,7 +11,7 @@ import type { Opened } from './keystore'
 export interface Approval {
   id: string
   origin: string
-  kind: 'connect' | 'send' | 'sign' | 'switch'
+  kind: 'connect' | 'send' | 'sign' | 'switch' | 'shielded'
   title: string
   lines: Line[]
   detail?: string

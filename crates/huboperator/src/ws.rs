@@ -32,6 +32,9 @@
 //!   `path {program, fact, root, index, path}`, what `Hub.isFact`, `Hub.record` and a consumer such as
 //!   `FactVault.pay` take, or an error. It reads the chain for it and holds nothing.
 //! - `plan {id}`: send root `id` again, with the transactions still to send as the chain now stands.
+//! - `state {}`: send `state {state}`, what `/api/state` answers: the hub's machines, every message of each run
+//!   with what it published, the pool. A wallet that proves on its reader's computer rebuilds its machine from it, and
+//!   checks it against the configuration it claims.
 //!
 //! The operator sends no transaction and holds no key for this: the page's own account sends a root's
 //! transactions, one at a time, each after the last is mined. No contract reads who sends, so any account may
@@ -453,6 +456,9 @@ fn client(shared: &Arc<Shared>, stream: TcpStream) {
                             }
                             _ => out.push(error("submit", "a message is its machine and its streams, in hex")),
                         }
+                    }
+                    Some("state") => {
+                        out.push(Frame::Text(json!({ "type": "state", "state": crate::state_json(shared) }).to_string()))
                     }
                     Some("settle") => match ask(shared) {
                         Ok(_) => wants_root = true,

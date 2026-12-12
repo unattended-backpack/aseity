@@ -351,3 +351,16 @@ td a { white-space: nowrap; }
 .details dd { margin: 0; font-size: 12.5px; overflow-wrap: anywhere; }
 .details dd p { margin: 0; color: var(--soft); }
 @media (max-width: 700px) { .details { grid-template-columns: minmax(0, 1fr); gap: 2px; } .details dd { margin-bottom: 10px; } .field { flex-wrap: wrap; } .field > label, .field > div { flex-basis: 100%; } }
+
+/* The shielded wallet Ark holds (apps/shielded/Wallet.svelte). */
+.shielded-wallet .address { display: flex; gap: 10px; align-items: center; }
+.shielded-wallet .address .label { color: var(--soft); }
+.shielded-wallet .held { display: flex; gap: 10px; align-items: baseline; margin-top: 12px; flex-wrap: wrap; }
+.shielded-wallet .held .sum { font-family: var(--mono); font-size: 20px; }
+.shielded-wallet .notes { list-style: none; padding: 0; margin: 8px 0; font-size: 13px; }
+.shielded-wallet .notes li { padding: 3px 0; border-bottom: 1px solid var(--rule); }
+.shielded-wallet .notes .mono { display: inline-block; min-width: 7ch; text-align: right; margin-right: 10px; }
+.shielded-wallet .dim { color: var(--soft); }
+.shielded-wallet button.link { background: none; border: 0; padding: 0; color: var(--soft); text-decoration: underline; cursor: pointer; }
+.shielded-wallet .doing { font-family: var(--mono); }
+.shielded-wallet .row { margin-top: 10px; }

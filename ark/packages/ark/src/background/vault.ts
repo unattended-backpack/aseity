@@ -52,6 +52,16 @@ interface Submitted {
   calls: Call[]
 }
 
+/**
+ * The first leanSPHINCS secret, unlocked: each shielded machine's spending key is derived from it
+ * (background/shielded.ts). A rotation adds keys and never removes the first, so the shielded keys never change.
+ */
+export async function firstSecret(): Promise<string> {
+  const open = await readSession<Unlocked>('unlocked')
+  if (!open) throw new Error('Unlock Ark first.')
+  return open.secrets.keys[0]!
+}
+
 export async function settings(): Promise<Settings> {
   return { ...DEFAULT_SETTINGS, ...(await readLocal<Settings>('settings')) }
 }

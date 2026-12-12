@@ -131,6 +131,19 @@ class Account {
     this.#keep();
   }
 
+  /** Whether the connected wallet holds shielded notes for a page: Ark does, through its `pcs_shielded*` methods. */
+  get shielded(): boolean {
+    return this.using?.id === 'box.sigil.ark';
+  }
+
+  /** One of the connected wallet's own methods (Ark's `pcs_shielded*`), on this page's chain. */
+  async call(method: string, params: unknown[]): Promise<unknown> {
+    const using = this.using;
+    if (!using) throw new Error('no wallet is connected');
+    await this.#here(using.provider, using.name);
+    return this.#ask(using.provider, method, params);
+  }
+
   /** The gas a transaction would take now. One that would fail throws, and costs nothing. */
   async gas(tx: { to: Hex; data: Hex }): Promise<number> {
     const using = this.using;

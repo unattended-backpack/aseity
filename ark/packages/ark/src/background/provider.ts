@@ -10,6 +10,7 @@ import { core } from '../lib/core'
 import { fromHex } from '../lib/hex'
 import type { Call, Line } from '../lib/types'
 import { ether } from '../lib/units'
+import * as shielded from './shielded'
 import * as vault from './vault'
 import { readLocal, writeLocal } from './storage'
 
@@ -96,7 +97,7 @@ async function ask(approval: Omit<Approval, 'id'>): Promise<boolean> {
     const opened = await browser.windows.create({
       url: browser.runtime.getURL(`/approval.html?id=${id}`),
       type: 'popup',
-      width: 390,
+      width: 480,
       height: 640,
     })
     const pending = approvals.get(id)
@@ -165,7 +166,8 @@ async function connected(origin: string): Promise<string> {
   return account()
 }
 
-async function sendCalls(origin: string, calls: Call[]): Promise<string> {
+/** Sends calls once the holder approves, with `lead`, Ark's own account of them, before the core's reading. */
+export async function sendCalls(origin: string, calls: Call[], lead: Line[] = [], title = 'A page asks the vault to send'): Promise<string> {
   if (calls.length === 0 || calls.length > 16) throw new RpcError(-32602, 'Ark sends one to sixteen calls at a time.')
   const ark = await core()
   const { account: vaultAddress, status } = await vault.state()
@@ -176,11 +178,17 @@ async function sendCalls(origin: string, calls: Call[]): Promise<string> {
         ...(JSON.parse(ark.describeSend(vaultAddress!, JSON.stringify(calls), null)) as Line[]),
         { text: `Fund the relay chain's next address with ${ether(ark.relayFund())} ETH: it submits your next transaction`, warning: false },
       ]
-  const approved = await ask({ origin, kind: 'send', title: 'A page asks the vault to send', lines })
+  const approved = await ask({ origin, kind: 'send', title, lines: [...lead, ...lines] })
   if (!approved) throw rejected()
   const sent = await vault.send(calls, origin)
   if (!sent.hash) throw new RpcError(-32603, sent.notice ?? 'Nothing was sent.')
   return sent.hash
+}
+
+/** Asks the holder to approve what Ark will do with the shielded notes it keeps: nothing is sent to the chain. */
+export async function approveShielded(origin: string, title: string, lines: Line[]): Promise<void> {
+  const approved = await ask({ origin, kind: 'shielded', title, lines })
+  if (!approved) throw rejected()
 }
 
 /** Signs an application's hash through the vault's ERC-1271 `messageDigest`, once the holder approves. */
@@ -325,6 +333,10 @@ async function handle(origin: string, method: string, params: unknown): Promise<
     case 'eth_sendRawTransaction':
       throw new RpcError(4200, `Ark does not offer ${method}: its vault signs with leanSPHINCS, through the vault.`)
     default:
+      if (method.startsWith('pcs_shielded')) {
+        await connected(origin)
+        return shielded.handle(origin, method, list(params)[0])
+      }
       if (READS.has(method)) {
         if (!Array.isArray(params)) throw new RpcError(-32602, 'params is a list')
         return vault.passthrough(method, params)

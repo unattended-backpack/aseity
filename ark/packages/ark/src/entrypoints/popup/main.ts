@@ -85,7 +85,7 @@ const copy = (text: string, label = text): HTMLElement =>
     'button',
     {
       type: 'button',
-      class: 'copy',
+      class: /^0x[0-9a-fA-F]{40}$/.test(label) ? 'copy hex' : 'copy',
       title: 'Copy',
       onclick: (event) => {
         void navigator.clipboard.writeText(text)

@@ -1235,7 +1235,7 @@ fn status_of(state: &State, machine: u64, start: u64, end: u64) -> &'static str 
 /// The state: under `hub`, every machine, the messages in the chain's order and the landings (what the replica
 /// holds, with what only the operator knows added: each machine's proving, each message's status); beside it,
 /// the chain as the operator sees it, the landing under way or last ended, and its limits.
-fn state_json(shared: &Shared) -> Value {
+pub(crate) fn state_json(shared: &Shared) -> Value {
     let settings = &shared.settings;
     let state = lock(shared);
     let mut hub = state.replica.state();
@@ -1652,6 +1652,57 @@ fn carried_second(second: &[u8], reveal: Option<(Word, u64)>) -> std::borrow::Co
     }
 }
 
+/// Whether machine `machine`'s unsettled run or the pool holds the reveal of `c` naming entry `index`.
+fn holds(shared: &Shared, machine: u64, first: &[u8], c: &Word, index: u64) -> bool {
+    let commitment = replica::Taken::revealed(first, c, index).commitment;
+    let state = lock(shared);
+    state.replica.machines.get(machine as usize).is_some_and(|followed| followed.holds_unsettled(&commitment))
+        || state.pool.iter().any(|p| p.machine == machine && p.taken.commitment == commitment)
+}
+
+/// A shielded reveal handed over with its transaction's opened proof and no node: this operator proves the leaf at
+/// the run's tip and lifts it beside the proof, as its poster would have, and takes it as brought proven (`bring`),
+/// so that the node is kept by its id and its peers fetch it. A browser cannot prove a reveal: its leaf and lift
+/// peak near 6 GB, and WebAssembly addresses 4 (Tim, 2026-12-12). The operator learns nothing it would not from any
+/// shielded payment, whose proof it is handed the same way: the proof is zero-knowledge, and the transaction is
+/// published by the reveal. Nothing for another kind, or a reveal with no proof: the kind's rule applies to it.
+fn prove_shielded_reveal(shared: &Shared, machine: u64, first: &[u8], second: &[u8], c: Word, index: u64) -> Result<Option<Vec<u8>>, String> {
+    if second.is_empty() {
+        return Ok(None);
+    }
+    let found = {
+        let state = lock(shared);
+        let Some(followed) = state.replica.machines.get(machine as usize) else { return Ok(None) };
+        match followed.follow.as_ref().and_then(|follow| follow.shielded()) {
+            Some(ledger) => (ledger.clone(), followed.domain),
+            None => return Ok(None),
+        }
+    };
+    let (ledger, domain) = found;
+    if second.len() > kinds::MAX_WITNESS {
+        return Err("the transaction's proof is longer than one may be".to_string());
+    }
+    let published = shielded::Published::from_message(first).ok_or("a shielded reveal's first stream is its transaction")?;
+    let Some(Some((_, _, value))) = ledger.standard.escrow.entries.get(index as usize) else {
+        return Err("the machine's escrow does not hold the entry this reveal names: post the commitment, and reveal once the operator has read it".to_string());
+    };
+    let deposit = shielded::note_value(value).ok_or("the entry holds more wei than a note can")?;
+    let tx = shieldedapp::TxProof {
+        domain,
+        published,
+        proof: hub::ClaimProof { program: shieldedapp::app().id(), claim: published.opened_claim(&domain, &c, deposit), proof: second.to_vec() },
+        opens: Some((c, deposit)),
+    };
+    if !std::panic::catch_unwind(|| tx.verify()).unwrap_or(false) {
+        return Err("the transaction's opened proof does not verify for this machine, this commitment and this entry's wei".to_string());
+    }
+    let message = shieldedapp::Message::Revealed { c, index, published };
+    let (leaf, _) = shieldedapp::prove_leaf(&ledger, &message, &domain).map_err(|why| format!("the reveal does not apply at the tip: {why:?}"))?;
+    let (node, _) = shieldedapp::lift(&leaf, Some(&tx), shieldedapp::LOG_INV_RATE).map_err(|why| format!("the leaf does not lift beside its proof: {why:?}"))?;
+    say(&format!("machine {machine}: proved a shielded reveal handed over with its proof"));
+    Ok(Some(hub::node_bytes(&node)))
+}
+
 /// Whether machine `machine`'s kind takes a reveal with no node, if this operator follows it.
 pub(crate) fn reveals_alone(shared: &Shared, machine: u64) -> Option<bool> {
     let state = lock(shared);
@@ -1661,6 +1712,19 @@ pub(crate) fn reveals_alone(shared: &Shared, machine: u64) -> Option<bool> {
 
 /// Take a message a page handed over, and pass it to the operator's peers if it is new here. Returns its id.
 pub(crate) fn submit(shared: &Shared, machine: u64, first: &[u8], second: &[u8], witnessed: bool, reveal: Option<(Word, u64)>) -> Result<String, String> {
+    if let Some((c, index)) = reveal {
+        // Held already (a peer's copy, come over the gossip network while this one was proving, or the same reveal
+        // handed over twice): its id, as `take_entry` answers for a message it holds.
+        let id = replica::Taken::revealed(first, &c, index).id();
+        if holds(shared, machine, first, &c, index) {
+            return Ok(id);
+        }
+        if let Some(node) = prove_shielded_reveal(shared, machine, first, second, c, index)? {
+            return bring(shared, machine, first, &[], false, &node, reveal).or_else(|refused| {
+                if holds(shared, machine, first, &c, index) { Ok(id) } else { Err(refused) }
+            });
+        }
+    }
     let (id, new) = match reveal {
         // A reveal brought with no node, of a kind whose private run keeps no secret: this operator proves it.
         Some(_) => take_entry(shared, machine, first, second, witnessed, None, None, reveal),

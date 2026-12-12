@@ -1110,7 +1110,7 @@ ARK_INSTANCE = HUB_CHAIN=$(ARK_CHAIN) HUB_CHAIN_PORT=$(ARK_CHAIN_PORT) HUB_PAGE_
 	HUB_DATA=$(ARK_DATA) HUB_GENESIS=$(ARK_DATA)/genesis.json HUB_WEB=site/dist
 
 .PHONY: ark-up
-ark-up: site
+ark-up: site prover
 	@mkdir -p $(ARK_DATA)
 	@[ -f $(ARK_DATA)/genesis.json ] || sh scripts/ark-genesis.sh $(RETH_IMAGE) ark/contracts/test/vectors/entrypoint-v09.json $(ARK_DATA)/genesis.json
 	@$(MAKE) --no-print-directory up $(ARK_INSTANCE)
@@ -1120,6 +1120,8 @@ ark-up: site
 		$(MAKE) --no-print-directory machine $(ARK_INSTANCE) KIND=shielded NAME="Shielded" && \
 		touch $(ARK_DATA)/machines; }
 	@$(MAKE) --no-print-directory -C ark up LOCAL_CHAIN=$(ARK_CHAIN) LOCAL_PORT=$(ARK_CHAIN_PORT)
+	@mkdir -p ark/packages/ark/public/prover
+	@cp web/prover/*.js web/prover/pkg/*.wasm ark/packages/ark/public/prover/
 	@$(MAKE) --no-print-directory -C ark ark ark-firefox
 	@echo "Ark and the hub on $(ARK_CHAIN): node http://127.0.0.1:$(ARK_CHAIN_PORT), page http://127.0.0.1:$(ARK_PAGE_PORT)/"
 	@echo "  Chrome: load ark/packages/ark/.output/chrome-mv3 unpacked. Firefox: ark/packages/ark/.output/firefox-mv2."

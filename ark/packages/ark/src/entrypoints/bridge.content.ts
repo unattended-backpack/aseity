@@ -3,9 +3,11 @@ import { browser, defineContentScript, injectScript } from '#imports'
 // Carries a page's provider requests to the background and the answers back. It
 // adds nothing of the page's to a request but the request: the background takes
 // the page's origin from the browser's own account of this port, never from the
-// message. A request too large is refused here.
+// message. A request too large is refused here: a shielded request may be larger,
+// since it brings an operator's whole state, which the background bounds again.
 
 const LIMIT = 1_000_000
+const SHIELDED_LIMIT = 64_000_000
 
 export default defineContentScript({
   matches: ['http://*/*', 'https://*/*'],
@@ -32,7 +34,7 @@ export default defineContentScript({
       } catch {
         size = Infinity
       }
-      if (size > LIMIT) {
+      if (size > (data.method.startsWith('pcs_shielded') ? SHIELDED_LIMIT : LIMIT)) {
         reply({ ark: 'response', id: data.id, error: { code: -32602, message: 'the request is too large' } })
         return
       }

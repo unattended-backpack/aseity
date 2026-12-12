@@ -766,3 +766,14 @@ and lists the open entries; the page shows them and offers the poster a cancel. 
 and gives a cancel's calldata (`shieldedwallet cancel`). A client finds its own entry among those under `c`
 (`Escrow::under`): the wallet by the wei its payment brings in, the coins page by the wei it kept, and `hubsettle
 private` by an eighth argument when the escrow holds several, printing the entry it proved for the page to send.
+
+**Amended (Tim, 2026-12-12): the operator proves a shielded reveal.** D27 put the shielded kind among the kinds that
+keep a secret, so a shielded reveal came with its poster's node. A browser cannot make that node: the reveal's leaf
+and its lift beside the opened proof peak near 6 GB natively (5.9 GB on one thread), and WebAssembly addresses 4. A
+shielded reveal keeps no secret the operator needs: its leaf takes public data, and its lift takes the transaction's
+opened proof, which is zero-knowledge, as every shielded payment's proof the operators are handed is. So a shielded
+reveal now comes with that proof as its second stream and no node. The operator verifies the proof against the
+escrow entry's wei, proves the leaf at its tip and lifts it, and takes the node it made as brought proven (`bring`):
+the node is kept by the reveal's id, and peers fetch it as before. The operator learns nothing a payment's proof does
+not tell it; the reveal publishes the transaction in any case. A reveal brought with a node still takes the old path,
+and `reveals_alone` is unchanged: a shielded reveal with neither a proof nor a node is refused.

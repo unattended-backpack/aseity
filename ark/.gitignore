@@ -9,6 +9,8 @@ node_modules/
 /packages/ark/.wxt/
 /packages/ark/src/wasm/
 /packages/ark/public/core_bg.wasm
+# The client's prover, copied by pcs's `make ark-up` from web/prover.
+/packages/ark/public/prover/
 /tests/e2e/test-results/
 /contracts/out
 /contracts/cache

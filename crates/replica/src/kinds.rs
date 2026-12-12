@@ -86,6 +86,10 @@ pub trait Follow: Send {
     fn envelope_at(&self, _run: &[&Taken], _position: u64) -> Option<(Word, aseity::Ledger)> {
         None
     }
+    /// The shielded machine as it stands, for an operator that proves a shielded reveal at the tip itself.
+    fn shielded(&self) -> Option<&shielded::Ledger> {
+        None
+    }
     /// A question of the kind's own (coins: `owned`, what a key holds), answered in JSON.
     fn query(&self, _what: &str, _argument: &Value) -> Value {
         Value::Null
@@ -576,6 +580,10 @@ impl Follow for ShieldedMachine {
 
     fn configuration(&self) -> Word {
         self.ledger.config()
+    }
+
+    fn shielded(&self) -> Option<&shielded::Ledger> {
+        Some(&self.ledger)
     }
 
     fn app(&self) -> Word {

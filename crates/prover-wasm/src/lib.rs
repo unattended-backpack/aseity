@@ -21,6 +21,34 @@
 //! - `selftest`: proves one fixed shielded transaction under fresh randomness and verifies it; answers the proof's
 //!   bytes. It stands in for the calls a kind's client brings.
 //! - `panic`: traps, for the loader's own test that a crashed instance is replaced.
+//!
+//! A shielded wallet's calls (`crates/shieldedwallet`), each a JSON object in and a JSON object out. Every one takes
+//! `key`, the wallet's spending key (32 bytes, hex), which the host keeps and derives; those that change the wallet take
+//! its `state` (`null` for a new wallet) and answer the new `state`, which the host keeps before it sends anything the
+//! call made. Those that read the machine take `chain`, an operator's `/api/state`, and `machine`, the machine's number;
+//! the machine is rebuilt from it and checked against the configuration it claims. Amounts are wei as decimal strings.
+//!
+//! - `shielded.key` `{seed, domain}`: `{key}`, the spending key Ark derives for a machine from its first secret.
+//! - `shielded.address` `{key}`: `{address}`, to give a payer.
+//! - `shielded.balance` `{key, state, chain, machine}`: the notes found and their standing, the transactions kept and
+//!   whether the run holds them, the private payments and whether the escrow holds them, `spendable`, and `state`.
+//! - `shielded.deposit` `{key, state, amount}`: `{state, to: "vault", calldata, value}`, a post to the machine's vault.
+//! - `shielded.send` `{key, state, chain, machine, to, amount}`: `{state, handover}`, the proof made here and the body an
+//!   operator's `/api/submit` takes.
+//! - `shielded.withdraw` `{key, state, chain, machine, to, amount}`: the same, paying `to`, an L1 account.
+//! - `shielded.private` `{key, state, chain, machine, to, amount}`: `{state, calldata, value, c}`, the commitment's post.
+//! - `shielded.cancels` `{key, state, chain, machine, origin?}`: `{cancels}`, each `{what, index, origin, value,
+//!   calldata}`: the escrow's entries under the wallet's private payments, and with `origin` every entry that L1
+//!   account posted.
+//! - `shielded.reveals` `{key, state, chain, machine}`: `{reveals}`, each `{c, what, body}` (the transaction and its
+//!   opened proof; the operator proves the leaf and the lift, which no browser can) or `{what, why}`.
+//! - `shielded.revealed` `{key, state, c}`: `{state}`, the payment an operator took the reveal of forgotten. A host
+//!   that cannot tell for itself that an operator took it leaves this alone: `shielded.balance` forgets a payment once
+//!   a settled message reveals it.
+//! - `shielded.resubmit` `{key, state, chain, machine}`: `{state, made, again, failed}`: what was made again against
+//!   the run, and the bodies of the rest to hand over again.
+
+mod wallet;
 
 use std::sync::Mutex;
 
@@ -86,6 +114,10 @@ pub fn call(name: &[u8], input: &[u8]) -> Result<Vec<u8>, String> {
             Ok(Vec::new())
         }
         b"selftest" => selftest(input),
+        name if name.starts_with(b"shielded.") => {
+            let input: serde_json::Value = serde_json::from_slice(input).map_err(|e| format!("the input is no JSON: {e}"))?;
+            wallet::call(&name[b"shielded.".len()..], &input).map(|answer| answer.to_string().into_bytes())
+        }
         b"panic" => panic!("asked to panic"),
         other => Err(format!("no call named {:?}", String::from_utf8_lossy(other))),
     }
