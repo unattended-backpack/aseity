@@ -429,7 +429,7 @@ fn a_transaction_that_lies_is_refused() {
         [output_for(&bob, 50, word(40)), output_for(&bob, 0, word(42))],
         sealed(40),
     );
-    let why = prove_claim(&DOMAIN, &claim_of(&fake), proof_streams(&fake), &mut rng).unwrap_err().to_string();
+    let why = prove_claim(&DOMAIN, &claim_of(&fake), proof_streams(&fake, None), &mut rng).unwrap_err().to_string();
     assert!(why.contains("sh_spend"), "{why}");
     // Another key's note.
     let (note, slot) = given(&mut ledger, alice, 100, 10);
@@ -437,32 +437,32 @@ fn a_transaction_that_lies_is_refused() {
         spends: [Spend::at(note, bob, slot, &ledger.commitments), Spend::dummy(bob, word(43))],
         ..send(&ledger, note, slot, alice, bob, 44)
     };
-    assert!(prove_claim(&DOMAIN, &claim_of(&theft), proof_streams(&theft), &mut rng).is_err());
+    assert!(prove_claim(&DOMAIN, &claim_of(&theft), proof_streams(&theft, None), &mut rng).is_err());
     // More made than spent.
     let mut greedy = send(&ledger, note, slot, alice, bob, 45);
     greedy.outputs[1].value = 1;
-    let why = prove_claim(&DOMAIN, &claim_of(&greedy), proof_streams(&greedy), &mut rng).unwrap_err().to_string();
+    let why = prove_claim(&DOMAIN, &claim_of(&greedy), proof_streams(&greedy, None), &mut rng).unwrap_err().to_string();
     assert!(why.contains("app_proof"), "{why}");
     // More paid out than spent: the prover's `sh_pay` says one wei more than the transaction balanced.
     let drained = pay_out(&ledger, note, slot, alice, &[0xa2; 20], 30, 46);
     let mut overpaid = drained;
     overpaid.value = 31;
-    let streams = proof_streams(&overpaid);
+    let streams = proof_streams(&overpaid, None);
     assert_eq!(entries(&streams, "sh_pay")[0][2], value_cell(31));
     let why = prove_claim(&DOMAIN, &claim_of(&overpaid), streams, &mut rng).unwrap_err().to_string();
     assert!(why.contains("app_proof"), "{why}");
     // A payout redirected in the proof's hints: the claim proven is not the transaction's.
-    let mut streams = proof_streams(&drained);
+    let mut streams = proof_streams(&drained, None);
     let elsewhere = aseity::address(&[0xb0; 20]);
     set(&mut streams, "sh_pay", [cells(&elsewhere), vec![value_cell(30)]].concat());
     assert!(prove_claim(&DOMAIN, &claim_of(&drained), streams, &mut rng).is_err());
     // A proof that claims other data than the transaction publishes.
     let honest = send(&ledger, note, slot, alice, bob, 47);
-    assert!(prove_claim(&DOMAIN, &claim_of(&greedy), proof_streams(&honest), &mut rng).is_err());
+    assert!(prove_claim(&DOMAIN, &claim_of(&greedy), proof_streams(&honest, None), &mut rng).is_err());
     // Faerie gold: a note made with a rho of the maker's choosing commits to what no proof can make.
     let mut gold = honest;
     gold.outputs[0].rho = word(48);
-    assert!(prove_claim(&DOMAIN, &claim_of(&gold), proof_streams(&gold), &mut rng).is_err());
+    assert!(prove_claim(&DOMAIN, &claim_of(&gold), proof_streams(&gold, None), &mut rng).is_err());
 }
 
 #[test]
@@ -619,6 +619,11 @@ fn every_cell(
                     // A witnessed message is committed with the witness tag in place of a second stream: the
                     // leaf is told a digest it never reads.
                     if name == "sh_second" && claim.is_some() {
+                        continue;
+                    }
+                    // Told it opens a commitment, the leaf takes the opened path and reads what this message was
+                    // never told (`sh_open_c`): that path's own bindings are `tests/private.rs`'s.
+                    if name == "sh_opens" {
                         continue;
                     }
                     let what = format!("{name} entry {entry} cell {cell} change {change}");

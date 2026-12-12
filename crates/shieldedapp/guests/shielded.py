@@ -56,6 +56,7 @@ SH_TAG_CONFIG = 7450751688730503283
 SH_TAG_CLAIM = 7884786102818334835
 SH_TAG_RHO = 8027791883661764723
 SH_TAG_DEPOSIT = 8098989659606771827
+SH_TAG_OPENED = 7957982790902638707
 # A stream is hashed in chunks of SH_CHUNK cells into a Keccak state of SH_STATE cells; a posted stream takes fewer
 # than SH_CHUNKS chunks (`Codec.MAX_BYTES`).
 SH_CHUNK = 17
@@ -250,6 +251,12 @@ def sh_claim(dom_0, dom_1, d0, d1, out):
     return
 
 
+# The claim of a transaction that opens the private commitment (c0, c1), bringing in the wei of the value cell `v`.
+def sh_opened_claim(dom_0, dom_1, d0, d1, c0, c1, v, out):
+    keccak_cells([dom_0, dom_1, d0, d1, c0, c1, v, SH_TAG_OPENED], out[0:2])
+    return
+
+
 # The digest of a transaction's message whose head (SH_HEAD cells) is at `msg`: the note ciphertexts are hinted
 # after it.
 def sh_message_digest(msg):
@@ -272,6 +279,12 @@ def app_proof(out, dom_0, dom_1):
     hint_witness(pay, "sh_pay")
     va, na0, na1 = sh_spend(anchor[0], anchor[1])
     vb, nb0, nb1 = sh_spend(anchor[0], anchor[1])
+    # Through the vault: whether the transaction opens a private commitment, the wei that brings in, and the blind
+    # the commitment hides the message's digest under. A transaction that opens none brings nothing in.
+    op = StackBuf(4)
+    hint_witness(op, "sh_open")
+    assert op[0] * op[0] == op[0]
+    assert (1 + op[0]) * op[1] == 0
     # Each note made takes the rho the nullifiers and its index derive.
     ra = StackBuf(2)
     keccak_cells([na0, na1, nb0, nb1, 0, SH_TAG_RHO], ra)
@@ -282,7 +295,10 @@ def app_proof(out, dom_0, dom_1):
     # The values balance over the integers: spent against made and paid.
     vp = sh_value(pay[2])
     spent = HeapBuf(SH_VALUE_BITS)
-    sh_add(va, vb, spent, SH_VALUE_BITS)
+    both = HeapBuf(SH_VALUE_BITS)
+    sh_add(va, vb, both, SH_VALUE_BITS)
+    vd = sh_value(op[1])
+    sh_add(both, vd, spent, SH_VALUE_BITS)
     made = HeapBuf(SH_VALUE_BITS)
     sh_add(oa, ob, made, SH_VALUE_BITS)
     total = HeapBuf(SH_VALUE_BITS)
@@ -304,7 +320,11 @@ def app_proof(out, dom_0, dom_1):
     msg[GEN ** 11] = pay[1]
     msg[GEN ** 12] = pay[2]
     d0, d1 = sh_message_digest(msg)
-    sh_claim(dom_0, dom_1, d0, d1, out)
+    if op[0] == 1:
+        c0, c1 = as_commit(d0, d1, op[2], op[3])
+        sh_opened_claim(dom_0, dom_1, d0, d1, c0, c1, op[1], out)
+    else:
+        sh_claim(dom_0, dom_1, d0, d1, out)
     return
 
 
@@ -503,33 +523,50 @@ def app_leaf(out, led, dom_0, dom_1):
     sh_hash(cfg, out)
     data = HeapBuf(SH_CHUNKS * SH_CHUNK)
     f0, f1, chunks, word = sh_stream(data)
-    second = StackBuf(2)
-    hint_witness(second, "sh_second")
     mid = HeapBuf(AS_CELLS)
     nxt = HeapBuf(AS_CELLS)
-    e, o0, o1, v0, v1, paid = as_take(led, mid, f0, f1, second[0], second[1])
+    held = HeapBuf(AS_CELLS)
     res = HeapBuf(SH_CFG)
-    if e == GEN ** 2:
-        # A transaction's message: applied, and its claim named.
+    opens = hint_witness("sh_opens")
+    assert opens * opens == opens
+    if opens == 1:
+        # A private commitment posted through the vault and the transaction that opens it, its reveal, in one
+        # leaf: the commitment's wei is held, as a deposit's is, and goes into the transaction's balance.
+        c = StackBuf(2)
+        hint_witness(c, "sh_open_c")
+        o0, o1, v0, v1, paid = as_open(led, held, c[0], c[1])
+        assert v0 == 0
         assert chunks == GEN ** SH_MESSAGE_CHUNKS
         assert word == const(SH_MESSAGE_BYTES)
+        as_take_reveal(held, mid, f0, f1, c[0], c[1])
         sh_apply(cfg, res, data, mid, nxt)
         out[GEN ** 4] = 1
-        sh_claim(dom_0, dom_1, f0, f1, out * GEN ** 5)
+        sh_opened_claim(dom_0, dom_1, f0, f1, c[0], c[1], v1, out * GEN ** 5)
     else:
-        out[GEN ** 4] = 0
-        out[GEN ** 5] = 0
-        out[GEN ** 6] = 0
-        cb, cw, next2, room = sh_counts(cfg[GEN ** 2])
-        deposit = paid * as_zero(word + const(SH_DEPOSIT_BYTES)) * as_zero(v0) * room
-        if deposit == 1:
-            sh_deposit(cfg, res, data, v1, dom_0, dom_1, led[1], led[GEN], cb, next2)
-            as_keep(mid, nxt)
+        second = StackBuf(2)
+        hint_witness(second, "sh_second")
+        e, o0, o1, v0, v1, paid = as_take(led, mid, f0, f1, second[0], second[1])
+        if e == GEN ** 2:
+            # A transaction's message: applied, and its claim named.
+            assert chunks == GEN ** SH_MESSAGE_CHUNKS
+            assert word == const(SH_MESSAGE_BYTES)
+            sh_apply(cfg, res, data, mid, nxt)
+            out[GEN ** 4] = 1
+            sh_claim(dom_0, dom_1, f0, f1, out * GEN ** 5)
         else:
-            for k in unroll(0, SH_CFG):
-                res[GEN ** k] = cfg[GEN ** k]
-            # Wei that makes no note goes back to its account; with none, nothing is paid.
-            made = as_exit(mid, nxt, paid, o0, o1, v0, v1)
+            out[GEN ** 4] = 0
+            out[GEN ** 5] = 0
+            out[GEN ** 6] = 0
+            cb, cw, next2, room = sh_counts(cfg[GEN ** 2])
+            deposit = paid * as_zero(word + const(SH_DEPOSIT_BYTES)) * as_zero(v0) * room
+            if deposit == 1:
+                sh_deposit(cfg, res, data, v1, dom_0, dom_1, led[1], led[GEN], cb, next2)
+                as_keep(mid, nxt)
+            else:
+                for k in unroll(0, SH_CFG):
+                    res[GEN ** k] = cfg[GEN ** k]
+                # Wei that makes no note goes back to its account; with none, nothing is paid.
+                made = as_exit(mid, nxt, paid, o0, o1, v0, v1)
     sh_hash(res, out * GEN ** 2)
     # A message is one proof: no leaf ends partway through one.
     out[GEN ** 7] = 0

@@ -109,6 +109,8 @@ pub const TAG_RHO: u64 = u64::from_le_bytes(*b"shld/rho");
 pub const TAG_INNER: u64 = u64::from_le_bytes(*b"shld/inr");
 pub const TAG_DEPOSIT: u64 = u64::from_le_bytes(*b"shld/dep");
 pub const TAG_RESERVE: u64 = u64::from_le_bytes(*b"shld/rsv");
+/// The tag of the claim of a transaction that opens a private commitment posted through the vault.
+pub const TAG_OPENED: u64 = u64::from_le_bytes(*b"shld/opn");
 /// The bytes of a deposit's first stream: the inner commitment of the note it makes.
 pub const DEPOSIT_BYTES: usize = 32;
 
@@ -392,6 +394,19 @@ impl Published {
     pub fn claim(&self, domain: &Word) -> Word {
         hash_cells(&[domain, &coins::flat(&self.message()), &cell(TAG_CLAIM)])
     }
+
+    /// The claim of the same transaction posted through the vault under the commitment `c`, bringing `deposit` wei
+    /// into its balance: the hash of the domain, the message's digest, `c`, the deposit's cell and its own tag. Its
+    /// proof derives `c` from the digest and a blind its maker keeps; the tag keeps it from passing for a plain
+    /// transaction's, whose balance brings nothing in.
+    pub fn opened_claim(&self, domain: &Word, c: &Word, deposit: u128) -> Word {
+        hash_cells(&[domain, &coins::flat(&self.message()), c, &value_cell(deposit), &cell(TAG_OPENED)])
+    }
+
+    /// The commitment the transaction is posted through the vault under, hidden by `blind`.
+    pub fn private_commitment(&self, blind: &Word) -> Word {
+        aseity::private_commitment(&coins::flat(&self.message()), blind)
+    }
 }
 
 /// Why published data does not apply.
@@ -407,6 +422,8 @@ pub enum Refusal {
     Full,
     /// What it pays out cannot go into the outbox: the outbox is full, or the machine holds less.
     Exit,
+    /// The commitment it opens holds more wei than a note's value can.
+    Deposit,
 }
 
 /// What a message that is not witnessed did.
@@ -418,6 +435,21 @@ pub enum Taken {
     Refunded { exit: Option<u64> },
     /// It brought nothing, and changed nothing but the inbox.
     Passed,
+}
+
+/// A private commitment posted through the vault: the account that posted it, the wei it holds, and `c`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Commitment {
+    pub origin: Word,
+    pub value: Word,
+    pub c: Word,
+}
+
+impl Commitment {
+    /// The wei it holds as a note's value: none if it is too much for one, and then no transaction opens it.
+    pub fn deposit(&self) -> Option<u128> {
+        (self.value[..16] == [0; 16]).then(|| u128::from_be_bytes(self.value[16..].try_into().unwrap()))
+    }
 }
 
 /// The machine's state.
@@ -496,6 +528,11 @@ impl Ledger {
 
     /// Whether `published` would apply, and why not.
     pub fn check(&self, published: &Published) -> Result<(), Refusal> {
+        self.check_holding(published, &self.standard.held)
+    }
+
+    /// [`Ledger::check`], the machine holding `held` wei when the transaction pays out.
+    fn check_holding(&self, published: &Published, held: &Word) -> Result<(), Refusal> {
         if published.anchor[..16] == [0; 16] || !self.anchors.contains_key(&published.anchor) {
             return Err(Refusal::Anchor);
         }
@@ -515,7 +552,7 @@ impl Ledger {
         }
         if published.value != 0
             && (self.standard.outbox.exits() >= aseity::MAX_EXITS
-                || aseity::sub(&self.standard.held, &aseity::number(published.value)).is_none())
+                || aseity::sub(held, &aseity::number(published.value)).is_none())
         {
             return Err(Refusal::Exit);
         }
@@ -532,13 +569,33 @@ impl Ledger {
     pub fn apply_hinted(&mut self, published: &Published, hints: &mut Hints) -> Result<(), Refusal> {
         self.check(published)?;
         self.standard.take(&Entry::Witnessed, &coins::flat(&published.message()), &ZERO, hints);
+        self.publish(published, hints);
+        Ok(())
+    }
+
+    /// Consume a private commitment posted through the vault and the reveal that opens it, a transaction's message,
+    /// together: the commitment's wei is held, as a deposit's is, and the transaction applies. Changes nothing if the
+    /// transaction is refused or the wei is too much for a note; then the reveal is one no leaf consumes, and the
+    /// commitment is taken alone and refunded.
+    pub fn open(&mut self, commitment: &Commitment, published: &Published, hints: &mut Hints) -> Result<(), Refusal> {
+        let deposit = commitment.deposit().ok_or(Refusal::Deposit)?;
+        let held = aseity::add(&self.standard.held, &aseity::number(deposit));
+        self.check_holding(published, &held)?;
+        let queued = Entry::Queued { origin: commitment.origin, value: commitment.value };
+        self.standard.take(&queued, &coins::flat(b""), &coins::flat(&commitment.c), hints);
+        self.standard.take(&Entry::Reveal { c: commitment.c }, &coins::flat(&published.message()), &ZERO, hints);
+        self.publish(published, hints);
+        Ok(())
+    }
+
+    /// What a transaction that applies publishes: its nullifiers, its notes and what it pays out.
+    fn publish(&mut self, published: &Published, hints: &mut Hints) {
         for (i, nf) in published.nullifiers.iter().enumerate() {
             self.nullifiers.insert(nf, (self.count + 1 + i as u64) as u32);
         }
         self.make(published.commitments);
         let made = self.standard.exit(published.value != 0, &published.to, &aseity::number(published.value), hints);
         assert_eq!(made, published.value != 0, "a transaction that applies pays out what it says");
-        Ok(())
     }
 
     /// Consume a message that is not witnessed, queued from L1 or staged whole, on the machine of `domain`.
@@ -631,6 +688,8 @@ pub struct Transaction {
     pub to: Word,
     pub value: u128,
     pub sealed: Sealed,
+    /// The wei it brings in, posted through the vault under its private commitment: zero for one that is not.
+    pub deposit: u128,
 }
 
 /// Why a transaction cannot be made.
@@ -687,6 +746,7 @@ impl Transaction {
             to,
             value,
             sealed,
+            deposit: 0,
         }
     }
 
@@ -720,7 +780,7 @@ impl Transaction {
         }
         // Over the integers: no sum of three values below 2^128 comes near 2^256.
         let sum = |values: &[u128]| values.iter().fold(ZERO, |sum, v| aseity::add(&sum, &aseity::number(*v)));
-        let spent = sum(&[self.spends[0].note.value, self.spends[1].note.value]);
+        let spent = sum(&[self.spends[0].note.value, self.spends[1].note.value, self.deposit]);
         if spent != sum(&[self.outputs[0].value, self.outputs[1].value, self.value]) {
             return Err(Invalid::Unbalanced);
         }

@@ -119,10 +119,10 @@ impl Fed {
         Self { domain: *domain, fed: VecDeque::new(), taken: 0 }
     }
 
-    /// The next message fed, counted as taken.
+    /// The next message fed, counted as taken; a commitment the reveal after it opens is counted with that reveal.
     fn next(&mut self) -> Option<Posting> {
         let posting = self.fed.pop_front()?;
-        self.taken += 1;
+        self.taken += u64::from(!posting.opened);
         Some(posting)
     }
 }
@@ -197,13 +197,23 @@ pub struct Shielded;
 struct ShieldedProver {
     ledger: shielded::Ledger,
     run: Fed,
+    /// A commitment taken opened, which the reveal after it consumes with it.
+    opening: Option<shielded::Commitment>,
 }
 
 /// A shielded machine takes a message as the chain has it: a witnessed one is a transaction's, which it applies
 /// (the proof that settled it answered for it); anything else deposits the wei it brings, pays it back, or moves
 /// only the inbox.
-fn take_shielded(ledger: &mut shielded::Ledger, domain: &Word, posting: &Posting) {
-    if posting.is_witnessed() {
+fn take_shielded(ledger: &mut shielded::Ledger, domain: &Word, posting: &Posting, opening: &mut Option<shielded::Commitment>) {
+    if posting.opened {
+        if let (aseity::Entry::Queued { origin, value }, Ok(c)) = (posting.entry, <Word>::try_from(posting.second.as_slice())) {
+            *opening = Some(shielded::Commitment { origin, value, c });
+        }
+    } else if let aseity::Entry::Reveal { .. } = posting.entry {
+        if let (Some(commitment), Some(published)) = (opening.take(), shielded::Published::from_message(&posting.first)) {
+            let _ = ledger.open(&commitment, &published, &mut aseity::Hints::default());
+        }
+    } else if posting.is_witnessed() {
         if let Some(published) = shielded::Published::from_message(&posting.first) {
             let _ = ledger.apply(&published);
         }
@@ -228,7 +238,7 @@ fn shielded_message(domain: &Word, posting: &Posting) -> Result<(shieldedapp::Me
         return Err("a transaction whose proof this operator does not hold".to_string());
     }
     let proof = hub::ClaimProof { program: shieldedapp::app().id(), claim: published.claim(domain), proof: posting.second.clone() };
-    Ok((shieldedapp::Message::Witnessed(published), Some(shieldedapp::TxProof { domain: *domain, published, proof })))
+    Ok((shieldedapp::Message::Witnessed(published), Some(shieldedapp::TxProof { domain: *domain, published, proof, opens: None })))
 }
 
 impl ProverKind for Shielded {
@@ -236,7 +246,7 @@ impl ProverKind for Shielded {
         "shielded"
     }
     fn engine(&self, domain: &Word) -> Box<dyn Prove> {
-        Box::new(ShieldedProver { ledger: shielded::Ledger::default(), run: Fed::new(domain) })
+        Box::new(ShieldedProver { ledger: shielded::Ledger::default(), run: Fed::new(domain), opening: None })
     }
     /// A transaction's proof is checked natively: it is the witness of its message, which no one reading the chain
     /// sees, so the operator answers for it.
@@ -270,12 +280,17 @@ impl Prove for ShieldedProver {
     fn run_to(&mut self, end: u64) -> bool {
         while self.run.taken < end {
             let Some(posting) = self.run.next() else { return false };
-            take_shielded(&mut self.ledger, &self.run.domain, &posting);
+            take_shielded(&mut self.ledger, &self.run.domain, &posting, &mut self.opening);
         }
         true
     }
     fn prove_leaf(&mut self, domain: &Word, plan: &Plan, report: &mut Report) -> Option<Result<(NodeProof, u64), String>> {
         let posting = self.run.next()?;
+        if posting.opened || matches!(posting.entry, aseity::Entry::Reveal { .. }) {
+            // Its poster proves it, and the node it brought is kept: this prover only follows it.
+            take_shielded(&mut self.ledger, domain, &posting, &mut self.opening);
+            return Some(Err("a private message through the vault is proven by its poster".to_string()));
+        }
         let proven = (|| -> Result<NodeProof, String> {
             let (consumed, tx) = shielded_message(domain, &posting)?;
             let at = std::time::Instant::now();

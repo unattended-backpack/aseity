@@ -447,7 +447,7 @@ impl Kind for Shielded {
         self.genesis
     }
     fn start(&self, domain: &Word) -> Box<dyn Follow> {
-        Box::new(ShieldedMachine { ledger: shielded::Ledger::default(), domain: *domain, transactions: 0 })
+        Box::new(ShieldedMachine { ledger: shielded::Ledger::default(), domain: *domain, transactions: 0, opening: None })
     }
     /// A transaction's second stream is its proof, which no reader of the chain holds: only its length is shown.
     fn message(&self, taken: &Taken, _detail: &Value) -> Value {
@@ -459,6 +459,8 @@ struct ShieldedMachine {
     ledger: shielded::Ledger,
     domain: Word,
     transactions: u64,
+    /// A private commitment taken opened, which the reveal after it consumes with it: the inbox it left, past it.
+    opening: Option<(shielded::Commitment, Word)>,
 }
 
 impl Follow for ShieldedMachine {
@@ -466,8 +468,35 @@ impl Follow for ShieldedMachine {
     /// back, or changes nothing but the inbox. A witnessed message that does not apply is consumed by no leaf: a
     /// run read from the chain never holds one, and a projection does not take one in.
     fn push(&mut self, taken: &Taken) -> Pushed {
+        // A commitment the reveal after it opens waits for it: the two are consumed together, in one leaf.
+        if taken.opened {
+            let aseity::Entry::Queued { origin, value } = taken.entry else {
+                return Pushed::Refused(format!("message {} is opened and was not posted through the vault", taken.id()));
+            };
+            let Ok(c) = <Word>::try_from(taken.second.as_slice()) else {
+                return Pushed::Refused(format!("message {} is opened and holds no commitment", taken.id()));
+            };
+            let accumulator = aseity::h(&self.ledger.inbox(), &taken.commitment);
+            self.opening = Some((shielded::Commitment { origin, value, c }, accumulator));
+            return Pushed::Took(Took {
+                steps: 0,
+                after: self.ledger.config(),
+                accumulator,
+                view: json!({ "first_len": 0, "second_len": 32, "outcome": { "did": "opened by the reveal after it" } }),
+                detail: Value::Null,
+                alarm: None,
+            });
+        }
         let ledger = &mut self.ledger;
-        let (published, outcome) = if taken.source == Source::Witnessed {
+        let (published, outcome) = if taken.source == Source::Reveal {
+            let opened = self.opening.take();
+            match (opened, shielded::Published::from_message(&taken.first)) {
+                (Some((commitment, _)), Some(p)) if ledger.open(&commitment, &p, &mut aseity::Hints::default()).is_ok() => {
+                    (Some(p), None)
+                }
+                _ => return Pushed::Refused(format!("message {} reveals a transaction no leaf consumes", taken.id())),
+            }
+        } else if taken.source == Source::Witnessed {
             match shielded::Published::from_message(&taken.first).map(|p| ledger.apply(&p).map(|()| p)) {
                 Some(Ok(published)) => (Some(published), None),
                 _ => return Pushed::Refused(format!("message {} is a witnessed message no leaf consumes", taken.id())),
@@ -510,8 +539,12 @@ impl Follow for ShieldedMachine {
     }
 
     fn consumes(&self, taken: &Taken) -> bool {
-        taken.source != Source::Witnessed
-            || shielded::Published::from_message(&taken.first).is_some_and(|p| self.ledger.check(&p).is_ok())
+        match taken.source {
+            Source::Witnessed => shielded::Published::from_message(&taken.first).is_some_and(|p| self.ledger.check(&p).is_ok()),
+            // A reveal is checked against the commitment it opens when the two are taken.
+            Source::Reveal => shielded::Published::from_message(&taken.first).is_some(),
+            _ => true,
+        }
     }
 
     fn configuration(&self) -> Word {

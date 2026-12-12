@@ -165,7 +165,7 @@ fn ciphertext_cells(sealed: &shielded::Sealed) -> Vec<F128> {
 }
 
 /// The transaction's proof's hint streams, in the order its claim mode pops them.
-pub fn proof_streams(tx: &Transaction) -> Streams {
+pub fn proof_streams(tx: &Transaction, blind: Option<Word>) -> Streams {
     let mut h = Hints::default();
     h.push("sh_anchor", word_cells(&tx.anchor).to_vec());
     let [t0, t1] = word_cells(&tx.to);
@@ -183,6 +183,8 @@ pub fn proof_streams(tx: &Transaction) -> Streams {
         let [c0, c1] = word_cells(&note.rcm);
         h.push("sh_out", vec![o0, o1, value(note.value), c0, c1]);
     }
+    let [b0, b1] = word_cells(&blind.unwrap_or_default());
+    h.push("sh_open", vec![number(blind.is_some() as u64), value(tx.deposit), b0, b1]);
     h.push("sh_ct", ciphertext_cells(&tx.sealed));
     h.0
 }
@@ -193,12 +195,22 @@ pub struct TxProof {
     pub domain: Word,
     pub published: Published,
     pub proof: ClaimProof,
+    /// The private commitment it opens, posted through the vault, and the wei that brings in.
+    pub opens: Option<(Word, u128)>,
 }
 
 impl TxProof {
     /// Whether the proof makes the claim of what was published on this machine, verified natively.
     pub fn verify(&self) -> bool {
-        self.proof.claim == self.published.claim(&self.domain) && self.proof.verify(app())
+        self.proof.claim == self.claim() && self.proof.verify(app())
+    }
+
+    /// The claim it makes: a plain transaction's, or one that opens a commitment.
+    pub fn claim(&self) -> Word {
+        match self.opens {
+            Some((c, deposit)) => self.published.opened_claim(&self.domain, &c, deposit),
+            None => self.published.claim(&self.domain),
+        }
     }
 
     /// The witnessed message the transaction travels as: its first stream. Its witness is [`Self::proof`]'s bytes.
@@ -214,11 +226,30 @@ pub fn prove_transaction(
     domain: &Word,
     rng: &mut impl rand::CryptoRng,
 ) -> Result<TxProof, shielded::Invalid> {
+    if tx.deposit != 0 {
+        return Err(shielded::Invalid::Unbalanced);
+    }
     tx.check()?;
     let published = tx.published();
     let proof =
-        prove_claim(domain, &published.claim(domain), proof_streams(tx), rng).expect("a valid transaction proves");
-    Ok(TxProof { domain: *domain, published, proof })
+        prove_claim(domain, &published.claim(domain), proof_streams(tx, None), rng).expect("a valid transaction proves");
+    Ok(TxProof { domain: *domain, published, proof, opens: None })
+}
+
+/// Prove `tx`, posted through the vault under the private commitment its message's digest and `blind` make, which
+/// brings in `tx.deposit` wei: what the poster brings with its reveal. The commitment is [`TxProof::opens`]'s.
+pub fn prove_opened(
+    tx: &Transaction,
+    domain: &Word,
+    blind: &Word,
+    rng: &mut impl rand::CryptoRng,
+) -> Result<TxProof, shielded::Invalid> {
+    tx.check()?;
+    let published = tx.published();
+    let c = published.private_commitment(blind);
+    let claim = published.opened_claim(domain, &c, tx.deposit);
+    let proof = prove_claim(domain, &claim, proof_streams(tx, Some(*blind)), rng).expect("a valid transaction proves");
+    Ok(TxProof { domain: *domain, published, proof, opens: Some((c, tx.deposit)) })
 }
 
 /// The zero-knowledge proof of the app's claim mode told `streams`, claiming `claim`; the prover's refusal if the
@@ -247,6 +278,9 @@ pub enum Message {
     Whole { first: Vec<u8>, second: Vec<u8> },
     /// A message posted through the machine's vault from `origin`, bringing `value` wei.
     Queued { first: Vec<u8>, second: Vec<u8>, origin: Word, value: Word },
+    /// A private commitment posted through the vault and the reveal that opens it, a transaction's message: the two
+    /// are consumed together.
+    Opened { commitment: shielded::Commitment, published: Published },
 }
 
 impl Message {
@@ -256,6 +290,7 @@ impl Message {
             Message::Witnessed(_) => Entry::Witnessed,
             Message::Whole { .. } => Entry::Whole,
             Message::Queued { origin, value, .. } => Entry::Queued { origin: *origin, value: *value },
+            Message::Opened { commitment, .. } => Entry::Reveal { c: commitment.c },
         }
     }
 
@@ -263,6 +298,8 @@ impl Message {
     pub fn commitment(&self) -> Word {
         match self {
             Message::Witnessed(published) => published.commitment(),
+            // The reveal's: the last the inbox takes of the two.
+            Message::Opened { published, .. } => self.entry().commitment(&coins::flat(&published.message()), &[0; 32]),
             Message::Whole { first, second } | Message::Queued { first, second, .. } => {
                 self.entry().commitment(&coins::flat(first), &coins::flat(second))
             }
@@ -276,6 +313,11 @@ impl Message {
             Message::Witnessed(published) => {
                 ledger.apply(published)?;
                 Ok(Some(published.claim(domain)))
+            }
+            Message::Opened { commitment, published } => {
+                ledger.open(commitment, published, &mut aseity::Hints::default())?;
+                let deposit = commitment.deposit().ok_or(Refusal::Deposit)?;
+                Ok(Some(published.opened_claim(domain, &commitment.c, deposit)))
             }
             Message::Whole { first, second } | Message::Queued { first, second, .. } => {
                 ledger.take(domain, self.entry(), first, second);
@@ -316,6 +358,7 @@ pub fn leaf_streams(ledger: &Ledger, message: &Message) -> Streams {
     h.push("as_ledger", ledger.standard.cells().into_iter().map(|e| F128::new(e.c0, e.c1)).collect());
     let mut standard = ledger.standard.clone();
     let mut told = aseity::Hints::default();
+    h.push("sh_opens", vec![number(matches!(message, Message::Opened { .. }) as u64)]);
     match message {
         Message::Whole { first, second } | Message::Queued { first, second, .. } => {
             h.stream(first);
@@ -329,13 +372,33 @@ pub fn leaf_streams(ledger: &Ledger, message: &Message) -> Streams {
                 standard.exit(taken.paid, &taken.origin, &taken.value, &mut told);
             }
         }
+        Message::Opened { commitment, published } => {
+            let bytes = published.message();
+            h.stream(&bytes);
+            h.push("sh_open_c", word_cells(&commitment.c).to_vec());
+            let queued = Entry::Queued { origin: commitment.origin, value: commitment.value };
+            standard.take(&queued, &coins::flat(b""), &coins::flat(&commitment.c), &mut told);
+            standard.take(&Entry::Reveal { c: commitment.c }, &coins::flat(&bytes), &[0; 32], &mut told);
+            apply_hints(ledger, published, &mut h);
+            standard.exit(published.value != 0, &published.to, &aseity::number(published.value), &mut told);
+        }
         Message::Witnessed(published) => {
             let bytes = published.message();
             h.stream(&bytes);
             h.push("sh_second", vec![F128::ZERO, F128::ZERO]);
             standard.take(&Entry::Witnessed, &coins::flat(&bytes), &[0; 32], &mut told);
-            // Where they cannot be had (an anchor never a root, a spent nullifier), what is told is the nearest, and
-            // the leaf's assertion is what refuses.
+            apply_hints(ledger, published, &mut h);
+            standard.exit(published.value != 0, &published.to, &aseity::number(published.value), &mut told);
+        }
+    }
+    h.merge(told);
+    h.0
+}
+
+/// What the leaf is told to apply a transaction's `published` data against `ledger`: where they cannot be had (an
+/// anchor never a root, a spent nullifier), the nearest, and the leaf's assertion is what refuses.
+fn apply_hints(ledger: &Ledger, published: &Published, h: &mut Hints) {
+    {
             let [first, _] = word_cells(&published.anchor);
             h.push("sh_anchor_inv", vec![if first == F128::ZERO { F128::ZERO } else { first.inv() }]);
             let at = ledger.anchors.get(&published.anchor).copied().unwrap_or(0);
@@ -369,11 +432,7 @@ pub fn leaf_streams(ledger: &Ledger, message: &Message) -> Streams {
                 commitments.set(slot, *cm);
             }
             h.push("sh_hist_append", path_cells(&ledger.history.path((ledger.count / 2 + 1) as u32)));
-            standard.exit(published.value != 0, &published.to, &aseity::number(published.value), &mut told);
-        }
     }
-    h.merge(told);
-    h.0
 }
 
 /// A proven leaf: the message it consumes and its plain proof.

@@ -100,7 +100,7 @@ fn decode(line: &str) -> Entry {
         let published = Published::from_message(&unhex(f[4])).expect("a transaction's message");
         let claim = published.claim(&domain());
         let proof = hub::ClaimProof { program: app().id(), claim, proof: unhex(f[6]) };
-        (Message::Witnessed(published), Some(claim), Some(TxProof { domain: domain(), published, proof }))
+        (Message::Witnessed(published), Some(claim), Some(TxProof { domain: domain(), published, proof, opens: None }))
     } else if f[0] == "queued" {
         let (first, second, origin, value) = (stream(f[4]), stream(f[5]), word(f[7]), word(f[8]));
         (Message::Queued { first, second, origin, value }, None, None)
@@ -370,6 +370,9 @@ fn show_chain() {
             }
             (Message::Queued { value, .. }, Ok(())) => {
                 println!("{i:>3}  deposit of {} wei  verified in {elapsed:.0} ms", replica_wei(value))
+            }
+            (Message::Opened { commitment, .. }, Ok(())) => {
+                println!("{i:>3}  opened: a transaction through the vault, {} wei in  verified in {elapsed:.0} ms", replica_wei(&commitment.value))
             }
             (_, Err(e)) => println!("{i:>3}  REFUSED: {e}"),
         }
