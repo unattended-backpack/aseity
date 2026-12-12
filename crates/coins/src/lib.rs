@@ -58,12 +58,13 @@
 //! nothing done. A replayer needs no signature, since every witnessed message consumed was signed.
 
 use aseity::{Entry, Hints};
-use lean_sphincs::{LeanSphincsPublicKey, LeanSphincsSignature, SIG_SIZE, SecretKey};
+use lean_sphincs::{LeanSphincsPublicKey, LeanSphincsSignature, MESSAGE_LEN, Message, PUB_KEY_SIZE, SIG_SIZE, SecretKey};
 use std::collections::BTreeMap;
 
 /// A Keccak-256 hash.
 pub type Word = [u8; 32];
-/// A leanSPHINCS public key: `PK.seed | PK.root`.
+/// A key's id: the hash of a leanSPHINCS public key ([`key_id`]). A coin is owned by an id, and a transfer's signature
+/// carries the key whose id it is.
 pub type Key = [u8; 32];
 /// A coin's id.
 pub type Id = [u8; 32];
@@ -83,10 +84,16 @@ pub const BODY_BYTES: usize = 176;
 pub const KIND_DEPOSIT: u64 = 0;
 pub const KIND_TRANSFER: u64 = 1;
 pub const KIND_WITHDRAW: u64 = 2;
-/// The bytes of a transfer's second stream: upstream's signature, each of its three counters widened from four
-/// bytes to a cell.
-pub const SIGNATURE_BYTES: usize = SIG_SIZE + 3 * COUNTER_PAD;
-const COUNTER_PAD: usize = 12;
+/// The 18-byte values of a transfer's second stream: the key's two, then the signature's, all but its counters.
+pub const SIGNATURE_VALUES: usize = 2 + (SIG_SIZE - LAYERS * COUNTER_LEN) / N;
+/// Where the second stream's tail bytes start: after a head cell per value.
+pub const SIGNATURE_TAILS: usize = 16 * SIGNATURE_VALUES;
+/// The bytes of a transfer's second stream ([`pad`]): each value's first 16 bytes as a cell, then the tail bytes, the
+/// layers' counters and each value's last two bytes, zeros to the end of a cell.
+pub const SIGNATURE_BYTES: usize = SIGNATURE_TAILS + (LAYERS * COUNTER_LEN + 2 * SIGNATURE_VALUES).next_multiple_of(16);
+use lean_sphincs::internals::{COUNTER_LEN, LAYERS, N};
+const _: () = assert!(N == 18 && PUB_KEY_SIZE == 2 * N && (SIG_SIZE - LAYERS * COUNTER_LEN).is_multiple_of(N));
+const _: () = assert!(SIGNATURE_VALUES == 315 && SIGNATURE_BYTES == 5696 && SIGNATURE_BYTES <= MAX_BYTES);
 /// The leaf of a spent coin: the cell 1, then a zero cell. No coin's hash is it.
 pub const SPENT: Word = {
     let mut out = [0u8; 32];
@@ -328,9 +335,10 @@ impl Transfer {
         [out_id(&digest, 0), out_id(&digest, 1)]
     }
 
-    /// The second stream: the signature of the key whose secret this is.
+    /// The second stream: the key whose secret this is, and its signature.
     pub fn sign(&self, domain: &Word, secret: &SecretKey) -> Vec<u8> {
-        pad(&lean_sphincs::sign(secret, &self.digest(domain)))
+        let key = lean_sphincs::key_gen(secret);
+        pad(&key, &lean_sphincs::sign(secret, &message(&self.digest(domain))))
     }
 }
 
@@ -351,65 +359,98 @@ pub fn digest(domain: &Word, body: &[u8]) -> [u8; 32] {
     keccak256::hash(&data)
 }
 
-/// The public key of a secret.
+/// The id of the key of a secret.
 pub fn public_key(secret: &SecretKey) -> Key {
-    lean_sphincs::key_gen(secret).to_bytes()
+    key_id(&lean_sphincs::key_gen(secret))
 }
 
-/// Where the layers' counters are in upstream's serialization: after the randomizer and the FORS openings, each
-/// layer's counter leads it.
-fn counter_offsets() -> [usize; 3] {
-    use lean_sphincs::internals::{COUNTER_LEN, FORS_OPENING_SIZE, FORS_TREES, LAYER_HEIGHTS, N, V};
-    let mut at = N + FORS_TREES * FORS_OPENING_SIZE;
-    LAYER_HEIGHTS.map(|height| {
-        let here = at;
-        at += COUNTER_LEN + V * N + height * N;
-        here
-    })
+/// A key's id: the hash of its two values, each as a slot holds it, its 18 bytes then 14 zeros.
+pub fn key_id(key: &LeanSphincsPublicKey) -> Key {
+    let bytes = key.to_bytes();
+    let mut slots = [0u8; 64];
+    slots[..N].copy_from_slice(&bytes[..N]);
+    slots[32..32 + N].copy_from_slice(&bytes[N..]);
+    keccak256::hash(&slots)
 }
 
-/// A signature as a transfer's second stream: upstream's bytes, with twelve zero bytes after each counter, so
-/// that every value is a cell.
-pub fn pad(signature: &LeanSphincsSignature) -> Vec<u8> {
-    let bytes = signature.to_bytes();
-    let mut out = Vec::with_capacity(SIGNATURE_BYTES);
-    let mut from = 0;
-    for at in counter_offsets() {
-        out.extend_from_slice(&bytes[from..at + 4]);
-        out.extend_from_slice(&[0; COUNTER_PAD]);
-        from = at + 4;
-    }
-    out.extend_from_slice(&bytes[from..]);
+/// What the key signs for a transfer's digest: the digest, then four zero bytes.
+pub fn message(digest: &[u8; 32]) -> Message {
+    let mut out = [0u8; MESSAGE_LEN];
+    out[..32].copy_from_slice(digest);
     out
 }
 
-/// A second stream of the signature's length as upstream's bytes, and whether the bytes after its counters are
-/// zero. A signature whose are not is no signature.
-pub fn unpad(stream: &[u8]) -> ([u8; SIG_SIZE], bool) {
-    assert_eq!(stream.len(), SIGNATURE_BYTES);
-    let mut out = [0u8; SIG_SIZE];
-    let (mut from, mut to, mut clean) = (0, 0, true);
-    for (k, at) in counter_offsets().into_iter().enumerate() {
-        let len = at + 4 - to;
-        out[to..to + len].copy_from_slice(&stream[from..from + len]);
-        clean &= stream[from + len..from + len + COUNTER_PAD].iter().all(|&b| b == 0);
-        from += len + COUNTER_PAD;
-        to += len;
-        debug_assert_eq!(from, to + (k + 1) * COUNTER_PAD);
+/// A key and its signature as a transfer's second stream. The values, the key's two and then the signature's in
+/// upstream's order without its counters, each give their first 16 bytes as a cell; the tail bytes follow, each
+/// layer's counter as upstream serializes it, then each value's last two bytes, then zeros. So every value is a
+/// cell and two bytes the leaf reads into a slot, and nothing needs a byte moved within a cell.
+pub fn pad(key: &LeanSphincsPublicKey, signature: &LeanSphincsSignature) -> Vec<u8> {
+    let (mut values, mut counters) = (key.to_bytes().as_chunks::<N>().0.to_vec(), Vec::new());
+    let bytes = signature.to_bytes();
+    for (k, part) in signature_parts().into_iter().enumerate() {
+        if k % 2 == 1 {
+            counters.extend_from_slice(&bytes[part]);
+        } else {
+            values.extend(bytes[part].as_chunks::<N>().0);
+        }
     }
-    out[to..].copy_from_slice(&stream[from..]);
-    (out, clean)
+    let mut out = Vec::with_capacity(SIGNATURE_BYTES);
+    values.iter().for_each(|value| out.extend_from_slice(&value[..16]));
+    out.extend_from_slice(&counters);
+    values.iter().for_each(|value| out.extend_from_slice(&value[16..]));
+    out.resize(SIGNATURE_BYTES, 0);
+    out
 }
 
-/// Whether a second stream of the signature's length is `owner`'s signature of `digest`.
+/// Upstream's signature bytes in turn: values, a counter, values, a counter, values, a counter, values.
+fn signature_parts() -> Vec<core::ops::Range<usize>> {
+    use lean_sphincs::internals::{FORS_OPENING_SIZE, FORS_TREES, LAYER_HEIGHTS, V};
+    let mut at = N + FORS_TREES * FORS_OPENING_SIZE;
+    let mut parts = vec![0..at];
+    for height in LAYER_HEIGHTS {
+        parts.push(at..at + COUNTER_LEN);
+        parts.push(at + COUNTER_LEN..at + COUNTER_LEN + (V + height) * N);
+        at += COUNTER_LEN + (V + height) * N;
+    }
+    debug_assert_eq!(at, SIG_SIZE);
+    parts
+}
+
+/// A second stream of the signature's length as the key and signature it holds, and whether the bytes after its
+/// tail bytes are zero. A stream whose are not holds no signature.
+pub fn unpad(stream: &[u8]) -> (LeanSphincsPublicKey, LeanSphincsSignature, bool) {
+    assert_eq!(stream.len(), SIGNATURE_BYTES);
+    let counters = &stream[SIGNATURE_TAILS..SIGNATURE_TAILS + LAYERS * COUNTER_LEN];
+    let tails = &stream[SIGNATURE_TAILS + LAYERS * COUNTER_LEN..];
+    let value = |j: usize| -> [u8; N] {
+        let mut out = [0u8; N];
+        out[..16].copy_from_slice(&stream[16 * j..16 * j + 16]);
+        out[16..].copy_from_slice(&tails[2 * j..2 * j + 2]);
+        out
+    };
+    let mut key = [0u8; PUB_KEY_SIZE];
+    key[..N].copy_from_slice(&value(0));
+    key[N..].copy_from_slice(&value(1));
+    let (mut bytes, mut j) = (Vec::with_capacity(SIG_SIZE), 2);
+    for (k, part) in signature_parts().into_iter().enumerate() {
+        if k % 2 == 1 {
+            bytes.extend_from_slice(&counters[COUNTER_LEN * (k / 2)..][..COUNTER_LEN]);
+        } else {
+            for _ in 0..part.len() / N {
+                bytes.extend_from_slice(&value(j));
+                j += 1;
+            }
+        }
+    }
+    let clean = tails[2 * SIGNATURE_VALUES..].iter().all(|&b| b == 0);
+    let signature = LeanSphincsSignature::from_bytes(&bytes.try_into().unwrap());
+    (LeanSphincsPublicKey::from_bytes(&key), signature, clean)
+}
+
+/// Whether a second stream of the signature's length holds a key whose id is `owner` and its signature of `digest`.
 pub fn signed(owner: &Key, digest: &[u8; 32], stream: &[u8]) -> bool {
-    let (bytes, clean) = unpad(stream);
-    clean
-        && lean_sphincs::verify(
-            &LeanSphincsPublicKey::from_bytes(owner),
-            digest,
-            &LeanSphincsSignature::from_bytes(&bytes),
-        )
+    let (key, signature, clean) = unpad(stream);
+    clean && key_id(&key) == *owner && lean_sphincs::verify(&key, &message(digest), &signature)
 }
 
 /// The machine.
@@ -661,15 +702,19 @@ mod tests {
         let stream = transfer.sign(&DOMAIN, &secret);
         assert_eq!(stream.len(), SIGNATURE_BYTES);
         assert_eq!(SIGNATURE_BYTES % 16, 0);
-        let (bytes, clean) = unpad(&stream);
-        assert!(clean);
-        assert_eq!(pad(&LeanSphincsSignature::from_bytes(&bytes)), stream);
+        let (public, signature, clean) = unpad(&stream);
+        assert!(clean && key_id(&public) == key);
+        assert_eq!(pad(&public, &signature), stream);
         assert!(signed(&key, &transfer.digest(&DOMAIN), &stream));
-        // Another machine's domain, and a byte after a counter.
+        // Another machine's domain, another key's id, a byte past the tail bytes and a byte of a value's tail.
         assert!(!signed(&key, &transfer.digest(&[4u8; 32]), &stream));
+        assert!(!signed(&public_key(&[8u8; 32]), &transfer.digest(&DOMAIN), &stream));
         let mut dirty = stream.clone();
-        dirty[counter_offsets()[0] + 4] = 1;
+        dirty[SIGNATURE_BYTES - 1] = 1;
         assert!(!signed(&key, &transfer.digest(&DOMAIN), &dirty));
+        let mut tail = stream.clone();
+        tail[SIGNATURE_TAILS + 12 + 2 * 5] ^= 1;
+        assert!(!signed(&key, &transfer.digest(&DOMAIN), &tail));
     }
 
     #[test]

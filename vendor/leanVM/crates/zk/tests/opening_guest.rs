@@ -26,23 +26,23 @@ const MAIN: &str = r#"    stream = HeapBuf(M2_STREAM)
     hint_witness(stream[0:M2_STREAM], "stream")
     hint_witness(pts[0:M2_POINTS], "points")
     sp = StackBuf(KECCAK_STATE)
-    keccak([0, 0], [0, 0], sp, tail=[DS_SEED, 0, 0, 0], len=68)
+    keccak([0, 0], [0, 0], sp[0:2], tail=[DS_SEED, 0, 0, 0], len=68)
     cursor = stream
     # The commitment: its root, then the OOD sample after its grind.
     rate = StackBuf(8)
     root0, cursor = fs_next(rate, 0, cursor)
     root1, cursor = fs_next(rate, 1, cursor)
     sp, z0, cursor = fs_grind_squeeze(sp, rate, 2, cursor, tabs, OOD_GRIND_BITS)
-    f0, f1, f2, f3, f4 = squeeze_point_from(sp[0], sp[1], sp[2], sp[3], sp[4], z0, ood_z, M2_LOG_N)
+    f0 = squeeze_point_from(fs_ptr(sp), z0, ood_z, M2_LOG_N)
     # The OOD value, the four claims' values and the 64 slices; the map's challenges after their grind.
-    first, pw, f0, f1, f2, f3, f4, cursor = opening_message(f0, f1, f2, f3, f4, cursor, msg, 69, 1)
+    first, pw, f0, cursor = opening_message(f0, cursor, msg, 69, 1)
     grind_check(pw, tabs, BATCH_GRIND_BITS)
-    f0, f1, f2, f3, f4 = squeeze_point_from(f0, f1, f2, f3, f4, first, mapc, 16)
+    f0 = squeeze_point_from(f0, first, mapc, 16)
     # The key region's value; after a grind, zeta and gamma; the mask's sum; after a grind, lambda.
-    first, pw, f0, f1, f2, f3, f4, cursor = opening_message(f0, f1, f2, f3, f4, cursor, kv, 1, 1)
+    first, pw, f0, cursor = opening_message(f0, cursor, kv, 1, 1)
     grind_check(pw, tabs, BATCH_GRIND_BITS)
-    f0, f1, f2, f3, f4 = squeeze_point_from(f0, f1, f2, f3, f4, first, zg, M2_ZG)
-    lam, pw, f0, f1, f2, f3, f4, cursor = opening_message(f0, f1, f2, f3, f4, cursor, sb, 1, 1)
+    f0 = squeeze_point_from(f0, first, zg, M2_ZG)
+    lam, pw, f0, cursor = opening_message(f0, cursor, sb, 1, 1)
     grind_check(pw, tabs, BATCH_GRIND_BITS)
     l2 = lam * lam
     l3 = l2 * lam
@@ -53,7 +53,7 @@ const MAIN: &str = r#"    stream = HeapBuf(M2_STREAM)
     ring_t = ring_switch_target(msg * GEN ** 5, mapc)
     target = ring_t + lam * msg[GEN ** 1] + l2 * msg[GEN ** 2] + l3 * msg[GEN ** 3] + l4 * msg[GEN ** 4]
     target = target + l5 * msg[GEN ** 0] + l6 * kv[GEN ** 0] + l7 * sb[GEN ** 0]
-    claim, point, point1, glued, yr = open_stacked(M2_MIDX, GEN ** M2_RATE_SEL, f0, f1, f2, f3, f4, target, root0, root1, GEN ** M2_PLACED, cursor, tabs, g_squares)
+    claim, point, point1, glued, yr = open_stacked(M2_MIDX, GEN ** M2_RATE_SEL, f0, target, root0, root1, GEN ** M2_PLACED, cursor, tabs, g_squares)
     # The terminal weight, claim by claim in the batch's order.
     w = zk_eq_above(point, point1, M2_RING_IDX, M2_RV, M2_LOG_N) * zk_ring_weight(pts * GEN ** M2_RING_AT, point, mapc, M2_RV)
     w = w + lam * zk_eq_above(point, point1, M2_IDX0, M2_V0, M2_LOG_N) * zk_eq(pts, point, M2_V0)

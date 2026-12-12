@@ -16,4 +16,4 @@ ureq = { version = "3", default-features = false, features = ["rustls-no-provide
 
 # The wallet's test on a local chain signs with leanSPHINCS, as the extension does.
 [dev-dependencies]
-lean_sphincs = { package = "lean_sphincs_143", path = "../../../vendor/lean_sphincs_143" }
+lean_sphincs = { path = "../../../vendor/leanVM/crates/lean_sphincs" }

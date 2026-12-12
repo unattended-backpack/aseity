@@ -402,7 +402,6 @@ dependencies = [
  "aseity",
  "keccak256",
  "lean_sphincs",
- "lean_sphincs_143",
  "serde_json",
 ]
 
@@ -1594,13 +1593,6 @@ dependencies = [
 
 [[package]]
 name = "lean_sphincs"
-version = "0.1.0"
-dependencies = [
- "keccak256",
-]
-
-[[package]]
-name = "lean_sphincs_143"
 version = "0.1.0"
 dependencies = [
  "keccak256",
@@ -3546,6 +3538,7 @@ dependencies = [
 name = "tree"
 version = "0.0.0"
 dependencies = [
+ "aggregation",
  "fiat_shamir_prover",
  "isa",
  "keccak256",

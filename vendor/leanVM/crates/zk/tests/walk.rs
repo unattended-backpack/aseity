@@ -119,6 +119,15 @@ fn the_recorded_walk_is_satisfied_by_zero_keys() {
     let broken = (0..a.len()).filter(|&x| a[x] * b[x] != c[x]).count();
     assert_eq!(broken, 0, "rows the honest keys break");
 
+    // The claims the opening checks: a hidden scalar no row reads is still bound if one of them moves with it.
+    let opened_values: Vec<zk::record::Value> = walk
+        .body
+        .claims
+        .iter()
+        .filter(|c| walk.layout.placements[c.column].is_some())
+        .map(|c| c.value)
+        .collect();
+
     // The claims it leaves, at the zero keys, finish the real opening.
     let value = |v: zk::record::Value| match v {
         zk::record::Value::Public(e) => e,
@@ -149,14 +158,21 @@ fn the_recorded_walk_is_satisfied_by_zero_keys() {
     assert_eq!(finish(&mut t, &opened, value(target), coefficients), Ok(()));
     assert_eq!(t.finish().map(drop), Ok(()));
 
-    // Every key is constrained: a nonzero one breaks a row. An unconstrained hidden scalar would be the prover's to
+    // Every key is constrained: a nonzero one breaks a row, or moves a claim the opening checks (a committed column
+    // no constraint reads, as the KECCAK table's `fill1`). An unconstrained hidden scalar would be the prover's to
     // choose.
+    let at = |evaluation: &zk::record::Evaluation, v: zk::record::Value| match v {
+        zk::record::Value::Public(e) => e,
+        zk::record::Value::Hidden(n) => evaluation.node(n),
+    };
     let n = record.n_keys();
     for k in 0..n {
         let mut keys = zero.clone();
         keys[k] = E::new(0x5eed, 1);
-        let evaluation = record.evaluate(&keys);
-        let [a, b, c] = record.sides(&evaluation);
-        assert!((0..a.len()).any(|x| a[x] * b[x] != c[x]), "key {k} breaks no row");
+        let moved = record.evaluate(&keys);
+        let [a, b, c] = record.sides(&moved);
+        let breaks_a_row = (0..a.len()).any(|x| a[x] * b[x] != c[x]);
+        let moves_an_opened_claim = opened_values.iter().any(|&v| at(&moved, v) != at(&evaluation, v));
+        assert!(breaks_a_row || moves_an_opened_claim, "key {k} breaks no row and moves no opened claim");
     }
 }

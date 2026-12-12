@@ -9,7 +9,6 @@
 !vendor/leanVM/LICENSE-MIT
 !vendor/leanVM/LICENSE-APACHE
 !vendor/leanVM/crates/keccak256
-!vendor/lean_sphincs_143
+!vendor/leanVM/crates/lean_sphincs
 **/target
 **/*.key
-vendor/lean_sphincs_143/Cargo.lock

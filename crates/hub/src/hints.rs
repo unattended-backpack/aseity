@@ -4,12 +4,6 @@
 use lean_vm_core::cpu::to_scalar;
 use primitives::field::F128;
 
-// The guest's header still declares both signature schemes' constants, which `placeholder_map` fills; nothing reads
-// them. These are upstream's values for the three this file used to own.
-pub(super) const DIGIT_GROUP: usize = 3;
-pub(super) const LX_DIGIT_GROUP: usize = 4;
-pub(super) const LX_WINDOW: usize = 8;
-
 /// Named hint entries for a single sub-proof, ordered within each stream.
 pub(super) type SubHints = Vec<(&'static str, Vec<F128>)>;
 

@@ -21,7 +21,7 @@ COPY ark/Cargo.toml ark/Cargo.lock ark/rust-toolchain.toml ./
 COPY ark/crates/ crates/
 COPY vendor/leanVM/Cargo.toml vendor/leanVM/LICENSE-MIT vendor/leanVM/LICENSE-APACHE /pqsa/vendor/leanVM/
 COPY vendor/leanVM/crates/keccak256/ /pqsa/vendor/leanVM/crates/keccak256/
-COPY vendor/lean_sphincs_143/ /pqsa/vendor/lean_sphincs_143/
+COPY vendor/leanVM/crates/lean_sphincs/ /pqsa/vendor/leanVM/crates/lean_sphincs/
 
 # Build from source, keeping Cargo's downloads and build cache between builds.
 # Every source is made new before it is built, and the binary required to be

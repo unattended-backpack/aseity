@@ -29,8 +29,8 @@ CS_MESSAGES = 1025
 # The lengths of the streams of a deposit and of a transfer or a withdrawal, and the chunks of a signature.
 CS_MINT_BYTES = 64
 CS_BODY_BYTES = 176
-CS_SIG_BYTES = 7776
-CS_SIG_CHUNKS = 29
+CS_SIG_BYTES = 5696
+CS_SIG_CHUNKS = 21
 # The last cell of a transfer's digest, of a deposit's id and of the id of a coin a transfer makes: "coins/tx",
 # "coins/mi" and "coins/ou".
 CS_TAG_SPEND = 8679614554669936483
@@ -40,12 +40,22 @@ CS_TAG_OUT = 8462034397672599395
 # ledger once it is taken; the next row starts with the word and the ledger after.
 CS_CELLS = 2
 CS_ROW = CS_CELLS + 2 * AS_CELLS
-# Where a signature's parts are, in cells: the randomizer first, then each FORS tree's secret and path, then
-# each layer's counter, chain values and path.
-CS_SIG_FORS = 1
-CS_SIG_LAYER_0 = 1 + SP_FORS_TREES * (SP_FORS_HEIGHT + 1)
-CS_SIG_LAYER_1 = CS_SIG_LAYER_0 + 1 + SP_V + SP_HEIGHT_0
-CS_SIG_LAYER_2 = CS_SIG_LAYER_1 + 1 + SP_V + SP_HEIGHT_1
+# A transfer's second stream (`coins::pad`): a head cell per 18-byte value, the first 16 bytes, then the tail bytes.
+# The values are the key's seed and root, the randomizer, each FORS tree's secret and path, then each layer's chain
+# values and path. The tail bytes are each layer's counter, four bytes as upstream serializes it, then each value's
+# last two, then zeros to the end of the cell.
+CS_H_SEED = 0
+CS_H_ROOT = 1
+CS_H_RAND = 2
+CS_H_FORS = 3
+CS_FORS_VALUES = SP_FORS_HEIGHT + 1
+CS_H_LAYER = CS_H_FORS + SP_FORS_TREES * CS_FORS_VALUES
+CS_LAYER_VALUES = SP_V + 5
+CS_VALUES = CS_H_LAYER + 2 * CS_LAYER_VALUES + SP_V + 18
+CS_T_COUNTERS = 0
+CS_T_VALUES = 12
+CS_T_CELLS = 41
+CS_T_END = CS_T_VALUES + 2 * CS_VALUES
 
 
 # 1 if a word of the base field is zero, else 0.
@@ -231,30 +241,142 @@ def cs_make(r0, r1, i0, i1, k0, k1, v0, v1):
     return out[0], out[1], out[2]
 
 
-# The two children of a node's parent in order, into kids[0] and kids[1]: the node on the left at bit 0, on the
-# right at bit 1. Upstream is handed the pair and checks the node is the one the bit names (`is_child`); here
-# the sibling is the posted signature's, and the pair follows from it.
+# Byte j of a cell, its value placed: bits 8j to 8j + 8 of the cell, the low limb's then the high one's.
 @inline
-def cs_kids(node, sibling, kids, bit):
-    d = bit * (node + sibling)
-    kids[0] = node + d
-    kids[1] = sibling + d
+def cs_at(v, j: Const):
+    return v * (Y_TOWER ** (j // 8) * GEN ** (8 * (j % 8)))
+
+
+# A cell's 16 bytes into the heap run out from cell `at`, each its value: every cell has exactly one such run, range checked, so
+# this stops no proof and leaves the prover no choice.
+@inline
+def cs_bytes(cell, out, tabs, at: Const):
+    w = StackBuf(16)
+    hint_windows_exponent(w, cell, 0, 8, 16)
+    acc = 0
+    for j in unroll(0, 16):
+        v = byte_value(tabs, w[j])
+        out[GEN ** (at + j)] = v
+        acc = acc + cs_at(v, j)
+    assert acc == cell
     return
 
 
-# One layer of the hypertree, as upstream's `sp_layer`, its values the posted signature's at `lay`: the
-# counter's cell, the chain values, the path. Returns 1 if the counter's cell is a number below 2^32 and the
-# codeword's digits sum to the target, else 0: upstream asserts the second and is hinted a counter of four
-# bytes.
+# A slot's second cell, a value's last two bytes, into the heap run out from cell `at`. The cell is one a row wrote at byte 0, whose
+# bytes past the value are the prover's: a cell that is not two bytes is no proof, and only the prover can make one.
 @inline
-def cs_layer(pp, a0, key, signed, lay, bits1, bits2, lvals, out, off: Const, height: Const):
-    cbits, counter, mid, hi = cs_bits(lay[1])
-    enc = StackBuf(1)
-    enc_at = key + const(SP_WOTS_ENC)
-    keccak([pp, a0], [enc_at, signed], enc, tail=[counter, 0, 0, 0], len=SP_ENCODING_BYTES)
-    leaf, product = cs_wots(pp, a0, key, enc[0], lay * GEN)
-    cs_path(leaf, pp, a0, bits1, bits2, lvals, out, lay * GEN ** (1 + SP_V), off, height)
-    return cs_zk(mid) * cs_zk(hi) * cs_zk(product + GEN ** SP_TARGET_SUM)
+def cs_bytes2(cell, out, tabs, at: Const):
+    w = StackBuf(2)
+    hint_windows_exponent(w, cell, 0, 8, 2)
+    v0 = byte_value(tabs, w[0])
+    v1 = byte_value(tabs, w[1])
+    out[GEN ** at] = v0
+    out[GEN ** (at + 1)] = v1
+    assert v0 + v1 * GEN ** 8 == cell
+    return
+
+
+# Value j's last two bytes as a slot's second cell holds them, from the tail bytes, the heap run `tb`.
+@inline
+def cs_tail(tb, j: Const):
+    return tb[GEN ** (CS_T_VALUES + 2 * j)] + tb[GEN ** (CS_T_VALUES + 2 * j + 1)] * GEN ** 8
+
+
+# Value j as a slot into out[at..at + 2]: its head cell and its tail.
+@inline
+def cs_slot(sig, tb, out, j: Const, at: Const):
+    out[at] = sig[GEN ** j]
+    out[at + 1] = cs_tail(tb, j)
+    return
+
+
+# Value i of a run of the stream as a slot into out[at..at + 2]: `heads` its head cells, `tails` its tail bytes.
+@inline
+def cs_run_slot(heads, tails, out, i: Const, at: Const):
+    out[at] = heads[GEN ** i]
+    out[at + 1] = tails[GEN ** (2 * i)] + tails[GEN ** (2 * i + 1)] * GEN ** 8
+    return
+
+
+# Chain i of a layer's key at its digit v, its start value i of the layer's run, as upstream's `sp_digit`: the chain
+# is walked from v to its end, which goes to the slot ends[2 i..2 i + 2]; a chain at its last digit is its own end.
+@inline
+def cs_digit(c0, tc, heads, tails, ends, product, encoded, i: Const, v: Const):
+    if const(v == SP_CHAIN_STEPS):
+        cs_run_slot(heads, tails, ends, i, 2 * i)
+    else:
+        run = StackBuf(2)
+        cs_run_slot(heads, tails, run, i, 0)
+        for j in unroll(v, SP_CHAIN_STEPS):
+            a = const(i * 2 ** 24 + j * 2 ** 56)
+            if const(j + 1 == SP_CHAIN_STEPS):
+                keccak_row([c0, tc, a, 0, 0, 0, 0, 0, CLOSE], ends[2 * i:2 * i + 2], x0=run[0:2], x1=[1, 0], val=1, out_two=1, place=0)
+            else:
+                nxt = StackBuf(2)
+                keccak_row([c0, tc, a, 0, 0, 0, 0, 0, CLOSE], nxt, x0=run[0:2], x1=[1, 0], val=1, out_two=1, place=0)
+                run = nxt
+    return product * GEN ** v, encoded + const(v * 2 ** (8 * (i // 2 % SP_CELL_GROUPS) + 4 * (1 - i % 2)))
+
+
+# One layer's key, as upstream's `sp_layer`, on the slot (m0, m1) the hash below wrote, its chain values the stream's
+# run at `heads` and `tails` (`cs_run_slot`) and its counter's four bytes at `ctr`. The digits' sum is returned beside the leaf, 1 if it is the target, where upstream
+# asserts it: any digits are an encoding's, and only the sum makes them a codeword. The key's input is built from its
+# chains' ends, every byte of every end read off the slot it is in.
+def cs_layer(c0, ep1, key, m0, m1, tabs, heads, tails, ctr):
+    tenc = ep1 + Y_TOWER * (key + SP_ENC_TYPE)
+    tc = ep1 + Y_TOWER * key
+    tpk = ep1 + Y_TOWER * (key + SP_PK_TYPE)
+    counter = ctr[GEN ** 0] + ctr[GEN] * GEN ** 8 + ctr[GEN ** 2] * GEN ** 16 + ctr[GEN ** 3] * GEN ** 24
+    cs = StackBuf(2)
+    cs[0] = counter + 2 ** 32
+    cs[1] = 0
+    enc = StackBuf(2)
+    keccak_row([c0, tenc, 0, 0, 0, 0, 0, 0, CLOSE], enc, x0=[m0, m1], x1=cs[0:2], val=1, out_two=1, place=0)
+    digits = StackBuf(SP_V)
+    hint_witness(digits, "sp_digits")
+    for i in unroll(0, SP_V):
+        assert log(digits[i]) < SP_CHAIN_LENGTH
+    ends = StackBuf(2 * SP_V)
+    digit_product = 1
+    encoded_lo = 0
+    encoded_hi = 0
+    for i in unroll(0, 2 * SP_CELL_GROUPS):
+        digit_product, encoded_lo = match(log(digits[i]), range(0, SP_CHAIN_LENGTH), lambda v: cs_digit(c0, tc, heads, tails, ends, digit_product, encoded_lo, i, v))
+    for i in unroll(2 * SP_CELL_GROUPS, SP_V):
+        digit_product, encoded_hi = match(log(digits[i]), range(0, SP_CHAIN_LENGTH), lambda v: cs_digit(c0, tc, heads, tails, ends, digit_product, encoded_hi, i, v))
+    enc[0] = encoded_lo
+    enc[1] = encoded_hi
+    # The key's grid (upstream hints it): value i's byte b is grid byte 8 + 18 i + b, grid cell 0's low limb the key's
+    # address word, zero.
+    eb = HeapBuf(18 * SP_V)
+    for i in unroll(0, SP_V):
+        cs_bytes(ends[2 * i], eb, tabs, 18 * i)
+        cs_bytes2(ends[2 * i + 1], eb, tabs, 18 * i + 16)
+    grid = StackBuf(SP_WOTS_STREAM)
+    for k in unroll(0, SP_WOTS_STREAM):
+        acc = 0
+        if const(k == 0):
+            for q in unroll(8, 16):
+                acc = acc + cs_at(eb[GEN ** (q - 8)], q)
+        else:
+            for q in unroll(0, 16):
+                acc = acc + cs_at(eb[GEN ** (16 * k + q - 8)], q)
+        grid[k] = acc
+    states = StackBuf(KECCAK_STATE * (SP_WOTS_BLOCKS - 1))
+    key_blocks(c0, tpk, grid, states, SP_WOTS_BLOCKS - 1)
+    at = KECCAK_STATE * (SP_WOTS_BLOCKS - 2)
+    leaf = StackBuf(3)
+    keccak_row([grid[SP_WOTS_STREAM - 1] + states[at], states[at + 1] + 1, states[at + 2], states[at + 3], states[at + 4], states[at + 5], states[at + 6], states[at + 7], states[at + 8] + CLOSE_HI], leaf[0:2], cap=states[at + 9:at + KECCAK_STATE], odd=1, out_two=1, place=0)
+    leaf[2] = is_zero(digit_product + GEN ** SP_TARGET_SUM)
+    return leaf
+
+
+# A layer's path's siblings, `n` values of the stream from value `first`, as slots.
+@inline
+def cs_sibs(sig, tb, sib, first: Const, n: Const):
+    for z in unroll(0, n):
+        cs_slot(sig, tb, sib, first + z, 2 * z)
+    return
 
 
 # A deposit of the wei `v0, v1`: the first stream is a zero cell, a key and a salt. Returns the root after and 1,
@@ -283,7 +405,7 @@ def cs_deposit(r0, r1, body, v0, v1):
 # withdrawal's amount leaves as an exit, and only a withdrawal asks for one. Returns the root after: the one before,
 # unless every check passes. Each check is computed whatever the others say, on values every message has, and the
 # coins are spent and made on roots that are kept only if all of them pass, the exit with them.
-def cs_transfer(r0, r1, body, sig, dom_0, dom_1, byte_bits, witnessed, mid, nxt):
+def cs_transfer(r0, r1, body, sig, dom_0, dom_1, tabs, witnessed, mid, nxt):
     pk0 = body[GEN ** 5]
     pk1 = body[GEN ** 6]
     send = is_zero(body[1] + 1)
@@ -301,7 +423,7 @@ def cs_transfer(r0, r1, body, sig, dom_0, dom_1, byte_bits, witnessed, mid, nxt)
     # over (`app_main.py`), so a message signed for another machine, hub or chain is signed for nothing here.
     m = StackBuf(2)
     keccak_cells([dom_0, dom_1, body[1], body[GEN], body[GEN ** 2], body[GEN ** 3], body[GEN ** 4], pk0, pk1, body[GEN ** 7], body[GEN ** 8], body[GEN ** 9], body[GEN ** 10], CS_TAG_SPEND], m)
-    signed = cs_verify(pk0, pk1, m[0], m[1], sig, byte_bits)
+    signed = cs_verify(pk0, pk1, m[0], m[1], sig, tabs)
     # A witnessed message is signed, or no proof includes it.
     assert witnessed * signed == witnessed
     # The coins it makes, named by what was signed: the recipient's, which a withdrawal does not make, then the
@@ -354,7 +476,7 @@ def cs_stream():
 
 
 # One message: from the row at `cfg` to the one at `nxt`.
-def cs_message(cfg, nxt, dom_0, dom_1, byte_bits):
+def cs_message(cfg, nxt, dom_0, dom_1, tabs):
     f0, f1, body, chunks1, len1 = cs_stream()
     g0, g1, sig, chunks2, len2 = cs_stream()
     led = cfg * GEN ** CS_CELLS
@@ -426,7 +548,7 @@ def cs_message(cfg, nxt, dom_0, dom_1, byte_bits):
             else:
                 as_exit(mid, after, 1, o0, o1, v0, v1)
         elif full == 1:
-            n0, n1 = cs_transfer(r0, r1, body, sig, dom_0, dom_1, byte_bits, witnessed, mid, after)
+            n0, n1 = cs_transfer(r0, r1, body, sig, dom_0, dom_1, tabs, witnessed, mid, after)
             out[0] = n0
             out[1] = n1
         else:
@@ -443,10 +565,10 @@ def cs_message(cfg, nxt, dom_0, dom_1, byte_bits):
 def app_leaf(out, led, dom_0, dom_1):
     count = hint_witness("cs_messages")
     assert log(count) < CS_MESSAGES
-    # byte_bits[g^v] = v, read at a hinted byte's exponent (upstream's `sp_from_bytes`).
-    byte_bits = HeapBuf(SP_BYTE_VALUES)
-    for v in unroll(0, SP_BYTE_VALUES):
-        byte_bits[GEN ** v] = v
+    # tabs[g^v] = v, a byte's value read at its exponent (upstream's `byte_value`).
+    tabs = HeapBuf(BYTE_VALUES)
+    for v in unroll(0, BYTE_VALUES):
+        tabs[GEN ** v] = v
     run = HeapBuf(count ** CS_ROW * GEN ** (CS_CELLS + AS_CELLS))
     hint_witness(run[0:CS_CELLS], "cs_config")
     as_keep(led, run * GEN ** CS_CELLS)
@@ -454,7 +576,7 @@ def app_leaf(out, led, dom_0, dom_1):
     out[GEN] = run[GEN]
     for i in mul_range(1, count):
         cfg = run * i ** CS_ROW
-        cs_message(cfg, cfg * GEN ** CS_ROW, dom_0, dom_1, byte_bits)
+        cs_message(cfg, cfg * GEN ** CS_ROW, dom_0, dom_1, tabs)
     last = run * count ** CS_ROW
     out[GEN ** 2] = last[1]
     out[GEN ** 3] = last[GEN]

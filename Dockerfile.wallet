@@ -18,7 +18,6 @@ WORKDIR /pcs
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates/ crates/
 COPY vendor/leanVM/ vendor/leanVM/
-COPY vendor/lean_sphincs_143/ vendor/lean_sphincs_143/
 
 # The CPU the prover is built for: this one. The image is built where it runs,
 # so `native` gives the prover the vector kernels this CPU has (on x86, AVX2

@@ -22,7 +22,6 @@ WORKDIR /pcs
 COPY Cargo.toml Cargo.lock rust-toolchain.toml ./
 COPY crates/ crates/
 COPY vendor/leanVM/ vendor/leanVM/
-COPY vendor/lean_sphincs_143/ vendor/lean_sphincs_143/
 
 # The CPU the prover is built for. It picks its field arithmetic here, at
 # build time: with AVX2 and VPCLMULQDQ the vector kernels, without them

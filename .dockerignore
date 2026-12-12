@@ -10,9 +10,6 @@
 !vendor/leanVM
 vendor/leanVM/target
 # (The 143-bit leanSPHINCS, a path dependency of crates/coins' tests, which Cargo reads with the workspace.)
-!vendor/lean_sphincs_143
-vendor/lean_sphincs_143/target
-vendor/lean_sphincs_143/Cargo.lock
 # (The contracts and the landing script, which the operator runs with forge.)
 !contracts/foundry.toml
 !contracts/src

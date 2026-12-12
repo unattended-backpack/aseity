@@ -149,7 +149,7 @@ test: build
 # fresh signatures.
 .PHONY: vectors
 vectors: signer
-	$(PQSA_BIN) vectors ../vendor/lean_sphincs_143/tests/lean_sphincs contracts/test/vectors/verify.json
+	$(PQSA_BIN) vectors ../vendor/leanVM/crates/lean_sphincs/tests/lean_sphincs contracts/test/vectors/verify.json
 
 # Mines a CreateX salt for each contract whose salt in
 # contracts/script/Addresses.sol is stale (its creation code changed since it

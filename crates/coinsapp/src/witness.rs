@@ -11,15 +11,14 @@
 //! count (`cs_chunks`), its length (`cs_length`) and its chunks (`cs_block`), and its entry as the standard takes
 //! it (`as_entry`, and `as_from` for a queued one). For a deposit-shaped message that holds wei, its id's leaf
 //! (`cs_leaf`) and siblings (`cs_path`). For a transfer or a withdrawal: each coin spent, its leaf (`cs_leaf`),
-//! siblings (`cs_path`) and, if it holds a coin, the coin (`cs_coin`); the bytes of the signature's message
-//! digest that nothing reads (`sp_unused`); every layer's codeword digits (`digits`); then for each coin it would
-//! make whose value is not zero, its id's leaf (`cs_leaf`) and siblings (`cs_path`). Every exit made, a refund's
+//! siblings (`cs_path`) and, if it holds a coin, the coin (`cs_coin`); what the signature's check is told of what
+//! follows from the stream ([`verify`]); then for each coin it would make whose value is not zero, its id's leaf
+//! (`cs_leaf`) and siblings (`cs_path`). Every exit made, a refund's
 //! or a withdrawal's, pops its siblings in the outbox (`as_path`).
 
 use aseity::{Entry, Hints};
 use coins::{BODY_BYTES, CHUNK, Coin, Id, KIND_TRANSFER, KIND_WITHDRAW, Key, Ledger, MINT_BYTES, Posting, SIGNATURE_BYTES, SPENT, Word, ZERO, cell, flat};
 use lean_sphincs::internals as sp;
-use lean_sphincs::{LeanSphincsPublicKey, LeanSphincsSignature};
 use machine::gpow;
 use verifier::E;
 
@@ -105,43 +104,89 @@ fn make(hints: &mut Hints, ledger: &mut Ledger, id: &Id, owner: &Key, value: &Wo
     true
 }
 
-/// The leaf's `cs_verify`: what it is told, and what it returns. It goes through every layer whatever the ones
-/// below say, as the leaf does, where upstream's `verify` stops at the first that fails.
-fn verify(hints: &mut Hints, owner: &Key, digest: &[u8; 32], stream: &[u8]) -> bool {
-    let (bytes, clean) = coins::unpad(stream);
-    let signature = LeanSphincsSignature::from_bytes(&bytes);
-    let key = LeanSphincsPublicKey::from_bytes(owner);
-    let seed = sp::pk_seed(&key);
-    let hashed = sp::h_msg(sp::sig_randomizer(&signature), seed, sp::pk_root(&key), digest);
-    // The bytes of the second call's low lane past the digest (upstream's `SP_LANE_END` is 40).
-    hints.push("sp_unused", hashed[sp::DIGEST_BYTES..40].iter().map(|&b| power(b.into())).collect());
-    let (index, leaves) = sp::digest_fields(&hashed);
-    let mut signed = sp::fors_recover(seed, index, &leaves, sp::sig_fors(&signature), |_| ());
-    let mut admissible = true;
-    for (layer, layer_signature) in sp::sig_layers(&signature).iter().enumerate() {
-        let one_time = sp::OtsKey::of_index(layer, index);
-        // Enc(K, M, c), as upstream's `encode` before it asks whether the digits are a codeword.
-        let mut encoder = sp::hasher(seed, &one_time.adrs(sp::WOTS_ENC));
-        encoder.update(&signed);
-        encoder.update(&layer_signature.counter().to_be_bytes());
-        let encoding = u128::from_be_bytes(keccak256::truncate(encoder.finalize()));
-        let digits: [usize; sp::V] =
-            std::array::from_fn(|i| ((encoding >> (sp::W * (sp::V - 1 - i))) & (sp::CHAIN_LEN as u128 - 1)) as usize);
-        for digit in digits {
-            hints.push("digits", vec![power(digit as u64)]);
-        }
-        admissible &= digits.iter().sum::<usize>() == sp::TARGET_SUM;
-        // The chains walked from where the digits say, whether or not the digits are a codeword.
-        let chain = one_time.adrs(sp::WOTS_HASH);
-        let ends: [sp::Digest; sp::V] = std::array::from_fn(|i| {
-            let at = chain.with_chain(i as u32);
-            (digits[i]..sp::CHAIN_LEN - 1)
-                .fold(layer_signature.wots()[i], |value, from| sp::th(seed, &at.with_hash(from as u32), &value))
-        });
-        let leaf = sp::th_digests(seed, &one_time.adrs(sp::WOTS_PK), &ends);
-        signed = sp::tree_fold(seed, &one_time, leaf, sp::sig_path(&signature, layer), |_| ());
+/// `BE32(v)` at lane bit 32, where an address's `w3` sits in its lane 4 (upstream's `index_word`).
+fn index_word(v: u64) -> E {
+    E::new(u64::from((v as u32).swap_bytes()) << 32, 0)
+}
+
+/// `BE24(v)` in the low lane, where lane 3 holds a tree number (upstream's `tree_word`).
+fn tree_word(v: u64) -> E {
+    E::new((v & 255) << 16 | (v >> 8 & 255) << 8 | (v >> 16 & 255), 0)
+}
+
+/// A key's grid as upstream hints it (`key_grid`): the grid cells from 1 on that hold only values, then the edges, a
+/// lane each: grid cell 0's high limb and, where the values end halfway through a cell, that cell's low limb.
+fn key_grid(values: &[u8]) -> (Vec<E>, Vec<E>) {
+    let padded: Vec<u8> = keccak256::pad(&[&[0; sp::PREFIX_LEN][..], values].concat()).chain([0; 8]).collect();
+    let lanes: Vec<u64> = padded.as_chunks::<8>().0.iter().map(|lane| u64::from_le_bytes(*lane)).collect();
+    let cell = |k: usize| E::new(lanes[2 * k + 4], lanes[2 * k + 5]);
+    let end = 8 + values.len();
+    let mut edges = vec![E::new(cell(0).c1, 0)];
+    if end % 16 == 8 {
+        edges.push(E::new(cell(end / 16).c0, 0));
     }
-    let good = clean && admissible && signed == *sp::pk_root(&key);
+    ((1..end / 16).map(cell).collect(), edges)
+}
+
+/// The top layer's leaf windows, bits 0 to 2, 3 to 10 and 11 to 17 (upstream's `SP_TOP_WINDOWS`).
+const TOP_WINDOWS: [u64; 3] = [7, 255 << 3, 127 << 11];
+
+/// The leaf's `cs_verify`: what it is told, and what it returns. The stream gives the key and the signature; the leaf
+/// is told what follows from them, as upstream's `lean_sphincs_hints_at` tells its verifier, less what the stream
+/// holds: the index's pieces and windows (`sp_index`, `sp_index_windows`), each FORS leaf index's halves
+/// (`sp_fors_windows`), the message digest's unused lane (`sp_junk`), the top leaf's windows as a tree number and as
+/// address words (`sp_g`, `sp_top_q`), each FORS tree's high half's address words (`sp_fors_q`), the FORS key's grid
+/// (`sp_roots`, `sp_roots_edges`), and each layer's digits (`sp_digits`). It goes through every layer whatever the
+/// ones below say, as the leaf does.
+fn verify(hints: &mut Hints, owner: &Key, digest: &[u8; 32], stream: &[u8]) -> bool {
+    use sp::{CHAIN_LEN, FORS_HEIGHT, MD_BYTES};
+    let (key, signature, clean) = coins::unpad(stream);
+    let (seed, r) = (sp::pk_seed(&key), sp::sig_randomizer(&signature));
+    let message = coins::message(digest);
+    let hashed = sp::message_digest(r, seed, sp::pk_root(&key), &message);
+    let (idx, leaves) = sp::digest_fields(&hashed);
+    let (l0, l1, l2) = (idx % 32, (idx >> 5) % 32, idx >> 10);
+    let windows = [
+        u64::from(hashed[MD_BYTES + 3] & !31) | l0,
+        l1,
+        l2 % 8,
+        (l2 >> 3) % 256,
+        u64::from(hashed[MD_BYTES] & 0x80) | l2 >> 11,
+    ];
+    let half = 1 << (FORS_HEIGHT / 2);
+    let [_, mid, high] = TOP_WINDOWS;
+    let top_q = (1..=mid.trailing_zeros()).map(|z| index_word((l2 & mid) >> z));
+    let top_q = top_q.chain((1..=high.trailing_zeros()).map(|z| index_word((l2 & high) >> z)));
+    hints.push("sp_index", [l0, l1, l2, l2 >> 3, l2 >> 11].map(|v| E::new(v, 0)).to_vec());
+    hints.push("sp_index_windows", windows.map(power).to_vec());
+    hints.push(
+        "sp_fors_windows",
+        leaves.iter().flat_map(|&s| [power((s % half) as u64), power((s / half) as u64)]).collect(),
+    );
+    hints.push("sp_junk", vec![E::new(u64::from_le_bytes(hashed[24..].try_into().unwrap()), 0)]);
+    hints.push("sp_g", TOP_WINDOWS.map(|m| tree_word(l2 & m)).to_vec());
+    hints.push("sp_top_q", top_q.collect());
+    for &s in &leaves {
+        let high = (s / half * half) as u64;
+        hints.push("sp_fors_q", (0..=FORS_HEIGHT / 2).map(|z| index_word(high >> z)).collect());
+    }
+    let one_time = sp::OtsKey::of_index(0, idx);
+    let roots = sp::fors_roots(seed, &one_time, &leaves, sp::sig_fors(&signature));
+    let (grid, edges) = key_grid(roots.as_flattened());
+    hints.push("sp_roots", grid);
+    hints.push("sp_roots_edges", edges);
+    let (mut signed, mut codewords) = (sp::fors_pk(seed, &one_time, &roots), true);
+    for (layer, layer_signature) in sp::sig_layers(&signature).iter().enumerate() {
+        let one_time = sp::OtsKey::of_index(layer, idx);
+        let x = sp::digits(&sp::encoding(seed, &one_time, &signed, layer_signature.counter()));
+        hints.push("sp_digits", x.iter().map(|&d| power(d.into())).collect());
+        codewords &= x.iter().map(|&d| usize::from(d)).sum::<usize>() == sp::TARGET_SUM;
+        let ends = sp::chain_ends(seed, &one_time, &x, layer_signature.wots());
+        let path = sp::sig_path(&signature, layer);
+        signed = sp::tree_fold(seed, &one_time, sp::wots_pk(seed, &one_time, &ends), path);
+    }
+    debug_assert!(CHAIN_LEN == 16);
+    let good = clean && coins::key_id(&key) == *owner && codewords && signed == *sp::pk_root(&key);
     assert_eq!(good, coins::signed(owner, digest, stream), "the leaf's verifier and upstream's agree");
     good
 }

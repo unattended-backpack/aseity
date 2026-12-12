@@ -58,7 +58,7 @@ APP_PAGE_CHUNKS = 211
 APP_PAGE_SPAN = APP_PAGE_CHUNKS * APP_CHUNK
 APP_STATE = 13
 # The most pages an app may have: a lift reads them all, so an app past this has no proof.
-APP_PAGES_MAX = 64
+APP_PAGES_MAX = 256
 # The bus coordinate of a tuple's opcode (isa: OPCODE_SLOT), and the opcode every row past an app's last page
 # holds: the compiler pads a program with SET of zero at offset zero (OP_SET, then the offset g^0 = 1).
 APP_SLOT = 3

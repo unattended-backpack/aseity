@@ -7,7 +7,7 @@ name = "keccak256"
 version = "0.1.0"
 
 [[package]]
-name = "lean_sphincs_143"
+name = "lean_sphincs"
 version = "0.1.0"
 dependencies = [
  "keccak256",
@@ -18,5 +18,5 @@ name = "pqsa"
 version = "0.1.0"
 dependencies = [
  "keccak256",
- "lean_sphincs_143",
+ "lean_sphincs",
 ]

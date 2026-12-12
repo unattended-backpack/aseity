@@ -13,7 +13,3 @@ workspace = true
 [features]
 # Operation counts by stage (`src/count.rs`), for sizing a port. Off by default: the verifier is then unchanged.
 count = []
-# The Keccak reduction's position weights held as their lane weights and point (`src/factored.rs`): the same
-# checks at a fraction of the field products, as the EVM port computes them. Off by default: the verifier is then
-# unchanged.
-factored = []

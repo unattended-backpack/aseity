@@ -1,9 +1,9 @@
-//! The 143-bit leanSPHINCS that ark/ signs with, vendored once for both (vendor/lean_sphincs_143, over pcs's
-//! keccak256): every case of Ark's verification vectors (ark/contracts/test/vectors/verify.json) is accepted or
+//! The 143-bit leanSPHINCS that ark/ and the coins machine sign with, leanVM's own (vendor/leanVM/crates/lean_sphincs,
+//! upstream's 144b-signatures): every case of Ark's verification vectors (ark/contracts/test/vectors/verify.json) is accepted or
 //! refused here as Ark's Solidity verifier and its signer expect. Upstream's known answer and its tampers, and fresh
 //! signatures with another message.
 
-use sphincs143::{LeanSphincsPublicKey, LeanSphincsSignature, MESSAGE_LEN, PUB_KEY_SIZE, SIG_SIZE, verify};
+use lean_sphincs::{LeanSphincsPublicKey, LeanSphincsSignature, MESSAGE_LEN, PUB_KEY_SIZE, SIG_SIZE, verify};
 
 fn unhex<const N: usize>(text: &str) -> [u8; N] {
     let text = text.strip_prefix("0x").unwrap();

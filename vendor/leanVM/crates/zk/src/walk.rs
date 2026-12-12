@@ -11,18 +11,18 @@ use std::collections::BTreeMap;
 use verifier::bus::{BusLayout, N_TREES, bus_grinding_bits, bus_layout, framework_log_rows};
 use verifier::hash::{KECCAK_RC, STATE_LANES};
 use verifier::keccak::{
-    BITS, KeccakShape, LANE_BITS, LOCAL_BITS, PACK, PACK_BITS, PRODUCT_BITS, RMFE_PROJECT, along, instance_weights,
-    linear_transpose,
+    BITS, INPUT_WORDS, KeccakShape, LOCAL_BITS, OUTPUT_WORDS, PACK, PACK_BITS, PRODUCT_BITS, RMFE_PROJECT, along,
+    input_slice_weights, instance_weights, linear_transpose, output_weights,
 };
 use verifier::layout::{
     BUS_BITS, BYTECODE_FINAL_COUNTERS, BusBlock, Form, K_BITS, Layout, MEMORY_0, MEMORY_1, MEMORY_FINAL_COUNTERS,
     SEP_BYTECODE, SEP_MEM, SEP_STATE, Table, constant, gpow,
 };
-use verifier::layout::{GLOBAL_COLUMN_BASES, KECCAK_OUT, N_TABLES, OP_KECCAK, QKECCAK, build_layout};
-use verifier::multilinear::{dot, eq_kernel, index_mle, log2_ceil, multilinear_eval, padding_weight};
+use verifier::layout::{GLOBAL_COLUMN_BASES, KECCAK_INW, KECCAK_OUT, N_TABLES, OP_KECCAK, build_layout};
+use verifier::multilinear::{dot, eq_eval, eq_kernel, index_mle, log2_ceil, multilinear_eval, padding_weight};
 use verifier::ring_switch::{RING_MAP_WIDTH, frobenius_8, ring_coefficients};
 use verifier::{
-    BATCH_GRINDING_BITS, Bytecode, Digest, E, K, MAX_LOG_INV_RATE, MAX_STACKED_LOG, MIN_LOG_INV_RATE, MIN_STACKED_LOG,
+    BATCH_GRINDING_BITS, Bytecode, Digest, E, K, KECCAK_INPUT_BASE, KECCAK_WORD_BITS, MAX_LOG_INV_RATE, MAX_STACKED_LOG, MIN_LOG_INV_RATE, MIN_STACKED_LOG,
     OOD_GRINDING_BITS, VerifierError, grinding_bits,
 };
 
@@ -412,7 +412,7 @@ pub fn table_sumcheck<O: Ops>(
 
     let mut rows = Vec::with_capacity(tables.len());
     for (table, &height) in tables.iter().zip(table_log_heights) {
-        rows.push((point[..height].to_vec(), o.next_scalars(table.width())?));
+            rows.push((point[..height].to_vec(), o.next_scalars(table.width())?));
     }
     let mut terminal = o.zero();
     let mut cursor = 0;
@@ -517,21 +517,9 @@ fn keccak_layer<O: Ops>(
     })
 }
 
-/// A slot sumcheck's point, the weight on each slice there, and what is left to match.
-type SlotOpening<V> = (Vec<E>, [E; 64], V);
-
-/// `keccak.rs`'s `open`.
-fn keccak_open<O: Ops>(
-    o: &mut O,
-    shape: KeccakShape,
-    claim: &Claim<O::V>,
-    first: usize,
-    count: usize,
-    value: O::V,
-) -> Result<SlotOpening<O::V>, VerifierError> {
-    let (slot, value) = sumcheck(o, value, 3, &vec![None; shape.slot_bits()])?;
+/// `keccak.rs`'s `slot_row`: the weight a claim puts on each slice at the slot point whose eq table is `slots`.
+fn slot_row<V>(shape: KeccakShape, claim: &Claim<V>, first: usize, count: usize, slots: &[E]) -> [E; 64] {
     let segments = eq_kernel(&claim.point[shape.pack_bits()..]);
-    let slots = eq_kernel(&slot);
     let mut row = [E::ZERO; 64];
     for segment in 0..count {
         for (lane, weights) in claim.weights.chunks(64).enumerate() {
@@ -541,69 +529,76 @@ fn keccak_open<O: Ops>(
             }
         }
     }
-    Ok((slot, row, value))
+    row
 }
 
-/// What the Keccak reduction leaves (`keccak.rs`'s `KeccakOpenings`).
-pub struct KeccakOpenings<V> {
-    pub outputs: Option<(Vec<E>, V)>,
-    pub inputs: (Vec<E>, Vec<V>),
+/// A claim of the Keccak reduction's input: its weights, public, and its value.
+pub type KeccakInput<V> = (Vec<E>, V);
+
+/// `lib.rs`'s `keccak_claims`: the KECCAK table's claims on its output and input words, batched by an `eq` table over
+/// [`KECCAK_WORD_BITS`] challenges, as one claim on the output's bits and one on the input words.
+pub fn keccak_claims<O: Ops>(o: &mut O, out: &[O::V], input: &[O::V]) -> [KeccakInput<O::V>; 2] {
+    let weights = eq_kernel(&o.samples(KECCAK_WORD_BITS));
+    let (w_out, w_in) = (&weights[..OUTPUT_WORDS], &weights[KECCAK_INPUT_BASE..][..INPUT_WORDS]);
+    let out_value = o.dot(w_out, out);
+    let in_value = o.dot(w_in, input);
+    [(output_weights(w_out), out_value), (w_in.to_vec(), in_value)]
 }
 
-/// `keccak.rs`'s `verify_keccak`.
+/// `keccak.rs`'s `verify_keccak`: the opening's point and its 64 slices.
 pub fn keccak<O: Ops>(
     o: &mut O,
     shape: KeccakShape,
     instance: &[E],
-    output: &[O::V],
-) -> Result<KeccakOpenings<O::V>, VerifierError> {
-    if !(instance.len() == shape.log_steps && output.len() == STATE_LANES && shape.log_steps >= PACK_BITS) {
+    (output, output_value): (&[E], O::V),
+    (inputs, input_value): (&[E], O::V),
+) -> Result<(Vec<E>, Vec<O::V>), VerifierError> {
+    if !(instance.len() == shape.log_steps
+        && output.len() == BITS
+        && inputs.len() <= INPUT_WORDS
+        && shape.log_steps >= PACK_BITS)
+    {
         return Err(VerifierError::AnnouncedTableSizes);
     }
     let segment_bits = log2_ceil(shape.segments() as u64);
-    o.grind_check(grinding_bits((segment_bits + LANE_BITS) as u128))?;
+    o.grind_check(grinding_bits(segment_bits as u128))?;
     let segment = o.samples(segment_bits);
     let point = [&instance[PACK_BITS..], &segment[..]].concat();
-    let lanes = eq_kernel(&o.samples(LANE_BITS));
-    let weights = (0..BITS).map(|j| lanes[j / 64] * E::from(K(1 << (j % 64)))).collect();
-    let lane_sum = o.dot(&lanes[..STATE_LANES], output);
-    let last = o.scale(lane_sum, eq_kernel(&segment)[shape.segments() - 1]);
-    let committed = if shape.segments() > 1 {
-        o.next_scalar()?
-    } else {
-        o.zero()
-    };
+    let committed = o.next_scalar()?;
+    let last = o.scale(output_value, eq_kernel(&segment)[shape.segments() - 1]);
     let first = Claim {
         value: o.add(committed, last),
         mu: eq_kernel(&instance[..PACK_BITS]),
         point,
-        weights,
+        weights: output.to_vec(),
     };
     let mut claim = keccak_layer(o, shape, 0, &first)?;
     for step in 1..shape.depth {
         claim = keccak_layer(o, shape, step, &claim)?;
     }
 
-    let mut outputs = None;
-    if shape.segments() > 1 {
-        let (slot, weights, value) = keccak_open(o, shape, &first, 1, shape.segments() - 1, committed)?;
-        let word = o.next_scalar()?;
-        let lhs = o.scale(word, weights[0]);
-        o.require_eq(lhs, value, VerifierError::KeccakOutputOpening)?;
-        outputs = Some(([instance, &slot].concat(), word));
-    }
-    let (low, value) = sumcheck(o, claim.value, 3, &[None; PACK_BITS])?;
-    let (slot, weights, value) = keccak_open(o, shape, &claim, 0, shape.segments(), value)?;
+    o.grind_check(grinding_bits(2))?;
+    let gamma = o.sample();
+    let words = o.scale(input_value, gamma);
+    let inner = o.add(committed, words);
+    let batched = o.scale(inner, gamma);
+    let value = o.add(claim.value, batched);
+    let (at, value) = sumcheck(o, value, 3, &vec![None; shape.log_steps + shape.slot_bits()])?;
     let slices = o.next_scalars(K_BITS)?;
-    let mu_low = multilinear_eval(&claim.mu, &low)?;
-    let ds = o.dot(&weights, &slices);
-    let lhs = o.scale(ds, mu_low);
-    o.require_eq(lhs, value, VerifierError::KeccakInputOpening)?;
-    let point = [&low, &claim.point[..shape.pack_bits()], &slot].concat();
-    Ok(KeccakOpenings {
-        outputs,
-        inputs: (point, slices),
-    })
+    let (step, slot) = at.split_at(shape.log_steps);
+    let slots = eq_kernel(slot);
+    let (low, pack) = step.split_at(PACK_BITS);
+    let on_inputs = multilinear_eval(&claim.mu, low)? * eq_eval(&claim.point[..shape.pack_bits()], pack);
+    let on_instance = eq_eval(instance, step);
+    let inputs_row = slot_row(shape, &claim, 0, shape.segments(), &slots);
+    let committed_row = slot_row(shape, &first, 1, shape.segments() - 1, &slots);
+    let words_row = input_slice_weights(inputs, &slots);
+    let weights: Vec<E> = (0..K_BITS)
+        .map(|z| on_inputs * inputs_row[z] + on_instance * gamma * (committed_row[z] + gamma * words_row[z]))
+        .collect();
+    let lhs = o.dot(&weights, &slices);
+    o.require_eq(lhs, value, VerifierError::KeccakOpening)?;
+    Ok((at, slices))
 }
 
 /// `Psi(v) = sum_b g_b v^(2^b)` (`ring_switch.rs`'s `ring_psi`), without the last, unused square.
@@ -727,15 +722,12 @@ pub fn body<O: Ops>(o: &mut O, layout: &Layout, public_input: &[u8; 32]) -> Resu
     }
 
     let (point, values) = &evaluations[OP_KECCAK];
-    let openings = keccak(o, layout.keccak, point, &values[KECCAK_OUT..KECCAK_OUT + STATE_LANES])?;
-    if let Some((point, value)) = openings.outputs {
-        claims.push(ColumnClaim {
-            column: QKECCAK,
-            point,
-            value,
-        });
-    }
-    let (ring_point, slices) = openings.inputs;
+    let [output, inputs] = keccak_claims(
+        o,
+        &values[KECCAK_OUT..KECCAK_OUT + OUTPUT_WORDS],
+        &values[KECCAK_INW..KECCAK_INW + INPUT_WORDS],
+    );
+    let (ring_point, slices) = keccak(o, layout.keccak, point, (&output.0, output.1), (&inputs.0, inputs.1))?;
     Ok(Body {
         claims,
         ring_point,

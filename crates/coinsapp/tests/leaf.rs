@@ -6,7 +6,7 @@
 //! transfer, a withdrawal or a deposit that passes cannot be proven as one that does nothing, nor the reverse, nor
 //! can any one cell the leaf is told be another.
 use aseity::{Entry, Hints, address, exit_leaf, number};
-use coins::{Coin, Id, Key, Ledger, Outcome, Posting, SIGNATURE_BYTES, SPENT, Transfer, Why, Word, cell, flat, mint, mint_id, public_key};
+use coins::{Coin, Id, Key, Ledger, Outcome, Posting, SIGNATURE_BYTES, SIGNATURE_TAILS, SPENT, Transfer, Why, Word, cell, flat, mint, mint_id, public_key};
 use coinsapp::{app, witness};
 use hub::Ends;
 use lean_vm_core::StableProver;
@@ -258,7 +258,8 @@ fn streams_of_no_kind_do_nothing() {
         let mut transfer = good.0.clone();
         transfer[..16].copy_from_slice(&kind);
         // Signed as it stands, so that the kind is all that is wrong with it.
-        let signature = coins::pad(&lean_sphincs::sign(&ALICE, &coins::digest(&DOMAIN, &transfer)));
+        let message = coins::message(&coins::digest(&DOMAIN, &transfer));
+        let signature = coins::pad(&lean_sphincs::key_gen(&ALICE), &lean_sphincs::sign(&ALICE, &message));
         kinds.push((transfer, signature));
     }
     assert_eq!(outcomes(&ledger, &kinds), vec![nothing(Why::Kind); kinds.len()]);
@@ -453,21 +454,32 @@ fn withdrawals_pay_exits_or_do_nothing() {
 #[test]
 fn a_signature_is_upstreams_to_judge() {
     let (a, b) = (public_key(&ALICE), public_key(&BOB));
-    // Where each kind of value is in the stream, in cells (the leaf's CS_SIG_* constants).
-    let layer = |k: usize| 265 + [0, 73, 146][k];
+    // Where each kind of value is in the stream (the leaf's CS_H_* and CS_T_* constants): a value's head cell, and
+    // the tail bytes from SIGNATURE_TAILS, the counters, then each value's last two bytes.
+    let layer = |k: usize| 179 + 41 * k;
+    let tail = |j: usize| SIGNATURE_TAILS + 12 + 2 * j;
     let changes: Vec<(&str, usize)> = vec![
-        ("the randomizer", 0),
-        ("the first FORS secret", 16),
-        ("a FORS node", 16 * 2),
-        ("the last FORS node", 16 * 264 + 15),
-        ("a counter", 16 * layer(0)),
-        ("a counter's fourth byte", 16 * layer(1) + 3),
-        ("the byte after a counter", 16 * layer(0) + 4),
-        ("a counter's last padding byte", 16 * layer(2) + 15),
-        ("a chain value", 16 * (layer(0) + 1)),
-        ("the last chain value", 16 * (layer(2) + 64) + 7),
-        ("a path node", 16 * (layer(0) + 65)),
-        ("the last path node", SIGNATURE_BYTES - 1),
+        ("the key's seed", 0),
+        ("the key's root", 16 + 15),
+        ("the key's seed's tail", tail(0)),
+        ("the key's root's tail", tail(1) + 1),
+        ("the randomizer", 16 * 2),
+        ("the randomizer's tail", tail(2) + 1),
+        ("the first FORS secret", 16 * 3),
+        ("a FORS node", 16 * 4),
+        ("a FORS node's tail", tail(5)),
+        ("the last FORS node", 16 * 178 + 15),
+        ("a counter", SIGNATURE_TAILS),
+        ("a counter's fourth byte", SIGNATURE_TAILS + 4 + 3),
+        ("the last counter's last byte", SIGNATURE_TAILS + 11),
+        ("a chain value", 16 * layer(0)),
+        ("a chain value's tail", tail(layer(1) + 7)),
+        ("the last chain value", 16 * (layer(2) + 35) + 7),
+        ("a path node", 16 * (layer(0) + 36)),
+        ("the last path node", 16 * 314 + 15),
+        ("the last path node's tail", tail(314) + 1),
+        ("the first zero byte after the tails", tail(315)),
+        ("the last zero byte", SIGNATURE_BYTES - 1),
     ];
     let count = changes.len() as u8 + 6;
     let coins: Vec<(u8, Coin)> = (0..count).map(|n| (n, coin(a, 10))).collect();

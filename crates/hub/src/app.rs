@@ -36,7 +36,7 @@ const CHUNK_CELLS: usize = 17;
 pub const PAGE_CHUNKS: usize = 211;
 const PAGE_SPAN: usize = PAGE_CHUNKS * CHUNK_CELLS;
 /// The most pages an app may have: the guest's `APP_PAGES_MAX`.
-pub const MAX_PAGES: usize = 64;
+pub const MAX_PAGES: usize = 256;
 
 const APP_MAIN: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/guests/app_main.py"));
 const APP_CLAIM_MAIN: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/guests/app_claim_main.py"));
@@ -325,6 +325,9 @@ impl App {
         let pad = Self::pad_row();
         let used = (0..rows).rev().find(|&pc| row(pc) != pad).map_or(0, |last| last + 1);
         let pages = used.div_ceil(PAGE_ROWS);
+        if std::env::var("HUB_WHY").is_ok() {
+            eprintln!("the app is {used} rows, {pages} pages of the {MAX_PAGES} a lift reads");
+        }
         if pages > MAX_PAGES {
             return Err(AggregateError::InvalidInput("the app has more pages than a lift reads"));
         }
