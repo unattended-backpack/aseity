@@ -88,10 +88,29 @@ fn a_private_message_through_the_vault_opens_its_commitment() {
     let reveal = aseity::Entry::Reveal { c }.commitment(&aseity::flat(&run.residue), &aseity::ZERO);
     let start = run.segments[0].ledgers.0.inbox;
     assert_eq!(ledger.inbox, aseity::h(&aseity::h(&start, &queued), &reveal));
-    // A blind that is not the poster's makes another commitment: the claim no longer holds of the posted one.
-    let other = machine::private::commitment(SECRET, b"#", &[0x0c; 32]).unwrap();
-    assert_ne!(other, c);
     print!("{}", report.lines());
+}
+
+/// A leaf told another commitment than the one its proof derives from the program, the input and the blind proves
+/// nothing: the commitment a run opens is the one its proof made, and no other posted one.
+#[test]
+fn a_leaf_cannot_open_a_commitment_its_proof_did_not_make() {
+    let mut machine = Machine::on_standard();
+    let origin = aseity::address(&[0xa1; 20]);
+    let opening = machine::private::Opening { origin, value: aseity::number(7), blind: [0x0b; 32] };
+    let run = machine.run_private(SECRET, b"#", WEIGHT, &DOMAIN, &SEED, Some(&opening)).expect("the message runs");
+    let other = machine::private::commitment(SECRET, b"#", &[0x0c; 32]).unwrap();
+    assert_ne!(Some(other), run.opens);
+    let mut segment = run.segments[0].clone();
+    let told = segment.leaf.iter_mut().find(|(name, _)| name == "bf_open_c").expect("the leaf is told c");
+    told.1 = vec![machine::witness::cells(&[other])];
+    let plan = Plan::default();
+    let mut report = Report::default();
+    let proven = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| brainfuck_segment(&DOMAIN, &segment, &plan, &mut report)));
+    if let Ok(Err(why)) = &proven {
+        println!("refused: {why}");
+    }
+    assert!(!matches!(proven, Ok(Ok(_))), "a leaf opening another commitment must not prove");
 }
 
 /// A segment cut at [`SEGMENT_WEIGHT`] proves in zero knowledge, for the cheapest micro-steps and for the dearest (an
