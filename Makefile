@@ -852,6 +852,7 @@ test-shielded-operator: wasm
 	EXPECT_HUB=$$hub SHIELDED_WALLETS=$(TEST_DATA)/wallets A_LOG=$(TEST_DATA)/operator.log \
 	RESTART='$(MAKE) --no-print-directory up $(TEST_INSTANCE) HUB_P2P=/ip4/127.0.0.1/tcp/$(call GOSSIP_PORT,4)' \
 	node scripts/shielded_check.cjs http://127.0.0.1:$(TEST_PAGE_PORT) http://127.0.0.1:$(call GOSSIP_PORT,6) || code=1; \
+	cp -f $(TEST_DATA)/operator.log artifacts/test-shielded-operator.log 2>/dev/null; \
 	$(MAKE) --no-print-directory stop HUB_CHAIN=$(TEST_CHAIN) HUB_CHAIN_PORT=$(TEST_CHAIN_PORT) HUB_DATA=$(TEST_DATA)/peer-b >/dev/null; \
 	$(MAKE) --no-print-directory clean $(TEST_INSTANCE); \
 	exit $$code
