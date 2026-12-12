@@ -209,9 +209,38 @@ pub(super) fn placeholder_map(kbc: usize) -> BTreeMap<String, String> {
     da_placeholders(&mut ph);
     signature_placeholders(&mut ph);
     // The signature schemes' constants this fork no longer computes (its statement carries no signature claims, and
-    // their cells are upstream's statement's): upstream's own values, for every name not set above.
+    // their cells are upstream's statement's): upstream's own values for exactly these names. Any other name upstream
+    // adds, or this fork stops setting, fails here, so that no constant of the join is taken from upstream unseen.
+    const UPSTREAMS: [&str; 20] = [
+        "CLAIM_CELLS_PLACEHOLDER",
+        "CLAIM_INPUT_PLACEHOLDER",
+        "DIGIT_GROUP_PLACEHOLDER",
+        "DIGIT_SUMS_PLACEHOLDER",
+        "LX_CLAIM_HINT_PLACEHOLDER",
+        "LX_D3_FRAME_PLACEHOLDER",
+        "LX_FRAME_PLACEHOLDER",
+        "LX_M0_FRAME_PLACEHOLDER",
+        "LX_PAD7_PLACEHOLDER",
+        "LX_WINDOW_PLACEHOLDER",
+        "SP_CLAIM_HINT_PLACEHOLDER",
+        "SP_D3_FRAME_PLACEHOLDER",
+        "SP_FRAME_0_PLACEHOLDER",
+        "SP_FRAME_1_PLACEHOLDER",
+        "SP_PAD7_PLACEHOLDER",
+        "SP_ROOTS_PLACEHOLDER",
+        "SP_WOTS_BLOCKS_PLACEHOLDER",
+        "SP_WOTS_STREAM_PLACEHOLDER",
+        "WOTS_BLOCKS_PLACEHOLDER",
+        "WOTS_STREAM_PLACEHOLDER",
+    ];
     for (name, value) in aggregation::placeholder_map(kbc) {
-        ph.0.entry(name).or_insert(value);
+        if !ph.0.contains_key(&name) {
+            assert!(UPSTREAMS.contains(&name.as_str()), "{name} would come from upstream's placeholder map");
+            ph.0.insert(name, value);
+        }
+    }
+    for name in UPSTREAMS {
+        assert!(ph.0.contains_key(name), "upstream no longer sets {name}");
     }
     ph.0
 }
