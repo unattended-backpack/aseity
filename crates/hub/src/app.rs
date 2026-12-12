@@ -12,7 +12,7 @@
 
 use super::cells::{cell_bytes, count};
 use super::error::AggregateError;
-use super::guest::{first_function, unified_guest, upstream_constants, upstream_replacements};
+use super::guest::{JOIN_LOG, first_function, upstream_constants, upstream_replacements};
 use super::hints::Hints;
 use super::statement::{Ends, TAG_PROGRAM, Word, statement, word_claimed, word_one, word_proof};
 use super::{MAX_LOG_INV_RATE, MIN_LOG_INV_RATE, Witness};
@@ -121,7 +121,7 @@ impl App {
             tracing::debug!(%error, "the app does not parse");
             AggregateError::InvalidInput("the app does not parse")
         })?;
-        let log_rows = unified_guest().prog.len().trailing_zeros();
+        let log_rows = JOIN_LOG as u32;
         let compiled = compile_at_least(&ast, log_rows);
         if compiled.prog.len() != 1 << log_rows {
             return Err(AggregateError::InvalidInput("the app is larger than the hub's bytecode"));
@@ -184,7 +184,7 @@ impl App {
             }
             AggregateError::InvalidInput("the app does not parse")
         })?;
-        let log_rows = unified_guest().prog.len().trailing_zeros();
+        let log_rows = JOIN_LOG as u32;
         let compiled = compile_at_least(&ast, log_rows);
         if let Ok(path) = std::env::var("DBG_APP_DISASM") {
             let mut ranges: Vec<_> = compiled.fn_ranges.iter().collect();
@@ -218,7 +218,7 @@ impl App {
     fn of_kind(program: Program, claims: bool) -> Result<Self, AggregateError> {
         let stacked = program.stacked_bytecode();
         let rows = stacked.len() >> BUS_BITS;
-        if rows != unified_guest().prog.len() {
+        if rows != 1 << JOIN_LOG {
             return Err(AggregateError::InvalidInput("an app is of the hub's bytecode size"));
         }
         let row = |pc: usize| -> [u64; ROW_WORDS] { std::array::from_fn(|i| stacked[(OPCODE_SLOT + i) * rows + pc]) };

@@ -74,7 +74,7 @@ pub fn upstream_function(name: &str) -> &'static str {
 
 /// The values of upstream's placeholders, for a guest that uses upstream's constants.
 pub fn upstream_replacements() -> std::collections::BTreeMap<String, String> {
-    placeholder_map(unified_guest().prog.len().trailing_zeros() as usize)
+    placeholder_map(JOIN_LOG)
 }
 
 /// The identifiers of a piece of source, comments left out.
@@ -265,6 +265,10 @@ pub(super) fn source() -> String {
     constants + &functions
 }
 
+/// The log of the hub's bytecode size: what an app is padded to and what upstream's placeholders are built for, known
+/// without compiling the join. [`unified_guest`] checks it, so a join that changes size stops here until it is set.
+pub const JOIN_LOG: usize = 19;
+
 /// The hub's bytecode, compiled to a fixed point on its own size: the one fixed program every node proves, and whose
 /// stacked bytecode every node's bytecode claims are about.
 ///
@@ -274,12 +278,14 @@ pub fn unified_guest() -> &'static Program {
     static GUEST: OnceLock<Program> = OnceLock::new();
     GUEST.get_or_init(|| {
         let source = source();
-        // A guess at the guest's own size: right, it compiles once; wrong, one more round.
-        let mut guess = 18;
+        // The guess is the size the apps are built for: right, it compiles once; wrong, the loop finds the size and
+        // the check below names it.
+        let mut guess = JOIN_LOG;
         for _ in 0..8 {
             let guest = compile_guest(&source, guess);
             let actual = guest.prog.len().trailing_zeros() as usize;
             if actual == guess {
+                assert_eq!(actual, JOIN_LOG, "the join is 2^{actual} instructions: set guest::JOIN_LOG to {actual}");
                 return Program::from(guest);
             }
             guess = actual;

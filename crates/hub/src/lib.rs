@@ -39,7 +39,7 @@ mod statement;
 
 pub use app::{App, ClaimProof, LeafProof, MAX_PAGES, PAGE_CHUNKS, PAGE_ROWS, STUB_CLAIM_LEAF, STUB_LEAF};
 pub use error::AggregateError as HubError;
-pub use guest::{unified_guest, upstream_constants, upstream_function, upstream_replacements};
+pub use guest::{JOIN_LOG, unified_guest, upstream_constants, upstream_function, upstream_replacements};
 pub use hints::Hints;
 pub use node::{
     Witness, last_refusal, prove_bundle, prove_bundle_forged, prove_chain, prove_chain_forged, prove_lift,
