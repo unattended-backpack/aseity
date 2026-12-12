@@ -2332,19 +2332,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
-name = "operator"
-version = "0.0.0"
-dependencies = [
- "keccak256",
- "machine",
- "serde_json",
- "settle",
- "tiny_http",
- "tree",
- "ureq",
-]
-
-[[package]]
 name = "parking"
 version = "2.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
