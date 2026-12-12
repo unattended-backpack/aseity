@@ -18,6 +18,11 @@ static NUM_THREADS: OnceLock<usize> = OnceLock::new();
 #[inline]
 pub fn num_threads() -> usize {
     *NUM_THREADS.get_or_init(|| {
+        // WebAssembly reports no parallelism: the embedder, which knows the machine (`navigator.hardwareConcurrency`
+        // in a page), names the count in `LEANVM_THREADS`, else the pool is the dispatcher alone.
+        if cfg!(target_family = "wasm") {
+            return std::env::var("LEANVM_THREADS").ok().and_then(|n| n.parse().ok()).filter(|&n| n > 0).unwrap_or(1);
+        }
         let logical = std::thread::available_parallelism().map_or(1, |n| n.get());
         let smt = std::fs::read_to_string("/sys/devices/system/cpu/smt/active").is_ok_and(|s| s.trim() == "1");
         if smt { (logical / 2).max(1) } else { logical }

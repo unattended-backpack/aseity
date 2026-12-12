@@ -404,6 +404,29 @@ wasm:
 	@wasm-bindgen --target nodejs --out-dir target/wasm-node --out-name replica \
 		target/wasm32-unknown-unknown/release/replica_wasm.wasm
 
+# The spend proof in a headless browser, built for WebAssembly with threads (rustup target wasm32-wasip1-threads).
+SPEND_BROWSER ?= chromium
+SPEND_THREADS ?= 4
+SPEND_PROOFS ?= 3
+SPEND_PORT ?= 18577
+
+.PHONY: spend-bench
+spend-bench:
+	@echo "Building the spend prover for WebAssembly with threads ..."
+	@RUSTFLAGS="" cargo build --release -q -p shieldedapp --bin spendbench --target wasm32-wasip1-threads
+	@rm -rf target/spend-prover && mkdir -p target/spend-prover
+	@cp scripts/spend-prover/*.html scripts/spend-prover/wasi.js scripts/spend-prover/main.js \
+		scripts/spend-prover/thread.js target/wasm32-wasip1-threads/release/spendbench.wasm target/spend-prover/
+	@echo "Proving in $(SPEND_BROWSER), $(SPEND_THREADS) threads ..."
+	@profile=$$(mktemp -d); \
+	node scripts/spend-prover/server.mjs target/spend-prover $(SPEND_PORT) & server=$$!; \
+	url="http://127.0.0.1:$(SPEND_PORT)/?threads=$(SPEND_THREADS)&proofs=$(SPEND_PROOFS)"; \
+	case "$(SPEND_BROWSER)" in \
+		firefox) firefox --headless --no-remote --profile $$profile "$$url" >/dev/null 2>&1 & browser=$$! ;; \
+		*) $(SPEND_BROWSER) --headless=new --user-data-dir=$$profile "$$url" >/dev/null 2>&1 & browser=$$! ;; \
+	esac; \
+	wait $$server; status=$$?; kill $$browser 2>/dev/null; wait $$browser 2>/dev/null; rm -rf $$profile; exit $$status
+
 .PHONY: site
 site: wasm
 	@echo "Building the page into $(SITE_OUT) ..."
@@ -1038,6 +1061,7 @@ help:
 	@echo "  test-shielded    The shielded coins tests."
 	@echo ""
 	@echo "  wasm             Build the page's WebAssembly module."
+	@echo "  spend-bench      Time the shielded spend proof in a headless browser (SPEND_BROWSER, SPEND_THREADS, SPEND_PROOFS)."
 	@echo "  site             Build the page into SITE_OUT (default site/dist)."
 	@echo "  publish-site     Replace the page the local operator serves with that build."
 	@echo "  static-local OUT=dir  The local hub's page as a folder for a static host."

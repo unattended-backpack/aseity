@@ -1,3 +1,28 @@
+=== 2026-12-11, later: the spend proof in a browser, with threads (patch 0009, make spend-bench) ===
+
+One shielded mint proven by `spendbench` (wasm32-wasip1-threads) in a cross-origin-isolated page: the dispatcher on
+a worker, the pool pre-spawned as workers on one shared memory, a WASI shim of args, env, clocks, randomness and
+output. Headless, i9-13900K, load average 4 to 13 (runs under heavier load, to 24, read 1.8 to 2.4 s at 8 threads).
+
+  threads   Chromium 149        Firefox 150
+  1         6.07 to 6.10 s      6.43 to 6.57 s
+  4         1.92 to 1.94 s      2.04 to 2.09 s
+  8         1.35 to 1.39 s      1.39 to 1.42 s
+  16        1.08 to 1.10 s      1.02 to 1.05 s
+  (node 22 under the same module: 6.3, 3.4 at 2, 2.0 at 4, 1.4 at 8, 1.1 at 16)
+
+  setup, once a page: 0.41 to 0.55 s, from 3.3 s before the join's size became a constant (guest::JOIN_LOG); the
+  join was compiled twice (a first guess at log 18) only to learn its size. Join and app identities unchanged.
+  shared memory at the end: 277 MiB at 1 thread, 284 at 4, 308 at 16. Each proof verified in the page in 27 to 50 ms.
+
+Tried and not kept, measured in WebAssembly in node, one core:
+  the 64x64 product alone (ns): schoolbook 136.7, patch 0008's form 11.7, Karatsuba of 32-bit combs 12.6, SIMD128
+  two at once by i64x2.extmul 9.7, SIMD128 one across four lanes 11.0, SIMD128 i64x2.mul with swizzle reversal 13.4
+  the whole build with +simd128 (auto-vectorized): 6.44 to 6.53 s against 6.45 s without
+  Karatsuba in the E product (three base products, not four), portable path only: 6.27 to 6.59 s against 6.45 s
+
+aarch64 (+aes,+sha3, the NEON backend): shieldedapp compiles; not run, no device here.
+
 === 2026-12-11: the zero-knowledge spend proof off the vector kernels (patch 0008, the portable multiply) ===
 
 One shielded transaction proven by its maker (`shielded send`, prove_zk at rate 1/2, about 282 KB), i9-13900K,
