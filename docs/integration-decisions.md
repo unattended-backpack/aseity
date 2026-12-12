@@ -6,6 +6,8 @@ The judgement calls made on 2026-12-12 while bringing Ark, the post-quantum smar
 
 All of it is on the branch `integration`, in the worktree `/home/tim/ef/pcs-integrate`. It is `dev` (34028bb, the prover) with `escrow` merged in (and with it `parity` and the private messages), Ark under `ark/`, and the goals that put Ark and the hub on one chain. The tags `pre-integration-dev`, `pre-integration-parity` and `pre-integration-escrow` mark where each branch stood before.
 
+The move to leanVM 144b (below) was made on `leanvm144`, in `/home/tim/ef/pcs-144`, and `integration` was fast-forwarded to it: one branch carries the hub, Ark, the client's prover and the one leanSPHINCS. The tag `pre-144b-integration` marks where `integration` stood before.
+
 ### `dev` is not moved
 
 `dev` stays at 34028bb. It is checked out in `/home/tim/ef/pcs`, where the preview's operator (on `pcs-chain`, port 18546) runs. That operator runs `forge script script/HubLand.s.sol` from `contracts/` each time it plans a settlement (`crates/huboperator/src/ws.rs`), against the hub it deployed from `dev`'s contracts. The merge rewrites `Hub.sol` and `HubLander.sol`; moving `dev` would put the new lander under the old hub, and the preview's next settlement would likely fail. Stopping or redeploying the preview is Tim's to decide. No untracked file in `/home/tim/ef/pcs/docs` collides with the merge, and `artifacts/site-live` is untracked, so once the preview may be stopped or redeployed:
@@ -93,6 +95,25 @@ All pass, on 2026-12-12:
 | `make spend-bench` | a spend proved in 3.67 s, 4 threads |
 
 The instance `pcs-ark` is left running (node 18571, page 18572, operator 18573) for Tim's hand test; `make ark-down` stops it. A fresh worktree has no `artifacts/site-live` (the page the preview publishes), so the end-to-end goals there take `HUB_WEB=site/dist`.
+
+## Checks on leanVM 144b
+
+All pass on `leanvm144`, 2026-12-12:
+
+| Check | Result |
+|---|---|
+| leanVM's suite on `hub-144b` (zk, aggregation, verifier, the core, the transcript, the compiler, keccak256, lean_sphincs, primitives, isa), and the verifier with `factored` | 33 suites ok; ok |
+| The patches applied to a `git archive` of `ae93adc71` | `diff -r` against `vendor/leanVM` is empty |
+| `cargo test --workspace --release` | 60 suites ok |
+| `cargo test -p coins --test sphincs143` | Ark's 34 vectors, as expected |
+| `forge test`, on fixtures proved again on 144b | 78 of 78 |
+| `make hub-session` (a throwaway chain on 18577) | 5 machines settled |
+| `test-operator`, `test-shielded-operator`, `test-facts`, `test-gossip SEAL_MS=0` (`HUB_WEB=site/dist`) | all exit 0 |
+| `make prover`, `cargo test -p prover-wasm`, `make spend-bench` | ok; 3 passed; a spend proved in 2.3 s on 4 threads, every check passes |
+| `make -C ark test`, `make -C ark test-ark` | 57 forge passed; 10 passed in Chrome and Firefox |
+| `make test-ark-hub` | 2 passed |
+
+`pcs-ark` was rebuilt from this branch (node 18571, page 18572, operator 18573) and is left running for Tim's hand test. Not regenerated: `artifacts/shapes` and `artifacts/capacity`, which only opt-in measurements read. Ark's vectors run natively, not in the coins guest: the guest takes a message of a 32-byte digest and four zero bytes, as coins signs, and several vectors sign other messages.
 
 ## One leanSPHINCS: leanVM 144b
 
