@@ -1095,7 +1095,7 @@ test-shielded:
 # Ark with the hub: one instance where the page and the post-quantum smart
 # account meet. Its chain is reth's development chain with the EntryPoint in
 # its genesis (scripts/ark-genesis.sh); on it, a hub and its operator serving
-# the page from site/dist, then Ark's verifier and factory (ark/, make -C ark
+# the page from site/dist, a Brainfuck, a coins and a shielded machine, then Ark's verifier and factory (ark/, make -C ark
 # up), and Ark built for Chrome and Firefox. Load ark/packages/ark/.output/
 # chrome-mv3 unpacked, give it the node http://127.0.0.1:$(ARK_CHAIN_PORT),
 # fund its relay head (make ark-fund TO=...), and open the page: it finds Ark
@@ -1114,6 +1114,11 @@ ark-up: site
 	@mkdir -p $(ARK_DATA)
 	@[ -f $(ARK_DATA)/genesis.json ] || sh scripts/ark-genesis.sh $(RETH_IMAGE) ark/contracts/test/vectors/entrypoint-v09.json $(ARK_DATA)/genesis.json
 	@$(MAKE) --no-print-directory up $(ARK_INSTANCE)
+	@[ -f $(ARK_DATA)/machines ] || { \
+		$(MAKE) --no-print-directory machine $(ARK_INSTANCE) KIND=brainfuck NAME="Brainfuck" && \
+		$(MAKE) --no-print-directory machine $(ARK_INSTANCE) KIND=coins NAME="Coins" && \
+		$(MAKE) --no-print-directory machine $(ARK_INSTANCE) KIND=shielded NAME="Shielded" && \
+		touch $(ARK_DATA)/machines; }
 	@$(MAKE) --no-print-directory -C ark up LOCAL_CHAIN=$(ARK_CHAIN) LOCAL_PORT=$(ARK_CHAIN_PORT)
 	@$(MAKE) --no-print-directory -C ark ark ark-firefox
 	@echo "Ark and the hub on $(ARK_CHAIN): node http://127.0.0.1:$(ARK_CHAIN_PORT), page http://127.0.0.1:$(ARK_PAGE_PORT)/"
@@ -1127,6 +1132,14 @@ ark-fund:
 	@[ -n "$(TO)" ] || { echo "Error: make ark-fund TO=<address> [ARK_FUND=10ether]" >&2; exit 1; }
 	@cast send "$(TO)" --value $(ARK_FUND) --rpc-url http://127.0.0.1:$(ARK_CHAIN_PORT) \
 		--private-key "$$(cast wallet private-key "$(MNEMONIC)" 2)" >/dev/null && echo "Sent $(ARK_FUND) to $(TO)."
+
+# Ark in Chromium on that instance: the page finds it by EIP-6963, and its vault
+# posts a message to the Brainfuck machine through the machine's vault, sent by
+# Ark's relay, which the operator runs (ark/tests/e2e/tests/hub.spec.ts).
+.PHONY: test-ark-hub
+test-ark-hub: ark-up
+	@cd ark && ARK_HUB_PAGE=http://127.0.0.1:$(ARK_PAGE_PORT) ARK_LOCAL_RPC=http://127.0.0.1:$(ARK_CHAIN_PORT) \
+		xvfb-run -a pnpm --filter @ark/e2e exec playwright test tests/hub.spec.ts
 
 .PHONY: ark-down
 ark-down:
@@ -1164,6 +1177,7 @@ help:
 	@echo ""
 	@echo "  ark-up           Ark and the hub on one chain: hub, operator and page, Ark's contracts, Ark for Chrome and Firefox."
 	@echo "  ark-fund TO=..   Send ETH on that chain to a relay head or a vault (ARK_FUND, default 10ether)."
+	@echo "  test-ark-hub     Ark in Chromium on that instance: the page connects to it and its vault posts to a machine."
 	@echo "  ark-down         Stop that instance; ark-clean deletes it."
 	@echo ""
 	@echo "  wasm             Build the page's WebAssembly module."
