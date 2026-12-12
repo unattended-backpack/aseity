@@ -32,13 +32,40 @@ library Tables {
   uint256 internal constant BUS_BITS = {{BUS_BITS}};
 
   /**
-    KECCAK's local column where its 25 input lanes start, after its head columns
-    (`pc` to `free`).
+    KECCAK's local column where its 25 input lanes start, after its sixteen head
+    columns (`pc` to `fill0`).
   */
   uint256 internal constant KECCAK_IN = {{KECCAK_IN}};
 
-  /// KECCAK's local column where its 25 output lanes start, `KECCAK_IN + 25`.
+  /**
+    KECCAK's local column where its output words start, `KECCAK_IN + 25`: the
+    25 lanes, the piece, then the value windows.
+  */
   uint256 internal constant KECCAK_OUT = {{KECCAK_OUT}};
+
+  /**
+    KECCAK's local column where its input words start, `KECCAK_OUT +
+    OUTPUT_WORDS`: the flags, the value words, then the low parts of `fill1`.
+  */
+  uint256 internal constant KECCAK_INW = {{KECCAK_INW}};
+
+  /// The output words a claim on the permutation's output weighs.
+  uint256 internal constant OUTPUT_WORDS = {{OUTPUT_WORDS}};
+
+  /// The input words, read from q_keccak's slots.
+  uint256 internal constant INPUT_WORDS = {{INPUT_WORDS}};
+
+  /**
+    The variables of the word index that batches KECCAK's claims: the output
+    words take the eq table from 0, the input words from `KECCAK_INPUT_BASE`.
+  */
+  uint256 internal constant KECCAK_WORD_BITS = {{KECCAK_WORD_BITS}};
+
+  /// Where the input words' weights start in the word index's eq table.
+  uint256 internal constant KECCAK_INPUT_BASE = {{KECCAK_INPUT_BASE}};
+
+  /// The bits of a `KECCAK`'s flag word; every higher bit is zero.
+  uint256 internal constant KECCAK_FLAGS = {{KECCAK_FLAGS}};
 
   /// The Keccak reduction commits a step's state every `KECCAK_DEPTH` rounds.
   uint256 internal constant KECCAK_DEPTH = {{KECCAK_DEPTH}};
@@ -184,11 +211,26 @@ library Tables {
     hex"{{SUBSPACE_INVERSES}}";
 
   /**
-    KECCAK's padding row on its output lanes: Keccak-f of the zero state, eight
-    bytes a lane.
+    KECCAK's padding row on its output words: the words of Keccak-f of the zero
+    state, eight bytes a word.
   */
   bytes internal constant KECCAK_PADDING =
     hex"{{KECCAK_PADDING}}";
+
+  /**
+    The windows of the output words past the 25 lanes, five bytes each: the
+    word, the lane, the first bit, the length, and the bit of the word it lands
+    on. Bit `z` of a window weighs `x^(to + z)`.
+  */
+  bytes internal constant OUTPUT_WINDOWS =
+    hex"{{OUTPUT_WINDOWS}}";
+
+  /**
+    The windows of every input word, five bytes each as in `OUTPUT_WINDOWS`,
+    the lane a slot of q_keccak.
+  */
+  bytes internal constant INPUT_WINDOWS =
+    hex"{{INPUT_WINDOWS}}";
 
   /**
     The RMFE: each unit vector's embedding (four bytes each), and per bit of the

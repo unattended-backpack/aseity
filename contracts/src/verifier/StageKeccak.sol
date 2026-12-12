@@ -2,8 +2,8 @@
 pragma solidity ^0.8.31;
 
 import { Tables } from "../generated/Tables.sol";
-import { KeccakProduct, KeccakLayer, KeccakOutputOpening, KeccakInputOpening,
-WrongStage } from "./Errors.sol";
+import { KeccakProduct, KeccakLayer, KeccakOpening, WrongStage } from
+  "./Errors.sol";
 import { F } from "./F.sol";
 import { P } from "./P.sol";
 import { State, Ph, Hd, Vl, Lay } from "./S.sol";
@@ -22,20 +22,22 @@ import { T } from "./T.sol";
   (y, m)) * weights[j] * mu[i]`.
 
   The claim's 1600 bit weights are never a table here (`factored.rs`, the
-  verifier's feature `factored`). The first claim's are `lanes[l] * x^z`. Every
-  later one's are the transpose of theta, rho and pi on `lanes[l] * eq(point,
-  z)`, each lane a few rotations of the one kernel, scaled; the three things a
-  layer asks of them follow from the 25 lane weights and the point.
+  verifier's feature `factored`). The first claim's are its output word
+  weights: lane `l` weighs `words[l] * x^z`, and each window of a word past the
+  lanes weighs that word's weight times `x^(to + z)` on its bits. Every later
+  one's are the transpose of theta, rho and pi on `lanes[l] * eq(point, z)`,
+  each lane a few rotations of the one kernel, scaled; the three things a layer
+  asks of them follow from the 25 lane weights and the point.
 
   While it runs: `State.y` is empty under the first claim, and under a later one
   its 25 lane weights, the six coordinates of its point, and that point's kernel
   of 64 (`HELD` words); `State.x` is the claim's sixteen instance weights, its
-  point (a pack index, then the segment), then the 25 lane weights of the first
-  claim, which the first layer and the committed outputs' opening read;
-  `Hd.CLAIM` is its value; `Hd.B` is the segment challenge of the first claim
-  and `Hd.C` the committed outputs' claimed sum. `State.i` counts the layers
-  done, so the claim is the first one while it is zero. A layer takes three
-  units.
+  point (a pack index, then the segment), then the first claim's
+  `OUTPUT_WORDS` word weights and the input words' `INPUT_WORDS` weights, which
+  the first layer and the one opening read; `Hd.CLAIM` is its value; `Hd.B` is
+  the segment challenge of the first claim, `Hd.C` the committed outputs'
+  claimed sum and `Hd.D` the input words'. `State.i` counts the layers done, so
+  the claim is the first one while it is zero. A layer takes three units.
 
   @custom:date December 9th, 2026.
 */
@@ -70,6 +72,9 @@ contract StageKeccak is
 
   /// The variables of a lane's index.
   uint256 internal constant LANE_BITS = 5;
+
+  /// A window of `Tables.OUTPUT_WINDOWS` or `Tables.INPUT_WINDOWS`: five bytes.
+  uint256 internal constant WINDOW = 5;
 
   /// Keccak-f's rounds.
   uint256 internal constant ROUNDS = 24;
@@ -106,7 +111,7 @@ contract StageKeccak is
 
   /**
     One unit of the stage, by `_s.phase`: the first claim, a layer's three
-    parts, the committed outputs' opening, the input row, or the slices. Reverts
+    parts, the opening, the last claim's row, or the opening's check. Reverts
     with `WrongStage` on any other phase.
 
     @param _s The verifier's state, advanced in place.
@@ -151,9 +156,98 @@ contract StageKeccak is
   }
 
   /**
-    The first claim: a random combination of every segment's output at the
-    table's point. The last segment's output is the permutation's, which the
-    table's columns claim; the others are committed.
+    Where the first claim's word weights start in `State.x`, after the point;
+    the input words' weights follow them.
+
+    @param _s The verifier's state, whose head holds the announced heights.
+
+    @return _ The index of output word 0's weight.
+  */
+  function wordsAt (
+    State memory _s
+  ) private pure returns (uint256) {
+    unchecked {
+      return POINT + packBits(_s) + SEGMENT_BITS;
+    }
+  }
+
+  /**
+    The `index`th window of `windows`, its five bytes as one number: the word
+    it belongs to in bits 32 on, its lane or slot of q_keccak in bits 24 on,
+    its first bit there in bits 16 on, its length in bits 8 on, and the bit of
+    the word its first bit lands on in bits 0 on.
+
+    @param _windows `Tables.OUTPUT_WINDOWS` or `Tables.INPUT_WINDOWS`.
+    @param _index The window's index.
+
+    @return _ The window's five bytes, big-endian.
+  */
+  function window (
+    bytes memory _windows,
+    uint256 _index
+  ) private pure returns (uint256) {
+    uint256 _wordOutput;
+    unchecked {
+      uint256 _at = WINDOW * _index;
+      assembly ("memory-safe") {
+        _wordOutput := shr(216, mload(add(add(_windows, 32), _at)))
+      }
+    }
+    return _wordOutput;
+  }
+
+  /**
+    `sum_z values[from + z] x^(to + z)` over a window's bits.
+
+    @param _values The values the window's bits index, by bit.
+    @param _win The window (`window`).
+
+    @return _ The window's run.
+  */
+  function run (
+    uint256[] memory _values,
+    uint256 _win
+  ) private pure returns (uint256) {
+    uint256 _runOutput;
+    unchecked {
+      uint256 _from = (_win >> 16) & 0xff;
+      uint256 _len = (_win >> 8) & 0xff;
+      uint256 _to = _win & 0xff;
+      for (uint256 z = 0; z < _len; ++z) {
+        _runOutput ^= F.mulK(_values[_from + z], 1 << (_to + z));
+      }
+    }
+    return _runOutput;
+  }
+
+  /**
+    Adds `scaled * x^(to + z)` to `rows[from + z]` over a window's bits.
+
+    @param _rows The rows, by slice. Changed in place.
+    @param _win The window (`window`).
+    @param _scaled What the window's bits are scaled by.
+  */
+  function spread (
+    uint256[] memory _rows,
+    uint256 _win,
+    uint256 _scaled
+  ) private pure {
+    unchecked {
+      uint256 _from = (_win >> 16) & 0xff;
+      uint256 _len = (_win >> 8) & 0xff;
+      uint256 _to = _win & 0xff;
+      for (uint256 z = 0; z < _len; ++z) {
+        _rows[_from + z] ^= F.mulK(_scaled, 1 << (_to + z));
+      }
+    }
+  }
+
+  /**
+    The first claim. The table's claims on its output words and its input words
+    at its point are batched by an eq table over the word index (`lib.rs`,
+    `keccak_claims`); the output words' then become a random combination of
+    every segment's output. The last segment's output is the permutation's,
+    which the table's columns claim; the others are committed.
 
     @param _s The verifier's state, advanced in place.
     @param _t The transcript.
@@ -165,16 +259,20 @@ contract StageKeccak is
     unchecked {
       require(SEGMENTS == 2 && (1 << SEGMENT_BITS) == SEGMENTS);
       uint256 _pack = packBits(_s);
+      uint256 _words = POINT + _pack + SEGMENT_BITS;
+      uint256[] memory _weights = P.eqKernel(
+        T.samples(_t, Tables.KECCAK_WORD_BITS), 0, Tables.KECCAK_WORD_BITS
+      );
 
       /*
-        One message, the segment then the lane: the first claim is multilinear
-        in them.
+        The public input's, the words' and the segment's challenges are one
+        verifier message, under the segment's grind.
       */
-      T.grind(_t, T.grindingBits(SEGMENT_BITS + LANE_BITS));
+      T.grind(_t, T.grindingBits(SEGMENT_BITS));
       uint256 _segment = T.sample(_t);
-      uint256[] memory _lanes =
-        P.eqKernel(T.samples(_t, LANE_BITS), 0, LANE_BITS);
-      uint256[] memory x = new uint256[](PACK + _pack + SEGMENT_BITS + LANES);
+      uint256[] memory x = new uint256[](
+        _words + Tables.OUTPUT_WORDS + Tables.INPUT_WORDS
+      );
       {
         uint256[] memory _mu = P.eqKernel(_s.tpoint, 0, PACK_BITS);
         for (uint256 i = 0; i < PACK; ++i) {
@@ -185,28 +283,29 @@ contract StageKeccak is
         }
         x[POINT + _pack] = _segment;
       }
-
-      /*
-        The output lanes as words: bit z of a word weighs x^z, which the first
-        layer reads off the lanes.
-      */
-      uint256 _last;
+      uint256 _output;
+      uint256 _input;
       {
-        uint256 _output =
-          Vl.TABLES + Tables.bases()[Lay.OP_KECCAK] - Tables.bases()[0] +
-          Tables.KECCAK_OUT;
-        for (uint256 _lane = 0; _lane < LANES; ++_lane) {
-          uint256 _weight = _lanes[_lane];
-          x[POINT + _pack + SEGMENT_BITS + _lane] = _weight;
-          _last ^= F.mul(_weight, _s.vals[_output + _lane]);
+        uint256 _base =
+          Vl.TABLES + Tables.bases()[Lay.OP_KECCAK] - Tables.bases()[0];
+        for (uint256 w = 0; w < Tables.OUTPUT_WORDS; ++w) {
+          uint256 _weight = _weights[w];
+          x[_words + w] = _weight;
+          _output ^= F.mul(_weight, _s.vals[_base + Tables.KECCAK_OUT + w]);
+        }
+        for (uint256 v = 0; v < Tables.INPUT_WORDS; ++v) {
+          uint256 _weight = _weights[Tables.KECCAK_INPUT_BASE + v];
+          x[_words + Tables.OUTPUT_WORDS + v] = _weight;
+          _input ^= F.mul(_weight, _s.vals[_base + Tables.KECCAK_INW + v]);
         }
       }
 
       // eq(segment, SEGMENTS - 1) is the challenge itself.
       uint256 _committed = T.scalar(_t);
-      _s.head[Hd.CLAIM] = _committed ^ F.mul(_segment, _last);
+      _s.head[Hd.CLAIM] = _committed ^ F.mul(_segment, _output);
       _s.head[Hd.B] = _segment;
       _s.head[Hd.C] = _committed;
+      _s.head[Hd.D] = _input;
       _s.x = x;
       _s.y = new uint256[](0);
       _s.i = 0;
@@ -256,15 +355,9 @@ contract StageKeccak is
               _constants, Tables.KECCAK_DEPTH * (_segment + 1) - _s.i - 1, 8
             );
 
-          /*
-            Under the first claim lane 0 weighs `x^z` times its lane weight, and
-            the sum of `x^z` over the constant's bits is the constant, read as
-            an element of K.
-          */
           uint256 _flipped =
-            _s.i == 0 ? F.mulK(
-              x[POINT + packBits(_s) + SEGMENT_BITS], _constant_
-            ) : constantSum(_s.y, _constant_);
+            _s.i == 0 ? firstConstantSum(x, wordsAt(_s), _constant_)
+              : constantSum(_s.y, _constant_);
           _iota ^= F.mul(_segment == 0 ? 1 ^ _challenge : _challenge, _flipped);
         }
         if (_projected ^ F.mul(_iota, _total) != _s.head[Hd.CLAIM]) {
@@ -414,16 +507,10 @@ contract StageKeccak is
         _kappa ^= _s.x[i];
       }
 
-      /*
-        The claim's weights at the local point, `sum_{lane, z} eqLane[lane] *
-        eqZ[z] * weight[lane][z]`. Under the first claim the lanes and the bits
-        part: `sum_z eqZ[z] x^z` is the extension of the powers of x.
-      */
+      // The claim's weights at the local point.
       uint256 _atLocal =
-        _s.i == 0 ? F.mul(
-          P.dot(_eqLane, 0, _s.x, POINT + packBits(_s) + SEGMENT_BITS, LANES),
-          P.indexMle(_s.w, Z_BITS)
-        ) : atLocalPoint(_s.y, _s.w, _eqLane);
+        _s.i == 0 ? firstAtLocalPoint(_s.x, wordsAt(_s), _s.w, _eqLane)
+          : atLocalPoint(_s.y, _s.w, _eqLane);
       uint256 _t0 = _s.w[LOCAL_BITS];
       uint256 _inner =
         F.mul(_kappa, _t0) ^ F.mul(
@@ -433,6 +520,84 @@ contract StageKeccak is
         revert KeccakLayer();
       }
     }
+  }
+
+  /**
+    The first claim's weights at the local point, `sum_{lane, z} eqLane[lane] *
+    eqZ[z] * weight[lane][z]`. The lanes give their weights' dot with `eqLane`
+    times `sum_z eqZ[z] x^z`, the extension of the powers of x; a window gives
+    its word's weight times its lane's `eqLane` times `sum_z eqZ[from + z]
+    x^(to + z)`.
+
+    @param _x `State.x`, the word weights from `words`.
+    @param _words Where the word weights start in `x`.
+    @param _w The local point; `z`'s are its first six words.
+    @param _eqLane The kernel of the local point's lane variables.
+
+    @return _ The claim's weights at the local point.
+  */
+  function firstAtLocalPoint (
+    uint256[] memory _x,
+    uint256 _words,
+    uint256[] memory _w,
+    uint256[] memory _eqLane
+  ) private pure returns (uint256) {
+    uint256 _sumOutput;
+    unchecked {
+      _sumOutput = F.mul(
+        P.dot(_eqLane, 0, _x, _words, LANES), P.indexMle(_w, Z_BITS)
+      );
+      uint256[] memory _eqZ = P.eqKernel(_w, 0, Z_BITS);
+      bytes memory _windows = Tables.OUTPUT_WINDOWS;
+      uint256 n = _windows.length / WINDOW;
+      for (uint256 k = 0; k < n; ++k) {
+        uint256 _win = window(_windows, k);
+        _sumOutput ^= F.mul(
+          F.mul(_x[_words + (_win >> 32)], _eqLane[(_win >> 24) & 0xff]),
+          run(_eqZ, _win)
+        );
+      }
+    }
+    return _sumOutput;
+  }
+
+  /**
+    The sum of lane 0's weights over the bits of `constant_`, under the first
+    claim: lane 0 weighs `x^z` times its word weight, and the sum of `x^z` over
+    the constant's bits is the constant, read as an element of K. A window on
+    lane 0 adds its word's weight times the constant's run of bits it covers,
+    moved to where they land.
+
+    @param _x `State.x`, the word weights from `words`.
+    @param _words Where the word weights start in `x`.
+    @param _constant_ A round constant.
+
+    @return _ The weight on the positions iota flips.
+  */
+  function firstConstantSum (
+    uint256[] memory _x,
+    uint256 _words,
+    uint256 _constant_
+  ) private pure returns (uint256) {
+    uint256 _sumOutput;
+    unchecked {
+      _sumOutput = F.mulK(_x[_words], _constant_);
+      bytes memory _windows = Tables.OUTPUT_WINDOWS;
+      uint256 n = _windows.length / WINDOW;
+      for (uint256 k = 0; k < n; ++k) {
+        uint256 _win = window(_windows, k);
+        if ((_win >> 24) & 0xff != 0) {
+          continue;
+        }
+        uint256 _bits = (_constant_ >> ((_win >> 16) & 0xff)) & (
+          (1 << ((_win >> 8) & 0xff)) - 1
+        );
+        _sumOutput ^= F.mulK(
+          _x[_words + (_win >> 32)], (_bits << (_win & 0xff)) & F.M64
+        );
+      }
+    }
+    return _sumOutput;
   }
 
   /**
@@ -618,8 +783,11 @@ contract StageKeccak is
   }
 
   /**
-    The committed outputs' opening, down to one word of q_keccak, then the
-    inputs' sumchecks: the instances of a pack, then the slot.
+    The one opening (`keccak.rs`, the end of `verify_keccak`). Three claims on
+    q_keccak: the inputs' the layers leave, and at the table's point the
+    committed outputs' and the input words'. Batched by the powers of gamma:
+    one sumcheck over the step then the slot, then the 64 slices there. The
+    sumcheck's point is the ring switch's.
 
     @param _s The verifier's state, advanced in place.
     @param _t The transcript.
@@ -629,55 +797,17 @@ contract StageKeccak is
     T.Tr memory _t
   ) private pure {
     unchecked {
-      uint256 _pack = packBits(_s);
-      uint256[] memory x = _s.x;
-      {
-
-        /*
-          The first claim's weight on slot `(1, lane)`, the output of segment 0,
-          at bit 0: its instance weights are an eq already, so slice 0 holds the
-          slot's weight.
-        */
-        (uint256[] memory _slot, uint256 _value) = T.sumcheck(
-          _t, _s.head[Hd.C], 3, Lay.SLOT_BITS
-        );
-        uint256[] memory _slots = P.eqKernel(_slot, 0, Lay.SLOT_BITS);
-        uint256 _weight =
-          F.mul(
-            1 ^ _s.head[Hd.B],
-            P.dot(_slots, LANES, x, POINT + _pack + SEGMENT_BITS, LANES)
-          );
-        uint256 _word = T.scalar(_t);
-        if (F.mul(_weight, _word) != _value) {
-          revert KeccakOutputOpening();
-        }
-        _s.kslot = _slot;
-        _s.vals[Vl.KECCAK] = _word;
-      }
-      (uint256[] memory _low, uint256 _claim) = T.sumcheck(
-        _t, _s.head[Hd.CLAIM], 3, PACK_BITS
+      T.grind(_t, T.grindingBits(2));
+      uint256 _gamma = T.sample(_t);
+      uint256 _value = _s.head[Hd.CLAIM] ^ F.mul(
+        _gamma, _s.head[Hd.C] ^ F.mul(_gamma, _s.head[Hd.D])
       );
-      uint256[] memory _inputs;
-      (_inputs, _claim) = T.sumcheck(_t, _claim, 3, Lay.SLOT_BITS);
-
-      // The ring switch's point: the instance, the pack, the slot.
-      uint256[] memory _ring =
-        new uint256[](PACK_BITS + _pack + Lay.SLOT_BITS);
-      for (uint256 k = 0; k < PACK_BITS; ++k) {
-        _ring[k] = _low[k];
-      }
-      for (uint256 k = 0; k < _pack; ++k) {
-        _ring[PACK_BITS + k] = x[POINT + k];
-      }
-      for (uint256 k = 0; k < Lay.SLOT_BITS; ++k) {
-        _ring[PACK_BITS + _pack + k] = _inputs[k];
-      }
-      _s.ring = _ring;
-      uint256[] memory _mu = new uint256[](PACK);
-      for (uint256 i = 0; i < PACK; ++i) {
-        _mu[i] = x[i];
-      }
-      _s.head[Hd.B] = P.mlEval(_mu, _low, 0, PACK_BITS);
+      (uint256[] memory _at, uint256 _claim) = T.sumcheck(
+        _t, _value, 3, PACK_BITS + packBits(_s) + Lay.SLOT_BITS
+      );
+      _s.w = T.scalars(_t, 64);
+      _s.ring = _at;
+      _s.head[Hd.A] = _gamma;
       _s.head[Hd.CLAIM] = _claim;
       _s.phase = Ph.K_ROW;
     }
@@ -685,7 +815,7 @@ contract StageKeccak is
 
   /**
     The weight the last claim puts on each of q_keccak's 64 slices at the
-    inputs' slot point: segment `m` holds lane `l` of the state it starts from
+    opening's slot point: segment `m` holds lane `l` of the state it starts from
     at slot `25 m + l`, so `row[z] = sum_lane scale[lane] * weight[lane][z]`. A
     lane's rotation of the kernel is read by its own lane and, through its
     column's sum, by the lanes of the column before; the same rotation a bit on,
@@ -744,28 +874,94 @@ contract StageKeccak is
   }
 
   /**
-    The 64 slices of q_keccak at the inputs' point, which the ring switch takes
-    from here.
+    The opening's check: the slices against the batch's weight on each, `sum_z
+    (onInputs * inputs[z] + onInstance * gamma * (committed[z] + gamma *
+    words[z])) * slice[z]`. `onInputs` is the last claim's instance weights and
+    pack point at the opening's step, `onInstance` eq of the table's point and
+    that step. The committed row is the first claim's on segment 0's output, at
+    slot `25 + lane`; the words row the input words' on their slots.
 
     @param _s The verifier's state, advanced in place.
-    @param _t The transcript.
   */
   function slices (
     State memory _s,
-    T.Tr memory _t
+    T.Tr memory
   ) private pure {
     unchecked {
-      uint256[] memory _read = T.scalars(_t, 64);
-      if (
-        F.mul(_s.head[Hd.B], P.dot(_s.y, 0, _read, 0, 64)) != _s.head[Hd.CLAIM]
-      ) {
-        revert KeccakInputOpening();
+      uint256 _pack = packBits(_s);
+      uint256 _steps = PACK_BITS + _pack;
+      uint256[] memory x = _s.x;
+      uint256[] memory _at = _s.ring;
+      uint256[] memory _slots = P.eqKernel(_at, _steps, Lay.SLOT_BITS);
+      uint256 _gamma = _s.head[Hd.A];
+      uint256 _onInputs;
+      {
+        uint256[] memory _mu = new uint256[](PACK);
+        for (uint256 i = 0; i < PACK; ++i) {
+          _mu[i] = x[i];
+        }
+        _onInputs = F.mul(
+          P.mlEval(_mu, _at, 0, PACK_BITS),
+          P.eqEval(x, POINT, _at, PACK_BITS, _pack)
+        );
+      }
+      uint256 _onInstance = P.eqEval(_s.tpoint, 0, _at, 0, _steps);
+
+      /*
+        The committed and the words rows as one, `committed + gamma * words`:
+        every window adds a scaled power of x to the slice its bit is on.
+      */
+      uint256[] memory _rows = new uint256[](64);
+      uint256 _words = POINT + _pack + SEGMENT_BITS;
+      {
+        uint256 _segment = 1 ^ _s.head[Hd.B];
+        uint256[] memory _scale = new uint256[](LANES);
+        uint256 _sum;
+        for (uint256 _lane = 0; _lane < LANES; ++_lane) {
+          _scale[_lane] = F.mul(_segment, _slots[LANES + _lane]);
+          _sum ^= F.mul(_scale[_lane], x[_words + _lane]);
+        }
+        for (uint256 z = 0; z < 64; ++z) {
+          _rows[z] = F.mulK(_sum, 1 << z);
+        }
+        bytes memory _windows = Tables.OUTPUT_WINDOWS;
+        uint256 n = _windows.length / WINDOW;
+        for (uint256 k = 0; k < n; ++k) {
+          uint256 _win = window(_windows, k);
+          spread(
+            _rows, _win,
+            F.mul(x[_words + (_win >> 32)], _scale[(_win >> 24) & 0xff])
+          );
+        }
+      }
+      {
+        uint256 _inputs = _words + Tables.OUTPUT_WORDS;
+        bytes memory _windows = Tables.INPUT_WINDOWS;
+        uint256 n = _windows.length / WINDOW;
+        for (uint256 k = 0; k < n; ++k) {
+          uint256 _win = window(_windows, k);
+          spread(
+            _rows, _win,
+            F.mul(
+              _gamma,
+              F.mul(x[_inputs + (_win >> 32)], _slots[(_win >> 24) & 0xff])
+            )
+          );
+        }
+      }
+      uint256[] memory _read = _s.w;
+      uint256 _total =
+        F.mul(_onInputs, P.dot(_s.y, 0, _read, 0, 64)) ^ F.mul(
+          F.mul(_onInstance, _gamma), P.dot(_rows, 0, _read, 0, 64)
+        );
+      if (_total != _s.head[Hd.CLAIM]) {
+        revert KeccakOpening();
       }
       _s.y = _read;
+      _s.w = new uint256[](0);
       _s.x = new uint256[](0);
       _s.i = 0;
       _s.phase = Ph.RING_HEAD;
     }
   }
 }
-

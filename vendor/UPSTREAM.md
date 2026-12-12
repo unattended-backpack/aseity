@@ -3,6 +3,11 @@
 ## leanVM
 
 - Source: https://github.com/leanEthereum/leanVM
+- On branch `sol144`: a `git archive` of our leanVM branch `hub-144b-factored` (`9f95a6620`), which is upstream's
+  144b tip `ae93adc71` with our patches 0001 to 0009 as commits, 0005 ported onto 144b's Keccak reduction. Those
+  commits, not the files in `patches/`, are the local changes on this branch: `patches/` and the commit below
+  describe the tree `integration` vendors, and are rewritten when this branch merges. 144b's `keccak256` carries
+  what patch 0010 added, so 0010 is not applied here.
 - Commit: `b813e6792f81be77b6b6bef8baae539a0426fe48` (`main`, 2026-12-06)
 - Copied with `git archive`: the tracked files, licenses included (`LICENSE-APACHE`, `LICENSE-MIT`), except
   `formal/`, upstream's Lean formalization, which nothing here builds or runs. One upstream test reads it,

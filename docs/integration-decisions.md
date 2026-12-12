@@ -128,3 +128,39 @@ Route 1 sized: on a `git archive` of `57c8f9814`, applied in order with a three-
 - The guest verifier, either route, is gated on the same 34 vectors the native test runs: each accepted or refused in the guest as natively.
 
 The order Tim gave was to unify behind the 143-bit scheme. We judged that a hand port of a novel signature verifier at about five times the cost, rushed and unreviewed, would serve that order worse than an exact account of what it takes. The rest of the integration does not wait on it, and the native half was done without any decision of Tim's.
+
+## Solidity verifier on leanVM 144b
+
+**Done: the Solidity verifier verifies plain execution proofs of leanVM 144b.** Branch `sol144` (worktree `/home/tim/ef/pcs-sol144`, off `integration`, not merged). `vendor/leanVM` is now a `git archive` of leanVM branch `hub-144b-factored` (`9f95a6620`), less `formal/`. That branch is `hub-144b` (the 144b tip `ae93adc71` with our patches 0001 to 0004 and 0006 to 0009 as commits) plus one commit, `pcs 0005-keccak-factored-weights`, which ports patch 0005 onto 144b's new Keccak reduction.
+
+What 144b changed under the port, and what we did about each:
+
+- **The KECCAK table.** Sixteen head columns (`pc` to `fill0`, the flag word `F` and `fill1` among them), 25 input lanes, 35 output words (the 25 lanes, the piece, nine value windows) and 21 input words (thirteen flags, five value words, three low parts of `fill1`): width 128, 194 global columns. Neither the output words nor the input words are committed. `crates/portgen` had both ranges hard-coded at 25 lanes, in the column map and in the padding row; it now reads `KECCAK_OUT..KECCAK_CNT` and pads all 35 output words, and `StageBus` pads them all. `Tables.sol` gains `KECCAK_INW`, `OUTPUT_WORDS`, `INPUT_WORDS`, the word-challenge constants, and the windows of every word past the lanes as generated blobs (`OUTPUT_WINDOWS`, `INPUT_WINDOWS`), so no window is transcribed by hand.
+- **The Keccak reduction (`StageKeccak`).** The table's claims on its output and input words are batched by an eq table over seven word challenges (`keccak_claims`); the segment's grind and challenge follow, then the committed outputs' sum. The layers are unchanged, but for the first claim, whose weights are now word weights with windows. The two openings are gone: one gamma-batched opening of q_keccak takes the inputs' claim, the committed outputs' and the input words', in one sumcheck over the step and the slot and one read of the 64 slices. `K_OPEN` reads, `K_ROW` builds the last claim's row, `K_SLICES` builds the committed and words rows and checks; the error is `KeccakOpening`, which replaces `KeccakOutputOpening` and `KeccakInputOpening`.
+- **The batch.** The committed outputs no longer make a stack claim of their own, so `Vl.KECCAK`, `State.kslot` and the terminal's tenth shared point are gone. `Vl.PUBLIC` is now derived from `Tables.N_COLUMNS`, not written as a number.
+- **The bytecode.** A KECCAK's operands are ten offsets and one flag word at slot 14, checked by `keccak_flags_are_valid`; `Verifier.register` ports that rule.
+- **Unchanged, checked.** The transcript (patch 0004's chain), the bus's forms (regenerated, same shape), the ring switch, and WHIR on the non-hiding path, which both openings take.
+
+**Judgement calls.**
+
+- **0005 generalised, not dropped.** The first claim's weights are 144b's word windows, so 0005's `lanes * x^z` form no longer covers them. Its `Words` arm now holds the output word weights and adds each window's term in the three forms a layer reads (`constant_sum`, `at`, `row`). Its tests hold those forms to the table forms, as before. `verify_keccak` takes word weights in place of 1,600 bit weights, so that the factored path never builds the table; both callers pass word weights. Checked: the verifier's tests pass with and without `factored`, as do `stable_lean_vm_core`'s with `verifier/factored`.
+- **Phase 0 and phase 1 regenerated.** `measure` proves the three phase 0 guests again on 144b, and `portgen` rewrites the phase 1 fixtures from those proofs. `vectors.json` is byte for byte the same; the proofs, `counts.json`, `run.log` and `hashchain4096.bytecode` are new.
+- **The aggregation fixtures are left as they were.** `artifacts/tree`, `hub`, `parity` and `settle` are proofs of the join and its leaves, which the `tree`, `hub` and `coins` crates write. Those crates do not build on 144b's `lean_sphincs` and aggregation guest, which the guest port is moving, so we cannot regenerate them here. We did not weaken any test to pass on them. `artifacts/capacity` is stale for the same reason; its test is opt-in.
+- **Cargo.lock.** It is unchanged; the vendored crates' dependencies resolve as before.
+
+**What passes.** With `forge test`: 53 of 78 pass. Every suite that reads phase 0 or phase 1 passes, including the stage traces, every mutation fixture against its named error, the held-weights test (now over the 35 output word weights, the 21 input word weights and the last claim's row), the session tests and the bytecode check. The 25 failures all read the old aggregation proofs: Hub 7, EndToEnd 5, Parity 6, and Staged's 7 settle and join tests. Each fails in `TableSumcheckTerminal`, or in the mutation test's count of mutations that were not refused: a 144b verifier reading a pre-144b proof. They pass again once the join is proven on 144b and `make hub-session PROVE=1` and the `portgen committed` runs are redone.
+
+**Crates that do not build on the new vendor:** `coins`, `hub` and `tree` (the `lean_sphincs` and `lx` names they use are gone or renamed), and so everything built on them. `portgen` and `measure` build.
+
+**Gas, before and after** (the same tests on `integration` at `2b5c938` and on `sol144`; the proofs are new as well as the verifier):
+
+| run | units, before | gas, before | units, after | gas, after | change |
+|---|---|---|---|---|---|
+| `preimage.rate4` trace | 193 | 80,924,327 | 194 | 85,293,559 | +5.4% |
+| `hashchain4096.rate4` trace | 210 | 93,357,560 | 211 | 97,666,896 | +4.6% |
+| `preimage.rate1` trace | 400 | 182,982,558 | 398 | 185,359,924 | +1.3% |
+| largest unit (bus tail, `preimage.rate4`) | | 5,795,040 | | 6,822,402 | +17.7% |
+| `preimage.rate4` session, largest transaction | 10 transactions | 9,785,515 | 10 transactions | 9,909,675 | +1.3% |
+| bytecode unit, `hashchain4096` | | 580,071 | | 581,174 | +0.2% |
+
+The largest unit grows because the bus tail evaluates the wider KECCAK table's forms. The planner still fits each run in as many transactions as before or fewer: 10, 11, and 18 where there were 19. We did not measure the Keccak stage's units apart from the rest.
