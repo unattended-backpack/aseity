@@ -1133,9 +1133,10 @@ ark-fund:
 	@cast send "$(TO)" --value $(ARK_FUND) --rpc-url http://127.0.0.1:$(ARK_CHAIN_PORT) \
 		--private-key "$$(cast wallet private-key "$(MNEMONIC)" 2)" >/dev/null && echo "Sent $(ARK_FUND) to $(TO)."
 
-# Ark in Chromium on that instance: the page finds it by EIP-6963, and its vault
-# posts a message to the Brainfuck machine through the machine's vault, sent by
-# Ark's relay, which the operator runs (ark/tests/e2e/tests/hub.spec.ts).
+# Ark in Chromium on that instance (ark/tests/e2e/tests/hub.spec.ts): a page
+# finds Ark by EIP-6963 and its vault posts to the Brainfuck machine's vault;
+# then the operator's page itself, by its own Connect, operator box and Post.
+# Ark's relay sends each, and the operator runs each from the vault.
 .PHONY: test-ark-hub
 test-ark-hub: ark-up
 	@cd ark && ARK_HUB_PAGE=http://127.0.0.1:$(ARK_PAGE_PORT) ARK_LOCAL_RPC=http://127.0.0.1:$(ARK_CHAIN_PORT) \

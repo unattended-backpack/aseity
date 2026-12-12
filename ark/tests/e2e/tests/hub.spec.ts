@@ -87,3 +87,61 @@ test('chrome: the pcs page connects to Ark and the vault posts to a machine', as
     await bg.close()
   }
 })
+
+test('chrome: the pcs page\'s own Connect and Post send through Ark', async () => {
+  const state = await (await fetch(page + '/api/state')).json()
+  const bf = state.hub.machines.findIndex((m: { kind: string }) => m.kind === 'brainfuck')
+  expect(bf).toBeGreaterThanOrEqual(0)
+
+  const bg = await launchChrome()
+  try {
+    await expect.poll(() => bg.run<boolean>('typeof globalThis.arkTest === "object"'), { timeout: 15_000 }).toBe(true)
+    await bg.run('globalThis.arkTest.reset()')
+    await bg.run(`globalThis.arkTest.handle(${JSON.stringify({ type: 'ark:settings', settings: { chainId: 1337, rpcUrl: node, lockMinutes: 30 } })})`)
+    const created = await bg.run<Answer<{ account: string; status: { head: string } }>>(`globalThis.arkTest.create(${JSON.stringify(PASSWORD)})`)
+    if (!created.ok) throw new Error(created.error)
+    const { account, status } = created.value
+    for (const to of [account, status.head]) cast('send', to, '--value', '1ether', '--rpc-url', node, '--private-key', FUNDER)
+
+    let done = false
+    const answering = (async () => {
+      const seen = new Set<string>()
+      while (!done) {
+        for (const a of await bg.run<{ id: string }[]>('globalThis.arkTest.approvals()')) {
+          if (seen.has(a.id)) continue
+          seen.add(a.id)
+          await bg.run(`globalThis.arkTest.decide(${JSON.stringify(a.id)}, true)`)
+        }
+        await new Promise((r) => setTimeout(r, 300))
+      }
+    })()
+
+    const tab = await bg.context.newPage()
+    await tab.goto(page + '/#/machine/' + bf)
+    await tab.locator('#account').click()
+    // The page uses only an operator the reader names: the one it suggests, as a reader would paste it.
+    const ws = (await (await fetch(page + '/config.json')).json()).ws as string
+    await tab.getByRole('textbox', { name: "The operator's address" }).fill(ws)
+    await tab.getByRole('button', { name: 'Use' }).last().click()
+    const postButton = tab.getByRole('button', { name: 'Post to Machine Inbox' })
+    await expect(postButton).toBeEnabled({ timeout: 30_000 })
+    await tab.locator('#post-first').fill('++.')
+    await postButton.click()
+    const tx = tab.locator('.note.tx .mono')
+    await expect(tx).toHaveText(/^0x[0-9a-f]{64}$/, { timeout: 90_000 })
+    const mined = (await tx.textContent())!.toLowerCase()
+    done = true
+    await answering
+
+    await expect
+      .poll(async () => {
+        const s = await (await fetch(page + '/api/state')).json()
+        const run = s.hub.timeline.find((m: { machine: number; origin: string; at: { tx: string } }) =>
+          m.machine === bf && m.origin === account.toLowerCase() && m.at.tx === mined)
+        return run ? run.program + ' ' + run.output_len : null
+      }, { timeout: 90_000 })
+      .toBe('0x2b2b2e 1')
+  } finally {
+    await bg.close()
+  }
+})
