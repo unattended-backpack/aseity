@@ -397,7 +397,9 @@ deploy-plan: l1-ready build
 		tee artifacts/public/$$chain/deploy-plan.log | grep -E '^ *(- |verifier|factory)|Estimated|SIMULATION COMPLETE|rror' || true
 
 # Deploys the verifier and the factory there. Forge's whole output is shown: a
-# keystore's or a hardware wallet's prompt is in it.
+# keystore's or a hardware wallet's prompt is in it. Gas for what is sent is
+# the node's own estimate (--skip-simulation), not forge's: a chain that has
+# repriced creating state, as Sepolia has, charges more than forge counts.
 .PHONY: deploy
 deploy: export ADMIN_PRIVATE_KEY := $(ADMIN_PRIVATE_KEY)
 deploy: export ETHERSCAN_API_KEY := $(ETHERSCAN_API_KEY)
@@ -410,7 +412,7 @@ deploy: l1-ready build
 	@[ -n "$$ADMIN_PRIVATE_KEY" ] || unset ADMIN_PRIVATE_KEY; \
 	chain=$$(cast chain-id); mkdir -p artifacts/public/$$chain; \
 	echo "Deploying the verifier and the factory on chain $$chain ..."; \
-	(cd contracts && forge script script/Deploy.s.sol:Deploy --rpc-url node --slow \
+	(cd contracts && forge script script/Deploy.s.sol:Deploy --rpc-url node --slow --skip-simulation --gas-estimate-multiplier 110 \
 		--broadcast $(DEPLOY_WALLET) 2>&1 || true) | tee artifacts/public/$$chain/deploy.log; \
 	grep -q -E 'ONCHAIN EXECUTION COMPLETE|already at' artifacts/public/$$chain/deploy.log || { \
 		echo "Error: the deployment did not complete (see artifacts/public/$$chain/deploy.log)." >&2; exit 1; }

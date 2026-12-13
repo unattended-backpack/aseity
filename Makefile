@@ -590,7 +590,10 @@ deploy-hub: l1-ready build
 		echo "Hub $$hub is already deployed on chain $$chain, as recorded in artifacts/public/$$chain/deployment."; \
 		exit 0; \
 	fi; \
-	[ "$$(cast call "$$hub" 'programRoot()(bytes32)')" = "$$PROGRAM_ROOT" ] || { \
+	pinned=""; for _ in $$(seq 30); do \
+		pinned=$$(cast call "$$hub" 'programRoot()(bytes32)' 2>/dev/null) && [ -n "$$pinned" ] && break; sleep 2; \
+	done; \
+	[ "$$pinned" = "$$PROGRAM_ROOT" ] || { \
 		echo "Error: the hub at $$hub does not pin the join $$PROGRAM_ROOT." >&2; exit 1; }; \
 	echo "$$hub $$block $$code" > artifacts/public/$$chain/deployment; \
 	echo "Hub $$hub is deployed on chain $$chain (after block $$block)."; \
