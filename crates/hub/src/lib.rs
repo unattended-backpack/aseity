@@ -38,6 +38,7 @@ mod node;
 mod placeholders;
 mod program;
 mod proof;
+mod shape;
 mod statement;
 
 pub use app::{App, ClaimProof, FactProof, LeafProof, MAX_PAGES, PAGE_CHUNKS, PAGE_ROWS, STUB_CLAIM_LEAF, STUB_FACT, STUB_LEAF, STUB_STANDARD};
@@ -50,6 +51,7 @@ pub use node::{
 };
 pub use program::{RootProof, commitment, prove_root_bundle};
 pub use proof::{Claim, NodeProof, node_bytes, node_of};
+pub use shape::{OutOfCaps, SHAPE_BYTES, Shape, caps, check_node, check_shape, front_scalars, shape_of};
 pub use statement::{
     Ends, TAG_CLAIM, TAG_FACT, TAG_LIST, TAG_ONE, TAG_PROGRAM, TAG_PROOF, Word, statement, statement_digest_bytes,
     word_claimed, word_fact, word_list, word_one, word_proof,
