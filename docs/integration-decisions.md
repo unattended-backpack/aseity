@@ -4,7 +4,7 @@ The judgement calls made on 2026-12-12 while bringing Ark, the post-quantum smar
 
 ## Where the work is
 
-All of it is on the branch `integration`, checked out in `/home/tim/ef/pcs`: `dev` (34028bb, the prover) with `escrow` merged in (and with it `parity` and the private messages), Ark under `ark/`, the goals that put Ark and the hub on one chain, the Solidity verifier on leanVM 144b (`sol144`) and the move to 144b (`leanvm144`). The tags `pre-integration-dev`, `pre-integration-parity`, `pre-integration-escrow` and `pre-144b-integration` mark where each line stood before.
+All of it is on the branch `integration`: `dev` (34028bb, the prover) with `escrow` merged in (and with it `parity` and the private messages), Ark under `ark/`, the goals that put Ark and the hub on one chain, the Solidity verifier on leanVM 144b (`sol144`) and the move to 144b (`leanvm144`). The tags `pre-integration-dev`, `pre-integration-parity`, `pre-integration-escrow` and `pre-144b-integration` mark where each line stood before.
 
 ### One branch (2026-12-12)
 
@@ -45,8 +45,9 @@ Both pass. Limits a manual test will meet that these do not:
 
 ### Testing it by hand
 
+From the repository's root:
+
 ```
-cd /home/tim/ef/pcs
 make ark-up
 ```
 

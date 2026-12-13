@@ -1,6 +1,6 @@
 # Parity with dependencies: decisions made overnight
 
-Branch `parity` (worktree `/home/tim/ef/pcs-parity`), opened 2026-12-11 from `dev` at `44476b0`. Tim asked for the
+Branch `parity`, opened 2026-12-11 from `dev` at `44476b0`. Tim asked for the
 work before going to bed and asked that every decision needing his input be made on best judgment and written here for
 his review. Each entry says what was decided, why, and what it would take to reverse.
 
