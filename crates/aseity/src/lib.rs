@@ -54,6 +54,36 @@ pub const WITNESSED: Word = {
     word
 };
 
+/// The tag "pcs/fact" as a cell, then a zero cell: what a fact entry's commitment ends with (`Codec.FACTED`).
+pub const FACTED: Word = {
+    let mut word = [0; 32];
+    let tag = *b"pcs/fact";
+    let mut i = 0;
+    while i < 8 {
+        word[i] = tag[i];
+        i += 1;
+    }
+    word
+};
+
+/// What the inbox commits to of a fact entry, routed to a machine's queue or staged (`Hub.factEntry`): the digest
+/// of its first stream beside the fact's word, then the tag. A leaf takes it as a whole entry whose first digest is
+/// `H(first, word)` and whose second is the tag ([`Entry::Whole`]).
+pub fn fact_commitment(first: &Word, word: &Word) -> Word {
+    h(&h(first, word), &FACTED)
+}
+
+/// The word the hub states a fact by (`Hub.factWord`): Keccak-256 of the program's id, the fact, and the tag
+/// "hub/fact" as a cell.
+pub fn fact_word(program: &Word, fact: &Word) -> Word {
+    let mut bytes = Vec::with_capacity(80);
+    bytes.extend_from_slice(program);
+    bytes.extend_from_slice(fact);
+    bytes.extend_from_slice(b"hub/fact");
+    bytes.extend_from_slice(&[0; 8]);
+    keccak256::hash(&bytes)
+}
+
 /// The hash of a configuration: `H(H(app, inbox), H(H(held, escrow), H(outbox, exits)))`, `escrow` the escrow's
 /// word (`Ledger::escrow_word`) and `exits` the uint256 word of the count (`MachineVault.configuration`).
 pub fn configuration(app: &Word, inbox: &Word, held: &Word, escrow: &Word, outbox: &Word, exits: u64) -> Word {

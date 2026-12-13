@@ -111,6 +111,8 @@ pub const TAG_DEPOSIT: u64 = u64::from_le_bytes(*b"shld/dep");
 pub const TAG_RESERVE: u64 = u64::from_le_bytes(*b"shld/rsv");
 /// The tag of the claim of a transaction that opens a private commitment posted through the vault.
 pub const TAG_OPENED: u64 = u64::from_le_bytes(*b"shld/opn");
+/// The tag a payment's fact ends with (`guests/shielded_fact.py` in crates/shieldedapp).
+pub const TAG_ANCHORED: u64 = u64::from_le_bytes(*b"shld/anc");
 /// The bytes of a deposit's first stream: the inner commitment of the note it makes.
 pub const DEPOSIT_BYTES: usize = 32;
 
@@ -284,6 +286,11 @@ impl NullifierTree {
         self.by_order.contains_key(&order(nullifier))
     }
 
+    /// The slot of the leaf that holds `nullifier`, if it is in the list.
+    pub fn slot_of(&self, nullifier: &Word) -> Option<u32> {
+        self.by_order.get(&order(nullifier)).copied()
+    }
+
     /// The slot of the leaf `nullifier` would go after: the greatest value in the list below it (the head's, `0`, for
     /// the zero word, which has none).
     pub fn low(&self, nullifier: &Word) -> u32 {
@@ -343,6 +350,15 @@ pub struct Published {
 pub const CIPHERTEXTS_AT: usize = 208;
 /// The bytes of a transaction's message.
 pub const MESSAGE_BYTES: usize = CIPHERTEXTS_AT + NOTE_CIPHERTEXT + CHANGE_CIPHERTEXT;
+/// The bytes of a fact entry's first stream: a transaction's message, then its anchor's slot as a word.
+pub const FACT_BYTES: usize = MESSAGE_BYTES + 32;
+
+/// A history slot as a word: its count's cell, then a zero cell.
+pub fn slot_word(slot: u32) -> Word {
+    let mut word = [0; 32];
+    word[..16].copy_from_slice(&cell(slot.into()));
+    word
+}
 
 impl Published {
     /// The first stream of the witnessed message a transaction travels as: the anchor, the nullifiers, the
@@ -403,6 +419,20 @@ impl Published {
         hash_cells(&[domain, &coins::flat(&self.message()), c, &value_cell(deposit), &cell(TAG_OPENED)])
     }
 
+    /// The fact the payment fact program states of this transaction on the machine of `domain`, its anchor standing
+    /// at history slot `slot`: the hash of its claim, the slot's word and a tag. It holds wherever the machine
+    /// stands, so the hub's fact node verifies the transaction once, for every history it is applied in.
+    pub fn payment_fact(&self, domain: &Word, slot: u32) -> Word {
+        fact_of(&self.claim(domain), &slot_word(slot))
+    }
+
+    /// The first stream of the fact entry this transaction travels as: its message, then its anchor's slot.
+    pub fn fact_entry(&self, slot: u32) -> Vec<u8> {
+        let mut bytes = self.message();
+        bytes.extend_from_slice(&slot_word(slot));
+        bytes
+    }
+
     /// The commitment the transaction is posted through the vault under, hidden by `blind`.
     pub fn private_commitment(&self, blind: &Word) -> Word {
         aseity::private_commitment(&coins::flat(&self.message()), blind)
@@ -426,6 +456,59 @@ pub enum Refusal {
     Deposit,
     /// A reveal of a commitment the escrow holds no entry of.
     NoEntry,
+}
+
+/// Why a fact entry does not apply: the reasons its leaf proves, in the order the leaf's prover looks for one.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Unapplied {
+    /// The entry is not of a fact entry's length.
+    Length,
+    /// The word is not the payment fact of this message on this machine: another program's, another machine's,
+    /// another slot's.
+    Word,
+    /// The anchor's first cell is zero.
+    AnchorZero,
+    /// The history holds another root at the anchor's slot: the anchor never was a root there, or is not one yet.
+    History,
+    /// The trees have no room for two more.
+    Full,
+    /// The first nullifier is in the list.
+    FirstSpent,
+    /// The second nullifier is in the list once the first is written: spent, or the first again.
+    SecondSpent,
+    /// What it pays out cannot go into the outbox.
+    Exit,
+}
+
+impl Unapplied {
+    /// The reason's number in the leaf (`sh_refuse`), as a power of the generator.
+    pub fn number(self) -> u64 {
+        match self {
+            Unapplied::Length => 0,
+            Unapplied::Word => 1,
+            Unapplied::AnchorZero => 2,
+            Unapplied::History => 3,
+            Unapplied::FirstSpent => 4,
+            Unapplied::SecondSpent => 5,
+            Unapplied::Full => 6,
+            Unapplied::Exit => 7,
+        }
+    }
+}
+
+/// The payment fact of a transaction's claim and its anchor's slot word: `H(claim | slot | "shld/anc")`.
+pub fn fact_of(claim: &Word, slot: &Word) -> Word {
+    hash_cells(&[claim, slot, &cell(TAG_ANCHORED)])
+}
+
+/// What a fact entry's first stream carries, if it is of a fact entry's length: the transaction and its anchor's slot
+/// as a word.
+pub fn read_fact_entry(first: &[u8]) -> Option<(Published, Word)> {
+    if first.len() != FACT_BYTES {
+        return None;
+    }
+    let published = Published::from_message(&first[..MESSAGE_BYTES])?;
+    Some((published, first[MESSAGE_BYTES..].try_into().unwrap()))
 }
 
 /// What a message that is not witnessed did.
@@ -569,6 +652,74 @@ impl Ledger {
             return Err(Refusal::Exit);
         }
         Ok(())
+    }
+
+    /// Whether the fact entry of first stream `first` and word `word` applies on the machine of `domain`, whose
+    /// payments are facts of `program`, and why not: the first reason, in the leaf prover's order, that holds.
+    pub fn fact_outcome(&self, domain: &Word, program: &Word, first: &[u8], word: &Word) -> Result<Published, Unapplied> {
+        let (published, slot) = read_fact_entry(first).ok_or(Unapplied::Length)?;
+        let fact = fact_of(&published.claim(domain), &slot);
+        if aseity::fact_word(program, &fact) != *word {
+            return Err(Unapplied::Word);
+        }
+        // The fact program holds the slot to a count, so a word that matches names one.
+        let at = u32::from_le_bytes(slot[..4].try_into().unwrap());
+        assert!(slot[4..] == [0; 28], "a payment fact names a count for its slot");
+        if published.anchor[..16] == [0; 16] {
+            return Err(Unapplied::AnchorZero);
+        }
+        if self.history.leaf(at) != published.anchor {
+            return Err(Unapplied::History);
+        }
+        if !self.room() {
+            return Err(Unapplied::Full);
+        }
+        if self.nullifiers.contains(&published.nullifiers[0]) {
+            return Err(Unapplied::FirstSpent);
+        }
+        if published.nullifiers[0] == published.nullifiers[1] || self.nullifiers.contains(&published.nullifiers[1]) {
+            return Err(Unapplied::SecondSpent);
+        }
+        if published.value != 0
+            && (self.standard.outbox.exits() >= aseity::MAX_EXITS
+                || aseity::sub(&self.standard.held, &aseity::number(published.value)).is_none())
+        {
+            return Err(Unapplied::Exit);
+        }
+        Ok(published)
+    }
+
+    /// Consume a fact entry: apply the payment it carries if it applies, and otherwise change nothing but the inbox.
+    /// Every fact entry is consumed, whatever it holds: a routed one waits in the queue, which no run passes over.
+    pub fn apply_fact(&mut self, domain: &Word, program: &Word, first: &[u8], word: &Word) -> Result<(), Unapplied> {
+        self.apply_fact_hinted(domain, program, first, word, &mut Hints::default())
+    }
+
+    /// [`Ledger::apply_fact`], telling `hints` what the standard's guest functions are told.
+    pub fn apply_fact_hinted(
+        &mut self,
+        domain: &Word,
+        program: &Word,
+        first: &[u8],
+        word: &Word,
+        hints: &mut Hints,
+    ) -> Result<(), Unapplied> {
+        let outcome = self.fact_outcome(domain, program, first, word);
+        let x = aseity::h(&coins::flat(first), word);
+        self.standard.take(&Entry::Whole, &x, &aseity::FACTED, hints);
+        match outcome {
+            Ok(published) => {
+                self.publish(&published, hints);
+                Ok(())
+            }
+            Err(Unapplied::Exit) => {
+                let published = read_fact_entry(first).unwrap().0;
+                let made = self.standard.exit(true, &published.to, &aseity::number(published.value), hints);
+                assert!(!made, "a payment refused for its exit makes none");
+                Err(Unapplied::Exit)
+            }
+            Err(why) => Err(why),
+        }
     }
 
     /// Consume a transaction's witnessed message: apply what it published. Changes nothing if it is refused, and a

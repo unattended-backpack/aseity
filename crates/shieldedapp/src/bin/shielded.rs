@@ -374,6 +374,9 @@ fn show_chain() {
             (Message::Revealed { c, .. }, Ok(())) => {
                 println!("{i:>3}  revealed: a transaction through the vault, claiming {}  verified in {elapsed:.0} ms", short(c))
             }
+            (Message::Fact { word, .. }, Ok(())) => {
+                println!("{i:>3}  fact entry of word {}  verified in {elapsed:.0} ms", short(word))
+            }
             (_, Err(e)) => println!("{i:>3}  REFUSED: {e}"),
         }
     }

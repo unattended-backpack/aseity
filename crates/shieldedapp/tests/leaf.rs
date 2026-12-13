@@ -626,6 +626,11 @@ fn every_cell(
                     if name == "sh_opens" {
                         continue;
                     }
+                    // So too told it is a fact entry: that path takes the entry under the fact tag, and its bindings
+                    // are `tests/fact.rs`'s.
+                    if name == "sh_fact" {
+                        continue;
+                    }
                     let what = format!("{name} entry {entry} cell {cell} change {change}");
                     let why = refusal(&told, ends, claim).unwrap_or_else(|| panic!("{what}: it proved"));
                     let kind = if why.contains("write-once conflict") {
