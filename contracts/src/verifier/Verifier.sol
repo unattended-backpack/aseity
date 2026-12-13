@@ -229,10 +229,9 @@ contract Verifier {
           _zeroFrom = 9;
         } else if (_opcode == 1 << 5) {
 
-          // KECCAK: four flags, the last two (0, 0), (1, 0) or (1, 1).
-          _ok = _ok && _slot[12] <= 1 && _slot[13] <= 1 && _slot[14] <= 1
-          && _slot[15] <= _slot[14];
-          _zeroFrom = _slots;
+          // KECCAK: ten offsets, then its flag word.
+          _ok = _ok && keccakFlagsAreValid(_slot[14]);
+          _zeroFrom = 15;
         } else {
           _ok = _ok
           && (_opcode == 1 || _opcode == 2 || _opcode == 4 || _opcode == 16);
@@ -251,6 +250,33 @@ contract Verifier {
       emit Registered(_ivOutput, _logBytecode);
     }
     return _ivOutput;
+  }
+
+  /**
+    A `KECCAK`'s flag word is one the VM gives meaning to (`bytecode.rs`,
+    `keccak_flags_are_valid`). Bit 0 reads the message cells in the odd layout,
+    bit 1 writes the state in the odd layout, bit 2 writes its first two cells,
+    bit 3 writes all thirteen, bit 4 reads the value slots, and bits 5 to 12
+    each place a write. No bit from `KECCAK_FLAGS` on; not both bits 2 and 3;
+    at most one placed write, and only under bit 2 in the even layout; the
+    value slots only in the even message layout.
+
+    @param _word The flag word.
+
+    @return _ Whether the word is valid.
+  */
+  function keccakFlagsAreValid (
+    uint256 _word
+  ) private pure returns (bool) {
+    unchecked {
+      uint256 _places = (_word >> 5) & 0xff;
+      bool _one = _places & (_places - 1) == 0;
+      return _word >> Tables.KECCAK_FLAGS == 0
+        && (_word >> 2) & 3 != 3
+        && _one
+        && (_places == 0 || (_word >> 1) & 3 == 2)
+        && (_word & 1 == 0 || (_word >> 4) & 1 == 0);
+    }
   }
 
   /**

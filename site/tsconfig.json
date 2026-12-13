@@ -1,6 +1,10 @@
 {
   "extends": "astro/tsconfigs/strict",
-  "compilerOptions": { "types": ["node"] },
+  "compilerOptions": {
+    "types": ["node"],
+    // Ark's background modules, run in the page by an embedded wallet, ask the extension through #imports.
+    "paths": { "#imports": ["./src/lib/embedded/extension.ts"] }
+  },
   "include": [".astro/types.d.ts", "src/**/*", "tests/**/*"],
   "exclude": ["dist"]
 }

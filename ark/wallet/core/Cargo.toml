@@ -1,0 +1,15 @@
+[package]
+name = "ark-core"
+version = "0.1.0"
+description = "The wallet's core: Ethereum encoding, the relay chain and its decisions, with no I/O of its own."
+edition.workspace = true
+license-file.workspace = true
+publish.workspace = true
+
+[dependencies]
+keccak256 = { path = "../../../vendor/leanVM/crates/keccak256" }
+k256 = { version = "0.13", default-features = false, features = ["ecdsa", "arithmetic"] }
+serde_json = "1"
+
+[dev-dependencies]
+pollster = "0.4"

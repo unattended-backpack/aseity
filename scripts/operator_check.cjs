@@ -3,10 +3,11 @@
 // It posts with an account of the node's own (a dev chain's unlocked account stands in for a wallet), tells the
 // operator over its WebSocket, receives each message's proof, asks for a settlement, sends the root's
 // transactions itself in order, asks for the plan again part way (and expects only what is left), and checks
-// that the hub then holds what the root proved. Then it hands the operator messages off the chain (a witnessed
-// transfer, whose signature never reaches the chain, and a whole mint), asks for a second settlement, and checks
-// that the run it staged carries them and that a reader of the chain alone rebuilds the same coins. The operator
-// sends nothing in any of this.
+// that the hub then holds what the root proved. Each machine is posted to through its vault, the coins deposit
+// holding the wei it mints. Then it hands the operator messages off the chain (a witnessed transfer, whose
+// signature never reaches the chain; a mint, which it refuses, since a deposit off the chain holds no wei), asks
+// for a second settlement, and checks that the run it staged carries the transfer and that a reader of the chain
+// alone rebuilds the same coins. The operator sends nothing in any of this.
 // Run it on an instance of your own: it posts and settles.
 //
 // `node scripts/operator_check.cjs <page url> post <file>` stops once the three proofs are received and writes
@@ -54,9 +55,10 @@ const text = (s) => new TextEncoder().encode(s);
   const account = (await rpc("eth_accounts", []))[5];
   // A wallet fills in the gas and the fee itself; the dev node's own sending wants them given.
   const sendTx = async (tx) => {
-    const gas = tx.gas ?? "0x" + Math.ceil(Number(await rpc("eth_estimateGas", [{ from: account, to: tx.to, data: tx.data }])) * 1.2).toString(16);
+    const value = tx.value ?? "0x0";
+    const gas = tx.gas ?? "0x" + Math.ceil(Number(await rpc("eth_estimateGas", [{ from: account, to: tx.to, data: tx.data, value }])) * 1.2).toString(16);
     const fee = "0x" + (2n * BigInt(await rpc("eth_gasPrice", [])) + 1n).toString(16);
-    const hash = await rpc("eth_sendTransaction", [{ from: account, to: tx.to, data: tx.data, gas, maxFeePerGas: fee, maxPriorityFeePerGas: "0x1" }]);
+    const hash = await rpc("eth_sendTransaction", [{ from: account, to: tx.to, data: tx.data, value, gas, maxFeePerGas: fee, maxPriorityFeePerGas: "0x1" }]);
     for (;;) {
       const receipt = await rpc("eth_getTransactionReceipt", [hash]);
       if (receipt) {
@@ -72,13 +74,17 @@ const text = (s) => new TextEncoder().encode(s);
   // The operator, over its WebSocket.
   const frames = [];
   const waiters = [];
-  const ws = new WebSocket(cfg.ws);
-  ws.addEventListener("message", (event) => {
-    const frame = JSON.parse(event.data);
-    frames.push(frame);
-    for (const w of [...waiters]) if (w.test(frame)) { waiters.splice(waiters.indexOf(w), 1); w.resolve(frame); }
-  });
-  await new Promise((resolve, reject) => { ws.addEventListener("open", resolve); ws.addEventListener("error", () => reject(new Error(`no WebSocket at ${cfg.ws}`))); });
+  let ws;
+  const connect = async () => {
+    ws = new WebSocket(cfg.ws);
+    ws.addEventListener("message", (event) => {
+      const frame = JSON.parse(event.data);
+      frames.push(frame);
+      for (const w of [...waiters]) if (w.test(frame)) { waiters.splice(waiters.indexOf(w), 1); w.resolve(frame); }
+    });
+    await new Promise((resolve, reject) => { ws.addEventListener("open", resolve); ws.addEventListener("error", () => reject(new Error(`no WebSocket at ${cfg.ws}`))); });
+  };
+  await connect();
   const next = (what, test, seconds = 300) => new Promise((resolve, reject) => {
     const already = frames.find(test);
     if (already) return resolve(already);
@@ -108,6 +114,17 @@ const text = (s) => new TextEncoder().encode(s);
     console.log(`${label}: root ${found.id} ${((Date.now() - t0) / 1000).toFixed(1)} s after asking: ${found.steps.length} machines, ${found.transactions.length} transactions; ${found.stats.leaves} proofs joined, ${found.stats.prove_seconds.toFixed(1)} s proving`);
     return found;
   };
+  // A settlement of a message just posted: asked again while the operator has not read the post off the chain yet.
+  const settleOnce = async (label) => {
+    for (let tries = 0; ; tries++) {
+      try {
+        return await settle(label);
+      } catch (e) {
+        if (tries >= 60 || !/nothing to settle/.test(String(e.message))) throw e;
+        await sleep(1000);
+      }
+    }
+  };
   if (phase === "kept") {
     // A page that comes later: it posted nothing here, and the operator has been restarted since the proofs were made.
     const saved = JSON.parse(fs.readFileSync(kept, "utf8"));
@@ -132,26 +149,30 @@ const text = (s) => new TextEncoder().encode(s);
     process.exit(failed ? 1 : 0);
   }
 
-  // Posts, from the wallet; the operator is only told, and answers with each message's proof.
-  const post = async (machine, a, b) => {
-    const sent = await sendTx({ to: cfg.hub, data: W.postCalldata(machine, a, b) });
+  // Posts, from the wallet, through the machine's vault (its creator, as the chain logged it), with the wei the
+  // message holds; the operator is only told, and answers with each message's proof.
+  const replica = new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps));
+  replica.takeLogs(JSON.stringify(await chainLogs(replica)));
+  const vaults = JSON.parse(replica.state()).machines.map((m) => m.creator);
+  const post = async (machine, a, b, value = "0x0") => {
+    const sent = await sendTx({ to: vaults[machine], data: W.postCalldata(a, b), value });
     say({ type: "posted", tx: sent.hash });
     return sent;
   };
-  const replica = new W.Replica(cfg.chain, cfg.hub, cfg.apps.brainfuck, cfg.apps.coins);
   const [ALICE, BOB] = [new Uint8Array(32).fill(0xa1), new Uint8Array(32).fill(0xb0)];
   const [alice, bob] = [W.publicKey(ALICE), W.publicKey(BOB)];
   const before = frames.filter((f) => f.type === "proof").length;
   const at = Date.now();
   const gas = [];
-  gas.push((await post(bf, text(",[.,]"), text("keyless"))).gas);
-  gas.push((await post(cs, W.mintMessage(alice, crypto.getRandomValues(new Uint8Array(16))), new Uint8Array(0))).gas);
+  // The program holds 7 wei, which a Brainfuck machine pays back: an exit, withdrawn once the machine is pinned.
+  gas.push((await post(bf, text(",[.,]"), text("keyless"), "0x7")).gas);
+  gas.push((await post(cs, W.mintMessage(alice, crypto.getRandomValues(new Uint8Array(16))), new Uint8Array(0), "0x64")).gas);
   // The transfer is signed for this machine's domain, which the page's replica computes from the chain.
   const logs = await chainLogs(replica);
   replica.takeLogs(JSON.stringify(logs));
   const mine = JSON.parse(replica.owned(cs, alice));
   const coin = mine[mine.length - 1][0];
-  const pay = W.transferMessage(replica.domain(cs), ALICE, coin, coin, bob, 30);
+  const pay = W.transferMessage(replica.domain(cs), ALICE, coin, coin, bob, "30");
   gas.push((await post(cs, pay.first, pay.second)).gas);
   console.log(`three posts from the wallet: ${gas.join(", ")} gas`);
   await next("three proofs", () => frames.filter((f) => f.type === "proof").length >= before + 3, 180);
@@ -193,18 +214,37 @@ const text = (s) => new TextEncoder().encode(s);
   const done = await next("the operator to see it", (f) => f.type === "status" && f.messages.length === 0 && f.request?.stage === "done", 30);
   check(done.machines.every((m) => m.settled === m.tip), "the operator shows every machine settled at its tip");
 
+  // The exit: the hub pins the Brainfuck machine where it stands, and its vault pays the 7 wei under the pin, to the
+  // payee the exit's own account names; never twice.
+  const pinned = await held(bf);
+  await sendTx({ to: cfg.hub, data: W.pinCalldata(bf) });
+  const exiting = new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps));
+  exiting.takeLogs(JSON.stringify(await chainLogs(exiting)));
+  const shown = JSON.parse(exiting.state()).machines[bf];
+  check(shown.pins.length === 1 && shown.pins[0].configuration === pinned && shown.pins[0].envelope?.exits === 1,
+    "a reader of the chain finds the pin, and opens the pinned configuration: one exit");
+  const payee = "0x" + "be".repeat(20);
+  const withdraw = JSON.parse(exiting.withdrawal(bf, pinned, 0, payee));
+  check(withdraw.exit.value === "7" && withdraw.exit.to === account.toLowerCase(), `the exit pays 7 wei to the account that posted: ${withdraw.exit.to}`);
+  await sendTx({ to: withdraw.to, data: withdraw.data });
+  const paid = BigInt(await rpc("eth_getBalance", [payee, "latest"]));
+  check(paid === 7n, `the vault paid it to the payee the account named: ${paid} wei`);
+  let refusedAgain = null;
+  try { await sendTx({ to: withdraw.to, data: withdraw.data }); } catch (e) { refusedAgain = e.message; }
+  check(refusedAgain !== null, "and not twice");
+
   // Off the chain: Bob pays Alice 10 of his 30, witnessed, and Alice mints, whole; both handed to the operator.
   const hand = async (machine, first, second, witnessed) => {
     const mark = frames.length;
     say({ type: "submit", machine, first: W.toHex(first), second: W.toHex(second), witnessed });
     return next("an answer to submit", (f) => frames.indexOf(f) >= mark && (f.type === "submitted" || (f.type === "error" && f.about === "submit")), 30);
   };
-  const reader = new W.Replica(cfg.chain, cfg.hub, cfg.apps.brainfuck, cfg.apps.coins);
+  const reader = new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps));
   const logs2 = await chainLogs(reader);
   reader.takeLogs(JSON.stringify(logs2));
   const bobs = JSON.parse(reader.owned(cs, bob));
-  check(bobs.length === 1 && bobs[0][1] === 30, "Bob holds the 30 the posted transfer paid him");
-  const gift = W.transferMessage(reader.domain(cs), BOB, bobs[0][0], bobs[0][0], alice, 10);
+  check(bobs.length === 1 && bobs[0][1] === "30", "Bob holds the 30 the posted transfer paid him");
+  const gift = W.transferMessage(reader.domain(cs), BOB, bobs[0][0], bobs[0][0], alice, "10");
   const forged = Uint8Array.from(gift.second);
   forged[100] ^= 1;
   const refused = await hand(cs, gift.first, forged, true);
@@ -214,14 +254,14 @@ const text = (s) => new TextEncoder().encode(s);
   const twice = await hand(cs, gift.first, gift.second, true);
   check(twice.type === "submitted" && twice.id === handed.id, "handed again, it is the same message");
   const offMint = await hand(cs, W.mintMessage(alice, crypto.getRandomValues(new Uint8Array(16))), new Uint8Array(0), false);
-  check(offMint.type === "submitted", "a mint is taken into the pool whole");
-  const pooled = await next("the pool in a status", (f) => f.type === "status" && f.messages.filter((m) => m.status === "pending").length === 2, 30);
-  check(pooled.messages.every((m) => m.status === "pending"), "the status shows the two waiting in the pool");
+  check(offMint.type === "error" && /vault/.test(offMint.message), `a mint off the chain is refused, holding no wei: ${offMint.message}`);
+  const pooled = await next("the pool in a status", (f) => f.type === "status" && f.messages.filter((m) => m.status === "pending").length === 1, 30);
+  check(pooled.messages.every((m) => m.status === "pending"), "the status shows the transfer waiting in the pool");
   const second = await settle("asked again, for the pool");
   const stages = second.transactions.filter((t) => t.data.startsWith("0x85fd63cd"));
   check(stages.length >= 1 && second.steps.some((s) => s.batched), `the second root's run is staged (${stages.length} call) and carries messages nobody posted`);
   const stagedBytes = stages.reduce((n, t) => n + (t.data.length - 2) / 2, 0);
-  check(stagedBytes < 2000, `the run's calldata holds no signature: ${stagedBytes} bytes for a transfer and a mint`);
+  check(stagedBytes < 2000, `the run's calldata holds no signature: ${stagedBytes} bytes for a transfer`);
   let spent2 = 0;
   const stageGas = [];
   for (const tx of second.transactions) {
@@ -231,14 +271,15 @@ const text = (s) => new TextEncoder().encode(s);
   }
   console.log(`the wallet sent ${second.transactions.length} transactions, ${spent2} gas; staging the run took ${stageGas.join(", ")} gas, against ${gas[2]} for the posted transfer`);
   for (const s of second.steps) check((await held(s.machine)) === s.after, `machine ${s.machine}: the hub holds what the second root proved`);
-  const later = new W.Replica(cfg.chain, cfg.hub, cfg.apps.brainfuck, cfg.apps.coins);
+
+  const later = new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps));
   const logs3 = await chainLogs(later);
   later.takeLogs(JSON.stringify(logs3));
   const state = JSON.parse(later.state());
   const carried = state.timeline.filter((e) => e.machine === cs && e.source !== "queued");
-  check(carried.length === 2 && carried.every((e) => e.settled) && carried.some((e) => e.source === "witnessed" && e.second_len === 0),
-    "a reader of the chain alone finds both settled, the witnessed transfer without its signature");
-  const values = (key) => JSON.parse(later.owned(cs, key)).map(([, v]) => v).sort((a, b) => a - b);
+  check(carried.length === 1 && carried.every((e) => e.settled && e.source === "witnessed" && e.second_len === 0),
+    "a reader of the chain alone finds it settled, the witnessed transfer without its signature");
+  const values = (key) => JSON.parse(later.owned(cs, key)).map(([, v]) => Number(v)).sort((a, b) => a - b);
   check(JSON.stringify(values(bob)) === "[20]" && values(alice).includes(10), `and rebuilds the coins: Bob ${values(bob)}, Alice ${values(alice)}`);
   check(state.machines[cs].alarm === null, "with no alarm");
   const seenAt = frames.length;
@@ -251,8 +292,144 @@ const text = (s) => new TextEncoder().encode(s);
   const none = await next("a settle with nothing to do", (f) => frames.indexOf(f) > frames.indexOf(late) && f.type === "error" && f.about === "settle", 30);
   check(/nothing to settle/.test(none.message), `with nothing unsettled a settle is refused: ${none.message}`);
 
+  // A private message, brought proven: its poster runs a program and an input no one else sees on the Brainfuck
+  // machine where its run stands, proves it in segments, lifts and chains them to one node (`hubsettle private`),
+  // and hands the operator the residue and the node. The operator checks the node and settles it in the place of a
+  // leaf; a copy proven from where the machine stood before is refused, and so is a node of another message.
+  const scratch = fs.mkdtempSync(path.join(require("os").tmpdir(), "private-"));
+  const proveHere = (program, input, blind) => {
+    fs.writeFileSync(path.join(scratch, "config.json"), JSON.stringify(cfg));
+    fs.writeFileSync(path.join(scratch, "program"), program);
+    fs.writeFileSync(path.join(scratch, "input"), input);
+    return chainLogs(new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps))).then((logs) => {
+      fs.writeFileSync(path.join(scratch, "logs.json"), JSON.stringify(logs));
+      const out = require("child_process").execFileSync(path.join(__dirname, "../target/release/hubsettle"),
+        ["private", ...["config.json", "logs.json"].map((f) => path.join(scratch, f)), String(bf), ...["program", "input"].map((f) => path.join(scratch, f)), ...(blind ? [blind] : [])],
+        { stdio: ["ignore", "pipe", "inherit"] });
+      return JSON.parse(out.toString());
+    });
+  };
+  const bfAt = await held(bf);
+  const t0p = Date.now();
+  const secret = await proveHere(",>++++++++++[<+>-]<.", "A");
+  check(secret.before === bfAt, `the poster proves from where the hub holds the machine (${((Date.now() - t0p) / 1000).toFixed(1)} s, a node of ${(secret.node.length - 2) / 2} bytes)`);
+  const bring = async (first, node) => {
+    const mark = frames.length;
+    say({ type: "submit", machine: bf, first, second: "0x", witnessed: true, node });
+    return next("an answer to submit", (f) => frames.indexOf(f) >= mark && (f.type === "submitted" || (f.type === "error" && f.about === "submit")), 60);
+  };
+  const wrong = await bring("0x" + "07".repeat(3), secret.node);
+  check(wrong.type === "error" && /consume this message/.test(wrong.message), `a node of another message is refused: ${wrong.message}`);
+  const brought = await bring(secret.first, secret.node);
+  check(brought.type === "submitted", `the private message is taken, brought proven: ${brought.message ?? brought.id}`);
+  if (process.env.RESTART) {
+    // Restarted before it settles: the message comes back from what the operator kept, still brought proven.
+    ws.close();
+    const restartMark = frames.length;
+    require("child_process").execFileSync("bash", ["-c", process.env.RESTART], { stdio: "inherit" });
+    for (let tries = 0; ; tries++) {
+      try { await connect(); break; } catch (e) { if (tries > 120) throw e; await sleep(1000); }
+    }
+    const back = await next("the private message back in the pool", (f) => frames.indexOf(f) >= restartMark && f.type === "status" && f.synced && f.messages.some((m) => m.id === brought.id), 120);
+    check(!!back, "restarted, the operator holds the private message from its disk");
+  }
+  const third = await settle("asked for the private message");
+  for (const tx of third.transactions) await sendTx(tx);
+  const bfStep = third.steps.find((s) => s.machine === bf);
+  check(bfStep && (await held(bf)) === bfStep.after && bfStep.before === bfAt, "the hub holds the Brainfuck machine where the private message left it");
+  const stale = await bring(secret.first, secret.node);
+  check(stale.type === "error" && /proven from/.test(stale.message), `the same node, once the machine has moved on, is refused: prove it again (${stale.message})`);
+
+
+  const afterPrivate = new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps));
+  afterPrivate.takeLogs(JSON.stringify(await chainLogs(afterPrivate)));
+  const bfState = JSON.parse(afterPrivate.state()).machines[bf];
+  check(bfState.settled.configuration === bfStep.after && bfState.alarm === null, "a reader of the chain follows the machine past the private message, from its residue alone");
+
+  // Through the vault: the poster commits to a program and an input and posts the commitment holding 9 wei, which the
+  // standard's escrow holds. Another message is posted after it; then the poster proves the run at the tip and brings
+  // the reveal, which claims the entry, and Brainfuck pays the 9 wei back, as it pays back every deposit. A second
+  // commitment, holding 5 wei, is never revealed: it waits in the escrow until its poster cancels it through the vault.
+  const hubsettle = path.join(__dirname, "../target/release/hubsettle");
+  fs.writeFileSync(path.join(scratch, "program"), ",[.,]");
+  fs.writeFileSync(path.join(scratch, "input"), "vault");
+  const commit = JSON.parse(require("child_process").execFileSync(hubsettle, ["private-commit", path.join(scratch, "program"), path.join(scratch, "input")]).toString());
+  await post(bf, new Uint8Array(0), Buffer.from(commit.c.slice(2), "hex"), "0x9");
+  await post(bf, new TextEncoder().encode(",[.,]"), new TextEncoder().encode("between"));
+  for (let tries = 0; tries < 120; tries++) {
+    const open = (await (await fetch(base + "/api/state")).json()).hub.timeline.filter((e) => e.machine === bf && e.status !== "settled");
+    if (open.length >= 2) break;
+    await sleep(500);
+  }
+  const opened = await proveHere(",[.,]", "vault", commit.blind);
+  check(opened.opens === commit.c, `the poster proves the run that claims its commitment at the tip (a node of ${(opened.node.length - 2) / 2} bytes)`);
+  let revealed;
+  for (let tries = 0; tries < 60; tries++) {
+    const mark = frames.length;
+    say({ type: "submit", machine: bf, first: opened.first, second: "0x", witnessed: false, node: opened.node, reveal: commit.c, entry: opened.entry });
+    revealed = await next("an answer to submit", (f) => frames.indexOf(f) >= mark && (f.type === "submitted" || (f.type === "error" && f.about === "submit")), 60);
+    if (revealed.type === "submitted" || !/commitment/.test(revealed.message)) break;
+    await sleep(1000);
+  }
+  check(revealed.type === "submitted", `the reveal is taken at the tip, brought proven: ${revealed.message ?? revealed.id}`);
+  const fourth = await settle("asked for the reveal");
+  for (const tx of fourth.transactions) await sendTx(tx);
+  const bfOpened = fourth.steps.find((s) => s.machine === bf);
+  check(bfOpened && (await held(bf)) === bfOpened.after, "the hub holds the Brainfuck machine where the reveal left it, after the message posted between");
+  const readBf = async () => {
+    const reader = new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps));
+    reader.takeLogs(JSON.stringify(await chainLogs(reader)));
+    return JSON.parse(reader.state()).machines[bf];
+  };
+  {
+    const msgs = await readBf();
+    check(msgs.alarm === null && msgs.settled.configuration === bfOpened.after, "a reader of the chain alone follows the reveal taken after a later message");
+    check(msgs.escrow.length === 0 && msgs.exits.some((e) => e.value === "9"), `the reveal claimed the escrow's entry, and its 9 wei are owed back: escrow ${JSON.stringify(msgs.escrow)}`);
+  }
+  await post(bf, new Uint8Array(0), Buffer.from(commit.c.slice(2), "hex").map((b) => b ^ 1), "0x5");
+  const fifth = await settleOnce("asked for the commitment no one reveals");
+  for (const tx of fifth.transactions) await sendTx(tx);
+  const waiting = await readBf();
+  const entry = waiting.escrow.find((e) => e.value === "5");
+  check(entry && !waiting.exits.some((e) => e.value === "5"), `the unrevealed commitment waits in the escrow, settled, its wei not paid back: escrow ${JSON.stringify(waiting.escrow)}`);
+  const index = BigInt(entry ? entry.index : 0).toString(16).padStart(64, "0");
+  const cancelled = await sendTx({ to: vaults[bf], data: "0x40e58ee5" + index });
+  say({ type: "posted", tx: cancelled.hash });
+  const sixthBf = await settleOnce("asked for the cancel");
+  for (const tx of sixthBf.transactions) await sendTx(tx);
+  const afterVault = await readBf();
+  check(afterVault.escrow.length === 0 && afterVault.exits.some((e) => e.value === "5"), `the poster's cancel pays the 5 wei back: exits ${afterVault.exits.map((e) => e.value).join(", ")}`);
+  check(afterVault.alarm === null, "and a reader of the chain alone agrees, with no alarm");
+
   const r = await fetch(base + "/api/settle", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
   check(r.status === 404, "the operator offers no settle of its own");
+  // Coins' demonstration: a coins machine hides nothing, so its commitment is the reveal's digest under the zero
+  // blind, which the leaf checks; the reveal goes to the operator with no node. The commitment's 6 wei wait in the
+  // escrow, and the reveal claims them as Alice's deposit.
+  const body = W.mintMessage(alice, crypto.getRandomValues(new Uint8Array(16)));
+  const bodyHex = "0x" + Buffer.from(body).toString("hex");
+  const hollow = require("child_process").execFileSync(hubsettle, ["hollow-commit", bodyHex]).toString().trim();
+  await post(cs, new Uint8Array(0), Buffer.from(hollow.slice(2), "hex"), "0x6");
+  // The reveal names the escrow's entry its commitment went into: the open one holding its 6 wei, once read.
+  let coinsShown;
+  for (let tries = 0; tries < 60; tries++) {
+    const mine = ((await (await fetch(base + "/api/state")).json()).hub.machines[cs].escrow || []).find((e) => e.value === "6");
+    if (!mine) { await sleep(1000); continue; }
+    const mark = frames.length;
+    say({ type: "submit", machine: cs, first: bodyHex, second: "0x", witnessed: false, reveal: hollow, entry: mine.index });
+    coinsShown = await next("an answer to submit", (f) => frames.indexOf(f) >= mark && (f.type === "submitted" || (f.type === "error" && f.about === "submit")), 60);
+    if (coinsShown.type === "submitted" || !/commitment/.test(coinsShown.message)) break;
+    await sleep(1000);
+  }
+  check(coinsShown.type === "submitted", `the coins reveal is taken with no node: ${coinsShown.message ?? coinsShown.id}`);
+  const sixth = await settleOnce("asked for the coins reveal");
+  for (const tx of sixth.transactions) await sendTx(tx);
+  const afterCoins = new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps));
+  afterCoins.takeLogs(JSON.stringify(await chainLogs(afterCoins)));
+  const csState = JSON.parse(afterCoins.state()).machines[cs];
+  check(csState.alarm === null && (await held(cs)) === csState.settled.configuration, "the hub holds the coins machine past the commitment and its reveal, and a reader agrees");
+  const aliceCoins = JSON.parse(afterCoins.owned(cs, alice)).map(([, v]) => Number(v));
+  check(aliceCoins.includes(6), `the reveal's deposit is made of the escrowed 6 wei: Alice holds ${aliceCoins}`);
   ws.close();
   process.exit(failed ? 1 : 0);
 })().catch((e) => { console.error("FAIL " + e.message); process.exit(1); });

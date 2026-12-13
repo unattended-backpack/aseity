@@ -46,6 +46,13 @@ settle, or to the hub's verifier, or none is sent (`refusal` in `frames.ts`). No
 transaction's gas is worked out here first, so one that would fail is not paid for. What the page does not do is check
 the proofs: that a message is proven, before it lands, is the operator's word.
 
+A private message through the vault is two entries (`lib/private.ts`): a commitment, posted from the account with
+wei (its first stream empty, its second 32 bytes), and the reveal that opens it, handed to the operator over the
+WebSocket. On a coins machine the page does both: the deposit is made here, its commitment computed, and the reveal
+kept in this browser's storage until it is handed over. On a Brainfuck machine the run that opens it is proven by
+`hubsettle private`, whose output is pasted in. The run view shows the two as a pair, and a commitment settled with no
+reveal as unopened: its wei is an exit, withdrawn under Exits.
+
 ## Where things are
 
     src/pages/index.astro   the page
@@ -56,6 +63,7 @@ the proofs: that a message is proven, before it lands, is the operator's word.
       survey.ts               turns what was read into what is shown
       ladder.ts               posted, proven, landed, safe, finalized
       posting.ts              the one place the page posts
+      private.ts              which messages are private commitments and reveals, paired
       settling.svelte.ts      a settlement sent from this page's account
       account.svelte.ts       that account
       link.svelte.ts          the operator's WebSocket; frames.ts reads what it says, and address.ts what it is called

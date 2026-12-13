@@ -1,37 +1,30 @@
-// Wallets: leanSPHINCS keys made in this browser and kept only in it, under `hub-wallets` in its storage.
-import { hexOf, short } from './format';
-import type { Wallet } from './types';
-import { publicKey } from './wasm';
+// The coin keys the page knows by name: each embedded wallet's (embedded/wallets.svelte.ts), a leanSPHINCS key
+// derived from its first key. A coin is signed for only while its wallet is unlocked.
+import { short } from './format';
+import { wallets as embedded } from './embedded/wallets.svelte';
+
+export interface CoinWallet {
+  name: string;
+  /** The leanSPHINCS public key its coins are held by. */
+  key: string;
+  /** The embedded wallet it is of. */
+  id: string;
+}
 
 class Wallets {
-  list = $state.raw<Wallet[]>([]);
-
-  constructor() {
-    addEventListener('storage', (event) => {
-      if (event.key === 'hub-wallets') this.read();
-    });
+  get list(): CoinWallet[] {
+    return embedded.list.map((w) => ({ name: w.name, key: w.coinKey, id: w.id }));
   }
-
   read() {
-    this.list = JSON.parse(localStorage.getItem('hub-wallets') || '[]');
+    embedded.read();
   }
-
-  /** The wallet a key belongs to, if it is one of these. */
-  of = (key: string) => this.list.find((w) => w.key === key);
+  of = (key: string): CoinWallet | undefined => this.list.find((w) => w.key === key);
   who = (key: string) => this.of(key)?.name ?? short(key);
-
-  make(name: string): Wallet {
-    // Another tab may have made one since: what is kept is read again, and only ever added to.
-    this.read();
-    const secret = crypto.getRandomValues(new Uint8Array(32));
-    const at = performance.now();
-    const key = hexOf(publicKey(secret));
-    console.log(`measure keygen_ms=${(performance.now() - at).toFixed(1)}`);
-    const made = { name: name || 'wallet ' + (this.list.length + 1), secret: hexOf(secret), key };
-    const list = [...this.list, made];
-    localStorage.setItem('hub-wallets', JSON.stringify(list));
-    this.list = list;
-    return made;
-  }
+  /** The secret that signs for `key`'s coins, once its wallet is unlocked. */
+  secretOf = async (key: string): Promise<Uint8Array> => {
+    const w = this.of(key);
+    if (!w) throw new Error('no embedded wallet holds that coin key');
+    return embedded.coinSecret(w.id);
+  };
 }
 export const wallets = new Wallets();

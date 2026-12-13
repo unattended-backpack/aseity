@@ -29,6 +29,7 @@ pub enum Kind {
     Queued,
     Whole,
     Witnessed,
+    Reveal,
 }
 
 impl Kind {
@@ -37,6 +38,7 @@ impl Kind {
             Kind::Queued => 0,
             Kind::Whole => 1,
             Kind::Witnessed => 2,
+            Kind::Reveal => 3,
         }
     }
 
@@ -45,6 +47,7 @@ impl Kind {
             0 => Some(Kind::Queued),
             1 => Some(Kind::Whole),
             2 => Some(Kind::Witnessed),
+            3 => Some(Kind::Reveal),
             _ => None,
         }
     }
@@ -54,6 +57,7 @@ impl Kind {
             Kind::Queued => "queued",
             Kind::Whole => "whole",
             Kind::Witnessed => "witnessed",
+            Kind::Reveal => "reveal",
         }
     }
 }
@@ -102,7 +106,7 @@ impl Point {
     /// Past an entry whose commitment is `commitment`.
     pub fn after(self, kind: Kind, commitment: &Word) -> Self {
         Self {
-            accumulator: coins::hash(&self.accumulator, commitment),
+            accumulator: aseity::h(&self.accumulator, commitment),
             queue: self.queue + u64::from(kind == Kind::Queued),
             batched: self.batched || kind != Kind::Queued,
         }
@@ -288,8 +292,12 @@ pub fn entries_of(staged: &Staged, calls: &[Vec<u8>], queued: impl Fn(u64) -> Op
         for entry in &candidate.entries {
             let commitment = match entry.kind {
                 Kind::Queued => queued(reached.queue)?,
-                Kind::Whole => coins::commitment(&entry.first, &entry.second),
-                Kind::Witnessed => coins::witnessed_commitment(&entry.first),
+                Kind::Whole => aseity::commitment(&entry.first, &entry.second),
+                Kind::Witnessed => aseity::witnessed_commitment(&entry.first),
+                Kind::Reveal => {
+                    let (c, index) = aseity::reveal_of(&entry.second)?;
+                    aseity::Entry::Reveal { c, index }.commitment(&aseity::flat(&entry.first), &aseity::ZERO)
+                }
             };
             reached = reached.after(entry.kind, &commitment);
         }
@@ -297,8 +305,30 @@ pub fn entries_of(staged: &Staged, calls: &[Vec<u8>], queued: impl Fn(u64) -> Op
     })
 }
 
-/// The `Hub.stage` calls to `hub` in a transaction: its own input if it is one, else every such call a trace of it
-/// (`debug_traceTransaction` with the call tracer) shows, made from inside other contracts. Calldata in hex.
+/// The `Hub.stage` calls carried inside a transaction's input as ABI `bytes`: a smart account's own calls are, in its
+/// `executeSigned` and in an EntryPoint operation's call data, each the call's calldata whole, after the word that
+/// says its length. Every place the selector starts a run of bytes so prefixed, and that reads as a stage call, is a
+/// candidate. Nothing here says the hub ran it: `entries_of` takes only the candidate whose entries reach where the
+/// hub's own `Staged` log says, which no other bytes can.
+pub fn carried_stage_calls(input: &[u8]) -> Vec<Vec<u8>> {
+    let selector = stage_selector();
+    let mut found: Vec<Vec<u8>> = Vec::new();
+    for at in 32..input.len().saturating_sub(3) {
+        if input[at..at + 4] != selector {
+            continue;
+        }
+        let Some(length) = number_at(input, at - 32).and_then(|n| usize::try_from(n).ok()) else { continue };
+        let Some(call) = at.checked_add(length).and_then(|end| input.get(at..end)) else { continue };
+        if decode_stage_call(call).is_some() && !found.iter().any(|f| f == call) {
+            found.push(call.to_vec());
+        }
+    }
+    found
+}
+
+/// The `Hub.stage` calls to `hub` in a transaction: its own input if it is one; else those its input carries (a smart
+/// account's, `carried_stage_calls`), and every such call a trace of it (`debug_traceTransaction` with the call
+/// tracer) shows, made from inside other contracts. Calldata in hex.
 pub fn stage_calls(hub: &[u8; 20], transaction: &Value, trace: Option<&Value>) -> Vec<Vec<u8>> {
     let selector = stage_selector();
     let to_hub = |call: &Value| call["to"].as_str().and_then(|to| crate::unhex(to).ok()).is_some_and(|to| to == hub);
@@ -310,7 +340,7 @@ pub fn stage_calls(hub: &[u8; 20], transaction: &Value, trace: Option<&Value>) -
     {
         return vec![own];
     }
-    let mut found = Vec::new();
+    let mut found = transaction["input"].as_str().and_then(|text| crate::unhex(text).ok()).map(|input| carried_stage_calls(&input)).unwrap_or_default();
     // A frame that reverted emitted no log, and neither did anything under it; only a plain call runs the hub's own
     // storage (a delegate call runs another's, a static call cannot stage).
     let mut stack: Vec<&Value> = trace.into_iter().filter(|call| call.get("error").is_none()).collect();
@@ -327,8 +357,8 @@ pub fn stage_calls(hub: &[u8; 20], transaction: &Value, trace: Option<&Value>) -
     found
 }
 
-/// Whether a transaction's own input is a call of `Hub.stage` to `hub`: if not, its stage calls are inside it, and
-/// only a trace shows them.
+/// Whether a transaction's stage calls are read without a trace: its own input is a call of `Hub.stage` to `hub`, or
+/// carries such calls (`carried_stage_calls`). If not, only a trace shows them.
 pub fn stages_directly(hub: &[u8; 20], transaction: &Value) -> bool {
     !stage_calls(hub, transaction, None).is_empty()
 }
@@ -352,8 +382,8 @@ mod tests {
     fn a_staging_reads_back_as_it_was_written() {
         let entries = vec![
             (Entry::queued(), [7u8; 32]),
-            (Entry::whole(b"first", &[9u8; 70]), coins::commitment(b"first", &[9u8; 70])),
-            (Entry::witnessed(&[3u8; 160]), coins::witnessed_commitment(&[3u8; 160])),
+            (Entry::whole(b"first", &[9u8; 70]), aseity::commitment(b"first", &[9u8; 70])),
+            (Entry::witnessed(&[3u8; 160]), aseity::witnessed_commitment(&[3u8; 160])),
         ];
         let from = Point::start([1u8; 32], 4);
         let (calls, reached) = stages(2, from, &entries, 400);
@@ -376,7 +406,7 @@ mod tests {
     fn a_staged_log_takes_its_entries_from_its_call() {
         let entries = vec![
             (Entry::queued(), [7u8; 32]),
-            (Entry::witnessed(&[3u8; 160]), coins::witnessed_commitment(&[3u8; 160])),
+            (Entry::witnessed(&[3u8; 160]), aseity::witnessed_commitment(&[3u8; 160])),
         ];
         let from = Point::start([1u8; 32], 4);
         let (calls, reached) = stages(2, from, &entries, 100_000);
@@ -412,6 +442,36 @@ mod tests {
                 { "type": "STATICCALL", "to": crate::hex(&hub), "input": crate::hex(&other[0].data) }
             ]
         });
-        assert_eq!(stage_calls(&hub, &account, Some(&trace)), vec![call]);
+        assert_eq!(stage_calls(&hub, &account, Some(&trace)), vec![call.clone()]);
+
+        // Carried in a smart account's input, as ABI bytes at any depth: read without a trace, and only the call
+        // whose entries reach where the log says is taken.
+        let bytes = |data: &[u8]| {
+            let mut out = (data.len() as u128).to_be_bytes().to_vec();
+            out.splice(0..0, [0u8; 16]);
+            out.extend_from_slice(data);
+            out.resize(out.len().div_ceil(32) * 32, 0);
+            out
+        };
+        let mut inner = vec![0xab, 0xcd, 0xef, 0x01];
+        inner.extend([0u8; 64]);
+        inner.extend(bytes(&call));
+        inner.extend(bytes(&wrong_copy(&call)));
+        let mut outer = vec![0x12, 0x34, 0x56, 0x78];
+        outer.extend([7u8; 96]);
+        outer.extend(bytes(&inner));
+        let carried = serde_json::json!({ "to": crate::hex(&[0x22u8; 20]), "input": crate::hex(&outer) });
+        assert!(stages_directly(&hub, &carried));
+        let read = stage_calls(&hub, &carried, None);
+        assert!(read.contains(&call));
+        assert_eq!(entries_of(&log, &read, queued).unwrap(), entries.iter().map(|(entry, _)| entry.clone()).collect::<Vec<_>>());
+    }
+
+    /// A stage call with its last byte changed: it decodes, and its entries reach elsewhere.
+    fn wrong_copy(call: &[u8]) -> Vec<u8> {
+        let mut wrong = call.to_vec();
+        let last = wrong.len() - 1;
+        wrong[last] ^= 1;
+        wrong
     }
 }

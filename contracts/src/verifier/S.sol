@@ -24,8 +24,6 @@ import { P } from "./P.sol";
   @param tpoint The table sumcheck's point.
   @param vals The claimed values on the stack, in batch order (`Vl`).
   @param ring The ring switch's point, then its 64 Frobenius coefficients.
-  @param kslot The slot point of the Keccak reduction's claim on its committed
-    outputs.
   @param alphas WHIR's fold challenges alpha, every level's.
   @param glue WHIR's glued claims, a record per non-final level (`StageWhir`).
   @param w What only the running stage reads.
@@ -47,7 +45,6 @@ struct State {
   uint256[] tpoint;
   uint256[] vals;
   uint256[] ring;
-  uint256[] kslot;
   uint256[] alphas;
   uint256[] glue;
   uint256[] w;
@@ -98,8 +95,9 @@ library Ph {
   uint256 internal constant TABLE_ROW = 5;
 
   /**
-    Keccak: the first claim, a random combination of every segment's output at
-    the table's point.
+    Keccak: the word challenges that batch the table's claims on its output and
+    input words, then the first claim, a random combination of every segment's
+    output at the table's point.
   */
   uint256 internal constant K_HEAD = 6;
 
@@ -119,16 +117,22 @@ library Ph {
   */
   uint256 internal constant K_WEIGHTS = 9;
 
-  /// Keccak: the committed outputs' opening, then the inputs' sumchecks.
+  /**
+    Keccak: the one opening of q_keccak, the inputs', the committed outputs' and
+    the input words' claims batched: its sumcheck and its 64 slices.
+  */
   uint256 internal constant K_OPEN = 10;
 
   /**
     Keccak: the weight the last claim puts on each of q_keccak's 64 slices at
-    the inputs' slot point.
+    the opening's slot point.
   */
   uint256 internal constant K_ROW = 11;
 
-  /// Keccak: the 64 slices of q_keccak at the inputs' point.
+  /**
+    Keccak: the opening's check, the slices against the three claims' weights
+    on them.
+  */
   uint256 internal constant K_SLICES = 12;
 
   /**
@@ -324,14 +328,14 @@ library Vl {
   /// Every table column's evaluation, in global order, from here.
   uint256 internal constant TABLES = 4;
 
-  /// 4 + 153 table columns
-  uint256 internal constant PUBLIC = 157;
-
-  /// The Keccak reduction's claim on its committed outputs.
-  uint256 internal constant KECCAK = 159;
+  /**
+    The public input's two claims, after the table columns (every global
+    column but the five no table owns), from here.
+  */
+  uint256 internal constant PUBLIC = TABLES + Tables.N_COLUMNS - 5;
 
   /// The length of `State.vals`.
-  uint256 internal constant WORDS = 160;
+  uint256 internal constant WORDS = PUBLIC + 2;
 }
 
 /**
@@ -697,10 +701,7 @@ library Lay {
       if (_k < Vl.PUBLIC) {
         return _k + 1;
       }
-      if (_k < Vl.KECCAK) {
-        return _k - Vl.PUBLIC;
-      }
-      return QKECCAK;
+      return _k - Vl.PUBLIC;
     }
   }
 

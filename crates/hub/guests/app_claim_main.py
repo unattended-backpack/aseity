@@ -1,11 +1,17 @@
 # What makes a leaf an app whose leaves may name a claim: app_main.py's wrapper, in two modes, for a source that
-# defines `app_leaf(out, dom_0, dom_1)` and `app_proof(out, dom_0, dom_1)`.
+# defines `app_leaf(out, led, dom_0, dom_1)` and `app_proof(out, dom_0, dom_1)`, under the machine standard as
+# app_main.py compiles it.
 #
-# In mode 0 the program is a leaf. `app_leaf` writes nine cells at `out`: app_main.py's six (the configuration hash
-# before, the hash after, the inbox word consumed by then), then whether the leaf names a claim (zero or one) and
-# the claim, two cells. A leaf that names none publishes what app_main.py's does,
+# In mode 0 the program is a leaf. `app_leaf` takes the ledger the machine starts from, returns the one it ends with,
+# and writes eight cells at `out`: app_main.py's four (the kind's word before and after), then whether the leaf
+# names a claim (zero or one) and the claim, two cells, then whether it ends partway through a message run in
+# segments (zero or one). A leaf that names none publishes what app_main.py's does,
 #
 #   hash(program id | statement(domain, before, after, inbox) | APP_TAG_ONE),
+#
+# but a leaf that ends partway through a run states `H(inbox, "pcs/runs")` for the inbox: a word no run of the hub's
+# ever consumes, so no settlement takes a span that ends there, and a machine never stands on chain partway through a
+# message. A span over the whole run ends at a leaf that does not, and states the inbox itself.
 #
 # and the hub's plain lift takes it. A leaf that names claim c publishes
 #
@@ -20,6 +26,8 @@
 APP_TAG_ONE = 28550396463183208
 APP_TAG_PROOF = 28836273781372264
 APP_TAG_CLAIM = 30799945714005352
+# "pcs/runs": the standard's AS_TAG_RUNS.
+APP_TAG_RUNS = 8317714695082697584
 
 
 def app_statement(dom_0, dom_1, b_0, b_1, a_0, a_1, i_0, i_1):
@@ -41,16 +49,28 @@ def main():
     assert mode * mode == mode
     p = GEN ** 0
     if mode == 0:
-        own = HeapBuf(9)
-        app_leaf(own, head[2], head[3])
-        st_0, st_1 = app_statement(head[2], head[3], own[GEN ** 0], own[GEN ** 1], own[GEN ** 2], own[GEN ** 3], own[GEN ** 4], own[GEN ** 5])
+        led = HeapBuf(AS_CELLS)
+        hint_witness(led[0:AS_CELLS], "as_ledger")
+        own = HeapBuf(8)
+        last = app_leaf(own, led, head[2], head[3])
+        b_0, b_1 = as_hash(own[GEN ** 0], own[GEN ** 1], led)
+        a_0, a_1 = as_hash(own[GEN ** 2], own[GEN ** 3], last)
+        running = own[GEN ** 7]
+        assert running * running == running
+        inbox = StackBuf(2)
+        if running == 1:
+            keccak([last[GEN ** 0], last[GEN ** 1]], [APP_TAG_RUNS, 0], inbox)
+        else:
+            inbox[0] = last[GEN ** 0]
+            inbox[1] = last[GEN ** 1]
+        st_0, st_1 = app_statement(head[2], head[3], b_0, b_1, a_0, a_1, inbox[0], inbox[1])
         one = StackBuf(2)
         keccak([head[0], head[1]], [st_0, st_1], one, tail=[APP_TAG_ONE, 0, 0, 0], len=80)
-        named = own[GEN ** 6]
+        named = own[GEN ** 4]
         assert named * named == named
         if named == 1:
             k = StackBuf(2)
-            keccak([head[0], head[1]], [own[GEN ** 7], own[GEN ** 8]], k, tail=[APP_TAG_PROOF, 0, 0, 0], len=80)
+            keccak([head[0], head[1]], [own[GEN ** 5], own[GEN ** 6]], k, tail=[APP_TAG_PROOF, 0, 0, 0], len=80)
             w = StackBuf(2)
             keccak([one[0], one[1]], [k[0], k[1]], w, tail=[APP_TAG_CLAIM, 0, 0, 0], len=80)
             p[1] = w[0]

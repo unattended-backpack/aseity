@@ -123,11 +123,11 @@ use lean_vm_core::keccak::SLOT_LOG as QKECCAK_SLOT_LOG;
 use primitives::field::F128;
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use verifier::bus::{BusLayout, N_TREES, bus_layout, framework_log_rows};
-use verifier::hash::STATE_LANES;
+use verifier::keccak::{INPUT_WORDS, OUTPUT_WORDS};
 use verifier::layout::{BUS_BITS, Layout, SEP_BYTECODE, SEP_MEM, SEP_STATE};
 use verifier::layout::{
-    BYTECODE_FINAL_COUNTERS, BusBlock, GLOBAL_COLUMN_BASES, KECCAK_OUT, MEMORY_0, MEMORY_1, MEMORY_FINAL_COUNTERS,
-    N_TABLES, OP_KECCAK, QKECCAK,
+    BYTECODE_FINAL_COUNTERS, BusBlock, GLOBAL_COLUMN_BASES, KECCAK_INW, KECCAK_OUT, MEMORY_0, MEMORY_1,
+    MEMORY_FINAL_COUNTERS, N_TABLES, OP_KECCAK, QKECCAK,
 };
 use verifier::ring_switch::{RING_MAP_WIDTH, frobenius_8};
 use verifier::{Digest, E, OOD_GRINDING_BITS, Transcript, grinding_bits};
@@ -295,17 +295,16 @@ fn native(proof: &'static [u8], stage: Stage, f: &'static Case) -> Native {
         if stage >= Stage::Keccak {
             let _public_challenge = o.sample();
             let (point, values) = &evaluations[OP_KECCAK];
-            let openings = zk::walk::keccak(
+            let [output, inputs] = zk::walk::keccak_claims(
                 &mut o,
-                layout.keccak,
-                point,
-                &values[KECCAK_OUT..KECCAK_OUT + STATE_LANES],
-            )
-            .unwrap();
-            outputs = vec![openings.outputs.unwrap().1];
-            outputs.extend(openings.inputs.1.iter().copied());
+                &values[KECCAK_OUT..KECCAK_OUT + OUTPUT_WORDS],
+                &values[KECCAK_INW..KECCAK_INW + INPUT_WORDS],
+            );
+            let (_, slices) =
+                zk::walk::keccak(&mut o, layout.keccak, point, (&output.0, output.1), (&inputs.0, inputs.1)).unwrap();
+            outputs = slices.clone();
             if stage >= Stage::Ring {
-                let (target, _) = zk::walk::ring_switch(&mut o, &openings.inputs.1).unwrap();
+                let (target, _) = zk::walk::ring_switch(&mut o, &slices).unwrap();
                 outputs = vec![target];
             }
         }
@@ -411,11 +410,11 @@ fn walk_main(n: &Native, stage: Stage) -> String {
     writeln!(w, "    sp = StackBuf(KECCAK_STATE)").unwrap();
     writeln!(
         w,
-        "    keccak([iv0, iv1], [pi0, pi1], sp, tail=[DS_SEED, 0, 0, 0], len=68)"
+        "    keccak([iv0, iv1], [pi0, pi1], sp[0:2], tail=[DS_SEED, 0, 0, 0], len=68)"
     )
     .unwrap();
     // The announced sizes, the root, the OOD sample; the OOD value and the bus's grind; the weights and beta.
-    writeln!(w, "    z0, pw, f0, f1, f2, f3, f4, cursor = opening_message(sp[0], sp[1], sp[2], sp[3], sp[4], stream, head, 10, 1)").unwrap();
+    writeln!(w, "    z0, pw, f0, cursor = opening_message(fs_ptr(sp), stream, head, 10, 1)").unwrap();
     // The announcement certified as verify_sub certifies it: the memory's log in its range, the rate's selector, the
     // tables' logs hinted (certified with the padding weights), the bus depth computed from push's blocks.
     writeln!(w, "    g_log_mem = g_power_of_word(head[GEN ** 0])").unwrap();
@@ -465,12 +464,12 @@ fn walk_main(n: &Native, stage: Stage) -> String {
     writeln!(w, "    grind_check(pw, tabs, {OOD_GRINDING_BITS})").unwrap();
     writeln!(
         w,
-        "    f0, f1, f2, f3, f4 = match(log(size_sel), range(0, LIG_N_LOG_SIZES), lambda s: squeeze_point_from(f0, f1, f2, f3, f4, z0, oodz, LIG_MIN_LOG_SIZE + s))"
+        "    f0 = match(log(size_sel), range(0, LIG_N_LOG_SIZES), lambda s: squeeze_point_from(f0, z0, oodz, LIG_MIN_LOG_SIZE + s))"
     )
     .unwrap();
     writeln!(
         w,
-        "    w0, pw, f0, f1, f2, f3, f4, cursor = opening_message(f0, f1, f2, f3, f4, cursor, oodv, 1, 1)"
+        "    w0, pw, f0, cursor = opening_message(f0, cursor, oodv, 1, 1)"
     )
     .unwrap();
     writeln!(w, "    bus_grind = g_bus_mu * INV_GEN ** BUS_MIN_MU").unwrap();
@@ -482,7 +481,7 @@ fn walk_main(n: &Native, stage: Stage) -> String {
     .unwrap();
     writeln!(
         w,
-        "    f0, f1, f2, f3, f4 = squeeze_point_from(f0, f1, f2, f3, f4, w0, wts, 17)"
+        "    f0 = squeeze_point_from(f0, w0, wts, 17)"
     )
     .unwrap();
     writeln!(w, "    beta = wts[GEN ** 16]").unwrap();
@@ -491,7 +490,7 @@ fn walk_main(n: &Native, stage: Stage) -> String {
     writeln!(w, "    na = GEN ** 0").unwrap();
     writeln!(w, "    nk = GEN ** 0").unwrap();
     writeln!(w, "    zero = GEN ** ZK_ZERO").unwrap();
-    writeln!(w, "    f0, f1, f2, f3, f4, cursor, nn, nr, na, nk, cnt_c, cnt_r, bp = zk_gkr(f0, f1, f2, f3, f4, cursor, tape, nn, rows, nr, auxc, na, nk, leaves, tabs, g_bus_mu)").unwrap();
+    writeln!(w, "    f0, cursor, nn, nr, na, nk, cnt_c, cnt_r, bp = zk_gkr(f0, cursor, tape, nn, rows, nr, auxc, na, nk, leaves, tabs, g_bus_mu)").unwrap();
     // The count root is nonzero: its inverse, an auxiliary value.
     writeln!(
         w,
@@ -504,7 +503,7 @@ fn walk_main(n: &Native, stage: Stage) -> String {
     writeln!(w, "    nk = nk * GEN ** 4").unwrap();
     writeln!(
         w,
-        "    x, f0, f1, f2, f3, f4, cursor = zk_msg(f0, f1, f2, f3, f4, cursor, mm, 7, ZK_GB[2], tabs)"
+        "    x, f0, cursor = zk_msg(f0, cursor, mm, 7, ZK_GB[2], tabs)"
     )
     .unwrap();
     writeln!(w, "    share = mm[GEN ** 4]").unwrap();
@@ -517,7 +516,7 @@ fn walk_main(n: &Native, stage: Stage) -> String {
     for i in 1..BUS_BITS {
         writeln!(
             w,
-            "    x, f0, f1, f2, f3, f4, cursor = zk_msg(f0, f1, f2, f3, f4, cursor, bcr, 2, ZK_GB[2], tabs)"
+            "    x, f0, cursor = zk_msg(f0, cursor, bcr, 2, ZK_GB[2], tabs)"
         )
         .unwrap();
         writeln!(w, "    slot[GEN ** {i}] = x").unwrap();
@@ -529,7 +528,7 @@ fn walk_main(n: &Native, stage: Stage) -> String {
     writeln!(w, "    bcvb = HeapBuf(1)").unwrap();
     writeln!(
         w,
-        "    xi, f0, f1, f2, f3, f4, cursor = zk_msg(f0, f1, f2, f3, f4, cursor, bcvb, 1, {}, tabs)",
+        "    xi, f0, cursor = zk_msg(f0, cursor, bcvb, 1, {}, tabs)",
         grinding_bits(n_powers as u128 - 1)
     )
     .unwrap();
@@ -730,7 +729,7 @@ fn tables_section(
     writeln!(w, "        zc_is_a_tau *= g_zc_n + tau_g").unwrap();
     writeln!(w, "    assert zc_is_a_tau == 0").unwrap();
     writeln!(w, "    assert log(g_bus_mu / g_zc_n) < COUNT_BITS").unwrap();
-    writeln!(w, "    f0, f1, f2, f3, f4, cursor, nn, nk, clc, clr = zk_sumcheck(f0, f1, f2, f3, f4, cursor, tape, nn, nk, tgc, tgr, chs, tabs, 4, g_zc_n)").unwrap();
+    writeln!(w, "    f0, cursor, nn, nk, clc, clr = zk_sumcheck(f0, cursor, tape, nn, nk, tgc, tgr, chs, tabs, 4, g_zc_n)").unwrap();
     // A table of log tau sits out the first n - tau rounds: its weight is their challenges' product, then eq against
     // the bus's point over its own tau coordinates (verify_tables' cprod and peq); chi takes the challenges reversed.
     writeln!(w, "    zcp[GEN ** 0] = 1").unwrap();
@@ -739,7 +738,7 @@ fn tables_section(
     writeln!(w, "    eq_prefix_chain_rev(zpe, chi, chs, zeta1, g_zc_n)").unwrap();
     writeln!(
         w,
-        "    pubc, f0, f1, f2, f3, f4, cursor = zk_msg(f0, f1, f2, f3, f4, cursor, cols, {width}, 0, tabs)"
+        "    pubc, f0, cursor = zk_msg(f0, cursor, cols, {width}, 0, tabs)"
     )
     .unwrap();
     writeln!(w, "    kc = GEN ** ZK_KEY_SLOT * nk").unwrap();
@@ -867,18 +866,17 @@ fn tables_section(
     }
 }
 
-/// The Keccak reduction (`walk::keccak`), from the Keccak table's point and output lanes.
+/// The Keccak reduction (`walk::keccak_claims` and `walk::keccak`), from the Keccak table's point and its output and
+/// input words.
 fn keccak_section(w: &mut String, n: &Native) {
     let layout = &n.layout;
     let off: usize = layout.tables[..OP_KECCAK].iter().map(|t| t.width()).sum::<usize>() + KECCAK_OUT;
-    writeln!(w, "    f0, f1, f2, f3, f4, cursor, nn, nr, na, nk, km0, word_c, word_r = zk_keccak(f0, f1, f2, f3, f4, cursor, tape, nn, rows, nr, auxc, na, nk, chi, cols * GEN ** {off}, kc * GEN ** {off}, z_vals, slices, kdef, tabs, kbs[2 + TABLE_KECCAK])").unwrap();
-    if n.outputs.len() == 65 {
-        writeln!(w, "    outs[GEN ** 0] = word_c").unwrap();
-        writeln!(w, "    outs[GEN ** 1] = word_r").unwrap();
+    writeln!(w, "    f0, cursor, nn, nr, na, nk, km0 = zk_keccak(f0, cursor, tape, nn, rows, nr, auxc, na, nk, chi, cols * GEN ** {off}, kc * GEN ** {off}, z_vals, slices, kdef, tabs, kbs[2 + TABLE_KECCAK])").unwrap();
+    if n.outputs.len() == 64 {
         writeln!(w, "    ks = kdef[GEN ** 3]").unwrap();
         writeln!(w, "    for z in unroll(0, 64):").unwrap();
-        writeln!(w, "        outs[GEN ** (2 + 2 * z)] = slices[GEN ** z]").unwrap();
-        writeln!(w, "        outs[GEN ** (3 + 2 * z)] = ks * GEN ** z").unwrap();
+        writeln!(w, "        outs[GEN ** (2 * z)] = slices[GEN ** z]").unwrap();
+        writeln!(w, "        outs[GEN ** (2 * z + 1)] = ks * GEN ** z").unwrap();
     }
 }
 
@@ -897,7 +895,7 @@ fn ring_section(w: &mut String) {
             power *= zp;
         }
     }
-    writeln!(w, "    f0, f1, f2, f3, f4, nn, nr, na, rt_c, rt_r = zk_ring_switch(f0, f1, f2, f3, f4, km0, tape, nn, rows, nr, auxc, na, slices, kdef[GEN ** 3], mapc, zpows)").unwrap();
+    writeln!(w, "    f0, nn, nr, na, rt_c, rt_r = zk_ring_switch(f0, km0, tape, nn, rows, nr, auxc, na, slices, kdef[GEN ** 3], mapc, zpows)").unwrap();
     writeln!(w, "    outs[GEN ** 0] = rt_c").unwrap();
     writeln!(w, "    outs[GEN ** 1] = rt_r").unwrap();
 }
@@ -955,14 +953,6 @@ fn full_section(w: &mut String, n: &Native) {
             None,
         );
     }
-    let tau = layout.table_log_heights[OP_KECCAK];
-    push(
-        QKECCAK,
-        "z_vals".into(),
-        tau + QKECCAK_SLOT_LOG,
-        "word_c".into(),
-        Some("word_r".into()),
-    );
     assert_eq!(
         claims.iter().map(|c| (c.0, c.2)).collect::<Vec<_>>(),
         rest.claims.iter().map(|(o, p)| (*o, p.len())).collect::<Vec<_>>(),
@@ -974,25 +964,25 @@ fn full_section(w: &mut String, n: &Native) {
     // The outer proof.
     // The outer proof: the auxiliary values bound to the walk's hints, then the Spartan, at the record's sizes as
     // the walk's counters certify them.
-    writeln!(w, "    f0, f1, f2, f3, f4, cursor, rows_value, ogamma, omask, opt, lr_g = zk_outer_dispatch(f0, f1, f2, f3, f4, cursor, auxc, na, nr, tabs, g_squares)").unwrap();
+    writeln!(w, "    f0, cursor, rows_value, ogamma, omask, opt, lr_g = zk_outer_dispatch(f0, cursor, auxc, na, nr, tabs, g_squares)").unwrap();
     assert_eq!(grinding_bits(1), 0, "lambda takes no grind");
     writeln!(w, "    no_rate = StackBuf(8)").unwrap();
-    writeln!(w, "    ocap = fs_cap(f0, f1, f2, f3, f4)").unwrap();
+    writeln!(w, "    ocap = f0").unwrap();
     writeln!(w, "    sp, olam = squeeze(ocap, no_rate, 0)").unwrap();
     // The single opening's messages.
     writeln!(w, "    zg = HeapBuf(const(MAX_STACK_LOG - ZK_FOLD0 + 1))").unwrap();
     writeln!(w, "    sb = HeapBuf(1)").unwrap();
     writeln!(w, "    nothing = HeapBuf(1)").unwrap();
-    writeln!(w, "    first, pw, f0, f1, f2, f3, f4, cursor = opening_message(sp[0], sp[1], sp[2], sp[3], sp[4], cursor, nothing, 0, 1)").unwrap();
+    writeln!(w, "    first, pw, f0, cursor = opening_message(fs_ptr(sp), cursor, nothing, 0, 1)").unwrap();
     writeln!(w, "    grind_check(pw, tabs, BATCH_GRIND_BITS)").unwrap();
     writeln!(
         w,
-        "    f0, f1, f2, f3, f4 = match(log(size_sel), range(0, LIG_N_LOG_SIZES), lambda s: squeeze_point_from(f0, f1, f2, f3, f4, first, zg, LIG_MIN_LOG_SIZE + s - ZK_FOLD0 + 1))"
+        "    f0 = match(log(size_sel), range(0, LIG_N_LOG_SIZES), lambda s: squeeze_point_from(f0, first, zg, LIG_MIN_LOG_SIZE + s - ZK_FOLD0 + 1))"
     )
     .unwrap();
     writeln!(
         w,
-        "    lamo, pw, f0, f1, f2, f3, f4, cursor = opening_message(f0, f1, f2, f3, f4, cursor, sb, 1, 1)"
+        "    lamo, pw, f0, cursor = opening_message(f0, cursor, sb, 1, 1)"
     )
     .unwrap();
     writeln!(w, "    grind_check(pw, tabs, BATCH_GRIND_BITS)").unwrap();
@@ -1022,7 +1012,7 @@ fn full_section(w: &mut String, n: &Native) {
     writeln!(w, "    root0 = head[GEN ** 8]").unwrap();
     writeln!(w, "    root1 = head[GEN ** 9]").unwrap();
     writeln!(w, "    g_words = g_squares[g_sl]").unwrap();
-    writeln!(w, "    oclaim, point, point1, glued, yr = match(log(size_sel), range(0, LIG_N_LOG_SIZES), lambda m_idx: open_stacked(m_idx, rate_sel, f0, f1, f2, f3, f4, target, root0, root1, g_words, cursor, tabs, g_squares))").unwrap();
+    writeln!(w, "    oclaim, point, point1, glued, yr = match(log(size_sel), range(0, LIG_N_LOG_SIZES), lambda m_idx: open_stacked(m_idx, rate_sel, f0, target, root0, root1, g_words, cursor, tabs, g_squares))").unwrap();
     // The key region's weight: the forward pass at the opening's point.
     writeln!(w, "    zk_slot_images(img, point, GEN ** const(2 ** ZK_SLOT_HI))").unwrap();
     writeln!(w, "    zk_aux_images(img, nk, na)").unwrap();
@@ -1063,8 +1053,6 @@ fn full_section(w: &mut String, n: &Native) {
     writeln!(w, "    for xk in mul_range(GEN, g_log_mem):").unwrap();
     writeln!(w, "        pi_chain[xk * GEN] = pi_chain[xk] * point1[xk]").unwrap();
     writeln!(w, "    qk_g = kbs[2 + TABLE_KECCAK] * GEN ** QKECCAK_SLOT_LOG").unwrap();
-    writeln!(w, "    out_chain = HeapBuf(const(SIZE_BITS + QKECCAK_SLOT_LOG + 1))").unwrap();
-    writeln!(w, "    eq_prefix_chain(out_chain, 1, z_vals, point1, qk_g)").unwrap();
     writeln!(w, "    ood_chain = HeapBuf(const(MAX_STACK_LOG + 1))").unwrap();
     writeln!(w, "    eq_prefix_chain(ood_chain, 1, oodz, point1, g_sl)").unwrap();
     writeln!(w, "    data_g = g_squares[g_sl * INV_GEN ** ZK_GROWTH_LOG]").unwrap();
@@ -1263,7 +1251,12 @@ fn run_at(stage: Stage, perturb: Option<Tamper>, steps: usize) -> bool {
     }
     // The walk's caps and the layout's fixed counts are guests/zk.py's constants.
     // The partial stages hand on their own values, so their output count is theirs (ZW_OUTS).
-    assert!(n_constraints + N_TREES == cap("ZK_POWERS") && width == cap("ZK_COLS"));
+    assert!(
+        n_constraints + N_TREES == cap("ZK_POWERS") && width == cap("ZK_COLS"),
+        "ZK_POWERS {} ZK_COLS {}",
+        n_constraints + N_TREES,
+        width
+    );
     assert!(stage != Stage::Full || n.outputs.len() == cap("ZK_OUTS"));
     let main = if stage == Stage::Full {
         main.replace("ZW_OUTS", "ZK_OUTS")

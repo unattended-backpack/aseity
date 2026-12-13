@@ -7,7 +7,7 @@ const HUB = '0x' + 'aB'.repeat(20);
 const VERIFIER = '0x' + 'Cd'.repeat(20);
 const OTHER = '0x' + '11'.repeat(20);
 const advance = { to: VERIFIER, data: '0x7b67a6d7' + '00'.repeat(64), gas: '0x9d8c3f' };
-const settle = { to: HUB, data: '0x790b2154' + '00'.repeat(64), gas: '0x17135' };
+const settle = { to: HUB, data: '0x1f6e1f9c' + '00'.repeat(64), gas: '0x17135' };
 const stage = { to: HUB, data: '0x85fd63cd' + '00'.repeat(64), gas: '0x10000' };
 const root = (transactions: unknown[], more = {}) => readRoot({ id: 'root-1', steps: [{ machine: 0, before: '0x01', after: '0x02' }], transactions, ...more });
 
@@ -27,7 +27,8 @@ test('nothing else may be', () => {
   // No address: a contract made.
   no([{ data: '0x6000' }], /a transaction to 0x/);
   no([{ ...advance, data: 'nonsense' }], /no|none/);
-  no(Array(65).fill(advance), /65 transactions/);
+  // At most 64, two a step and one a fact: 66 for this root's one step.
+  no(Array(67).fill(advance), /67 transactions/);
   no([], /no transaction/);
   no([settle], /no step/, { steps: [] });
   no([settle], /no step/, { id: undefined });

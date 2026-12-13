@@ -7,11 +7,6 @@ pub(super) fn count(n: usize) -> F128 {
     F128::from(g_pow(n))
 }
 
-/// A 16-byte native value as one cell, little-endian.
-pub(super) fn pack_16_bytes(bytes: &[u8]) -> F128 {
-    u128::from_le_bytes(bytes[..16].try_into().unwrap()).into()
-}
-
 /// A run of cells as the byte string the hash takes: each cell little-endian,
 /// which is the order the VM's hash instruction reads a memory cell in.
 pub(super) fn cell_bytes(cells: impl IntoIterator<Item = F128>) -> Vec<u8> {

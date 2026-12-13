@@ -10,6 +10,7 @@ replica = { path = "../replica" }
 hubsettle = { path = "../hubsettle" }
 hub = { path = "../hub" }
 coins = { path = "../coins" }
+aseity = { path = "../aseity" }
 coinsapp = { path = "../coinsapp" }
 shielded = { path = "../shielded" }
 shieldedapp = { path = "../shieldedapp" }

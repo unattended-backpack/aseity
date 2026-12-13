@@ -9,6 +9,7 @@
 # output is no part of a build.)
 !vendor/leanVM
 vendor/leanVM/target
+# (The 143-bit leanSPHINCS, a path dependency of crates/coins' tests, which Cargo reads with the workspace.)
 # (The contracts and the landing script, which the operator runs with forge.)
 !contracts/foundry.toml
 !contracts/src

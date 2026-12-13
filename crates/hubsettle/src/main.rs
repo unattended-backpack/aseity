@@ -2,20 +2,26 @@
 //!
 //! `cargo run --release -p hubsettle -- <out_dir> <chain_id> <hub> [leaf_steps]`
 //!
-//! Five machines of three apps on one hub, each with its own inbox, state and domain: machines 0 and 2 run
-//! Brainfuck, machines 1 and 3 hold coins, machine 4 holds shielded coins. Twelve messages are posted, the machines'
-//! interleaved. Three settlements, each one root: the first over machines 0 and 1 (machine 0 stopped inside Hello
-//! World, machine 1 through its two mints); the second over all five (machine 2 through its first message only,
-//! machine 4 passing the one message posted to it, which no transaction stands behind); the third over machine 2
-//! alone. Each consumes queued messages only. The fourth consumes messages that were never posted, carried by the run
-//! itself: on machine 1 a witnessed transfer and a whole mint, on machine 3 a witnessed transfer, on machine 4 two
-//! shielded transactions, witnessed (Carol mints, then pays Dave), whose zero-knowledge proofs the root verifies
-//! beside their leaves; and `fourth3` proves machine 3's step of it alone. Beside them, roots that prove and that the contract must not
-//! settle as they are: one over a message nobody posted or staged, and the first step of machine 0 made for
+//! Five machines of three apps on one hub, each on the machine standard (`crates/aseity`), with its own inbox,
+//! outbox, state and domain: machines 0 and 2 run Brainfuck, machines 1 and 3 hold coins, machine 4 holds shielded
+//! coins. Thirteen messages are posted through the machines' vaults from two L1 accounts, the machines' interleaved,
+//! some bringing wei: deposits of coins, a deposit to Carol on the shielded machine, and a tip Brainfuck pays back.
+//! Three settlements, each one root: the first over machines 0 and 1 (machine 0 stopped inside Hello World, machine
+//! 1 through its two deposits); the second over all five (machine 2 through its first message only, machine 4
+//! passing the junk posted to it and making Carol's note); the third over machine 2 alone. Each consumes queued
+//! messages only. The fourth consumes messages that were never posted, carried by the run itself: on machine 1 a
+//! witnessed transfer and a witnessed withdrawal, on machine 3 a witnessed transfer, on machine 4 Carol's shielded
+//! payment to Dave, which also pays wei out, witnessed, its zero-knowledge proof verified beside its leaf by the
+//! root; on machine 2 a private message, its program and input its poster's, run in segments of zero-knowledge proofs
+//! and carried by the tape it leaves; and `fourth3` proves machine 3's step of it alone. Beside them, roots that prove and that the contract must
+//! not settle as they are: one over a message nobody posted or staged, and the first step of machine 0 made for
 //! another hub.
 //! Each root is written as `<name>.proof`, `<name>.settle` (`portgen committed` turns the pair into the fixture
 //! the tests read) and `<name>.land.json`; `session.json` holds what was posted and what each settlement must
 //! leave on chain.
+//!
+//! `hubsettle parity <out_dir> <chain_id> <hub> <vault>` writes the roots of settlements wider than one bundle, and
+//! of facts: see [`parity`].
 //!
 //! `hubsettle program` prints the hub guest's commitment, which a contract is deployed with, and the apps' ids.
 
@@ -24,7 +30,8 @@ use shielded::{Spend, Transaction};
 use shieldedapp::{Message as Shielded, TxProof};
 use coins::{Ledger, Outcome, Posting, Transfer, Why};
 use replica::run::{Entry, Point};
-use machine::{Inbox, Machine, Message};
+use aseity::{address as account, number};
+use machine::{Machine, Message};
 use std::fmt::Write as _;
 use std::path::Path;
 
@@ -39,8 +46,64 @@ const CAROL: [u8; 32] = [0xc0; 32];
 const DAVE: [u8; 32] = [0xd0; 32];
 /// What is posted on L1 to the shielded machine: no transaction's message, which it passes.
 const JUNK: &[u8] = b"posted on L1, and no shielded transaction";
+/// What hides Carol's deposited note.
+const CAROL_RCM: [u8; 32] = [0xc3; 32];
+/// The L1 account Carol pays out to.
+const CAROL_L1: [u8; 20] = [0xc0; 20];
 /// The micro-steps machine 0 takes in the first settlement: the message consumed, then part of Hello World.
 const FIRST: u64 = 1000;
+/// The L1 accounts the session posts from, through the machines' vaults.
+const ALICE_L1: [u8; 20] = [0xa1; 20];
+const BOB_L1: [u8; 20] = [0xb0; 20];
+/// The wei sent with Brainfuck's second message, which the machine pays back.
+const TIP: u128 = 5_000_000_000;
+/// A private message to machine 2 in the fourth settlement: it doubles the byte it reads into the cell two to its
+/// right, by way of the cell between. No one but its poster sees the program or the input.
+const SECRET: &[u8] = b",[>+<-]>[>++<-]";
+const SECRET_INPUT: &[u8] = b"d";
+/// What a segment of the private message weighs: some 400 micro-steps, so that the message spans segments.
+const SEGMENT: u64 = 400 * machine::witness::STEP_WEIGHT;
+
+/// A message posted to the shielded machine, as its leaf takes it.
+fn shielded_queued(posting: &Posting) -> Shielded {
+    Shielded::Queued {
+        first: posting.first.clone(),
+        second: posting.second.clone(),
+        origin: origin_of(posting),
+        value: value_of(posting),
+    }
+}
+
+/// A Brainfuck message, as `posting` posts it.
+fn program(posting: &Posting) -> Message {
+    let mut message = Message::new(&posting.first, &posting.second).expect("a message within the limits");
+    message.entry = posting.entry;
+    message
+}
+
+/// A 32-byte word from its hex, with or without `0x`.
+fn word_arg(text: Option<&String>) -> [u8; 32] {
+    let text = text.expect("a word in hex");
+    let text = text.strip_prefix("0x").unwrap_or(text);
+    let bytes: Vec<u8> = (0..32).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).expect("hex")).collect();
+    bytes.try_into().expect("32 bytes")
+}
+
+/// The account a queued message was posted from, as a word.
+fn origin_of(posting: &Posting) -> Word {
+    match posting.entry {
+        aseity::Entry::Queued { origin, .. } => origin,
+        _ => [0; 32],
+    }
+}
+
+/// The wei a queued message sent.
+fn value_of(posting: &Posting) -> Word {
+    match posting.entry {
+        aseity::Entry::Queued { value, .. } => value,
+        _ => [0; 32],
+    }
+}
 
 fn hex(bytes: &[u8]) -> String {
     let mut out = String::from("\"0x");
@@ -80,8 +143,8 @@ fn probe() {
     let domain = domain(1337, &[0x11; 20], 0);
     let alice = coins::public_key(&ALICE);
     let coin = [0x5a; 32];
-    let mut ledger = Ledger::with(&[(coin, coins::Coin { owner: alice, value: 100 })]);
-    let pay = Transfer { coins: [coin; 2], owner: alice, to: coins::public_key(&BOB), amount: 30 };
+    let mut ledger = Ledger::with(&[(coin, coins::Coin { owner: alice, value: number(100) })]);
+    let pay = Transfer::send([coin; 2], alice, coins::public_key(&BOB), number(30));
     let at = std::time::Instant::now();
     let message = (pay.body().to_vec(), pay.sign(&domain, &ALICE));
     println!("signature: {:.3} s", at.elapsed().as_secs_f64());
@@ -102,8 +165,178 @@ fn probe() {
     println!("four proofs: {total:.2} s in all; peak {}", peak());
 }
 
+/// What `parity` writes for a root: as `write` does, with the facts and the tree's shape in `<name>.land.json`.
+fn write_tree(out: &Path, name: &str, root: &RootProof, steps: &[Step], tree: &Tree, report: &Report) {
+    write(out, name, root, steps, report);
+    std::fs::write(out.join(format!("{name}.land.json")), landing_json_tree(root, steps, tree)).unwrap();
+    println!("{name}: {} facts, shape of {} bytes", tree.facts().len(), tree.shape().len());
+}
+
+/// `hubsettle parity <out_dir> <chain_id> <hub> <vault>`: twenty Brainfuck machines on a hub of their own, each sent
+/// one message, and a hash-locked vault (`FactVault.sol`) at `vault`. Three roots:
+///
+/// - `wide`: all twenty machines and two facts, made as two operators would make them apart: one bundles machines 0
+///   to 9 beside a plain proof that the lock directs payout 0, the other machines 10 to 19 beside a zero-knowledge
+///   proof that it directs payout 1; a third settles the two bundles as they are, under one root.
+/// - `canonical`: machines 0 to 16, in the canonical tree: seventeen, one more than a bundle.
+/// - `facts`: payout 2 alone, a fact and no machine, proven in zero knowledge.
+///
+/// `parity.json` holds what was posted and what each root must leave on chain.
+fn parity(args: &[String]) {
+    const N: usize = 20;
+    const SECRET: Word = [0x5e; 32];
+    const TO: [u8; 20] = [0xb0; 20];
+    const AMOUNT: u128 = 1_000_000_000_000_000_000;
+    let address = |text: &str| -> [u8; 20] {
+        let text = text.trim_start_matches("0x");
+        let bytes: Vec<u8> = (0..text.len() / 2).map(|i| u8::from_str_radix(&text[2 * i..2 * i + 2], 16).unwrap()).collect();
+        bytes.try_into().expect("an address is twenty bytes")
+    };
+    let out = Path::new(args.get(2).expect("out_dir"));
+    let chain_id: u64 = args.get(3).expect("chain_id").parse().expect("chain_id");
+    let contract = address(args.get(4).expect("hub"));
+    let vault = address(args.get(5).expect("vault"));
+    std::fs::create_dir_all(out).unwrap();
+    init();
+    let plan = Plan::default();
+    let domains: Vec<Word> = (0..N).map(|i| domain(chain_id, &contract, i as u64)).collect();
+    let posts: Vec<(Vec<u8>, Vec<u8>)> = (0..N).map(|i| (ECHO.to_vec(), vec![b'a' + i as u8])).collect();
+    // Each machine on the standard, its message posted from no account with no wei, as `Parity.t.sol` posts it.
+    let genesis = Machine::on_standard().configuration();
+    let mut machines: Vec<Machine> = posts
+        .iter()
+        .map(|(first, second)| {
+            let mut machine = Machine::on_standard();
+            machine.post(Message::queued(first, second, [0; 32], [0; 32]).unwrap());
+            machine
+        })
+        .collect();
+    let mut report = Report::default();
+    let nodes: Vec<NodeProof> =
+        (0..N).map(|i| brainfuck_span(&mut machines[i], u64::MAX, &domains[i], &plan, &mut report)).collect();
+    let steps: Vec<Step> = (0..N)
+        .map(|i| {
+            let posted = aseity::Entry::Queued { origin: [0; 32], value: [0; 32] };
+            let commitment = posted.commitment(&coins::flat(&posts[i].0), &coins::flat(&posts[i].1));
+            step(i as u64, &nodes[i], Point::start([0; 32], 0), &[(Entry::queued(), commitment)])
+        })
+        .collect();
+    for (i, machine) in machines.iter().enumerate() {
+        assert_eq!(machine.output, vec![b'a' + i as u8], "machine {i} echoes its message");
+    }
+    let payload = |nonce: u64| vault_payload(chain_id, &vault, &TO, AMOUNT, nonce);
+    let facts = [
+        lock_proof(&SECRET, &payload(0), false, &plan, &mut report),
+        lock_proof(&SECRET, &payload(1), true, &plan, &mut report),
+        lock_proof(&SECRET, &payload(2), true, &plan, &mut report),
+    ];
+    let fact_nodes: Vec<NodeProof> =
+        facts.iter().map(|proof| fact_node(lock(), proof, &plan, &mut report).expect("the fact node proves")).collect();
+    print!("leaves and facts\n{}", report.lines());
+
+    // Two operators, each with half the machines and one fact, each bundling what it holds; a third settles both.
+    let mut report = Report::default();
+    let half = |range: std::ops::Range<usize>, fact: usize, report: &mut Report| -> Tree {
+        let mut leaves: Vec<Tree> = nodes[range].iter().cloned().map(Tree::Step).collect();
+        leaves.push(Tree::Fact(fact_nodes[fact].clone()));
+        Tree::List(leaves, None).proven(&plan, report)
+    };
+    let one = half(0..10, 0, &mut report);
+    let two = half(10..20, 1, &mut report);
+    let wide = Tree::List(vec![one, two], None);
+    let wide_root = root_of(&wide, &plan, &mut report);
+    write_tree(out, "wide", &wide_root, &steps, &wide, &report);
+
+    let mut report = Report::default();
+    let seventeen = canonical_tree(nodes[..17].iter().cloned().map(Tree::Step).collect());
+    let canonical_root = root_of(&seventeen, &plan, &mut report);
+    write_tree(out, "canonical", &canonical_root, &steps[..17], &seventeen, &report);
+
+    let mut report = Report::default();
+    let alone = Tree::List(vec![Tree::Fact(fact_nodes[2].clone())], None);
+    let facts_root = root_of(&alone, &plan, &mut report);
+    write_tree(out, "facts", &facts_root, &[], &alone, &report);
+
+    let list = |words: &[[u8; 32]]| format!("[{}]", words.iter().map(|w| hex(w)).collect::<Vec<_>>().join(", "));
+    let json = format!(
+        "{{\n\"chain_id\": {chain_id},\n\"contract\": {},\n\"vault\": {},\n\"domains\": {},\n\"kind\": {},\n\"genesis\": {},\n\
+         \"post_first\": [{}],\n\"post_second\": [{}],\n\"configurations\": {},\n\"lock_program\": {},\n\"lock\": {},\n\
+         \"to\": {},\n\"amount\": \"{AMOUNT}\",\n\"facts\": {}\n}}\n",
+        hex(&contract),
+        hex(&vault),
+        list(&domains),
+        hex(&brainfuck().id()),
+        hex(&genesis),
+        posts.iter().map(|post| hex(&post.0)).collect::<Vec<_>>().join(", "),
+        posts.iter().map(|post| hex(&post.1)).collect::<Vec<_>>().join(", "),
+        list(&machines.iter().map(|machine| machine.configuration()).collect::<Vec<_>>()),
+        hex(&lock().id()),
+        hex(&lock_of(&SECRET)),
+        hex(&TO),
+        list(&facts.iter().map(|proof| proof.fact).collect::<Vec<_>>()),
+    );
+    std::fs::write(out.join("parity.json"), json).unwrap();
+    println!("parity -> {}", out.join("parity.json").display());
+}
+
 fn word(bytes: &[u8]) -> String {
     format!("0x{}", bytes.iter().map(|b| format!("{b:02x}")).collect::<String>())
+}
+
+/// A private message to a Brainfuck machine where its run stands: its residue, the node of its segments, and the
+/// configuration it starts at.
+fn private_brainfuck(
+    followed: &replica::Followed,
+    program: &[u8],
+    input: &[u8],
+    blind: Option<Word>,
+    entry: Option<u64>,
+) -> Result<(Vec<u8>, NodeProof, Word, Option<(Word, u64)>), String> {
+    init();
+    let mut machine = Machine::on_standard();
+    let run = followed.run();
+    // Through the vault: the escrow holds the commitment's entry, and the reveal names it and claims it at the run's
+    // tip. Anyone may post a commitment of a `c` they saw: of several entries under `c`, the poster names its own.
+    let opening = match blind {
+        Some(blind) => {
+            let c = machine::private::commitment(program, input, &blind).map_err(|why| format!("{why:?}"))?;
+            let under = followed.follow.as_ref().map(|f| f.standard().escrow.under(&c)).unwrap_or_default();
+            let entry = match (entry, under.as_slice()) {
+                (_, []) => return Err(format!("the machine's escrow holds no entry under the commitment {}: post it first", replica::hex(&c))),
+                (Some(entry), _) if under.iter().any(|(i, _, _)| *i == entry) => entry,
+                (Some(entry), _) => return Err(format!("entry {entry} of the escrow is not open under the commitment {}", replica::hex(&c))),
+                (None, [(i, _, _)]) => *i,
+                (None, _) => {
+                    let list: Vec<String> = under.iter().map(|(i, o, v)| format!("entry {i} from 0x{} holding {} wei", replica::hex(&o[12..]), replica::wei(v))).collect();
+                    return Err(format!("the escrow holds several entries under the commitment {}: {}; name yours", replica::hex(&c), list.join(", ")));
+                }
+            };
+            Some(machine::private::Opening { blind, entry })
+        }
+        None => None,
+    };
+    for taken in run {
+        let mut posted = machine::Message::new(&taken.first, &taken.second).map_err(|_| "a message of the run is too long")?;
+        posted.entry = taken.entry;
+        machine.post(posted);
+    }
+    machine.run(u64::MAX);
+    let before = machine.configuration();
+    let seed: [u8; 32] = rand::random();
+    let run = machine
+        .run_private(program, input, machine::private::SEGMENT_WEIGHT, &followed.domain, &seed, opening.as_ref())
+        .map_err(|why| format!("the message does not run: {why:?}"))?;
+    let plan = Plan::default();
+    let mut report = Report::default();
+    let nodes = run
+        .segments
+        .iter()
+        .map(|segment| brainfuck_segment(&followed.domain, segment, &plan, &mut report))
+        .collect::<Result<Vec<_>, _>>()?;
+    eprintln!("{} segments", nodes.len());
+    let node = chain_down(nodes, &plan, &mut report, &mut |_| ());
+    eprintln!("{}", report.lines());
+    Ok((run.residue, node, before, run.opens))
 }
 
 fn main() {
@@ -124,7 +357,7 @@ fn main() {
         // Where a machine of each app starts: what `Hub.create` is given beside the app's id.
         println!(
             "brainfuck_genesis={}\ncoins_genesis={}\nshielded_genesis={}",
-            bare(&Machine::default().config.hash()),
+            bare(&Machine::on_standard().configuration()),
             bare(&Ledger::default().configuration()),
             bare(&shielded::Ledger::default().config())
         );
@@ -141,6 +374,36 @@ fn main() {
     if args.get(1).map(String::as_str) == Some("probe") {
         return probe();
     }
+    if args.get(1).map(String::as_str) == Some("parity") {
+        return parity(&args);
+    }
+    // `hubsettle lock <secret>`: the lock program's id and the lock of a 32-byte secret (hex), as a vault's
+    // constructor takes them, one a line.
+    if args.get(1).map(String::as_str) == Some("lock") {
+        let secret = word_arg(args.get(2));
+        println!("{}\n{}", hex(&lock().id()).trim_matches('"'), hex(&lock_of(&secret)).trim_matches('"'));
+        return;
+    }
+    // `hubsettle lock-fact <chain_id> <vault> <to> <amount> <nonce> <secret> <zk>`: a fact node stating that the
+    // lock of `secret` directs the vault's payout of `amount` wei to `to`, nonce `nonce`, proven in zero knowledge
+    // if `zk` is 1. Prints the fact, then the node's bytes as an operator takes them, each in hex, one a line.
+    if args.get(1).map(String::as_str) == Some("lock-fact") {
+        let number = |k: usize| args.get(k).and_then(|a| a.parse::<u128>().ok()).expect("a number");
+        let address = |k: usize| -> [u8; 20] {
+            let text = args.get(k).expect("an address");
+            let bytes = (0..20).map(|i| u8::from_str_radix(&text[2 + 2 * i..4 + 2 * i], 16).expect("hex")).collect::<Vec<_>>();
+            bytes.try_into().expect("20 bytes")
+        };
+        init();
+        let plan = Plan::default();
+        let mut report = Report::default();
+        let payload = vault_payload(number(2) as u64, &address(3), &address(4), number(5), number(6) as u64);
+        let proof = lock_proof(&word_arg(args.get(7)), &payload, number(8) == 1, &plan, &mut report);
+        let node = fact_node(lock(), &proof, &plan, &mut report).expect("the fact node proves");
+        eprint!("{}", report.lines());
+        println!("{}\n{}", hex(&proof.fact).trim_matches('"'), hex(&node_bytes(&node)).trim_matches('"'));
+        return;
+    }
     // `hubsettle deployment`: what the deployment script reads from its environment for a hub that pins this
     // join, as lines a shell evaluates.
     if args.get(1).map(String::as_str) == Some("deployment") {
@@ -152,19 +415,81 @@ fn main() {
         println!("export PROGRAM_LOG_INV_RATE={}", program.log_inv_rate);
         return;
     }
-    // `hubsettle kind coins`: a kind of machine (the id of the program it runs) and the configuration a machine of
-    // it starts from, on one line: what `Hub.create` is given.
+    // `hubsettle kind coins`: a kind of machine (the id of the program it runs), the configuration a machine of it
+    // starts from, and the kind's own word in that configuration, on one line: a vault is given the id and the
+    // word, and creates the machine at the genesis.
     if args.get(1).map(String::as_str) == Some("kind") {
-        let (kind, genesis) = match args.get(2).map(String::as_str) {
-            Some("brainfuck") => (brainfuck().id(), Machine::default().config.hash()),
-            Some("coins") => (coinsapp::app().id(), Ledger::default().configuration()),
-            Some("shielded") => (shieldedapp::app().id(), shielded::Ledger::default().config()),
+        let (kind, genesis, app) = match args.get(2).map(String::as_str) {
+            Some("brainfuck") => (brainfuck().id(), Machine::on_standard().configuration(), Machine::default().config.hash()),
+            Some("coins") => (coinsapp::app().id(), Ledger::default().configuration(), Ledger::default().tree.root()),
+            Some("shielded") => {
+                (shieldedapp::app().id(), shielded::Ledger::default().config(), shielded::Ledger::default().app())
+            }
             _ => {
                 eprintln!("hubsettle: the kinds are brainfuck, coins and shielded");
                 std::process::exit(1);
             }
         };
-        println!("{} {}", word(&kind), word(&genesis));
+        println!("{} {} {}", word(&kind), word(&genesis), word(&app));
+        return;
+    }
+    // `hubsettle private <config.json> <logs.json> <machine> <program> <input>`: a private message, proven by its
+    // poster. The machine is followed from the hub's logs (`eth_getLogs`' answer) with the operator's settings
+    // (`config.json`), to where its run stands; the message runs there in segments, each proven in zero knowledge,
+    // lifted and chained to one node. Prints `{first, node, before}`: the message's public first stream and the
+    // node, in hex, which an operator takes as a message brought proven, and the configuration it starts at.
+    // `hubsettle private-commit <program> <input>`: the commitment a private message is posted through the vault
+    // under, and the blind it hides the program and the input with (fresh each time): `{c, blind}`. Post an empty
+    // first stream and `c` as the second, then prove with `private ... <blind> [entry]`.
+    // `hubsettle hollow-commit <first hex>`: the commitment a coins machine's private message is posted under, the
+    // reveal's digest under the zero blind (`coins::hollow_commitment`).
+    if args.get(1).map(String::as_str) == Some("hollow-commit") {
+        let first = replica::unhex(args.get(2).expect("hubsettle hollow-commit <first hex>")).expect("hex");
+        println!("{}", replica::hex(&coins::hollow_commitment(&first)));
+        return;
+    }
+    if args.get(1).map(String::as_str) == Some("private-commit") {
+        let read = |k: usize| std::fs::read(args.get(k).expect("hubsettle private-commit <program> <input>")).expect("a file");
+        let blind: Word = rand::random();
+        let c = machine::private::commitment(&read(2), &read(3), &blind).expect("a program and an input that fit");
+        println!("{}", serde_json::json!({ "c": replica::hex(&c), "blind": replica::hex(&blind) }));
+        return;
+    }
+    if args.get(1).map(String::as_str) == Some("private") {
+        let read = |k: usize| std::fs::read(args.get(k).expect("hubsettle private <config.json> <logs.json> <machine> <program> <input>")).expect("a file");
+        let config: serde_json::Value = serde_json::from_slice(&read(2)).expect("config.json");
+        let logs: Vec<serde_json::Value> = serde_json::from_slice(&read(3)).expect("logs.json");
+        let machine: usize = args.get(4).expect("machine").parse().expect("machine");
+        let (program, input) = (read(5), read(6));
+        // A seventh argument, the blind: the message was posted through the vault as `private-commit` gave it. An
+        // eighth, the number of the escrow's entry its commitment went into, if the escrow holds several under it.
+        let blind = args.get(7).map(|text| replica::unhex_word(text).expect("a blind is 32 bytes in hex"));
+        let entry = args.get(8).map(|text| text.parse().expect("an entry is a number"));
+        let hub: [u8; 20] = replica::unhex(config["hub"].as_str().expect("hub")).unwrap().try_into().expect("an address");
+        let settings = replica::Settings::of_apps(config["chain"].as_u64().expect("chain"), hub, &config["apps"]).expect("apps");
+        let mut replica = replica::Replica::new(settings);
+        for log in &logs {
+            replica.take_rpc_log(log).expect("a log");
+        }
+        let followed = replica.machines.get(machine).expect("no such machine");
+        let kind = followed.of.as_ref().map(|kind| kind.name()).unwrap_or("none");
+        let node = match kind {
+            "brainfuck" => private_brainfuck(followed, &program, &input, blind, entry),
+            _ => Err(format!("a machine of kind {kind} has no private run yet")),
+        };
+        match node {
+            Ok((first, node, before, opens)) => println!(
+                "{}",
+                serde_json::json!({
+                    "first": replica::hex(&first), "node": replica::hex(&node_bytes(&node)), "before": replica::hex(&before),
+                    "opens": opens.map(|(c, _)| replica::hex(&c)), "entry": opens.map(|(_, i)| i),
+                })
+            ),
+            Err(why) => {
+                eprintln!("hubsettle: {why}");
+                std::process::exit(1);
+            }
+        }
         return;
     }
     let out = Path::new(args.get(1).expect("out_dir"));
@@ -182,36 +507,39 @@ fn main() {
     let domains: [Word; 5] = std::array::from_fn(|index| domain(chain_id, &contract, index as u64));
     let (alice, bob) = (coins::public_key(&ALICE), coins::public_key(&BOB));
 
-    // What is posted, in the chain's order: the machine, and its two streams.
-    // Each mint's salt is its own, so each makes a coin of its own id.
+    // What is posted through the vaults, in the chain's order: the machine, and the message as its inbox takes it,
+    // from an L1 account and with the wei it sent. Each deposit's salt is its own, so each makes a coin of its own id.
+    let (from_alice, from_bob) = (account(&ALICE_L1), account(&BOB_L1));
+    let queued = |first: &[u8], second: &[u8], from: Word, wei: u128| Posting::queued(first, second, from, number(wei));
     let salts = [[1u8; 16], [2u8; 16], [3u8; 16]];
     let (alice_1, alice_2, bob_3) =
         (coins::mint_id(&alice, &salts[0]), coins::mint_id(&alice, &salts[1]), coins::mint_id(&bob, &salts[2]));
-    let pay = Transfer { coins: [alice_1, alice_2], owner: alice, to: bob, amount: 130 };
-    let back = Transfer { coins: [bob_3; 2], owner: bob, to: alice, amount: 100 };
+    let pay = Transfer::send([alice_1, alice_2], alice, bob, number(130));
+    let back = Transfer::send([bob_3; 2], bob, alice, number(100));
     let [paid, change] = pay.outputs(&domains[1]);
-    let posts: Vec<(usize, Vec<u8>, Vec<u8>)> = vec![
-        (0, HELLO.to_vec(), vec![]),
-        (1, coins::mint(&alice, &salts[0]), vec![]),
-        (2, ECHO.to_vec(), b"lean".to_vec()),
-        // A mint's second stream is ignored.
-        (1, coins::mint(&alice, &salts[1]), b"a note".to_vec()),
-        (3, coins::mint(&bob, &salts[2]), vec![]),
-        (0, ECHO.to_vec(), b"hub".to_vec()),
+    let posts: Vec<(usize, Posting)> = vec![
+        (0, queued(HELLO, b"", from_alice, 0)),
+        (1, queued(&coins::mint(&alice, &salts[0]), b"", from_alice, 100)),
+        (2, queued(ECHO, b"lean", from_bob, 0)),
+        // A deposit's second stream is ignored.
+        (1, queued(&coins::mint(&alice, &salts[1]), b"a note", from_alice, 100)),
+        (3, queued(&coins::mint(&bob, &salts[2]), b"", from_bob, 100)),
+        // Sent with wei, which Brainfuck pays back.
+        (0, queued(ECHO, b"hub", from_alice, TIP)),
         // Alice's two coins, 130 of their 200 to Bob.
-        (1, pay.body().to_vec(), pay.sign(&domains[1], &ALICE)),
+        (1, queued(&pay.body(), &pay.sign(&domains[1], &ALICE), from_alice, 0)),
         // Bob's coin on machine 3, signed for machine 1: it does nothing there. Then signed for machine 3.
-        (3, back.body().to_vec(), back.sign(&domains[1], &BOB)),
-        (3, back.body().to_vec(), back.sign(&domains[3], &BOB)),
-        (2, HELLO.to_vec(), vec![]),
-        (2, b"+.".to_vec(), vec![]),
-        (4, JUNK.to_vec(), vec![]),
+        (3, queued(&back.body(), &back.sign(&domains[1], &BOB), from_bob, 0)),
+        (3, queued(&back.body(), &back.sign(&domains[3], &BOB), from_bob, 0)),
+        (2, queued(HELLO, b"", from_bob, 0)),
+        (2, queued(b"+.", b"", from_bob, 0)),
+        (4, queued(JUNK, b"", from_alice, 0)),
+        // Carol's deposit of 100 wei to herself, posted from Bob's account: the note's owner stays hidden.
+        (4, queued(&shielded::inner(&shielded::address(&CAROL), &CAROL_RCM), b"", from_bob, 100)),
     ];
-    let of = |index: usize| -> Vec<(Vec<u8>, Vec<u8>)> {
-        posts.iter().filter(|post| post.0 == index).map(|post| (post.1.clone(), post.2.clone())).collect()
-    };
+    let of = |index: usize| -> Vec<Posting> { posts.iter().filter(|post| post.0 == index).map(|post| post.1.clone()).collect() };
     // Each machine's queue, by commitment, and where its next run starts.
-    let queues: Vec<Vec<Word>> = (0..5).map(|index| of(index).iter().map(|(f, s)| coins::commitment(f, s)).collect()).collect();
+    let queues: Vec<Vec<Word>> = (0..5).map(|index| of(index).iter().map(Posting::commitment).collect()).collect();
     let mut starts = [Point::start([0; 32], 0); 5];
     // The step of `node` for `machine`, consuming the queue from where its run starts as far as the node's inbox.
     let mut queued = |machine: usize, node: &NodeProof| -> Step {
@@ -229,28 +557,23 @@ fn main() {
     };
 
     // The reference machines, and each machine's accumulator after each of its messages.
-    let mut brainfuck_machines = [Machine::default(), Machine::default()];
+    let mut brainfuck_machines = [Machine::on_standard(), Machine::on_standard()];
     let mut ledgers = [Ledger::default(), Ledger::default()];
     let mut vault = shielded::Ledger::default();
     let geneses: [Word; 5] = [
-        brainfuck_machines[0].config.hash(),
+        brainfuck_machines[0].configuration(),
         ledgers[0].configuration(),
-        brainfuck_machines[1].config.hash(),
+        brainfuck_machines[1].configuration(),
         ledgers[1].configuration(),
         vault.config(),
     ];
-    let mut inboxes = [Inbox::default(), Inbox::default()];
     let mut heads = [[0u8; 32]; 5];
     let mut accumulators = Vec::new();
-    for (index, first, second) in &posts {
-        heads[*index] = if *index == 0 || *index == 2 {
-            let message = Message::new(first, second).unwrap();
-            let next = inboxes[index / 2].post(&message);
-            brainfuck_machines[index / 2].post(message);
-            next
-        } else {
-            coins::accumulate(&heads[*index], first, second)
-        };
+    for (index, posting) in &posts {
+        if *index == 0 || *index == 2 {
+            brainfuck_machines[index / 2].post(program(posting));
+        }
+        heads[*index] = coins::hash(&heads[*index], &posting.commitment());
         accumulators.push(heads[*index]);
     }
     // What the coins' messages do, by the reference.
@@ -258,9 +581,9 @@ fn main() {
     let outcomes: Vec<Outcome> = posts
         .iter()
         .filter(|post| post.0 % 2 == 1)
-        .map(|(index, first, second)| reference[index / 2].consume(&domains[*index], first, second))
+        .map(|(index, posting)| reference[index / 2].take(&domains[*index], posting).expect("a queued message is taken"))
         .collect();
-    assert_eq!(outcomes[2], Outcome::Minted { id: bob_3 });
+    assert_eq!(outcomes[2], Outcome::Deposited { id: bob_3 });
     assert_eq!(outcomes[3], Outcome::Sent { spent: vec![alice_1, alice_2], paid: Some(paid), change: Some(change) });
     assert_eq!(outcomes[4], Outcome::Nothing(Why::Signature));
     assert_eq!(outcomes[5], Outcome::Sent { spent: vec![bob_3], paid: Some(back.outputs(&domains[3])[0]), change: None });
@@ -269,13 +592,13 @@ fn main() {
     let mut report = Report::default();
     let nodes = [
         brainfuck_span(&mut brainfuck_machines[0], FIRST, &domains[0], &plan, &mut report),
-        coins_span(&mut ledgers[0], &domains[1], &of(1)[..2], &plan, &mut report),
+        coins_span_of(&mut ledgers[0], &domains[1], &of(1)[..2], &plan, &mut report),
     ];
     let first_steps = [queued(0, &nodes[0]), queued(1, &nodes[1])];
     let first = root(&nodes, &plan, &mut report);
     write(out, "first", &first, &first_steps, &report);
     assert_eq!(first_steps[1].ends.inbox, accumulators[3]);
-    let mut minted = vec![(alice_1, 100), (alice_2, 100)];
+    let mut minted = vec![(alice_1, number(100)), (alice_2, number(100))];
     minted.sort();
     assert_eq!(ledgers[0].owned(&alice), minted);
 
@@ -285,11 +608,11 @@ fn main() {
     let through = echo.run(u64::MAX);
     let mut report = Report::default();
     let nodes = [
-        coins_span(&mut ledgers[1], &domains[3], &of(3), &plan, &mut report),
-        coins_span(&mut ledgers[0], &domains[1], &of(1)[2..], &plan, &mut report),
+        coins_span_of(&mut ledgers[1], &domains[3], &of(3), &plan, &mut report),
+        coins_span_of(&mut ledgers[0], &domains[1], &of(1)[2..], &plan, &mut report),
         brainfuck_span(&mut brainfuck_machines[1], through, &domains[2], &plan, &mut report),
         brainfuck_span(&mut brainfuck_machines[0], u64::MAX, &domains[0], &plan, &mut report),
-        shielded_span(&mut vault, &domains[4], &[(Shielded::Whole { first: JUNK.to_vec(), second: vec![] }, None)], &plan, &mut report),
+        shielded_span(&mut vault, &domains[4], &of(4).iter().map(|p| (shielded_queued(p), None)).collect::<Vec<_>>(), &plan, &mut report),
     ];
     let second_steps =
         [queued(3, &nodes[0]), queued(1, &nodes[1]), queued(2, &nodes[2]), queued(0, &nodes[3]), queued(4, &nodes[4])];
@@ -299,9 +622,25 @@ fn main() {
     assert_eq!(second_steps[3].ends.before, first_steps[0].ends.after);
     assert_eq!(brainfuck_machines[0].output, b"Hello World!\nhub");
     assert_eq!(brainfuck_machines[1].output, b"lean");
-    assert_eq!(ledgers[0].owned(&bob), vec![(paid, 130)]);
-    assert_eq!(ledgers[0].owned(&alice), vec![(change, 70)]);
-    assert_eq!(ledgers[1].owned(&alice), vec![(back.outputs(&domains[3])[0], 100)]);
+    assert_eq!(ledgers[0].owned(&bob), vec![(paid, number(130))]);
+    assert_eq!(ledgers[0].owned(&alice), vec![(change, number(70))]);
+    assert_eq!(ledgers[1].owned(&alice), vec![(back.outputs(&domains[3])[0], number(100))]);
+    let refunds = &brainfuck_machines[0].standard.as_ref().unwrap().outbox;
+    assert_eq!(refunds.leaves, [aseity::exit_leaf(&from_alice, &number(TIP))], "Brainfuck paid the tip back");
+
+    // A fact about machine 1 as the second leaves it: Alice's change of 70 is held there, proven in zero knowledge
+    // and stated by a root of its own. The fourth spends the coin, so the fact holds of a pinned configuration and
+    // no longer of the machine's current one.
+    let mut report = Report::default();
+    let (holding_fact, own) = coinsapp::holding_fact(&ledgers[0], &change).expect("machine 1 holds the change");
+    let holding_configuration = ledgers[0].configuration();
+    assert_eq!(holding_configuration, second_steps[1].ends.after);
+    let holding_statement = coinsapp::holding_statement(&change, &ledgers[0].coins[&change]);
+    let proof = fact_proof(coinsapp::holding(), holding_fact, own, true, &plan, &mut report);
+    let node = fact_node(coinsapp::holding(), &proof, &plan, &mut report).expect("the holding fact node proves");
+    let holding_tree = Tree::List(vec![Tree::Fact(node)], None);
+    let holding_root = root_of(&holding_tree, &plan, &mut report);
+    write_tree(out, "holding", &holding_root, &[], &holding_tree, &report);
     assert!(ledgers[1].owned(&bob).is_empty());
     assert_eq!(ledgers[0].configuration(), reference[0].configuration());
     assert_eq!(ledgers[1].configuration(), reference[1].configuration());
@@ -314,50 +653,48 @@ fn main() {
     write(out, "third", &third, &third_steps, &report);
     assert_eq!(third_steps[0].ends.before, second_steps[2].ends.after);
     assert_eq!(brainfuck_machines[1].output, b"leanHello World!\n\x01");
+    let third_of_two = brainfuck_machines[1].configuration();
 
-    // The fourth: messages nobody posted, carried by the runs. On machine 1, Bob pays Alice 30 of his 130,
-    // witnessed, and Alice mints again, whole; on machine 3, Alice pays Bob 40 of her 100, witnessed.
-    let gift = Transfer { coins: [paid; 2], owner: bob, to: alice, amount: 30 };
+    // The fourth: messages nobody posted, carried by the runs. On machine 1, Bob pays Alice 30 of his 130, and Alice
+    // withdraws 50 of her 70 to her L1 account, both witnessed; on machine 3, Alice pays Bob 40 of her 100, witnessed.
+    let gift = Transfer::send([paid; 2], bob, alice, number(30));
     let back_coin = back.outputs(&domains[3])[0];
-    let tip = Transfer { coins: [back_coin; 2], owner: alice, to: bob, amount: 40 };
-    let fourth_mint = coins::mint(&alice, &[4u8; 16]);
+    let tip = Transfer::send([back_coin; 2], alice, bob, number(40));
+    let withdrawal = Transfer::withdraw([change; 2], alice, &ALICE_L1, number(50));
     let ones = [
         Posting::witnessed(&gift.body(), &gift.sign(&domains[1], &BOB)),
-        Posting::whole(&fourth_mint, &[]),
+        Posting::witnessed(&withdrawal.body(), &withdrawal.sign(&domains[1], &ALICE)),
     ];
     let threes = [Posting::witnessed(&tip.body(), &tip.sign(&domains[3], &ALICE))];
-    // Carol mints, then pays Dave 60 of her 100, each transaction proven once by its maker. She proves the payment
-    // against the root her mint leads to, which she computes herself: it is anchored to a root the machine will hold
-    // when the payment is applied.
+    // Carol pays Dave 60 of the 100 wei she deposited, and 10 out to her L1 account, keeping 30: one transaction,
+    // proven once by its maker against the root her deposit led to.
     let mut rng = rand::rng();
     let (carol, dave) = (shielded::address(&CAROL), shielded::address(&DAVE));
     // Each note made is hidden by an `rcm` of its own; its ciphertext here is bytes no one reads, as long as a real
     // one (the session encrypts nothing).
-    let output = |owner: [u8; 32], value: u32, rcm: u8| shielded::Output { owner, value, rcm: [rcm; 32] };
+    let output = |owner: [u8; 32], value: u128, rcm: u8| shielded::Output { owner, value, rcm: [rcm; 32] };
     let sealed = |seed: u8| shielded::Sealed {
         note: [seed; shielded::NOTE_CIPHERTEXT],
         change: [seed ^ 0xff; shielded::CHANGE_CIPHERTEXT],
     };
-    let mint = Transaction::new(
+    // Her deposit came second to machine 4, after the junk: its `rho` is of the accumulator the junk left.
+    let carol_note = shielded::Note {
+        owner: carol,
+        value: 100,
+        rho: shielded::deposit_rho(&domains[4], &coins::hash(&[0; 32], &queues[4][0])),
+        rcm: CAROL_RCM,
+    };
+    assert_eq!(vault.commitments.leaf(0), carol_note.commitment(), "the deposit made Carol's note");
+    let pay_dave = Transaction::paying(
         vault.root(),
-        [Spend::dummy(CAROL, [1; 32]), Spend::dummy(CAROL, [2; 32])],
-        [output(carol, shielded::MINT, 3), output(carol, 0, 4)],
-        true,
-        sealed(3),
-    );
-    let mint_proof = shieldedapp::prove_transaction(&mint, &domains[4], &mut rng).expect("a valid mint");
-    let mut minted = vault.clone();
-    minted.apply(&mint_proof.published).expect("the mint applies");
-    let slot = vault.count as u32;
-    let pay_dave = Transaction::new(
-        minted.root(),
-        [Spend::at(mint.outputs[0], CAROL, slot, &minted.commitments), Spend::dummy(CAROL, [5; 32])],
-        [output(dave, 60, 6), output(carol, 40, 7)],
-        false,
+        [Spend::at(carol_note, CAROL, 0, &vault.commitments), Spend::dummy(CAROL, [5; 32])],
+        [output(dave, 60, 6), output(carol, 30, 7)],
+        &CAROL_L1,
+        10,
         sealed(6),
     );
     let pay_proof = shieldedapp::prove_transaction(&pay_dave, &domains[4], &mut rng).expect("a valid payment");
-    let fours: Vec<(Shielded, Option<TxProof>)> = [mint_proof, pay_proof]
+    let fours: Vec<(Shielded, Option<TxProof>)> = [pay_proof]
         .into_iter()
         .map(|proof| (Shielded::Witnessed(proof.published), Some(proof)))
         .collect();
@@ -372,41 +709,80 @@ fn main() {
         postings
             .iter()
             .map(|p| {
-                let entry = if p.witnessed { Entry::witnessed(&p.first) } else { Entry::whole(&p.first, &p.second) };
+                let entry = if p.is_witnessed() { Entry::witnessed(&p.first) } else { Entry::whole(&p.first, &p.second) };
                 (entry, p.commitment())
             })
             .collect()
     };
     let mut three_alone = ledgers[1].clone();
     let mut report = Report::default();
+    // Machine 2's private message, run in segments by its poster, who proves each segment's claim in zero
+    // knowledge: the chain sees its residue alone, the tape it leaves.
+    let seed: Word = rand::random();
+    let tape_before = brainfuck_machines[1].cells[..3].to_vec();
+    let private = brainfuck_machines[1]
+        .run_private(SECRET, SECRET_INPUT, SEGMENT, &domains[2], &seed, None)
+        .expect("the private message runs");
+    assert!(private.segments.len() > 1, "the private message spans segments");
+    let segments: Vec<NodeProof> = private
+        .segments
+        .iter()
+        .map(|segment| brainfuck_segment(&domains[2], segment, &plan, &mut report).expect("a segment proves"))
+        .collect();
+    let first_segment = segments[0].clone();
+    let before_private = starts[2];
+    let private_entries = [(
+        Entry::witnessed(&private.residue),
+        aseity::Entry::Witnessed.commitment(&machine::flat(&private.residue), &[0; 32]),
+    )];
     let nodes = [
         coins_span_of(&mut ledgers[0], &domains[1], &ones, &plan, &mut report),
         coins_span_of(&mut ledgers[1], &domains[3], &threes, &plan, &mut report),
         shielded_span(&mut vault, &domains[4], &fours, &plan, &mut report),
+        chain_down(segments, &plan, &mut report, &mut |_| ()),
     ];
     let fourth_steps = [
         step(1, &nodes[0], starts[1], &entries_of(&ones)),
         step(3, &nodes[1], starts[3], &entries_of(&threes)),
         step(4, &nodes[2], starts[4], &four_entries),
+        step(2, &nodes[3], starts[2], &private_entries),
     ];
     let fourth = root(&nodes, &plan, &mut report);
     write(out, "fourth", &fourth, &fourth_steps, &report);
     assert!(fourth_steps.iter().all(|s| s.reached.batched));
     assert_eq!(fourth_steps[0].ends.before, second_steps[1].ends.after);
-    assert_eq!(ledgers[0].owned(&alice).len(), 3, "the change, the gift and the new mint");
-    assert_eq!(ledgers[1].owned(&bob), vec![(tip.outputs(&domains[3])[0], 40)]);
-    assert_eq!((vault.count, vault.supply), (4, u64::from(shielded::MINT)));
-    assert!(vault.nullifiers.contains(&mint.outputs[0].nullifier(&CAROL)), "Carol's minted note is spent");
+    assert_eq!(ledgers[0].owned(&alice).len(), 2, "the gift, and the change of the withdrawal");
+    assert_eq!(ledgers[0].standard.outbox.leaves, [aseity::exit_leaf(&from_alice, &number(50))]);
+    assert_eq!(ledgers[0].standard.held, number(150), "200 deposited, 50 withdrawn");
+    assert_eq!(ledgers[1].owned(&bob), vec![(tip.outputs(&domains[3])[0], number(40))]);
+    assert_eq!((vault.count, vault.held()), (4, number(90)));
+    assert_eq!(vault.standard.outbox.leaves, [aseity::exit_leaf(&account(&CAROL_L1), &number(10))]);
+    assert!(vault.nullifiers.contains(&carol_note.nullifier(&CAROL)), "Carol's deposited note is spent");
+    assert_eq!(fourth_steps[3].ends.before, third_of_two);
+    // It reads its input into cell 0, moves it into cell 1 and adds cell 1 twice over to cell 2.
+    let doubled = tape_before[2].wrapping_add(tape_before[1].wrapping_add(SECRET_INPUT[0]).wrapping_mul(2));
+    assert_eq!(brainfuck_machines[1].cells[..3], [0, 0, doubled], "the private message doubled what it read");
     let mut report = Report::default();
     let node = coins_span_of(&mut three_alone, &domains[3], &threes, &plan, &mut report);
     let alone_steps = [step(3, &node, starts[3], &entries_of(&threes))];
     let alone = root(&[node], &plan, &mut report);
     write(out, "fourth3", &alone, &alone_steps, &report);
     assert_eq!(alone_steps[0].ends, fourth_steps[1].ends);
-    (starts[1], starts[3], starts[4]) = (fourth_steps[0].reached, fourth_steps[1].reached, fourth_steps[2].reached);
+    (starts[1], starts[3], starts[4], starts[2]) =
+        (fourth_steps[0].reached, fourth_steps[1].reached, fourth_steps[2].reached, fourth_steps[3].reached);
 
-    // A root over a message nobody posted to machine 1: it proves, and its accumulator is none of that inbox's.
-    // The message is the one machine 3 was sent first, so the accumulator is one another machine's inbox held.
+    // A root that leaves machine 2 partway through its private message: the first segment alone, over the run that
+    // stages the message. Its span states an inbox no run consumes, so the contract skips it, staged or not.
+    let mut report = Report::default();
+    let Claim::One { ends: midway, .. } = first_segment.claim else { unreachable!() };
+    let (stages, reached) = replica::run::stages(2, before_private, &private_entries, STAGE_BYTES);
+    assert_eq!(midway.inbox, aseity::unsettled(&reached.accumulator));
+    let midrun_steps = [Step { machine: 2, ends: midway, reached, stages }];
+    let midrun = root(&[first_segment], &plan, &mut report);
+    write(out, "midrun", &midrun, &midrun_steps, &report);
+
+    // A root over a message nobody posted to machine 1: it proves, and its accumulator is none of that inbox's. The
+    // message is a deposit of the bytes machine 3 was sent first, staged whole: it sends no wei, and does nothing.
     let mut report = Report::default();
     let mut liar = Ledger::default();
     let node = coins_span(&mut liar, &domains[1], &[(coins::mint(&bob, &salts[2]), vec![])], &plan, &mut report);
@@ -419,15 +795,15 @@ fn main() {
         posts.iter().zip(&accumulators).filter(|(post, _)| post.0 == index).map(|(_, word)| *word).collect()
     };
     assert!(!held(1).contains(&forged_steps[0].ends.inbox));
-    assert!(held(3).contains(&forged_steps[0].ends.inbox));
+    assert!(!held(3).contains(&forged_steps[0].ends.inbox));
     assert_eq!(forged_steps[0].ends.before, geneses[1]);
 
     // Machine 0's first step again, made for another hub.
     let mut other = contract;
     other[19] ^= 1;
     let mut report = Report::default();
-    let mut again = Machine::default();
-    again.post(Message::new(HELLO, b"").unwrap());
+    let mut again = Machine::on_standard();
+    again.post(program(&posts[0].1));
     let node = brainfuck_span(&mut again, FIRST, &domain(chain_id, &other, 0), &plan, &mut report);
     let elsewhere_steps = [step(0, &node, Point::start([0; 32], 0), &[(Entry::queued(), queues[0][0])])];
     let elsewhere = root(&[node], &plan, &mut report);
@@ -436,30 +812,68 @@ fn main() {
 
     let list = |words: &[[u8; 32]]| format!("[{}]", words.iter().map(|w| hex(w)).collect::<Vec<_>>().join(", "));
     let apps = [brainfuck().id(), coinsapp::app().id(), brainfuck().id(), coinsapp::app().id(), shieldedapp::app().id()];
-    // Where the third settlement leaves the machines; the fourth moves the coins and shielded machines on.
+    // Where the third settlement leaves the machines; the fourth moves all but machine 0 on.
     let configurations = [
-        brainfuck_machines[0].config.hash(),
+        brainfuck_machines[0].configuration(),
         second_steps[1].ends.after,
-        brainfuck_machines[1].config.hash(),
+        third_of_two,
         second_steps[0].ends.after,
         second_steps[4].ends.after,
     ];
-    let fourth_configurations = [fourth_steps[0].ends.after, fourth_steps[1].ends.after, fourth_steps[2].ends.after];
-    let final_configurations =
-        [configurations[0], fourth_configurations[0], configurations[2], fourth_configurations[1], fourth_configurations[2]];
+    let fourth_configurations = fourth_steps.each_ref().map(|step| step.ends.after);
+    let final_configurations = [
+        configurations[0],
+        fourth_configurations[0],
+        fourth_configurations[3],
+        fourth_configurations[1],
+        fourth_configurations[2],
+    ];
     assert_eq!(final_configurations[4], vault.config());
+    // Each machine as the last settlement leaves it, opened: its app word and its standard ledger, which a vault
+    // reads its exits under. And the app word each starts from, which a vault creates its machine with.
+    let standard = |machine: &Machine| machine.standard.clone().expect("on the standard");
+    let opened: [(Word, aseity::Ledger); 5] = [
+        (brainfuck_machines[0].config.hash(), standard(&brainfuck_machines[0])),
+        (ledgers[0].tree.root(), ledgers[0].standard.clone()),
+        (brainfuck_machines[1].config.hash(), standard(&brainfuck_machines[1])),
+        (ledgers[1].tree.root(), ledgers[1].standard.clone()),
+        (vault.app(), vault.standard.clone()),
+    ];
+    for (k, (app, ledger)) in opened.iter().enumerate() {
+        assert_eq!(ledger.configuration(app), final_configurations[k], "machine {k} opens to where it settled");
+    }
+    let starts_from = [
+        Machine::default().config.hash(),
+        Ledger::default().tree.root(),
+        Machine::default().config.hash(),
+        Ledger::default().tree.root(),
+        shielded::Ledger::default().app(),
+    ];
+    // Every exit the machines owe: Brainfuck's refund of the tip, Alice's withdrawal, Carol's payout.
+    let exits: [(usize, Word, Word); 3] =
+        [(0, from_alice, number(TIP)), (1, from_alice, number(50)), (4, account(&CAROL_L1), number(10))];
+    for (k, (_, ledger)) in opened.iter().enumerate() {
+        let owed: Vec<Word> =
+            exits.iter().filter(|(machine, ..)| *machine == k).map(|(_, to, value)| aseity::exit_leaf(to, value)).collect();
+        assert_eq!(ledger.outbox.leaves, owed, "machine {k} owes the exits listed");
+    }
     let json = format!(
         "{{\n\"chain_id\": {chain_id},\n\"contract\": {},\n\"domains\": {},\n\"apps\": {},\n\"geneses\": {},\n\
-         \"post_machine\": [{}],\n\"post_first\": [{}],\n\"post_second\": [{}],\n\"commitments\": {},\n\
-         \"configurations\": {},\n\"fourth_configurations\": {},\n\"final_configurations\": {},\n\"queues\": [{}],\n\"inboxes\": {},\n\"outputs\": [{}],\n\"keys\": {}\n}}\n",
+         \"post_machine\": [{}],\n\"post_first\": [{}],\n\"post_second\": [{}],\n\"post_origin\": [{}],\n\"post_value\": {},\n\"commitments\": {},\n\
+         \"configurations\": {},\n\"fourth_configurations\": {},\n\"final_configurations\": {},\n\"queues\": [{}],\n\"inboxes\": {},\n\"outputs\": [{}],\n\"keys\": {},\n\
+         \"app_words\": {},\n\"final_apps\": {},\n\"final_inboxes\": {},\n\"final_held\": {},\n\"final_outboxes\": {},\n\
+         \"final_exits\": [{}],\n\"final_escrows\": {},\n\"exit_machine\": [{}],\n\"exit_to\": {},\n\"exit_value\": {},\n\
+         \"holding_program\": {},\n\"holding_configuration\": {},\n\"holding_statement\": {},\n\"holding_fact\": {}\n}}\n",
         hex(&contract),
         list(&domains),
         list(&apps),
         list(&geneses),
         posts.iter().map(|post| post.0.to_string()).collect::<Vec<_>>().join(", "),
-        posts.iter().map(|post| hex(&post.1)).collect::<Vec<_>>().join(", "),
-        posts.iter().map(|post| hex(&post.2)).collect::<Vec<_>>().join(", "),
-        list(&posts.iter().map(|post| coins::commitment(&post.1, &post.2)).collect::<Vec<_>>()),
+        posts.iter().map(|post| hex(&post.1.first)).collect::<Vec<_>>().join(", "),
+        posts.iter().map(|post| hex(&post.1.second)).collect::<Vec<_>>().join(", "),
+        posts.iter().map(|post| hex(&origin_of(&post.1)[12..])).collect::<Vec<_>>().join(", "),
+        list(&posts.iter().map(|post| value_of(&post.1)).collect::<Vec<_>>()),
+        list(&posts.iter().map(|post| post.1.commitment()).collect::<Vec<_>>()),
         list(&configurations),
         list(&fourth_configurations),
         list(&final_configurations),
@@ -467,6 +881,20 @@ fn main() {
         list(&starts.map(|s| s.accumulator)),
         brainfuck_machines.iter().map(|machine| hex(&machine.output)).collect::<Vec<_>>().join(", "),
         list(&[alice, bob]),
+        list(&starts_from),
+        list(&opened.each_ref().map(|(app, _)| *app)),
+        list(&opened.each_ref().map(|(_, ledger)| ledger.inbox)),
+        list(&opened.each_ref().map(|(_, ledger)| ledger.held)),
+        list(&opened.each_ref().map(|(_, ledger)| ledger.outbox.root())),
+        opened.iter().map(|(_, ledger)| ledger.outbox.exits().to_string()).collect::<Vec<_>>().join(", "),
+        list(&opened.each_ref().map(|(_, ledger)| ledger.escrow_word())),
+        exits.iter().map(|(machine, ..)| machine.to_string()).collect::<Vec<_>>().join(", "),
+        list(&exits.map(|(_, to, _)| to)),
+        list(&exits.map(|(.., value)| value)),
+        hex(&coinsapp::holding().id()),
+        hex(&holding_configuration),
+        hex(&holding_statement),
+        hex(&holding_fact),
     );
     std::fs::write(out.join("session.json"), json).unwrap();
     println!("session -> {}", out.join("session.json").display());

@@ -1,0 +1,17 @@
+[package]
+name = "prover-wasm"
+version = "0.0.0"
+edition = "2024"
+publish = false
+description = "The client's prover as a WebAssembly library: bytes in, bytes out, under the loader in web/prover. Build with `make prover`."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+hub = { path = "../hub" }
+shielded = { path = "../shielded" }
+shieldedapp = { path = "../shieldedapp" }
+shieldedwallet = { path = "../shieldedwallet", default-features = false }
+rand = "0.9"
+serde_json = "1"

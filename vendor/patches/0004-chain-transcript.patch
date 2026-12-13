@@ -1,6 +1,270 @@
+--- a/crates/aggregation/src/tests.rs
++++ b/crates/aggregation/src/tests.rs
+@@ -233,7 +233,8 @@ fn protocol_version_pins_the_guest() {
+         .collect();
+     assert_eq!(
+         (PROTOCOL_VERSION, iv.as_str()),
+-        (6, "822830197f9d8f4c0552376925e2a89c3c5e46bb8f7860cb7effa3842cf1cc56"),
++        // pcs: the guest's transcript is the hash chain of patch 0004, so its bytecode, and this IV, are pcs's own.
++        (6, "8552eea8e629853cb6f8a315edac4ed994a1ec56bcf404cf0ef9a075906d4f3d"),
+         "the guest changed: bump PROTOCOL_VERSION"
+     );
+ }
+--- a/crates/fiat_shamir_prover/src/lib.rs
++++ b/crates/fiat_shamir_prover/src/lib.rs
+@@ -1,15 +1,17 @@
+ // CREDIT: the duplex challenger of https://github.com/Plonky3/Plonky3 (`challenger`), MIT OR Apache-2.0.
+-//! The prover's Fiat-Shamir state and proof transport, for both provers. The state is a duplex sponge over
+-//! Keccak-f\[1600\], in overwrite mode; the verifier's is `verifier`'s transcript, which reads the bytes it writes.
++//! The prover's Fiat-Shamir state and proof transport, for both provers. The state is a chain of Keccak-256 hashes;
++//! the verifier's is `verifier`'s transcript, which reads the bytes it writes.
+ //!
+-//! The state is 25 lanes: the rate is lanes `0..16` and the capacity lanes `16..25`. Absorbed scalars wait, up to
+-//! four, and a permutation takes them all: scalar `i` overwrites lanes `4i..4i + 4` with its two limbs, a zero and a
+-//! domain tag, the rate past the last scalar is zeroed, and the capacity carries over. A fifth scalar, or a challenge,
+-//! permutes what is waiting; every challenge takes a permutation of its own and is the first two lanes of its output.
+-//! A grinding nonce waits like a scalar, and the challenge drawn next carries the proof of work in its permutation's
+-//! third lane, so a grind costs no permutation of its own. So sending a round's coefficients and drawing its challenge
+-//! is one permutation, and a guest replays it as one `KECCAK` instruction whose message cells are the scalars and
+-//! whose lane 16 and capacity cells are the previous output's.
++//! The state is a digest, 32 bytes. Absorbed scalars wait, up to four, and a step takes them all: it hashes the
++//! state, the waiting scalars (16 bytes each, low limb first) and their domain tags as four bytes, a zero for none,
++//! and its digest is the next state. A fifth scalar, or a challenge, takes a step; every challenge takes a step of
++//! its own and is the first two lanes of its digest. A grinding nonce waits like a scalar, and the challenge drawn
++//! next carries the proof of work in its digest's third lane, so a grind costs no step of its own. So sending a
++//! round's coefficients and drawing its challenge is one hash of at most 100 bytes, which a guest replays as one
++//! `KECCAK` instruction and the EVM as one `KECCAK256`.
++//!
++//! A step's message is `36 + 16k` bytes for `k` scalars: never the 64 bytes of a Merkle node nor the multiple of 8
++//! of a leaf. The seed is `iv || public input || ff 00 00 00`, whose tag word no step's is.
+ 
+ pub mod merkle;
+ mod transcript;
+@@ -52,41 +54,54 @@ impl Search for Sequential {
+     }
+ }
+ 
+-/// The rate's lanes, four per scalar.
+-const RATE_LANES: usize = 4 * RATE_SCALARS;
+-
+-// Domain tags, the fourth lane of an absorbed scalar (the third is zero). Nonzero, so a scalar never reads as the
+-// zeroed rate past the last one, and distinct, so a grinding nonce never reads as a sent scalar.
+-const DS_OBSERVE: u64 = 1;
+-const DS_POW_NONCE: u64 = 4;
++// Domain tags, a byte a waiting scalar. Nonzero, so a scalar never reads as none, and distinct, so a grinding nonce
++// never reads as a sent scalar.
++const DS_OBSERVE: u8 = 1;
++const DS_POW_NONCE: u8 = 4;
++/// The seed's tag word: a byte no scalar's tag is.
++const DS_SEED: u64 = 0xff;
++/// The lanes of the state, which a step's block starts with.
++const STATE: usize = 4;
+ 
+ /// The shared Fiat-Shamir state (see the module docs). Protocol functions take
+ /// `&mut FiatShamirState`; all proof DATA travels on separate transport channels (the
+ /// callers'), so the state only ever absorbs and squeezes.
+ #[derive(Clone)]
+ pub struct FiatShamirState<F> {
+-    /// The next permutation's input: the capacity the last one left, and in the rate the `n_pending` scalars absorbed
+-    /// since, then zeros.
++    /// The next step's block, but for its tags and padding: the state in lanes `0..4`, then the `n_pending` scalars
++    /// absorbed since, two lanes each, then zeros.
+     state: [u64; STATE_LANES],
++    tags: [u8; RATE_SCALARS],
+     n_pending: usize,
+-    /// The challenge a grind's permutation drew, which the next [`Self::sample`] returns.
++    /// The challenge a grind's step drew, which the next [`Self::sample`] returns.
+     ground: Option<F>,
+ }
+ 
++/// Finish a block whose message is `lanes` whole lanes: its four tag bytes, then Keccak-256's padding to the end of
++/// the 136-byte rate.
++fn finish(block: &mut [u64; STATE_LANES], lanes: usize, tags: u64) {
++    debug_assert!(lanes <= 12 && tags < 1 << 32);
++    block[lanes] = tags | 1 << 32;
++    block[16] |= 0x80 << 56;
++}
++
+ impl<F: Scalar> FiatShamirState<F> {
+     /// Seed from two 256-bit digests, as their words: `iv` names everything fixed about the proving
+     /// environment (the domain, the circuit, the program), and `public_input` is the
+-    /// statement. The first permutation takes both, lanes `0..4` and `4..8` from the zero
+-    /// state, so the whole statement is bound before anything is sampled; there is no
+-    /// mid-protocol "observe public data" step to get wrong (or forget).
++    /// statement. The first hash takes both, so the whole statement is bound before anything is sampled; there
++    /// is no mid-protocol "observe public data" step to get wrong (or forget).
+     pub fn new(iv: [u64; 4], public_input: [u64; 4]) -> Self {
++        let mut block = [0; STATE_LANES];
++        block[..8].copy_from_slice([iv, public_input].as_flattened());
++        finish(&mut block, 8, DS_SEED);
++        keccak256::keccak_f(&mut block);
+         let mut fs = Self {
+             state: [0; STATE_LANES],
++            tags: [0; RATE_SCALARS],
+             n_pending: 0,
+             ground: None,
+         };
+-        fs.state[..8].copy_from_slice([iv, public_input].as_flattened());
+-        fs.duplex();
++        fs.state[..STATE].copy_from_slice(&block[..STATE]);
+         fs
+     }
+ 
+@@ -96,26 +111,56 @@ impl<F: Scalar> FiatShamirState<F> {
+         Self::new(Digest(keccak256::hash(label)).words(), [0; 4])
+     }
+ 
+-    /// Permute, taking the waiting scalars, and return the output's first two lanes.
++    /// The next step's whole block: the state, the waiting scalars, their tags and the padding.
++    fn block(&self) -> [u64; STATE_LANES] {
++        let mut block = self.state;
++        let tags = u32::from_le_bytes(self.tags) as u64;
++        finish(&mut block, STATE + 2 * self.n_pending, tags);
++        block
++    }
++
++    /// Step, taking the waiting scalars, and return the digest's first two lanes.
+     fn duplex(&mut self) -> F {
+-        keccak256::keccak_f(&mut self.state);
+-        let out = F::from_limbs([self.state[0], self.state[1]]);
+-        self.state[..RATE_LANES].fill(0);
++        let mut block = self.block();
++        keccak256::keccak_f(&mut block);
++        self.state = [0; STATE_LANES];
++        self.state[..STATE].copy_from_slice(&block[..STATE]);
++        self.tags = [0; RATE_SCALARS];
+         self.n_pending = 0;
+-        out
++        F::from_limbs([block[0], block[1]])
+     }
+ 
+-    fn absorb(&mut self, x: F, tag: u64) {
++    fn absorb(&mut self, x: F, tag: u8) {
+         assert!(self.ground.is_none(), "a grind is followed by a challenge");
+         if self.n_pending == RATE_SCALARS {
+             self.duplex();
+         }
+-        let i = 4 * self.n_pending;
+-        let [c0, c1] = x.to_limbs();
+-        self.state[i..i + 4].copy_from_slice(&[c0, c1, 0, tag]);
++        let i = STATE + 2 * self.n_pending;
++        self.state[i..i + 2].copy_from_slice(&x.to_limbs());
++        self.tags[self.n_pending] = tag;
+         self.n_pending += 1;
+     }
+ 
++    /// The state as the five cells a guest carries it in: the digest in the first two, two lanes a cell, and
++    /// three it does not read. With nothing waiting, it is all a later step keeps, so it is what a guest
++    /// needs of a seeded state.
++    pub fn capacity_cells(&self) -> [F; 5] {
++        assert_eq!(self.n_pending, 0, "the state is the whole transcript only with nothing waiting");
++        std::array::from_fn(|c| match c {
++            0 | 1 => F::from_limbs([self.state[2 * c], self.state[2 * c + 1]]),
++            _ => F::from_limbs([0, 0]),
++        })
++    }
++
++    /// The state, as the 32 bytes a step hashes first.
++    pub fn state(&self) -> [u8; 32] {
++        let mut out = [0u8; 32];
++        for (bytes, lane) in out.as_chunks_mut::<8>().0.iter_mut().zip(self.state) {
++            *bytes = lane.to_le_bytes();
++        }
++        out
++    }
++
+     /// Absorb one scalar.
+     pub fn observe(&mut self, x: F) {
+         self.absorb(x, DS_OBSERVE);
+@@ -134,8 +179,8 @@ impl<F: Scalar> FiatShamirState<F> {
+         (0..n).map(|_| self.sample()).collect()
+     }
+ 
+-    /// Prover-side PoW grind: find the smallest `u64` nonce whose permutation, the one drawing the next challenge,
+-    /// leaves the low `bits` bits of its output's third lane zero; bind it, and keep that challenge for the next
++    /// Prover-side PoW grind: find the smallest `u64` nonce whose step, the one drawing the next challenge,
++    /// leaves the low `bits` bits of its digest's third lane zero; bind it, and keep that challenge for the next
+     /// [`Self::sample`]. `bits = 0` is no grind at all. A CONTIGUOUS low-bit window, so a recursive verifier
+     /// re-checks it with one bit decomposition (`grind_check` in `guests/lean_ethereum.py`). A long search runs on
+     /// `S`.
+@@ -149,11 +194,11 @@ impl<F: Scalar> FiatShamirState<F> {
+         if bits == 0 {
+             return None;
+         }
+-        // Every candidate's input is the state with a zero nonce absorbed, its nonce written into that scalar's
++        // Every candidate's block is this one with a zero nonce absorbed, its nonce written into that scalar's
+         // first lane.
+         let mut base = self.clone();
+         base.absorb(F::from_limbs([0, 0]), DS_POW_NONCE);
+-        let (base, lane) = (base.state, 4 * (base.n_pending - 1));
++        let (base, lane) = (base.block(), STATE + 2 * (base.n_pending - 1));
+         // The smallest passing nonce of batch `b`, the nonces `b * BATCH..(b + 1) * BATCH`.
+         const BATCH: u64 = 64;
+         let batch = |b: u64| {
+@@ -197,6 +242,48 @@ mod tests {
+         std::array::from_fn(|i| k + i as u64)
+     }
+ 
++    /// The chain is Keccak-256 of the bytes the module states: the seed, a step at every count of waiting scalars,
++    /// and a grind's step, whose nonce is tagged as one.
++    #[test]
++    fn a_step_is_keccak256_of_its_message() {
++        let (iv, public_input) = (Digest(keccak256::hash(b"t")), Digest(keccak256::hash(b"u")));
++        let mut fs = State::new(iv.words(), public_input.words());
++        let mut state = keccak256::hash(&[&iv.0[..], &public_input.0[..], &[0xff, 0, 0, 0]].concat());
++        assert_eq!(fs.state(), state);
++        let lane = |digest: &[u8; 32], i: usize| u64::from_le_bytes(digest[8 * i..8 * i + 8].try_into().unwrap());
++        let bytes = |x: E| [x.c0.to_le_bytes(), x.c1.to_le_bytes()].concat();
++        for k in 0..=RATE_SCALARS {
++            let mut message = state.to_vec();
++            for i in 0..k {
++                fs.observe(f(i as u64 + 1));
++                message.extend(bytes(f(i as u64 + 1)));
++            }
++            message.extend(std::array::from_fn::<u8, 4, _>(|i| u8::from(i < k)));
++            assert_eq!(message.len(), 36 + 16 * k);
++            let challenge = fs.sample();
++            state = keccak256::hash(&message);
++            assert_eq!(fs.state(), state, "{k} scalars");
++            assert_eq!(challenge, E::new(lane(&state, 0), lane(&state, 1)));
++        }
++        // A fifth scalar steps the four before it, and joins the next step alone.
++        let mut message = state.to_vec();
++        for i in 0..5 {
++            fs.observe(f(i + 9));
++            if i < 4 {
++                message.extend(bytes(f(i + 9)));
++            }
++        }
++        message.extend([1, 1, 1, 1]);
++        let full = keccak256::hash(&message);
++        // A grind: the nonce waits after the fifth scalar, under its own tag.
++        let nonce = fs.grind::<Sequential>(6).expect("six bits send a nonce");
++        let message = [&full[..], &bytes(f(13)), &bytes(E::new(nonce, 0)), &[1, 4, 0, 0]].concat();
++        state = keccak256::hash(&message);
++        assert_eq!(fs.state(), state);
++        assert_eq!(lane(&state, 2) & 63, 0, "the proof of work is the digest's third lane");
++        assert_eq!(fs.sample(), E::new(lane(&state, 0), lane(&state, 1)));
++    }
++
+     #[test]
+     fn fs_binds_the_public_input() {
+         let iv = Digest(keccak256::hash(b"t")).words();
+@@ -250,8 +337,9 @@ mod tests {
+     fn pow_bits_ok(state: &State, nonce: u64, bits: u32) -> bool {
+         let mut probe = state.clone();
+         probe.absorb(E::new(nonce, 0), DS_POW_NONCE);
+-        keccak256::keccak_f(&mut probe.state);
+-        probe.state[2] & ((1u64 << bits) - 1) == 0
++        let mut block = probe.block();
++        keccak256::keccak_f(&mut block);
++        block[2] & ((1u64 << bits) - 1) == 0
+     }
+ 
+     #[test]
 --- a/crates/verifier/src/transcript.rs
 +++ b/crates/verifier/src/transcript.rs
-@@ -15,59 +15,80 @@
+@@ -15,57 +15,80 @@ use crate::{VerifierError, require};
  
  const DS_OBSERVE: u64 = 1;
  pub(crate) const DS_POW_NONCE: u64 = 4;
@@ -10,9 +274,9 @@
 +/// Scalars that wait to be absorbed, at most: four a step.
  pub const RATE_SCALARS: usize = 4;
  
--/// A duplex sponge over Keccak-f\[1600\], in overwrite mode. The rate is lanes 0..16 and the capacity lanes
--/// 16..25. A permutation writes waiting scalar `i` over lanes `4i..4i+4`, zeroes the rest of the rate and keeps the
--/// capacity. A fifth scalar, or a challenge, permutes what waits, and every challenge takes a permutation of its own.
+-/// A duplex sponge over Keccak-f\[1600\], in overwrite mode. The rate is lanes 0..16 and the capacity lanes 16..25. A
+-/// permutation writes waiting scalar `i` over lanes `4i..4i+4`, zeroes the rest of the rate and keeps the capacity. A
+-/// fifth scalar, or a challenge, permutes what waits, and every challenge takes a permutation of its own.
 +/// A chain of Keccak-256 hashes. The state is a digest, 32 bytes. A step hashes the state, then the waiting scalars
 +/// (at most four, 16 bytes each, low limb first), then their tags as four bytes (a zero for none): `36 + 16k` bytes
 +/// for `k` scalars, one block. The digest is the next state; its first two lanes are a challenge and its third a
@@ -73,26 +337,24 @@
      }
  
 -    fn duplex(&mut self) {
--        let mut input = self.state;
--        input[..16].fill(0);
+-        self.state[..4 * RATE_SCALARS].fill(0);
 +    /// One step: hash the state, what waits and its tags. The digest is the new state.
 +    fn step(&mut self) {
 +        let mut lanes = [0u64; 12];
 +        lanes[..4].copy_from_slice(&self.state);
 +        let mut tags = 0;
          for (i, &(value, tag)) in self.pending[..self.n_pending].iter().enumerate() {
--            input[4 * i..4 * i + 4].copy_from_slice(&[value.c0, value.c1, 0, tag]);
+-            self.state[4 * i..4 * i + 4].copy_from_slice(&[value.c0, value.c1, 0, tag]);
 +            lanes[4 + 2 * i] = value.c0;
 +            lanes[5 + 2 * i] = value.c1;
 +            tags |= tag << (8 * i);
          }
 +        let mut state = block(&lanes[..4 + 2 * self.n_pending], tags);
          count!(sponge_perms += 1);
--        keccak_f(&mut input);
+-        keccak_f(&mut self.state);
 +        keccak_f(&mut state);
          #[cfg(feature = "count")]
--        crate::count::permuted(&input);
--        self.state = input;
+-        crate::count::permuted(&self.state);
 +        crate::count::permuted(&state);
 +        self.state = [state[0], state[1], state[2], state[3]];
          self.n_pending = 0;
@@ -106,7 +368,7 @@
          }
          self.pending[self.n_pending] = (value, tag);
          self.n_pending += 1;
-@@ -79,16 +100,16 @@
+@@ -77,16 +100,16 @@ impl Sponge {
  
      pub fn sample(&mut self) -> E {
          self.ground.take().unwrap_or_else(|| {
@@ -126,308 +388,138 @@
          self.ground = Some(E::new(self.state[0], self.state[1]));
          self.state[2]
      }
---- a/crates/fiat_shamir_prover/src/lib.rs
-+++ b/crates/fiat_shamir_prover/src/lib.rs
-@@ -1,17 +1,17 @@
- // CREDIT: the duplex challenger of https://github.com/Plonky3/Plonky3 (`challenger`), MIT OR Apache-2.0.
--//! The prover's Fiat-Shamir state and proof transport, for both provers. The state is a duplex sponge over
--//! Keccak-f\[1600\], in overwrite mode; the verifier's is `verifier`'s transcript, which reads the bytes it writes.
-+//! The prover's Fiat-Shamir state and proof transport, for both provers. The state is a chain of Keccak-256 hashes;
-+//! the verifier's is `verifier`'s transcript, which reads the bytes it writes.
- //!
--//! The state is 25 lanes: the rate is lanes `0..16` and the capacity lanes `16..25`. Absorbed
--//! scalars wait, up to four, and a permutation takes them all: scalar `i` overwrites lanes
--//! `4i..4i + 4` with its two limbs, a zero and a domain tag, the rate past the last scalar is zeroed, and
--//! the capacity carries over. A fifth scalar, or a challenge, permutes what is waiting; every
--//! challenge takes a permutation of its own and is the first two lanes of its output. A grinding
--//! nonce waits like a scalar, and the challenge drawn next carries the proof of work in its
--//! permutation's third lane, so a grind costs no permutation of its own. So sending
--//! a round's coefficients and drawing its challenge is one permutation, and a guest replays it as
--//! one `KECCAK` instruction whose rate cells are the scalars and whose capacity cells are the
--//! previous output's.
-+//! The state is a digest, 32 bytes. Absorbed scalars wait, up to four, and a step takes them all: it hashes the
-+//! state, the waiting scalars (16 bytes each, low limb first) and their domain tags as four bytes, a zero for none,
-+//! and its digest is the next state. A fifth scalar, or a challenge, takes a step; every challenge takes a step of
-+//! its own and is the first two lanes of its digest. A grinding nonce waits like a scalar, and the challenge drawn
-+//! next carries the proof of work in its digest's third lane, so a grind costs no step of its own. So sending a
-+//! round's coefficients and drawing its challenge is one hash of at most 100 bytes, which a guest replays as one
-+//! `KECCAK` instruction and the EVM as one `KECCAK256`.
-+//!
-+//! A step's message is `36 + 16k` bytes for `k` scalars: never the 64 bytes of a Merkle node nor the multiple of 8
-+//! of a leaf. The seed is `iv || public input || ff 00 00 00`, whose tag word no step's is.
+--- a/crates/zkdsl_compiler/tests/suite/transcript_helpers.rs
++++ b/crates/zkdsl_compiler/tests/suite/transcript_helpers.rs
+@@ -1,6 +1,6 @@
+-//! The recursion guest's Fiat-Shamir step, written as it is there: a sponge started by a bare permutation
+-//! (`keccak_cells(.., final=0)`), a scalar packed into the rate, a `keccak(.., state=)` overwrite duplex step, and a
+-//! challenge read off the output, against the duplex sponge of `fiat_shamir_prover::FiatShamirState`.
++//! The recursion guest's Fiat-Shamir step, written as it is there (pcs patch 0004, the chain transcript): the seed
++//! hashes the IV, the public input and the seed tag; a step hashes the state's digest, the waiting scalar and its tag
++//! byte; a challenge is the step's first cell. Against `fiat_shamir_prover::FiatShamirState`.
  
- pub mod merkle;
- mod transcript;
-@@ -54,41 +54,54 @@
-     }
- }
+ use crate::common::compile;
+ use crate::common::f128_literal;
+@@ -12,29 +12,15 @@ use zkdsl_compiler::parse;
+ const SRC: &str = r#"
+ from snark_lib import *
  
--/// The rate's lanes, four per scalar.
--const RATE_LANES: usize = 4 * RATE_SCALARS;
+-Y = 18446744073709551616
 -
--// Domain tags, the fourth lane of an absorbed scalar (the third is zero). Nonzero, so a scalar never reads as the
--// zeroed rate past the last one, and distinct, so a grinding nonce never reads as a sent scalar.
--const DS_OBSERVE: u64 = 1;
--const DS_POW_NONCE: u64 = 4;
-+// Domain tags, a byte a waiting scalar. Nonzero, so a scalar never reads as none, and distinct, so a grinding nonce
-+// never reads as a sent scalar.
-+const DS_OBSERVE: u8 = 1;
-+const DS_POW_NONCE: u8 = 4;
-+/// The seed's tag word: a byte no scalar's tag is.
-+const DS_SEED: u64 = 0xff;
-+/// The lanes of the state, which a step's block starts with.
-+const STATE: usize = 4;
- 
- /// The shared Fiat-Shamir state (see the module docs). Protocol functions take
- /// `&mut FiatShamirState`; all proof DATA travels on separate transport channels (the
- /// callers'), so the state only ever absorbs and squeezes.
- #[derive(Clone)]
- pub struct FiatShamirState<F> {
--    /// The next permutation's input: the capacity the last one left, and in the rate the
--    /// `n_pending` scalars absorbed since, then zeros.
-+    /// The next step's block, but for its tags and padding: the state in lanes `0..4`, then the `n_pending` scalars
-+    /// absorbed since, two lanes each, then zeros.
-     state: [u64; STATE_LANES],
-+    tags: [u8; RATE_SCALARS],
-     n_pending: usize,
--    /// The challenge a grind's permutation drew, which the next [`Self::sample`] returns.
-+    /// The challenge a grind's step drew, which the next [`Self::sample`] returns.
-     ground: Option<F>,
+-@inline
+-def challenge_from_state(state):
+-    return state[0]
+-
+-@inline
+-def fs_pack(rate, k: Const, x, tag):
+-    rate[2 * k] = x
+-    rate[2 * k + 1] = Y * tag
+-    return
+-
+ def main():
+-    seed = StackBuf(13)
+-    keccak_cells([SEED_0, SEED_1, 0, 0], seed, final=0)
+-    rate = StackBuf(2)
+-    fs_pack(rate, 0, X_LIT, 1)
+-    sp = StackBuf(13)
+-    keccak(rate[0:2], [0, 0], sp, state=seed)
+-    first = challenge_from_state(sp)
+-    nxt = StackBuf(13)
+-    keccak([0, 0], [0, 0], nxt, state=sp)
+-    second = challenge_from_state(nxt)
++    sp = StackBuf(2)
++    keccak([SEED_0, SEED_1], [0, 0], sp, tail=[255, 0, 0, 0], len=68)
++    one = StackBuf(2)
++    keccak(sp[0:2], [X_LIT, 1], one, len=52)
++    first = one[0]
++    two = StackBuf(2)
++    keccak(one[0:2], [0, 0], two, len=36)
++    second = two[0]
+     p = GEN ** 0
+     p[1] = first
+     p[GEN] = second
+@@ -66,22 +52,18 @@ fn guest_transcript_step_matches_the_prover_transcript() {
+     assert!(execute(&program, &[], [first, wrong]).is_err());
  }
  
-+/// Finish a block whose message is `lanes` whole lanes: its four tag bytes, then Keccak-256's padding to the end of
-+/// the 136-byte rate.
-+fn finish(block: &mut [u64; STATE_LANES], lanes: usize, tags: u64) {
-+    debug_assert!(lanes <= 12 && tags < 1 << 32);
-+    block[lanes] = tags | 1 << 32;
-+    block[16] |= 0x80 << 56;
-+}
-+
- impl<F: Scalar> FiatShamirState<F> {
-     /// Seed from two 256-bit digests, as their words: `iv` names everything fixed about the proving
-     /// environment (the domain, the circuit, the program), and `public_input` is the
--    /// statement. The first permutation takes both, lanes `0..4` and `4..8` from the zero
--    /// state, so the whole statement is bound before anything is sampled; there is no
--    /// mid-protocol "observe public data" step to get wrong (or forget).
-+    /// statement. The first hash takes both, so the whole statement is bound before anything is sampled; there
-+    /// is no mid-protocol "observe public data" step to get wrong (or forget).
-     pub fn new(iv: [u64; 4], public_input: [u64; 4]) -> Self {
-+        let mut block = [0; STATE_LANES];
-+        block[..8].copy_from_slice([iv, public_input].as_flattened());
-+        finish(&mut block, 8, DS_SEED);
-+        keccak256::keccak_f(&mut block);
-         let mut fs = Self {
-             state: [0; STATE_LANES],
-+            tags: [0; RATE_SCALARS],
-             n_pending: 0,
-             ground: None,
-         };
--        fs.state[..8].copy_from_slice([iv, public_input].as_flattened());
--        fs.duplex();
-+        fs.state[..STATE].copy_from_slice(&block[..STATE]);
-         fs
-     }
- 
-@@ -98,40 +111,56 @@
-         Self::new(Digest(keccak256::hash(label)).words(), [0; 4])
-     }
- 
--    /// Permute, taking the waiting scalars, and return the output's first two lanes.
-+    /// The next step's whole block: the state, the waiting scalars, their tags and the padding.
-+    fn block(&self) -> [u64; STATE_LANES] {
-+        let mut block = self.state;
-+        let tags = u32::from_le_bytes(self.tags) as u64;
-+        finish(&mut block, STATE + 2 * self.n_pending, tags);
-+        block
-+    }
-+
-+    /// Step, taking the waiting scalars, and return the digest's first two lanes.
-     fn duplex(&mut self) -> F {
--        keccak256::keccak_f(&mut self.state);
--        let out = F::from_limbs([self.state[0], self.state[1]]);
--        self.state[..RATE_LANES].fill(0);
-+        let mut block = self.block();
-+        keccak256::keccak_f(&mut block);
-+        self.state = [0; STATE_LANES];
-+        self.state[..STATE].copy_from_slice(&block[..STATE]);
-+        self.tags = [0; RATE_SCALARS];
-         self.n_pending = 0;
--        out
-+        F::from_limbs([block[0], block[1]])
-     }
- 
--    fn absorb(&mut self, x: F, tag: u64) {
-+    fn absorb(&mut self, x: F, tag: u8) {
-         assert!(self.ground.is_none(), "a grind is followed by a challenge");
-         if self.n_pending == RATE_SCALARS {
-             self.duplex();
-         }
--        let i = 4 * self.n_pending;
--        let [c0, c1] = x.to_limbs();
--        self.state[i..i + 4].copy_from_slice(&[c0, c1, 0, tag]);
-+        let i = STATE + 2 * self.n_pending;
-+        self.state[i..i + 2].copy_from_slice(&x.to_limbs());
-+        self.tags[self.n_pending] = tag;
-         self.n_pending += 1;
-     }
- 
--    /// The capacity as the five VM cells a permutation reads it from: lane 16 alone, then
--    /// lanes 17 to 24 two to a cell. With nothing waiting, it is all a later
--    /// permutation keeps, so it is what a guest needs of a seeded state.
-+    /// The state as the five cells a guest carries it in: the digest in the first two, two lanes a cell, and
-+    /// three it does not read. With nothing waiting, it is all a later step keeps, so it is what a guest
-+    /// needs of a seeded state.
-     pub fn capacity_cells(&self) -> [F; 5] {
--        assert_eq!(
--            self.n_pending, 0,
--            "the capacity is the whole state only with nothing waiting"
+-/// The duplex step into a heap run, continued through a heap slice and through the bare pointer: the state is copied
+-/// back whole, so the challenge read off the heap is the transcript's and no read is left unconstrained.
++/// The step into a heap run, continued from it: the challenge read off the heap is the transcript's and no read is
++/// left unconstrained.
+ #[test]
+ fn duplex_step_through_the_heap() {
+-    for state in ["sp[0:13]", "sp"] {
+-        let (src, [first, second]) = seeded(
+-            &SRC.replace("    sp = StackBuf(13)\n", "    sp = HeapBuf(13)\n")
+-                .replace("[0, 0], sp, state=seed)", "[0, 0], sp[0:13], state=seed)")
+-                .replace("challenge_from_state(sp)", "sp[1]")
+-                .replace("state=sp)", &format!("state={state})")),
 -        );
-+        assert_eq!(self.n_pending, 0, "the state is the whole transcript only with nothing waiting");
-         std::array::from_fn(|c| match c {
--            0 => F::from_limbs([self.state[16], 0]),
--            _ => F::from_limbs([self.state[15 + 2 * c], self.state[16 + 2 * c]]),
-+            0 | 1 => F::from_limbs([self.state[2 * c], self.state[2 * c + 1]]),
-+            _ => F::from_limbs([0, 0]),
-         })
-     }
- 
-+    /// The state, as the 32 bytes a step hashes first.
-+    pub fn state(&self) -> [u8; 32] {
-+        let mut out = [0u8; 32];
-+        for (bytes, lane) in out.as_chunks_mut::<8>().0.iter_mut().zip(self.state) {
-+            *bytes = lane.to_le_bytes();
-+        }
-+        out
-+    }
-+
-     /// Absorb one scalar.
-     pub fn observe(&mut self, x: F) {
-         self.absorb(x, DS_OBSERVE);
-@@ -150,8 +179,8 @@
-         (0..n).map(|_| self.sample()).collect()
-     }
- 
--    /// Prover-side PoW grind: find the smallest `u64` nonce whose permutation, the one drawing the next challenge,
--    /// leaves the low `bits` bits of its output's third lane zero; bind it, and keep that challenge for the next
-+    /// Prover-side PoW grind: find the smallest `u64` nonce whose step, the one drawing the next challenge,
-+    /// leaves the low `bits` bits of its digest's third lane zero; bind it, and keep that challenge for the next
-     /// [`Self::sample`]. `bits = 0` is no grind at all. A CONTIGUOUS low-bit window, so a recursive verifier
-     /// re-checks it with one bit decomposition (`grind_check` in `guests/lean_ethereum.py`). A long search runs on
-     /// `S`.
-@@ -165,11 +194,11 @@
-         if bits == 0 {
-             return None;
-         }
--        // Every candidate's input is the state with a zero nonce absorbed, its nonce written into that scalar's
-+        // Every candidate's block is this one with a zero nonce absorbed, its nonce written into that scalar's
-         // first lane.
-         let mut base = self.clone();
-         base.absorb(F::from_limbs([0, 0]), DS_POW_NONCE);
--        let (base, lane) = (base.state, 4 * (base.n_pending - 1));
-+        let (base, lane) = (base.block(), STATE + 2 * (base.n_pending - 1));
-         // The smallest passing nonce of batch `b`, the nonces `b * BATCH..(b + 1) * BATCH`.
-         const BATCH: u64 = 64;
-         let batch = |b: u64| {
-@@ -213,6 +242,48 @@
-         std::array::from_fn(|i| k + i as u64)
-     }
- 
-+    /// The chain is Keccak-256 of the bytes the module states: the seed, a step at every count of waiting scalars,
-+    /// and a grind's step, whose nonce is tagged as one.
-+    #[test]
-+    fn a_step_is_keccak256_of_its_message() {
-+        let (iv, public_input) = (Digest(keccak256::hash(b"t")), Digest(keccak256::hash(b"u")));
-+        let mut fs = State::new(iv.words(), public_input.words());
-+        let mut state = keccak256::hash(&[&iv.0[..], &public_input.0[..], &[0xff, 0, 0, 0]].concat());
-+        assert_eq!(fs.state(), state);
-+        let lane = |digest: &[u8; 32], i: usize| u64::from_le_bytes(digest[8 * i..8 * i + 8].try_into().unwrap());
-+        let bytes = |x: E| [x.c0.to_le_bytes(), x.c1.to_le_bytes()].concat();
-+        for k in 0..=RATE_SCALARS {
-+            let mut message = state.to_vec();
-+            for i in 0..k {
-+                fs.observe(f(i as u64 + 1));
-+                message.extend(bytes(f(i as u64 + 1)));
-+            }
-+            message.extend(std::array::from_fn::<u8, 4, _>(|i| u8::from(i < k)));
-+            assert_eq!(message.len(), 36 + 16 * k);
-+            let challenge = fs.sample();
-+            state = keccak256::hash(&message);
-+            assert_eq!(fs.state(), state, "{k} scalars");
-+            assert_eq!(challenge, E::new(lane(&state, 0), lane(&state, 1)));
-+        }
-+        // A fifth scalar steps the four before it, and joins the next step alone.
-+        let mut message = state.to_vec();
-+        for i in 0..5 {
-+            fs.observe(f(i + 9));
-+            if i < 4 {
-+                message.extend(bytes(f(i + 9)));
-+            }
-+        }
-+        message.extend([1, 1, 1, 1]);
-+        let full = keccak256::hash(&message);
-+        // A grind: the nonce waits after the fifth scalar, under its own tag.
-+        let nonce = fs.grind::<Sequential>(6).expect("six bits send a nonce");
-+        let message = [&full[..], &bytes(f(13)), &bytes(E::new(nonce, 0)), &[1, 4, 0, 0]].concat();
-+        state = keccak256::hash(&message);
-+        assert_eq!(fs.state(), state);
-+        assert_eq!(lane(&state, 2) & 63, 0, "the proof of work is the digest's third lane");
-+        assert_eq!(fs.sample(), E::new(lane(&state, 0), lane(&state, 1)));
-+    }
-+
-     #[test]
-     fn fs_binds_the_public_input() {
-         let iv = Digest(keccak256::hash(b"t")).words();
-@@ -266,8 +337,9 @@
-     fn pow_bits_ok(state: &State, nonce: u64, bits: u32) -> bool {
-         let mut probe = state.clone();
-         probe.absorb(E::new(nonce, 0), DS_POW_NONCE);
--        keccak256::keccak_f(&mut probe.state);
--        probe.state[2] & ((1u64 << bits) - 1) == 0
-+        let mut block = probe.block();
-+        keccak256::keccak_f(&mut block);
-+        block[2] & ((1u64 << bits) - 1) == 0
-     }
- 
-     #[test]
+-        assert!(src.contains("HeapBuf") && src.contains("sp[1]\n"));
+-
+-        let program = compile(&parse(&src).expect("parse"));
+-        let run = execute(&program, &[], [first, second]).expect("the heap step is the prover's transcript");
+-        assert!(run.unconstrained_reads.is_empty(), "{:?}", run.unconstrained_reads);
+-        assert!(execute(&program, &[], [first + F128::ONE, second]).is_err());
+-    }
++    let (src, [first, second]) = seeded(
++        &SRC.replace("    one = StackBuf(2)\n", "    one = HeapBuf(2)\n")
++            .replace("[X_LIT, 1], one, len=52)", "[X_LIT, 1], one[0:2], len=52)")
++            .replace("first = one[0]", "first = one[1]"),
++    );
++    assert!(src.contains("HeapBuf") && src.contains("one[1]\n"));
++    let program = compile(&parse(&src).expect("parse"));
++    let run = execute(&program, &[], [first, second]).expect("the heap step is the prover's transcript");
++    assert!(run.unconstrained_reads.is_empty(), "{:?}", run.unconstrained_reads);
++    assert!(execute(&program, &[], [first + F128::ONE, second]).is_err());
+ }
 --- a/guests/lean_ethereum.py
 +++ b/guests/lean_ethereum.py
-@@ -58,6 +58,8 @@
- # smuggled through the data lanes. The capacity a sponge carries is FS_CELLS cells.
+@@ -58,6 +58,8 @@ LOG_WORD_BITS = 6
+ # smuggled through the data lanes. A sponge travels as one cell, a pointer to its state.
  DS_OBSERVE = 1
  DS_POW_NONCE = 4
 +# The tag word of a transcript's seed: a byte no scalar's tag is.
 +DS_SEED = 255
- FS_CELLS = 5
  
  # ----------------------------------------------------------- loop-carried chains
-@@ -602,58 +604,74 @@
+ # A loop whose state is several fields keeps ONE heap run of N cells per iteration,
+@@ -422,7 +424,7 @@ BYTECODE_VARS = BYTECODE_VARS_PLACEHOLDER  # = BYTECODE_LOG + LOG2_BYTECODE_COLS
+ FRESH_BC_VALUE = BYTECODE_VARS
+ DEFER_STMT_CELLS = BYTECODE_VARS + 1
+ DEFER_STMT_BC_VALUE = BYTECODE_VARS
+-# The aggregation transcript's label, whose fresh permutation seeds its sponge, and the zeros padding a child's words
++# The aggregation transcript's label, whose hash's digest seeds its chain, and the zeros padding a child's words
+ # to whole rates (so every child starts with a full rate waiting).
+ AGG_LABEL_0 = AGG_LABEL_0_PLACEHOLDER
+ AGG_LABEL_1 = AGG_LABEL_1_PLACEHOLDER
+@@ -625,56 +627,74 @@ def challenge_from_state(state):
  
  
  # ==================================== Fiat-Shamir ===================================
 -# A duplex sponge over Keccak-f in overwrite mode (fiat_shamir::FiatShamirState). The
--# sponge is the 13-cell output `sp` of its last permutation, whose last FS_CELLS cells, the
--# capacity, are all the next permutation keeps: between functions and loop frames those
--# cells are all that travels, `fs0 .. fs4`. Scalars absorbed since wait in an eight-cell
--# `rate` run, two cells a scalar, at most four. How many wait is a compile-time count at
--# every call site, `k`. A fifth scalar, or a challenge, permutes; every challenge is a
--# permutation of its own.
+-# sponge is the state its last permutation wrote, KECCAK_STATE cells in the even layout,
+-# whose cells 8 to 12 the next permutation keeps, its rate the waiting scalars: between
+-# functions and loop frames a pointer to those cells is all that travels, `fs0`
+-# (`fs_ptr`). Scalars absorbed since wait in an eight-cell `rate` run, two cells a
+-# scalar, at most four. How many wait is a compile-time count at every call site, `k`. A
+-# fifth scalar, or a challenge, permutes; every challenge is a permutation of its own.
 +# A chain of Keccak-256 hashes (fiat_shamir::FiatShamirState). The state is a digest, the
-+# first two cells of the 13-cell output `sp` of the last step. A step hashes the state, the
-+# scalars absorbed since (at most four, a cell each) and their tags as four bytes, a zero
-+# for none: 36 + 16k bytes for k scalars, one `KECCAK`. Between functions and loop frames
-+# the state travels as FS_CELLS cells, `fs0 .. fs4`, the output's first five, of which a
-+# step reads the first two. Scalars absorbed since wait in an eight-cell `rate` run, scalar
-+# j in cell 2j (cell 2j + 1 holds its tag, which no step reads: a step's tags are the
-+# constant its call site fixes). How many wait is a compile-time count at every call site,
-+# `k`. A fifth scalar, or a challenge, takes a step; every challenge is a step of its own.
++# two cells a step writes. A step hashes the state, the scalars absorbed since (at most
++# four, a cell each) and their tags as four bytes, a zero for none: 36 + 16k bytes for k
++# scalars, one `KECCAK`. Between functions and loop frames a pointer to the state is all
++# that travels, `fs0` (`fs_ptr`). Scalars absorbed since wait in an eight-cell `rate` run,
++# scalar j in cell 2j (cell 2j + 1 holds its tag, which no step reads: a step's tags are
++# the constant its call site fixes). How many wait is a compile-time count at every call
++# site, `k`. A fifth scalar, or a challenge, takes a step; every challenge is a step of its
++# own.
 +#
 +# A step's message is no other hash's: a Merkle node is 64 bytes, a leaf a multiple of 8,
 +# and a step 4 more than a multiple of 16. The cell a message ends in is a constant at
 +# every site, so the bytes past its end are zero.
 +#
 +# The comments below were written for the duplex this chain replaced, and keep its words:
-+# a `permutation` is a step, the `sponge` is the state, and its `capacity` is the FS_CELLS
-+# cells that carry it.
++# a `permutation` is a step and the `sponge` is the state.
  
  
  @inline
@@ -441,28 +533,27 @@
  
  @inline
 -def fs_perm(sp, rate, k: Const):
--    # The permutation taking the k waiting scalars: they overwrite the rate, zero past them.
+-    # The permutation taking the k waiting scalars over the rate, zeros past them. `sp` is a state or a pointer to one.
 +def fs_step(sp, rate, k: Const, last: Const):
 +    # The step taking the k waiting scalars. Every one is a sent scalar but the last, whose
-+    # tag is `last`; the tags are bytes, the first scalar's lowest.
++    # tag is `last`; the tags are bytes, the first scalar's lowest. `sp` is a state or a
++    # pointer to one.
      nxt = StackBuf(KECCAK_STATE)
      if k == 0:
--        keccak([0, 0], [0, 0], nxt, cap=sp)
-+        keccak([sp[0], sp[1]], [0, 0], nxt, len=36)
+-        keccak([0, 0], [0, 0], nxt, state=sp)
++        keccak(sp[0:2], [0, 0], nxt[0:2], len=36)
      if k == 1:
--        keccak(rate[0:2], [0, 0], nxt, cap=sp)
-+        keccak([sp[0], sp[1]], [rate[0], last], nxt, len=52)
+-        keccak(rate[0:2], [0, 0], nxt, state=sp)
++        keccak(sp[0:2], [rate[0], last], nxt[0:2], len=52)
      if k == 2:
--        keccak(rate[0:2], rate[2:4], nxt, cap=sp)
-+        keccak([sp[0], sp[1]], [rate[0], rate[2]], nxt, tail=[1 + 256 * last, 0, 0, 0], len=68)
+-        keccak(rate[0:2], rate[2:4], nxt, state=sp)
++        keccak(sp[0:2], [rate[0], rate[2]], nxt[0:2], tail=[1 + 256 * last, 0, 0, 0], len=68)
      if k == 3:
--        rate[6] = 0
--        rate[7] = 0
--        keccak(rate[0:2], rate[2:4], nxt, tail=rate[4:8], cap=sp)
-+        keccak([sp[0], sp[1]], [rate[0], rate[2]], nxt, tail=[rate[4], 257 + 65536 * last, 0, 0], len=84)
+-        keccak(rate[0:2], rate[2:4], nxt, tail=[rate[4], rate[5], 0, 0], state=sp)
++        keccak(sp[0:2], [rate[0], rate[2]], nxt[0:2], tail=[rate[4], 257 + 65536 * last, 0, 0], len=84)
      if k == 4:
--        keccak(rate[0:2], rate[2:4], nxt, tail=rate[4:8], cap=sp)
-+        keccak([sp[0], sp[1]], [rate[0], rate[2]], nxt, tail=[rate[4], rate[6], 65793 + 16777216 * last, 0], len=100)
+-        keccak(rate[0:2], rate[2:4], nxt, tail=rate[4:8], state=sp)
++        keccak(sp[0:2], [rate[0], rate[2]], nxt[0:2], tail=[rate[4], rate[6], 65793 + 16777216 * last, 0], len=100)
 +    return nxt
 +
 +
@@ -496,194 +587,20 @@
      if const(bits == 0):
          nxt = fs_perm(sp, rate, k)
          cur = cursor
-@@ -672,31 +690,31 @@
+@@ -693,10 +713,10 @@ def fs_grind_squeeze(sp, rate, k: Const, cursor, tabs, bits: Const):
  
  @inline
- def fs_perm_pending(cap, rec, at: Const):
--    # The permutation taking a full rate held in the record cells at..at+8.
-+    # The step taking four sent scalars held, as a rate, in the record cells at..at+8.
+ def fs_perm_pending(rec):
+-    # The permutation of a PEND_SLOTS record: its sponge, then the full rate waiting.
++    # The step of a PEND_SLOTS record: its state, then four sent scalars waiting.
+     sp = rec[GEN ** 0]
      nxt = StackBuf(KECCAK_STATE)
--    keccak([rec[GEN ** at], rec[GEN ** (at + 1)]], [rec[GEN ** (at + 2)], rec[GEN ** (at + 3)]], nxt, tail=[rec[GEN ** (at + 4)], rec[GEN ** (at + 5)], rec[GEN ** (at + 6)], rec[GEN ** (at + 7)]], cap=cap)
-+    keccak([cap[0], cap[1]], [rec[GEN ** at], rec[GEN ** (at + 2)]], nxt, tail=[rec[GEN ** (at + 4)], rec[GEN ** (at + 6)], 16843009, 0], len=100)
+-    keccak([rec[GEN ** 1], rec[GEN ** 2]], [rec[GEN ** 3], rec[GEN ** 4]], nxt, tail=[rec[GEN ** 5], rec[GEN ** 6], rec[GEN ** 7], rec[GEN ** 8]], state=sp)
++    keccak(sp[0:2], [rec[GEN ** 1], rec[GEN ** 3]], nxt[0:2], tail=[rec[GEN ** 5], rec[GEN ** 7], 16843009, 0], len=100)
      return nxt
  
  
- @inline
- def fs_cap(fs0, fs1, fs2, fs3, fs4):
--    # A carried capacity as the run a permutation reads.
-+    # A carried state as the cells a step reads: its first two.
-     sp = [fs0, fs1, fs2, fs3, fs4]
-     return sp
- 
- 
- @inline
- def fs_load(rec, field: Const, stride: Const):
--    # A record's carried capacity, its cells `stride` fields apart from `field` on.
-+    # A record's carried state, its cells `stride` fields apart from `field` on.
-     sp = [rec[GEN ** (field * stride)], rec[GEN ** ((field + 1) * stride)], rec[GEN ** ((field + 2) * stride)], rec[GEN ** ((field + 3) * stride)], rec[GEN ** ((field + 4) * stride)]]
-     return sp
- 
- 
- @inline
- def fs_store(rec, field: Const, stride: Const, sp):
--    # Store the capacity of permutation output `sp` as fs_load reads it.
-+    # Store the state a step's output `sp` starts with as fs_load reads it.
-     for j in unroll(0, FS_CELLS):
--        rec[GEN ** ((field + j) * stride)] = sp[KECCAK_STATE - FS_CELLS + j]
-+        rec[GEN ** ((field + j) * stride)] = sp[j]
-     return
- 
- 
-@@ -1156,7 +1174,7 @@
-         g_zero = running + msg_g1
-         c_one = g_zero + msg_g1 + msg_ginf
-         running = (msg_ginf * rv + c_one) * rv + g_zero  # fold the degree-2 round at rv
--    return sp[8], sp[9], sp[10], sp[11], sp[12], running
-+    return sp[0], sp[1], sp[2], sp[3], sp[4], running
- 
- 
- # ==================================== Merkle paths ==================================
-@@ -1237,7 +1255,7 @@
-     coefs[GEN ** 1] = beta
-     # u0 + alpha (u0 + claim) + alpha^2 w + beta c0 + alpha beta (c0 + c1)
-     out = u0 + beta * c0 + alpha * (u0 + claim + alpha * w + beta * (c0 + c1))
--    return sp[8], sp[9], sp[10], sp[11], sp[12], cursor, out
-+    return sp[0], sp[1], sp[2], sp[3], sp[4], cursor, out
- 
- 
- def opening_message(fs0, fs1, fs2, fs3, fs4, cursor, out, n: Const, nonce: Const):
-@@ -1264,7 +1282,7 @@
-         sp = fs_perm(sp, rate, 0)
-     else:
-         sp = fs_perm(sp, rate, (n + 3) % 4 + 1)
--    return sp[0], sp[1], sp[8], sp[9], sp[10], sp[11], sp[12], cursor
-+    return sp[0], sp[1], sp[0], sp[1], sp[2], sp[3], sp[4], cursor
- 
- 
- def squeeze_point_from(fs0, fs1, fs2, fs3, fs4, first, point, n: Const):
-@@ -1279,7 +1297,7 @@
-         for x in unroll(1, n):
-             sp, r = squeeze(sp, no_rate, 0)
-             point[GEN ** x] = r
--        out = [sp[8], sp[9], sp[10], sp[11], sp[12]]
-+        out = [sp[0], sp[1], sp[2], sp[3], sp[4]]
-     return out[0], out[1], out[2], out[3], out[4]
- 
- 
-@@ -1292,7 +1310,7 @@
-     c0, cursor = fs_next(rate, 0, cursor)
-     c2, cursor = fs_next(rate, 1, cursor)
-     sp, r, cursor = fs_grind_squeeze(sp, rate, 2, cursor, tabs, ROUND2_GRIND_BITS)
--    return sp[8], sp[9], sp[10], sp[11], sp[12], cursor, c0 + r * (claim + (1 + r) * c2), r
-+    return sp[0], sp[1], sp[2], sp[3], sp[4], cursor, c0 + r * (claim + (1 + r) * c2), r
- 
- 
- @inline
-@@ -1941,11 +1959,11 @@
-             cursor = cursor * GEN
-             word0 = sp[0]
-             pow0 = sp[1]
--            fs0 = sp[8]
--            fs1 = sp[9]
--            fs2 = sp[10]
--            fs3 = sp[11]
--            fs4 = sp[12]
-+            fs0 = sp[0]
-+            fs1 = sp[1]
-+            fs2 = sp[2]
-+            fs3 = sp[3]
-+            fs4 = sp[4]
-         # The nonce, a raw transport word, is bound by its DS_POW_NONCE absorb above;
-         # its permutation draws the first query word, word0.
-         grind_check(pow0, tabs, QUERY_GRIND_BITS)
-@@ -1956,11 +1974,11 @@
-             no_rate = StackBuf(8)
-             sp, lam = squeeze(sp, no_rate, 0)
-             lam_inv = 1 / (lam + is_zero(lam))  # any value at lam = 0, which scales every use
--            fs0 = sp[8]
--            fs1 = sp[9]
--            fs2 = sp[10]
--            fs3 = sp[11]
--            fs4 = sp[12]
-+            fs0 = sp[0]
-+            fs1 = sp[1]
-+            fs2 = sp[2]
-+            fs3 = sp[3]
-+            fs4 = sp[4]
-         else:
-             lam = 0
-             lam_inv = 0
-@@ -2805,11 +2823,11 @@
-     sp, bc_r, cursor = fs_grind_squeeze(sp, rate, (N_FRESH + 2) % 4 + 1, cursor, tabs, ROUND2_GRIND_BITS)
-     bc_point[GEN ** 0] = bc_r
-     bc_claim = bc_msg[1] + bc_r * (bc_share + (1 + bc_r) * bc_msg[2])
--    bfs0 = sp[8]
--    bfs1 = sp[9]
--    bfs2 = sp[10]
--    bfs3 = sp[11]
--    bfs4 = sp[12]
-+    bfs0 = sp[0]
-+    bfs1 = sp[1]
-+    bfs2 = sp[2]
-+    bfs3 = sp[3]
-+    bfs4 = sp[4]
-     for x in unroll(1, N_TUPLE_BITS):
-         bfs0, bfs1, bfs2, bfs3, bfs4, cursor, bc_claim, bc_r = opening_tail_round(bfs0, bfs1, bfs2, bfs3, bfs4, cursor, bc_claim, tabs)
-         bc_point[GEN ** x] = bc_r
-@@ -3058,7 +3076,7 @@
-     claim_idx += 1
-     claim_pool[GEN ** claim_idx] = hi_0 + rm * (hi_0 + hi_1)
-     claim_idx += 1
--    return sp[8], sp[9], sp[10], sp[11], sp[12], cursor, g_zc_n, bc_value, rm, col_eval_words
-+    return sp[0], sp[1], sp[2], sp[3], sp[4], cursor, g_zc_n, bc_value, rm, col_eval_words
- 
- 
- @inline
-@@ -3392,7 +3410,7 @@
-             flipped += lanes[GEN ** KECCAK_PI[4 + 5 * y]] * slice_weight(slices, top, top1, (2 ** i + KECCAK_RHO[4 + 5 * y]) % 64)
-         flips[GEN ** i] = flipped
-     out[GEN ** KC_FLIPS] = flips
--    return sp[8], sp[9], sp[10], sp[11], sp[12], cursor
-+    return sp[0], sp[1], sp[2], sp[3], sp[4], cursor
- 
- 
- def keccak_plain_rounds(fs0, fs1, fs2, fs3, fs4, p0, p1, cursor, value, point, tabs, n: Const, k0: Const):
-@@ -3420,7 +3438,7 @@
-         c1 = value + c2
-         point[GEN ** i] = challenge
-         value = c0 + challenge * (c1 + challenge * c2)
--    return sp[8], sp[9], sp[10], sp[11], sp[12], cursor, value
-+    return sp[0], sp[1], sp[2], sp[3], sp[4], cursor, value
- 
- 
- @inline
-@@ -3494,11 +3512,11 @@
-     # The committed outputs' value waits in the sponge until the first layer's words.
-     value_rate = StackBuf(8)
-     value, cursor = fs_next(value_rate, 0, cursor)
--    fs0 = sp[8]
--    fs1 = sp[9]
--    fs2 = sp[10]
--    fs3 = sp[11]
--    fs4 = sp[12]
-+    fs0 = sp[0]
-+    fs1 = sp[1]
-+    fs2 = sp[2]
-+    fs3 = sp[3]
-+    fs4 = sp[4]
- 
-     # The first claim combines the output lanes as words: instance weights
-     # eq(chi_low), position weights eq(r_lane) on the lane times x^z on the bit.
-@@ -3610,7 +3628,7 @@
-     in_pack = in_point * GEN ** KECCAK_PACK_LOG
-     for xt in mul_range(1, pack_g):
-         in_pack[xt] = last_point[xt]
--    return sp[8], sp[9], sp[10], sp[11], sp[12], cursor, word
-+    return sp[0], sp[1], sp[2], sp[3], sp[4], cursor, word
- 
- 
- @inline
-@@ -3875,11 +3893,10 @@
+@@ -3952,11 +3972,10 @@ def verify_sub(pi_0, pi_1, iv_0, iv_1, g_squares, defer_out):
      claim_pool = HeapBuf(N_CLAIMS)
      tabs = g_squares * GEN ** WIN_TAB_AT
  
@@ -694,43 +611,16 @@
 +    # The chain's first hash takes the IV, the public input and the seed's tag word.
      sp = StackBuf(KECCAK_STATE)
 -    keccak_cells([iv_0, iv_1, pi_0, pi_1], sp, final=0)
-+    keccak([iv_0, iv_1], [pi_0, pi_1], sp, tail=[DS_SEED, 0, 0, 0], len=68)
++    keccak([iv_0, iv_1], [pi_0, pi_1], sp[0:2], tail=[DS_SEED, 0, 0, 0], len=68)
      stream = HeapBuf(STREAM_CAP)
      hint_witness(stream[0:STREAM_CAP], "stream")
      cursor = stream  # the proof stream, replayed word by word (advance = * g)
-@@ -3958,7 +3975,7 @@
-     # permutation, then the stack's value at z.
-     sp, z_first, cursor = fs_grind_squeeze(sp, rate, (N_TABLES + 3) % 4 + 1, cursor, tabs, OOD_GRIND_BITS)
-     ood_z = HeapBuf(MAX_STACK_LOG)
--    fs0, fs1, fs2, fs3, fs4 = match(log(size_sel), range(0, LIG_N_LOG_SIZES), lambda s: squeeze_point_from(sp[8], sp[9], sp[10], sp[11], sp[12], z_first, ood_z, LIG_MIN_LOG_SIZE + s))
-+    fs0, fs1, fs2, fs3, fs4 = match(log(size_sel), range(0, LIG_N_LOG_SIZES), lambda s: squeeze_point_from(sp[0], sp[1], sp[2], sp[3], sp[4], z_first, ood_z, LIG_MIN_LOG_SIZE + s))
-     ood_value = HeapBuf(1)
-     # The bus's grind nonce joins the value: its permutation draws the first weight.
-     word0, pow_word, fs0, fs1, fs2, fs3, fs4, cursor = opening_message(fs0, fs1, fs2, fs3, fs4, cursor, ood_value, 1, 1)
-@@ -3981,7 +3998,7 @@
-     sp, beta = squeeze(sp, no_rate, 0)
- 
-     # ---- ONE GKR grand product: every tree batched ----
--    fs0, fs1, fs2, fs3, fs4, cursor, gkr_leaves = verify_bus_gkr(sp[8], sp[9], sp[10], sp[11], sp[12], cursor, g_bus_mu, zeta, tabs, stream)
-+    fs0, fs1, fs2, fs3, fs4, cursor, gkr_leaves = verify_bus_gkr(sp[0], sp[1], sp[2], sp[3], sp[4], cursor, g_bus_mu, zeta, tabs, stream)
- 
-     # ---- the bus leaves, the table sumcheck, and the public-input claim ----
-     chi = HeapBuf(SIZE_BITS)  # chi[i] = the challenge that bound variable i
-@@ -4048,7 +4065,7 @@
-     # One arm per size, the rate passed on. Both are transcript-bound and range-checked
-     # above, so a single compiled guest dispatches independently for every inner proof
-     # in a mixed-rate batch.
--    sumcheck_target, point, point1, inner_total, yr_at_tail = match(log(size_sel), range(0, LIG_N_LOG_SIZES), lambda m_idx: open_stacked(m_idx, rate_sel, sp[8], sp[9], sp[10], sp[11], sp[12], target, commit_root_0, commit_root_1, g_total, cursor, tabs, g_squares))
-+    sumcheck_target, point, point1, inner_total, yr_at_tail = match(log(size_sel), range(0, LIG_N_LOG_SIZES), lambda m_idx: open_stacked(m_idx, rate_sel, sp[0], sp[1], sp[2], sp[3], sp[4], target, commit_root_0, commit_root_1, g_total, cursor, tabs, g_squares))
-     # `stream` is a fixed-capacity witness transport. The shape fixes the exact
-     # consumed prefix, whose every word is transcript-bound; the unused suffix
-     # is outside the recursively verified proof and intentionally unconstrained.
-@@ -5302,7 +5319,7 @@
-     bc_end = bc_chain * n_children_g ** PAIR_SLOTS
-     bc_running = bc_end[GEN ** 1]
-     bc_point = HeapBuf(BYTECODE_VARS)
--    fs0, fs1, fs2, fs3, fs4, bc_running = batch_sumcheck(st[8], st[9], st[10], st[11], st[12], bc_msgs * GEN ** BC_LAM_WORDS, bc_running, bc_point, tabs, BYTECODE_VARS)
-+    fs0, fs1, fs2, fs3, fs4, bc_running = batch_sumcheck(st[0], st[1], st[2], st[3], st[4], bc_msgs * GEN ** BC_LAM_WORDS, bc_running, bc_point, tabs, BYTECODE_VARS)
-     bc_point1 = HeapBuf(BYTECODE_VARS)  # 1 + bc_point, so an eq factor is one XOR
-     for k in unroll(0, BYTECODE_VARS):
-         bc_point1[GEN ** k] = 1 + bc_point[GEN ** k]
+@@ -5431,7 +5450,7 @@ def aggregate_claims(n_children_g, child_pi, child_fresh, child_carried, defer_s
+     fresh_row = HeapBuf(n_children_g)
+     carried_row = HeapBuf(n_children_g)
+     seed = StackBuf(KECCAK_STATE)
+-    keccak_cells([AGG_LABEL_0, AGG_LABEL_1, 0, 0], seed, final=0)
++    keccak([AGG_LABEL_0, AGG_LABEL_1], [0, 0], seed[0:2], tail=[DS_SEED, 0, 0, 0], len=68)
+     rate = StackBuf(8)
+     fs_pack(rate, 0, n_children_g, DS_OBSERVE)
+     for j in unroll(1, 4):

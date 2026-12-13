@@ -351,3 +351,38 @@ td a { white-space: nowrap; }
 .details dd { margin: 0; font-size: 12.5px; overflow-wrap: anywhere; }
 .details dd p { margin: 0; color: var(--soft); }
 @media (max-width: 700px) { .details { grid-template-columns: minmax(0, 1fr); gap: 2px; } .details dd { margin-bottom: 10px; } .field { flex-wrap: wrap; } .field > label, .field > div { flex-basis: 100%; } }
+
+/* The shielded wallet Ark holds (apps/shielded/Wallet.svelte). */
+.shielded-wallet .address { display: flex; gap: 10px; align-items: center; }
+.shielded-wallet .address .label { color: var(--soft); }
+.shielded-wallet .held { display: flex; gap: 10px; align-items: baseline; margin-top: 12px; flex-wrap: wrap; }
+.shielded-wallet .held .sum { font-family: var(--mono); font-size: 20px; }
+.shielded-wallet .notes { list-style: none; padding: 0; margin: 8px 0; font-size: 13px; }
+.shielded-wallet .notes li { padding: 3px 0; border-bottom: 1px solid var(--rule); }
+.shielded-wallet .notes .mono { display: inline-block; min-width: 7ch; text-align: right; margin-right: 10px; }
+.shielded-wallet .dim { color: var(--soft); }
+.shielded-wallet button.link { background: none; border: 0; padding: 0; color: var(--soft); text-decoration: underline; cursor: pointer; }
+.shielded-wallet .doing { font-family: var(--mono); }
+.shielded-wallet .row { margin-top: 10px; }
+
+/* Embedded wallets: the signer the page sends from, at the top of every page. */
+.embedded { margin: 0 0 16px; }
+.embedded .signers { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.embedded .signer { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid var(--line); background: var(--well); cursor: pointer; }
+.embedded .signer.on { border-color: var(--accent); }
+.embedded .signer .who { font-weight: 600; }
+.embedded .signer .soft { font-family: var(--mono); font-size: 12px; }
+.embedded .chosen { margin-top: 12px; }
+.embedded .chosen .field { margin: 0; max-width: 520px; }
+.embedded .vault { margin: 0; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.embedded .vault .mono { overflow-wrap: anywhere; }
+.embedded .row { margin-top: 12px; }
+.embedded .making { display: grid; gap: 8px; margin-top: 12px; max-width: 520px; }
+.embedded .making textarea { font-family: var(--mono); font-size: 12px; }
+
+/* An embedded wallet's question before it does anything. */
+.confirm-shade { position: fixed; inset: 0; z-index: 50; background: rgba(16, 17, 18, 0.45); display: grid; place-items: center; padding: 20px; }
+.confirm { background: var(--panel); border: 2px solid var(--line); padding: 18px 20px; width: min(560px, 100%); max-height: calc(100vh - 40px); overflow: auto; }
+.confirm .lines { margin: 12px 0; display: grid; gap: 6px; }
+.confirm .line { margin: 0; overflow-wrap: anywhere; }
+.confirm .line.warning { color: var(--amber); }

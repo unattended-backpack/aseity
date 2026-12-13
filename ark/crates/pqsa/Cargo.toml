@@ -1,0 +1,10 @@
+[package]
+name = "pqsa"
+version = "0.1.0"
+edition = "2024"
+publish = false
+license-file = "../../LICENSE"
+
+[dependencies]
+lean_sphincs = { path = "../../../vendor/leanVM/crates/lean_sphincs" }
+keccak256 = { path = "../../../vendor/leanVM/crates/keccak256" }

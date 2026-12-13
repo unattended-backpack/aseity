@@ -18,11 +18,23 @@
 //! - `submit {machine, first, second, witnessed}`: take this message into the pool, which the next seal takes into
 //!   its machine's run, for a settlement to carry. The operator answers `submitted {machine, id}`, or an error if the message fails the checks a relay
 //!   makes. A witnessed message's signature never reaches the chain: the proof answers for it. Nothing binds the
-//!   operator to settle it: `Hub.post` is the path no operator can refuse.
+//!   operator to settle it: `Hub.post` is the path no operator can refuse. With `node` (hex), the message is brought
+//!   proven: its poster's node of the run that takes it, which the operator checks and settles in the place of a
+//!   leaf (a private message's segments, lifted and chained).
 //! - `proof {machine, id}`: send that message's proof (`id` is `q<index>` for a queued message, or the message's
 //!   commitment).
-//! - `settle {}`: prove a root over every message not settled, and send it with its transactions.
+//! - `settle {}`: prove a root over every message not settled and every fact pooled, and send it with its
+//!   transactions.
+//! - `fact {node}`: a fact node (`node_bytes`, in hex), proven by whoever holds a fact program's proof
+//!   (`hub::prove_fact`). The operator checks it under the join, pools it, passes it to its peers, and states it in
+//!   the next settlement. It answers `fact {word, new}`, or an error.
+//! - `path {program, fact}`: where the hub last stated that `program` made `fact`. The operator answers
+//!   `path {program, fact, root, index, path}`, what `Hub.isFact`, `Hub.record` and a consumer such as
+//!   `FactVault.pay` take, or an error. It reads the chain for it and holds nothing.
 //! - `plan {id}`: send root `id` again, with the transactions still to send as the chain now stands.
+//! - `state {}`: send `state {state}`, what `/api/state` answers: the hub's machines, every message of each run
+//!   with what it published, the pool. A wallet that proves on its reader's computer rebuilds its machine from it, and
+//!   checks it against the configuration it claims.
 //!
 //! The operator sends no transaction and holds no key for this: the page's own account sends a root's
 //! transactions, one at a time, each after the last is mined. No contract reads who sends, so any account may
@@ -45,75 +57,7 @@ const PLANNER: &str = "0x000000000000000000000000000000000000dEaD";
 
 static CLIENTS: AtomicUsize = AtomicUsize::new(0);
 
-/// A node's bytes: what a page keeps of a message's proof, and could hand back to any operator.
-/// `hubnode1`, the kind of claim (1: one machine's span; 2: a list of words), the claim's words, the claim it
-/// defers on the hub's bytecode (a count of coordinates, each two 64-bit words, then the value), the length of
-/// the VM proof and the proof. Numbers are little-endian.
-pub fn node_bytes(node: &NodeProof) -> Vec<u8> {
-    let mut out = b"hubnode1".to_vec();
-    match &node.claim {
-        hubsettle::Claim::One { program, domain, ends } => {
-            out.push(1);
-            for word in [program, domain, &ends.before, &ends.after, &ends.inbox] {
-                out.extend(word);
-            }
-        }
-        hubsettle::Claim::List(words) => {
-            out.push(2);
-            out.push(words.len() as u8);
-            for word in words {
-                out.extend(word);
-            }
-        }
-    }
-    let point = node.defer_point();
-    out.extend((point.len() as u16).to_le_bytes());
-    for scalar in point.iter().chain([&node.defer_value()]) {
-        out.extend(scalar.c0.to_le_bytes());
-        out.extend(scalar.c1.to_le_bytes());
-    }
-    out.extend((node.proof.len() as u32).to_le_bytes());
-    out.extend(&node.proof);
-    out
-}
-
-/// A node from [`node_bytes`]' bytes, or `None` if they are not that. Whether it proves anything is
-/// [`NodeProof::verify`]'s to say.
-pub fn node_of(bytes: &[u8]) -> Option<NodeProof> {
-    let mut rest = bytes.strip_prefix(b"hubnode1")?;
-    let mut take = |n: usize| -> Option<&[u8]> {
-        let (head, tail) = rest.split_at_checked(n)?;
-        rest = tail;
-        Some(head)
-    };
-    let word = |bytes: &[u8]| -> Word { bytes.try_into().expect("32 bytes were taken") };
-    let claim = match take(1)?[0] {
-        1 => {
-            let words: Vec<Word> = (0..5).map(|_| take(32).map(word)).collect::<Option<_>>()?;
-            let ends = hubsettle::Ends { before: words[2], after: words[3], inbox: words[4] };
-            hubsettle::Claim::One { program: words[0], domain: words[1], ends }
-        }
-        2 => {
-            let count = take(1)?[0] as usize;
-            hubsettle::Claim::List((0..count).map(|_| take(32).map(word)).collect::<Option<_>>()?)
-        }
-        _ => return None,
-    };
-    let coordinates = u16::from_le_bytes(take(2)?.try_into().ok()?) as usize;
-    let mut scalars = Vec::with_capacity(coordinates + 1);
-    for _ in 0..=coordinates {
-        let c0 = u64::from_le_bytes(take(8)?.try_into().ok()?);
-        let c1 = u64::from_le_bytes(take(8)?.try_into().ok()?);
-        scalars.push([c0, c1]);
-    }
-    let value = scalars.pop()?;
-    let length = u32::from_le_bytes(take(4)?.try_into().ok()?) as usize;
-    let proof = take(length)?.to_vec();
-    if !rest.is_empty() {
-        return None;
-    }
-    NodeProof::from_parts(claim, &scalars, value, proof)
-}
+pub use hubsettle::{node_bytes, node_of};
 
 /// The proof kept of a message, if one is and its file is a node's. Nothing of it is checked here.
 pub fn kept_node(shared: &Shared, machine: u64, index: &str) -> Option<NodeProof> {
@@ -269,6 +213,8 @@ fn plan(shared: &Shared, record: &Record) -> Result<String, String> {
     ));
     Ok(json!({
         "type": "root", "id": record.name, "steps": steps, "public_input": land["public_input"], "claim": land["claim"],
+        "facts": record.facts.iter().map(|(program, fact)| json!({ "program": hex(program), "fact": hex(fact) })).collect::<Vec<_>>(),
+        "shape": land["shape"],
         "proof": hex(&proof), "transactions": transactions, "stats": record.stats.json(),
     })
     .to_string())
@@ -322,17 +268,31 @@ fn replan(shared: &Shared, id: &str) -> Result<Arc<String>, String> {
     Ok(frame)
 }
 
-/// The watcher has read the chain: a root a page was given is settled once the hub holds its ends, and of no
-/// use once a machine has moved elsewhere.
+/// The watcher has read the chain: a root a page was given is settled once the hub holds its ends or states its
+/// facts, and of no use once its machines have moved elsewhere and it states no fact.
 pub fn settlement_seen(shared: &Shared) {
+    // Whether the hub states the root's facts is asked of the node, outside the lock.
+    let (stated_facts, sets) = lock(shared)
+        .prepared
+        .as_ref()
+        .map(|prepared| (prepared.record.facts.clone(), prepared.record.fact_sets.clone()))
+        .unwrap_or_default();
+    let stated = !stated_facts.is_empty()
+        && crate::facts::stated_on_chain(&crate::chain::Rpc::new(&shared.settings.rpc), &shared.settings.hub, &stated_facts, &sets);
     let mut state = lock(shared);
     let Some(prepared) = &state.prepared else { return };
-    // A settlement applies the steps that still start where their machines stand: the root landed if any did.
+    // A settlement applies the steps that still start where their machines stand: a root of machines landed if any
+    // did, and a root of facts once the hub states them. A root with both needs both: applied in parts, its facts
+    // come in its last part (the tree lists them last), so a root whose first part moved machines is still to be
+    // sent, and its facts kept, until they are stated. Stated alone by another operator, they do not hold the root
+    // back: its machines then decide.
     let at = |m: &Move, after: bool| {
         state.replica.machines.get(m.machine as usize).is_some_and(|f| f.settled == if after { m.after } else { m.before })
     };
-    let landed = prepared.record.moves.iter().any(|m| at(m, true));
-    let applies = prepared.record.moves.iter().any(|m| at(m, false));
+    let record = &prepared.record;
+    let facts_done = record.facts.is_empty() || (stated && record.facts == stated_facts);
+    let landed = (record.moves.is_empty() || record.moves.iter().any(|m| at(m, true))) && facts_done;
+    let applies = record.moves.iter().any(|m| at(m, false)) || (!record.facts.is_empty() && !stated);
     if !landed && applies {
         return;
     }
@@ -340,7 +300,16 @@ pub fn settlement_seen(shared: &Shared) {
     state.prepared = None;
     let _ = std::fs::remove_file(shared.settings.data.join("landing.json"));
     if landed {
-        say(&format!("root {} was landed by a page's sender: {} machines settled", record.name, record.moves.len()));
+        say(&format!(
+            "root {} was landed by a page's sender: {} machines settled, {} facts stated",
+            record.name,
+            record.moves.len(),
+            record.facts.len()
+        ));
+        state.facts.retain(|f| !record.facts.contains(&(f.program, f.fact)));
+        for (program, fact) in &record.facts {
+            let _ = std::fs::remove_file(crate::facts::path(shared, &hub::word_fact(program, fact)));
+        }
         let mut finished = record.json();
         finished["finished"] = json!(now());
         state.landings.push(finished);
@@ -358,18 +327,8 @@ pub fn settlement_seen(shared: &Shared) {
 fn posted_in(state: &State, tx: &str) -> Vec<(u64, String)> {
     let mut found = Vec::new();
     for followed in &state.replica.machines {
-        match &followed.body {
-            Body::Brainfuck(body) => {
-                found.extend(body.messages.iter().filter(|m| m.taken.at.tx.eq_ignore_ascii_case(tx)).map(|m| (followed.index, m.taken.id())));
-            }
-            Body::Coins(body) => {
-                found.extend(body.messages.iter().filter(|m| m.taken.at.tx.eq_ignore_ascii_case(tx)).map(|m| (followed.index, m.taken.id())));
-            }
-            Body::Shielded(body) => {
-                found.extend(body.messages.iter().filter(|m| m.taken.at.tx.eq_ignore_ascii_case(tx)).map(|m| (followed.index, m.taken.id())));
-            }
-            Body::Skipped(_) => {}
-        }
+        let here = followed.records.iter().filter(|m| m.taken.at.tx.eq_ignore_ascii_case(tx));
+        found.extend(here.map(|m| (followed.index, m.taken.id())));
     }
     found
 }
@@ -381,12 +340,7 @@ fn settled_past(state: &State, machine: u64, id: &str) -> bool {
     if state.pool.iter().any(|p| p.machine == machine && p.taken.id() == id) {
         return false;
     }
-    match &followed.body {
-        Body::Brainfuck(body) => body.messages.iter().find(|m| m.taken.id() == id).is_none_or(|m| position >= m.start + m.steps),
-        Body::Coins(body) => body.messages.iter().position(|m| m.taken.id() == id).is_none_or(|k| position > k as u64),
-        Body::Shielded(body) => body.messages.iter().position(|m| m.taken.id() == id).is_none_or(|k| position > k as u64),
-        Body::Skipped(_) => true,
-    }
+    followed.records.iter().find(|m| m.taken.id() == id).is_none_or(|m| position >= m.end)
 }
 
 fn status(shared: &Shared) -> String {
@@ -402,24 +356,8 @@ fn status(shared: &Shared) -> String {
             "broken": progress.and_then(|p| p.broken.clone()),
         }));
         let Some(position) = followed.position else { continue };
-        let spans: Vec<(String, Option<u64>, u64, u64)> = match &followed.body {
-            Body::Brainfuck(body) => {
-                body.messages.iter().map(|m| (m.taken.id(), m.taken.source.queued(), m.start, m.start + m.steps)).collect()
-            }
-            Body::Coins(body) => body
-                .messages
-                .iter()
-                .enumerate()
-                .map(|(k, m)| (m.taken.id(), m.taken.source.queued(), k as u64, k as u64 + 1))
-                .collect(),
-            Body::Shielded(body) => body
-                .messages
-                .iter()
-                .enumerate()
-                .map(|(k, m)| (m.taken.id(), m.taken.source.queued(), k as u64, k as u64 + 1))
-                .collect(),
-            Body::Skipped(_) => Vec::new(),
-        };
+        let spans: Vec<(String, Option<u64>, u64, u64)> =
+            followed.records.iter().map(|m| (m.taken.id(), m.taken.source.queued(), m.start, m.end)).collect();
         for (id, index, start, end) in spans.into_iter().filter(|span| span.3 > position) {
             messages.push(json!({
                 "machine": followed.index, "id": id, "queued": index, "status": status_of(&state, followed.index, start, end),
@@ -450,8 +388,7 @@ fn client(shared: &Arc<Shared>, stream: TcpStream) {
     let apps = lock(shared).replica.settings.clone();
     let hello = json!({
         "type": "hello", "protocol": PROTOCOL, "chain": settings.chain_id, "hub": settings.hub,
-        "apps": { "brainfuck": hex(&apps.brainfuck), "coins": hex(&apps.coins), "shielded": apps.shielded.map(|id| hex(&id)) },
-        "limits": { "machines": MAX_STEPS },
+        "apps": crate::apps_json(&apps),
         "from": settings.from_block, "confirmations": settings.confirmations,
     });
     if socket.send(Frame::Text(hello.to_string())).is_err() {
@@ -493,7 +430,20 @@ fn client(shared: &Arc<Shared>, stream: TcpStream) {
                             _ if submitted >= MAX_WAITING => out.push(error("submit", "this page has handed over enough messages")),
                             (Some(machine), Some(first), Some(second)) => {
                                 let witnessed = body["witnessed"].as_bool().unwrap_or(false);
-                                match submit(shared, machine, &first, &second, witnessed) {
+                                // A node with it: the message brought proven by its poster (`bring`).
+                                let node = body["node"].as_str().map(unhex);
+                                // With `reveal` (hex) and `entry`, the message reveals the commitment it opens and
+                                // names the escrow's entry it claims.
+                                let reveal = body["reveal"].as_str().and_then(|t| replica::unhex_word(t).ok()).zip(body["entry"].as_u64());
+                                let taken = match node {
+                                    _ if reveal.is_none() && !body["reveal"].is_null() => {
+                                        Err("a reveal names its commitment, 32 bytes in hex, and its entry, a number".to_string())
+                                    }
+                                    Some(Ok(node)) => crate::bring(shared, machine, &first, &second, witnessed, &node, reveal),
+                                    Some(Err(_)) => Err("a node is its bytes, in hex".to_string()),
+                                    None => submit(shared, machine, &first, &second, witnessed, reveal),
+                                };
+                                match taken {
                                     Ok(id) => {
                                         submitted += 1;
                                         out.push(Frame::Text(json!({ "type": "submitted", "machine": machine, "id": id }).to_string()));
@@ -507,12 +457,45 @@ fn client(shared: &Arc<Shared>, stream: TcpStream) {
                             _ => out.push(error("submit", "a message is its machine and its streams, in hex")),
                         }
                     }
+                    Some("state") => {
+                        out.push(Frame::Text(json!({ "type": "state", "state": crate::state_json(shared) }).to_string()))
+                    }
                     Some("settle") => match ask(shared) {
                         Ok(_) => wants_root = true,
                         // One is under way, asked for by this page or another: its root is this page's too.
                         Err(message) if message.contains("under way") => wants_root = true,
                         Err(message) => out.push(error("settle", &message)),
                     },
+                    Some("fact") => {
+                        let node = body["node"].as_str().map(unhex).transpose().ok().flatten();
+                        match node {
+                            _ if submitted >= MAX_WAITING => out.push(error("fact", "this page has handed over enough")),
+                            Some(bytes) => match crate::facts::take(shared, &bytes) {
+                                Ok((word, new)) => {
+                                    submitted += 1;
+                                    out.push(Frame::Text(json!({ "type": "fact", "word": hex(&word), "new": new }).to_string()));
+                                }
+                                Err(refused) => out.push(error("fact", refused.text())),
+                            },
+                            None => out.push(error("fact", "a fact is its node's bytes, in hex")),
+                        }
+                    }
+                    Some("path") => {
+                        let word = |name: &str| body[name].as_str().and_then(crate::facts::word_of);
+                        match (word("program"), word("fact")) {
+                            (Some(program), Some(fact)) => match crate::facts::path_of(shared, &program, &fact) {
+                                Ok((root, index, path)) => out.push(Frame::Text(
+                                    json!({
+                                        "type": "path", "program": hex(&program), "fact": hex(&fact), "root": hex(&root),
+                                        "index": index, "path": path.iter().map(|w| hex(w)).collect::<Vec<_>>(),
+                                    })
+                                    .to_string(),
+                                )),
+                                Err(message) => out.push(error("path", &message)),
+                            },
+                            _ => out.push(error("path", "a fact is named by its program and its fact, in hex")),
+                        }
+                    }
                     Some("plan") => match body["id"].as_str().ok_or("a root is named by its id".to_string()).and_then(|id| replan(shared, id)) {
                         Ok(frame) => out.push(Frame::Text(frame.to_string())),
                         Err(message) => out.push(error("plan", &message)),

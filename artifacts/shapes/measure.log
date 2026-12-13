@@ -1,3 +1,60 @@
+=== 2026-12-11, evening: the spend proof inside a browser extension (scratch spikes, not in the tree) ===
+
+Chromium 149, Manifest V3, with the manifest's cross_origin_embedder_policy (require-corp) and
+cross_origin_opener_policy (same-origin):
+  the service worker: no Worker at all, crossOriginIsolated false: it cannot host the prover
+  an offscreen document (chrome.offscreen, reason WORKERS): crossOriginIsolated true; 4 threads 1.89 to 1.93 s a
+  proof, 284 MiB, as in a page
+Firefox 150, loaded as a temporary add-on through web-ext-run, the same two manifest keys:
+  a Manifest V2 persistent background page (Ark's Firefox form) and a Manifest V3 background page: both
+  crossOriginIsolated false, SharedArrayBuffer undefined; the threaded module cannot be instantiated
+  a one-thread build (wasm32-wasip1, its own memory) in the MV2 background page: 7.33 to 8.67 s a proof, 277 MiB
+
+=== 2026-12-11, later: the spend proof in a browser, with threads (patch 0009, make spend-bench) ===
+
+One shielded mint proven by `spendbench` (wasm32-wasip1-threads) in a cross-origin-isolated page: the dispatcher on
+a worker, the pool pre-spawned as workers on one shared memory, a WASI shim of args, env, clocks, randomness and
+output. Headless, i9-13900K, other projects' builds running: the Chromium sweep began at load average 24 and
+ended at 13.5, the Firefox sweep's load was not recorded, and runs under load 20 to 50 read 1.7 to 3.6 s at 8 threads.
+
+  threads   Chromium 149        Firefox 150
+  1         6.07 to 6.10 s      6.43 to 6.57 s
+  4         1.92 to 1.94 s      2.04 to 2.09 s
+  8         1.35 to 1.39 s      1.39 to 1.42 s
+  16        1.08 to 1.10 s      1.02 to 1.05 s
+  quiet rerun through make spend-bench (load average 7, Chromium): 1 thread 5.95 s, 4 threads 1.88 to 2.08 s (one
+  run 2.36 to 2.57 s, workers likely on the E-cores), 8 threads 1.31 to 1.44 s, 16 threads 1.03 s; the scratch
+  harness the goal came from read 1.31 to 1.35 s at 8 threads beside it.
+  (node 22 under the same module: 6.3, 3.4 at 2, 2.0 at 4, 1.4 at 8, 1.1 at 16)
+
+  setup, once a page: 0.41 to 0.55 s, from 3.3 s before the join's size became a constant (guest::JOIN_LOG); the
+  join was compiled twice (a first guess at log 18) only to learn its size. Join and app identities unchanged.
+  shared memory at the end: 277 MiB at 1 thread, 284 at 4, 308 at 16. Each proof verified in the page in 27 to 50 ms.
+
+Tried and not kept, measured in WebAssembly in node, one core:
+  the 64x64 product alone (ns): schoolbook 136.7, patch 0008's form 11.7, Karatsuba of 32-bit combs 12.6, SIMD128
+  two at once by i64x2.extmul 9.7, SIMD128 one across four lanes 11.0, SIMD128 i64x2.mul with swizzle reversal 13.4
+  the whole build with +simd128 (auto-vectorized): 6.44 to 6.53 s against 6.45 s without
+  Karatsuba in the E product (three base products, not four), portable path only: 6.27 to 6.59 s against 6.45 s
+
+aarch64 (+aes,+sha3, the NEON backend): shieldedapp compiles; not run, no device here.
+
+=== 2026-12-11: the zero-knowledge spend proof off the vector kernels (patch 0008, the portable multiply) ===
+
+One shielded transaction proven by its maker (`shielded send`, prove_zk at rate 1/2, about 282 KB), i9-13900K,
+load average 9 to 17 from other work. Steady state; a process's first proof carries a one-time setup.
+
+  build                                                 before 0008      after 0008
+  native, all cores, AVX2 + VPCLMULQDQ kernels          0.12 s           unchanged (never runs the portable product)
+  native, one core, same kernels                        0.38 to 0.42 s   unchanged
+  native, one core, x86-64-v2 + PCLMULQDQ (no vectors)  not measured     0.74 s (all cores 0.19 s)
+  native, one core, target-cpu=x86-64 (portable)        22.2 to 24.4 s   4.78 to 4.82 s
+  wasm32-wasip1 in node 22 (V8), one core               53.7 to 57.2 s   6.35 to 6.39 s (one run 10.5 s under load)
+
+  verification in WebAssembly 33 to 41 ms; the process's resident memory about 490 MiB at its end.
+  V8 profile of the WebAssembly proof before 0008: 30% in __ashlti3 (the schoolbook's 128-bit shifts), about half
+  or more in multiplication. After: the E products (mul_unreduced, mul_base_unreduced) about 48%, NTT butterflies 18%.
+
 === 2026-12-09, 02:45 UTC: the operator's image, and the Makefile's goals ===
 
 Dockerfile.operator (make image): 197 MB, built for x86-64-v3 with +aes,+pclmulqdq,+vpclmulqdq; rust 1.100.1,

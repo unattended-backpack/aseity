@@ -1,0 +1,148 @@
+import { expect, test } from '@playwright/test'
+import { execFileSync } from 'node:child_process'
+import { launchChrome } from '../support/chrome'
+
+// Ark with the pcs hub: `make ark-up` at the root of pcs starts one chain with
+// both, and `make test-ark-hub` runs this. The page the hub's operator serves
+// finds Ark by EIP-6963 and connects; the vault posts a message to a
+// Brainfuck machine through the machine's vault, the relay pays for it, and
+// the operator runs the message as the vault's.
+
+const page = process.env.ARK_HUB_PAGE
+const node = process.env.ARK_LOCAL_RPC ?? 'http://127.0.0.1:18571'
+const PASSWORD = 'correct horse battery staple'
+// The development mnemonic's third account, which `make ark-fund` also sends from.
+const FUNDER = '0x5de4111afa1a4b94908f83103eb1f1706367c2e68ca870fc3fb9a804cdab365a'
+
+type Answer<T> = { ok: true; value: T } | { ok: false; error: string }
+const cast = (...args: string[]) =>
+  execFileSync('cast', args, { encoding: 'utf8', env: { ...process.env, FOUNDRY_DISABLE_NIGHTLY_WARNING: '1' } }).trim()
+
+test.skip(!page, 'ARK_HUB_PAGE names the page of a running `make ark-up`')
+
+test('chrome: the pcs page connects to Ark and the vault posts to a machine', async () => {
+  const state = await (await fetch(page + '/api/state')).json()
+  const bf = state.hub.machines.findIndex((m: { kind: string }) => m.kind === 'brainfuck')
+  expect(bf).toBeGreaterThanOrEqual(0)
+  const vault = state.hub.machines[bf].creator as string
+
+  const bg = await launchChrome()
+  try {
+    await expect.poll(() => bg.run<boolean>('typeof globalThis.arkTest === "object"'), { timeout: 15_000 }).toBe(true)
+    await bg.run('globalThis.arkTest.reset()')
+    await bg.run(`globalThis.arkTest.handle(${JSON.stringify({ type: 'ark:settings', settings: { chainId: 1337, rpcUrl: node, lockMinutes: 30 } })})`)
+    const created = await bg.run<Answer<{ account: string; status: { head: string } }>>(`globalThis.arkTest.create(${JSON.stringify(PASSWORD)})`)
+    if (!created.ok) throw new Error(created.error)
+    const { account, status } = created.value
+    for (const to of [account, status.head]) cast('send', to, '--value', '1ether', '--rpc-url', node, '--private-key', FUNDER)
+
+    // Every approval the page asks for is given.
+    let done = false
+    const answering = (async () => {
+      const seen = new Set<string>()
+      while (!done) {
+        for (const a of await bg.run<{ id: string }[]>('globalThis.arkTest.approvals()')) {
+          if (seen.has(a.id)) continue
+          seen.add(a.id)
+          await bg.run(`globalThis.arkTest.decide(${JSON.stringify(a.id)}, true)`)
+        }
+        await new Promise((r) => setTimeout(r, 300))
+      }
+    })()
+
+    const tab = await bg.context.newPage()
+    await tab.goto(page!)
+    const data = cast('calldata', 'post(bytes,bytes)', '0x' + Buffer.from('+++.').toString('hex'), '0x')
+    const result = await tab.evaluate(async ({ vault, data }) => {
+      const found: { info: { name: string }; provider: { request(a: { method: string; params?: unknown[] }): Promise<unknown> } }[] = []
+      addEventListener('eip6963:announceProvider', (e) => found.push((e as CustomEvent).detail))
+      dispatchEvent(new Event('eip6963:requestProvider'))
+      await new Promise((r) => setTimeout(r, 1000))
+      const ark = found.find((f) => f.info.name === 'Ark')
+      if (!ark) return { error: 'no Ark among ' + found.map((f) => f.info.name).join(', ') }
+      const [from] = (await ark.provider.request({ method: 'eth_requestAccounts' })) as string[]
+      const chain = await ark.provider.request({ method: 'eth_chainId' })
+      const hash = await ark.provider.request({ method: 'eth_sendTransaction', params: [{ from, to: vault, data, value: '0x0' }] })
+      return { from, chain, hash }
+    }, { vault, data })
+    done = true
+    await answering
+    if ('error' in result) throw new Error(result.error)
+    expect(result.chain).toBe('0x539')
+    expect(result.from.toLowerCase()).toBe(account.toLowerCase())
+    // eth_sendTransaction answers with the relay's transaction, once the relay has sent it.
+    const mined = String(result.hash).toLowerCase()
+
+    // The operator ran the message on the machine, from the vault, in the transaction Ark's relay sent: +++. writes
+    // one byte (the machine's tape is kept between messages, so which byte depends on what came before).
+    await expect
+      .poll(async () => {
+        const s = await (await fetch(page + '/api/state')).json()
+        const run = s.hub.timeline.find((m: { machine: number; origin: string; at: { tx: string } }) =>
+          m.machine === bf && m.origin === account.toLowerCase() && m.at.tx === mined)
+        return run ? run.program + ' ' + run.output_len : null
+      }, { timeout: 90_000 })
+      .toBe('0x2b2b2b2e 1')
+  } finally {
+    await bg.close()
+  }
+})
+
+test('chrome: the pcs page\'s own Connect and Post send through Ark', async () => {
+  const state = await (await fetch(page + '/api/state')).json()
+  const bf = state.hub.machines.findIndex((m: { kind: string }) => m.kind === 'brainfuck')
+  expect(bf).toBeGreaterThanOrEqual(0)
+
+  const bg = await launchChrome()
+  try {
+    await expect.poll(() => bg.run<boolean>('typeof globalThis.arkTest === "object"'), { timeout: 15_000 }).toBe(true)
+    await bg.run('globalThis.arkTest.reset()')
+    await bg.run(`globalThis.arkTest.handle(${JSON.stringify({ type: 'ark:settings', settings: { chainId: 1337, rpcUrl: node, lockMinutes: 30 } })})`)
+    const created = await bg.run<Answer<{ account: string; status: { head: string } }>>(`globalThis.arkTest.create(${JSON.stringify(PASSWORD)})`)
+    if (!created.ok) throw new Error(created.error)
+    const { account, status } = created.value
+    for (const to of [account, status.head]) cast('send', to, '--value', '1ether', '--rpc-url', node, '--private-key', FUNDER)
+
+    let done = false
+    const answering = (async () => {
+      const seen = new Set<string>()
+      while (!done) {
+        for (const a of await bg.run<{ id: string }[]>('globalThis.arkTest.approvals()')) {
+          if (seen.has(a.id)) continue
+          seen.add(a.id)
+          await bg.run(`globalThis.arkTest.decide(${JSON.stringify(a.id)}, true)`)
+        }
+        await new Promise((r) => setTimeout(r, 300))
+      }
+    })()
+
+    const tab = await bg.context.newPage()
+    await tab.goto(page + '/#/machine/' + bf)
+    // The page sends from the signer chosen in Embedded wallets: Ark, there.
+    await tab.locator('#embedded .signer', { hasText: 'Ark' }).locator('input').check()
+    // The page uses only an operator the reader names: the one it suggests, as a reader would paste it.
+    const ws = (await (await fetch(page + '/config.json')).json()).ws as string
+    await tab.getByRole('textbox', { name: "The operator's address" }).fill(ws)
+    await tab.getByRole('button', { name: 'Use' }).last().click()
+    const postButton = tab.getByRole('button', { name: 'Post to Machine Inbox' })
+    await expect(postButton).toBeEnabled({ timeout: 30_000 })
+    await tab.locator('#post-first').fill('++.')
+    await postButton.click()
+    const tx = tab.locator('.note.tx .mono')
+    await expect(tx).toHaveText(/^0x[0-9a-f]{64}$/, { timeout: 90_000 })
+    const mined = (await tx.textContent())!.toLowerCase()
+    done = true
+    await answering
+
+    await expect
+      .poll(async () => {
+        const s = await (await fetch(page + '/api/state')).json()
+        const run = s.hub.timeline.find((m: { machine: number; origin: string; at: { tx: string } }) =>
+          m.machine === bf && m.origin === account.toLowerCase() && m.at.tx === mined)
+        return run ? run.program + ' ' + run.output_len : null
+      }, { timeout: 90_000 })
+      .toBe('0x2b2b2e 1')
+  } finally {
+    await bg.close()
+  }
+})

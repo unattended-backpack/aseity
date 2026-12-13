@@ -1,0 +1,311 @@
+// SPDX-License-Identifier: LicenseRef-(SEPPUKU WITH VPL) WITH AGPL-3.0-only
+pragma solidity ^0.8.31;
+
+import { Hub } from "./Hub.sol";
+import { Codec } from "../machine/Codec.sol";
+
+/// A withdrawal reads a configuration the hub never pinned for the machine.
+error NotPinned ();
+
+/// A withdrawal names an exit the configuration's outbox does not hold.
+error NoExit ();
+
+/// An exit was paid before.
+error Paid ();
+
+/// The vault could not send what an exit pays.
+error NotSent ();
+
+/// A post's first byte string is a cancel's, which only `cancel` posts.
+error Reserved ();
+
+/**
+  The configuration of a machine of the standard, opened: its hash is
+  `H(H(app, inbox), H(H(held, escrow), H(outbox, exits)))`.
+
+  @param app The kind's own word.
+  @param inbox The inbox accumulator of the messages consumed.
+  @param held The wei deposited and not paid out.
+  @param outbox The root of the outbox.
+  @param exits How many exits the outbox holds.
+  @param escrow The escrow's word: `H(root, entries)`, of the root of its
+    tree and how many entries it has had.
+*/
+struct Envelope {
+  bytes32 app;
+  bytes32 inbox;
+  uint256 held;
+  bytes32 outbox;
+  uint256 exits;
+  bytes32 escrow;
+}
+
+/**
+  @custom:benediction DEVS BENEDICAT ET PROTEGAT CONTRACTVM MEVM
+  @title MachineVault
+  @author Tim Clancy <tim-clancy.gwei>
+  @custom:terry "Is this too much voodoo for the next ten centuries?"
+
+  A machine of the standard, on L1: the one contract that creates it, posts to
+  it, holds its ether and pays its exits. Any kind runs under it.
+
+  The vault creates its machine in its constructor, so the hub knows the vault
+  as the machine's creator, and the creator alone posts. Anyone posts through
+  the vault (`post`), with ether or without: the message is from the caller,
+  holding the ether sent, and the inbox commits to both. A staged copy of the
+  same bytes carries neither.
+
+  The machine's configuration holds an outbox: a Merkle tree of depth 32 whose
+  leaf `i` is exit `i`, `H(to, value)`. The standard library of the machine's
+  guest appends an exit only out of the wei it holds, so the exits of the
+  machine never come to more than was posted into it. Once a configuration is
+  pinned on the hub (`Hub.pin`), anyone shows an exit under it and the vault
+  pays it once (`withdraw`).
+
+  It holds an escrow too: a tree of the same depth whose leaf `i` is the
+  entry of a private message's commitment, a message posted with an empty
+  first byte string, its ether kept for the reveal that claims it. Its poster
+  takes it back with a cancel (`cancel`), which no operator can keep from
+  the machine.
+
+  @custom:date December 11th, 2026.
+*/
+contract MachineVault {
+
+  /// The depth of the outbox and of the escrow.
+  uint256 public constant DEPTH = 32;
+
+  /// A cancel's first byte string, "pcs/cncl".
+  bytes8 public constant CANCEL = "pcs/cncl";
+
+  /// The hub the machine settles on.
+  Hub public immutable hub;
+
+  /// The machine's index on the hub.
+  uint256 public immutable machine;
+
+  /// The exits paid, by index.
+  mapping (
+    uint256 _index => bool _paid
+  ) public paid;
+
+  /**
+    Exit `index` was paid: `value` wei, owed to `to`, sent to `payee`.
+
+    @param index The exit's index in the outbox.
+    @param to The account the exit names.
+    @param payee The account paid: `to`, or one `to` named.
+    @param value The wei paid.
+  */
+  event Withdrawn (
+    uint256 indexed index,
+    address indexed to,
+    address payee,
+    uint256 value
+  );
+
+  /**
+    Create the machine on `hub`, of kind `kind`, from the envelope of the kind's
+    genesis word with an empty inbox, outbox and purse.
+
+    @param _hub The hub.
+    @param _kind The machine's kind: the id of the program it runs.
+    @param _app The kind's word in the machine's first configuration.
+    @param _name The machine's name.
+  */
+  constructor (
+    Hub _hub,
+    bytes32 _kind,
+    bytes32 _app,
+    string memory _name
+  ) {
+    hub = _hub;
+    machine = _hub.create(_kind, genesis(_app), _name);
+  }
+
+  /**
+    Post a message to the machine, from the caller, holding the ether sent.
+
+    @param _first The message's first byte string.
+    @param _second The message's second byte string.
+
+    @return _ What the inbox commits to of the message.
+  */
+  function post (
+    bytes calldata _first,
+    bytes calldata _second
+  ) external payable returns (bytes32) {
+    if (_first.length == 8 && bytes8(_first) == CANCEL) {
+      revert Reserved();
+    }
+    return hub.post(machine, msg.sender, msg.value, _first, _second);
+  }
+
+  /**
+    Cancel escrow entry `index`: if the caller posted its commitment and no
+    reveal claimed it, its ether is paid back to the caller as an exit, with
+    the ether sent. A cancel of any other entry pays back only that.
+
+    @param _index The entry's index in the escrow.
+
+    @return _ What the inbox commits to of the cancel.
+  */
+  function cancel (
+    uint256 _index
+  ) external payable returns (bytes32) {
+    return hub.post(
+      machine, msg.sender, msg.value, abi.encodePacked(CANCEL),
+      abi.encode(_index)
+    );
+  }
+
+  /**
+    The hash of a configuration.
+
+    @param _e The configuration, opened.
+
+    @return _ `H(H(app, inbox), H(H(held, escrow), H(outbox, exits)))`.
+  */
+  function configuration (
+    Envelope memory _e
+  ) public pure returns (bytes32) {
+    return Codec.hash(
+      Codec.hash(_e.app, _e.inbox),
+      Codec.hash(
+        Codec.hash(bytes32(_e.held), _e.escrow),
+        Codec.hash(_e.outbox, bytes32(_e.exits))
+      )
+    );
+  }
+
+  /**
+    The hash of a machine's first configuration: the kind's word, and nothing
+    consumed, held or owed.
+
+    @param _app The kind's word.
+
+    @return _ The configuration's hash.
+  */
+  function genesis (
+    bytes32 _app
+  ) public pure returns (bytes32) {
+    return configuration(Envelope({
+      app: _app, inbox: 0, held: 0, outbox: empty(), exits: 0,
+      escrow: Codec.hash(empty(), 0)
+    }));
+  }
+
+  /**
+    The root of an outbox of no exit: `z_32`, where `z_0` is the zero word and
+    `z_(k+1) = H(z_k, z_k)`.
+
+    @return _ The root.
+  */
+  function empty () public pure returns (bytes32) {
+    bytes32 _node;
+    for (uint256 k = 0; k < DEPTH; ++k) {
+      _node = Codec.hash(_node, _node);
+    }
+    return _node;
+  }
+
+  /**
+    The leaf of an exit.
+
+    @param _to The account the exit pays, as a word.
+    @param _value The wei it pays.
+
+    @return _ `H(to, value)`.
+  */
+  function exit (
+    bytes32 _to,
+    uint256 _value
+  ) public pure returns (bytes32) {
+    return Codec.hash(_to, bytes32(_value));
+  }
+
+  /**
+    An account as the word an exit names it by.
+
+    @param _account The account.
+
+    @return _ The address in the word's low twenty bytes.
+  */
+  function word (
+    address _account
+  ) public pure returns (bytes32) {
+    return bytes32(uint256(uint160(_account)));
+  }
+
+  /**
+    The root an outbox has if `leaf` is at `index` with siblings `path`, the
+    lowest first. At height `k` the node is the right child if bit `k` of the
+    index is set.
+
+    @param _leaf The leaf.
+    @param _index Its index, below `2^DEPTH`.
+    @param _path Its siblings.
+
+    @return _ The root.
+  */
+  function climb (
+    bytes32 _leaf,
+    uint256 _index,
+    bytes32[DEPTH] calldata _path
+  ) public pure returns (bytes32) {
+    bytes32 _node = _leaf;
+    for (uint256 k = 0; k < DEPTH; ++k) {
+      _node = (_index >> k) & 1 == 1
+        ? Codec.hash(_path[k], _node)
+        : Codec.hash(_node, _path[k]);
+    }
+    return _node;
+  }
+
+  /**
+    Pay exit `index` of a pinned configuration, once. An exit names its account
+    as a word, which the vault reads as the address in its low twenty bytes:
+    the vault sends there, or, when that account calls, to whichever account it
+    names, so an account that cannot take ether is not stranded. A send that
+    fails reverts, and the exit stays unpaid.
+
+    @param _e A configuration of the machine the hub pinned; reverts with
+      `NotPinned` otherwise.
+    @param _index The exit's index; reverts with `NoExit` unless it is below
+      `exits` and the leaf climbs to `outbox`, and with `Paid` if it was paid.
+    @param _to The account the exit names, as a word.
+    @param _value The wei it pays.
+    @param _path The leaf's siblings, the lowest first.
+    @param _payee Where to send when `to` calls; ignored otherwise.
+  */
+  function withdraw (
+    Envelope calldata _e,
+    uint256 _index,
+    bytes32 _to,
+    uint256 _value,
+    bytes32[DEPTH] calldata _path,
+    address _payee
+  ) external {
+    if (!hub.pinned(machine, configuration(_e))) {
+      revert NotPinned();
+    }
+    if (
+      _index >= _e.exits ||
+      _index >> DEPTH != 0 ||
+      climb(exit(_to, _value), _index, _path) != _e.outbox
+    ) {
+      revert NoExit();
+    }
+    if (paid[_index]) {
+      revert Paid();
+    }
+    paid[_index] = true;
+    address _account = address(uint160(uint256(_to)));
+    address _dest = msg.sender == _account ? _payee : _account;
+    (bool _sent, ) = _dest.call{ value: _value }("");
+    if (!_sent) {
+      revert NotSent();
+    }
+    emit Withdrawn(_index, _account, _dest, _value);
+  }
+}

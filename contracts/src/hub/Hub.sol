@@ -28,6 +28,34 @@ struct Step {
 }
 
 /**
+  A fact a settlement states: that the fact program `program` made `fact`
+  (`crates/hub`, `guests/app_fact_main.py`). A fact is about no machine and no
+  history: it holds of its program wherever it is read.
+
+  @param program The fact program's id: the hash of its rows, as a kind is.
+  @param fact The 32 bytes the program made, whose meaning is the program's.
+*/
+struct Fact {
+  bytes32 program;
+  bytes32 fact;
+}
+
+/**
+  One list of a settlement's tree on the way from a part up to the tree's top
+  (`Hub.applyPart`): the list's words, with the part's own places left for the hub
+  to fill.
+
+  @param words The list's words, at most `FANOUT`; what stands at the part's
+    places is overwritten.
+  @param place Where the part's words go: at the lowest list, the first of the
+    part's top words; above it, the one word of the list below.
+*/
+struct Level {
+  bytes32[] words;
+  uint256 place;
+}
+
+/**
   One message of a run (`Hub.stage`).
 
   @param kind `QUEUED` (the next queued message; both streams empty), `WHOLE`
@@ -63,8 +91,27 @@ error BadName ();
 /// No verification of the steps a settlement names has finished.
 error NotVerified ();
 
-/// A settlement lists no step, or more than one root holds.
+/// A settlement lists no step and no fact.
 error StepCount ();
+
+/**
+  A settlement's shape is no tree over its steps and facts: a byte of no kind, a
+  list of more entries than stand ready or of more than `FANOUT`, or anything
+  but one tree left at the end with every step and fact taken.
+*/
+error BadShape ();
+
+/// A fact is checked against a set of facts no settlement stated, or off it.
+error UnknownFacts ();
+
+/**
+  A part is applied under a tree no verification landed, or its levels do not
+  lead from its words to that tree.
+*/
+error NotLanded ();
+
+/// A message is posted to a machine by an account that did not create it.
+error NotCreator ();
 
 /**
   @custom:benediction DEVS BENEDICAT ET PROTEGAT CONTRACTVM MEVM
@@ -78,14 +125,17 @@ error StepCount ();
   A machine's kind is the leanVM program it runs, known here by its id alone:
   the hash of its instruction rows (`crates/hub`, `app`). Anyone creates a
   machine: a kind, the hash of the configuration the machine starts from, and a
-  name for people to know it by, which only the `Created` log keeps. Anyone
-  posts a message to a machine: two byte strings, whose meaning is its kind's,
-  as calldata. The machine's inbox hashes each as the bytes they are
-  (`Codec.flat`) and chains the hash of the two digests into its accumulator:
-  the order of posting is the order the machine consumes its messages in.
+  name for people to know it by, which only the `Created` log keeps. Its
+  creator alone posts a message to it: two byte strings, whose meaning is its
+  kind's, as calldata, with the L1 account it is from and the wei the creator
+  holds for it. A machine of the standard is created by its vault
+  (`MachineVault`), which anyone calls, with ether or without. The machine's
+  inbox hashes each stream as the bytes they are (`Codec.flat`) and chains a
+  commitment to the message into its accumulator: the order of posting is the
+  order the machine consumes its messages in.
 
-  Messages reach a machine two ways. Anyone posts one to its queue, on L1; anyone
-  stages a run of messages for it (`stage`): queued ones in the queue's order,
+  Messages reach a machine two ways. Its creator posts one to its queue, on L1;
+  anyone stages a run of messages for it (`stage`): queued ones in the queue's order,
   and others carried whole or witnessed, whose bytes the run's log keeps. A
   settlement consumes a run that starts where the machine's last one ended. A
   run that holds anything but queued messages settles only while no message has
@@ -94,12 +144,33 @@ error StepCount ();
 
   Anyone settles: one root of the hub's proof tree, verified by `verifier`
   against the one program this contract was deployed for, which is the tree's
-  join and is no machine's kind. The root states a step for each of up to
-  `MAX_STEPS` machines. Beneath it, each kind's proofs were verified by the
-  join, which read the kind's rows, hashed them to the id a machine names, and
-  answered for them itself. So this contract verifies one proof of one program
-  whatever the kinds are and however many there are, and never learns a kind's
-  bytecode.
+  join and is no machine's kind. The root states a tree of words: a step for
+  each of any number of machines, and any number of facts, in lists of up to
+  `FANOUT` nested to any depth. Beneath it, each kind's proofs were verified
+  by the join, which read the kind's rows, hashed them to the id a machine
+  names, and answered for them itself. So this contract verifies one proof of
+  one program whatever the kinds are and however many there are, and never
+  learns a kind's bytecode.
+
+  A tree that fits one transaction settles by one call (`settleTree`). A wider
+  one lands first: its verification is checked against the tree's top word
+  alone, which is kept (`land`). Its steps and facts then apply in parts, each
+  any run of neighbouring subtrees with the words that lead from it to the top
+  (`applyPart`), in as many transactions as they take. Each step applies or is
+  skipped on its own, as in one call, so a tree applied in part is a tree some
+  of whose steps were skipped: a part applied twice skips every step the second
+  time, and a part never sent leaves its machines for a later root. The width
+  of a settlement is bounded by nothing here.
+
+  A fact is what a fact program's proof made, stated by the join of any number
+  of such proofs, in any order and under any root: facts do not depend on one
+  another, so whoever bundles them bundles them as they come, and two bundles
+  made apart are settled together as they are. A settlement keeps its facts as
+  the root of a Merkle tree (`factSets`) and logs each (`Stated`). Any contract,
+  a machine or not, checks a fact against it (`isFact`), or has it recorded once
+  for good (`record`, `holds`). A fact says only that its program made it: what
+  it authorizes, and that it is used once, is for the program and the contract
+  that reads it to bind (`FactVault` shows how).
 
   Nothing here has an owner, and nothing depends on who calls. A machine's
   statement is built from this contract's own values: the chain, this address,
@@ -149,17 +220,20 @@ contract Hub {
   }
 
   /**
-    Machine `machine` was created, of kind `kind`, from the configuration of
-    hash `genesis`. The name is kept here and nowhere else.
+    Machine `machine` was created, of kind `kind`, by `creator`, from the
+    configuration of hash `genesis`. The name is kept here and nowhere else.
+    The creator alone posts to the machine: on the standard, its vault.
 
     @param machine The machine's index.
     @param kind The machine's kind: the id of the program it runs.
+    @param creator The contract or account that created it.
     @param genesis The hash of the configuration the machine starts from.
     @param name The machine's name, for people to know it by.
   */
   event Created (
     uint256 indexed machine,
     bytes32 indexed kind,
+    address indexed creator,
     bytes32 genesis,
     string name
   );
@@ -172,6 +246,8 @@ contract Hub {
     @param machine The machine's index.
     @param index The message's position in the machine's queue, from zero.
     @param commitment What the inbox commits to of the message.
+    @param origin The L1 account the creator posted the message for.
+    @param value The wei the creator holds for the message.
     @param first The message's first byte string, as posted.
     @param second The message's second byte string, as posted.
   */
@@ -179,6 +255,8 @@ contract Hub {
     uint256 indexed machine,
     uint256 index,
     bytes32 commitment,
+    address origin,
+    uint256 value,
     bytes first,
     bytes second
   );
@@ -239,6 +317,54 @@ contract Hub {
   );
 
   /**
+    A settlement stated that program `program` made `fact`: entry `index` of the
+    set of facts of Merkle root `root`.
+
+    @param program The fact program's id.
+    @param fact The fact.
+    @param root The set's root, which `isFact` checks against.
+    @param index The fact's place in the set.
+  */
+  event Stated (
+    bytes32 indexed program,
+    bytes32 fact,
+    bytes32 indexed root,
+    uint256 index
+  );
+
+  /**
+    A verification of a tree of top word `top` was checked: its parts may apply
+    (`applyPart`).
+
+    @param top The tree's top word (`tree`).
+  */
+  event Landed (
+    bytes32 indexed top
+  );
+
+  /**
+    The configuration `configuration` of `machine` was pinned (`pin`).
+
+    @param machine The machine's index.
+    @param configuration The configuration's hash.
+  */
+  event Pinned (
+    uint256 indexed machine,
+    bytes32 configuration
+  );
+
+  /**
+    That program `program` made `fact` was recorded for good (`record`).
+
+    @param program The fact program's id.
+    @param fact The fact.
+  */
+  event Recorded (
+    bytes32 indexed program,
+    bytes32 fact
+  );
+
+  /**
     A verified step of `machine` did not apply, for `reason`: 1, the machine
     stands elsewhere than `before`; 2, its run was never staged from where the
     machine's last one ended; 3, it holds messages that were not queued while a
@@ -255,10 +381,22 @@ contract Hub {
   );
 
   /**
-    The steps one root states, at most: the children one bundle of the proof
-    tree takes.
+    The words one list of a settlement's tree holds, at most: the children one
+    bundle of the proof tree takes.
   */
-  uint256 public constant MAX_STEPS = 16;
+  uint256 public constant FANOUT = 16;
+
+  /// A byte of a settlement's shape: the next step's word.
+  uint8 public constant SHAPE_STEP = 0;
+
+  /// A byte of a settlement's shape: the next fact's word.
+  uint8 public constant SHAPE_FACT = 1;
+
+  /**
+    A byte of a settlement's shape at least this is a list of the last
+    `byte - SHAPE_LIST + 1` words made, which it replaces with the list's word.
+  */
+  uint8 public constant SHAPE_LIST = 2;
 
   /// The bytes a machine's name holds, at most.
   uint256 public constant MAX_NAME = 64;
@@ -273,6 +411,7 @@ contract Hub {
   uint8 public constant QUEUED = 0;
   uint8 public constant WHOLE = 1;
   uint8 public constant WITNESSED = 2;
+  uint8 public constant REVEAL = 3;
 
   /**
     The tags that end the hash of one machine's word and of a root's list of
@@ -286,6 +425,9 @@ contract Hub {
     it (see `TAG_ONE`).
   */
   bytes8 private constant TAG_LIST = "hub/list";
+
+  /// The tag that ends the hash of a fact's word (see `TAG_ONE`).
+  bytes16 private constant TAG_FACT = "hub/fact";
 
   /// The verifier whose finished verifications settle roots here.
   Verifier public immutable verifier;
@@ -327,6 +469,39 @@ contract Hub {
   mapping (
     bytes32 _key => bool _staged
   ) public staged;
+
+  /**
+    Every set of facts a settlement stated: the Merkle root of their words
+    (`factRoot`), to how many there are.
+  */
+  mapping (
+    bytes32 _root => uint256 _count
+  ) public factSets;
+
+  /// The facts recorded for good (`record`), by word (`factWord`).
+  mapping (
+    bytes32 _word => bool _held
+  ) public recorded;
+
+  /// The trees whose verification landed (`land`), by top word.
+  mapping (
+    bytes32 _top => bool _landed
+  ) public landed;
+
+  /// Every machine's creator, by index: the one account that posts to it.
+  mapping (
+    uint256 _machine => address _creator
+  ) public creators;
+
+  /**
+    The configurations pinned (`pin`): a machine stood at each when it was
+    pinned.
+  */
+  mapping (
+    uint256 _machine => mapping (
+      bytes32 _configuration => bool _pinned
+    )
+  ) public pinned;
 
   /**
     Binds the hub to `verifier_` and the join, and computes `programId` and
@@ -373,6 +548,7 @@ contract Hub {
       revert BadName();
     }
     uint256 _machine = machines.length;
+    creators[_machine] = msg.sender;
     machines.push(Machine({
         kind: _kind,
         configuration: _genesis,
@@ -381,7 +557,7 @@ contract Hub {
         taken: 0
       })
     );
-    emit Created(_machine, _kind, _genesis, _name);
+    emit Created(_machine, _kind, msg.sender, _genesis, _name);
     return _machine;
   }
 
@@ -395,11 +571,20 @@ contract Hub {
   }
 
   /**
-    Post a message to `machine`: two byte strings, each at most
-    `Codec.MAX_BYTES` long.
+    Post a message to `machine` for `origin`, holding `value` wei for it: two
+    byte strings, each at most `Codec.MAX_BYTES` long. Only the machine's
+    creator posts, which for a machine of the standard is its vault
+    (`MachineVault`): the hub believes the origin and the value the creator
+    gives, and holds no ether itself. The inbox commits to
+
+      H(H(flat(first), flat(second)), H(origin, value))
+
+    which no staged entry can be (see `stage`).
 
     @param _machine The machine's index; reverts with `UnknownMachine` unless it
-      was created.
+      was created, and with `NotCreator` unless the caller created it.
+    @param _origin The L1 account the message is from.
+    @param _value The wei held for the message.
     @param _first The message's first byte string.
     @param _second The message's second byte string.
 
@@ -407,19 +592,72 @@ contract Hub {
   */
   function post (
     uint256 _machine,
+    address _origin,
+    uint256 _value,
     bytes calldata _first,
     bytes calldata _second
   ) public returns (bytes32) {
     if (_machine >= machines.length) {
       revert UnknownMachine();
     }
+    if (msg.sender != creators[_machine]) {
+      revert NotCreator();
+    }
     Machine storage m = machines[_machine];
-    bytes32 _commitment = Codec.hash(Codec.flat(_first), Codec.flat(_second));
+    bytes32 _commitment = queued(_origin, _value, _first, _second);
     uint256 _index = m.messages++;
     queue[_machine][_index] =
       Queued({ commitment: _commitment, time: uint64(block.timestamp) });
-    emit Posted(_machine, _index, _commitment, _first, _second);
+    emit Posted(
+      _machine, _index, _commitment, _origin, _value, _first, _second
+    );
     return _commitment;
+  }
+
+  /**
+    What the inbox commits to of a queued message.
+
+    @param _origin The L1 account the message is from.
+    @param _value The wei held for it.
+    @param _first The message's first byte string.
+    @param _second The message's second byte string.
+
+    @return _ `H(H(flat(first), flat(second)), H(origin, value))`.
+  */
+  function queued (
+    address _origin,
+    uint256 _value,
+    bytes calldata _first,
+    bytes calldata _second
+  ) public pure returns (bytes32) {
+    return Codec.hash(
+      Codec.hash(Codec.flat(_first), Codec.flat(_second)),
+      Codec.hash(bytes32(uint256(uint160(_origin))), bytes32(_value))
+    );
+  }
+
+  /**
+    Pin `machine`'s current configuration, so that what is read from it (an
+    exit, a fact about the machine) can be checked after the machine moves on.
+    Anyone pins.
+
+    @param _machine The machine's index; reverts with `UnknownMachine` unless it
+      was created.
+
+    @return _ The configuration pinned.
+  */
+  function pin (
+    uint256 _machine
+  ) external returns (bytes32) {
+    if (_machine >= machines.length) {
+      revert UnknownMachine();
+    }
+    bytes32 _configuration = machines[_machine].configuration;
+    if (!pinned[_machine][_configuration]) {
+      pinned[_machine][_configuration] = true;
+      emit Pinned(_machine, _configuration);
+    }
+    return _configuration;
   }
 
   /**
@@ -466,7 +704,17 @@ contract Hub {
       with `UnknownRun` unless the run so far was recorded.
     @param _entries The messages, in order; reverts with `EmptyQueue` on a
       queued one beyond the queue, `BadEntry` on an entry of no kind or with
-      bytes its kind has none of, and `TooLong` on a stream too long.
+      bytes its kind has none of, and `TooLong` on a stream too long. A whole
+      entry commits to `H(flat(first), flat(second))` and a witnessed one to
+      `H(flat(first), WITNESSED)`. A reveal opens the commitment `c` of a
+      private message posted through the vault and claims the escrow's entry
+      `n` its wei waits in: its first stream is public and its second is `c`
+      then `n` as a uint256 (64 bytes), and it commits to `H(flat(first),
+      H(H(c, REVEALED), n))`. Only a leaf whose escrow holds entry `n` open
+      under `c` takes it. None is ever a queued message's commitment
+      (`post`): its left half hashes 64 bytes where `flat` hashes at least
+      304, and its right half is no tag. So a whole copy of a queued
+      message's bytes is a message of no origin and no value.
 
     @return _reached The accumulator the run reaches.
     @return _reachedQueue The queue position it reaches.
@@ -518,6 +766,18 @@ contract Hub {
         }
         _commitment = Codec.hash(Codec.flat(_entry.first), Codec.WITNESSED);
         _batched = true;
+      } else if (_entry.kind == REVEAL) {
+        if (_entry.second.length != 64) {
+          revert BadEntry();
+        }
+        _commitment = Codec.hash(
+          Codec.flat(_entry.first),
+          Codec.hash(
+            Codec.hash(bytes32(_entry.second[0:32]), Codec.REVEALED),
+            bytes32(_entry.second[32:64])
+          )
+        );
+        _batched = true;
       } else {
         revert BadEntry();
       }
@@ -562,11 +822,11 @@ contract Hub {
   }
 
   /**
-    The word of a root over `words`, in order: the words, zeros up to
-    `MAX_STEPS` of them, the tag, and the count as the field element `g^n`,
-    which is the word with bit `n` set, low byte first.
+    The word of a list of `words`, in order: the words, zeros up to `FANOUT` of
+    them, the tag, and the count as the field element `g^n`, which is the word
+    with bit `n` set, low byte first.
 
-    @param _words The words, at most `MAX_STEPS` of them.
+    @param _words The words, at most `FANOUT` of them.
 
     @return _ The list's word.
   */
@@ -576,7 +836,7 @@ contract Hub {
     uint256 n = _words.length;
     uint256 _tail =
       (uint256(uint64(TAG_LIST)) << 192) | (F.swap64(1 << n) << 128);
-    bytes memory _buffer = new bytes(32 * MAX_STEPS + 32);
+    bytes memory _buffer = new bytes(32 * FANOUT + 32);
     bytes32 _outOutput;
     assembly ("memory-safe") {
       for {
@@ -589,54 +849,222 @@ contract Hub {
           mload(add(_words, add(32, shl(5, k))))
         )
       }
-      mstore(add(_buffer, add(32, shl(5, MAX_STEPS))), _tail)
-      _outOutput := keccak256(add(_buffer, 32), add(shl(5, MAX_STEPS), 16))
+      mstore(add(_buffer, add(32, shl(5, FANOUT))), _tail)
+      _outOutput := keccak256(add(_buffer, 32), add(shl(5, FANOUT), 16))
     }
     return _outOutput;
   }
 
   /**
-    The public input of a root that proves `steps`, in order, each from the
-    configuration it states, and that defers `claim` on the join's bytecode. It
-    reads nothing a settlement changes, so a step that does not apply changes
-    nothing that was verified.
+    The word of the fact that program `program` made `fact`: its id, the fact,
+    a tag, as a fact node publishes it.
 
-    @param _steps The steps, from 1 to `MAX_STEPS` of them; reverts with
-      `StepCount` or `UnknownMachine` on a bad count or an uncreated machine.
+    @param _program The fact program's id.
+    @param _fact The fact.
+
+    @return _ Keccak-256 of `program`, `fact` and `TAG_FACT`, packed.
+  */
+  function factWord (
+    bytes32 _program,
+    bytes32 _fact
+  ) public pure returns (bytes32) {
+    return keccak256(abi.encodePacked(_program, _fact, TAG_FACT));
+  }
+
+  /**
+    The word of `step`, from this contract's own values: the kind and domain of
+    the machine it names, and the span it states.
+
+    @param _step The step; reverts with `UnknownMachine` on an uncreated machine.
+
+    @return _ The step's word.
+  */
+  function stepWord (
+    Step calldata _step
+  ) external view returns (bytes32) {
+    return _stepWord(_step);
+  }
+
+  /**
+    `stepWord`, over memory.
+
+    @param _step The step.
+
+    @return _ The step's word.
+  */
+  function _stepWord (
+    Step memory _step
+  ) private view returns (bytes32) {
+    if (_step.machine >= machines.length) {
+      revert UnknownMachine();
+    }
+    return word(
+      machines[_step.machine].kind,
+      Codec.statement(
+        domain(_step.machine), _step.before, _step.afterwards, _step.consumed
+      )
+    );
+  }
+
+  /**
+    The word of the tree `shape` builds over `steps` and `facts`. The shape is
+    read a byte at a time, as a stack machine: `SHAPE_STEP` pushes the next
+    step's word, `SHAPE_FACT` the next fact's, and a byte `b` of at least
+    `SHAPE_LIST` pops the last `b - SHAPE_LIST + 1` words and pushes their list's
+    word. It must take every step and every fact, in their order, and leave one
+    word: the tree's.
+
+    @param _steps The steps.
+    @param _facts The facts.
+    @param _shape The shape; reverts with `BadShape` if it is none.
+
+    @return _ The tree's word.
+  */
+  function tree (
+    Step[] calldata _steps,
+    Fact[] calldata _facts,
+    bytes calldata _shape
+  ) external view returns (bytes32) {
+    return _tree(_steps, _facts, _shape);
+  }
+
+  /**
+    `tree`, over memory.
+
+    @param _steps The steps.
+    @param _facts The facts.
+    @param _shape The shape.
+
+    @return _ The tree's word.
+  */
+  function _tree (
+    Step[] memory _steps,
+    Fact[] memory _facts,
+    bytes memory _shape
+  ) private view returns (bytes32) {
+    bytes32[] memory _words = _forest(_steps, _facts, _shape);
+    if (_words.length != 1) {
+      revert BadShape();
+    }
+    return _words[0];
+  }
+
+  /**
+    The words `shape` leaves over `steps` and `facts`, read as `tree` reads it
+    but leaving any number of trees side by side: a part's (`applyPart`).
+
+    @param _steps The steps.
+    @param _facts The facts.
+    @param _shape The shape; reverts with `BadShape` unless it takes every step
+      and every fact and leaves at least one word.
+
+    @return _ The words left, in order.
+  */
+  function _forest (
+    Step[] memory _steps,
+    Fact[] memory _facts,
+    bytes memory _shape
+  ) private view returns (bytes32[] memory) {
+    if (_steps.length + _facts.length == 0) {
+      revert StepCount();
+    }
+    bytes32[] memory _stack = new bytes32[](_shape.length);
+    uint256 _top;
+    uint256 _step;
+    uint256 _fact;
+    for (uint256 i = 0; i < _shape.length; ++i) {
+      uint8 _b = uint8(_shape[i]);
+      if (_b == SHAPE_STEP) {
+        if (_step == _steps.length) {
+          revert BadShape();
+        }
+        _stack[_top++] = _stepWord(_steps[_step++]);
+      } else if (_b == SHAPE_FACT) {
+        if (_fact == _facts.length) {
+          revert BadShape();
+        }
+        _stack[_top++] = factWord(_facts[_fact].program, _facts[_fact].fact);
+        ++_fact;
+      } else {
+        uint256 n = uint256(_b) - SHAPE_LIST + 1;
+        if (n > FANOUT || n > _top) {
+          revert BadShape();
+        }
+        bytes32[] memory _words = new bytes32[](n);
+        for (uint256 k = 0; k < n; ++k) {
+          _words[k] = _stack[_top - n + k];
+        }
+        _top -= n;
+        _stack[_top++] = list(_words);
+      }
+    }
+    if (_top == 0 || _step != _steps.length || _fact != _facts.length) {
+      revert BadShape();
+    }
+    assembly ("memory-safe") {
+      mstore(_stack, _top)
+    }
+    return _stack;
+  }
+
+  /**
+    The public input of a root that proves the tree `shape` builds over `steps`
+    and `facts`, each step from the configuration it states, and that defers
+    `claim` on the join's bytecode. The root is a bundle of one node, the tree:
+    one shape of proof however wide the tree. It reads nothing a settlement
+    changes, so a step that does not apply changes nothing that was verified.
+
+    @param _steps The steps.
+    @param _facts The facts.
+    @param _shape The tree's shape (`tree`).
     @param _claim The claim the root defers to the program opening.
 
     @return _ The public input a verification of the root must have run on.
   */
-  function publicInput (
+  function publicInputTree (
     Step[] calldata _steps,
+    Fact[] calldata _facts,
+    bytes calldata _shape,
     uint256[] calldata _claim
-  ) public view returns (bytes32) {
-    uint256 n = _steps.length;
-    if (n == 0 || n > MAX_STEPS) {
-      revert StepCount();
-    }
-    bytes32[] memory _words = new bytes32[](n);
-    for (uint256 i = 0; i < n; ++i) {
-      Step calldata _step = _steps[i];
-      if (_step.machine >= machines.length) {
-        revert UnknownMachine();
-      }
-      _words[i] = word(
-        machines[_step.machine].kind,
-        Codec.statement(
-          domain(_step.machine), _step.before, _step.afterwards,
-          _step.consumed
-        )
-      );
-    }
+  ) external view returns (bytes32) {
+    return _publicInput(_steps, _facts, _shape, _claim);
+  }
 
-    /*
-      The root is a bundle of one node, the bundle of the steps: one shape of
-      proof however many steps.
-    */
-    bytes32[] memory _bundle = new bytes32[](1);
-    _bundle[0] = list(_words);
-    return Codec.publicInput(iv, list(_bundle), _claim);
+  /**
+    `publicInputTree`, over memory.
+
+    @param _steps The steps.
+    @param _facts The facts.
+    @param _shape The shape.
+    @param _claim The claim.
+
+    @return _ The public input.
+  */
+  function _publicInput (
+    Step[] memory _steps,
+    Fact[] memory _facts,
+    bytes memory _shape,
+    uint256[] memory _claim
+  ) private view returns (bytes32) {
+    return _publicInputOf(_tree(_steps, _facts, _shape), _claim);
+  }
+
+  /**
+    The public input of a root over the tree of top word `top`: the root is a
+    bundle of that one word.
+
+    @param _top The tree's top word.
+    @param _claim The claim the root defers to the program opening.
+
+    @return _ The public input.
+  */
+  function _publicInputOf (
+    bytes32 _top,
+    uint256[] memory _claim
+  ) private view returns (bytes32) {
+    bytes32[] memory _root = new bytes32[](1);
+    _root[0] = _top;
+    return Codec.publicInput(iv, list(_root), _claim);
   }
 
   /**
@@ -648,7 +1076,20 @@ contract Hub {
   */
   function hindrance (
     Step calldata _step
-  ) public view returns (uint256) {
+  ) external view returns (uint256) {
+    return _hindrance(_step);
+  }
+
+  /**
+    `hindrance`, over memory.
+
+    @param _step The step.
+
+    @return _ 0, or the `reason` of `Skipped`.
+  */
+  function _hindrance (
+    Step memory _step
+  ) private view returns (uint256) {
     Machine storage m = machines[_step.machine];
     if (m.configuration != _step.before) {
       return 1;
@@ -677,37 +1118,151 @@ contract Hub {
   }
 
   /**
-    Settle `steps`: move each machine by each step that applies (`hindrance`),
-    and skip the rest. `claim` is the claim the root defers to the program
-    opening, and `link` the chunks its verification was sent in
-    (`Verifier.openCommitted`). The public input is built here, from the steps
-    and this contract's own values, so a verification of anything else is not
-    found. Each step was proven from its own configuration over its own run, so
-    one that applies is sound whatever became of the others.
+    Settle the tree `shape` builds over `steps` and `facts`: move each machine
+    by each step that applies (`hindrance`), skip the rest, and keep the facts.
+    `claim` is the claim the root defers to the program opening, and `link` the
+    chunks its verification was sent in (`Verifier.openCommitted`). The public
+    input is built here, from the steps, the facts and this contract's own
+    values, so a verification of anything else is not found. Each step was
+    proven from its own configuration over its own run, so one that applies is
+    sound whatever became of the others; a fact holds whatever became of any
+    step. A tree too wide for one transaction lands (`land`) and applies in
+    parts (`applyPart`).
 
-    @param _steps The steps, as `publicInput` takes them.
+    @param _steps The steps, as `publicInputTree` takes them.
+    @param _facts The facts.
+    @param _shape The tree's shape.
     @param _claim The claim the root defers to the program opening.
     @param _link The chunks the verification was sent in; reverts with
-      `NotVerified` unless a verification of these steps under them has
-      finished, and with `NothingSettled` if no step applies.
+      `NotVerified` unless a verification of this tree under them has
+      finished, and with `NothingSettled` if no step applies and there is no
+      fact.
   */
-  function settle (
+  function settleTree (
     Step[] calldata _steps,
+    Fact[] calldata _facts,
+    bytes calldata _shape,
     uint256[] calldata _claim,
     bytes32 _link
   ) external {
-    bytes32 _input = publicInput(_steps, _claim);
+    _verified(_tree(_steps, _facts, _shape), _claim, _link);
+    _apply(_steps, _facts);
+  }
+
+  /**
+    Revert with `NotVerified` unless a verification of the root over the tree
+    of top word `top` has finished under `link`.
+
+    @param _top The tree's top word.
+    @param _claim The claim the root defers to the program opening.
+    @param _link The chunks the verification was sent in.
+  */
+  function _verified (
+    bytes32 _top,
+    uint256[] memory _claim,
+    bytes32 _link
+  ) private view {
     if (
       !verifier.verifiedCommitted(
-        programId, _input, keccak256(abi.encode(_claim)), _link
+        programId, _publicInputOf(_top, _claim), keccak256(abi.encode(_claim)),
+        _link
       )
     ) {
       revert NotVerified();
     }
-    bool _any;
+  }
+
+  /**
+    Land the root over the tree of top word `top`: check its verification and
+    keep the word, so that the tree's parts apply (`applyPart`). Nothing moves. A
+    tree landed twice is landed.
+
+    @param _top The tree's top word (`tree`).
+    @param _claim The claim the root defers to the program opening.
+    @param _link The chunks the verification was sent in; reverts with
+      `NotVerified` unless a verification of the root under them has finished.
+  */
+  function land (
+    bytes32 _top,
+    uint256[] calldata _claim,
+    bytes32 _link
+  ) external {
+    _verified(_top, _claim, _link);
+    landed[_top] = true;
+    emit Landed(_top);
+  }
+
+  /**
+    Apply a part of the landed tree of top word `top`: the words `shape` leaves
+    over `steps` and `facts`, side by side, stand at `levels[0].place` onward in
+    the lowest list of `levels`, whose word stands at the next level's place,
+    and so on up to `top`. With no level, the part is the whole tree. Each step
+    applies or is skipped as `settleTree` does it, and the part's facts are kept
+    as one set (`factSets`).
+
+    @param _top The tree's top word; reverts with `NotLanded` unless it landed
+      and the levels lead to it.
+    @param _steps The part's steps, in the tree's order.
+    @param _facts The part's facts, in the tree's order.
+    @param _shape The part's shape (`tree`), which may leave several words.
+    @param _levels The lists from the part up to the top, the lowest first;
+      reverts with `BadShape` on a list of more than `FANOUT` words or a place
+      the part's words do not fit at. Reverts with `NothingSettled` if no step
+      applies and there is no fact.
+  */
+  function applyPart (
+    bytes32 _top,
+    Step[] calldata _steps,
+    Fact[] calldata _facts,
+    bytes calldata _shape,
+    Level[] calldata _levels
+  ) external {
+    bytes32[] memory _words = _forest(_steps, _facts, _shape);
+    bytes32 _at;
+    if (_levels.length == 0) {
+      if (_words.length != 1) {
+        revert BadShape();
+      }
+      _at = _words[0];
+    }
+    for (uint256 l = 0; l < _levels.length; ++l) {
+      bytes32[] memory _list = _levels[l].words;
+      uint256 _place = _levels[l].place;
+      uint256 _own = l == 0 ? _words.length : 1;
+      if (_list.length > FANOUT || _place + _own > _list.length) {
+        revert BadShape();
+      }
+      if (l == 0) {
+        for (uint256 k = 0; k < _own; ++k) {
+          _list[_place + k] = _words[k];
+        }
+      } else {
+        _list[_place] = _at;
+      }
+      _at = list(_list);
+    }
+    if (_at != _top || !landed[_top]) {
+      revert NotLanded();
+    }
+    _apply(_steps, _facts);
+  }
+
+  /**
+    Move each machine by each of `steps` that applies (`hindrance`), skip the
+    rest, and keep `facts` as one set. Their verification was checked.
+
+    @param _steps The steps.
+    @param _facts The facts; reverts with `NothingSettled` if no step applies
+      and there is none.
+  */
+  function _apply (
+    Step[] memory _steps,
+    Fact[] memory _facts
+  ) private {
+    bool _any = _facts.length > 0;
     for (uint256 i = 0; i < _steps.length; ++i) {
-      Step calldata _step = _steps[i];
-      uint256 _reason = hindrance(_step);
+      Step memory _step = _steps[i];
+      uint256 _reason = _hindrance(_step);
       if (_reason != 0) {
         emit Skipped(_step.machine, _step.before, _reason);
         continue;
@@ -725,5 +1280,123 @@ contract Hub {
     if (!_any) {
       revert NothingSettled();
     }
+    if (_facts.length > 0) {
+      bytes32[] memory _words = new bytes32[](_facts.length);
+      for (uint256 i = 0; i < _facts.length; ++i) {
+        _words[i] = factWord(_facts[i].program, _facts[i].fact);
+      }
+      bytes32 _root = factRoot(_words);
+      factSets[_root] = _facts.length;
+      for (uint256 i = 0; i < _facts.length; ++i) {
+        emit Stated(_facts[i].program, _facts[i].fact, _root, i);
+      }
+    }
+  }
+
+  /**
+    The Merkle root of `words`: the words, zeros up to the next power of two,
+    each pair hashed together a level at a time. One word is its own root.
+
+    @param _words The words, at least one.
+
+    @return _ The root.
+  */
+  function factRoot (
+    bytes32[] memory _words
+  ) public pure returns (bytes32) {
+    uint256 _size = 1;
+    while (_size < _words.length) {
+      _size <<= 1;
+    }
+    bytes32[] memory _layer = new bytes32[](_size);
+    for (uint256 k = 0; k < _words.length; ++k) {
+      _layer[k] = _words[k];
+    }
+    while (_size > 1) {
+      _size >>= 1;
+      for (uint256 k = 0; k < _size; ++k) {
+        _layer[k] = keccak256(abi.encodePacked(_layer[2 * k], _layer[2 * k + 1]));
+      }
+    }
+    return _layer[0];
+  }
+
+  /**
+    Whether a settlement stated that program `program` made `fact`, as entry
+    `index` of the set of facts of root `root`, by the Merkle path `path` (the
+    siblings from the leaf up). For any contract: it reads no machine.
+
+    @param _program The fact program's id.
+    @param _fact The fact.
+    @param _root The set's root, as `Stated` logged it.
+    @param _index The fact's place in the set.
+    @param _path The siblings, as many as the set's tree is deep.
+
+    @return _ Whether the fact was stated there.
+  */
+  function isFact (
+    bytes32 _program,
+    bytes32 _fact,
+    bytes32 _root,
+    uint256 _index,
+    bytes32[] calldata _path
+  ) public view returns (bool) {
+    uint256 n = factSets[_root];
+    if (n == 0 || _index >= n) {
+      return false;
+    }
+    uint256 _depth = 0;
+    while ((uint256(1) << _depth) < n) {
+      ++_depth;
+    }
+    if (_path.length != _depth) {
+      return false;
+    }
+    bytes32 _at = factWord(_program, _fact);
+    for (uint256 k = 0; k < _depth; ++k) {
+      _at = (_index >> k) & 1 == 0
+        ? keccak256(abi.encodePacked(_at, _path[k]))
+        : keccak256(abi.encodePacked(_path[k], _at));
+    }
+    return _at == _root;
+  }
+
+  /**
+    Record for good that program `program` made `fact`, as `isFact` finds it, so
+    that `holds` answers without a path from then on. Anyone records.
+
+    @param _program The fact program's id.
+    @param _fact The fact.
+    @param _root The set's root.
+    @param _index The fact's place in the set.
+    @param _path The siblings; reverts with `UnknownFacts` unless `isFact`.
+  */
+  function record (
+    bytes32 _program,
+    bytes32 _fact,
+    bytes32 _root,
+    uint256 _index,
+    bytes32[] calldata _path
+  ) external {
+    if (!isFact(_program, _fact, _root, _index, _path)) {
+      revert UnknownFacts();
+    }
+    recorded[factWord(_program, _fact)] = true;
+    emit Recorded(_program, _fact);
+  }
+
+  /**
+    Whether that program `program` made `fact` was recorded (`record`).
+
+    @param _program The fact program's id.
+    @param _fact The fact.
+
+    @return _ Whether it was.
+  */
+  function holds (
+    bytes32 _program,
+    bytes32 _fact
+  ) external view returns (bool) {
+    return recorded[factWord(_program, _fact)];
   }
 }

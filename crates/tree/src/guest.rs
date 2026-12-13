@@ -54,7 +54,7 @@ fn first_function(source: &str) -> usize {
 pub(super) fn source() -> String {
     let leaf = LEAF.get().copied().expect("call `tree::use_leaf` before the first proof");
     let verifier_end = UPSTREAM
-        .find("\n# =============================== WOTS+C, both schemes")
+        .find("\n# ============================ a raw signature's claim cells")
         .expect("upstream's guest still marks where its signature schemes start");
     let batch = UPSTREAM
         .find("\ndef aggregate_claims(")

@@ -3,10 +3,14 @@
 import { appOf } from '../apps/index.ts';
 import type { App } from '../apps/app';
 import { headsOf, REACHED, rungAt, told, type Badge, type Ethereum, type Head, type Rung } from './ladder.ts';
+import { partsOf, type Part } from './private.ts';
 import type { At, Config, Entry, Hex, Log, Operator, Prover, ReplicaMachine, ReplicaState, Settlement, Stats } from './types';
 
-/** A message, and how far along it is. `landed` is the settlement that carried its proof. */
-export type Message<E extends Entry = Entry> = E & { landed: Settlement | null; rung: Rung; badge: Badge };
+/**
+ * A message, and how far along it is. `landed` is the settlement that carried its proof; `part`, what part of a private
+ * message through the vault it is, if it is one (private.ts).
+ */
+export type Message<E extends Entry = Entry> = E & { landed: Settlement | null; rung: Rung; badge: Badge; part: Part | null };
 
 /** A message as the hub logged it, of a machine whose app the replica does not run. */
 export interface RawEntry extends Entry {
@@ -76,7 +80,7 @@ export function survey({ cfg, state, stamp, op, raw, ethereum, proverOf, landing
   const place = (m: Machine, e: Entry, landed: Settlement | null) => {
     const said = status.get(e.machine + '/' + e.id);
     const rung = e.settled ? (landed ? rungAt(landed.at.block, ethereum) : 'landed') : said ? REACHED[said] : 'posted';
-    const message = { ...e, landed, rung, badge: !e.settled && (said === 'proving' || said === 'settling') ? said : rung };
+    const message = { ...e, landed, rung, badge: !e.settled && (said === 'proving' || said === 'settling') ? said : rung, part: null };
     m.messages.push(message);
     all.push(message);
   };
@@ -86,6 +90,12 @@ export function survey({ cfg, state, stamp, op, raw, ethereum, proverOf, landing
     // The settlement that carried a message's proof is the first to reach past its end.
     const end = m.app.end(e);
     place(m, e, e.settled ? (m.settlements.find((x) => x.position !== null && x.position >= end) ?? null) : null);
+  }
+  // A commitment and the reveal that opens it are told as a pair.
+  for (const m of machines) {
+    if (!m.kind) continue;
+    const parts = partsOf(m.messages);
+    for (const message of m.messages) message.part = parts.get(message.index) ?? null;
   }
   // Of a machine not followed, a settlement says how far into the queue it consumed.
   for (const m of machines) {

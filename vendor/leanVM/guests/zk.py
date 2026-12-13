@@ -34,9 +34,9 @@ ZK_TAU_BITS = ZK_TAU_BITS_PLACEHOLDER  # the grind before tau, by the rows' log
 ZK_GB = ZK_GB_PLACEHOLDER  # grinding_bits(n), n < 4097
 ZK_TAG_0 = ZK_TAG_0_PLACEHOLDER  # zk::execution::TRANSCRIPT_TAG, its two cells
 ZK_TAG_1 = ZK_TAG_1_PLACEHOLDER
-# zk_gkr, the bus GKR at a runtime depth. A layer record holds, at stride ZK_LREC: the sponge's capacity (5), the cursor,
+# zk_gkr, the bus GKR at a runtime depth. A layer record holds, at stride ZK_LREC: a pointer to the sponge (cell 0; 1 to 4 unused), the cursor,
 # nn, nr, na, nk, the three trees' values' parts and references, and the root layer's combiner. A round record holds,
-# at stride ZK_RREC: the capacity, the cursor, nn, nk, the claim's part and reference. Point row l, at stride
+# at stride ZK_RREC: the sponge's pointer as a layer record's, the cursor, nn, nk, the claim's part and reference. Point row l, at stride
 # COUNT_BITS, is the point after layer l - 1.
 ZK_LR_MIN = 8  # the outer system's row logs the guest takes: an execution record has about 900 rows
 ZK_LR_ARMS = 5  # the matches on it write range(0, 5) and range(0, 20)
@@ -55,7 +55,20 @@ ZK_ROWS_CAP = 2 ** 12
 # The execution layout's fixed counts: the record's outputs, the tables' constraints and trees, the committed columns.
 ZK_OUTS = 1
 ZK_POWERS = 5
-ZK_COLS = 153
+ZK_COLS = 189
+# The context of the Keccak opening's row (zk_keccak_weigh): its cells, at g-power offsets.
+ZK_KX_LAST_LANES = 0
+ZK_KX_LAST_LOCAL = 1
+ZK_KX_IN_LANES = 2
+ZK_KX_ON_INPUTS = 3
+ZK_KX_ON_INSTANCE = 4
+ZK_KX_GAMMA = 5
+ZK_KX_WORDS = 6
+ZK_KX_OUT_LANES = 7
+ZK_KX_LANE_WORDS = 8
+ZK_KX_FLAGS = 9
+ZK_KX_IWIN = 10
+ZK_KX_SIZE = 11
 
 
 # ================================== the record, pass one ================================
@@ -91,14 +104,14 @@ def zk_row(rows, nr, ca, ra, cb, rb, cc, rc):
 @inline
 def zk_spartan(sp, rate, k: Const, cursor, tabs, tau, pt, n: Const):
     # The outer Spartan over 2^n rows (zk::spartan::verify), k scalars waiting in `rate`.
-    # tau takes its zerocheck point and pt its sumcheck's, n cells each. Returns the sponge's capacity, the cursor, the row
+    # tau takes its zerocheck point and pt its sumcheck's, n cells each. Returns a pointer to the sponge, the cursor, the row
     # claim's value a + gamma b + gamma^2 c, gamma, and the mask's value at the point.
     sp, t0, cursor = fs_grind_squeeze(sp, rate, k, cursor, tabs, ZK_TAU_BITS[n])
-    f0, f1, f2, f3, f4 = squeeze_point_from(sp[0], sp[1], sp[2], sp[3], sp[4], t0, tau, n)
+    f0 = squeeze_point_from(fs_ptr(sp), t0, tau, n)
     # The system's sum is zero, so the first claim is the mask's sum alone, times alpha.
     r1 = StackBuf(8)
     s_g, cursor = fs_next(r1, 0, cursor)
-    cap = fs_cap(f0, f1, f2, f3, f4)
+    cap = f0
     sq, alpha, cursor = fs_grind_squeeze(cap, r1, 1, cursor, tabs, 0)
     s = alpha * s_g
     # Each round sends c1 and c2; (1 + tau_i) q(0) + tau_i q(1) = s fixes c0.
@@ -117,7 +130,7 @@ def zk_spartan(sp, rate, k: Const, cursor, tabs, tau, pt, n: Const):
     sq, gamma, cursor = fs_grind_squeeze(sq, ra, 3, cursor, tabs, 0)
     # s = F(r) + alpha g(r), F(r) = a b + c in characteristic two.
     mask = (s + a * b + c) / alpha
-    return sq[0], sq[1], sq[2], sq[3], sq[4], cursor, a + gamma * (b + gamma * c), gamma, mask
+    return fs_ptr(sq), cursor, a + gamma * (b + gamma * c), gamma, mask
 
 
 def zk_rows_constant(rows, eqr, gamma, n_rows_g):
@@ -278,21 +291,21 @@ def zk_mask_weight(zg, point, point1, mu: Const):
 # ==================================== the hidden walk ===================================
 # zk::walk, transliterated: the same reads, challenges, auxiliary values and rows, in the same order. A hidden value is
 # a pair of variables, its part with every key zero and its image's reference; the c-part arithmetic is written inline
-# and a reference comes from zk_node. The walk's state travels as the sponge's capacity, the cursor and four counters,
+# and a reference comes from zk_node. The walk's state travels as a pointer to the sponge, the cursor and four counters,
 # each a g-power: nodes (nn), rows (nr), auxiliary values (na) and hidden scalars read (nk). Hidden scalar i's
 # reference is its key's slot, ZK_KEY_SLOT + i; auxiliary value j's is ZK_AUX0 + j, its part auxc[j], hinted, which the
 # outer proof binds when it sends it.
 
 
-def zk_msg(fs0, fs1, fs2, fs3, fs4, cursor, out, n: Const, bits: Const, tabs):
+def zk_msg(fs0, cursor, out, n: Const, bits: Const, tabs):
     # n stream words into out, a grind of `bits` (none at zero), then the permutation that draws the next challenge.
-    # Returns the challenge, the capacity and the cursor.
+    # Returns the challenge, a pointer to the sponge and the cursor.
     if const(bits == 0):
-        ch, pw, f0, f1, f2, f3, f4, cur = opening_message(fs0, fs1, fs2, fs3, fs4, cursor, out, n, 0)
+        ch, pw, f0, cur = opening_message(fs0, cursor, out, n, 0)
     else:
-        ch, pw, f0, f1, f2, f3, f4, cur = opening_message(fs0, fs1, fs2, fs3, fs4, cursor, out, n, 1)
+        ch, pw, f0, cur = opening_message(fs0, cursor, out, n, 1)
         grind_check(pw, tabs, bits)
-    return ch, f0, f1, f2, f3, f4, cur
+    return ch, f0, cur
 
 
 @inline
@@ -333,16 +346,12 @@ def zk_index_mle(point, n: Const):
     return v
 
 
-def zk_sumcheck(fs0, fs1, fs2, fs3, fs4, cursor, tape, nn, nk, claim_c, claim_r, chs, tabs, count: Const, n_g):
+def zk_sumcheck(fs0, cursor, tape, nn, nk, claim_c, claim_r, chs, tabs, count: Const, n_g):
     # log(n_g) rounds of a sumcheck whose round polynomial has `count` coefficients, q(0) + q(1) = claim: c0, c2, ...
     # sent hidden, c1 derived, so q(x) = claim x + c0 + sum_j c_(j+2) (x + x^(j+2)). chs takes the challenges in
     # order. Returns the walk's state and the claim left. The rounds' state is carried in round records (ZK_RREC).
     recs = HeapBuf((n_g * GEN) ** ZK_RREC)
     recs[GEN ** 0] = fs0
-    recs[GEN ** 1] = fs1
-    recs[GEN ** 2] = fs2
-    recs[GEN ** 3] = fs3
-    recs[GEN ** 4] = fs4
     recs[GEN ** 5] = cursor
     recs[GEN ** 6] = nn
     recs[GEN ** 7] = nk
@@ -354,7 +363,7 @@ def zk_sumcheck(fs0, fs1, fs2, fs3, fs4, cursor, tape, nn, nk, claim_c, claim_r,
         r_nn = rin[GEN ** 6]
         r_nk = rin[GEN ** 7]
         t = HeapBuf(4)
-        x, g0, g1, g2, g3, g4, g_cur = zk_msg(rin[GEN ** 0], rin[GEN ** 1], rin[GEN ** 2], rin[GEN ** 3], rin[GEN ** 4], rin[GEN ** 5], t, count - 1, ZK_GB[count - 1], tabs)
+        x, g0, g_cur = zk_msg(rin[GEN ** 0], rin[GEN ** 5], t, count - 1, ZK_GB[count - 1], tabs)
         k = GEN ** ZK_KEY_SLOT * r_nk
         r_cc = rin[GEN ** 8] * x + t[GEN ** 0]
         r_cr, r_nn = zk_node(tape, r_nn, x, rin[GEN ** 9], 1, k)
@@ -366,25 +375,21 @@ def zk_sumcheck(fs0, fs1, fs2, fs3, fs4, cursor, tape, nn, nk, claim_c, claim_r,
             xp = xp * x
         chs[xi] = x
         rout[GEN ** 0] = g0
-        rout[GEN ** 1] = g1
-        rout[GEN ** 2] = g2
-        rout[GEN ** 3] = g3
-        rout[GEN ** 4] = g4
         rout[GEN ** 5] = g_cur
         rout[GEN ** 6] = r_nn
         rout[GEN ** 7] = r_nk * GEN ** const(count - 1)
         rout[GEN ** 8] = r_cc
         rout[GEN ** 9] = r_cr
     rl = recs * n_g ** ZK_RREC
-    return rl[GEN ** 0], rl[GEN ** 1], rl[GEN ** 2], rl[GEN ** 3], rl[GEN ** 4], rl[GEN ** 5], rl[GEN ** 6], rl[GEN ** 7], rl[GEN ** 8], rl[GEN ** 9]
+    return rl[GEN ** 0], rl[GEN ** 5], rl[GEN ** 6], rl[GEN ** 7], rl[GEN ** 8], rl[GEN ** 9]
 
 
-def zk_keccak_layer(fs0, fs1, fs2, fs3, fs4, p0, p1, cursor, tape, nn, rows, nr, auxc, na, nk, claim, out, iota, val_r, tabs, y_g, first: Const):
+def zk_keccak_layer(fs0, p0, p1, cursor, tape, nn, rows, nr, auxc, na, nk, claim, out, iota, val_r, tabs, y_g, first: Const):
     # keccak_layer over hidden scalars (zk::walk's keccak_layer): its row on the projected product, the product
     # (kappa + t1) t2 an auxiliary value, the local row, and the next claim. The claim's public parts are the plain
     # layer's (lean_ethereum.py), its value's part at KC_VALUE and its reference val_r. log(y_g) rounds bind the point.
     zero = GEN ** ZK_ZERO
-    sp = fs_cap(fs0, fs1, fs2, fs3, fs4)
+    sp = fs0
     rate = StackBuf(8)
     if first == 1:
         rate[0] = p0
@@ -445,14 +450,10 @@ def zk_keccak_layer(fs0, fs1, fs2, fs3, fs4, p0, p1, cursor, tape, nn, rows, nr,
     prev_point = claim[GEN ** KC_POINT]
     point = HeapBuf(y_g)
     recs = HeapBuf((y_g * GEN) ** ZK_RREC)
-    zk_store_round(recs, sp[0], sp[1], sp[2], sp[3], sp[4], cursor, nn, nk, value, value_r)
+    zk_store_round(recs, fs_ptr(sp), cursor, nn, nk, value, value_r)
     done = zk_eq_rounds(recs, prev_point, point, y_g, tape, tabs, 2)
     rl = recs * y_g ** ZK_RREC
     fs0 = rl[GEN ** 0]
-    fs1 = rl[GEN ** 1]
-    fs2 = rl[GEN ** 2]
-    fs3 = rl[GEN ** 3]
-    fs4 = rl[GEN ** 4]
     cursor = rl[GEN ** 5]
     nn = rl[GEN ** 6]
     nk = rl[GEN ** 7]
@@ -460,9 +461,9 @@ def zk_keccak_layer(fs0, fs1, fs2, fs3, fs4, p0, p1, cursor, tape, nn, rows, nr,
     value_r = rl[GEN ** 9]
     # The bit position's rounds, then t, then beta after its grind.
     local = HeapBuf(KECCAK_LOCAL_BITS)
-    fs0, fs1, fs2, fs3, fs4, cursor, nn, nk, value, value_r = zk_sumcheck(fs0, fs1, fs2, fs3, fs4, cursor, tape, nn, nk, value, value_r, local, tabs, 4, GEN ** KECCAK_LOCAL_BITS)
+    fs0, cursor, nn, nk, value, value_r = zk_sumcheck(fs0, cursor, tape, nn, nk, value, value_r, local, tabs, 4, GEN ** KECCAK_LOCAL_BITS)
     tt = HeapBuf(3)
-    beta, fs0, fs1, fs2, fs3, fs4, cursor = zk_msg(fs0, fs1, fs2, fs3, fs4, cursor, tt, 3, ZK_GB[2], tabs)
+    beta, fs0, cursor = zk_msg(fs0, cursor, tt, 3, ZK_GB[2], tabs)
     kt = GEN ** ZK_KEY_SLOT * nk
     nk = nk * GEN ** 3
     t0 = tt[GEN ** 0]
@@ -473,12 +474,24 @@ def zk_keccak_layer(fs0, fs1, fs2, fs3, fs4, p0, p1, cursor, tape, nn, rows, nr,
     prev_lanes = claim[GEN ** KC_LANES]
     weight_at_local = StackBuf(1)
     if first == 1:
+        # The first claim weighs the output words, as the plain layer's (lean_ethereum.py's keccak_layer).
+        low = 1
+        for t in unroll(0, 4):
+            low *= 1 + local[GEN ** t] * (1 + GEN ** (2 ** t))
+        z4 = local[GEN ** 4]
+        z5 = local[GEN ** 5]
+        z41 = 1 + z4
+        z51 = 1 + z5
+        blocks = StackBuf(5)
+        blocks[0] = 0
+        blocks[1] = z41 * z51
+        blocks[2] = blocks[1] + GEN ** 16 * (z4 * z51)
+        blocks[3] = blocks[2] + GEN ** 32 * (z41 * z5)
+        blocks[4] = blocks[3] + GEN ** 48 * (z4 * z5)
         lanes_eq = 0
         for lane in unroll(0, KECCAK_LANES):
             lanes_eq += f_lanes[LANE_OFF + lane] * prev_lanes[GEN ** lane]
-        for t in unroll(0, KECCAK_Z_BITS):
-            lanes_eq *= 1 + local[GEN ** t] * (1 + GEN ** (2 ** t))
-        weight_at_local[0] = lanes_eq
+        weight_at_local[0] = low * owin_total(lanes_eq * blocks[4], prev_lanes, f_lanes, LANE_OFF, blocks, 16)
     else:
         shifts = StackBuf(64)
         keccak_shifts_eq(claim[GEN ** KC_LOCAL], local, shifts)
@@ -514,26 +527,103 @@ def zk_keccak_layer(fs0, fs1, fs2, fs3, fs4, p0, p1, cursor, tape, nn, rows, nr,
             flipped += lanes[GEN ** KECCAK_PI[4 + 5 * yy]] * slice_weight(slices, top, top1, (2 ** i + KECCAK_RHO[4 + 5 * yy]) % 64)
         flips[GEN ** i] = flipped
     out[GEN ** KC_FLIPS] = flips
-    return fs0, fs1, fs2, fs3, fs4, cursor, nn, nr, na, nk, nv_r
+    return fs0, cursor, nn, nr, na, nk, nv_r
 
 
-def zk_keccak(fs0, fs1, fs2, fs3, fs4, cursor, tape, nn, rows, nr, auxc, na, nk, chi, out_c, out_r, z_vals, slices, kdef, tabs, tau_g):
-    # verify_keccak over hidden scalars (zk::walk's keccak) for a Keccak table of 2^tau rows, tau_g = g^tau: the first claim from the
-    # table's output lanes (out_c, their references from out_r) and the committed outputs' value, KECCAK_DEPTH layers,
-    # the outputs' opening and the inputs'. z_vals takes both points as verify_keccak's do, slices the 64 slices'
-    # parts. The inputs' row weighs the slices through the linear layer's transpose; its image is deferred to
-    # zk_keccak_defer, which kdef feeds. The slices' message ends in the ring switch's grind: its first challenge is
-    # returned, with the outputs' word.
+def zk_keccak_weigh(v, kx):
+    # What the Keccak opening's row weighs the 64 slices `v` (64 heap cells) by (verifier::keccak::verify_keccak's
+    # last check, as lean_ethereum.py's verify_keccak computes it): the inputs the layers leave through the linear
+    # layer's transpose, and gamma times the committed outputs' plus gamma times the input words'. Linear in `v`, so
+    # one function serves the slices' parts and their keys' images.
+    in_lanes = StackBuf(KECCAK_LANES)
+    inl = kx[GEN ** ZK_KX_IN_LANES]
+    for lane in unroll(0, KECCAK_LANES):
+        in_lanes[lane] = inl[GEN ** lane]
+    last_local = kx[GEN ** ZK_KX_LAST_LOCAL]
+    level = StackBuf(64)
+    for z in unroll(0, BASE_FIELD_BITS):
+        level[z] = v[GEN ** z]
+    for t in unroll(0, KECCAK_Z_BITS):
+        folded = StackBuf(64)
+        fold_shifts(level, folded, last_local[GEN ** t], t)
+        level = folded
+    on_inputs = kx[GEN ** ZK_KX_ON_INPUTS] * keccak_form(kx[GEN ** ZK_KX_LAST_LANES], level, in_lanes, 0)
+    prefix = StackBuf(9)
+    prefix[0] = 0
+    for j in unroll(0, 8):
+        byte = v[GEN ** (8 * j + 7)]
+        for u in unroll(1, 8):
+            byte = byte * GEN + v[GEN ** (8 * j + 7 - u)]
+        if j == 0:
+            prefix[1] = byte
+        else:
+            prefix[j + 1] = prefix[j] + GEN ** (8 * j) * byte
+    out_lanes = StackBuf(KECCAK_LANES)
+    outl = kx[GEN ** ZK_KX_OUT_LANES]
+    for lane in unroll(0, KECCAK_LANES):
+        out_lanes[lane] = outl[GEN ** lane]
+    total = owin_total(kx[GEN ** ZK_KX_LANE_WORDS] * prefix[8], kx[GEN ** ZK_KX_WORDS], out_lanes, 0, prefix, 8)
+    flag_weights = kx[GEN ** ZK_KX_FLAGS]
+    inputs = 0
+    for f in unroll(0, KECCAK_N_FLAGS):
+        inputs += flag_weights[GEN ** f] * v[GEN ** f]
+    iwin = kx[GEN ** ZK_KX_IWIN]
+    for g in unroll(0, len(KECCAK_IWIN_FROM)):
+        inputs += iwin[GEN ** g] * (prefix[KECCAK_IWIN_END[g] // 8] + prefix[KECCAK_IWIN_FROM[g] // 8])
+    gamma = kx[GEN ** ZK_KX_GAMMA]
+    return on_inputs + kx[GEN ** ZK_KX_ON_INSTANCE] * gamma * (total + gamma * inputs)
+
+
+def zk_keccak(fs0, cursor, tape, nn, rows, nr, auxc, na, nk, chi, words_c, words_r, z_vals, slices, kdef, tabs, tau_g):
+    # verify_keccak over hidden scalars (zk::walk's keccak_claims and keccak) for a Keccak table of 2^tau rows, tau_g =
+    # g^tau: the table's output and input words at its point chi (words_c, their references from words_r, output words
+    # then input words) batched by fresh challenges, the first claim from the output words' and the committed outputs'
+    # value, KECCAK_DEPTH layers, then the one opening of q_keccak: a sumcheck over the step and the slot, whose point
+    # goes to z_vals from QKECCAK_VARS_CAP on, and the 64 slices, whose parts go to `slices`. The row on the slices
+    # weighs them by zk_keccak_weigh; its image is deferred to zk_keccak_defer, which kdef feeds. The slices' message
+    # ends in the ring switch's grind: its first challenge is returned.
     zero = GEN ** ZK_ZERO
     pack_g = tau_g * INV_GEN ** KECCAK_PACK_LOG
     y_g = pack_g * GEN ** KECCAK_SEG_LOG
-    sp = fs_cap(fs0, fs1, fs2, fs3, fs4)
-    no_rate = StackBuf(8)
-    out_point = z_vals
-    in_point = z_vals * GEN ** QKECCAK_VARS_CAP
-    for i in unroll(0, KECCAK_PACK_LOG):
-        out_point[GEN ** i] = chi[GEN ** i]
+    # Sized at runtime, so allocated before the first call: the claim's point, and the opening's eq products.
     point = HeapBuf(y_g)
+    eqs = HeapBuf((pack_g * GEN) ** 2)
+    iwin = HeapBuf(GEN ** len(KECCAK_IWIN_FROM))
+    sp = fs0
+    no_rate = StackBuf(8)
+
+    # The word claims (keccak_claims): e = eq(r_w, word index), the output words weighed from 0 and the input words
+    # from KECCAK_INPUT_BASE.
+    r_w = HeapBuf(KECCAK_WORD_BITS)
+    for i in unroll(0, KECCAK_WORD_BITS):
+        sp, r = squeeze(sp, no_rate, 0)
+        r_w[GEN ** i] = r
+    lows = StackBuf(2 ** (WORD_LOW_BITS + 1) - 2)
+    eqtree_frame(r_w, lows, WORD_LOW_BITS, 2 ** WORD_LOW_BITS)
+    r_a = r_w[GEN ** WORD_LOW_BITS]
+    r_b = r_w[GEN ** (WORD_LOW_BITS + 1)]
+    quarters = StackBuf(4)
+    quarters[0] = (1 + r_a) * (1 + r_b)
+    quarters[1] = r_a * (1 + r_b)
+    quarters[2] = (1 + r_a) * r_b
+    quarters[3] = r_a * r_b
+    weights = HeapBuf(const(KECCAK_OUT_WORDS + KECCAK_IN_WORDS))
+    out_c = 0
+    out_r = zero
+    for w in unroll(0, KECCAK_OUT_WORDS):
+        e = quarters[w // WORD_QUARTER] * lows[WORD_LOW_OFF + w % WORD_QUARTER]
+        weights[GEN ** w] = e
+        out_c += e * words_c[GEN ** w]
+        out_r, nn = zk_node(tape, nn, 1, out_r, e, words_r * GEN ** w)
+    in_c = 0
+    in_r = zero
+    for v in unroll(0, KECCAK_IN_WORDS):
+        e = quarters[(KECCAK_INPUT_BASE + v) // WORD_QUARTER] * lows[WORD_LOW_OFF + (KECCAK_INPUT_BASE + v) % WORD_QUARTER]
+        weights[GEN ** (KECCAK_OUT_WORDS + v)] = e
+        in_c += e * words_c[GEN ** (KECCAK_OUT_WORDS + v)]
+        in_r, nn = zk_node(tape, nn, 1, in_r, e, words_r * GEN ** (KECCAK_OUT_WORDS + v))
+
+    # The claim's point: chi's pack coordinates, then a fresh segment after its grind.
     chi_pack = chi * GEN ** KECCAK_PACK_LOG
     for xi in mul_range(1, pack_g):
         point[xi] = chi_pack[xi]
@@ -543,46 +633,32 @@ def zk_keccak(fs0, fs1, fs2, fs3, fs4, cursor, tape, nn, rows, nr, auxc, na, nk,
     for i in unroll(1, KECCAK_SEG_LOG):
         sp, r = squeeze(sp, no_rate, 0)
         segment[GEN ** i] = r
-    r_lane = HeapBuf(KECCAK_LANE_BITS)
-    for i in unroll(0, KECCAK_LANE_BITS):
-        sp, r = squeeze(sp, no_rate, 0)
-        r_lane[GEN ** i] = r
     value_rate = StackBuf(8)
-    value, cursor = fs_next(value_rate, 0, cursor)
+    committed, cursor = fs_next(value_rate, 0, cursor)
     kv = GEN ** ZK_KEY_SLOT * nk
     nk = nk * GEN
-    fs0 = sp[0]
-    fs1 = sp[1]
-    fs2 = sp[2]
-    fs3 = sp[3]
-    fs4 = sp[4]
+    fs0 = fs_ptr(sp)
     claims = HeapBuf((KECCAK_DEPTH + 1) * KC_SIZE)
     claims[GEN ** KC_KAPPA] = 1
     claims[GEN ** KC_POINT] = point
     mu_tree = HeapBuf(2 ** (KECCAK_PACK_LOG + 1) - 2)
-    eqtree(out_point, mu_tree, KECCAK_PACK_LOG)
+    eqtree(chi, mu_tree, KECCAK_PACK_LOG)
     for i in unroll(0, KECCAK_PACK):
         claims[GEN ** (KC_MU + i)] = mu_tree[GEN ** (2 ** KECCAK_PACK_LOG - 2 + i)]
-    lane_tree = HeapBuf(2 ** (KECCAK_LANE_BITS + 1) - 2)
-    eqtree(r_lane, lane_tree, KECCAK_LANE_BITS)
-    first_lanes = lane_tree * GEN ** (2 ** KECCAK_LANE_BITS - 2)
-    claims[GEN ** KC_LANES] = first_lanes
-    segment_tree = HeapBuf(2 ** (KECCAK_SEG_LOG + 1) - 2)
-    eqtree(segment, segment_tree, KECCAK_SEG_LOG)
-    segw = segment_tree[GEN ** (2 ** KECCAK_SEG_LOG - 2 + KECCAK_SEGMENTS - 1)]
-    output = 0
-    o_r = zero
-    for lane in unroll(0, KECCAK_LANES):
-        fl = first_lanes[GEN ** lane]
-        output += fl * out_c[GEN ** lane]
-        o_r, nn = zk_node(tape, nn, 1, o_r, fl, out_r * GEN ** lane)
-    claims[GEN ** KC_VALUE] = value + segw * output
-    val_r, nn = zk_node(tape, nn, 1, kv, segw, o_r)
+    claims[GEN ** KC_LANES] = weights
+    seg_tree = StackBuf(2 ** (KECCAK_SEG_LOG + 1) - 2)
+    eqtree_frame(segment, seg_tree, KECCAK_SEG_LOG, 2 ** KECCAK_SEG_LOG)
+    segw = seg_tree[2 ** KECCAK_SEG_LOG - 2 + KECCAK_SEGMENTS - 1]
+    claims[GEN ** KC_VALUE] = committed + segw * out_c
+    val_r, nn = zk_node(tape, nn, 1, kv, segw, out_r)
     for step in unroll(0, KECCAK_DEPTH):
         claim = claims * GEN ** (step * KC_SIZE)
-        claim_point = claim[GEN ** KC_POINT]
-        seg_tree = StackBuf(2 ** (KECCAK_SEG_LOG + 1) - 2)
-        eqtree_frame(claim_point * pack_g, seg_tree, KECCAK_SEG_LOG, 2 ** KECCAK_SEG_LOG)
+        if step == 0:
+            segment_tree = seg_tree
+        else:
+            claim_point = claim[GEN ** KC_POINT]
+            segment_tree = StackBuf(2 ** (KECCAK_SEG_LOG + 1) - 2)
+            eqtree_frame(claim_point * pack_g, segment_tree, KECCAK_SEG_LOG, 2 ** KECCAK_SEG_LOG)
         flips = StackBuf(KECCAK_IOTA_BITS)
         for i in unroll(0, KECCAK_IOTA_BITS):
             used = 0
@@ -591,7 +667,13 @@ def zk_keccak(fs0, fs1, fs2, fs3, fs4, cursor, tape, nn, rows, nr, auxc, na, nk,
                     used = 1
             if const(used == 1):
                 if step == 0:
-                    flips[i] = first_lanes[GEN ** 0] * GEN ** (2 ** i - 1)
+                    bit_weight = weights[GEN ** 0]
+                    for k in unroll(0, len(KECCAK_OWIN_WORD)):
+                        if const(KECCAK_OWIN_LANE[k] == 0):
+                            if const(KECCAK_OWIN_FROM[k] // 2 ** i == 0):
+                                if const((2 ** i - 1) // KECCAK_OWIN_END[k] == 0):
+                                    bit_weight += weights[GEN ** KECCAK_OWIN_WORD[k]] * KECCAK_OWIN_SCALE[k]
+                    flips[i] = bit_weight * GEN ** (2 ** i - 1)
                 else:
                     claim_flips = claim[GEN ** KC_FLIPS]
                     flips[i] = claim_flips[GEN ** i]
@@ -600,92 +682,101 @@ def zk_keccak(fs0, fs1, fs2, fs3, fs4, cursor, tape, nn, rows, nr, auxc, na, nk,
             flipped = 0
             for t in unroll(KECCAK_IOTA_START[KECCAK_SEGMENTS * step + m], KECCAK_IOTA_START[KECCAK_SEGMENTS * step + m + 1]):
                 flipped += flips[KECCAK_IOTA_IDX[t]]
-            iota += seg_tree[2 ** KECCAK_SEG_LOG - 2 + m] * flipped
+            iota += segment_tree[2 ** KECCAK_SEG_LOG - 2 + m] * flipped
         if step == 0:
-            fs0, fs1, fs2, fs3, fs4, cursor, nn, nr, na, nk, val_r = zk_keccak_layer(fs0, fs1, fs2, fs3, fs4, value_rate[0], value_rate[1], cursor, tape, nn, rows, nr, auxc, na, nk, claim, claim * GEN ** KC_SIZE, iota, val_r, tabs, y_g, 1)
+            fs0, cursor, nn, nr, na, nk, val_r = zk_keccak_layer(fs0, value_rate[0], value_rate[1], cursor, tape, nn, rows, nr, auxc, na, nk, claim, claim * GEN ** KC_SIZE, iota, val_r, tabs, y_g, 1)
         else:
-            fs0, fs1, fs2, fs3, fs4, cursor, nn, nr, na, nk, val_r = zk_keccak_layer(fs0, fs1, fs2, fs3, fs4, 0, 0, cursor, tape, nn, rows, nr, auxc, na, nk, claim, claim * GEN ** KC_SIZE, iota, val_r, tabs, y_g, 0)
-    # The outputs: the committed value's slot rounds, then the word, which waits for the inputs' first round.
-    out_slot = out_point * tau_g
-    fs0, fs1, fs2, fs3, fs4, cursor, nn, nk, oval, oval_r = zk_sumcheck(fs0, fs1, fs2, fs3, fs4, cursor, tape, nn, nk, value, kv, out_slot, tabs, 3, GEN ** QKECCAK_SLOT_LOG)
-    out_lanes = StackBuf(KECCAK_LANES)
-    keccak_slot_lanes(out_slot, point * pack_g, out_lanes, 1, KECCAK_SEGMENTS - 1)
-    lanes_sum = 0
-    for lane in unroll(0, KECCAK_LANES):
-        lanes_sum += out_lanes[lane] * first_lanes[GEN ** lane]
-    out_pack = out_point * GEN ** KECCAK_PACK_LOG
-    for xi in mul_range(1, pack_g):
-        out_pack[xi] = point[xi]
-    # The inputs: the pack's rounds, the first with the word, then the slot's.
+            fs0, cursor, nn, nr, na, nk, val_r = zk_keccak_layer(fs0, 0, 0, cursor, tape, nn, rows, nr, auxc, na, nk, claim, claim * GEN ** KC_SIZE, iota, val_r, tabs, y_g, 0)
+
+    # The opening: the inputs the layers leave, and at chi the committed outputs and the input words, batched by the
+    # powers of gamma, one sumcheck over the step then the slot, then the 64 slices there.
     last = claims * GEN ** (KECCAK_DEPTH * KC_SIZE)
-    wb = HeapBuf(3)
-    ch, fs0, fs1, fs2, fs3, fs4, cursor = zk_msg(fs0, fs1, fs2, fs3, fs4, cursor, wb, 3, ZK_GB[2], tabs)
-    kw = GEN ** ZK_KEY_SLOT * nk
-    nk = nk * GEN ** 3
-    word = wb[GEN ** 0]
-    d, nn = zk_node(tape, nn, lanes_sum, kw, 1, oval_r)
-    nr = zk_row(rows, nr, lanes_sum * word + oval, d, 1, zero, 0, zero)
-    in_point[GEN ** 0] = ch
-    low = last[GEN ** KC_VALUE] * ch + wb[GEN] + (ch + ch * ch) * wb[GEN ** 2]
-    low_r, nn = zk_node(tape, nn, ch, val_r, 1, kw * GEN)
-    low_r, nn = zk_node(tape, nn, 1, low_r, ch + ch * ch, kw * GEN ** 2)
-    fs0, fs1, fs2, fs3, fs4, cursor, nn, nk, low, low_r = zk_sumcheck(fs0, fs1, fs2, fs3, fs4, cursor, tape, nn, nk, low, low_r, in_point * GEN, tabs, 3, GEN ** (KECCAK_PACK_LOG - 1))
-    low_tree = HeapBuf(2 ** (KECCAK_PACK_LOG + 1) - 2)
-    eqtree(in_point, low_tree, KECCAK_PACK_LOG)
-    mu_at_low = 0
-    for i in unroll(0, KECCAK_PACK):
-        mu_at_low += low_tree[GEN ** (2 ** KECCAK_PACK_LOG - 2 + i)] * last[GEN ** (KC_MU + i)]
-    in_slot = in_point * tau_g
-    fs0, fs1, fs2, fs3, fs4, cursor, nn, nk, inval, inval_r = zk_sumcheck(fs0, fs1, fs2, fs3, fs4, cursor, tape, nn, nk, low, low_r, in_slot, tabs, 3, GEN ** QKECCAK_SLOT_LOG)
-    m0, fs0, fs1, fs2, fs3, fs4, cursor = zk_msg(fs0, fs1, fs2, fs3, fs4, cursor, slices, BASE_FIELD_BITS, BATCH_GRIND_BITS, tabs)
+    nothing = HeapBuf(1)
+    gamma, fs0, cursor = zk_msg(fs0, cursor, nothing, 0, ZK_GB[2], tabs)
+    value = last[GEN ** KC_VALUE] + gamma * (committed + gamma * in_c)
+    batched_r, nn = zk_node(tape, nn, 1, kv, gamma, in_r)
+    value_r, nn = zk_node(tape, nn, 1, val_r, gamma, batched_r)
+    at = z_vals * GEN ** QKECCAK_VARS_CAP
+    fs0, cursor, nn, nk, value, value_r = zk_sumcheck(fs0, cursor, tape, nn, nk, value, value_r, at, tabs, 3, tau_g * GEN ** QKECCAK_SLOT_LOG)
+    m0, fs0, cursor = zk_msg(fs0, cursor, slices, BASE_FIELD_BITS, BATCH_GRIND_BITS, tabs)
     ks = GEN ** ZK_KEY_SLOT * nk
     nk = nk * GEN ** BASE_FIELD_BITS
+
+    # The row's weights (zk_keccak_weigh's context): eq(P, step's pack part) mu~(step's low part) on the inputs, eq(chi,
+    # step) gamma on the rest, and the slot point's weights on each slot.
     last_point = last[GEN ** KC_POINT]
-    in_lanes = StackBuf(KECCAK_LANES)
-    keccak_slot_lanes(in_slot, last_point * pack_g, in_lanes, 0, KECCAK_SEGMENTS)
-    in_lanes_heap = HeapBuf(KECCAK_LANES)
+    at_pack = at * GEN ** KECCAK_PACK_LOG
+    eq_low = 1 + chi[GEN ** 0] + at[GEN ** 0]
+    for i in unroll(1, KECCAK_PACK_LOG):
+        eq_low *= 1 + chi[GEN ** i] + at[GEN ** i]
+    eqs[GEN ** 0] = 1
+    eqs[GEN ** 1] = eq_low
+    for xt in mul_range(1, pack_g):
+        rd = eqs * xt ** 2
+        rd_next = rd * GEN ** 2
+        rd_next[GEN ** 0] = rd[GEN ** 0] * (1 + at_pack[xt] + last_point[xt])
+        rd_next[GEN ** 1] = rd[GEN ** 1] * (1 + at_pack[xt] + point[xt])
+    eq_end = eqs * pack_g ** 2
+    low_tree = StackBuf(2 ** (KECCAK_PACK_LOG + 1) - 2)
+    eqtree_frame(at, low_tree, KECCAK_PACK_LOG, KECCAK_PACK)
+    mu_at_low = 0
+    for i in unroll(0, KECCAK_PACK):
+        mu_at_low += low_tree[2 ** KECCAK_PACK_LOG - 2 + i] * last[GEN ** (KC_MU + i)]
+    slot = at * tau_g
+    slot_tree = StackBuf(2 ** (QKECCAK_SLOT_LOG + 1) - 2)
+    eqtree_frame(slot, slot_tree, QKECCAK_SLOT_LOG, KECCAK_SLOTS_USED)
+    last_seg = StackBuf(2 ** (KECCAK_SEG_LOG + 1) - 2)
+    eqtree_frame(last_point * pack_g, last_seg, KECCAK_SEG_LOG, 2 ** KECCAK_SEG_LOG)
+    in_lanes = HeapBuf(KECCAK_LANES)
+    out_lanes = HeapBuf(KECCAK_LANES)
+    lane_words = 0
     for lane in unroll(0, KECCAK_LANES):
-        in_lanes_heap[GEN ** lane] = in_lanes[lane]
-    last_local = last[GEN ** KC_LOCAL]
-    level = StackBuf(64)
-    for z in unroll(0, BASE_FIELD_BITS):
-        level[z] = slices[GEN ** z]
-    for t in unroll(0, KECCAK_Z_BITS):
-        folded = StackBuf(64)
-        fold_shifts(level, folded, last_local[GEN ** t], t)
-        level = folded
-    last_lanes = last[GEN ** KC_LANES]
-    lhs = mu_at_low * keccak_form(last_lanes, level, in_lanes, 0)
-    kdef[GEN ** 0] = last_lanes
-    kdef[GEN ** 1] = last_local
-    kdef[GEN ** 2] = in_lanes_heap
+        lane_acc = 0
+        for m in unroll(0, KECCAK_SEGMENTS):
+            lane_acc += last_seg[2 ** KECCAK_SEG_LOG - 2 + m] * slot_tree[SLOT_OFF + KECCAK_LANES * m + lane]
+        in_lanes[GEN ** lane] = lane_acc
+        out_acc = 0
+        for m in unroll(0, KECCAK_SEGMENTS - 1):
+            out_acc += seg_tree[2 ** KECCAK_SEG_LOG - 2 + m] * slot_tree[SLOT_OFF + KECCAK_LANES * (1 + m) + lane]
+        out_lanes[GEN ** lane] = out_acc
+        lane_words += out_acc * weights[GEN ** lane]
+    in_weights = weights * GEN ** KECCAK_OUT_WORDS
+    flag_weights = HeapBuf(KECCAK_N_FLAGS)
+    for f in unroll(0, KECCAK_N_FLAGS):
+        flag_weights[GEN ** f] = slot_tree[SLOT_OFF + KECCAK_FLAG_SLOT] * in_weights[GEN ** f]
+    for g in unroll(0, len(KECCAK_IWIN_FROM)):
+        coef = 0
+        for e in unroll(KECCAK_IWIN_START[g], KECCAK_IWIN_START[g + 1]):
+            coef += in_weights[GEN ** KECCAK_IWIN_WORD[e]] * slot_tree[SLOT_OFF + KECCAK_IWIN_SLOT[e]]
+        iwin[GEN ** g] = coef * KECCAK_IWIN_SCALE[g]
+    kx = HeapBuf(ZK_KX_SIZE)
+    kx[GEN ** ZK_KX_LAST_LANES] = last[GEN ** KC_LANES]
+    kx[GEN ** ZK_KX_LAST_LOCAL] = last[GEN ** KC_LOCAL]
+    kx[GEN ** ZK_KX_IN_LANES] = in_lanes
+    kx[GEN ** ZK_KX_ON_INPUTS] = mu_at_low * eq_end[GEN ** 0]
+    kx[GEN ** ZK_KX_ON_INSTANCE] = eq_end[GEN ** 1]
+    kx[GEN ** ZK_KX_GAMMA] = gamma
+    kx[GEN ** ZK_KX_WORDS] = weights
+    kx[GEN ** ZK_KX_OUT_LANES] = out_lanes
+    kx[GEN ** ZK_KX_LANE_WORDS] = lane_words
+    kx[GEN ** ZK_KX_FLAGS] = flag_weights
+    kx[GEN ** ZK_KX_IWIN] = iwin
+    lhs = zk_keccak_weigh(slices, kx)
+    kdef[GEN ** 0] = kx
     kdef[GEN ** 3] = ks
-    lhs_r, nn = zk_node(tape, nn, mu_at_low, GEN ** ZK_DEFER0, 0, zero)
-    d, nn = zk_node(tape, nn, 1, lhs_r, 1, inval_r)
-    nr = zk_row(rows, nr, lhs + inval, d, 1, zero, 0, zero)
-    in_pack = in_point * GEN ** KECCAK_PACK_LOG
-    for xi in mul_range(1, pack_g):
-        in_pack[xi] = last_point[xi]
-    return fs0, fs1, fs2, fs3, fs4, cursor, nn, nr, na, nk, m0, word, kw
+    d, nn = zk_node(tape, nn, 1, GEN ** ZK_DEFER0, 1, value_r)
+    nr = zk_row(rows, nr, lhs + value, d, 1, zero, 0, zero)
+    return fs0, cursor, nn, nr, na, nk, m0
 
 
 def zk_keccak_defer(img, kdef):
-    # The inputs' row's deferred image: the slices' keys' images through the same transpose (zk_keccak).
-    last_lanes = kdef[GEN ** 0]
-    last_local = kdef[GEN ** 1]
-    inl = kdef[GEN ** 2]
+    # The Keccak opening's row's deferred image: the slices' keys' images weighed as zk_keccak weighed their parts.
+    kx = kdef[GEN ** 0]
     ks = kdef[GEN ** 3]
-    in_lanes = StackBuf(KECCAK_LANES)
-    for lane in unroll(0, KECCAK_LANES):
-        in_lanes[lane] = inl[GEN ** lane]
-    level = StackBuf(64)
+    keys = HeapBuf(64)
     for z in unroll(0, BASE_FIELD_BITS):
-        level[z] = img[ks * GEN ** z]
-    for t in unroll(0, KECCAK_Z_BITS):
-        folded = StackBuf(64)
-        fold_shifts(level, folded, last_local[GEN ** t], t)
-        level = folded
-    img[GEN ** ZK_DEFER0] = keccak_form(last_lanes, level, in_lanes, 0)
+        keys[GEN ** z] = img[ks * GEN ** z]
+    img[GEN ** ZK_DEFER0] = zk_keccak_weigh(keys, kx)
     return
 
 
@@ -698,13 +789,13 @@ def zk_square(rows, nr, auxc, na, c, r):
     return a_c, a_r, nr, na * GEN
 
 
-def zk_ring_switch(fs0, fs1, fs2, fs3, fs4, m0, tape, nn, rows, nr, auxc, na, slices, ks, mapc, zpows):
+def zk_ring_switch(fs0, m0, tape, nn, rows, nr, auxc, na, slices, ks, mapc, zpows):
     # The ring switch over hidden slices (zk::walk's ring_switch): the map's 16 challenges, m0 the first, drawn under
     # the grind that ended the slices' message; each slice's Psi(v) = sum_b g_b v^(2^b), its squares auxiliary values;
     # then T = sum_p f_p (sum_i z_p^i Psi(s_i))^(2^(8p)), each lift's squares auxiliary values too, p from 7 down.
-    # zpows holds z_p^i for p, i: 64 cells a p. Returns the capacity, the counts and the target's pair.
+    # zpows holds z_p^i for p, i: 64 cells a p. Returns a pointer to the sponge, the counts and the target's pair.
     zero = GEN ** ZK_ZERO
-    fs0, fs1, fs2, fs3, fs4 = squeeze_point_from(fs0, fs1, fs2, fs3, fs4, m0, mapc, 2 * RING_MAP_WIDTH)
+    fs0 = squeeze_point_from(fs0, m0, mapc, 2 * RING_MAP_WIDTH)
     psi_c = HeapBuf(BASE_FIELD_BITS)
     psi_r = HeapBuf(BASE_FIELD_BITS)
     for i in unroll(0, BASE_FIELD_BITS):
@@ -736,13 +827,13 @@ def zk_ring_switch(fs0, fs1, fs2, fs3, fs4, m0, tape, nn, rows, nr, auxc, na, sl
         fp = mapc[GEN ** p]
         target_c = target_c + fp * at_c
         target_r, nn = zk_node(tape, nn, 1, target_r, fp, at_r)
-    return fs0, fs1, fs2, fs3, fs4, nn, nr, na, target_c, target_r
+    return fs0, nn, nr, na, target_c, target_r
 
 
 @inline
-def zk_words(fs0, fs1, fs2, fs3, fs4, cursor, out, n: Const):
+def zk_words(fs0, cursor, out, n: Const):
     # n stream words into out, absorbed, the last ((n - 1) % 4) + 1 left waiting in the returned rate (n > 0).
-    sp = fs_cap(fs0, fs1, fs2, fs3, fs4)
+    sp = fs0
     rate = StackBuf(8)
     for pos in unroll(0, n):
         if pos % 4 == 0:
@@ -764,12 +855,8 @@ def zk_transcript_iv(iv_0, iv_1):
 
 
 @inline
-def zk_store_layer(rec, fs0, fs1, fs2, fs3, fs4, cursor, nn, nr, na, nk, vc, vr):
+def zk_store_layer(rec, fs0, cursor, nn, nr, na, nk, vc, vr):
     rec[GEN ** 0] = fs0
-    rec[GEN ** 1] = fs1
-    rec[GEN ** 2] = fs2
-    rec[GEN ** 3] = fs3
-    rec[GEN ** 4] = fs4
     rec[GEN ** 5] = cursor
     rec[GEN ** 6] = nn
     rec[GEN ** 7] = nr
@@ -782,12 +869,8 @@ def zk_store_layer(rec, fs0, fs1, fs2, fs3, fs4, cursor, nn, nr, na, nk, vc, vr)
 
 
 @inline
-def zk_store_round(rec, fs0, fs1, fs2, fs3, fs4, cursor, nn, nk, claim_c, claim_r):
+def zk_store_round(rec, fs0, cursor, nn, nk, claim_c, claim_r):
     rec[GEN ** 0] = fs0
-    rec[GEN ** 1] = fs1
-    rec[GEN ** 2] = fs2
-    rec[GEN ** 3] = fs3
-    rec[GEN ** 4] = fs4
     rec[GEN ** 5] = cursor
     rec[GEN ** 6] = nn
     rec[GEN ** 7] = nk
@@ -808,7 +891,7 @@ def zk_eq_rounds(recs, prev, nxt, n_g, tape, tabs, m: Const):
         r_cr = rin[GEN ** 9]
         r = prev[xi]
         t = HeapBuf(4)
-        x, g0, g1, g2, g3, g4, g_cur = zk_msg(rin[GEN ** 0], rin[GEN ** 1], rin[GEN ** 2], rin[GEN ** 3], rin[GEN ** 4], rin[GEN ** 5], t, m, ZK_GB[m + 1], tabs)
+        x, g0, g_cur = zk_msg(rin[GEN ** 0], rin[GEN ** 5], t, m, ZK_GB[m + 1], tabs)
         xp = x
         for j in unroll(0, m):
             w = r + xp
@@ -816,7 +899,7 @@ def zk_eq_rounds(recs, prev, nxt, n_g, tape, tabs, m: Const):
             r_cr, r_nn = zk_node(tape, r_nn, 1, r_cr, w, GEN ** ZK_KEY_SLOT * r_nk * GEN ** j)
             xp = xp * x
         nxt[xi] = x
-        zk_store_round(rin * GEN ** ZK_RREC, g0, g1, g2, g3, g4, g_cur, r_nn, r_nk * GEN ** m, r_cc, r_cr)
+        zk_store_round(rin * GEN ** ZK_RREC, g0, g_cur, r_nn, r_nk * GEN ** m, r_cc, r_cr)
     return 0
 
 
@@ -827,10 +910,6 @@ def zk_gkr_layer(lin, lout, rreg, prev, nxt, plen_g, tape, rows, auxc, tabs, ste
     m = 2 ** step
     zero = GEN ** ZK_ZERO
     fs0 = lin[GEN ** 0]
-    fs1 = lin[GEN ** 1]
-    fs2 = lin[GEN ** 2]
-    fs3 = lin[GEN ** 3]
-    fs4 = lin[GEN ** 4]
     cursor = lin[GEN ** 5]
     nn = lin[GEN ** 6]
     nr = lin[GEN ** 7]
@@ -840,19 +919,15 @@ def zk_gkr_layer(lin, lout, rreg, prev, nxt, plen_g, tape, rows, auxc, tabs, ste
         lam = lin[GEN ** 16]
     else:
         first = HeapBuf(2)
-        lam, fs0, fs1, fs2, fs3, fs4, cursor = zk_msg(fs0, fs1, fs2, fs3, fs4, cursor, first, 0, ZK_GB[2], tabs)
+        lam, fs0, cursor = zk_msg(fs0, cursor, first, 0, ZK_GB[2], tabs)
     lam2 = lam * lam
     claim_c = lin[GEN ** 10] + lam * lin[GEN ** 11] + lam2 * lin[GEN ** 12]
     r1, nn = zk_node(tape, nn, 1, lin[GEN ** 13], lam, lin[GEN ** 14])
     claim_r, nn = zk_node(tape, nn, 1, r1, lam2, lin[GEN ** 15])
-    zk_store_round(rreg, fs0, fs1, fs2, fs3, fs4, cursor, nn, nk, claim_c, claim_r)
+    zk_store_round(rreg, fs0, cursor, nn, nk, claim_c, claim_r)
     done = zk_eq_rounds(rreg, prev, nxt * GEN ** step, plen_g, tape, tabs, 2 ** step)
     rl = rreg * plen_g ** ZK_RREC
     fs0 = rl[GEN ** 0]
-    fs1 = rl[GEN ** 1]
-    fs2 = rl[GEN ** 2]
-    fs3 = rl[GEN ** 3]
-    fs4 = rl[GEN ** 4]
     cursor = rl[GEN ** 5]
     nn = rl[GEN ** 6]
     nk = rl[GEN ** 7]
@@ -860,7 +935,7 @@ def zk_gkr_layer(lin, lout, rreg, prev, nxt, plen_g, tape, rows, auxc, tabs, ste
     claim_r = rl[GEN ** 9]
     # The children, three trees' m each; their products, auxiliary values; the layer's row.
     kids = HeapBuf(12)
-    y0, fs0, fs1, fs2, fs3, fs4, cursor = zk_msg(fs0, fs1, fs2, fs3, fs4, cursor, kids, 3 * m, ZK_GB[step * (1 + last)], tabs)
+    y0, fs0, cursor = zk_msg(fs0, cursor, kids, 3 * m, ZK_GB[step * (1 + last)], tabs)
     kr = GEN ** ZK_KEY_SLOT * nk
     nk = nk * GEN ** (3 * m)
     pc = StackBuf(3)
@@ -888,7 +963,7 @@ def zk_gkr_layer(lin, lout, rreg, prev, nxt, plen_g, tape, rows, auxc, tabs, ste
         eqs[0] = 1 + y0
         eqs[1] = y0
     else:
-        fs0, fs1, fs2, fs3, fs4 = squeeze_point_from(fs0, fs1, fs2, fs3, fs4, y0, nxt, 2)
+        fs0 = squeeze_point_from(fs0, y0, nxt, 2)
         y1 = nxt[GEN]
         eqs[0] = (1 + y0) * (1 + y1)
         eqs[1] = y0 * (1 + y1)
@@ -905,7 +980,7 @@ def zk_gkr_layer(lin, lout, rreg, prev, nxt, plen_g, tape, rows, auxc, tabs, ste
         c, r, nn = zk_mle_pair(tape, nn, cs, rs, eqs, m)
         vc[tr] = c
         vr[tr] = r
-    zk_store_layer(lout, fs0, fs1, fs2, fs3, fs4, cursor, nn, nr, na, nk, vc, vr)
+    zk_store_layer(lout, fs0, cursor, nn, nr, na, nk, vc, vr)
     return 0
 
 
@@ -914,7 +989,7 @@ def zk_gkr_root(lrec, rregs, pts, tape, rows, auxc, tabs, odd: Const):
     return done
 
 
-def zk_gkr(fs0, fs1, fs2, fs3, fs4, cursor, tape, nn, rows, nr, auxc, na, nk, leaves, tabs, depth_g):
+def zk_gkr(fs0, cursor, tape, nn, rows, nr, auxc, na, nk, leaves, tabs, depth_g):
     # zk::walk's gkr at depth log(depth_g), 3 <= depth < COUNT_BITS: the root layer (binary for an odd depth), then the radix-
     # four layers in a loop, the last apart for its grind. Returns zk_gkr's results and the final point's row.
     assert log(depth_g / GEN ** 3) < COUNT_BITS - 3
@@ -929,7 +1004,7 @@ def zk_gkr(fs0, fs1, fs2, fs3, fs4, cursor, tape, nn, rows, nr, auxc, na, nk, le
     rregs = HeapBuf((nl_g * GEN) ** (ZK_RREC * COUNT_BITS))
     pts = HeapBuf((nl_g * GEN) ** COUNT_BITS)
     first = HeapBuf(2)
-    ch, fs0, fs1, fs2, fs3, fs4, cursor = zk_msg(fs0, fs1, fs2, fs3, fs4, cursor, first, 2, ZK_GB[2], tabs)
+    ch, fs0, cursor = zk_msg(fs0, cursor, first, 2, ZK_GB[2], tabs)
     k0 = GEN ** ZK_KEY_SLOT * nk
     count_c = first[GEN]
     count_r = k0 * GEN
@@ -942,7 +1017,7 @@ def zk_gkr(fs0, fs1, fs2, fs3, fs4, cursor, tape, nn, rows, nr, auxc, na, nk, le
     vr[0] = k0
     vr[1] = k0
     vr[2] = count_r
-    zk_store_layer(lrec, fs0, fs1, fs2, fs3, fs4, cursor, nn, nr, na, nk, vc, vr)
+    zk_store_layer(lrec, fs0, cursor, nn, nr, na, nk, vc, vr)
     lrec[GEN ** 16] = ch
     done = match(log(odd_g), range(0, 2), lambda odd: zk_gkr_root(lrec, rregs, pts, tape, rows, auxc, tabs, odd))
     last_g = nl_g / GEN
@@ -953,23 +1028,19 @@ def zk_gkr(fs0, fs1, fs2, fs3, fs4, cursor, tape, nn, rows, nr, auxc, na, nk, le
     for tr in unroll(0, 3):
         leaves[GEN ** tr] = out[GEN ** (10 + tr)]
         leaves[GEN ** (3 + tr)] = out[GEN ** (13 + tr)]
-    return out[GEN ** 0], out[GEN ** 1], out[GEN ** 2], out[GEN ** 3], out[GEN ** 4], out[GEN ** 5], out[GEN ** 6], out[GEN ** 7], out[GEN ** 8], out[GEN ** 9], count_c, count_r, pts * nl_g ** COUNT_BITS
+    return out[GEN ** 0], out[GEN ** 5], out[GEN ** 6], out[GEN ** 7], out[GEN ** 8], out[GEN ** 9], count_c, count_r, pts * nl_g ** COUNT_BITS
 
 
-def zk_outer(fs0, fs1, fs2, fs3, fs4, cursor, auxc, q_g, tabs, otau, opt, r: Const, n: Const):
+def zk_outer(fs0, cursor, auxc, q_g, tabs, otau, opt, r: Const, n: Const):
     # The outer proof's first part (zk::outer::read_claims, then spartan::verify): the auxiliary values, 4q + r of
     # them (1 <= r <= 4), each bound to the hint the walk took, the full blocks in a runtime loop and the last r
     # waiting; then the Spartan over 2^n rows. Returns zk_spartan's results.
     recs = HeapBuf((q_g * GEN) ** 6)
     recs[GEN ** 0] = fs0
-    recs[GEN ** 1] = fs1
-    recs[GEN ** 2] = fs2
-    recs[GEN ** 3] = fs3
-    recs[GEN ** 4] = fs4
     recs[GEN ** 5] = cursor
     for xb in mul_range(1, q_g):
         rin = recs * xb ** 6
-        sp = fs_cap(rin[GEN ** 0], rin[GEN ** 1], rin[GEN ** 2], rin[GEN ** 3], rin[GEN ** 4])
+        sp = rin[GEN ** 0]
         rate = StackBuf(8)
         b_cur = rin[GEN ** 5]
         at = auxc * xb ** 4
@@ -978,22 +1049,21 @@ def zk_outer(fs0, fs1, fs2, fs3, fs4, cursor, auxc, q_g, tabs, otau, opt, r: Con
             assert word == at[GEN ** j]  # a full block's word
         sp = fs_perm(sp, rate, 4)
         rout = rin * GEN ** 6
-        for j in unroll(0, 5):
-            rout[GEN ** j] = sp[j]
+        rout[GEN ** 0] = fs_ptr(sp)
         rout[GEN ** 5] = b_cur
     rl = recs * q_g ** 6
-    sp = fs_cap(rl[GEN ** 0], rl[GEN ** 1], rl[GEN ** 2], rl[GEN ** 3], rl[GEN ** 4])
+    sp = rl[GEN ** 0]
     rate = StackBuf(8)
     cursor = rl[GEN ** 5]
     at = auxc * q_g ** 4
     for j in unroll(0, r):
         word, cursor = fs_next(rate, j, cursor)
         assert word == at[GEN ** j]  # the last words'
-    f0, f1, f2, f3, f4, cursor, rows_value, gamma, mask = zk_spartan(sp, rate, r, cursor, tabs, otau, opt, n)
-    return f0, f1, f2, f3, f4, cursor, rows_value, gamma, mask
+    f0, cursor, rows_value, gamma, mask = zk_spartan(sp, rate, r, cursor, tabs, otau, opt, n)
+    return f0, cursor, rows_value, gamma, mask
 
 
-def zk_outer_dispatch(fs0, fs1, fs2, fs3, fs4, cursor, auxc, na, nr, tabs, g_squares):
+def zk_outer_dispatch(fs0, cursor, auxc, na, nr, tabs, g_squares):
     # zk_outer at the record's sizes, both certified from the walk's own counters: the auxiliary values' count from na,
     # the system's row log, max(log2_ceil(rows + 2), 1), from nr. Returns zk_outer's results, then the point buffer
     # and g^(row log).
@@ -1012,8 +1082,8 @@ def zk_outer_dispatch(fs0, fs1, fs2, fs3, fs4, cursor, auxc, na, nr, tabs, g_squ
     otau = HeapBuf(GEN ** (ZK_LR_MIN + ZK_LR_ARMS))
     opt = HeapBuf(GEN ** (ZK_LR_MIN + ZK_LR_ARMS))
     sel = (lr_g * INV_GEN ** ZK_LR_MIN) ** 4 * r_g
-    f0, f1, f2, f3, f4, cursor, rows_value, gamma, mask = match(log(sel), range(0, 20), lambda c: zk_outer(fs0, fs1, fs2, fs3, fs4, cursor, auxc, q_g, tabs, otau, opt, c % 4 + 1, ZK_LR_MIN + c // 4))
-    return f0, f1, f2, f3, f4, cursor, rows_value, gamma, mask, opt, lr_g
+    f0, cursor, rows_value, gamma, mask = match(log(sel), range(0, 20), lambda c: zk_outer(fs0, cursor, auxc, q_g, tabs, otau, opt, c % 4 + 1, ZK_LR_MIN + c // 4))
+    return f0, cursor, rows_value, gamma, mask, opt, lr_g
 
 
 def zk_eq_table(point, out, n_g, g_squares):
@@ -1281,8 +1351,8 @@ def zk_verify_execution(fsiv, pib, claim):
     pi0 = pib[GEN ** 0]
     pi1 = pib[GEN]
     sp = StackBuf(KECCAK_STATE)
-    keccak([iv0, iv1], [pi0, pi1], sp, tail=[DS_SEED, 0, 0, 0], len=68)
-    z0, pw, f0, f1, f2, f3, f4, cursor = opening_message(sp[0], sp[1], sp[2], sp[3], sp[4], stream, head, 10, 1)
+    keccak([iv0, iv1], [pi0, pi1], sp[0:2], tail=[DS_SEED, 0, 0, 0], len=68)
+    z0, pw, f0, cursor = opening_message(fs_ptr(sp), stream, head, 10, 1)
     g_log_mem = g_power_of_word(head[GEN ** 0])
     assert log(g_log_mem) < MAX_LOG_MEM + 1
     assert log(g_log_mem / GEN ** MIN_LOG_MEM) < COUNT_BITS
@@ -1311,41 +1381,41 @@ def zk_verify_execution(fsiv, pib, claim):
     size_sel = g_sl * INV_GEN ** LIG_MIN_LOG_SIZE
     assert log(size_sel) < LIG_N_LOG_SIZES
     grind_check(pw, tabs, 15)
-    f0, f1, f2, f3, f4 = match(log(size_sel), range(0, LIG_N_LOG_SIZES), lambda s: squeeze_point_from(f0, f1, f2, f3, f4, z0, oodz, LIG_MIN_LOG_SIZE + s))
-    w0, pw, f0, f1, f2, f3, f4, cursor = opening_message(f0, f1, f2, f3, f4, cursor, oodv, 1, 1)
+    f0 = match(log(size_sel), range(0, LIG_N_LOG_SIZES), lambda s: squeeze_point_from(f0, z0, oodz, LIG_MIN_LOG_SIZE + s))
+    w0, pw, f0, cursor = opening_message(f0, cursor, oodv, 1, 1)
     bus_grind = g_bus_mu * INV_GEN ** BUS_MIN_MU
     assert log(bus_grind) < BUS_GRIND_ARMS
     done = match(log(bus_grind), range(0, BUS_GRIND_ARMS), lambda d: bus_grind_check(pw, tabs, d))
-    f0, f1, f2, f3, f4 = squeeze_point_from(f0, f1, f2, f3, f4, w0, wts, 17)
+    f0 = squeeze_point_from(f0, w0, wts, 17)
     beta = wts[GEN ** 16]
     nn = GEN ** 0
     nr = GEN ** 0
     na = GEN ** 0
     nk = GEN ** 0
     zero = GEN ** ZK_ZERO
-    f0, f1, f2, f3, f4, cursor, nn, nr, na, nk, cnt_c, cnt_r, bp = zk_gkr(f0, f1, f2, f3, f4, cursor, tape, nn, rows, nr, auxc, na, nk, leaves, tabs, g_bus_mu)
+    f0, cursor, nn, nr, na, nk, cnt_c, cnt_r, bp = zk_gkr(f0, cursor, tape, nn, rows, nr, auxc, na, nk, leaves, tabs, g_bus_mu)
     nr = zk_row(rows, nr, cnt_c, cnt_r, auxc[na], GEN ** ZK_AUX0 * na, 1, zero)
     na = na * GEN
     km = GEN ** ZK_KEY_SLOT * nk
     nk = nk * GEN ** 4
-    x, f0, f1, f2, f3, f4, cursor = zk_msg(f0, f1, f2, f3, f4, cursor, mm, 7, ZK_GB[2], tabs)
+    x, f0, cursor = zk_msg(f0, cursor, mm, 7, ZK_GB[2], tabs)
     share = mm[GEN ** 4]
     slot[GEN ** 0] = x
     bc = mm[GEN ** 5] + x * (share + mm[GEN ** 6] + x * mm[GEN ** 6])
-    x, f0, f1, f2, f3, f4, cursor = zk_msg(f0, f1, f2, f3, f4, cursor, bcr, 2, ZK_GB[2], tabs)
+    x, f0, cursor = zk_msg(f0, cursor, bcr, 2, ZK_GB[2], tabs)
     slot[GEN ** 1] = x
     bc = bcr[GEN ** 0] + x * (bc + bcr[GEN] + x * bcr[GEN])
     bcr = HeapBuf(2)
-    x, f0, f1, f2, f3, f4, cursor = zk_msg(f0, f1, f2, f3, f4, cursor, bcr, 2, ZK_GB[2], tabs)
+    x, f0, cursor = zk_msg(f0, cursor, bcr, 2, ZK_GB[2], tabs)
     slot[GEN ** 2] = x
     bc = bcr[GEN ** 0] + x * (bc + bcr[GEN] + x * bcr[GEN])
     bcr = HeapBuf(2)
-    x, f0, f1, f2, f3, f4, cursor = zk_msg(f0, f1, f2, f3, f4, cursor, bcr, 2, ZK_GB[2], tabs)
+    x, f0, cursor = zk_msg(f0, cursor, bcr, 2, ZK_GB[2], tabs)
     slot[GEN ** 3] = x
     bc = bcr[GEN ** 0] + x * (bc + bcr[GEN] + x * bcr[GEN])
     bcr = HeapBuf(2)
     bcvb = HeapBuf(1)
-    xi, f0, f1, f2, f3, f4, cursor = zk_msg(f0, f1, f2, f3, f4, cursor, bcvb, 1, 0, tabs)
+    xi, f0, cursor = zk_msg(f0, cursor, bcvb, 1, 0, tabs)
     bcv = bcvb[GEN ** 0]
     sw = 0
     sw = sw + wts[GEN ** 0] * (1 + slot[GEN ** 0]) * (1 + slot[GEN ** 1]) * (1 + slot[GEN ** 2]) * (1 + slot[GEN ** 3])
@@ -1450,7 +1520,7 @@ def zk_verify_execution(fsiv, pib, claim):
     tsel_0_23 = beh[GEN ** 26]
     tc = tc + tsel_0_23 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 1 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0))
     tsel_0_24 = beh[GEN ** 27]
-    tc = tc + tsel_0_24 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 4 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 32 + wts[GEN ** 4] * 0 + wts[GEN ** 5] * 0 + wts[GEN ** 6] * 0 + wts[GEN ** 7] * 0 + wts[GEN ** 8] * 0 + wts[GEN ** 9] * 0 + wts[GEN ** 10] * 0 + wts[GEN ** 11] * 0 + wts[GEN ** 12] * 0 + wts[GEN ** 13] * 0 + wts[GEN ** 14] * 0 + wts[GEN ** 15] * 0))
+    tc = tc + tsel_0_24 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 4 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 32 + wts[GEN ** 4] * 0 + wts[GEN ** 5] * 0 + wts[GEN ** 6] * 0 + wts[GEN ** 7] * 0 + wts[GEN ** 8] * 0 + wts[GEN ** 9] * 0 + wts[GEN ** 10] * 0 + wts[GEN ** 11] * 0 + wts[GEN ** 12] * 0 + wts[GEN ** 13] * 0 + wts[GEN ** 14] * 0))
     tsel_0_25 = beh[GEN ** 28]
     tc = tc + tsel_0_25 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 0 + wts[GEN ** 4] * 0))
     tsel_0_26 = beh[GEN ** 29]
@@ -1478,239 +1548,263 @@ def zk_verify_execution(fsiv, pib, claim):
     tsel_0_37 = beh[GEN ** 40]
     tc = tc + tsel_0_37 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 0 + wts[GEN ** 4] * 0))
     tsel_0_38 = beh[GEN ** 41]
-    tc = tc + tsel_0_38 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 17376452488221285863 + wts[GEN ** 4] * 9571781953733019530))
+    tc = tc + tsel_0_38 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 0 + wts[GEN ** 4] * 0))
     tsel_0_39 = beh[GEN ** 42]
-    tc = tc + tsel_0_39 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 15391093639620504046 + wts[GEN ** 4] * 13624874521033984333))
+    tc = tc + tsel_0_39 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 0 + wts[GEN ** 4] * 0))
     tsel_0_40 = beh[GEN ** 43]
-    tc = tc + tsel_0_40 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 10027350355371872343 + wts[GEN ** 4] * 18417369716475457492))
+    tc = tc + tsel_0_40 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 0 + wts[GEN ** 4] * 0))
     tsel_0_41 = beh[GEN ** 44]
-    tc = tc + tsel_0_41 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 10448040663659726788 + wts[GEN ** 4] * 10113917136857017974))
+    tc = tc + tsel_0_41 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 0 + wts[GEN ** 4] * 0))
     tsel_0_42 = beh[GEN ** 45]
-    tc = tc + tsel_0_42 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 12479658147685402012 + wts[GEN ** 4] * 3500241080921619556))
+    tc = tc + tsel_0_42 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 17376452488221285863 + wts[GEN ** 4] * 9571781953733019530))
     tsel_0_43 = beh[GEN ** 46]
-    tc = tc + tsel_0_43 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 16959053435453822517 + wts[GEN ** 4] * 12224711289652453635))
+    tc = tc + tsel_0_43 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 15391093639620504046 + wts[GEN ** 4] * 13624874521033984333))
     tsel_0_44 = beh[GEN ** 47]
-    tc = tc + tsel_0_44 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 9342009439668884831 + wts[GEN ** 4] * 4879704952849025062))
+    tc = tc + tsel_0_44 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 10027350355371872343 + wts[GEN ** 4] * 18417369716475457492))
     tsel_0_45 = beh[GEN ** 48]
-    tc = tc + tsel_0_45 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 140226327413610143 + wts[GEN ** 4] * 424854978622500449))
+    tc = tc + tsel_0_45 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 10448040663659726788 + wts[GEN ** 4] * 10113917136857017974))
     tsel_0_46 = beh[GEN ** 49]
-    tc = tc + tsel_0_46 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 7259519967065370866 + wts[GEN ** 4] * 0))
+    tc = tc + tsel_0_46 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 12479658147685402012 + wts[GEN ** 4] * 3500241080921619556))
     tsel_0_47 = beh[GEN ** 50]
-    tc = tc + tsel_0_47 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 7004910057750291985 + wts[GEN ** 4] * 13293599522548616907))
+    tc = tc + tsel_0_47 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 16959053435453822517 + wts[GEN ** 4] * 12224711289652453635))
     tsel_0_48 = beh[GEN ** 51]
-    tc = tc + tsel_0_48 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 10105770293752443592 + wts[GEN ** 4] * 10668034807192757780))
+    tc = tc + tsel_0_48 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 9342009439668884831 + wts[GEN ** 4] * 4879704952849025062))
     tsel_0_49 = beh[GEN ** 52]
-    tc = tc + tsel_0_49 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 1747952066141424100 + wts[GEN ** 4] * 1654286879329379778))
+    tc = tc + tsel_0_49 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 140226327413610143 + wts[GEN ** 4] * 424854978622500449))
     tsel_0_50 = beh[GEN ** 53]
-    tc = tc + tsel_0_50 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 8500057116360352059 + wts[GEN ** 4] * 16929593379567477321))
+    tc = tc + tsel_0_50 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 7259519967065370866 + wts[GEN ** 4] * 0))
+    tsel_0_51 = beh[GEN ** 54]
+    tc = tc + tsel_0_51 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 7004910057750291985 + wts[GEN ** 4] * 13293599522548616907))
+    tsel_0_52 = beh[GEN ** 55]
+    tc = tc + tsel_0_52 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 10105770293752443592 + wts[GEN ** 4] * 10668034807192757780))
+    tsel_0_53 = beh[GEN ** 56]
+    tc = tc + tsel_0_53 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 1747952066141424100 + wts[GEN ** 4] * 1654286879329379778))
+    tsel_0_54 = beh[GEN ** 57]
+    tc = tc + tsel_0_54 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 8500057116360352059 + wts[GEN ** 4] * 16929593379567477321))
     totals[GEN ** 0] = tc
     totals[GEN ** 3] = tr
     tc = leaves[GEN ** 1] + 1
     tr = leaves[GEN ** 4]
-    sel_1_0 = beh[GEN ** 54]
+    sel_1_0 = beh[GEN ** 58]
     tc = tc + sel_1_0 * (beta + gc0 + 1)
-    sel_1_1 = beh[GEN ** 55]
+    sel_1_1 = beh[GEN ** 59]
     tc = tc + sel_1_1 * (beta + gc1 + 1)
     tr, nn = zk_node(tape, nn, 1, tr, sel_1_1, gr1)
-    sel_1_2 = beh[GEN ** 56]
+    sel_1_2 = beh[GEN ** 60]
     tc = tc + sel_1_2 * (beta + gc2 + 1)
     tr, nn = zk_node(tape, nn, 1, tr, sel_1_2, gr2)
-    tsel_1_0 = beh[GEN ** 57]
+    tsel_1_0 = beh[GEN ** 61]
     tc = tc + tsel_1_0 * (1 + pwt[GEN ** 0] * (beta + 1 + wts[GEN ** 0] * 1 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0))
-    tsel_1_1 = beh[GEN ** 58]
+    tsel_1_1 = beh[GEN ** 62]
     tc = tc + tsel_1_1 * (1 + pwt[GEN ** 0] * (beta + 1 + wts[GEN ** 0] * 4 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 1 + wts[GEN ** 4] * 0 + wts[GEN ** 5] * 0 + wts[GEN ** 6] * 0 + wts[GEN ** 7] * 0 + wts[GEN ** 8] * 0))
-    tsel_1_2 = beh[GEN ** 59]
+    tsel_1_2 = beh[GEN ** 63]
     tc = tc + tsel_1_2 * (1 + pwt[GEN ** 0] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 0 + wts[GEN ** 4] * 0))
-    tsel_1_3 = beh[GEN ** 60]
+    tsel_1_3 = beh[GEN ** 64]
     tc = tc + tsel_1_3 * (1 + pwt[GEN ** 0] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 0 + wts[GEN ** 4] * 0))
-    tsel_1_4 = beh[GEN ** 61]
+    tsel_1_4 = beh[GEN ** 65]
     tc = tc + tsel_1_4 * (1 + pwt[GEN ** 0] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 0 + wts[GEN ** 4] * 0))
-    tsel_1_5 = beh[GEN ** 62]
+    tsel_1_5 = beh[GEN ** 66]
     tc = tc + tsel_1_5 * (1 + pwt[GEN ** 1] * (beta + 1 + wts[GEN ** 0] * 1 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0))
-    tsel_1_6 = beh[GEN ** 63]
+    tsel_1_6 = beh[GEN ** 67]
     tc = tc + tsel_1_6 * (1 + pwt[GEN ** 1] * (beta + 1 + wts[GEN ** 0] * 4 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 2 + wts[GEN ** 4] * 0 + wts[GEN ** 5] * 0 + wts[GEN ** 6] * 0 + wts[GEN ** 7] * 0 + wts[GEN ** 8] * 0))
-    tsel_1_7 = beh[GEN ** 64]
+    tsel_1_7 = beh[GEN ** 68]
     tc = tc + tsel_1_7 * (1 + pwt[GEN ** 1] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 0 + wts[GEN ** 4] * 0))
-    tsel_1_8 = beh[GEN ** 65]
+    tsel_1_8 = beh[GEN ** 69]
     tc = tc + tsel_1_8 * (1 + pwt[GEN ** 1] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 0 + wts[GEN ** 4] * 0))
-    tsel_1_9 = beh[GEN ** 66]
+    tsel_1_9 = beh[GEN ** 70]
     tc = tc + tsel_1_9 * (1 + pwt[GEN ** 1] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 0 + wts[GEN ** 4] * 0))
-    tsel_1_10 = beh[GEN ** 67]
+    tsel_1_10 = beh[GEN ** 71]
     tc = tc + tsel_1_10 * (1 + pwt[GEN ** 2] * (beta + 1 + wts[GEN ** 0] * 1 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0))
-    tsel_1_11 = beh[GEN ** 68]
+    tsel_1_11 = beh[GEN ** 72]
     tc = tc + tsel_1_11 * (1 + pwt[GEN ** 2] * (beta + 1 + wts[GEN ** 0] * 4 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 4 + wts[GEN ** 4] * 0 + wts[GEN ** 5] * 0 + wts[GEN ** 6] * 0 + wts[GEN ** 7] * 0 + wts[GEN ** 8] * 0))
-    tsel_1_12 = beh[GEN ** 69]
+    tsel_1_12 = beh[GEN ** 73]
     tc = tc + tsel_1_12 * (1 + pwt[GEN ** 2] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 0 + wts[GEN ** 4] * 0))
-    tsel_1_13 = beh[GEN ** 70]
+    tsel_1_13 = beh[GEN ** 74]
     tc = tc + tsel_1_13 * (1 + pwt[GEN ** 3] * (beta + 1 + wts[GEN ** 0] * 1 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0))
-    tsel_1_14 = beh[GEN ** 71]
+    tsel_1_14 = beh[GEN ** 75]
     tc = tc + tsel_1_14 * (1 + pwt[GEN ** 3] * (beta + 1 + wts[GEN ** 0] * 4 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 8 + wts[GEN ** 4] * 0 + wts[GEN ** 5] * 0 + wts[GEN ** 6] * 0 + wts[GEN ** 7] * 0 + wts[GEN ** 8] * 0))
-    tsel_1_15 = beh[GEN ** 72]
+    tsel_1_15 = beh[GEN ** 76]
     tc = tc + tsel_1_15 * (1 + pwt[GEN ** 3] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 0 + wts[GEN ** 4] * 0))
-    tsel_1_16 = beh[GEN ** 73]
+    tsel_1_16 = beh[GEN ** 77]
     tc = tc + tsel_1_16 * (1 + pwt[GEN ** 3] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 0 + wts[GEN ** 4] * 0))
-    tsel_1_17 = beh[GEN ** 74]
+    tsel_1_17 = beh[GEN ** 78]
     tc = tc + tsel_1_17 * (1 + pwt[GEN ** 3] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 0 + wts[GEN ** 4] * 0))
-    tsel_1_18 = beh[GEN ** 75]
+    tsel_1_18 = beh[GEN ** 79]
     tc = tc + tsel_1_18 * (1 + pwt[GEN ** 4] * (beta + 1 + wts[GEN ** 0] * 1 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0))
-    tsel_1_19 = beh[GEN ** 76]
+    tsel_1_19 = beh[GEN ** 80]
     tc = tc + tsel_1_19 * (1 + pwt[GEN ** 4] * (beta + 1 + wts[GEN ** 0] * 4 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 16 + wts[GEN ** 4] * 0 + wts[GEN ** 5] * 0 + wts[GEN ** 6] * 0 + wts[GEN ** 7] * 0 + wts[GEN ** 8] * 0))
-    tsel_1_20 = beh[GEN ** 77]
+    tsel_1_20 = beh[GEN ** 81]
     tc = tc + tsel_1_20 * (1 + pwt[GEN ** 4] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 0 + wts[GEN ** 4] * 0))
-    tsel_1_21 = beh[GEN ** 78]
+    tsel_1_21 = beh[GEN ** 82]
     tc = tc + tsel_1_21 * (1 + pwt[GEN ** 4] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 0 + wts[GEN ** 4] * 0))
-    tsel_1_22 = beh[GEN ** 79]
+    tsel_1_22 = beh[GEN ** 83]
     tc = tc + tsel_1_22 * (1 + pwt[GEN ** 4] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 0 + wts[GEN ** 4] * 0))
-    tsel_1_23 = beh[GEN ** 80]
+    tsel_1_23 = beh[GEN ** 84]
     tc = tc + tsel_1_23 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 1 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0))
-    tsel_1_24 = beh[GEN ** 81]
-    tc = tc + tsel_1_24 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 4 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 32 + wts[GEN ** 4] * 0 + wts[GEN ** 5] * 0 + wts[GEN ** 6] * 0 + wts[GEN ** 7] * 0 + wts[GEN ** 8] * 0 + wts[GEN ** 9] * 0 + wts[GEN ** 10] * 0 + wts[GEN ** 11] * 0 + wts[GEN ** 12] * 0 + wts[GEN ** 13] * 0 + wts[GEN ** 14] * 0 + wts[GEN ** 15] * 0))
-    tsel_1_25 = beh[GEN ** 82]
+    tsel_1_24 = beh[GEN ** 85]
+    tc = tc + tsel_1_24 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 4 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 32 + wts[GEN ** 4] * 0 + wts[GEN ** 5] * 0 + wts[GEN ** 6] * 0 + wts[GEN ** 7] * 0 + wts[GEN ** 8] * 0 + wts[GEN ** 9] * 0 + wts[GEN ** 10] * 0 + wts[GEN ** 11] * 0 + wts[GEN ** 12] * 0 + wts[GEN ** 13] * 0 + wts[GEN ** 14] * 0))
+    tsel_1_25 = beh[GEN ** 86]
     tc = tc + tsel_1_25 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 0 + wts[GEN ** 4] * 0))
-    tsel_1_26 = beh[GEN ** 83]
+    tsel_1_26 = beh[GEN ** 87]
     tc = tc + tsel_1_26 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 0 + wts[GEN ** 4] * 0))
-    tsel_1_27 = beh[GEN ** 84]
+    tsel_1_27 = beh[GEN ** 88]
     tc = tc + tsel_1_27 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 0 + wts[GEN ** 4] * 0))
-    tsel_1_28 = beh[GEN ** 85]
+    tsel_1_28 = beh[GEN ** 89]
     tc = tc + tsel_1_28 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 0 + wts[GEN ** 4] * 0))
-    tsel_1_29 = beh[GEN ** 86]
+    tsel_1_29 = beh[GEN ** 90]
     tc = tc + tsel_1_29 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 0 + wts[GEN ** 4] * 0))
-    tsel_1_30 = beh[GEN ** 87]
+    tsel_1_30 = beh[GEN ** 91]
     tc = tc + tsel_1_30 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 0 + wts[GEN ** 4] * 0))
-    tsel_1_31 = beh[GEN ** 88]
+    tsel_1_31 = beh[GEN ** 92]
     tc = tc + tsel_1_31 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 0 + wts[GEN ** 4] * 0))
-    tsel_1_32 = beh[GEN ** 89]
+    tsel_1_32 = beh[GEN ** 93]
     tc = tc + tsel_1_32 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 0 + wts[GEN ** 4] * 0))
-    tsel_1_33 = beh[GEN ** 90]
+    tsel_1_33 = beh[GEN ** 94]
     tc = tc + tsel_1_33 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 0 + wts[GEN ** 4] * 0))
-    tsel_1_34 = beh[GEN ** 91]
+    tsel_1_34 = beh[GEN ** 95]
     tc = tc + tsel_1_34 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 0 + wts[GEN ** 4] * 0))
-    tsel_1_35 = beh[GEN ** 92]
+    tsel_1_35 = beh[GEN ** 96]
     tc = tc + tsel_1_35 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 0 + wts[GEN ** 4] * 0))
-    tsel_1_36 = beh[GEN ** 93]
+    tsel_1_36 = beh[GEN ** 97]
     tc = tc + tsel_1_36 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 0 + wts[GEN ** 4] * 0))
-    tsel_1_37 = beh[GEN ** 94]
+    tsel_1_37 = beh[GEN ** 98]
     tc = tc + tsel_1_37 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 0 + wts[GEN ** 4] * 0))
-    tsel_1_38 = beh[GEN ** 95]
-    tc = tc + tsel_1_38 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 17376452488221285863 + wts[GEN ** 4] * 9571781953733019530))
-    tsel_1_39 = beh[GEN ** 96]
-    tc = tc + tsel_1_39 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 15391093639620504046 + wts[GEN ** 4] * 13624874521033984333))
-    tsel_1_40 = beh[GEN ** 97]
-    tc = tc + tsel_1_40 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 10027350355371872343 + wts[GEN ** 4] * 18417369716475457492))
-    tsel_1_41 = beh[GEN ** 98]
-    tc = tc + tsel_1_41 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 10448040663659726788 + wts[GEN ** 4] * 10113917136857017974))
-    tsel_1_42 = beh[GEN ** 99]
-    tc = tc + tsel_1_42 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 12479658147685402012 + wts[GEN ** 4] * 3500241080921619556))
-    tsel_1_43 = beh[GEN ** 100]
-    tc = tc + tsel_1_43 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 16959053435453822517 + wts[GEN ** 4] * 12224711289652453635))
-    tsel_1_44 = beh[GEN ** 101]
-    tc = tc + tsel_1_44 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 9342009439668884831 + wts[GEN ** 4] * 4879704952849025062))
-    tsel_1_45 = beh[GEN ** 102]
-    tc = tc + tsel_1_45 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 140226327413610143 + wts[GEN ** 4] * 424854978622500449))
-    tsel_1_46 = beh[GEN ** 103]
-    tc = tc + tsel_1_46 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 7259519967065370866 + wts[GEN ** 4] * 0))
-    tsel_1_47 = beh[GEN ** 104]
-    tc = tc + tsel_1_47 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 7004910057750291985 + wts[GEN ** 4] * 13293599522548616907))
-    tsel_1_48 = beh[GEN ** 105]
-    tc = tc + tsel_1_48 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 10105770293752443592 + wts[GEN ** 4] * 10668034807192757780))
-    tsel_1_49 = beh[GEN ** 106]
-    tc = tc + tsel_1_49 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 1747952066141424100 + wts[GEN ** 4] * 1654286879329379778))
-    tsel_1_50 = beh[GEN ** 107]
-    tc = tc + tsel_1_50 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 8500057116360352059 + wts[GEN ** 4] * 16929593379567477321))
+    tsel_1_38 = beh[GEN ** 99]
+    tc = tc + tsel_1_38 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 0 + wts[GEN ** 4] * 0))
+    tsel_1_39 = beh[GEN ** 100]
+    tc = tc + tsel_1_39 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 0 + wts[GEN ** 4] * 0))
+    tsel_1_40 = beh[GEN ** 101]
+    tc = tc + tsel_1_40 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 0 + wts[GEN ** 4] * 0))
+    tsel_1_41 = beh[GEN ** 102]
+    tc = tc + tsel_1_41 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 0 + wts[GEN ** 4] * 0))
+    tsel_1_42 = beh[GEN ** 103]
+    tc = tc + tsel_1_42 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 17376452488221285863 + wts[GEN ** 4] * 9571781953733019530))
+    tsel_1_43 = beh[GEN ** 104]
+    tc = tc + tsel_1_43 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 15391093639620504046 + wts[GEN ** 4] * 13624874521033984333))
+    tsel_1_44 = beh[GEN ** 105]
+    tc = tc + tsel_1_44 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 10027350355371872343 + wts[GEN ** 4] * 18417369716475457492))
+    tsel_1_45 = beh[GEN ** 106]
+    tc = tc + tsel_1_45 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 10448040663659726788 + wts[GEN ** 4] * 10113917136857017974))
+    tsel_1_46 = beh[GEN ** 107]
+    tc = tc + tsel_1_46 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 12479658147685402012 + wts[GEN ** 4] * 3500241080921619556))
+    tsel_1_47 = beh[GEN ** 108]
+    tc = tc + tsel_1_47 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 16959053435453822517 + wts[GEN ** 4] * 12224711289652453635))
+    tsel_1_48 = beh[GEN ** 109]
+    tc = tc + tsel_1_48 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 9342009439668884831 + wts[GEN ** 4] * 4879704952849025062))
+    tsel_1_49 = beh[GEN ** 110]
+    tc = tc + tsel_1_49 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 140226327413610143 + wts[GEN ** 4] * 424854978622500449))
+    tsel_1_50 = beh[GEN ** 111]
+    tc = tc + tsel_1_50 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 7259519967065370866 + wts[GEN ** 4] * 0))
+    tsel_1_51 = beh[GEN ** 112]
+    tc = tc + tsel_1_51 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 7004910057750291985 + wts[GEN ** 4] * 13293599522548616907))
+    tsel_1_52 = beh[GEN ** 113]
+    tc = tc + tsel_1_52 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 10105770293752443592 + wts[GEN ** 4] * 10668034807192757780))
+    tsel_1_53 = beh[GEN ** 114]
+    tc = tc + tsel_1_53 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 1747952066141424100 + wts[GEN ** 4] * 1654286879329379778))
+    tsel_1_54 = beh[GEN ** 115]
+    tc = tc + tsel_1_54 * (1 + pwt[GEN ** 5] * (beta + 1 + wts[GEN ** 0] * 2 + wts[GEN ** 1] * 0 + wts[GEN ** 2] * 0 + wts[GEN ** 3] * 8500057116360352059 + wts[GEN ** 4] * 16929593379567477321))
     totals[GEN ** 1] = tc
     totals[GEN ** 4] = tr
     tc = leaves[GEN ** 2] + 1
     tr = leaves[GEN ** 5]
-    tsel_2_0 = beh[GEN ** 108]
+    tsel_2_0 = beh[GEN ** 116]
     tc = tc + tsel_2_0 * (1 + pwt[GEN ** 0] * (0 + 1 + 1 * 0))
-    tsel_2_1 = beh[GEN ** 109]
+    tsel_2_1 = beh[GEN ** 117]
     tc = tc + tsel_2_1 * (1 + pwt[GEN ** 0] * (0 + 1 + 1 * 0))
-    tsel_2_2 = beh[GEN ** 110]
+    tsel_2_2 = beh[GEN ** 118]
     tc = tc + tsel_2_2 * (1 + pwt[GEN ** 0] * (0 + 1 + 1 * 0))
-    tsel_2_3 = beh[GEN ** 111]
+    tsel_2_3 = beh[GEN ** 119]
     tc = tc + tsel_2_3 * (1 + pwt[GEN ** 0] * (0 + 1 + 1 * 0))
-    tsel_2_4 = beh[GEN ** 112]
+    tsel_2_4 = beh[GEN ** 120]
     tc = tc + tsel_2_4 * (1 + pwt[GEN ** 1] * (0 + 1 + 1 * 0))
-    tsel_2_5 = beh[GEN ** 113]
+    tsel_2_5 = beh[GEN ** 121]
     tc = tc + tsel_2_5 * (1 + pwt[GEN ** 1] * (0 + 1 + 1 * 0))
-    tsel_2_6 = beh[GEN ** 114]
+    tsel_2_6 = beh[GEN ** 122]
     tc = tc + tsel_2_6 * (1 + pwt[GEN ** 1] * (0 + 1 + 1 * 0))
-    tsel_2_7 = beh[GEN ** 115]
+    tsel_2_7 = beh[GEN ** 123]
     tc = tc + tsel_2_7 * (1 + pwt[GEN ** 1] * (0 + 1 + 1 * 0))
-    tsel_2_8 = beh[GEN ** 116]
+    tsel_2_8 = beh[GEN ** 124]
     tc = tc + tsel_2_8 * (1 + pwt[GEN ** 2] * (0 + 1 + 1 * 0))
-    tsel_2_9 = beh[GEN ** 117]
+    tsel_2_9 = beh[GEN ** 125]
     tc = tc + tsel_2_9 * (1 + pwt[GEN ** 2] * (0 + 1 + 1 * 0))
-    tsel_2_10 = beh[GEN ** 118]
+    tsel_2_10 = beh[GEN ** 126]
     tc = tc + tsel_2_10 * (1 + pwt[GEN ** 3] * (0 + 1 + 1 * 0))
-    tsel_2_11 = beh[GEN ** 119]
+    tsel_2_11 = beh[GEN ** 127]
     tc = tc + tsel_2_11 * (1 + pwt[GEN ** 3] * (0 + 1 + 1 * 0))
-    tsel_2_12 = beh[GEN ** 120]
+    tsel_2_12 = beh[GEN ** 128]
     tc = tc + tsel_2_12 * (1 + pwt[GEN ** 3] * (0 + 1 + 1 * 0))
-    tsel_2_13 = beh[GEN ** 121]
+    tsel_2_13 = beh[GEN ** 129]
     tc = tc + tsel_2_13 * (1 + pwt[GEN ** 3] * (0 + 1 + 1 * 0))
-    tsel_2_14 = beh[GEN ** 122]
+    tsel_2_14 = beh[GEN ** 130]
     tc = tc + tsel_2_14 * (1 + pwt[GEN ** 4] * (0 + 1 + 1 * 0))
-    tsel_2_15 = beh[GEN ** 123]
+    tsel_2_15 = beh[GEN ** 131]
     tc = tc + tsel_2_15 * (1 + pwt[GEN ** 4] * (0 + 1 + 1 * 0))
-    tsel_2_16 = beh[GEN ** 124]
+    tsel_2_16 = beh[GEN ** 132]
     tc = tc + tsel_2_16 * (1 + pwt[GEN ** 4] * (0 + 1 + 1 * 0))
-    tsel_2_17 = beh[GEN ** 125]
+    tsel_2_17 = beh[GEN ** 133]
     tc = tc + tsel_2_17 * (1 + pwt[GEN ** 4] * (0 + 1 + 1 * 0))
-    tsel_2_18 = beh[GEN ** 126]
+    tsel_2_18 = beh[GEN ** 134]
     tc = tc + tsel_2_18 * (1 + pwt[GEN ** 5] * (0 + 1 + 1 * 0))
-    tsel_2_19 = beh[GEN ** 127]
+    tsel_2_19 = beh[GEN ** 135]
     tc = tc + tsel_2_19 * (1 + pwt[GEN ** 5] * (0 + 1 + 1 * 0))
-    tsel_2_20 = beh[GEN ** 128]
+    tsel_2_20 = beh[GEN ** 136]
     tc = tc + tsel_2_20 * (1 + pwt[GEN ** 5] * (0 + 1 + 1 * 0))
-    tsel_2_21 = beh[GEN ** 129]
+    tsel_2_21 = beh[GEN ** 137]
     tc = tc + tsel_2_21 * (1 + pwt[GEN ** 5] * (0 + 1 + 1 * 0))
-    tsel_2_22 = beh[GEN ** 130]
+    tsel_2_22 = beh[GEN ** 138]
     tc = tc + tsel_2_22 * (1 + pwt[GEN ** 5] * (0 + 1 + 1 * 0))
-    tsel_2_23 = beh[GEN ** 131]
+    tsel_2_23 = beh[GEN ** 139]
     tc = tc + tsel_2_23 * (1 + pwt[GEN ** 5] * (0 + 1 + 1 * 0))
-    tsel_2_24 = beh[GEN ** 132]
+    tsel_2_24 = beh[GEN ** 140]
     tc = tc + tsel_2_24 * (1 + pwt[GEN ** 5] * (0 + 1 + 1 * 0))
-    tsel_2_25 = beh[GEN ** 133]
+    tsel_2_25 = beh[GEN ** 141]
     tc = tc + tsel_2_25 * (1 + pwt[GEN ** 5] * (0 + 1 + 1 * 0))
-    tsel_2_26 = beh[GEN ** 134]
+    tsel_2_26 = beh[GEN ** 142]
     tc = tc + tsel_2_26 * (1 + pwt[GEN ** 5] * (0 + 1 + 1 * 0))
-    tsel_2_27 = beh[GEN ** 135]
+    tsel_2_27 = beh[GEN ** 143]
     tc = tc + tsel_2_27 * (1 + pwt[GEN ** 5] * (0 + 1 + 1 * 0))
-    tsel_2_28 = beh[GEN ** 136]
+    tsel_2_28 = beh[GEN ** 144]
     tc = tc + tsel_2_28 * (1 + pwt[GEN ** 5] * (0 + 1 + 1 * 0))
-    tsel_2_29 = beh[GEN ** 137]
+    tsel_2_29 = beh[GEN ** 145]
     tc = tc + tsel_2_29 * (1 + pwt[GEN ** 5] * (0 + 1 + 1 * 0))
-    tsel_2_30 = beh[GEN ** 138]
+    tsel_2_30 = beh[GEN ** 146]
     tc = tc + tsel_2_30 * (1 + pwt[GEN ** 5] * (0 + 1 + 1 * 0))
-    tsel_2_31 = beh[GEN ** 139]
+    tsel_2_31 = beh[GEN ** 147]
     tc = tc + tsel_2_31 * (1 + pwt[GEN ** 5] * (0 + 1 + 1 * 0))
-    tsel_2_32 = beh[GEN ** 140]
+    tsel_2_32 = beh[GEN ** 148]
     tc = tc + tsel_2_32 * (1 + pwt[GEN ** 5] * (0 + 1 + 1 * 0))
-    tsel_2_33 = beh[GEN ** 141]
+    tsel_2_33 = beh[GEN ** 149]
     tc = tc + tsel_2_33 * (1 + pwt[GEN ** 5] * (0 + 1 + 1 * 0))
-    tsel_2_34 = beh[GEN ** 142]
+    tsel_2_34 = beh[GEN ** 150]
     tc = tc + tsel_2_34 * (1 + pwt[GEN ** 5] * (0 + 1 + 1 * 0))
-    tsel_2_35 = beh[GEN ** 143]
+    tsel_2_35 = beh[GEN ** 151]
     tc = tc + tsel_2_35 * (1 + pwt[GEN ** 5] * (0 + 1 + 1 * 0))
-    tsel_2_36 = beh[GEN ** 144]
+    tsel_2_36 = beh[GEN ** 152]
     tc = tc + tsel_2_36 * (1 + pwt[GEN ** 5] * (0 + 1 + 1 * 0))
-    tsel_2_37 = beh[GEN ** 145]
+    tsel_2_37 = beh[GEN ** 153]
     tc = tc + tsel_2_37 * (1 + pwt[GEN ** 5] * (0 + 1 + 1 * 0))
-    tsel_2_38 = beh[GEN ** 146]
+    tsel_2_38 = beh[GEN ** 154]
     tc = tc + tsel_2_38 * (1 + pwt[GEN ** 5] * (0 + 1 + 1 * 0))
-    tsel_2_39 = beh[GEN ** 147]
+    tsel_2_39 = beh[GEN ** 155]
     tc = tc + tsel_2_39 * (1 + pwt[GEN ** 5] * (0 + 1 + 1 * 0))
-    tsel_2_40 = beh[GEN ** 148]
+    tsel_2_40 = beh[GEN ** 156]
     tc = tc + tsel_2_40 * (1 + pwt[GEN ** 5] * (0 + 1 + 1 * 0))
-    tsel_2_41 = beh[GEN ** 149]
+    tsel_2_41 = beh[GEN ** 157]
     tc = tc + tsel_2_41 * (1 + pwt[GEN ** 5] * (0 + 1 + 1 * 0))
-    tsel_2_42 = beh[GEN ** 150]
+    tsel_2_42 = beh[GEN ** 158]
     tc = tc + tsel_2_42 * (1 + pwt[GEN ** 5] * (0 + 1 + 1 * 0))
-    tsel_2_43 = beh[GEN ** 151]
+    tsel_2_43 = beh[GEN ** 159]
     tc = tc + tsel_2_43 * (1 + pwt[GEN ** 5] * (0 + 1 + 1 * 0))
-    tsel_2_44 = beh[GEN ** 152]
+    tsel_2_44 = beh[GEN ** 160]
     tc = tc + tsel_2_44 * (1 + pwt[GEN ** 5] * (0 + 1 + 1 * 0))
+    tsel_2_45 = beh[GEN ** 161]
+    tc = tc + tsel_2_45 * (1 + pwt[GEN ** 5] * (0 + 1 + 1 * 0))
+    tsel_2_46 = beh[GEN ** 162]
+    tc = tc + tsel_2_46 * (1 + pwt[GEN ** 5] * (0 + 1 + 1 * 0))
+    tsel_2_47 = beh[GEN ** 163]
+    tc = tc + tsel_2_47 * (1 + pwt[GEN ** 5] * (0 + 1 + 1 * 0))
+    tsel_2_48 = beh[GEN ** 164]
+    tc = tc + tsel_2_48 * (1 + pwt[GEN ** 5] * (0 + 1 + 1 * 0))
     totals[GEN ** 2] = tc
     totals[GEN ** 5] = tr
     xp[GEN ** 0] = 1
@@ -1729,14 +1823,14 @@ def zk_verify_execution(fsiv, pib, claim):
         zc_is_a_tau *= g_zc_n + tau_g
     assert zc_is_a_tau == 0
     assert log(g_bus_mu / g_zc_n) < COUNT_BITS
-    f0, f1, f2, f3, f4, cursor, nn, nk, clc, clr = zk_sumcheck(f0, f1, f2, f3, f4, cursor, tape, nn, nk, tgc, tgr, chs, tabs, 4, g_zc_n)
+    f0, cursor, nn, nk, clc, clr = zk_sumcheck(f0, cursor, tape, nn, nk, tgc, tgr, chs, tabs, 4, g_zc_n)
     zcp[GEN ** 0] = 1
     for xk in mul_range(1, g_zc_n):
         zcp[xk * GEN] = zcp[xk] * chs[xk]
     eq_prefix_chain_rev(zpe, chi, chs, zeta1, g_zc_n)
-    pubc, f0, f1, f2, f3, f4, cursor = zk_msg(f0, f1, f2, f3, f4, cursor, cols, 153, 0, tabs)
+    pubc, f0, cursor = zk_msg(f0, cursor, cols, 189, 0, tabs)
     kc = GEN ** ZK_KEY_SLOT * nk
-    nk = nk * GEN ** 153
+    nk = nk * GEN ** 189
     tmc = 0
     tmr = zero
     tau_g = kbs[2]
@@ -2166,227 +2260,587 @@ def zk_verify_execution(fsiv, pib, claim):
     wt = zcp[g_zc_n / tau_g] * zpe[tau_g]
     pc_5_0 = auxc[na]
     pr_5_0 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 62], kc * GEN ** 62, cols[GEN ** 63], kc * GEN ** 63, pc_5_0, pr_5_0)
+    nr = zk_row(rows, nr, cols[GEN ** 62], kc * GEN ** 62, cols[GEN ** 65], kc * GEN ** 65, pc_5_0, pr_5_0)
     na = na * GEN
     pc_5_1 = auxc[na]
     pr_5_1 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 62], kc * GEN ** 62, cols[GEN ** 64], kc * GEN ** 64, pc_5_1, pr_5_1)
+    nr = zk_row(rows, nr, cols[GEN ** 62], kc * GEN ** 62, cols[GEN ** 66], kc * GEN ** 66, pc_5_1, pr_5_1)
     na = na * GEN
     pc_5_2 = auxc[na]
     pr_5_2 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 62], kc * GEN ** 62, cols[GEN ** 65], kc * GEN ** 65, pc_5_2, pr_5_2)
+    nr = zk_row(rows, nr, cols[GEN ** 62], kc * GEN ** 62, cols[GEN ** 67], kc * GEN ** 67, pc_5_2, pr_5_2)
     na = na * GEN
     pc_5_3 = auxc[na]
     pr_5_3 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 62], kc * GEN ** 62, cols[GEN ** 66], kc * GEN ** 66, pc_5_3, pr_5_3)
+    nr = zk_row(rows, nr, cols[GEN ** 62], kc * GEN ** 62, cols[GEN ** 68], kc * GEN ** 68, pc_5_3, pr_5_3)
     na = na * GEN
     pc_5_4 = auxc[na]
     pr_5_4 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 62], kc * GEN ** 62, cols[GEN ** 67], kc * GEN ** 67, pc_5_4, pr_5_4)
+    nr = zk_row(rows, nr, cols[GEN ** 62], kc * GEN ** 62, cols[GEN ** 69], kc * GEN ** 69, pc_5_4, pr_5_4)
     na = na * GEN
     pc_5_5 = auxc[na]
     pr_5_5 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 62], kc * GEN ** 62, cols[GEN ** 68], kc * GEN ** 68, pc_5_5, pr_5_5)
+    nr = zk_row(rows, nr, cols[GEN ** 62], kc * GEN ** 62, cols[GEN ** 70], kc * GEN ** 70, pc_5_5, pr_5_5)
     na = na * GEN
     pc_5_6 = auxc[na]
     pr_5_6 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 62], kc * GEN ** 62, cols[GEN ** 69], kc * GEN ** 69, pc_5_6, pr_5_6)
+    nr = zk_row(rows, nr, cols[GEN ** 62], kc * GEN ** 62, cols[GEN ** 71], kc * GEN ** 71, pc_5_6, pr_5_6)
     na = na * GEN
     pc_5_7 = auxc[na]
     pr_5_7 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 62], kc * GEN ** 62, cols[GEN ** 70], kc * GEN ** 70, pc_5_7, pr_5_7)
+    nr = zk_row(rows, nr, cols[GEN ** 62], kc * GEN ** 62, cols[GEN ** 72], kc * GEN ** 72, pc_5_7, pr_5_7)
     na = na * GEN
     pc_5_8 = auxc[na]
     pr_5_8 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 71], kc * GEN ** 71, cols[GEN ** 75], kc * GEN ** 75, pc_5_8, pr_5_8)
+    nr = zk_row(rows, nr, cols[GEN ** 62], kc * GEN ** 62, cols[GEN ** 73], kc * GEN ** 73, pc_5_8, pr_5_8)
     na = na * GEN
     pc_5_9 = auxc[na]
     pr_5_9 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 71], kc * GEN ** 71, cols[GEN ** 76], kc * GEN ** 76, pc_5_9, pr_5_9)
+    nr = zk_row(rows, nr, cols[GEN ** 62], kc * GEN ** 62, cols[GEN ** 74], kc * GEN ** 74, pc_5_9, pr_5_9)
     na = na * GEN
     pc_5_10 = auxc[na]
     pr_5_10 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 71], kc * GEN ** 71, cols[GEN ** 77], kc * GEN ** 77, pc_5_10, pr_5_10)
+    nr = zk_row(rows, nr, cols[GEN ** 64], kc * GEN ** 64, cols[GEN ** 142], kc * GEN ** 142, pc_5_10, pr_5_10)
     na = na * GEN
     pc_5_11 = auxc[na]
     pr_5_11 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 71], kc * GEN ** 71, cols[GEN ** 78], kc * GEN ** 78, pc_5_11, pr_5_11)
+    nr = zk_row(rows, nr, cols[GEN ** 64], kc * GEN ** 64, cols[GEN ** 143], kc * GEN ** 143, pc_5_11, pr_5_11)
     na = na * GEN
     pc_5_12 = auxc[na]
     pr_5_12 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 71], kc * GEN ** 71, cols[GEN ** 79], kc * GEN ** 79, pc_5_12, pr_5_12)
+    nr = zk_row(rows, nr, cols[GEN ** 64], kc * GEN ** 64, cols[GEN ** 144], kc * GEN ** 144, pc_5_12, pr_5_12)
     na = na * GEN
     pc_5_13 = auxc[na]
     pr_5_13 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 71], kc * GEN ** 71, cols[GEN ** 80], kc * GEN ** 80, pc_5_13, pr_5_13)
+    nr = zk_row(rows, nr, cols[GEN ** 64], kc * GEN ** 64, cols[GEN ** 146], kc * GEN ** 146, pc_5_13, pr_5_13)
     na = na * GEN
     pc_5_14 = auxc[na]
     pr_5_14 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 71], kc * GEN ** 71, cols[GEN ** 81], kc * GEN ** 81, pc_5_14, pr_5_14)
+    nr = zk_row(rows, nr, cols[GEN ** 64], kc * GEN ** 64, cols[GEN ** 147], kc * GEN ** 147, pc_5_14, pr_5_14)
     na = na * GEN
     pc_5_15 = auxc[na]
     pr_5_15 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 71], kc * GEN ** 71, cols[GEN ** 82], kc * GEN ** 82, pc_5_15, pr_5_15)
+    nr = zk_row(rows, nr, cols[GEN ** 64], kc * GEN ** 64, cols[GEN ** 148], kc * GEN ** 148, pc_5_15, pr_5_15)
     na = na * GEN
     pc_5_16 = auxc[na]
     pr_5_16 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 71], kc * GEN ** 71, cols[GEN ** 83], kc * GEN ** 83, pc_5_16, pr_5_16)
+    nr = zk_row(rows, nr, cols[GEN ** 75], kc * GEN ** 75, cols[GEN ** 137], kc * GEN ** 137, pc_5_16, pr_5_16)
     na = na * GEN
     pc_5_17 = auxc[na]
     pr_5_17 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 71], kc * GEN ** 71, cols[GEN ** 84], kc * GEN ** 84, pc_5_17, pr_5_17)
+    nr = zk_row(rows, nr, cols[GEN ** 76], kc * GEN ** 76, cols[GEN ** 142], kc * GEN ** 142, pc_5_17, pr_5_17)
     na = na * GEN
     pc_5_18 = auxc[na]
     pr_5_18 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 71], kc * GEN ** 71, cols[GEN ** 85], kc * GEN ** 85, pc_5_18, pr_5_18)
+    nr = zk_row(rows, nr, cols[GEN ** 76], kc * GEN ** 76, cols[GEN ** 143], kc * GEN ** 143, pc_5_18, pr_5_18)
     na = na * GEN
     pc_5_19 = auxc[na]
     pr_5_19 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 71], kc * GEN ** 71, cols[GEN ** 86], kc * GEN ** 86, pc_5_19, pr_5_19)
+    nr = zk_row(rows, nr, cols[GEN ** 76], kc * GEN ** 76, cols[GEN ** 144], kc * GEN ** 144, pc_5_19, pr_5_19)
     na = na * GEN
     pc_5_20 = auxc[na]
     pr_5_20 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 71], kc * GEN ** 71, cols[GEN ** 87], kc * GEN ** 87, pc_5_20, pr_5_20)
+    nr = zk_row(rows, nr, cols[GEN ** 76], kc * GEN ** 76, cols[GEN ** 145], kc * GEN ** 145, pc_5_20, pr_5_20)
     na = na * GEN
     pc_5_21 = auxc[na]
     pr_5_21 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 71], kc * GEN ** 71, cols[GEN ** 88], kc * GEN ** 88, pc_5_21, pr_5_21)
+    nr = zk_row(rows, nr, cols[GEN ** 76], kc * GEN ** 76, cols[GEN ** 146], kc * GEN ** 146, pc_5_21, pr_5_21)
     na = na * GEN
     pc_5_22 = auxc[na]
     pr_5_22 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 71], kc * GEN ** 71, cols[GEN ** 89], kc * GEN ** 89, pc_5_22, pr_5_22)
+    nr = zk_row(rows, nr, cols[GEN ** 76], kc * GEN ** 76, cols[GEN ** 147], kc * GEN ** 147, pc_5_22, pr_5_22)
     na = na * GEN
     pc_5_23 = auxc[na]
     pr_5_23 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 71], kc * GEN ** 71, cols[GEN ** 90], kc * GEN ** 90, pc_5_23, pr_5_23)
+    nr = zk_row(rows, nr, cols[GEN ** 76], kc * GEN ** 76, cols[GEN ** 148], kc * GEN ** 148, pc_5_23, pr_5_23)
     na = na * GEN
     pc_5_24 = auxc[na]
     pr_5_24 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 71], kc * GEN ** 71, cols[GEN ** 91], kc * GEN ** 91, pc_5_24, pr_5_24)
+    nr = zk_row(rows, nr, cols[GEN ** 76], kc * GEN ** 76, cols[GEN ** 149], kc * GEN ** 149, pc_5_24, pr_5_24)
     na = na * GEN
     pc_5_25 = auxc[na]
     pr_5_25 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 71], kc * GEN ** 71, cols[GEN ** 92], kc * GEN ** 92, pc_5_25, pr_5_25)
+    nr = zk_row(rows, nr, cols[GEN ** 77], kc * GEN ** 77, cols[GEN ** 137], kc * GEN ** 137, pc_5_25, pr_5_25)
     na = na * GEN
     pc_5_26 = auxc[na]
     pr_5_26 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 72], kc * GEN ** 72, cols[GEN ** 101], kc * GEN ** 101, pc_5_26, pr_5_26)
+    nr = zk_row(rows, nr, cols[GEN ** 78], kc * GEN ** 78, cols[GEN ** 137], kc * GEN ** 137, pc_5_26, pr_5_26)
     na = na * GEN
     pc_5_27 = auxc[na]
     pr_5_27 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 72], kc * GEN ** 72, cols[GEN ** 102], kc * GEN ** 102, pc_5_27, pr_5_27)
+    nr = zk_row(rows, nr, cols[GEN ** 79], kc * GEN ** 79, cols[GEN ** 137], kc * GEN ** 137, pc_5_27, pr_5_27)
     na = na * GEN
     pc_5_28 = auxc[na]
     pr_5_28 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 72], kc * GEN ** 72, cols[GEN ** 103], kc * GEN ** 103, pc_5_28, pr_5_28)
+    nr = zk_row(rows, nr, cols[GEN ** 80], kc * GEN ** 80, cols[GEN ** 137], kc * GEN ** 137, pc_5_28, pr_5_28)
     na = na * GEN
     pc_5_29 = auxc[na]
     pr_5_29 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 72], kc * GEN ** 72, cols[GEN ** 104], kc * GEN ** 104, pc_5_29, pr_5_29)
+    nr = zk_row(rows, nr, cols[GEN ** 81], kc * GEN ** 81, cols[GEN ** 137], kc * GEN ** 137, pc_5_29, pr_5_29)
     na = na * GEN
     pc_5_30 = auxc[na]
     pr_5_30 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 72], kc * GEN ** 72, cols[GEN ** 105], kc * GEN ** 105, pc_5_30, pr_5_30)
+    nr = zk_row(rows, nr, cols[GEN ** 82], kc * GEN ** 82, cols[GEN ** 137], kc * GEN ** 137, pc_5_30, pr_5_30)
     na = na * GEN
     pc_5_31 = auxc[na]
     pr_5_31 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 72], kc * GEN ** 72, cols[GEN ** 106], kc * GEN ** 106, pc_5_31, pr_5_31)
+    nr = zk_row(rows, nr, cols[GEN ** 82], kc * GEN ** 82, cols[GEN ** 141], kc * GEN ** 141, pc_5_31, pr_5_31)
     na = na * GEN
     pc_5_32 = auxc[na]
     pr_5_32 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 72], kc * GEN ** 72, cols[GEN ** 107], kc * GEN ** 107, pc_5_32, pr_5_32)
+    nr = zk_row(rows, nr, cols[GEN ** 83], kc * GEN ** 83, cols[GEN ** 137], kc * GEN ** 137, pc_5_32, pr_5_32)
     na = na * GEN
     pc_5_33 = auxc[na]
     pr_5_33 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 72], kc * GEN ** 72, cols[GEN ** 108], kc * GEN ** 108, pc_5_33, pr_5_33)
+    nr = zk_row(rows, nr, cols[GEN ** 83], kc * GEN ** 83, cols[GEN ** 141], kc * GEN ** 141, pc_5_33, pr_5_33)
     na = na * GEN
     pc_5_34 = auxc[na]
     pr_5_34 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 72], kc * GEN ** 72, cols[GEN ** 109], kc * GEN ** 109, pc_5_34, pr_5_34)
+    nr = zk_row(rows, nr, cols[GEN ** 84], kc * GEN ** 84, cols[GEN ** 137], kc * GEN ** 137, pc_5_34, pr_5_34)
     na = na * GEN
     pc_5_35 = auxc[na]
     pr_5_35 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 72], kc * GEN ** 72, cols[GEN ** 110], kc * GEN ** 110, pc_5_35, pr_5_35)
+    nr = zk_row(rows, nr, cols[GEN ** 84], kc * GEN ** 84, cols[GEN ** 141], kc * GEN ** 141, pc_5_35, pr_5_35)
     na = na * GEN
     pc_5_36 = auxc[na]
     pr_5_36 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 72], kc * GEN ** 72, cols[GEN ** 111], kc * GEN ** 111, pc_5_36, pr_5_36)
+    nr = zk_row(rows, nr, cols[GEN ** 85], kc * GEN ** 85, cols[GEN ** 137], kc * GEN ** 137, pc_5_36, pr_5_36)
     na = na * GEN
     pc_5_37 = auxc[na]
     pr_5_37 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 72], kc * GEN ** 72, cols[GEN ** 112], kc * GEN ** 112, pc_5_37, pr_5_37)
+    nr = zk_row(rows, nr, cols[GEN ** 85], kc * GEN ** 85, cols[GEN ** 141], kc * GEN ** 141, pc_5_37, pr_5_37)
     na = na * GEN
     pc_5_38 = auxc[na]
     pr_5_38 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 72], kc * GEN ** 72, cols[GEN ** 113], kc * GEN ** 113, pc_5_38, pr_5_38)
+    nr = zk_row(rows, nr, cols[GEN ** 86], kc * GEN ** 86, cols[GEN ** 137], kc * GEN ** 137, pc_5_38, pr_5_38)
     na = na * GEN
     pc_5_39 = auxc[na]
     pr_5_39 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 72], kc * GEN ** 72, cols[GEN ** 114], kc * GEN ** 114, pc_5_39, pr_5_39)
+    nr = zk_row(rows, nr, cols[GEN ** 87], kc * GEN ** 87, cols[GEN ** 137], kc * GEN ** 137, pc_5_39, pr_5_39)
     na = na * GEN
     pc_5_40 = auxc[na]
     pr_5_40 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 72], kc * GEN ** 72, cols[GEN ** 115], kc * GEN ** 115, pc_5_40, pr_5_40)
+    nr = zk_row(rows, nr, cols[GEN ** 88], kc * GEN ** 88, cols[GEN ** 137], kc * GEN ** 137, pc_5_40, pr_5_40)
     na = na * GEN
     pc_5_41 = auxc[na]
     pr_5_41 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 72], kc * GEN ** 72, cols[GEN ** 116], kc * GEN ** 116, pc_5_41, pr_5_41)
+    nr = zk_row(rows, nr, cols[GEN ** 89], kc * GEN ** 89, cols[GEN ** 137], kc * GEN ** 137, pc_5_41, pr_5_41)
     na = na * GEN
     pc_5_42 = auxc[na]
     pr_5_42 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 72], kc * GEN ** 72, cols[GEN ** 117], kc * GEN ** 117, pc_5_42, pr_5_42)
+    nr = zk_row(rows, nr, cols[GEN ** 90], kc * GEN ** 90, cols[GEN ** 137], kc * GEN ** 137, pc_5_42, pr_5_42)
     na = na * GEN
     pc_5_43 = auxc[na]
     pr_5_43 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 73], kc * GEN ** 73, cols[GEN ** 140], kc * GEN ** 140, pc_5_43, pr_5_43)
+    nr = zk_row(rows, nr, cols[GEN ** 91], kc * GEN ** 91, cols[GEN ** 137], kc * GEN ** 137, pc_5_43, pr_5_43)
     na = na * GEN
     pc_5_44 = auxc[na]
     pr_5_44 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 74], kc * GEN ** 74, cols[GEN ** 141], kc * GEN ** 141, pc_5_44, pr_5_44)
+    nr = zk_row(rows, nr, cols[GEN ** 92], kc * GEN ** 92, cols[GEN ** 137], kc * GEN ** 137, pc_5_44, pr_5_44)
     na = na * GEN
     pc_5_45 = auxc[na]
     pr_5_45 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 74], kc * GEN ** 74, cols[GEN ** 142], kc * GEN ** 142, pc_5_45, pr_5_45)
+    nr = zk_row(rows, nr, cols[GEN ** 93], kc * GEN ** 93, cols[GEN ** 137], kc * GEN ** 137, pc_5_45, pr_5_45)
     na = na * GEN
     pc_5_46 = auxc[na]
     pr_5_46 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 74], kc * GEN ** 74, cols[GEN ** 143], kc * GEN ** 143, pc_5_46, pr_5_46)
+    nr = zk_row(rows, nr, cols[GEN ** 102], kc * GEN ** 102, cols[GEN ** 138], kc * GEN ** 138, pc_5_46, pr_5_46)
     na = na * GEN
     pc_5_47 = auxc[na]
     pr_5_47 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 74], kc * GEN ** 74, cols[GEN ** 144], kc * GEN ** 144, pc_5_47, pr_5_47)
+    nr = zk_row(rows, nr, cols[GEN ** 102], kc * GEN ** 102, cols[GEN ** 142], kc * GEN ** 142, pc_5_47, pr_5_47)
     na = na * GEN
     pc_5_48 = auxc[na]
     pr_5_48 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 74], kc * GEN ** 74, cols[GEN ** 145], kc * GEN ** 145, pc_5_48, pr_5_48)
+    nr = zk_row(rows, nr, cols[GEN ** 102], kc * GEN ** 102, cols[GEN ** 143], kc * GEN ** 143, pc_5_48, pr_5_48)
     na = na * GEN
     pc_5_49 = auxc[na]
     pr_5_49 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 74], kc * GEN ** 74, cols[GEN ** 146], kc * GEN ** 146, pc_5_49, pr_5_49)
+    nr = zk_row(rows, nr, cols[GEN ** 102], kc * GEN ** 102, cols[GEN ** 144], kc * GEN ** 144, pc_5_49, pr_5_49)
     na = na * GEN
     pc_5_50 = auxc[na]
     pr_5_50 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 74], kc * GEN ** 74, cols[GEN ** 147], kc * GEN ** 147, pc_5_50, pr_5_50)
+    nr = zk_row(rows, nr, cols[GEN ** 102], kc * GEN ** 102, cols[GEN ** 145], kc * GEN ** 145, pc_5_50, pr_5_50)
     na = na * GEN
     pc_5_51 = auxc[na]
     pr_5_51 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 74], kc * GEN ** 74, cols[GEN ** 148], kc * GEN ** 148, pc_5_51, pr_5_51)
+    nr = zk_row(rows, nr, cols[GEN ** 102], kc * GEN ** 102, cols[GEN ** 146], kc * GEN ** 146, pc_5_51, pr_5_51)
     na = na * GEN
     pc_5_52 = auxc[na]
     pr_5_52 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 74], kc * GEN ** 74, cols[GEN ** 149], kc * GEN ** 149, pc_5_52, pr_5_52)
+    nr = zk_row(rows, nr, cols[GEN ** 102], kc * GEN ** 102, cols[GEN ** 147], kc * GEN ** 147, pc_5_52, pr_5_52)
     na = na * GEN
     pc_5_53 = auxc[na]
     pr_5_53 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 74], kc * GEN ** 74, cols[GEN ** 150], kc * GEN ** 150, pc_5_53, pr_5_53)
+    nr = zk_row(rows, nr, cols[GEN ** 102], kc * GEN ** 102, cols[GEN ** 148], kc * GEN ** 148, pc_5_53, pr_5_53)
     na = na * GEN
     pc_5_54 = auxc[na]
     pr_5_54 = GEN ** ZK_AUX0 * na
-    nr = zk_row(rows, nr, cols[GEN ** 74], kc * GEN ** 74, cols[GEN ** 151], kc * GEN ** 151, pc_5_54, pr_5_54)
+    nr = zk_row(rows, nr, cols[GEN ** 102], kc * GEN ** 102, cols[GEN ** 149], kc * GEN ** 149, pc_5_54, pr_5_54)
+    na = na * GEN
+    pc_5_55 = auxc[na]
+    pr_5_55 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 103], kc * GEN ** 103, cols[GEN ** 138], kc * GEN ** 138, pc_5_55, pr_5_55)
+    na = na * GEN
+    pc_5_56 = auxc[na]
+    pr_5_56 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 103], kc * GEN ** 103, cols[GEN ** 142], kc * GEN ** 142, pc_5_56, pr_5_56)
+    na = na * GEN
+    pc_5_57 = auxc[na]
+    pr_5_57 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 103], kc * GEN ** 103, cols[GEN ** 143], kc * GEN ** 143, pc_5_57, pr_5_57)
+    na = na * GEN
+    pc_5_58 = auxc[na]
+    pr_5_58 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 103], kc * GEN ** 103, cols[GEN ** 144], kc * GEN ** 144, pc_5_58, pr_5_58)
+    na = na * GEN
+    pc_5_59 = auxc[na]
+    pr_5_59 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 103], kc * GEN ** 103, cols[GEN ** 145], kc * GEN ** 145, pc_5_59, pr_5_59)
+    na = na * GEN
+    pc_5_60 = auxc[na]
+    pr_5_60 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 103], kc * GEN ** 103, cols[GEN ** 146], kc * GEN ** 146, pc_5_60, pr_5_60)
+    na = na * GEN
+    pc_5_61 = auxc[na]
+    pr_5_61 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 103], kc * GEN ** 103, cols[GEN ** 147], kc * GEN ** 147, pc_5_61, pr_5_61)
+    na = na * GEN
+    pc_5_62 = auxc[na]
+    pr_5_62 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 103], kc * GEN ** 103, cols[GEN ** 148], kc * GEN ** 148, pc_5_62, pr_5_62)
+    na = na * GEN
+    pc_5_63 = auxc[na]
+    pr_5_63 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 103], kc * GEN ** 103, cols[GEN ** 149], kc * GEN ** 149, pc_5_63, pr_5_63)
+    na = na * GEN
+    pc_5_64 = auxc[na]
+    pr_5_64 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 104], kc * GEN ** 104, cols[GEN ** 138], kc * GEN ** 138, pc_5_64, pr_5_64)
+    na = na * GEN
+    pc_5_65 = auxc[na]
+    pr_5_65 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 104], kc * GEN ** 104, cols[GEN ** 142], kc * GEN ** 142, pc_5_65, pr_5_65)
+    na = na * GEN
+    pc_5_66 = auxc[na]
+    pr_5_66 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 104], kc * GEN ** 104, cols[GEN ** 143], kc * GEN ** 143, pc_5_66, pr_5_66)
+    na = na * GEN
+    pc_5_67 = auxc[na]
+    pr_5_67 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 104], kc * GEN ** 104, cols[GEN ** 144], kc * GEN ** 144, pc_5_67, pr_5_67)
+    na = na * GEN
+    pc_5_68 = auxc[na]
+    pr_5_68 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 104], kc * GEN ** 104, cols[GEN ** 145], kc * GEN ** 145, pc_5_68, pr_5_68)
+    na = na * GEN
+    pc_5_69 = auxc[na]
+    pr_5_69 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 104], kc * GEN ** 104, cols[GEN ** 146], kc * GEN ** 146, pc_5_69, pr_5_69)
+    na = na * GEN
+    pc_5_70 = auxc[na]
+    pr_5_70 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 104], kc * GEN ** 104, cols[GEN ** 147], kc * GEN ** 147, pc_5_70, pr_5_70)
+    na = na * GEN
+    pc_5_71 = auxc[na]
+    pr_5_71 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 104], kc * GEN ** 104, cols[GEN ** 148], kc * GEN ** 148, pc_5_71, pr_5_71)
+    na = na * GEN
+    pc_5_72 = auxc[na]
+    pr_5_72 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 104], kc * GEN ** 104, cols[GEN ** 149], kc * GEN ** 149, pc_5_72, pr_5_72)
+    na = na * GEN
+    pc_5_73 = auxc[na]
+    pr_5_73 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 105], kc * GEN ** 105, cols[GEN ** 138], kc * GEN ** 138, pc_5_73, pr_5_73)
+    na = na * GEN
+    pc_5_74 = auxc[na]
+    pr_5_74 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 105], kc * GEN ** 105, cols[GEN ** 142], kc * GEN ** 142, pc_5_74, pr_5_74)
+    na = na * GEN
+    pc_5_75 = auxc[na]
+    pr_5_75 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 105], kc * GEN ** 105, cols[GEN ** 143], kc * GEN ** 143, pc_5_75, pr_5_75)
+    na = na * GEN
+    pc_5_76 = auxc[na]
+    pr_5_76 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 105], kc * GEN ** 105, cols[GEN ** 144], kc * GEN ** 144, pc_5_76, pr_5_76)
+    na = na * GEN
+    pc_5_77 = auxc[na]
+    pr_5_77 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 105], kc * GEN ** 105, cols[GEN ** 145], kc * GEN ** 145, pc_5_77, pr_5_77)
+    na = na * GEN
+    pc_5_78 = auxc[na]
+    pr_5_78 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 105], kc * GEN ** 105, cols[GEN ** 146], kc * GEN ** 146, pc_5_78, pr_5_78)
+    na = na * GEN
+    pc_5_79 = auxc[na]
+    pr_5_79 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 105], kc * GEN ** 105, cols[GEN ** 147], kc * GEN ** 147, pc_5_79, pr_5_79)
+    na = na * GEN
+    pc_5_80 = auxc[na]
+    pr_5_80 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 105], kc * GEN ** 105, cols[GEN ** 148], kc * GEN ** 148, pc_5_80, pr_5_80)
+    na = na * GEN
+    pc_5_81 = auxc[na]
+    pr_5_81 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 105], kc * GEN ** 105, cols[GEN ** 149], kc * GEN ** 149, pc_5_81, pr_5_81)
+    na = na * GEN
+    pc_5_82 = auxc[na]
+    pr_5_82 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 106], kc * GEN ** 106, cols[GEN ** 138], kc * GEN ** 138, pc_5_82, pr_5_82)
+    na = na * GEN
+    pc_5_83 = auxc[na]
+    pr_5_83 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 107], kc * GEN ** 107, cols[GEN ** 138], kc * GEN ** 138, pc_5_83, pr_5_83)
+    na = na * GEN
+    pc_5_84 = auxc[na]
+    pr_5_84 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 108], kc * GEN ** 108, cols[GEN ** 138], kc * GEN ** 138, pc_5_84, pr_5_84)
+    na = na * GEN
+    pc_5_85 = auxc[na]
+    pr_5_85 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 109], kc * GEN ** 109, cols[GEN ** 138], kc * GEN ** 138, pc_5_85, pr_5_85)
+    na = na * GEN
+    pc_5_86 = auxc[na]
+    pr_5_86 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 110], kc * GEN ** 110, cols[GEN ** 138], kc * GEN ** 138, pc_5_86, pr_5_86)
+    na = na * GEN
+    pc_5_87 = auxc[na]
+    pr_5_87 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 111], kc * GEN ** 111, cols[GEN ** 138], kc * GEN ** 138, pc_5_87, pr_5_87)
+    na = na * GEN
+    pc_5_88 = auxc[na]
+    pr_5_88 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 112], kc * GEN ** 112, cols[GEN ** 138], kc * GEN ** 138, pc_5_88, pr_5_88)
+    na = na * GEN
+    pc_5_89 = auxc[na]
+    pr_5_89 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 113], kc * GEN ** 113, cols[GEN ** 138], kc * GEN ** 138, pc_5_89, pr_5_89)
+    na = na * GEN
+    pc_5_90 = auxc[na]
+    pr_5_90 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 114], kc * GEN ** 114, cols[GEN ** 138], kc * GEN ** 138, pc_5_90, pr_5_90)
+    na = na * GEN
+    pc_5_91 = auxc[na]
+    pr_5_91 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 115], kc * GEN ** 115, cols[GEN ** 138], kc * GEN ** 138, pc_5_91, pr_5_91)
+    na = na * GEN
+    pc_5_92 = auxc[na]
+    pr_5_92 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 116], kc * GEN ** 116, cols[GEN ** 138], kc * GEN ** 138, pc_5_92, pr_5_92)
+    na = na * GEN
+    pc_5_93 = auxc[na]
+    pr_5_93 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 117], kc * GEN ** 117, cols[GEN ** 138], kc * GEN ** 138, pc_5_93, pr_5_93)
+    na = na * GEN
+    pc_5_94 = auxc[na]
+    pr_5_94 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 118], kc * GEN ** 118, cols[GEN ** 138], kc * GEN ** 138, pc_5_94, pr_5_94)
+    na = na * GEN
+    pc_5_95 = auxc[na]
+    pr_5_95 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 127], kc * GEN ** 127, cols[GEN ** 142], kc * GEN ** 142, pc_5_95, pr_5_95)
+    na = na * GEN
+    pc_5_96 = auxc[na]
+    pr_5_96 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 127], kc * GEN ** 127, cols[GEN ** 146], kc * GEN ** 146, pc_5_96, pr_5_96)
+    na = na * GEN
+    pc_5_97 = auxc[na]
+    pr_5_97 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 128], kc * GEN ** 128, cols[GEN ** 145], kc * GEN ** 145, pc_5_97, pr_5_97)
+    na = na * GEN
+    pc_5_98 = auxc[na]
+    pr_5_98 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 128], kc * GEN ** 128, cols[GEN ** 149], kc * GEN ** 149, pc_5_98, pr_5_98)
+    na = na * GEN
+    pc_5_99 = auxc[na]
+    pr_5_99 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 129], kc * GEN ** 129, cols[GEN ** 144], kc * GEN ** 144, pc_5_99, pr_5_99)
+    na = na * GEN
+    pc_5_100 = auxc[na]
+    pr_5_100 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 129], kc * GEN ** 129, cols[GEN ** 148], kc * GEN ** 148, pc_5_100, pr_5_100)
+    na = na * GEN
+    pc_5_101 = auxc[na]
+    pr_5_101 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 130], kc * GEN ** 130, cols[GEN ** 143], kc * GEN ** 143, pc_5_101, pr_5_101)
+    na = na * GEN
+    pc_5_102 = auxc[na]
+    pr_5_102 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 130], kc * GEN ** 130, cols[GEN ** 147], kc * GEN ** 147, pc_5_102, pr_5_102)
+    na = na * GEN
+    pc_5_103 = auxc[na]
+    pr_5_103 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 131], kc * GEN ** 131, cols[GEN ** 145], kc * GEN ** 145, pc_5_103, pr_5_103)
+    na = na * GEN
+    pc_5_104 = auxc[na]
+    pr_5_104 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 131], kc * GEN ** 131, cols[GEN ** 149], kc * GEN ** 149, pc_5_104, pr_5_104)
+    na = na * GEN
+    pc_5_105 = auxc[na]
+    pr_5_105 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 132], kc * GEN ** 132, cols[GEN ** 144], kc * GEN ** 144, pc_5_105, pr_5_105)
+    na = na * GEN
+    pc_5_106 = auxc[na]
+    pr_5_106 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 132], kc * GEN ** 132, cols[GEN ** 148], kc * GEN ** 148, pc_5_106, pr_5_106)
+    na = na * GEN
+    pc_5_107 = auxc[na]
+    pr_5_107 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 133], kc * GEN ** 133, cols[GEN ** 143], kc * GEN ** 143, pc_5_107, pr_5_107)
+    na = na * GEN
+    pc_5_108 = auxc[na]
+    pr_5_108 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 133], kc * GEN ** 133, cols[GEN ** 147], kc * GEN ** 147, pc_5_108, pr_5_108)
+    na = na * GEN
+    pc_5_109 = auxc[na]
+    pr_5_109 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 134], kc * GEN ** 134, cols[GEN ** 145], kc * GEN ** 145, pc_5_109, pr_5_109)
+    na = na * GEN
+    pc_5_110 = auxc[na]
+    pr_5_110 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 134], kc * GEN ** 134, cols[GEN ** 149], kc * GEN ** 149, pc_5_110, pr_5_110)
+    na = na * GEN
+    pc_5_111 = auxc[na]
+    pr_5_111 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 135], kc * GEN ** 135, cols[GEN ** 144], kc * GEN ** 144, pc_5_111, pr_5_111)
+    na = na * GEN
+    pc_5_112 = auxc[na]
+    pr_5_112 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 135], kc * GEN ** 135, cols[GEN ** 148], kc * GEN ** 148, pc_5_112, pr_5_112)
+    na = na * GEN
+    pc_5_113 = auxc[na]
+    pr_5_113 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 136], kc * GEN ** 136, cols[GEN ** 143], kc * GEN ** 143, pc_5_113, pr_5_113)
+    na = na * GEN
+    pc_5_114 = auxc[na]
+    pr_5_114 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 136], kc * GEN ** 136, cols[GEN ** 147], kc * GEN ** 147, pc_5_114, pr_5_114)
+    na = na * GEN
+    pc_5_115 = auxc[na]
+    pr_5_115 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 139], kc * GEN ** 139, cols[GEN ** 176], kc * GEN ** 176, pc_5_115, pr_5_115)
+    na = na * GEN
+    pc_5_116 = auxc[na]
+    pr_5_116 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 140], kc * GEN ** 140, cols[GEN ** 176], kc * GEN ** 176, pc_5_116, pr_5_116)
+    na = na * GEN
+    pc_5_117 = auxc[na]
+    pr_5_117 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 140], kc * GEN ** 140, cols[GEN ** 177], kc * GEN ** 177, pc_5_117, pr_5_117)
+    na = na * GEN
+    pc_5_118 = auxc[na]
+    pr_5_118 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 140], kc * GEN ** 140, cols[GEN ** 178], kc * GEN ** 178, pc_5_118, pr_5_118)
+    na = na * GEN
+    pc_5_119 = auxc[na]
+    pr_5_119 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 140], kc * GEN ** 140, cols[GEN ** 179], kc * GEN ** 179, pc_5_119, pr_5_119)
+    na = na * GEN
+    pc_5_120 = auxc[na]
+    pr_5_120 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 140], kc * GEN ** 140, cols[GEN ** 180], kc * GEN ** 180, pc_5_120, pr_5_120)
+    na = na * GEN
+    pc_5_121 = auxc[na]
+    pr_5_121 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 140], kc * GEN ** 140, cols[GEN ** 181], kc * GEN ** 181, pc_5_121, pr_5_121)
+    na = na * GEN
+    pc_5_122 = auxc[na]
+    pr_5_122 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 140], kc * GEN ** 140, cols[GEN ** 182], kc * GEN ** 182, pc_5_122, pr_5_122)
+    na = na * GEN
+    pc_5_123 = auxc[na]
+    pr_5_123 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 140], kc * GEN ** 140, cols[GEN ** 183], kc * GEN ** 183, pc_5_123, pr_5_123)
+    na = na * GEN
+    pc_5_124 = auxc[na]
+    pr_5_124 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 140], kc * GEN ** 140, cols[GEN ** 184], kc * GEN ** 184, pc_5_124, pr_5_124)
+    na = na * GEN
+    pc_5_125 = auxc[na]
+    pr_5_125 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 140], kc * GEN ** 140, cols[GEN ** 185], kc * GEN ** 185, pc_5_125, pr_5_125)
+    na = na * GEN
+    pc_5_126 = auxc[na]
+    pr_5_126 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 140], kc * GEN ** 140, cols[GEN ** 186], kc * GEN ** 186, pc_5_126, pr_5_126)
+    na = na * GEN
+    pc_5_127 = auxc[na]
+    pr_5_127 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 140], kc * GEN ** 140, cols[GEN ** 187], kc * GEN ** 187, pc_5_127, pr_5_127)
+    na = na * GEN
+    pc_5_128 = auxc[na]
+    pr_5_128 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 141], kc * GEN ** 141, cols[GEN ** 150], kc * GEN ** 150, pc_5_128, pr_5_128)
+    na = na * GEN
+    pc_5_129 = auxc[na]
+    pr_5_129 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 141], kc * GEN ** 141, cols[GEN ** 151], kc * GEN ** 151, pc_5_129, pr_5_129)
+    na = na * GEN
+    pc_5_130 = auxc[na]
+    pr_5_130 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 141], kc * GEN ** 141, cols[GEN ** 152], kc * GEN ** 152, pc_5_130, pr_5_130)
+    na = na * GEN
+    pc_5_131 = auxc[na]
+    pr_5_131 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 141], kc * GEN ** 141, cols[GEN ** 153], kc * GEN ** 153, pc_5_131, pr_5_131)
+    na = na * GEN
+    pc_5_132 = auxc[na]
+    pr_5_132 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 141], kc * GEN ** 141, cols[GEN ** 154], kc * GEN ** 154, pc_5_132, pr_5_132)
+    na = na * GEN
+    pc_5_133 = auxc[na]
+    pr_5_133 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 142], kc * GEN ** 142, cols[GEN ** 155], kc * GEN ** 155, pc_5_133, pr_5_133)
+    na = na * GEN
+    pc_5_134 = auxc[na]
+    pr_5_134 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 143], kc * GEN ** 143, cols[GEN ** 155], kc * GEN ** 155, pc_5_134, pr_5_134)
+    na = na * GEN
+    pc_5_135 = auxc[na]
+    pr_5_135 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 143], kc * GEN ** 143, cols[GEN ** 156], kc * GEN ** 156, pc_5_135, pr_5_135)
+    na = na * GEN
+    pc_5_136 = auxc[na]
+    pr_5_136 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 144], kc * GEN ** 144, cols[GEN ** 156], kc * GEN ** 156, pc_5_136, pr_5_136)
+    na = na * GEN
+    pc_5_137 = auxc[na]
+    pr_5_137 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 144], kc * GEN ** 144, cols[GEN ** 157], kc * GEN ** 157, pc_5_137, pr_5_137)
+    na = na * GEN
+    pc_5_138 = auxc[na]
+    pr_5_138 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 145], kc * GEN ** 145, cols[GEN ** 157], kc * GEN ** 157, pc_5_138, pr_5_138)
+    na = na * GEN
+    pc_5_139 = auxc[na]
+    pr_5_139 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 146], kc * GEN ** 146, cols[GEN ** 155], kc * GEN ** 155, pc_5_139, pr_5_139)
+    na = na * GEN
+    pc_5_140 = auxc[na]
+    pr_5_140 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 147], kc * GEN ** 147, cols[GEN ** 155], kc * GEN ** 155, pc_5_140, pr_5_140)
+    na = na * GEN
+    pc_5_141 = auxc[na]
+    pr_5_141 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 147], kc * GEN ** 147, cols[GEN ** 156], kc * GEN ** 156, pc_5_141, pr_5_141)
+    na = na * GEN
+    pc_5_142 = auxc[na]
+    pr_5_142 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 148], kc * GEN ** 148, cols[GEN ** 156], kc * GEN ** 156, pc_5_142, pr_5_142)
+    na = na * GEN
+    pc_5_143 = auxc[na]
+    pr_5_143 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 148], kc * GEN ** 148, cols[GEN ** 157], kc * GEN ** 157, pc_5_143, pr_5_143)
+    na = na * GEN
+    pc_5_144 = auxc[na]
+    pr_5_144 = GEN ** ZK_AUX0 * na
+    nr = zk_row(rows, nr, cols[GEN ** 149], kc * GEN ** 149, cols[GEN ** 157], kc * GEN ** 157, pc_5_144, pr_5_144)
     na = na * GEN
     ic = 0
     ir = zero
-    kmo = tsel_0_23 * xp[GEN ** 2] * beta + tsel_0_23 * xp[GEN ** 2] * wts[GEN ** 0] * 1 + tsel_0_24 * xp[GEN ** 2] * beta + tsel_0_24 * xp[GEN ** 2] * wts[GEN ** 0] * 4 + tsel_0_24 * xp[GEN ** 2] * wts[GEN ** 3] * 32 + tsel_0_25 * xp[GEN ** 2] * beta + tsel_0_25 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_26 * xp[GEN ** 2] * beta + tsel_0_26 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_27 * xp[GEN ** 2] * beta + tsel_0_27 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_28 * xp[GEN ** 2] * beta + tsel_0_28 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_29 * xp[GEN ** 2] * beta + tsel_0_29 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_30 * xp[GEN ** 2] * beta + tsel_0_30 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_31 * xp[GEN ** 2] * beta + tsel_0_31 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_32 * xp[GEN ** 2] * beta + tsel_0_32 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_33 * xp[GEN ** 2] * beta + tsel_0_33 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_34 * xp[GEN ** 2] * beta + tsel_0_34 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_35 * xp[GEN ** 2] * beta + tsel_0_35 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_36 * xp[GEN ** 2] * beta + tsel_0_36 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_37 * xp[GEN ** 2] * beta + tsel_0_37 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_38 * xp[GEN ** 2] * beta + tsel_0_38 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_39 * xp[GEN ** 2] * beta + tsel_0_39 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_40 * xp[GEN ** 2] * beta + tsel_0_40 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_41 * xp[GEN ** 2] * beta + tsel_0_41 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_42 * xp[GEN ** 2] * beta + tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_43 * xp[GEN ** 2] * beta + tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_44 * xp[GEN ** 2] * beta + tsel_0_44 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_45 * xp[GEN ** 2] * beta + tsel_0_45 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_46 * xp[GEN ** 2] * beta + tsel_0_46 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_47 * xp[GEN ** 2] * beta + tsel_0_47 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_48 * xp[GEN ** 2] * beta + tsel_0_48 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_49 * xp[GEN ** 2] * beta + tsel_0_49 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_50 * xp[GEN ** 2] * beta + tsel_0_50 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_1_23 * xp[GEN ** 3] * beta + tsel_1_23 * xp[GEN ** 3] * wts[GEN ** 0] * 1 + tsel_1_24 * xp[GEN ** 3] * beta + tsel_1_24 * xp[GEN ** 3] * wts[GEN ** 0] * 4 + tsel_1_24 * xp[GEN ** 3] * wts[GEN ** 3] * 32 + tsel_1_25 * xp[GEN ** 3] * beta + tsel_1_25 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_26 * xp[GEN ** 3] * beta + tsel_1_26 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_27 * xp[GEN ** 3] * beta + tsel_1_27 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_28 * xp[GEN ** 3] * beta + tsel_1_28 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_29 * xp[GEN ** 3] * beta + tsel_1_29 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_30 * xp[GEN ** 3] * beta + tsel_1_30 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_31 * xp[GEN ** 3] * beta + tsel_1_31 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_32 * xp[GEN ** 3] * beta + tsel_1_32 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_33 * xp[GEN ** 3] * beta + tsel_1_33 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_34 * xp[GEN ** 3] * beta + tsel_1_34 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_35 * xp[GEN ** 3] * beta + tsel_1_35 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_36 * xp[GEN ** 3] * beta + tsel_1_36 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_37 * xp[GEN ** 3] * beta + tsel_1_37 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_38 * xp[GEN ** 3] * beta + tsel_1_38 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_39 * xp[GEN ** 3] * beta + tsel_1_39 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_40 * xp[GEN ** 3] * beta + tsel_1_40 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_41 * xp[GEN ** 3] * beta + tsel_1_41 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_42 * xp[GEN ** 3] * beta + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_43 * xp[GEN ** 3] * beta + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_44 * xp[GEN ** 3] * beta + tsel_1_44 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_45 * xp[GEN ** 3] * beta + tsel_1_45 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_46 * xp[GEN ** 3] * beta + tsel_1_46 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_47 * xp[GEN ** 3] * beta + tsel_1_47 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_48 * xp[GEN ** 3] * beta + tsel_1_48 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_49 * xp[GEN ** 3] * beta + tsel_1_49 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_50 * xp[GEN ** 3] * beta + tsel_1_50 * xp[GEN ** 3] * wts[GEN ** 0] * 2
+    kmo = tsel_0_23 * xp[GEN ** 2] * beta + tsel_0_23 * xp[GEN ** 2] * wts[GEN ** 0] * 1 + tsel_0_24 * xp[GEN ** 2] * beta + tsel_0_24 * xp[GEN ** 2] * wts[GEN ** 0] * 4 + tsel_0_24 * xp[GEN ** 2] * wts[GEN ** 3] * 32 + tsel_0_25 * xp[GEN ** 2] * beta + tsel_0_25 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_26 * xp[GEN ** 2] * beta + tsel_0_26 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_27 * xp[GEN ** 2] * beta + tsel_0_27 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_28 * xp[GEN ** 2] * beta + tsel_0_28 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_29 * xp[GEN ** 2] * beta + tsel_0_29 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_30 * xp[GEN ** 2] * beta + tsel_0_30 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_31 * xp[GEN ** 2] * beta + tsel_0_31 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_32 * xp[GEN ** 2] * beta + tsel_0_32 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_33 * xp[GEN ** 2] * beta + tsel_0_33 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_34 * xp[GEN ** 2] * beta + tsel_0_34 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_35 * xp[GEN ** 2] * beta + tsel_0_35 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_36 * xp[GEN ** 2] * beta + tsel_0_36 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_37 * xp[GEN ** 2] * beta + tsel_0_37 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_38 * xp[GEN ** 2] * beta + tsel_0_38 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_39 * xp[GEN ** 2] * beta + tsel_0_39 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_39 * xp[GEN ** 2] * wts[GEN ** 4] * 0 + tsel_0_40 * xp[GEN ** 2] * beta + tsel_0_40 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_41 * xp[GEN ** 2] * beta + tsel_0_41 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_41 * xp[GEN ** 2] * wts[GEN ** 4] * 0 + tsel_0_42 * xp[GEN ** 2] * beta + tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_43 * xp[GEN ** 2] * beta + tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_44 * xp[GEN ** 2] * beta + tsel_0_44 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_45 * xp[GEN ** 2] * beta + tsel_0_45 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_46 * xp[GEN ** 2] * beta + tsel_0_46 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_47 * xp[GEN ** 2] * beta + tsel_0_47 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_48 * xp[GEN ** 2] * beta + tsel_0_48 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_49 * xp[GEN ** 2] * beta + tsel_0_49 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_50 * xp[GEN ** 2] * beta + tsel_0_50 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_51 * xp[GEN ** 2] * beta + tsel_0_51 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_52 * xp[GEN ** 2] * beta + tsel_0_52 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_53 * xp[GEN ** 2] * beta + tsel_0_53 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_0_54 * xp[GEN ** 2] * beta + tsel_0_54 * xp[GEN ** 2] * wts[GEN ** 0] * 2 + tsel_1_23 * xp[GEN ** 3] * beta + tsel_1_23 * xp[GEN ** 3] * wts[GEN ** 0] * 1 + tsel_1_24 * xp[GEN ** 3] * beta + tsel_1_24 * xp[GEN ** 3] * wts[GEN ** 0] * 4 + tsel_1_24 * xp[GEN ** 3] * wts[GEN ** 3] * 32 + tsel_1_25 * xp[GEN ** 3] * beta + tsel_1_25 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_26 * xp[GEN ** 3] * beta + tsel_1_26 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_27 * xp[GEN ** 3] * beta + tsel_1_27 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_28 * xp[GEN ** 3] * beta + tsel_1_28 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_29 * xp[GEN ** 3] * beta + tsel_1_29 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_30 * xp[GEN ** 3] * beta + tsel_1_30 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_31 * xp[GEN ** 3] * beta + tsel_1_31 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_32 * xp[GEN ** 3] * beta + tsel_1_32 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_33 * xp[GEN ** 3] * beta + tsel_1_33 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_34 * xp[GEN ** 3] * beta + tsel_1_34 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_35 * xp[GEN ** 3] * beta + tsel_1_35 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_36 * xp[GEN ** 3] * beta + tsel_1_36 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_37 * xp[GEN ** 3] * beta + tsel_1_37 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_38 * xp[GEN ** 3] * beta + tsel_1_38 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_39 * xp[GEN ** 3] * beta + tsel_1_39 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_39 * xp[GEN ** 3] * wts[GEN ** 4] * 0 + tsel_1_40 * xp[GEN ** 3] * beta + tsel_1_40 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_41 * xp[GEN ** 3] * beta + tsel_1_41 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_41 * xp[GEN ** 3] * wts[GEN ** 4] * 0 + tsel_1_42 * xp[GEN ** 3] * beta + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_43 * xp[GEN ** 3] * beta + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_44 * xp[GEN ** 3] * beta + tsel_1_44 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_45 * xp[GEN ** 3] * beta + tsel_1_45 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_46 * xp[GEN ** 3] * beta + tsel_1_46 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_47 * xp[GEN ** 3] * beta + tsel_1_47 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_48 * xp[GEN ** 3] * beta + tsel_1_48 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_49 * xp[GEN ** 3] * beta + tsel_1_49 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_50 * xp[GEN ** 3] * beta + tsel_1_50 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_51 * xp[GEN ** 3] * beta + tsel_1_51 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_52 * xp[GEN ** 3] * beta + tsel_1_52 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_53 * xp[GEN ** 3] * beta + tsel_1_53 * xp[GEN ** 3] * wts[GEN ** 0] * 2 + tsel_1_54 * xp[GEN ** 3] * beta + tsel_1_54 * xp[GEN ** 3] * wts[GEN ** 0] * 2
     ic = ic + kmo * 1
     kmo = tsel_0_23 * xp[GEN ** 2] * wts[GEN ** 1] * 2 + tsel_0_24 * xp[GEN ** 2] * wts[GEN ** 1] * 1 + tsel_1_23 * xp[GEN ** 3] * wts[GEN ** 1] * 1 + tsel_1_24 * xp[GEN ** 3] * wts[GEN ** 1] * 1
     ic = ic + kmo * cols[GEN ** 61]
@@ -2415,425 +2869,704 @@ def zk_verify_execution(fsiv, pib, claim):
     kmo = tsel_0_34 * xp[GEN ** 2] * wts[GEN ** 1] * 1 + tsel_0_35 * xp[GEN ** 2] * wts[GEN ** 1] * 2 + tsel_0_36 * xp[GEN ** 2] * wts[GEN ** 1] * 4 + tsel_0_37 * xp[GEN ** 2] * wts[GEN ** 1] * 8 + tsel_1_34 * xp[GEN ** 3] * wts[GEN ** 1] * 1 + tsel_1_35 * xp[GEN ** 3] * wts[GEN ** 1] * 2 + tsel_1_36 * xp[GEN ** 3] * wts[GEN ** 1] * 4 + tsel_1_37 * xp[GEN ** 3] * wts[GEN ** 1] * 8
     ic = ic + kmo * pc_5_6
     ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_6)
-    kmo = tsel_0_38 * xp[GEN ** 2] * wts[GEN ** 1] * 1 + tsel_0_39 * xp[GEN ** 2] * wts[GEN ** 1] * 2 + tsel_0_40 * xp[GEN ** 2] * wts[GEN ** 1] * 4 + tsel_0_41 * xp[GEN ** 2] * wts[GEN ** 1] * 8 + tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 1] * 16 + tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 1] * 32 + tsel_0_44 * xp[GEN ** 2] * wts[GEN ** 1] * 64 + tsel_0_45 * xp[GEN ** 2] * wts[GEN ** 1] * 128 + tsel_0_46 * xp[GEN ** 2] * wts[GEN ** 1] * 256 + tsel_0_47 * xp[GEN ** 2] * wts[GEN ** 1] * 512 + tsel_0_48 * xp[GEN ** 2] * wts[GEN ** 1] * 1024 + tsel_0_49 * xp[GEN ** 2] * wts[GEN ** 1] * 2048 + tsel_0_50 * xp[GEN ** 2] * wts[GEN ** 1] * 4096 + tsel_1_38 * xp[GEN ** 3] * wts[GEN ** 1] * 1 + tsel_1_39 * xp[GEN ** 3] * wts[GEN ** 1] * 2 + tsel_1_40 * xp[GEN ** 3] * wts[GEN ** 1] * 4 + tsel_1_41 * xp[GEN ** 3] * wts[GEN ** 1] * 8 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 1] * 16 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 1] * 32 + tsel_1_44 * xp[GEN ** 3] * wts[GEN ** 1] * 64 + tsel_1_45 * xp[GEN ** 3] * wts[GEN ** 1] * 128 + tsel_1_46 * xp[GEN ** 3] * wts[GEN ** 1] * 256 + tsel_1_47 * xp[GEN ** 3] * wts[GEN ** 1] * 512 + tsel_1_48 * xp[GEN ** 3] * wts[GEN ** 1] * 1024 + tsel_1_49 * xp[GEN ** 3] * wts[GEN ** 1] * 2048 + tsel_1_50 * xp[GEN ** 3] * wts[GEN ** 1] * 4096
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 1] * 1 + tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 1] * 2 + tsel_0_44 * xp[GEN ** 2] * wts[GEN ** 1] * 4 + tsel_0_45 * xp[GEN ** 2] * wts[GEN ** 1] * 8 + tsel_0_46 * xp[GEN ** 2] * wts[GEN ** 1] * 16 + tsel_0_47 * xp[GEN ** 2] * wts[GEN ** 1] * 32 + tsel_0_48 * xp[GEN ** 2] * wts[GEN ** 1] * 64 + tsel_0_49 * xp[GEN ** 2] * wts[GEN ** 1] * 128 + tsel_0_50 * xp[GEN ** 2] * wts[GEN ** 1] * 256 + tsel_0_51 * xp[GEN ** 2] * wts[GEN ** 1] * 512 + tsel_0_52 * xp[GEN ** 2] * wts[GEN ** 1] * 1024 + tsel_0_53 * xp[GEN ** 2] * wts[GEN ** 1] * 2048 + tsel_0_54 * xp[GEN ** 2] * wts[GEN ** 1] * 4096 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 1] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 1] * 2 + tsel_1_44 * xp[GEN ** 3] * wts[GEN ** 1] * 4 + tsel_1_45 * xp[GEN ** 3] * wts[GEN ** 1] * 8 + tsel_1_46 * xp[GEN ** 3] * wts[GEN ** 1] * 16 + tsel_1_47 * xp[GEN ** 3] * wts[GEN ** 1] * 32 + tsel_1_48 * xp[GEN ** 3] * wts[GEN ** 1] * 64 + tsel_1_49 * xp[GEN ** 3] * wts[GEN ** 1] * 128 + tsel_1_50 * xp[GEN ** 3] * wts[GEN ** 1] * 256 + tsel_1_51 * xp[GEN ** 3] * wts[GEN ** 1] * 512 + tsel_1_52 * xp[GEN ** 3] * wts[GEN ** 1] * 1024 + tsel_1_53 * xp[GEN ** 3] * wts[GEN ** 1] * 2048 + tsel_1_54 * xp[GEN ** 3] * wts[GEN ** 1] * 4096
     ic = ic + kmo * pc_5_7
     ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_7)
-    kmo = tsel_0_24 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_24 * xp[GEN ** 3] * wts[GEN ** 4] * 1
-    ic = ic + kmo * cols[GEN ** 63]
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 63)
-    kmo = tsel_0_24 * xp[GEN ** 2] * wts[GEN ** 5] * 1 + tsel_1_24 * xp[GEN ** 3] * wts[GEN ** 5] * 1
-    ic = ic + kmo * cols[GEN ** 64]
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 64)
-    kmo = tsel_0_24 * xp[GEN ** 2] * wts[GEN ** 6] * 1 + tsel_1_24 * xp[GEN ** 3] * wts[GEN ** 6] * 1
-    ic = ic + kmo * cols[GEN ** 65]
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 65)
-    kmo = tsel_0_24 * xp[GEN ** 2] * wts[GEN ** 7] * 1 + tsel_1_24 * xp[GEN ** 3] * wts[GEN ** 7] * 1
-    ic = ic + kmo * cols[GEN ** 66]
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 66)
-    kmo = tsel_0_24 * xp[GEN ** 2] * wts[GEN ** 8] * 1 + tsel_1_24 * xp[GEN ** 3] * wts[GEN ** 8] * 1
-    ic = ic + kmo * cols[GEN ** 67]
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 67)
-    kmo = tsel_0_24 * xp[GEN ** 2] * wts[GEN ** 9] * 1 + tsel_1_24 * xp[GEN ** 3] * wts[GEN ** 9] * 1
-    ic = ic + kmo * cols[GEN ** 68]
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 68)
-    kmo = tsel_0_24 * xp[GEN ** 2] * wts[GEN ** 10] * 1 + tsel_1_24 * xp[GEN ** 3] * wts[GEN ** 10] * 1
-    ic = ic + kmo * cols[GEN ** 69]
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 69)
-    kmo = tsel_0_24 * xp[GEN ** 2] * wts[GEN ** 11] * 1 + tsel_1_24 * xp[GEN ** 3] * wts[GEN ** 11] * 1
-    ic = ic + kmo * cols[GEN ** 70]
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 70)
-    kmo = tsel_0_24 * xp[GEN ** 2] * wts[GEN ** 12] * 1 + tsel_1_24 * xp[GEN ** 3] * wts[GEN ** 12] * 1
-    ic = ic + kmo * cols[GEN ** 71]
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 71)
-    kmo = tsel_0_25 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_33 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_25 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_33 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    kmo = tsel_0_38 * xp[GEN ** 2] * wts[GEN ** 1] * 1 + tsel_0_39 * xp[GEN ** 2] * wts[GEN ** 1] * 2 + tsel_1_38 * xp[GEN ** 3] * wts[GEN ** 1] * 1 + tsel_1_39 * xp[GEN ** 3] * wts[GEN ** 1] * 2
     ic = ic + kmo * pc_5_8
     ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_8)
-    kmo = tsel_0_25 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_25 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_25 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_25 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    kmo = tsel_0_40 * xp[GEN ** 2] * wts[GEN ** 1] * 1 + tsel_0_41 * xp[GEN ** 2] * wts[GEN ** 1] * 2 + tsel_1_40 * xp[GEN ** 3] * wts[GEN ** 1] * 1 + tsel_1_41 * xp[GEN ** 3] * wts[GEN ** 1] * 2
     ic = ic + kmo * pc_5_9
     ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_9)
-    kmo = tsel_0_25 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_0_26 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_25 * xp[GEN ** 3] * wts[GEN ** 4] * 1 + tsel_1_26 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    kmo = tsel_0_24 * xp[GEN ** 2] * wts[GEN ** 14] * 1 + tsel_1_24 * xp[GEN ** 3] * wts[GEN ** 14] * 1
+    ic = ic + kmo * cols[GEN ** 63]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 63)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 3] * 1
     ic = ic + kmo * pc_5_10
     ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_10)
-    kmo = tsel_0_26 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_26 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_26 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_26 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 3] * 1
     ic = ic + kmo * pc_5_11
     ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_11)
-    kmo = tsel_0_26 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_0_27 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_26 * xp[GEN ** 3] * wts[GEN ** 4] * 1 + tsel_1_27 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 3] * 1
     ic = ic + kmo * pc_5_12
     ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_12)
-    kmo = tsel_0_27 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_27 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_27 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_27 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 4] * 1
     ic = ic + kmo * pc_5_13
     ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_13)
-    kmo = tsel_0_27 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_0_28 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_27 * xp[GEN ** 3] * wts[GEN ** 4] * 1 + tsel_1_28 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 4] * 1
     ic = ic + kmo * pc_5_14
     ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_14)
-    kmo = tsel_0_28 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_28 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_28 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_28 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 4] * 1
     ic = ic + kmo * pc_5_15
     ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_15)
-    kmo = tsel_0_28 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_0_29 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_28 * xp[GEN ** 3] * wts[GEN ** 4] * 1 + tsel_1_29 * xp[GEN ** 3] * wts[GEN ** 3] * 1
-    ic = ic + kmo * pc_5_16
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_16)
-    kmo = tsel_0_29 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_29 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_29 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_29 * xp[GEN ** 3] * wts[GEN ** 4] * 1
-    ic = ic + kmo * pc_5_17
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_17)
-    kmo = tsel_0_29 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_0_30 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_29 * xp[GEN ** 3] * wts[GEN ** 4] * 1 + tsel_1_30 * xp[GEN ** 3] * wts[GEN ** 3] * 1
-    ic = ic + kmo * pc_5_18
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_18)
-    kmo = tsel_0_30 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_30 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_30 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_30 * xp[GEN ** 3] * wts[GEN ** 4] * 1
-    ic = ic + kmo * pc_5_19
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_19)
-    kmo = tsel_0_30 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_0_31 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_30 * xp[GEN ** 3] * wts[GEN ** 4] * 1 + tsel_1_31 * xp[GEN ** 3] * wts[GEN ** 3] * 1
-    ic = ic + kmo * pc_5_20
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_20)
-    kmo = tsel_0_31 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_31 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_31 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_31 * xp[GEN ** 3] * wts[GEN ** 4] * 1
-    ic = ic + kmo * pc_5_21
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_21)
-    kmo = tsel_0_31 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_0_32 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_31 * xp[GEN ** 3] * wts[GEN ** 4] * 1 + tsel_1_32 * xp[GEN ** 3] * wts[GEN ** 3] * 1
-    ic = ic + kmo * pc_5_22
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_22)
-    kmo = tsel_0_32 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_32 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_32 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_32 * xp[GEN ** 3] * wts[GEN ** 4] * 1
-    ic = ic + kmo * pc_5_23
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_23)
-    kmo = tsel_0_32 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_0_33 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_32 * xp[GEN ** 3] * wts[GEN ** 4] * 1 + tsel_1_33 * xp[GEN ** 3] * wts[GEN ** 3] * 1
-    ic = ic + kmo * pc_5_24
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_24)
-    kmo = tsel_0_33 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_33 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_33 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_33 * xp[GEN ** 3] * wts[GEN ** 4] * 1
-    ic = ic + kmo * pc_5_25
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_25)
-    kmo = tsel_0_24 * xp[GEN ** 2] * wts[GEN ** 13] * 1 + tsel_1_24 * xp[GEN ** 3] * wts[GEN ** 13] * 1
+    kmo = tsel_0_24 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_24 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * cols[GEN ** 65]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 65)
+    kmo = tsel_0_24 * xp[GEN ** 2] * wts[GEN ** 5] * 1 + tsel_1_24 * xp[GEN ** 3] * wts[GEN ** 5] * 1
+    ic = ic + kmo * cols[GEN ** 66]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 66)
+    kmo = tsel_0_24 * xp[GEN ** 2] * wts[GEN ** 6] * 1 + tsel_1_24 * xp[GEN ** 3] * wts[GEN ** 6] * 1
+    ic = ic + kmo * cols[GEN ** 67]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 67)
+    kmo = tsel_0_24 * xp[GEN ** 2] * wts[GEN ** 7] * 1 + tsel_1_24 * xp[GEN ** 3] * wts[GEN ** 7] * 1
+    ic = ic + kmo * cols[GEN ** 68]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 68)
+    kmo = tsel_0_24 * xp[GEN ** 2] * wts[GEN ** 8] * 1 + tsel_1_24 * xp[GEN ** 3] * wts[GEN ** 8] * 1
+    ic = ic + kmo * cols[GEN ** 69]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 69)
+    kmo = tsel_0_24 * xp[GEN ** 2] * wts[GEN ** 9] * 1 + tsel_1_24 * xp[GEN ** 3] * wts[GEN ** 9] * 1
+    ic = ic + kmo * cols[GEN ** 70]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 70)
+    kmo = tsel_0_24 * xp[GEN ** 2] * wts[GEN ** 10] * 1 + tsel_1_24 * xp[GEN ** 3] * wts[GEN ** 10] * 1
+    ic = ic + kmo * cols[GEN ** 71]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 71)
+    kmo = tsel_0_24 * xp[GEN ** 2] * wts[GEN ** 11] * 1 + tsel_1_24 * xp[GEN ** 3] * wts[GEN ** 11] * 1
     ic = ic + kmo * cols[GEN ** 72]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 72)
-    kmo = tsel_0_38 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_38 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_38 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_38 * xp[GEN ** 3] * wts[GEN ** 4] * 1
-    ic = ic + kmo * pc_5_26
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_26)
-    kmo = tsel_0_38 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_0_39 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_38 * xp[GEN ** 3] * wts[GEN ** 4] * 1 + tsel_1_39 * xp[GEN ** 3] * wts[GEN ** 3] * 1
-    ic = ic + kmo * pc_5_27
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_27)
-    kmo = tsel_0_39 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_39 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_39 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_39 * xp[GEN ** 3] * wts[GEN ** 4] * 1
-    ic = ic + kmo * pc_5_28
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_28)
-    kmo = tsel_0_39 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_0_40 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_39 * xp[GEN ** 3] * wts[GEN ** 4] * 1 + tsel_1_40 * xp[GEN ** 3] * wts[GEN ** 3] * 1
-    ic = ic + kmo * pc_5_29
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_29)
-    kmo = tsel_0_40 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_40 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_40 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_40 * xp[GEN ** 3] * wts[GEN ** 4] * 1
-    ic = ic + kmo * pc_5_30
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_30)
-    kmo = tsel_0_40 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_0_41 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_40 * xp[GEN ** 3] * wts[GEN ** 4] * 1 + tsel_1_41 * xp[GEN ** 3] * wts[GEN ** 3] * 1
-    ic = ic + kmo * pc_5_31
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_31)
-    kmo = tsel_0_41 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_41 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_41 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_41 * xp[GEN ** 3] * wts[GEN ** 4] * 1
-    ic = ic + kmo * pc_5_32
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_32)
-    kmo = tsel_0_41 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_41 * xp[GEN ** 3] * wts[GEN ** 4] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 3] * 1
-    ic = ic + kmo * pc_5_33
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_33)
-    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 4] * 1
-    ic = ic + kmo * pc_5_34
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_34)
-    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 4] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 3] * 1
-    ic = ic + kmo * pc_5_35
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_35)
-    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 4] * 1
-    ic = ic + kmo * pc_5_36
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_36)
-    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_0_44 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 4] * 1 + tsel_1_44 * xp[GEN ** 3] * wts[GEN ** 3] * 1
-    ic = ic + kmo * pc_5_37
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_37)
-    kmo = tsel_0_44 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_44 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_44 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_44 * xp[GEN ** 3] * wts[GEN ** 4] * 1
-    ic = ic + kmo * pc_5_38
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_38)
-    kmo = tsel_0_44 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_0_45 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_44 * xp[GEN ** 3] * wts[GEN ** 4] * 1 + tsel_1_45 * xp[GEN ** 3] * wts[GEN ** 3] * 1
-    ic = ic + kmo * pc_5_39
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_39)
-    kmo = tsel_0_45 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_45 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_45 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_45 * xp[GEN ** 3] * wts[GEN ** 4] * 1
-    ic = ic + kmo * pc_5_40
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_40)
-    kmo = tsel_0_45 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_0_46 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_45 * xp[GEN ** 3] * wts[GEN ** 4] * 1 + tsel_1_46 * xp[GEN ** 3] * wts[GEN ** 3] * 1
-    ic = ic + kmo * pc_5_41
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_41)
-    kmo = tsel_0_46 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_46 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_46 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_46 * xp[GEN ** 3] * wts[GEN ** 4] * 1
-    ic = ic + kmo * pc_5_42
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_42)
-    kmo = tsel_0_24 * xp[GEN ** 2] * wts[GEN ** 14] * 1 + tsel_1_24 * xp[GEN ** 3] * wts[GEN ** 14] * 1
+    kmo = tsel_0_24 * xp[GEN ** 2] * wts[GEN ** 12] * 1 + tsel_1_24 * xp[GEN ** 3] * wts[GEN ** 12] * 1
     ic = ic + kmo * cols[GEN ** 73]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 73)
-    kmo = tsel_0_39 * xp[GEN ** 2] * wts[GEN ** 2] * 3
-    ic = ic + kmo * pc_5_43
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_43)
-    kmo = tsel_0_24 * xp[GEN ** 2] * wts[GEN ** 15] * 1 + tsel_1_24 * xp[GEN ** 3] * wts[GEN ** 15] * 1
+    kmo = tsel_0_24 * xp[GEN ** 2] * wts[GEN ** 13] * 1 + tsel_1_24 * xp[GEN ** 3] * wts[GEN ** 13] * 1
     ic = ic + kmo * cols[GEN ** 74]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 74)
-    kmo = tsel_0_40 * xp[GEN ** 2] * wts[GEN ** 2] * 3
-    ic = ic + kmo * pc_5_44
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_44)
-    kmo = tsel_0_41 * xp[GEN ** 2] * wts[GEN ** 2] * 3
-    ic = ic + kmo * pc_5_45
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_45)
-    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 2] * 3
-    ic = ic + kmo * pc_5_46
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_46)
-    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 2] * 3
-    ic = ic + kmo * pc_5_47
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_47)
-    kmo = tsel_0_44 * xp[GEN ** 2] * wts[GEN ** 2] * 3
-    ic = ic + kmo * pc_5_48
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_48)
-    kmo = tsel_0_45 * xp[GEN ** 2] * wts[GEN ** 2] * 3
-    ic = ic + kmo * pc_5_49
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_49)
-    kmo = tsel_0_46 * xp[GEN ** 2] * wts[GEN ** 2] * 3
-    ic = ic + kmo * pc_5_50
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_50)
-    kmo = tsel_0_47 * xp[GEN ** 2] * wts[GEN ** 2] * 3
-    ic = ic + kmo * pc_5_51
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_51)
-    kmo = tsel_0_48 * xp[GEN ** 2] * wts[GEN ** 2] * 3
-    ic = ic + kmo * pc_5_52
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_52)
-    kmo = tsel_0_49 * xp[GEN ** 2] * wts[GEN ** 2] * 3
-    ic = ic + kmo * pc_5_53
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_53)
-    kmo = tsel_0_50 * xp[GEN ** 2] * wts[GEN ** 2] * 3
-    ic = ic + kmo * pc_5_54
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_54)
     kmo = tsel_0_33 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_33 * xp[GEN ** 3] * wts[GEN ** 4] * 1
     ic = ic + kmo * cols[GEN ** 75]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 75)
+    kmo = tsel_0_25 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_33 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_25 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_33 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_16
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_16)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_17
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_17)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_18
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_18)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_19
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_19)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_20
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_20)
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_21
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_21)
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_22
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_22)
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_23
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_23)
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_24
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_24)
     kmo = tsel_0_25 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_25 * xp[GEN ** 3] * wts[GEN ** 3] * 1
-    ic = ic + kmo * cols[GEN ** 76]
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 76)
-    kmo = tsel_0_25 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_25 * xp[GEN ** 3] * wts[GEN ** 4] * 1
     ic = ic + kmo * cols[GEN ** 77]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 77)
-    kmo = tsel_0_26 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_26 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    kmo = tsel_0_25 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_25 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_25 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_25 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_25
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_25)
+    kmo = tsel_0_25 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_25 * xp[GEN ** 3] * wts[GEN ** 4] * 1
     ic = ic + kmo * cols[GEN ** 78]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 78)
-    kmo = tsel_0_26 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_26 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    kmo = tsel_0_25 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_0_26 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_25 * xp[GEN ** 3] * wts[GEN ** 4] * 1 + tsel_1_26 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_26
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_26)
+    kmo = tsel_0_26 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_26 * xp[GEN ** 3] * wts[GEN ** 3] * 1
     ic = ic + kmo * cols[GEN ** 79]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 79)
-    kmo = tsel_0_27 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_27 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    kmo = tsel_0_26 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_26 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_26 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_26 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_27
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_27)
+    kmo = tsel_0_26 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_26 * xp[GEN ** 3] * wts[GEN ** 4] * 1
     ic = ic + kmo * cols[GEN ** 80]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 80)
-    kmo = tsel_0_27 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_27 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    kmo = tsel_0_26 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_0_27 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_26 * xp[GEN ** 3] * wts[GEN ** 4] * 1 + tsel_1_27 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_28
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_28)
+    kmo = tsel_0_27 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_27 * xp[GEN ** 3] * wts[GEN ** 3] * 1
     ic = ic + kmo * cols[GEN ** 81]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 81)
-    kmo = tsel_0_28 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_28 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    kmo = tsel_0_27 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_27 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_27 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_27 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_29
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_29)
+    kmo = tsel_0_27 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_27 * xp[GEN ** 3] * wts[GEN ** 4] * 1
     ic = ic + kmo * cols[GEN ** 82]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 82)
-    kmo = tsel_0_28 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_28 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    kmo = tsel_0_27 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_0_28 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_27 * xp[GEN ** 3] * wts[GEN ** 4] * 1 + tsel_1_28 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_30
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_30)
+    kmo = tsel_0_27 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_0_38 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_27 * xp[GEN ** 3] * wts[GEN ** 4] * 1 + tsel_1_38 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_31
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_31)
+    kmo = tsel_0_28 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_28 * xp[GEN ** 3] * wts[GEN ** 3] * 1
     ic = ic + kmo * cols[GEN ** 83]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 83)
-    kmo = tsel_0_29 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_29 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    kmo = tsel_0_28 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_28 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_28 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_28 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_32
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_32)
+    kmo = tsel_0_28 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_38 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_28 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_38 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_33
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_33)
+    kmo = tsel_0_28 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_28 * xp[GEN ** 3] * wts[GEN ** 4] * 1
     ic = ic + kmo * cols[GEN ** 84]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 84)
-    kmo = tsel_0_29 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_29 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    kmo = tsel_0_28 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_0_29 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_28 * xp[GEN ** 3] * wts[GEN ** 4] * 1 + tsel_1_29 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_34
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_34)
+    kmo = tsel_0_28 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_28 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_35
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_35)
+    kmo = tsel_0_29 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_29 * xp[GEN ** 3] * wts[GEN ** 3] * 1
     ic = ic + kmo * cols[GEN ** 85]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 85)
-    kmo = tsel_0_30 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_30 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    kmo = tsel_0_29 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_29 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_29 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_29 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_36
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_36)
+    kmo = tsel_0_29 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_29 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_37
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_37)
+    kmo = tsel_0_29 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_29 * xp[GEN ** 3] * wts[GEN ** 4] * 1
     ic = ic + kmo * cols[GEN ** 86]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 86)
-    kmo = tsel_0_30 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_30 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    kmo = tsel_0_29 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_0_30 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_29 * xp[GEN ** 3] * wts[GEN ** 4] * 1 + tsel_1_30 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_38
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_38)
+    kmo = tsel_0_30 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_30 * xp[GEN ** 3] * wts[GEN ** 3] * 1
     ic = ic + kmo * cols[GEN ** 87]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 87)
-    kmo = tsel_0_31 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_31 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    kmo = tsel_0_30 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_30 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_30 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_30 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_39
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_39)
+    kmo = tsel_0_30 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_30 * xp[GEN ** 3] * wts[GEN ** 4] * 1
     ic = ic + kmo * cols[GEN ** 88]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 88)
-    kmo = tsel_0_31 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_31 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    kmo = tsel_0_30 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_0_31 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_30 * xp[GEN ** 3] * wts[GEN ** 4] * 1 + tsel_1_31 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_40
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_40)
+    kmo = tsel_0_31 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_31 * xp[GEN ** 3] * wts[GEN ** 3] * 1
     ic = ic + kmo * cols[GEN ** 89]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 89)
-    kmo = tsel_0_32 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_32 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    kmo = tsel_0_31 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_31 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_31 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_31 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_41
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_41)
+    kmo = tsel_0_31 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_31 * xp[GEN ** 3] * wts[GEN ** 4] * 1
     ic = ic + kmo * cols[GEN ** 90]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 90)
-    kmo = tsel_0_32 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_32 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    kmo = tsel_0_31 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_0_32 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_31 * xp[GEN ** 3] * wts[GEN ** 4] * 1 + tsel_1_32 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_42
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_42)
+    kmo = tsel_0_32 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_32 * xp[GEN ** 3] * wts[GEN ** 3] * 1
     ic = ic + kmo * cols[GEN ** 91]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 91)
-    kmo = tsel_0_33 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_33 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    kmo = tsel_0_32 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_32 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_32 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_32 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_43
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_43)
+    kmo = tsel_0_32 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_32 * xp[GEN ** 3] * wts[GEN ** 4] * 1
     ic = ic + kmo * cols[GEN ** 92]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 92)
-    kmo = tsel_0_34 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_34 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    kmo = tsel_0_32 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_0_33 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_32 * xp[GEN ** 3] * wts[GEN ** 4] * 1 + tsel_1_33 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_44
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_44)
+    kmo = tsel_0_33 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_33 * xp[GEN ** 3] * wts[GEN ** 3] * 1
     ic = ic + kmo * cols[GEN ** 93]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 93)
-    kmo = tsel_0_34 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_34 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    kmo = tsel_0_33 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_33 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_33 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_33 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_45
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_45)
+    kmo = tsel_0_34 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_34 * xp[GEN ** 3] * wts[GEN ** 3] * 1
     ic = ic + kmo * cols[GEN ** 94]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 94)
-    kmo = tsel_0_35 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_35 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    kmo = tsel_0_34 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_34 * xp[GEN ** 3] * wts[GEN ** 4] * 1
     ic = ic + kmo * cols[GEN ** 95]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 95)
-    kmo = tsel_0_35 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_35 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    kmo = tsel_0_35 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_35 * xp[GEN ** 3] * wts[GEN ** 3] * 1
     ic = ic + kmo * cols[GEN ** 96]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 96)
-    kmo = tsel_0_36 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_36 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    kmo = tsel_0_35 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_35 * xp[GEN ** 3] * wts[GEN ** 4] * 1
     ic = ic + kmo * cols[GEN ** 97]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 97)
-    kmo = tsel_0_36 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_36 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    kmo = tsel_0_36 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_36 * xp[GEN ** 3] * wts[GEN ** 3] * 1
     ic = ic + kmo * cols[GEN ** 98]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 98)
-    kmo = tsel_0_37 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_37 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    kmo = tsel_0_36 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_36 * xp[GEN ** 3] * wts[GEN ** 4] * 1
     ic = ic + kmo * cols[GEN ** 99]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 99)
-    kmo = tsel_0_37 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_37 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    kmo = tsel_0_37 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_37 * xp[GEN ** 3] * wts[GEN ** 3] * 1
     ic = ic + kmo * cols[GEN ** 100]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 100)
-    kmo = tsel_0_38 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_38 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    kmo = tsel_0_37 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_37 * xp[GEN ** 3] * wts[GEN ** 4] * 1
     ic = ic + kmo * cols[GEN ** 101]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 101)
-    kmo = tsel_0_38 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_38 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 3] * 1
     ic = ic + kmo * cols[GEN ** 102]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 102)
-    kmo = tsel_0_39 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_39 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_46
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_46)
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 3] * 0 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 3] * 0
+    ic = ic + kmo * pc_5_47
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_47)
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_48
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_48)
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_49
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_49)
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_50
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_50)
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_51
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_51)
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_52
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_52)
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_53
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_53)
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_54
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_54)
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 4] * 1
     ic = ic + kmo * cols[GEN ** 103]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 103)
-    kmo = tsel_0_39 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_39 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 4] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_55
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_55)
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 4] * 0 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 4] * 0
+    ic = ic + kmo * pc_5_56
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_56)
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_57
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_57)
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_58
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_58)
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_59
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_59)
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 4] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_60
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_60)
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_61
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_61)
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_62
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_62)
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_63
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_63)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 3] * 1
     ic = ic + kmo * cols[GEN ** 104]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 104)
-    kmo = tsel_0_40 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_40 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_64
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_64)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_65
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_65)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_66
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_66)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_67
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_67)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_68
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_68)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_69
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_69)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_70
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_70)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_71
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_71)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_72
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_72)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 4] * 1
     ic = ic + kmo * cols[GEN ** 105]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 105)
-    kmo = tsel_0_40 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_40 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_0_44 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 4] * 1 + tsel_1_44 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_73
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_73)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_74
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_74)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_75
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_75)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_76
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_76)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_77
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_77)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_78
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_78)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_79
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_79)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_80
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_80)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_81
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_81)
+    kmo = tsel_0_44 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_44 * xp[GEN ** 3] * wts[GEN ** 3] * 1
     ic = ic + kmo * cols[GEN ** 106]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 106)
-    kmo = tsel_0_41 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_41 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    kmo = tsel_0_44 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_44 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_44 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_44 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_82
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_82)
+    kmo = tsel_0_44 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_44 * xp[GEN ** 3] * wts[GEN ** 4] * 1
     ic = ic + kmo * cols[GEN ** 107]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 107)
-    kmo = tsel_0_41 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_41 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    kmo = tsel_0_44 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_0_45 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_44 * xp[GEN ** 3] * wts[GEN ** 4] * 1 + tsel_1_45 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_83
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_83)
+    kmo = tsel_0_45 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_45 * xp[GEN ** 3] * wts[GEN ** 3] * 1
     ic = ic + kmo * cols[GEN ** 108]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 108)
-    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    kmo = tsel_0_45 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_45 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_45 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_45 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_84
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_84)
+    kmo = tsel_0_45 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_45 * xp[GEN ** 3] * wts[GEN ** 4] * 1
     ic = ic + kmo * cols[GEN ** 109]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 109)
-    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    kmo = tsel_0_45 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_0_46 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_45 * xp[GEN ** 3] * wts[GEN ** 4] * 1 + tsel_1_46 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_85
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_85)
+    kmo = tsel_0_46 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_46 * xp[GEN ** 3] * wts[GEN ** 3] * 1
     ic = ic + kmo * cols[GEN ** 110]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 110)
-    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    kmo = tsel_0_46 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_46 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_46 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_46 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_86
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_86)
+    kmo = tsel_0_46 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_46 * xp[GEN ** 3] * wts[GEN ** 4] * 1
     ic = ic + kmo * cols[GEN ** 111]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 111)
-    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    kmo = tsel_0_46 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_0_47 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_46 * xp[GEN ** 3] * wts[GEN ** 4] * 1 + tsel_1_47 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_87
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_87)
+    kmo = tsel_0_47 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_47 * xp[GEN ** 3] * wts[GEN ** 3] * 1
     ic = ic + kmo * cols[GEN ** 112]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 112)
-    kmo = tsel_0_44 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_44 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    kmo = tsel_0_47 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_47 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_47 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_47 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_88
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_88)
+    kmo = tsel_0_47 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_47 * xp[GEN ** 3] * wts[GEN ** 4] * 1
     ic = ic + kmo * cols[GEN ** 113]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 113)
-    kmo = tsel_0_44 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_44 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    kmo = tsel_0_47 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_0_48 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_47 * xp[GEN ** 3] * wts[GEN ** 4] * 1 + tsel_1_48 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_89
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_89)
+    kmo = tsel_0_48 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_48 * xp[GEN ** 3] * wts[GEN ** 3] * 1
     ic = ic + kmo * cols[GEN ** 114]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 114)
-    kmo = tsel_0_45 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_45 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    kmo = tsel_0_48 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_48 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_48 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_48 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_90
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_90)
+    kmo = tsel_0_48 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_48 * xp[GEN ** 3] * wts[GEN ** 4] * 1
     ic = ic + kmo * cols[GEN ** 115]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 115)
-    kmo = tsel_0_45 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_45 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    kmo = tsel_0_48 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_0_49 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_48 * xp[GEN ** 3] * wts[GEN ** 4] * 1 + tsel_1_49 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_91
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_91)
+    kmo = tsel_0_49 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_49 * xp[GEN ** 3] * wts[GEN ** 3] * 1
     ic = ic + kmo * cols[GEN ** 116]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 116)
-    kmo = tsel_0_46 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_46 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    kmo = tsel_0_49 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_49 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_49 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_49 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_92
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_92)
+    kmo = tsel_0_49 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_49 * xp[GEN ** 3] * wts[GEN ** 4] * 1
     ic = ic + kmo * cols[GEN ** 117]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 117)
-    kmo = tsel_0_47 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_47 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    kmo = tsel_0_49 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_0_50 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_49 * xp[GEN ** 3] * wts[GEN ** 4] * 1 + tsel_1_50 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_93
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_93)
+    kmo = tsel_0_50 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_50 * xp[GEN ** 3] * wts[GEN ** 3] * 1
     ic = ic + kmo * cols[GEN ** 118]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 118)
-    kmo = tsel_0_47 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_47 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    kmo = tsel_0_50 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_0_50 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_50 * xp[GEN ** 3] * wts[GEN ** 3] * 1 + tsel_1_50 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_94
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_94)
+    kmo = tsel_0_51 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_51 * xp[GEN ** 3] * wts[GEN ** 3] * 1
     ic = ic + kmo * cols[GEN ** 119]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 119)
-    kmo = tsel_0_48 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_48 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    kmo = tsel_0_51 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_51 * xp[GEN ** 3] * wts[GEN ** 4] * 1
     ic = ic + kmo * cols[GEN ** 120]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 120)
-    kmo = tsel_0_48 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_48 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    kmo = tsel_0_52 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_52 * xp[GEN ** 3] * wts[GEN ** 3] * 1
     ic = ic + kmo * cols[GEN ** 121]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 121)
-    kmo = tsel_0_49 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_49 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    kmo = tsel_0_52 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_52 * xp[GEN ** 3] * wts[GEN ** 4] * 1
     ic = ic + kmo * cols[GEN ** 122]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 122)
-    kmo = tsel_0_49 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_49 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    kmo = tsel_0_53 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_53 * xp[GEN ** 3] * wts[GEN ** 3] * 1
     ic = ic + kmo * cols[GEN ** 123]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 123)
-    kmo = tsel_0_50 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_50 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    kmo = tsel_0_53 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_53 * xp[GEN ** 3] * wts[GEN ** 4] * 1
     ic = ic + kmo * cols[GEN ** 124]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 124)
-    kmo = tsel_0_50 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_50 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    kmo = tsel_0_54 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_54 * xp[GEN ** 3] * wts[GEN ** 3] * 1
     ic = ic + kmo * cols[GEN ** 125]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 125)
-    kmo = tsel_0_25 * xp[GEN ** 2] * wts[GEN ** 2] * 2 + tsel_1_25 * xp[GEN ** 3] * wts[GEN ** 2] * 1 + tsel_2_18 * xp[GEN ** 4] * 1 * 1
+    kmo = tsel_0_54 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_54 * xp[GEN ** 3] * wts[GEN ** 4] * 1
     ic = ic + kmo * cols[GEN ** 126]
     ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 126)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_95
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_95)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_96
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_96)
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_97
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_97)
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_98
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_98)
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_99
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_99)
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_100
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_100)
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_101
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_101)
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_102
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_102)
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_103
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_103)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_104
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_104)
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_105
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_105)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_106
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_106)
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_107
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_107)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_108
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_108)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_109
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_109)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_110
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_110)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_111
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_111)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_112
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_112)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_113
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_113)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_114
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_114)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 2] * 3
+    ic = ic + kmo * pc_5_115
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_115)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 2] * 3
+    ic = ic + kmo * pc_5_116
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_116)
+    kmo = tsel_0_44 * xp[GEN ** 2] * wts[GEN ** 2] * 3
+    ic = ic + kmo * pc_5_117
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_117)
+    kmo = tsel_0_45 * xp[GEN ** 2] * wts[GEN ** 2] * 3
+    ic = ic + kmo * pc_5_118
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_118)
+    kmo = tsel_0_46 * xp[GEN ** 2] * wts[GEN ** 2] * 3
+    ic = ic + kmo * pc_5_119
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_119)
+    kmo = tsel_0_47 * xp[GEN ** 2] * wts[GEN ** 2] * 3
+    ic = ic + kmo * pc_5_120
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_120)
+    kmo = tsel_0_48 * xp[GEN ** 2] * wts[GEN ** 2] * 3
+    ic = ic + kmo * pc_5_121
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_121)
+    kmo = tsel_0_49 * xp[GEN ** 2] * wts[GEN ** 2] * 3
+    ic = ic + kmo * pc_5_122
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_122)
+    kmo = tsel_0_50 * xp[GEN ** 2] * wts[GEN ** 2] * 3
+    ic = ic + kmo * pc_5_123
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_123)
+    kmo = tsel_0_51 * xp[GEN ** 2] * wts[GEN ** 2] * 3
+    ic = ic + kmo * pc_5_124
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_124)
+    kmo = tsel_0_52 * xp[GEN ** 2] * wts[GEN ** 2] * 3
+    ic = ic + kmo * pc_5_125
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_125)
+    kmo = tsel_0_53 * xp[GEN ** 2] * wts[GEN ** 2] * 3
+    ic = ic + kmo * pc_5_126
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_126)
+    kmo = tsel_0_54 * xp[GEN ** 2] * wts[GEN ** 2] * 3
+    ic = ic + kmo * pc_5_127
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_127)
+    kmo = tsel_0_39 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_39 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_128
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_128)
+    kmo = tsel_0_29 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_29 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_129
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_129)
+    kmo = tsel_0_40 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_40 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_130
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_130)
+    kmo = tsel_0_40 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_40 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_131
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_131)
+    kmo = tsel_0_41 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_41 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_132
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_132)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_133
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_133)
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_134
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_134)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_135
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_135)
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_136
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_136)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_137
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_137)
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 3] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 3] * 1
+    ic = ic + kmo * pc_5_138
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_138)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_139
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_139)
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_140
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_140)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_141
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_141)
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_142
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_142)
+    kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_143
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_143)
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 4] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 4] * 1
+    ic = ic + kmo * pc_5_144
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, pr_5_144)
+    kmo = tsel_0_25 * xp[GEN ** 2] * wts[GEN ** 2] * 2 + tsel_1_25 * xp[GEN ** 3] * wts[GEN ** 2] * 1 + tsel_2_18 * xp[GEN ** 4] * 1 * 1
+    ic = ic + kmo * cols[GEN ** 158]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 158)
     kmo = tsel_0_26 * xp[GEN ** 2] * wts[GEN ** 2] * 2 + tsel_1_26 * xp[GEN ** 3] * wts[GEN ** 2] * 1 + tsel_2_19 * xp[GEN ** 4] * 1 * 1
-    ic = ic + kmo * cols[GEN ** 127]
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 127)
+    ic = ic + kmo * cols[GEN ** 159]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 159)
     kmo = tsel_0_27 * xp[GEN ** 2] * wts[GEN ** 2] * 2 + tsel_1_27 * xp[GEN ** 3] * wts[GEN ** 2] * 1 + tsel_2_20 * xp[GEN ** 4] * 1 * 1
-    ic = ic + kmo * cols[GEN ** 128]
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 128)
+    ic = ic + kmo * cols[GEN ** 160]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 160)
     kmo = tsel_0_28 * xp[GEN ** 2] * wts[GEN ** 2] * 2 + tsel_1_28 * xp[GEN ** 3] * wts[GEN ** 2] * 1 + tsel_2_21 * xp[GEN ** 4] * 1 * 1
-    ic = ic + kmo * cols[GEN ** 129]
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 129)
+    ic = ic + kmo * cols[GEN ** 161]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 161)
     kmo = tsel_0_29 * xp[GEN ** 2] * wts[GEN ** 2] * 2 + tsel_1_29 * xp[GEN ** 3] * wts[GEN ** 2] * 1 + tsel_2_22 * xp[GEN ** 4] * 1 * 1
-    ic = ic + kmo * cols[GEN ** 130]
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 130)
+    ic = ic + kmo * cols[GEN ** 162]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 162)
     kmo = tsel_0_30 * xp[GEN ** 2] * wts[GEN ** 2] * 2 + tsel_1_30 * xp[GEN ** 3] * wts[GEN ** 2] * 1 + tsel_2_23 * xp[GEN ** 4] * 1 * 1
-    ic = ic + kmo * cols[GEN ** 131]
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 131)
+    ic = ic + kmo * cols[GEN ** 163]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 163)
     kmo = tsel_0_31 * xp[GEN ** 2] * wts[GEN ** 2] * 2 + tsel_1_31 * xp[GEN ** 3] * wts[GEN ** 2] * 1 + tsel_2_24 * xp[GEN ** 4] * 1 * 1
-    ic = ic + kmo * cols[GEN ** 132]
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 132)
+    ic = ic + kmo * cols[GEN ** 164]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 164)
     kmo = tsel_0_32 * xp[GEN ** 2] * wts[GEN ** 2] * 2 + tsel_1_32 * xp[GEN ** 3] * wts[GEN ** 2] * 1 + tsel_2_25 * xp[GEN ** 4] * 1 * 1
-    ic = ic + kmo * cols[GEN ** 133]
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 133)
+    ic = ic + kmo * cols[GEN ** 165]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 165)
     kmo = tsel_0_33 * xp[GEN ** 2] * wts[GEN ** 2] * 2 + tsel_1_33 * xp[GEN ** 3] * wts[GEN ** 2] * 1 + tsel_2_26 * xp[GEN ** 4] * 1 * 1
-    ic = ic + kmo * cols[GEN ** 134]
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 134)
+    ic = ic + kmo * cols[GEN ** 166]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 166)
     kmo = tsel_0_34 * xp[GEN ** 2] * wts[GEN ** 2] * 2 + tsel_1_34 * xp[GEN ** 3] * wts[GEN ** 2] * 1 + tsel_2_27 * xp[GEN ** 4] * 1 * 1
-    ic = ic + kmo * cols[GEN ** 135]
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 135)
+    ic = ic + kmo * cols[GEN ** 167]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 167)
     kmo = tsel_0_35 * xp[GEN ** 2] * wts[GEN ** 2] * 2 + tsel_1_35 * xp[GEN ** 3] * wts[GEN ** 2] * 1 + tsel_2_28 * xp[GEN ** 4] * 1 * 1
-    ic = ic + kmo * cols[GEN ** 136]
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 136)
+    ic = ic + kmo * cols[GEN ** 168]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 168)
     kmo = tsel_0_36 * xp[GEN ** 2] * wts[GEN ** 2] * 2 + tsel_1_36 * xp[GEN ** 3] * wts[GEN ** 2] * 1 + tsel_2_29 * xp[GEN ** 4] * 1 * 1
-    ic = ic + kmo * cols[GEN ** 137]
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 137)
+    ic = ic + kmo * cols[GEN ** 169]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 169)
     kmo = tsel_0_37 * xp[GEN ** 2] * wts[GEN ** 2] * 2 + tsel_1_37 * xp[GEN ** 3] * wts[GEN ** 2] * 1 + tsel_2_30 * xp[GEN ** 4] * 1 * 1
-    ic = ic + kmo * cols[GEN ** 138]
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 138)
+    ic = ic + kmo * cols[GEN ** 170]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 170)
     kmo = tsel_0_38 * xp[GEN ** 2] * wts[GEN ** 2] * 2 + tsel_1_38 * xp[GEN ** 3] * wts[GEN ** 2] * 1 + tsel_2_31 * xp[GEN ** 4] * 1 * 1
-    ic = ic + kmo * cols[GEN ** 139]
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 139)
-    kmo = tsel_0_39 * xp[GEN ** 2] * wts[GEN ** 2] * 1 + tsel_1_39 * xp[GEN ** 3] * wts[GEN ** 2] * 1 + tsel_2_32 * xp[GEN ** 4] * 1 * 1
-    ic = ic + kmo * cols[GEN ** 140]
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 140)
-    kmo = tsel_0_40 * xp[GEN ** 2] * wts[GEN ** 2] * 1 + tsel_1_40 * xp[GEN ** 3] * wts[GEN ** 2] * 1 + tsel_2_33 * xp[GEN ** 4] * 1 * 1
-    ic = ic + kmo * cols[GEN ** 141]
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 141)
-    kmo = tsel_0_41 * xp[GEN ** 2] * wts[GEN ** 2] * 1 + tsel_1_41 * xp[GEN ** 3] * wts[GEN ** 2] * 1 + tsel_2_34 * xp[GEN ** 4] * 1 * 1
-    ic = ic + kmo * cols[GEN ** 142]
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 142)
-    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 2] * 1 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 2] * 1 + tsel_2_35 * xp[GEN ** 4] * 1 * 1
-    ic = ic + kmo * cols[GEN ** 143]
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 143)
+    ic = ic + kmo * cols[GEN ** 171]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 171)
+    kmo = tsel_0_39 * xp[GEN ** 2] * wts[GEN ** 2] * 2 + tsel_1_39 * xp[GEN ** 3] * wts[GEN ** 2] * 1 + tsel_2_32 * xp[GEN ** 4] * 1 * 1
+    ic = ic + kmo * cols[GEN ** 172]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 172)
+    kmo = tsel_0_40 * xp[GEN ** 2] * wts[GEN ** 2] * 2 + tsel_1_40 * xp[GEN ** 3] * wts[GEN ** 2] * 1 + tsel_2_33 * xp[GEN ** 4] * 1 * 1
+    ic = ic + kmo * cols[GEN ** 173]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 173)
+    kmo = tsel_0_41 * xp[GEN ** 2] * wts[GEN ** 2] * 2 + tsel_1_41 * xp[GEN ** 3] * wts[GEN ** 2] * 1 + tsel_2_34 * xp[GEN ** 4] * 1 * 1
+    ic = ic + kmo * cols[GEN ** 174]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 174)
+    kmo = tsel_0_42 * xp[GEN ** 2] * wts[GEN ** 2] * 2 + tsel_1_42 * xp[GEN ** 3] * wts[GEN ** 2] * 1 + tsel_2_35 * xp[GEN ** 4] * 1 * 1
+    ic = ic + kmo * cols[GEN ** 175]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 175)
     kmo = tsel_0_43 * xp[GEN ** 2] * wts[GEN ** 2] * 1 + tsel_1_43 * xp[GEN ** 3] * wts[GEN ** 2] * 1 + tsel_2_36 * xp[GEN ** 4] * 1 * 1
-    ic = ic + kmo * cols[GEN ** 144]
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 144)
+    ic = ic + kmo * cols[GEN ** 176]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 176)
     kmo = tsel_0_44 * xp[GEN ** 2] * wts[GEN ** 2] * 1 + tsel_1_44 * xp[GEN ** 3] * wts[GEN ** 2] * 1 + tsel_2_37 * xp[GEN ** 4] * 1 * 1
-    ic = ic + kmo * cols[GEN ** 145]
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 145)
+    ic = ic + kmo * cols[GEN ** 177]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 177)
     kmo = tsel_0_45 * xp[GEN ** 2] * wts[GEN ** 2] * 1 + tsel_1_45 * xp[GEN ** 3] * wts[GEN ** 2] * 1 + tsel_2_38 * xp[GEN ** 4] * 1 * 1
-    ic = ic + kmo * cols[GEN ** 146]
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 146)
+    ic = ic + kmo * cols[GEN ** 178]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 178)
     kmo = tsel_0_46 * xp[GEN ** 2] * wts[GEN ** 2] * 1 + tsel_1_46 * xp[GEN ** 3] * wts[GEN ** 2] * 1 + tsel_2_39 * xp[GEN ** 4] * 1 * 1
-    ic = ic + kmo * cols[GEN ** 147]
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 147)
+    ic = ic + kmo * cols[GEN ** 179]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 179)
     kmo = tsel_0_47 * xp[GEN ** 2] * wts[GEN ** 2] * 1 + tsel_1_47 * xp[GEN ** 3] * wts[GEN ** 2] * 1 + tsel_2_40 * xp[GEN ** 4] * 1 * 1
-    ic = ic + kmo * cols[GEN ** 148]
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 148)
+    ic = ic + kmo * cols[GEN ** 180]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 180)
     kmo = tsel_0_48 * xp[GEN ** 2] * wts[GEN ** 2] * 1 + tsel_1_48 * xp[GEN ** 3] * wts[GEN ** 2] * 1 + tsel_2_41 * xp[GEN ** 4] * 1 * 1
-    ic = ic + kmo * cols[GEN ** 149]
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 149)
+    ic = ic + kmo * cols[GEN ** 181]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 181)
     kmo = tsel_0_49 * xp[GEN ** 2] * wts[GEN ** 2] * 1 + tsel_1_49 * xp[GEN ** 3] * wts[GEN ** 2] * 1 + tsel_2_42 * xp[GEN ** 4] * 1 * 1
-    ic = ic + kmo * cols[GEN ** 150]
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 150)
+    ic = ic + kmo * cols[GEN ** 182]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 182)
     kmo = tsel_0_50 * xp[GEN ** 2] * wts[GEN ** 2] * 1 + tsel_1_50 * xp[GEN ** 3] * wts[GEN ** 2] * 1 + tsel_2_43 * xp[GEN ** 4] * 1 * 1
-    ic = ic + kmo * cols[GEN ** 151]
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 151)
-    kmo = tsel_0_24 * xp[GEN ** 2] * wts[GEN ** 2] * 2 + tsel_1_24 * xp[GEN ** 3] * wts[GEN ** 2] * 1 + tsel_2_44 * xp[GEN ** 4] * 1 * 1
-    ic = ic + kmo * cols[GEN ** 152]
-    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 152)
+    ic = ic + kmo * cols[GEN ** 183]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 183)
+    kmo = tsel_0_51 * xp[GEN ** 2] * wts[GEN ** 2] * 1 + tsel_1_51 * xp[GEN ** 3] * wts[GEN ** 2] * 1 + tsel_2_44 * xp[GEN ** 4] * 1 * 1
+    ic = ic + kmo * cols[GEN ** 184]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 184)
+    kmo = tsel_0_52 * xp[GEN ** 2] * wts[GEN ** 2] * 1 + tsel_1_52 * xp[GEN ** 3] * wts[GEN ** 2] * 1 + tsel_2_45 * xp[GEN ** 4] * 1 * 1
+    ic = ic + kmo * cols[GEN ** 185]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 185)
+    kmo = tsel_0_53 * xp[GEN ** 2] * wts[GEN ** 2] * 1 + tsel_1_53 * xp[GEN ** 3] * wts[GEN ** 2] * 1 + tsel_2_46 * xp[GEN ** 4] * 1 * 1
+    ic = ic + kmo * cols[GEN ** 186]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 186)
+    kmo = tsel_0_54 * xp[GEN ** 2] * wts[GEN ** 2] * 1 + tsel_1_54 * xp[GEN ** 3] * wts[GEN ** 2] * 1 + tsel_2_47 * xp[GEN ** 4] * 1 * 1
+    ic = ic + kmo * cols[GEN ** 187]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 187)
+    kmo = tsel_0_24 * xp[GEN ** 2] * wts[GEN ** 2] * 2 + tsel_1_24 * xp[GEN ** 3] * wts[GEN ** 2] * 1 + tsel_2_48 * xp[GEN ** 4] * 1 * 1
+    ic = ic + kmo * cols[GEN ** 188]
+    ir, nn = zk_node(tape, nn, 1, ir, kmo, kc * GEN ** 188)
     tmc = tmc + wt * ic
     tmr, nn = zk_node(tape, nn, 1, tmr, wt, ir)
     d, nn = zk_node(tape, nn, 1, tmr, 1, clr)
     nr = zk_row(rows, nr, tmc + clc, d, 1, zero, 0, zero)
-    f0, f1, f2, f3, f4, cursor, nn, nr, na, nk, km0, word_c, word_r = zk_keccak(f0, f1, f2, f3, f4, cursor, tape, nn, rows, nr, auxc, na, nk, chi, cols * GEN ** 101, kc * GEN ** 101, z_vals, slices, kdef, tabs, kbs[2 + TABLE_KECCAK])
+    f0, cursor, nn, nr, na, nk, km0 = zk_keccak(f0, cursor, tape, nn, rows, nr, auxc, na, nk, chi, cols * GEN ** 102, kc * GEN ** 102, z_vals, slices, kdef, tabs, kbs[2 + TABLE_KECCAK])
     zpows[GEN ** 0] = 1
     zpows[GEN ** 1] = 2
     zpows[GEN ** 2] = 4
@@ -3346,24 +4079,24 @@ def zk_verify_execution(fsiv, pib, claim):
     zpows[GEN ** 509] = 14580375713938380035
     zpows[GEN ** 510] = 17814220335049270817
     zpows[GEN ** 511] = 15746557759983901341
-    f0, f1, f2, f3, f4, nn, nr, na, rt_c, rt_r = zk_ring_switch(f0, f1, f2, f3, f4, km0, tape, nn, rows, nr, auxc, na, slices, kdef[GEN ** 3], mapc, zpows)
+    f0, nn, nr, na, rt_c, rt_r = zk_ring_switch(f0, km0, tape, nn, rows, nr, auxc, na, slices, kdef[GEN ** 3], mapc, zpows)
     outs[GEN ** 0] = rt_c
     outs[GEN ** 1] = rt_r
     plo0, phi0 = split_limbs(pi0)
     plo1, phi1 = split_limbs(pi1)
-    f0, f1, f2, f3, f4, cursor, rows_value, ogamma, omask, opt, lr_g = zk_outer_dispatch(f0, f1, f2, f3, f4, cursor, auxc, na, nr, tabs, g_squares)
+    f0, cursor, rows_value, ogamma, omask, opt, lr_g = zk_outer_dispatch(f0, cursor, auxc, na, nr, tabs, g_squares)
     no_rate = StackBuf(8)
-    ocap = fs_cap(f0, f1, f2, f3, f4)
+    ocap = f0
     sp, olam = squeeze(ocap, no_rate, 0)
     zg = HeapBuf(const(MAX_STACK_LOG - ZK_FOLD0 + 1))
     sb = HeapBuf(1)
     nothing = HeapBuf(1)
-    first, pw, f0, f1, f2, f3, f4, cursor = opening_message(sp[0], sp[1], sp[2], sp[3], sp[4], cursor, nothing, 0, 1)
+    first, pw, f0, cursor = opening_message(fs_ptr(sp), cursor, nothing, 0, 1)
     grind_check(pw, tabs, BATCH_GRIND_BITS)
-    f0, f1, f2, f3, f4 = match(log(size_sel), range(0, LIG_N_LOG_SIZES), lambda s: squeeze_point_from(f0, f1, f2, f3, f4, first, zg, LIG_MIN_LOG_SIZE + s - ZK_FOLD0 + 1))
-    lamo, pw, f0, f1, f2, f3, f4, cursor = opening_message(f0, f1, f2, f3, f4, cursor, sb, 1, 1)
+    f0 = match(log(size_sel), range(0, LIG_N_LOG_SIZES), lambda s: squeeze_point_from(f0, first, zg, LIG_MIN_LOG_SIZE + s - ZK_FOLD0 + 1))
+    lamo, pw, f0, cursor = opening_message(f0, cursor, sb, 1, 1)
     grind_check(pw, tabs, BATCH_GRIND_BITS)
-    lp = HeapBuf(139)
+    lp = HeapBuf(143)
     lp[GEN ** 0] = 1
     lp[GEN ** 1] = lp[GEN ** 0] * lamo
     lp[GEN ** 2] = lp[GEN ** 1] * lamo
@@ -3503,9 +4236,13 @@ def zk_verify_execution(fsiv, pib, claim):
     lp[GEN ** 136] = lp[GEN ** 135] * lamo
     lp[GEN ** 137] = lp[GEN ** 136] * lamo
     lp[GEN ** 138] = lp[GEN ** 137] * lamo
+    lp[GEN ** 139] = lp[GEN ** 138] * lamo
+    lp[GEN ** 140] = lp[GEN ** 139] * lamo
+    lp[GEN ** 141] = lp[GEN ** 140] * lamo
+    lp[GEN ** 142] = lp[GEN ** 141] * lamo
     eqbuf = HeapBuf(const(2 ** (ZK_LR_MIN + ZK_LR_ARMS)))
     eqr = zk_eq_table(opt, eqbuf, lr_g, g_squares)
-    scale = lp[GEN ** 137]
+    scale = lp[GEN ** 141]
     value = scale * (rows_value + zk_rows_constant(rows, eqr, ogamma, nr) + olam * omask) + rt_c
     value = value + lp[GEN ** 1] * m0
     value = value + lp[GEN ** 2] * m1
@@ -3612,41 +4349,45 @@ def zk_verify_execution(fsiv, pib, claim):
     value = value + lp[GEN ** 103] * cols[GEN ** 98]
     value = value + lp[GEN ** 104] * cols[GEN ** 99]
     value = value + lp[GEN ** 105] * cols[GEN ** 100]
-    value = value + lp[GEN ** 106] * cols[GEN ** 126]
-    value = value + lp[GEN ** 107] * cols[GEN ** 127]
-    value = value + lp[GEN ** 108] * cols[GEN ** 128]
-    value = value + lp[GEN ** 109] * cols[GEN ** 129]
-    value = value + lp[GEN ** 110] * cols[GEN ** 130]
-    value = value + lp[GEN ** 111] * cols[GEN ** 131]
-    value = value + lp[GEN ** 112] * cols[GEN ** 132]
-    value = value + lp[GEN ** 113] * cols[GEN ** 133]
-    value = value + lp[GEN ** 114] * cols[GEN ** 134]
-    value = value + lp[GEN ** 115] * cols[GEN ** 135]
-    value = value + lp[GEN ** 116] * cols[GEN ** 136]
-    value = value + lp[GEN ** 117] * cols[GEN ** 137]
-    value = value + lp[GEN ** 118] * cols[GEN ** 138]
-    value = value + lp[GEN ** 119] * cols[GEN ** 139]
-    value = value + lp[GEN ** 120] * cols[GEN ** 140]
-    value = value + lp[GEN ** 121] * cols[GEN ** 141]
-    value = value + lp[GEN ** 122] * cols[GEN ** 142]
-    value = value + lp[GEN ** 123] * cols[GEN ** 143]
-    value = value + lp[GEN ** 124] * cols[GEN ** 144]
-    value = value + lp[GEN ** 125] * cols[GEN ** 145]
-    value = value + lp[GEN ** 126] * cols[GEN ** 146]
-    value = value + lp[GEN ** 127] * cols[GEN ** 147]
-    value = value + lp[GEN ** 128] * cols[GEN ** 148]
-    value = value + lp[GEN ** 129] * cols[GEN ** 149]
-    value = value + lp[GEN ** 130] * cols[GEN ** 150]
-    value = value + lp[GEN ** 131] * cols[GEN ** 151]
-    value = value + lp[GEN ** 132] * cols[GEN ** 152]
-    value = value + lp[GEN ** 133] * (plo0 + pubc * (plo0 + plo1))
-    value = value + lp[GEN ** 134] * (phi0 + pubc * (phi0 + phi1))
-    value = value + lp[GEN ** 135] * word_c
-    target = value + lp[GEN ** 136] * oodv[GEN ** 0] + lp[GEN ** 138] * sb[GEN ** 0]
+    value = value + lp[GEN ** 106] * cols[GEN ** 101]
+    value = value + lp[GEN ** 107] * cols[GEN ** 158]
+    value = value + lp[GEN ** 108] * cols[GEN ** 159]
+    value = value + lp[GEN ** 109] * cols[GEN ** 160]
+    value = value + lp[GEN ** 110] * cols[GEN ** 161]
+    value = value + lp[GEN ** 111] * cols[GEN ** 162]
+    value = value + lp[GEN ** 112] * cols[GEN ** 163]
+    value = value + lp[GEN ** 113] * cols[GEN ** 164]
+    value = value + lp[GEN ** 114] * cols[GEN ** 165]
+    value = value + lp[GEN ** 115] * cols[GEN ** 166]
+    value = value + lp[GEN ** 116] * cols[GEN ** 167]
+    value = value + lp[GEN ** 117] * cols[GEN ** 168]
+    value = value + lp[GEN ** 118] * cols[GEN ** 169]
+    value = value + lp[GEN ** 119] * cols[GEN ** 170]
+    value = value + lp[GEN ** 120] * cols[GEN ** 171]
+    value = value + lp[GEN ** 121] * cols[GEN ** 172]
+    value = value + lp[GEN ** 122] * cols[GEN ** 173]
+    value = value + lp[GEN ** 123] * cols[GEN ** 174]
+    value = value + lp[GEN ** 124] * cols[GEN ** 175]
+    value = value + lp[GEN ** 125] * cols[GEN ** 176]
+    value = value + lp[GEN ** 126] * cols[GEN ** 177]
+    value = value + lp[GEN ** 127] * cols[GEN ** 178]
+    value = value + lp[GEN ** 128] * cols[GEN ** 179]
+    value = value + lp[GEN ** 129] * cols[GEN ** 180]
+    value = value + lp[GEN ** 130] * cols[GEN ** 181]
+    value = value + lp[GEN ** 131] * cols[GEN ** 182]
+    value = value + lp[GEN ** 132] * cols[GEN ** 183]
+    value = value + lp[GEN ** 133] * cols[GEN ** 184]
+    value = value + lp[GEN ** 134] * cols[GEN ** 185]
+    value = value + lp[GEN ** 135] * cols[GEN ** 186]
+    value = value + lp[GEN ** 136] * cols[GEN ** 187]
+    value = value + lp[GEN ** 137] * cols[GEN ** 188]
+    value = value + lp[GEN ** 138] * (plo0 + pubc * (plo0 + plo1))
+    value = value + lp[GEN ** 139] * (phi0 + pubc * (phi0 + phi1))
+    target = value + lp[GEN ** 140] * oodv[GEN ** 0] + lp[GEN ** 142] * sb[GEN ** 0]
     root0 = head[GEN ** 8]
     root1 = head[GEN ** 9]
     g_words = g_squares[g_sl]
-    oclaim, point, point1, glued, yr = match(log(size_sel), range(0, LIG_N_LOG_SIZES), lambda m_idx: open_stacked(m_idx, rate_sel, f0, f1, f2, f3, f4, target, root0, root1, g_words, cursor, tabs, g_squares))
+    oclaim, point, point1, glued, yr = match(log(size_sel), range(0, LIG_N_LOG_SIZES), lambda m_idx: open_stacked(m_idx, rate_sel, f0, target, root0, root1, g_words, cursor, tabs, g_squares))
     zk_slot_images(img, point, GEN ** const(2 ** ZK_SLOT_HI))
     zk_aux_images(img, nk, na)
     zk_keccak_defer(img, kdef)
@@ -3759,34 +4500,38 @@ def zk_verify_execution(fsiv, pib, claim):
     kw = kw + lp[GEN ** 103] * img[kc * GEN ** 98]
     kw = kw + lp[GEN ** 104] * img[kc * GEN ** 99]
     kw = kw + lp[GEN ** 105] * img[kc * GEN ** 100]
-    kw = kw + lp[GEN ** 106] * img[kc * GEN ** 126]
-    kw = kw + lp[GEN ** 107] * img[kc * GEN ** 127]
-    kw = kw + lp[GEN ** 108] * img[kc * GEN ** 128]
-    kw = kw + lp[GEN ** 109] * img[kc * GEN ** 129]
-    kw = kw + lp[GEN ** 110] * img[kc * GEN ** 130]
-    kw = kw + lp[GEN ** 111] * img[kc * GEN ** 131]
-    kw = kw + lp[GEN ** 112] * img[kc * GEN ** 132]
-    kw = kw + lp[GEN ** 113] * img[kc * GEN ** 133]
-    kw = kw + lp[GEN ** 114] * img[kc * GEN ** 134]
-    kw = kw + lp[GEN ** 115] * img[kc * GEN ** 135]
-    kw = kw + lp[GEN ** 116] * img[kc * GEN ** 136]
-    kw = kw + lp[GEN ** 117] * img[kc * GEN ** 137]
-    kw = kw + lp[GEN ** 118] * img[kc * GEN ** 138]
-    kw = kw + lp[GEN ** 119] * img[kc * GEN ** 139]
-    kw = kw + lp[GEN ** 120] * img[kc * GEN ** 140]
-    kw = kw + lp[GEN ** 121] * img[kc * GEN ** 141]
-    kw = kw + lp[GEN ** 122] * img[kc * GEN ** 142]
-    kw = kw + lp[GEN ** 123] * img[kc * GEN ** 143]
-    kw = kw + lp[GEN ** 124] * img[kc * GEN ** 144]
-    kw = kw + lp[GEN ** 125] * img[kc * GEN ** 145]
-    kw = kw + lp[GEN ** 126] * img[kc * GEN ** 146]
-    kw = kw + lp[GEN ** 127] * img[kc * GEN ** 147]
-    kw = kw + lp[GEN ** 128] * img[kc * GEN ** 148]
-    kw = kw + lp[GEN ** 129] * img[kc * GEN ** 149]
-    kw = kw + lp[GEN ** 130] * img[kc * GEN ** 150]
-    kw = kw + lp[GEN ** 131] * img[kc * GEN ** 151]
-    kw = kw + lp[GEN ** 132] * img[kc * GEN ** 152]
-    kw = kw + lp[GEN ** 135] * img[word_r]
+    kw = kw + lp[GEN ** 106] * img[kc * GEN ** 101]
+    kw = kw + lp[GEN ** 107] * img[kc * GEN ** 158]
+    kw = kw + lp[GEN ** 108] * img[kc * GEN ** 159]
+    kw = kw + lp[GEN ** 109] * img[kc * GEN ** 160]
+    kw = kw + lp[GEN ** 110] * img[kc * GEN ** 161]
+    kw = kw + lp[GEN ** 111] * img[kc * GEN ** 162]
+    kw = kw + lp[GEN ** 112] * img[kc * GEN ** 163]
+    kw = kw + lp[GEN ** 113] * img[kc * GEN ** 164]
+    kw = kw + lp[GEN ** 114] * img[kc * GEN ** 165]
+    kw = kw + lp[GEN ** 115] * img[kc * GEN ** 166]
+    kw = kw + lp[GEN ** 116] * img[kc * GEN ** 167]
+    kw = kw + lp[GEN ** 117] * img[kc * GEN ** 168]
+    kw = kw + lp[GEN ** 118] * img[kc * GEN ** 169]
+    kw = kw + lp[GEN ** 119] * img[kc * GEN ** 170]
+    kw = kw + lp[GEN ** 120] * img[kc * GEN ** 171]
+    kw = kw + lp[GEN ** 121] * img[kc * GEN ** 172]
+    kw = kw + lp[GEN ** 122] * img[kc * GEN ** 173]
+    kw = kw + lp[GEN ** 123] * img[kc * GEN ** 174]
+    kw = kw + lp[GEN ** 124] * img[kc * GEN ** 175]
+    kw = kw + lp[GEN ** 125] * img[kc * GEN ** 176]
+    kw = kw + lp[GEN ** 126] * img[kc * GEN ** 177]
+    kw = kw + lp[GEN ** 127] * img[kc * GEN ** 178]
+    kw = kw + lp[GEN ** 128] * img[kc * GEN ** 179]
+    kw = kw + lp[GEN ** 129] * img[kc * GEN ** 180]
+    kw = kw + lp[GEN ** 130] * img[kc * GEN ** 181]
+    kw = kw + lp[GEN ** 131] * img[kc * GEN ** 182]
+    kw = kw + lp[GEN ** 132] * img[kc * GEN ** 183]
+    kw = kw + lp[GEN ** 133] * img[kc * GEN ** 184]
+    kw = kw + lp[GEN ** 134] * img[kc * GEN ** 185]
+    kw = kw + lp[GEN ** 135] * img[kc * GEN ** 186]
+    kw = kw + lp[GEN ** 136] * img[kc * GEN ** 187]
+    kw = kw + lp[GEN ** 137] * img[kc * GEN ** 188]
     zeta_chain = HeapBuf(const(SIZE_BITS + 1))
     eq_prefix_chain(zeta_chain, 1, bp, point1, g_bus_mu)
     chi_chain = HeapBuf(const(SIZE_BITS + 1))
@@ -3797,8 +4542,6 @@ def zk_verify_execution(fsiv, pib, claim):
     for xk in mul_range(GEN, g_log_mem):
         pi_chain[xk * GEN] = pi_chain[xk] * point1[xk]
     qk_g = kbs[2 + TABLE_KECCAK] * GEN ** QKECCAK_SLOT_LOG
-    out_chain = HeapBuf(const(SIZE_BITS + QKECCAK_SLOT_LOG + 1))
-    eq_prefix_chain(out_chain, 1, z_vals, point1, qk_g)
     ood_chain = HeapBuf(const(MAX_STACK_LOG + 1))
     eq_prefix_chain(ood_chain, 1, oodz, point1, g_sl)
     data_g = g_squares[g_sl * INV_GEN ** ZK_GROWTH_LOG]
@@ -3889,32 +4632,32 @@ def zk_verify_execution(fsiv, pib, claim):
     wt = wt + lp[GEN ** 78] * colsel[GEN ** 4] * slot_point1[GEN ** 0] * slot_point[GEN ** 1] * slot_point[GEN ** 2] * slot_point[GEN ** 3] * slot_point[GEN ** 4] * slot_point[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
     wt = wt + lp[GEN ** 79] * colsel[GEN ** 4] * slot_point[GEN ** 0] * slot_point[GEN ** 1] * slot_point[GEN ** 2] * slot_point[GEN ** 3] * slot_point[GEN ** 4] * slot_point[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
     wt = wt + lp[GEN ** 80] * colsel[GEN ** 66] * chi_chain[kbs[7] * GEN ** 0]
-    wt = wt + lp[GEN ** 81] * colsel[GEN ** 4] * slot_point1[GEN ** 0] * slot_point1[GEN ** 1] * slot_point1[GEN ** 2] * slot_point1[GEN ** 3] * slot_point1[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
-    wt = wt + lp[GEN ** 82] * colsel[GEN ** 4] * slot_point[GEN ** 0] * slot_point1[GEN ** 1] * slot_point1[GEN ** 2] * slot_point1[GEN ** 3] * slot_point1[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
-    wt = wt + lp[GEN ** 83] * colsel[GEN ** 4] * slot_point1[GEN ** 0] * slot_point[GEN ** 1] * slot_point1[GEN ** 2] * slot_point1[GEN ** 3] * slot_point1[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
-    wt = wt + lp[GEN ** 84] * colsel[GEN ** 4] * slot_point[GEN ** 0] * slot_point[GEN ** 1] * slot_point1[GEN ** 2] * slot_point1[GEN ** 3] * slot_point1[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
-    wt = wt + lp[GEN ** 85] * colsel[GEN ** 4] * slot_point1[GEN ** 0] * slot_point1[GEN ** 1] * slot_point[GEN ** 2] * slot_point1[GEN ** 3] * slot_point1[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
-    wt = wt + lp[GEN ** 86] * colsel[GEN ** 4] * slot_point[GEN ** 0] * slot_point1[GEN ** 1] * slot_point[GEN ** 2] * slot_point1[GEN ** 3] * slot_point1[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
-    wt = wt + lp[GEN ** 87] * colsel[GEN ** 4] * slot_point1[GEN ** 0] * slot_point[GEN ** 1] * slot_point[GEN ** 2] * slot_point1[GEN ** 3] * slot_point1[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
-    wt = wt + lp[GEN ** 88] * colsel[GEN ** 4] * slot_point[GEN ** 0] * slot_point[GEN ** 1] * slot_point[GEN ** 2] * slot_point1[GEN ** 3] * slot_point1[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
-    wt = wt + lp[GEN ** 89] * colsel[GEN ** 4] * slot_point1[GEN ** 0] * slot_point1[GEN ** 1] * slot_point1[GEN ** 2] * slot_point[GEN ** 3] * slot_point1[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
-    wt = wt + lp[GEN ** 90] * colsel[GEN ** 4] * slot_point[GEN ** 0] * slot_point1[GEN ** 1] * slot_point1[GEN ** 2] * slot_point[GEN ** 3] * slot_point1[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
-    wt = wt + lp[GEN ** 91] * colsel[GEN ** 4] * slot_point1[GEN ** 0] * slot_point[GEN ** 1] * slot_point1[GEN ** 2] * slot_point[GEN ** 3] * slot_point1[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
-    wt = wt + lp[GEN ** 92] * colsel[GEN ** 4] * slot_point[GEN ** 0] * slot_point[GEN ** 1] * slot_point1[GEN ** 2] * slot_point[GEN ** 3] * slot_point1[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
-    wt = wt + lp[GEN ** 93] * colsel[GEN ** 4] * slot_point1[GEN ** 0] * slot_point1[GEN ** 1] * slot_point[GEN ** 2] * slot_point[GEN ** 3] * slot_point1[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
-    wt = wt + lp[GEN ** 94] * colsel[GEN ** 4] * slot_point[GEN ** 0] * slot_point1[GEN ** 1] * slot_point[GEN ** 2] * slot_point[GEN ** 3] * slot_point1[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
-    wt = wt + lp[GEN ** 95] * colsel[GEN ** 4] * slot_point1[GEN ** 0] * slot_point[GEN ** 1] * slot_point[GEN ** 2] * slot_point[GEN ** 3] * slot_point1[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
-    wt = wt + lp[GEN ** 96] * colsel[GEN ** 4] * slot_point[GEN ** 0] * slot_point[GEN ** 1] * slot_point[GEN ** 2] * slot_point[GEN ** 3] * slot_point1[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
-    wt = wt + lp[GEN ** 97] * colsel[GEN ** 4] * slot_point1[GEN ** 0] * slot_point1[GEN ** 1] * slot_point1[GEN ** 2] * slot_point1[GEN ** 3] * slot_point[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
-    wt = wt + lp[GEN ** 98] * colsel[GEN ** 4] * slot_point[GEN ** 0] * slot_point1[GEN ** 1] * slot_point1[GEN ** 2] * slot_point1[GEN ** 3] * slot_point[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
-    wt = wt + lp[GEN ** 99] * colsel[GEN ** 4] * slot_point1[GEN ** 0] * slot_point[GEN ** 1] * slot_point1[GEN ** 2] * slot_point1[GEN ** 3] * slot_point[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
-    wt = wt + lp[GEN ** 100] * colsel[GEN ** 4] * slot_point[GEN ** 0] * slot_point[GEN ** 1] * slot_point1[GEN ** 2] * slot_point1[GEN ** 3] * slot_point[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
-    wt = wt + lp[GEN ** 101] * colsel[GEN ** 4] * slot_point1[GEN ** 0] * slot_point1[GEN ** 1] * slot_point[GEN ** 2] * slot_point1[GEN ** 3] * slot_point[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
-    wt = wt + lp[GEN ** 102] * colsel[GEN ** 4] * slot_point[GEN ** 0] * slot_point1[GEN ** 1] * slot_point[GEN ** 2] * slot_point1[GEN ** 3] * slot_point[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
-    wt = wt + lp[GEN ** 103] * colsel[GEN ** 4] * slot_point1[GEN ** 0] * slot_point[GEN ** 1] * slot_point[GEN ** 2] * slot_point1[GEN ** 3] * slot_point[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
-    wt = wt + lp[GEN ** 104] * colsel[GEN ** 4] * slot_point[GEN ** 0] * slot_point[GEN ** 1] * slot_point[GEN ** 2] * slot_point1[GEN ** 3] * slot_point[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
-    wt = wt + lp[GEN ** 105] * colsel[GEN ** 4] * slot_point1[GEN ** 0] * slot_point1[GEN ** 1] * slot_point1[GEN ** 2] * slot_point[GEN ** 3] * slot_point[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
-    wt = wt + lp[GEN ** 106] * colsel[GEN ** 67] * chi_chain[kbs[7] * GEN ** 0]
+    wt = wt + lp[GEN ** 81] * colsel[GEN ** 67] * chi_chain[kbs[7] * GEN ** 0]
+    wt = wt + lp[GEN ** 82] * colsel[GEN ** 4] * slot_point1[GEN ** 0] * slot_point1[GEN ** 1] * slot_point1[GEN ** 2] * slot_point1[GEN ** 3] * slot_point1[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
+    wt = wt + lp[GEN ** 83] * colsel[GEN ** 4] * slot_point[GEN ** 0] * slot_point1[GEN ** 1] * slot_point1[GEN ** 2] * slot_point1[GEN ** 3] * slot_point1[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
+    wt = wt + lp[GEN ** 84] * colsel[GEN ** 4] * slot_point1[GEN ** 0] * slot_point[GEN ** 1] * slot_point1[GEN ** 2] * slot_point1[GEN ** 3] * slot_point1[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
+    wt = wt + lp[GEN ** 85] * colsel[GEN ** 4] * slot_point[GEN ** 0] * slot_point[GEN ** 1] * slot_point1[GEN ** 2] * slot_point1[GEN ** 3] * slot_point1[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
+    wt = wt + lp[GEN ** 86] * colsel[GEN ** 4] * slot_point1[GEN ** 0] * slot_point1[GEN ** 1] * slot_point[GEN ** 2] * slot_point1[GEN ** 3] * slot_point1[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
+    wt = wt + lp[GEN ** 87] * colsel[GEN ** 4] * slot_point[GEN ** 0] * slot_point1[GEN ** 1] * slot_point[GEN ** 2] * slot_point1[GEN ** 3] * slot_point1[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
+    wt = wt + lp[GEN ** 88] * colsel[GEN ** 4] * slot_point1[GEN ** 0] * slot_point[GEN ** 1] * slot_point[GEN ** 2] * slot_point1[GEN ** 3] * slot_point1[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
+    wt = wt + lp[GEN ** 89] * colsel[GEN ** 4] * slot_point[GEN ** 0] * slot_point[GEN ** 1] * slot_point[GEN ** 2] * slot_point1[GEN ** 3] * slot_point1[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
+    wt = wt + lp[GEN ** 90] * colsel[GEN ** 4] * slot_point1[GEN ** 0] * slot_point1[GEN ** 1] * slot_point1[GEN ** 2] * slot_point[GEN ** 3] * slot_point1[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
+    wt = wt + lp[GEN ** 91] * colsel[GEN ** 4] * slot_point[GEN ** 0] * slot_point1[GEN ** 1] * slot_point1[GEN ** 2] * slot_point[GEN ** 3] * slot_point1[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
+    wt = wt + lp[GEN ** 92] * colsel[GEN ** 4] * slot_point1[GEN ** 0] * slot_point[GEN ** 1] * slot_point1[GEN ** 2] * slot_point[GEN ** 3] * slot_point1[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
+    wt = wt + lp[GEN ** 93] * colsel[GEN ** 4] * slot_point[GEN ** 0] * slot_point[GEN ** 1] * slot_point1[GEN ** 2] * slot_point[GEN ** 3] * slot_point1[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
+    wt = wt + lp[GEN ** 94] * colsel[GEN ** 4] * slot_point1[GEN ** 0] * slot_point1[GEN ** 1] * slot_point[GEN ** 2] * slot_point[GEN ** 3] * slot_point1[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
+    wt = wt + lp[GEN ** 95] * colsel[GEN ** 4] * slot_point[GEN ** 0] * slot_point1[GEN ** 1] * slot_point[GEN ** 2] * slot_point[GEN ** 3] * slot_point1[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
+    wt = wt + lp[GEN ** 96] * colsel[GEN ** 4] * slot_point1[GEN ** 0] * slot_point[GEN ** 1] * slot_point[GEN ** 2] * slot_point[GEN ** 3] * slot_point1[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
+    wt = wt + lp[GEN ** 97] * colsel[GEN ** 4] * slot_point[GEN ** 0] * slot_point[GEN ** 1] * slot_point[GEN ** 2] * slot_point[GEN ** 3] * slot_point1[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
+    wt = wt + lp[GEN ** 98] * colsel[GEN ** 4] * slot_point1[GEN ** 0] * slot_point1[GEN ** 1] * slot_point1[GEN ** 2] * slot_point1[GEN ** 3] * slot_point[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
+    wt = wt + lp[GEN ** 99] * colsel[GEN ** 4] * slot_point[GEN ** 0] * slot_point1[GEN ** 1] * slot_point1[GEN ** 2] * slot_point1[GEN ** 3] * slot_point[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
+    wt = wt + lp[GEN ** 100] * colsel[GEN ** 4] * slot_point1[GEN ** 0] * slot_point[GEN ** 1] * slot_point1[GEN ** 2] * slot_point1[GEN ** 3] * slot_point[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
+    wt = wt + lp[GEN ** 101] * colsel[GEN ** 4] * slot_point[GEN ** 0] * slot_point[GEN ** 1] * slot_point1[GEN ** 2] * slot_point1[GEN ** 3] * slot_point[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
+    wt = wt + lp[GEN ** 102] * colsel[GEN ** 4] * slot_point1[GEN ** 0] * slot_point1[GEN ** 1] * slot_point[GEN ** 2] * slot_point1[GEN ** 3] * slot_point[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
+    wt = wt + lp[GEN ** 103] * colsel[GEN ** 4] * slot_point[GEN ** 0] * slot_point1[GEN ** 1] * slot_point[GEN ** 2] * slot_point1[GEN ** 3] * slot_point[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
+    wt = wt + lp[GEN ** 104] * colsel[GEN ** 4] * slot_point1[GEN ** 0] * slot_point[GEN ** 1] * slot_point[GEN ** 2] * slot_point1[GEN ** 3] * slot_point[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
+    wt = wt + lp[GEN ** 105] * colsel[GEN ** 4] * slot_point[GEN ** 0] * slot_point[GEN ** 1] * slot_point[GEN ** 2] * slot_point1[GEN ** 3] * slot_point[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
+    wt = wt + lp[GEN ** 106] * colsel[GEN ** 4] * slot_point1[GEN ** 0] * slot_point1[GEN ** 1] * slot_point1[GEN ** 2] * slot_point[GEN ** 3] * slot_point[GEN ** 4] * slot_point1[GEN ** 5] * chi_chain[kbs[2 + TABLE_KECCAK]]
     wt = wt + lp[GEN ** 107] * colsel[GEN ** 68] * chi_chain[kbs[7] * GEN ** 0]
     wt = wt + lp[GEN ** 108] * colsel[GEN ** 69] * chi_chain[kbs[7] * GEN ** 0]
     wt = wt + lp[GEN ** 109] * colsel[GEN ** 70] * chi_chain[kbs[7] * GEN ** 0]
@@ -3941,13 +4684,17 @@ def zk_verify_execution(fsiv, pib, claim):
     wt = wt + lp[GEN ** 130] * colsel[GEN ** 91] * chi_chain[kbs[7] * GEN ** 0]
     wt = wt + lp[GEN ** 131] * colsel[GEN ** 92] * chi_chain[kbs[7] * GEN ** 0]
     wt = wt + lp[GEN ** 132] * colsel[GEN ** 93] * chi_chain[kbs[7] * GEN ** 0]
-    wt = wt + lp[GEN ** 133] * colsel[GEN ** 0] * pi_chain[kbs[1] * GEN ** 0]
-    wt = wt + lp[GEN ** 134] * colsel[GEN ** 1] * pi_chain[kbs[1] * GEN ** 0]
-    wt = wt + lp[GEN ** 135] * colsel[GEN ** 4] * out_chain[kbs[7] * GEN ** 6]
-    wt = wt + lp[GEN ** 136] * ood_chain[g_sl]
+    wt = wt + lp[GEN ** 133] * colsel[GEN ** 94] * chi_chain[kbs[7] * GEN ** 0]
+    wt = wt + lp[GEN ** 134] * colsel[GEN ** 95] * chi_chain[kbs[7] * GEN ** 0]
+    wt = wt + lp[GEN ** 135] * colsel[GEN ** 96] * chi_chain[kbs[7] * GEN ** 0]
+    wt = wt + lp[GEN ** 136] * colsel[GEN ** 97] * chi_chain[kbs[7] * GEN ** 0]
+    wt = wt + lp[GEN ** 137] * colsel[GEN ** 98] * chi_chain[kbs[7] * GEN ** 0]
+    wt = wt + lp[GEN ** 138] * colsel[GEN ** 0] * pi_chain[kbs[1] * GEN ** 0]
+    wt = wt + lp[GEN ** 139] * colsel[GEN ** 1] * pi_chain[kbs[1] * GEN ** 0]
+    wt = wt + lp[GEN ** 140] * ood_chain[g_sl]
     wt = wt + key_sel * kw
     mwt = match(log(size_sel), range(0, LIG_N_LOG_SIZES), lambda s: zk_mask_weight(zg, point, point1, LIG_MIN_LOG_SIZE + s - ZK_FOLD0))
-    wt = wt + lp[GEN ** 138] * mwt
+    wt = wt + lp[GEN ** 142] * mwt
     assert (wt + glued) * yr == oclaim
     assert_small_g_power(GEN ** const(2 ** (ZK_KEY_LOG - 1) - ZK_KEY_SLOT) / (nk * na), g_squares)
     assert_small_g_power(GEN ** ZK_AUX_CAP / na, g_squares)

@@ -1,0 +1,4 @@
+packages/ark/src/wasm/
+packages/ark/.output/
+packages/ark/.wxt/
+tests/e2e/test-results/

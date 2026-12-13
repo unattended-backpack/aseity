@@ -8,6 +8,7 @@ description = "Phase 2: the reference machine. A Brainfuck machine whose whole c
 [dependencies]
 verifier = { path = "../../vendor/leanVM/crates/verifier" }
 keccak256 = { path = "../../vendor/leanVM/crates/keccak256" }
+aseity = { path = "../aseity" }
 
 [dev-dependencies]
 isa = { path = "../../vendor/leanVM/crates/isa" }

@@ -2,7 +2,7 @@
 
 use super::deferred::DeferredBytecodeClaim;
 use super::guest::unified_guest;
-use super::statement::{Ends, Word, statement, statement_digest, word_list, word_one};
+use super::statement::{Ends, Word, statement, statement_digest, word_fact, word_list, word_one};
 use lean_vm_core::cpu::{from_scalar, public_input_bytes, to_scalar};
 
 /// What a node proves.
@@ -13,6 +13,8 @@ pub enum Claim {
     One { program: Word, domain: Word, ends: Ends },
     /// Each of these words is some node's, in order: a bundle's claim.
     List(Vec<Word>),
+    /// The fact program `program` states `fact`: a fact node's claim. It is about no machine.
+    Fact { program: Word, fact: Word },
 }
 
 impl Claim {
@@ -21,11 +23,12 @@ impl Claim {
         match self {
             Claim::One { program, domain, ends } => word_one(program, &statement(domain, ends)),
             Claim::List(words) => word_list(words),
+            Claim::Fact { program, fact } => word_fact(program, fact),
         }
     }
 }
 
-/// A proof of the hub's bytecode: a lift, a chain or a bundle.
+/// A proof of the hub's bytecode: a lift, a fact, a chain or a bundle.
 #[derive(Clone, Debug)]
 pub struct NodeProof {
     pub claim: Claim,
@@ -77,4 +80,83 @@ impl NodeProof {
         }
         DeferredBytecodeClaim::recompute(self.defer.bytecode_point.clone()) == self.defer
     }
+}
+
+/// A node's bytes: what a page keeps of a message's proof, and could hand back to any operator.
+/// `hubnode1`, the kind of claim (1: one machine's span; 2: a list of words; 3: a fact), the claim's words, the claim it
+/// defers on the hub's bytecode (a count of coordinates, each two 64-bit words, then the value), the length of
+/// the VM proof and the proof. Numbers are little-endian.
+pub fn node_bytes(node: &NodeProof) -> Vec<u8> {
+    let mut out = b"hubnode1".to_vec();
+    match &node.claim {
+        Claim::One { program, domain, ends } => {
+            out.push(1);
+            for word in [program, domain, &ends.before, &ends.after, &ends.inbox] {
+                out.extend(word);
+            }
+        }
+        Claim::List(words) => {
+            out.push(2);
+            out.push(words.len() as u8);
+            for word in words {
+                out.extend(word);
+            }
+        }
+        Claim::Fact { program, fact } => {
+            out.push(3);
+            out.extend(program);
+            out.extend(fact);
+        }
+    }
+    let point = node.defer_point();
+    out.extend((point.len() as u16).to_le_bytes());
+    for scalar in point.iter().chain([&node.defer_value()]) {
+        out.extend(scalar.c0.to_le_bytes());
+        out.extend(scalar.c1.to_le_bytes());
+    }
+    out.extend((node.proof.len() as u32).to_le_bytes());
+    out.extend(&node.proof);
+    out
+}
+
+/// A node from [`node_bytes`]' bytes, or `None` if they are not that. Whether it proves anything is
+/// [`NodeProof::verify`]'s to say.
+pub fn node_of(bytes: &[u8]) -> Option<NodeProof> {
+    let mut rest = bytes.strip_prefix(b"hubnode1")?;
+    let mut take = |n: usize| -> Option<&[u8]> {
+        let (head, tail) = rest.split_at_checked(n)?;
+        rest = tail;
+        Some(head)
+    };
+    let word = |bytes: &[u8]| -> Word { bytes.try_into().expect("32 bytes were taken") };
+    let claim = match take(1)?[0] {
+        1 => {
+            let words: Vec<Word> = (0..5).map(|_| take(32).map(word)).collect::<Option<_>>()?;
+            let ends = Ends { before: words[2], after: words[3], inbox: words[4] };
+            Claim::One { program: words[0], domain: words[1], ends }
+        }
+        2 => {
+            let count = take(1)?[0] as usize;
+            Claim::List((0..count).map(|_| take(32).map(word)).collect::<Option<_>>()?)
+        }
+        3 => {
+            let program = take(32).map(word)?;
+            Claim::Fact { program, fact: take(32).map(word)? }
+        }
+        _ => return None,
+    };
+    let coordinates = u16::from_le_bytes(take(2)?.try_into().ok()?) as usize;
+    let mut scalars = Vec::with_capacity(coordinates + 1);
+    for _ in 0..=coordinates {
+        let c0 = u64::from_le_bytes(take(8)?.try_into().ok()?);
+        let c1 = u64::from_le_bytes(take(8)?.try_into().ok()?);
+        scalars.push([c0, c1]);
+    }
+    let value = scalars.pop()?;
+    let length = u32::from_le_bytes(take(4)?.try_into().ok()?) as usize;
+    let proof = take(length)?.to_vec();
+    if !rest.is_empty() {
+        return None;
+    }
+    NodeProof::from_parts(claim, &scalars, value, proof)
 }

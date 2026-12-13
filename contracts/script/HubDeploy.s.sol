@@ -26,16 +26,6 @@ import { console } from "forge-std/Script.sol";
 contract HubDeploy is
   HubAddresses {
 
-  /**
-    A salt was mined for other creation code than the contract's now: `make
-    salts` mines a new one.
-
-    @param name The contract's name.
-  */
-  error StaleSalt (
-    string name
-  );
-
   /// There is no CreateX on this chain.
   error NoCreateX ();
 
@@ -59,17 +49,11 @@ contract HubDeploy is
   );
 
   /**
-    Checks every salt against its contract's creation code, then deploys each
-    contract not yet at its address and checks each one that is, and logs the
-    verifier's and the hub's addresses.
+    Deploys each contract not yet at its address and checks each one that is,
+    and logs the verifier's and the hub's addresses.
   */
   function run () external {
     Deployment[8] memory _deployments = deployments(program());
-    for (uint256 i = 0; i < 8; ++i) {
-      if (keccak256(_deployments[i].initCode) != _deployments[i].mined) {
-        revert StaleSalt(_deployments[i].name);
-      }
-    }
     if (CREATEX.code.length == 0) {
       revert NoCreateX();
     }

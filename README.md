@@ -32,6 +32,7 @@ Every contract is deployed through [CreateX](https://github.com/pcaversaccio/cre
 - [Docker](https://docs.docker.com/get-docker/), to run the local chain and to build the operator's image.
 - [Rust](https://rustup.rs/), at the version [`rust-toolchain.toml`](./rust-toolchain.toml) pins, with `rustup target add wasm32-unknown-unknown` for the frontend.
 - [`wasm-bindgen`](https://github.com/rustwasm/wasm-bindgen) at the version `crates/replica-wasm/Cargo.toml` pins.
+- For `make prover` and `make spend-bench` only: `rustup target add wasm32-wasip1-threads wasm32-wasip1`, and Chromium or Firefox.
 - [Foundry](https://getfoundry.sh/), for `forge` and `cast`.
 - [Node.js](https://nodejs.org/), to build the frontend in [`site`](./site).
 - `jq`.

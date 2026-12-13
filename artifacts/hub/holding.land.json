@@ -1,0 +1,18 @@
+{
+"fact_programs": ["0xb702521ae3302cb05b706ae768c7d1d9d3fd9c37dc0f2212ca3bff3d6b535ac3"],
+"facts": ["0x894df0100acf3fd1dae1ba8848912a19c5d558690b1dd40bc401aa95abc7747c"],
+"shape": "0x0102",
+"top": "0x6444b8b3a4ad458d7315a5ea71a67a3e3ba2bb8f424d7cad44f2848fb91c3bae",
+"part_count": 1,
+"parts": [{"steps": [0, 0], "facts": [0, 1], "shape": "0x0102", "level_count": 0, "levels": []}],
+"machines": [],
+"before": [],
+"after": [],
+"inbox": [],
+"queue": [],
+"batched": [],
+"stage_data": [],
+"stage_keys": [],
+"public_input": "0xcfcc5ec724fc9bf4afa87703e692a57f1df2086b34214391f347d4fcfc9a6fa5",
+"claim": ["0x7ebe36bfc14f9d4c98c0c5d1757eef1a", "0xdc8f6fc13591443c5f97d351536ee71b", "0xe001e7081f914b2456c4d7c79d49b99e", "0x9c83f65685bba7da0d4a977d95a31f3b", "0xeaba64f20e580e173b6b4f7094c77dd", "0xceaf0300a77377082f5ff395fb8a6d54", "0x171f2180d9999606dab74243092781f4", "0xc595bc0befefb891044f5b4e5aeaf8a9", "0xbb5b8f227d37805b9b0bd3a379bb9198", "0x7cc595adae74f2e54e443be43f9d5475", "0x6fc13db8e7fa04c303c953ad73450ffe", "0x6b91ac87e98adda8f33c28913868a7f8", "0x77dadcd36c0c7f1d93d9e8bc282c8c32", "0x79b87ce67af356e7c2492f9d1416a063", "0x6f67610e2de1cfda94fa6b43bfaecbdb", "0xc19330f6d0cfb313f05849919da47d6d", "0x16a7bbca6d577b8ae559e1741d20c580", "0x6ff28ba0be05c9f5acd8f863a6510bdd", "0x57283011192505bb4440e6671eb678e6", "0x79dbb32ad091b5fa3e7ef55fc02a338", "0xa8cd5c8fbe740b26c8c97011d89f287d", "0x728caeb0f6dc6b97c2fc17a26707408a", "0x27e529b69d0b48b597371317dcd83d5f", "0x903b0eaee4d9db30dadf995b9ff2d810"]
+}

@@ -47,12 +47,10 @@ fn claim_proof(app: &App, head_of: &App, secret: &Word, domain: &Word) -> ClaimP
 
 /// A leaf from `before` to the claim, naming it if `named`.
 fn leaf(app: &App, before: Word, claim: Word, named: bool) -> LeafProof {
-    let ends = Ends {
-        before,
-        after: claim,
-        inbox: claim,
-    };
+    let ledger = aseity::Ledger::default();
+    let ends = Ends::of(&before, &ledger, &claim, &ledger);
     let witness = vec![
+        ("as_ledger".to_string(), vec![aseity::Ledger::default().cells()]),
         ("stub_before".to_string(), vec![cells(&before)]),
         ("stub_claim".to_string(), vec![cells(&claim)]),
         ("stub_named".to_string(), vec![vec![verifier::E::new(u64::from(named), 0)]]),
@@ -76,7 +74,7 @@ fn a_leaf_lifts_beside_its_claims_proof_and_settles_in_a_root() {
     assert!(node.verify());
     assert_eq!(node.claim.word(), named.word());
     // A leaf that names nothing lifts plainly, and chains after the claim lift.
-    let plain = leaf(&STUB, named.ends.after, [9; 32], false);
+    let plain = leaf(&STUB, proof.claim, [9; 32], false);
     let (next, _) = prove_lift::<StableProver>(&STUB, &plain, 1).expect("a plain leaf lifts");
     let (chained, _) = prove_chain::<StableProver>(&[node, next], 1).expect("the two chain");
     assert!(chained.verify());

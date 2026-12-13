@@ -28,21 +28,21 @@ const MAIN: &str = r#"    # Every buffer first: a function's buffers come before
     tabs = g_squares * GEN ** WIN_TAB_AT
     hint_witness(stream[0:TOY_STREAM], "stream")
     sp = StackBuf(KECCAK_STATE)
-    keccak([0, 0], [0, 0], sp, tail=[DS_SEED, 0, 0, 0], len=68)
+    keccak([0, 0], [0, 0], sp[0:2], tail=[DS_SEED, 0, 0, 0], len=68)
     cursor = stream
     # The key commitment: its root, then the OOD sample after its grind.
     rate = StackBuf(8)
     root0, cursor = fs_next(rate, 0, cursor)
     root1, cursor = fs_next(rate, 1, cursor)
     sp, z0, cursor = fs_grind_squeeze(sp, rate, 2, cursor, tabs, OOD_GRIND_BITS)
-    f0, f1, f2, f3, f4 = squeeze_point_from(sp[0], sp[1], sp[2], sp[3], sp[4], z0, ood_z, ZK_SLOT_LOG + 3)
+    f0 = squeeze_point_from(fs_ptr(sp), z0, ood_z, ZK_SLOT_LOG + 3)
     rate = StackBuf(8)
     ood_v, cursor = fs_next(rate, 0, cursor)
     # The toy: x, y, z hidden, w clear, a challenge c, then the hidden line.
     x, cursor = fs_next(rate, 1, cursor)
     y, cursor = fs_next(rate, 2, cursor)
     z, cursor = fs_next(rate, 3, cursor)
-    cap = fs_cap(f0, f1, f2, f3, f4)
+    cap = f0
     sp = fs_perm(cap, rate, 4)
     rate = StackBuf(8)
     w, cursor = fs_next(rate, 0, cursor)
@@ -84,8 +84,8 @@ const MAIN: &str = r#"    # Every buffer first: a function's buffers come before
     assert s0 == aux[GEN ** 0]
     assert s1 == aux[GEN ** 1]
     assert s2 == aux[GEN ** 2]
-    f0, f1, f2, f3, f4, cursor, rows_value, gamma, mask = zk_spartan(sp, rate, 4, cursor, tabs, tau, pt, TOY_LOG_ROWS)
-    cap = fs_cap(f0, f1, f2, f3, f4)
+    f0, cursor, rows_value, gamma, mask = zk_spartan(sp, rate, 4, cursor, tabs, tau, pt, TOY_LOG_ROWS)
+    cap = f0
     no_rate = StackBuf(8)
     sp, lam = squeeze(cap, no_rate, 0)
     eqtree(pt, eqbuf, TOY_LOG_ROWS)

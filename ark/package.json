@@ -1,0 +1,26 @@
+{
+  "name": "ark-workspace",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.33.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build:wasm": "wasm-pack build wallet/wasm --release --target web --out-dir ../../packages/ark/src/wasm --out-name core && cp packages/ark/src/wasm/core_bg.wasm packages/ark/public/core_bg.wasm",
+    "build:wasm:dev": "wasm-pack build wallet/wasm --dev --target web --out-dir ../../packages/ark/src/wasm --out-name core && cp packages/ark/src/wasm/core_bg.wasm packages/ark/public/core_bg.wasm",
+    "build": "pnpm run build:wasm && pnpm --filter @ark/extension build",
+    "build:firefox": "pnpm run build:wasm && pnpm --filter @ark/extension build:firefox",
+    "dev": "pnpm run build:wasm:dev && pnpm --filter @ark/extension dev",
+    "typecheck": "pnpm --filter @ark/extension typecheck",
+    "test:unit": "pnpm --filter @ark/extension test",
+    "test:e2e": "pnpm --filter @ark/e2e test",
+    "format": "prettier --write packages tests",
+    "format:check": "prettier --check packages tests"
+  },
+  "devDependencies": {
+    "prettier": "3.9.4",
+    "typescript": "6.0.3"
+  }
+}

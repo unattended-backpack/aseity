@@ -18,9 +18,8 @@
     (hub.op?.hub.pool ?? []).filter((p) => p.machine === machine).length
     + (hub.op?.hub.timeline ?? []).filter((e) => e.machine === machine && e.id.startsWith('0x')).length;
   const work = (m: { index: number; unsettled: number }) => m.unsettled + offChain(m.index);
-  // The operator settles machines it can prove, in the hub's order.
-  const ready = $derived(model.machines.filter((m) => m.kind && work(m) > 0 && !m.prover?.broken));
-  const now = $derived(ready.slice(0, hub.op?.limits.machines ?? 16));
+  // The operator settles every machine it can prove, in the hub's order.
+  const now = $derived(model.machines.filter((m) => m.kind && work(m) > 0 && !m.prover?.broken));
   const count = $derived(now.reduce((sum, m) => sum + work(m), 0));
   // How far this page's own settlement is.
   const phase = $derived(settling.phase);
@@ -50,15 +49,15 @@
     : !canSettle() || under || !count);
   // The way out of where things are.
   const out = $derived(
-    phase === 'sending' ? { label: 'Stop', go: () => settling.stop() }
+    // The wallet sends calls it was handed in sequence by itself: the page cannot stop them.
+    phase === 'sending' ? (settling.calls ? null : { label: 'Stop', go: () => settling.stop() })
     : phase === 'asked' ? { label: 'Cancel', go: () => settling.drop() }
     : phase === 'ready' || phase === 'stopped' ? { label: 'Start over', go: () => settling.drop() }
     : null);
 
   const help = $derived(
     !count ? 'One root proof covers every message posted and not yet settled, on every machine.'
-    : 'One root proof covers ' + (now.length > 4 ? plural(now.length, 'machine') : listed(now.map((m) => number(work(m)) + ' on machine ' + m.index)))
-      + (ready.length > now.length ? '; the other ' + plural(ready.length - now.length, 'machine') + ' wait for the next' : '') + '.');
+    : 'One root proof covers ' + (now.length > 4 ? plural(now.length, 'machine') : listed(now.map((m) => number(work(m)) + ' on machine ' + m.index))) + '.');
 
   // What sending the rest may cost, and whether the account can pay.
   let price = $state<bigint | null>(null);
@@ -78,7 +77,7 @@
     (phase !== 'ready' && phase !== 'stopped') || !gas ? ''
     : !account.using ? 'Connect a wallet to send them.'
     : 'About ' + number(Math.max(1, Math.round(gas / 1e6))) + ' million gas' + (worth === null ? '' : ', ' + ether(worth) + ' at the price now') + '.'
-      + (poor ? ' This account holds ' + ether(holds!) + '.' : '') + ' ' + account.using.name + ' asks about each one.');
+      + (poor ? ' This account holds ' + ether(holds!) + '.' : '') + ' ' + account.using.name + (account.using.id === 'box.sigil.ark' ? ' asks once, for all of them.' : ' asks about each one, or once for all if it sends calls in sequence.'));
 
   interface Step {
     mark: '' | 'now' | 'done' | 'failed';

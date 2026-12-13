@@ -58,6 +58,16 @@ impl Rpc {
         unhex(result.as_str().ok_or("a call returned nothing")?)
     }
 
+    /// A call of `signature` with 32-byte words for arguments: what it returned.
+    pub fn call_words(&self, to: &str, signature: &str, arguments: &[[u8; 32]]) -> Result<Vec<u8>, String> {
+        let mut data = selector(signature);
+        for argument in arguments {
+            data.extend(argument);
+        }
+        let result = self.request("eth_call", json!([{"to": to, "data": hex(&data)}, "latest"]))?;
+        unhex(result.as_str().ok_or("a call returned nothing")?)
+    }
+
     pub fn call_word(&self, to: &str, signature: &str) -> Result<[u8; 32], String> {
         self.call(to, signature, &[])?.try_into().map_err(|_| format!("{signature} returned no word"))
     }
@@ -90,6 +100,16 @@ impl Rpc {
             log["stageCalls"] = json!(seen[&hash]);
         }
         Ok(logs)
+    }
+
+    /// The logs of `address` in the blocks `from..=to` whose topics match `topics` (`eth_getLogs`' filter: a list, a
+    /// null standing for any).
+    pub fn logs_topics(&self, address: &str, from: u64, to: u64, topics: Value) -> Result<Vec<Value>, String> {
+        let filter = json!([{"address": address, "fromBlock": format!("0x{from:x}"), "toBlock": format!("0x{to:x}"), "topics": topics}]);
+        match self.request("eth_getLogs", filter)? {
+            Value::Array(logs) => Ok(logs),
+            _ => Err("eth_getLogs returned no list".to_string()),
+        }
     }
 
     /// The logs of `address` in the blocks `from..=to`, as the node gives them.

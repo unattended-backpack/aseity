@@ -1,0 +1,5 @@
+# The signer. Its leanSPHINCS and Keccak-256 are pcs's vendored crates, reached by path (../vendor/UPSTREAM.md).
+[workspace]
+members = ["crates/pqsa"]
+exclude = ["vendor"]
+resolver = "3"

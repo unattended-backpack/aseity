@@ -9,6 +9,8 @@
     to = $state<string>();
     other = $state('');
     amount = $state<number | null>(30);
+    /** The wei a deposit holds, which its coin is worth. */
+    deposit = $state<number | null>(100);
     note = new Note();
   }
 </script>
@@ -36,10 +38,14 @@
   const from = $derived(chosen(draft.from, 0));
   const to = $derived(draft.to === '' ? '' : (chosen(draft.to, 1) ?? ''));
 
-  // A fresh salt each time: it fixes the coin's id, and a mint whose id has been used does nothing.
-  const minted = () => ({ first: mintMessage(bytes(mintTo!), crypto.getRandomValues(new Uint8Array(16))), second: new Uint8Array(0) });
+  // A deposit is posted through the vault holding its wei, and its coin is worth that wei. A fresh salt each time: it
+  // fixes the coin's id, and a deposit whose id was used is refunded.
+  const minted = () => {
+    const wei = Number(draft.deposit);
+    if (!Number.isInteger(wei) || wei < 1) throw new Error('a deposit is a whole number of wei from 1');
+    return { first: mintMessage(bytes(mintTo!), crypto.getRandomValues(new Uint8Array(16))), second: new Uint8Array(0), value: '0x' + wei.toString(16) };
+  };
   const mint = () => note.post(machine, minted);
-  const mintOff = () => note.hand(machine, minted, false);
 
   // An operator to hand messages to, off the chain; and those it holds for this machine.
   const handing = $derived(link.phase === 'open');
@@ -65,7 +71,8 @@
     // Signing holds the page still: the note is painted first.
     await new Promise((done) => setTimeout(done, 20));
     const at = performance.now();
-    const signed = transferMessage(hub.replica!.domain(machine)!, bytes(payer.secret), spent[0], spent[1], bytes(paid), sum);
+    const secret = await wallets.secretOf(payer.key);
+    const signed = transferMessage(hub.replica!.domain(machine)!, secret, spent[0], spent[1], bytes(paid), String(sum));
     const { first, second } = signed;
     const ms = performance.now() - at;
     console.log(`measure sign_ms=${ms.toFixed(1)}`);
@@ -78,17 +85,17 @@
 <section>
   <h2>Post a message</h2>
   {#if none}
-    <p class="note">Make a wallet to hold coins: <button type="button" class="copy" onclick={() => document.getElementById('wallet-name')?.focus()}>name one</button></p>
+    <p class="note">Coins are held by the embedded wallets' coin keys: <button type="button" class="copy" onclick={() => document.getElementById('embedded')?.scrollIntoView({ behavior: 'smooth' })}>make one</button></p>
   {/if}
   <div class="field">
     <label>
-      <span>Make a new coin for</span>
+      <span>Deposit, a new coin for</span>
       <select aria-label="Who the new coin is for" disabled={none} value={mintTo} onchange={(e) => (draft.mintTo = e.currentTarget.value)}>
         {#each wallets.list as w}<option value={w.key}>{w.name}</option>{/each}
       </select>
     </label>
-    {#if handing}<button type="button" disabled={note.busy || none} onclick={mintOff}>Mint {number(hub.state?.limits.mint ?? 0)} off the chain</button>{/if}
-    <button type="button" disabled={!canPost() || note.busy || none} onclick={mint}>Mint {number(hub.state?.limits.mint ?? 0)}</button>
+    <label><span>Wei</span><input type="number" min="1" step="1" aria-label="The wei deposited" disabled={none} bind:value={draft.deposit} /></label>
+    <button type="button" disabled={!canPost() || note.busy || none} onclick={mint}>Deposit {number(Number(draft.deposit) || 0)} wei</button>
   </div>
   <hr class="split" />
   <div class="field">

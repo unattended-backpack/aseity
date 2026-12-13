@@ -1,0 +1,148 @@
+/* Ark wears Sigil's look, as the pcs site does (~/ef/pcs/site/src/styles/site.css): one monospace face, Bone White
+   by day and Madness Black by night, Sigil Red and Gold for what acts, square corners everywhere. The face is Geist
+   Mono (Vercel, SIL Open Font License 1.1). One sheet for the whole extension: markup uses these classes and has no
+   styles of its own. */
+@font-face { font-family: "GeistMono-Regular"; font-display: swap;
+  src: url("../assets/geist-mono.woff2") format("woff2"); }
+:root {
+  color-scheme: light;
+  --face: "GeistMono-Regular", Consolas, monaco, monospace;
+  --bg: #faebd2;                                          /* Bone White */
+  --panel: #eddfc7;
+  --well: #faebd2;
+  --ink: rgba(36, 32, 30, 0.85); --soft: rgba(36, 32, 30, 0.55);
+  --line: rgba(36, 32, 30, 0.18); --rule: rgba(36, 32, 30, 0.09);
+  --accent: #ed1c24; --accent-ink: #ffffff;               /* Sigil Red */
+  --link: #b4321e;
+  --hover: rgba(237, 28, 36, 0.5); --hover-ink: #24201e;
+  --selection: #e3cfe7;
+  --thumb: rgba(36, 32, 30, 0.3); --thumb-hover: rgba(36, 32, 30, 0.5);
+  --grey: rgba(16, 17, 18, 0.8); --grey-bg: rgba(16, 17, 18, 0.06);
+  --amber: #dd6b20; --amber-bg: #fffaf0;
+  --green: #38a169; --green-bg: #f0fff4;
+  --red: #e53e3e; --red-bg: #fff5f5; --alarm: #fed7d7;
+}
+:root[data-theme=dark] {
+  color-scheme: dark;
+  --bg: #24201e;                                          /* Madness Black */
+  --panel: #2a2622;
+  --well: #24201e;
+  --ink: rgba(250, 235, 210, 0.85); --soft: rgba(250, 235, 210, 0.55);
+  --line: rgba(250, 235, 210, 0.16); --rule: rgba(250, 235, 210, 0.08);
+  --accent: #fbb040; --accent-ink: #24201e;               /* Gold */
+  --link: #fbb040;
+  --hover: rgba(237, 28, 36, 0.5); --hover-ink: #faebd2;
+  --selection: #754b7d;
+  --thumb: rgba(250, 235, 210, 0.4); --thumb-hover: rgba(250, 235, 210, 0.6);
+  --grey: rgba(255, 255, 255, 0.8); --grey-bg: rgba(255, 255, 255, 0.06);
+  --amber: #feebcb; --amber-bg: #7b341e;
+  --green: #9ae6b4; --green-bg: #22543d;
+  --red: #feb2b2; --red-bg: #822727; --alarm: #63171b;
+}
+* { box-sizing: border-box; border-radius: 0; }
+[hidden] { display: none !important; }
+html { background: var(--bg); }
+body { margin: 0; background: var(--bg); color: var(--ink); font: 400 14px/20px var(--face); text-rendering: geometricPrecision;
+  font-variant-numeric: tabular-nums lining-nums; font-variant-ligatures: none; }
+::selection { background: var(--selection); }
+::-webkit-scrollbar { width: 8px; height: 8px; }
+::-webkit-scrollbar-track { background: transparent; }
+::-webkit-scrollbar-thumb { background: var(--thumb); min-height: 32px; }
+::-webkit-scrollbar-thumb:hover { background: var(--thumb-hover); }
+::-webkit-scrollbar-button { display: none; }
+@supports not selector(::-webkit-scrollbar) { * { scrollbar-width: thin; scrollbar-color: var(--thumb) transparent; } }
+
+/* The popup: a fixed box, so that it never resizes as its views change. */
+body.popup { width: 480px; height: 560px; display: flex; flex-direction: column; overflow: hidden; }
+/* The side panel: as wide as the holder drags it, as tall as the window. */
+body.panel { height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
+main { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 12px 14px 16px; display: flex; flex-direction: column; gap: 12px; }
+section { background: var(--panel); border: 1px solid var(--rule); padding: 14px 16px; min-width: 0; }
+h1 { font-size: 20px; line-height: 28px; margin: 0; font-weight: 400; }
+h2 { font-size: 13px; line-height: 20px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--soft); margin: 0 0 10px; font-weight: 400; }
+.soft { color: var(--soft); }
+
+/* The title, and the theme at the right. */
+.top { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.icon { flex: none; border: 0; padding: 6px; line-height: 0; color: var(--link); background: transparent; cursor: pointer; }
+.icon:hover { color: var(--hover); }
+.icon:focus-visible { outline: 2px solid var(--hover); }
+.icon svg { width: 20px; height: 20px; }
+:root[data-theme=dark] .theme .moon, :root[data-theme=light] .theme .sun { display: none; }
+
+.fact { margin: 0 0 8px; min-width: 0; }
+.fact:last-child { margin-bottom: 0; }
+.fact b, .fact span { display: block; }
+.fact b { font-weight: 400; color: var(--soft); font-size: 12px; }
+.fact span { font-size: 13px; overflow-wrap: anywhere; }
+.dot { display: inline-block; flex: none; width: 8px; height: 8px; background: var(--grey); margin-right: 8px; }
+.dot.ok { background: var(--green); } .dot.bad { background: var(--red); }
+
+label { display: block; font-size: 12px; color: var(--soft); margin: 10px 0 4px; }
+input[type=text], input[type=password], textarea { width: 100%; font: 13px/20px var(--face); color: var(--ink); background: var(--well);
+  border: 2px solid var(--line); padding: 7px 10px; outline: none; transition: border-color 0.2s; }
+input::placeholder, textarea::placeholder { color: var(--soft); opacity: 0.7; }
+input:focus, textarea:focus { border-color: var(--hover); }
+button { font: inherit; border: 2px solid var(--line); background: transparent; color: var(--ink); padding: 6px 12px; cursor: pointer;
+  transition: color 0.15s, border-color 0.15s, background 0.15s; }
+button:hover:not(:disabled) { border-color: var(--hover); }
+button.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; padding: 8px 16px; }
+button.primary:hover:not(:disabled) { background: var(--hover); border-color: transparent; color: var(--hover-ink); }
+button:disabled { opacity: 0.4; cursor: default; }
+.note { font-size: 12.5px; color: var(--soft); margin: 8px 0 0; overflow-wrap: anywhere; }
+.note:empty { display: none; }
+.note.bad { color: var(--red); } .note.good { color: var(--green); }
+.alarm { background: var(--alarm); color: var(--ink); padding: 10px 14px; }
+a { color: var(--link); text-decoration: none; }
+a:hover { text-decoration: underline; }
+
+/* The vault's views. */
+#app { display: flex; flex-direction: column; gap: 12px; }
+.spacer { flex: 1 1 auto; }
+.top { gap: 4px; }
+.row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.small { font-size: 12px; line-height: 17px; margin: 8px 0 0; }
+.busy { margin: 0; }
+.busy::after { content: " ▮"; animation: blink 1s steps(1) infinite; }
+@keyframes blink { 50% { opacity: 0; } }
+button.link { border: 0; padding: 0; color: var(--link); background: transparent; align-self: flex-start; }
+button.link:hover { text-decoration: underline; }
+button.copy { border: 0; padding: 0; color: var(--ink); background: transparent; text-align: left; font-size: 13px; overflow-wrap: anywhere; }
+button.copy:hover { color: var(--link); }
+button.copy[data-copied]::after { content: " · copied"; color: var(--soft); }
+.address { font-size: 15px; line-height: 22px; overflow-wrap: anywhere; margin: 0; }
+.line { margin: 0 0 6px; overflow-wrap: anywhere; }
+.line.warning { color: var(--amber); background: var(--amber-bg); padding: 4px 8px; }
+.entry { border-top: 1px solid var(--rule); padding: 10px 0; }
+.entry:first-of-type { border-top: 0; padding-top: 0; }
+.entry-head { display: flex; align-items: center; font-size: 12px; margin-bottom: 4px; }
+.entry.replaced { opacity: 0.55; }
+.entry .resign { margin-top: 8px; font-size: 12px; padding: 4px 10px; }
+.review { border-color: var(--accent); }
+select { width: 100%; font: 13px/20px var(--face); color: var(--ink); background: var(--well); border: 2px solid var(--line); padding: 6px 8px; }
+input[type=file] { font: 12px var(--face); color: var(--soft); margin-bottom: 6px; }
+textarea { resize: vertical; }
+.verse { margin-top: auto; padding-top: 8px; }
+
+/* The approval window. */
+body.window { min-height: 100vh; display: flex; flex-direction: column; }
+.origin { font-size: 16px; line-height: 22px; font-weight: 600; color: var(--accent); margin: 0 0 12px; overflow-wrap: anywhere; }
+pre.detail { font: 12px/17px var(--face); background: var(--well); border: 1px solid var(--line); padding: 8px 10px;
+  max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0 0; }
+.site { display: flex; justify-content: space-between; gap: 8px; margin: 0 0 6px; overflow-wrap: anywhere; }
+
+/* The node: a URL box, what to copy into it, and whether it answers. As in Sigil's pages. */
+.field { display: flex; gap: 8px; align-items: stretch; margin-top: 10px; }
+.field input { flex: 1 1 0; min-width: 0; }
+.field button { flex: none; white-space: nowrap; }
+.suggested { margin-top: 10px; font-size: 12px; }
+.suggested div { display: flex; align-items: center; gap: 8px; }
+.suggested span { overflow-wrap: anywhere; min-width: 0; }
+.suggested button.copy { margin-left: auto; color: var(--link); font-size: 12px; }
+.standing { display: flex; align-items: center; }
+.standing button { margin-left: auto; }
+
+/* An address is never wrapped: 42 characters of a monospace face, about 0.6em each, in the width left inside the
+   page's and a section's padding. Its type shrinks to fit a narrow side panel. */
+p.address { white-space: nowrap; overflow-wrap: normal; font-size: min(15px, calc((100vw - 64px) / 25.5)); }
+button.copy.hex { white-space: nowrap; overflow-wrap: normal; font-size: min(13px, calc((100vw - 64px) / 25.5)); }

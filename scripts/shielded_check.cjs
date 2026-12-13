@@ -3,17 +3,20 @@
 // this script, standing in for a page and its account, asks for each settlement and sends it.
 //
 // Alice and Bob keep their wallets apart, as two computers would: Alice reads operator A and Bob operator B, and
-// each knows the other by an address alone. The operators seal what they are handed into the machine's run every
-// few seconds, so no one waits for a settlement to spend: Alice mints (handed to A, reaching B as an offer B asks
-// for, a proof being more than gossip carries), pays Bob's address, and Bob pays her back out of that unsettled
-// note, all before anything reaches the chain. One settlement then lands the three, the other operator keeps its
-// run, and her payment handed over again is refused at the door: its note is spent. A restarts with a sealed
-// transaction no settlement has taken in, and its run comes back as it was. At the end both operators' machines are
-// what the wallets rebuild, and the hub holds it.
+// each knows the other by an address alone. A deposit is posted through the machine's vault, holding its wei, and
+// both runs take it from the chain; the operators seal what they are handed into the run every few seconds, so no
+// one waits for a settlement to spend: Alice deposits, pays Bob's address, and Bob pays her back out of that
+// unsettled note, before any settlement. One settlement then lands the three, the other operator keeps its run,
+// and her payment handed over again is refused at the door: its note is spent. Bob deposits and pays Alice out of
+// two notes, one not settled; A restarts with that payment sealed into its run and no settlement taken it in, and
+// its run comes back as it was. At the end both operators' machines are what the wallets rebuild, and the hub
+// holds it.
 //
 //   node scripts/shielded_check.cjs http://127.0.0.1:<A> http://127.0.0.1:<B>      (make test-shielded-operator)
 //
-// RESTART is a command that restarts operator A.
+// RESTART is a command that restarts operator A. REVEALS_ONLY=1 runs the two private payments alone, Alice's from
+// the command-line wallet and Carol's from the WebAssembly module, each revealed to both operators, which prove the
+// reveal: no deposit, payment, restart, settlement or cancel.
 const { execFileSync, execSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -53,9 +56,10 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   };
   const account = (await rpc("eth_accounts", []))[5];
   const sendTx = async (tx) => {
-    const gas = tx.gas ?? "0x" + Math.ceil(Number(await rpc("eth_estimateGas", [{ from: account, to: tx.to, data: tx.data }])) * 1.2).toString(16);
+    const value = tx.value ?? "0x0";
+    const gas = tx.gas ?? "0x" + Math.ceil(Number(await rpc("eth_estimateGas", [{ from: account, to: tx.to, data: tx.data, value }])) * 1.2).toString(16);
     const fee = "0x" + (2n * BigInt(await rpc("eth_gasPrice", [])) + 1n).toString(16);
-    const hash = await rpc("eth_sendTransaction", [{ from: account, to: tx.to, data: tx.data, gas, maxFeePerGas: fee, maxPriorityFeePerGas: "0x1" }]);
+    const hash = await rpc("eth_sendTransaction", [{ from: account, to: tx.to, data: tx.data, value, gas, maxFeePerGas: fee, maxPriorityFeePerGas: "0x1" }]);
     for (;;) {
       const receipt = await rpc("eth_getTransactionReceipt", [hash]);
       if (receipt) {
@@ -126,16 +130,26 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   const addresses = { alice: path.join(dirs.alice, "alice.address"), bob: path.join(dirs.bob, "bob.address") };
   check(fs.readFileSync(addresses.bob, "utf8").trim().length === 4 + 2 * (32 + 1184), "an address is the owner and an ML-KEM-768 key");
   const tip = async (base) => (await state(base)).hub.machines[m].tip;
-  const runs = async (count) => {
+  const runs = async (count, notes) => {
     const [a, b] = [await tip(A), await tip(B)];
-    return a.transactions === count && b.transactions === count && a.configuration === b.configuration;
+    return a.transactions === count && b.transactions === count && a.notes === notes && b.notes === notes && a.configuration === b.configuration;
+  };
+  // A deposit: the wallet keeps its secret and gives the calldata, which the account sends to the machine's vault
+  // with the wei.
+  const deposit = async (who, base, wei) => {
+    const made = wallet(who, base, "deposit", who, String(wei));
+    const calldata = (/^(0x[0-9a-f]+)$/m.exec(made.out) || [])[1];
+    const vault = (await state(base)).hub.machines[m].creator;
+    await sendTx({ to: vault, data: calldata, value: "0x" + wei.toString(16) });
+    return made.ok && calldata;
   };
 
-  // Alice's mint, handed to A alone, is in both operators' runs within seconds: B asks A for what A offered.
-  check(wallet("alice", A, "mint", "alice").ok, "Alice's mint proven and handed to A");
-  check(await until(() => runs(1), 60), "within seconds the mint is in A's run and in B's, which are one run: B took it from A's offer");
-  check((await state(B)).gossip.offers_taken >= 1, "B counts an offer taken");
-  check((await pool(A, m)).length === 0 && (await pool(B, m)).length === 0, "no pool holds it: it is sealed");
+  const only = process.env.REVEALS_ONLY === "1";
+  if (!only) {
+  // Alice's deposit, posted through the vault, is in both operators' runs: each reads it from the chain.
+  check(await deposit("alice", A, 100), "Alice deposits 100 through the machine's vault");
+  check(await until(() => runs(0, 2), 60), "her deposit's note is in A's run and in B's, which are one run, read from the chain");
+  check((await pool(A, m)).length === 0 && (await pool(B, m)).length === 0, "no pool holds it: it is queued on the hub");
   check(spendable(wallet("alice", A, "balance", "alice").out) === 100, "Alice can spend her 100 at once, with nothing settled");
 
   // Alice pays Bob's address, handed to both; Bob pays her back out of that note; nothing is settled yet.
@@ -143,18 +157,18 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   const pay = wallet("alice", `${A},${B}`, "send", "alice", addresses.bob, "30");
   const payment = JSON.parse(fs.readFileSync(kept, "utf8")).pending.find((p) => /payment of 30/.test(p.what));
   check(pay.ok && pay.out.includes(`handed to ${A}, ${B}`), "Alice pays Bob's address 30, handed to both operators");
-  check(await until(() => runs(2), 30), "the payment is in both runs");
+  check(await until(() => runs(1, 4), 30), "the payment is in both runs");
   check(spendable(wallet("bob", B, "balance", "bob").out) === 30, "Bob finds his 30 in the run, sealed to his key, on his own computer, before any settlement");
   check(wallet("bob", `${B},${A}`, "send", "bob", addresses.alice, "10").ok, "Bob pays Alice 10 out of that unsettled note");
-  check(await until(() => runs(3), 30), "his payment is in both runs");
+  check(await until(() => runs(2, 6), 30), "his payment is in both runs");
   const alice = wallet("alice", A, "balance", "alice").out;
   check(spendable(alice) === 80 && /not yet settled/.test(alice), "Alice holds 80 (her change and Bob's 10), in the run and not yet settled");
   check((await held(m)) !== (await tip(A)).configuration, "the hub holds none of it yet");
 
   // One settlement lands the three; A, which did not ask for it, keeps its run.
-  await settle("three transactions, settled by B", B);
+  await settle("a deposit and two transactions, settled by B", B);
   const landed = await tip(B);
-  check(landed.transactions === 3 && landed.spent === 6 && (await held(m)) === landed.configuration, "the hub holds the three transactions, landed at once");
+  check(landed.transactions === 2 && landed.spent === 4 && (await held(m)) === landed.configuration, "the hub holds the deposit and the two transactions, landed at once");
   check(await until(async () => (await tip(A)).configuration === landed.configuration, 30), "A's run is the one B settled");
   check(spendable(wallet("alice", A, "balance", "alice").out) === 80 && spendable(wallet("bob", B, "balance", "bob").out) === 20, "Alice holds 80, Bob 20, settled");
   const replay = await fetch(A + "/api/submit", {
@@ -164,32 +178,155 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   const refusal = await replay.json();
   check(replay.status === 400 && /does not apply/.test(refusal.error ?? ""), `her settled payment handed over again is refused at the door: ${refusal.error}`);
 
-  // A restarts with Bob's mint sealed into its run and not settled: the run comes back as it was.
-  check(wallet("bob", A, "mint", "bob").ok, "Bob mints, handed to A");
-  check(await until(() => runs(4), 60), "his mint is in both runs");
+  // Bob deposits 100 and pays Alice 110 out of two notes, one not settled. A restarts with the payment sealed into
+  // its run and not settled: the run comes back as it was.
+  check(await deposit("bob", B, 100), "Bob deposits 100 through the machine's vault");
+  check(await until(() => runs(2, 8), 60), "his deposit is in both runs");
+  check(spendable(wallet("bob", B, "balance", "bob").out) === 120, "Bob can spend 120 at once");
+  check(wallet("bob", `${B},${A}`, "send", "bob", addresses.alice, "110").ok, "Bob pays Alice's address 110, from two notes, one of them not settled");
+  check(await until(() => runs(3, 10), 30), "his payment is in both runs");
   const sealed = (await tip(A)).configuration;
   if (process.env.RESTART) {
     execSync(process.env.RESTART, { stdio: "inherit" });
     const back = await until(async () => (await tip(A)).configuration === sealed, 60);
-    check(back, "after a restart A's run holds his mint again, in its place: the roots past the settlement are as they were");
+    check(back, "after a restart A's run holds his payment again, in its place: the roots past the settlement are as they were");
     if (!back) {
       console.log(JSON.stringify({ tip: await tip(A), pool: await pool(A, m) }));
       if (process.env.A_LOG) console.log(execSync(`tail -40 ${process.env.A_LOG}`, { encoding: "utf8" }));
     }
   }
   const resent = wallet("bob", B, "resubmit", "bob");
-  check(resent.ok && /held by/.test(resent.out), "Bob's wallet still keeps his sealed mint, and a resubmission finds it held");
-  check(/kept here until a settlement/.test(wallet("bob", B, "balance", "bob").out), "his wallet says it keeps the mint until a settlement takes it in");
-  check(spendable(wallet("bob", B, "balance", "bob").out) === 120, "Bob can spend 120 at once");
-  check(wallet("bob", B, "send", "bob", addresses.alice, "110").ok, "Bob pays Alice's address 110, from two notes, one of them not settled");
-  check(await until(() => runs(5), 30), "his payment is in both runs");
-  await settle("Bob's mint and payment, settled by A", A);
+  check(resent.ok && /held by/.test(resent.out), "Bob's wallet still keeps his sealed payment, and a resubmission finds it held");
+  check(/kept here until a settlement/.test(wallet("bob", B, "balance", "bob").out), "his wallet says it keeps the payment until a settlement takes it in");
+  await settle("Bob's deposit and payment, settled by A", A);
   const bobKept = JSON.parse(fs.readFileSync(path.join(dirs.bob, "bob.json"), "utf8")).pending;
   wallet("bob", B, "balance", "bob");
   const bobAfter = JSON.parse(fs.readFileSync(path.join(dirs.bob, "bob.json"), "utf8")).pending;
-  check(bobKept.length === 2 && bobAfter.length === 0, `his wallet kept both transactions until the settlement (${bobKept.length}), and lets them go once it lands (${bobAfter.length})`);
+  check(bobKept.length === 1 && bobAfter.length === 0, `his wallet kept the payment until the settlement (${bobKept.length}), and lets it go once it lands (${bobAfter.length})`);
   check(spendable(wallet("alice", A, "balance", "alice").out) === 190 && spendable(wallet("bob", B, "balance", "bob").out) === 10, "Alice holds 190, Bob 10");
   check(wallet("alice", A, "status").ok && wallet("bob", B, "status").ok, "each wallet's rebuilt machine is its operator's");
   check((await held(m)) === (await tip(A)).configuration && (await held(m)) === (await tip(B)).configuration, "the hub holds both operators' tip");
+  }
+
+  // Through the vault: Alice pays Bob 25 new wei privately. Her wallet proves the transaction and gives the calldata
+  // of its commitment, which her account posts with the wei: the chain sees wei go into the vault, and no payee.
+  // The escrow holds the wei; once the operators have read the commitment she hands both the reveal, with the
+  // transaction's opened proof, and each proves it at the tip. The reveal claims the escrowed wei, and Bob finds 25
+  // more, sealed to his key.
+  const made = wallet("alice", `${A},${B}`, "private", "alice", addresses.bob, "25");
+  const calldata = (/^(0x[0-9a-f]+)$/m.exec(made.out) || [])[1];
+  check(made.ok && calldata, "Alice's wallet proves a private payment to Bob and gives its commitment's calldata");
+  await sendTx({ to: (await state(A)).hub.machines[m].creator, data: calldata, value: "0x19" });
+  let revealed = null;
+  for (let tries = 0; tries < 60 && !revealed; tries++) {
+    const out = wallet("alice", `${A},${B}`, "reveal", "alice");
+    if (/revealed to/.test(out.out)) revealed = out.out;
+    else await sleep(1000);
+  }
+  check(revealed && revealed.includes(`revealed to ${A}, ${B}`), `once the commitment is in the run, she hands its reveal to both operators, which prove it: ${(revealed || "").trim().split("\n").pop()}`);
+  check(await until(() => (only ? runs(1, 2) : runs(4, 12)), 60), "the reveal is one transaction in both runs, two notes made");
+  check(spendable(wallet("bob", B, "balance", "bob").out) === (only ? 25 : 35), "Bob finds 25 more in the run, before any settlement");
+  if (!only) {
+  await settle("Alice's private payment, settled by B", B);
+  check(spendable(wallet("bob", B, "balance", "bob").out) === 35 && (await held(m)) === (await tip(A)).configuration, "settled, Bob holds 35 and the hub holds the revealed payment");
+
+  // A private payment never revealed: its 7 wei wait in the escrow until Alice's wallet gives the calldata of its
+  // cancel, which her account sends to the vault; the cancel pays the 7 wei back as an exit.
+  const unrevealed = wallet("alice", `${A},${B}`, "private", "alice", addresses.bob, "7");
+  const keptCalldata = (/^(0x[0-9a-f]+)$/m.exec(unrevealed.out) || [])[1];
+  await sendTx({ to: (await state(A)).hub.machines[m].creator, data: keptCalldata, value: "0x7" });
+  let cancel = null;
+  for (let tries = 0; tries < 60 && !cancel; tries++) {
+    const out = wallet("alice", A, "cancel", "alice");
+    const found = /entry (\d+) of the escrow[^\n]*\n(0x40e58ee5[0-9a-f]{64})/.exec(out.out);
+    if (found) cancel = found;
+    else await sleep(1000);
+  }
+  check(!!cancel, `her wallet finds the payment's entry in the escrow and gives its cancel: entry ${cancel && cancel[1]}`);
+  await sendTx({ to: (await state(A)).hub.machines[m].creator, data: cancel[2] });
+  check(await until(async () => (await state(A)).hub.machines[m].escrow.length === 0, 60), "the cancel empties the escrow in the operator's run");
+  await settle("Alice's cancel, settled by A", A);
+  const exits = (await state(A)).hub.machines[m].exits.map((e) => e.value);
+  check(exits.includes("7") && spendable(wallet("bob", B, "balance", "bob").out) === 35, `settled, the 7 wei are an exit to withdraw, and Bob holds 35 still: exits ${exits.join(", ")}`);
+  }
+
+  // Carol's wallet is the client's prover itself, its one-thread WebAssembly module, driven through the calls Ark
+  // makes of it: her spending key derived as Ark derives it, her state kept by this script as Ark keeps it, the
+  // machine rebuilt from an operator's state each call, and every transaction's proof made in the module on one
+  // thread, as Firefox makes it. Her private payment's reveal is proven by the operators, beside its proof.
+  const prover = require("./prover_node.cjs").start();
+  const domain = (await state(A)).hub.machines[m].domain.replace(/^0x/, "");
+  const { key } = prover.call("shielded.key", { seed: "c0".repeat(32), domain });
+  check(key === await rpc("web3_sha3", ["0x" + Buffer.from("ark/shielded/v1").toString("hex") + "c0".repeat(32) + domain]), "Carol's spending key is keccak256(\"ark/shielded/v1\", her first secret, the machine's domain)");
+  let carol = null;
+  const as = async (name, extra = {}, base = A) => {
+    const answer = prover.call(`shielded.${name}`, { key, state: carol, chain: await state(base), machine: m, ...extra });
+    if (answer.state !== undefined) carol = answer.state;
+    return answer;
+  };
+  const handOver = async (body) => {
+    const took = [];
+    for (const base of [A, B]) {
+      const r = await fetch(base + "/api/submit", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      if (r.ok) took.push(base);
+      else console.log(`    ${base} refused it: ${(await r.json()).error}`);
+    }
+    return took;
+  };
+  const carolHolds = async () => Number((await as("balance")).spendable);
+  const timedAs = async (name, extra) => {
+    const t0 = Date.now();
+    const answer = await as(name, extra);
+    return [answer, ((Date.now() - t0) / 1000).toFixed(1)];
+  };
+
+  const { address: carolAddress } = prover.call("shielded.address", { key });
+  if (!only) {
+  check(carolAddress.startsWith("shld") && carolAddress.length === 4 + 2 * (32 + 1184), "Carol's wallet, in the WebAssembly module, gives her address");
+  const posted = await as("deposit", { amount: "50" });
+  await sendTx({ to: (await state(A)).hub.machines[m].creator, data: posted.calldata, value: "0x32" });
+  check(await until(async () => (await carolHolds()) === 50, 60), "Carol deposits 50 through the vault, and her wallet finds the note");
+
+  const bobBefore = spendable(wallet("bob", B, "balance", "bob").out);
+  const [sent, sendS] = await timedAs("send", { to: fs.readFileSync(addresses.bob, "utf8").trim(), amount: "20" });
+  const sentTook = await handOver(sent.handover.body);
+  check(sentTook.length === 2, `her wallet proves a payment of 20 to Bob's address in the module (${sendS} s), and both operators take it`);
+  check(await until(() => spendable(wallet("bob", B, "balance", "bob").out) === bobBefore + 20, 60), "Bob finds the 20");
+  check(await until(async () => (await carolHolds()) === 30, 60), "her change, 30, is spendable once the payment is in the run");
+
+  const [paid, payS] = await timedAs("withdraw", { to: account, amount: "10" });
+  check((await handOver(paid.handover.body)).length === 2, `she withdraws 10 to an L1 account, proven in the module (${payS} s)`);
+  check(await until(async () => (await carolHolds()) === 20, 60), "her change, 20, is spendable once the withdrawal is in the run");
+  }
+
+  const aliceBefore = spendable(wallet("alice", A, "balance", "alice").out);
+  const privately = await as("private", { to: fs.readFileSync(addresses.alice, "utf8").trim(), amount: "5" });
+  await sendTx({ to: (await state(A)).hub.machines[m].creator, data: privately.calldata, value: "0x5" });
+  let ready = null;
+  for (let tries = 0; tries < 60 && !ready; tries++) {
+    try {
+      ready = (await as("reveals")).reveals.find((r) => r.body) ?? null;
+    } catch (e) {
+      console.log(`    the reveal failed in the module: ${e.message}`);
+      break;
+    }
+    if (!ready) await sleep(2000);
+  }
+  check(!!ready, `once the commitment is in the run, her wallet gives the reveal: the transaction and its opened proof (${ready ? Math.round(ready.proof_bytes / 1000) : "?"} KB)`);
+  const t0 = Date.now();
+  const revealTook = ready ? await handOver(ready.body) : [];
+  check(revealTook.length === 2, `both operators take it, each proving the leaf at the tip and lifting it beside the proof (${((Date.now() - t0) / 1000).toFixed(1)} s for the two)`);
+  check(await until(() => spendable(wallet("alice", A, "balance", "alice").out) === aliceBefore + 5, 60), "Alice finds the 5");
+
+  if (only) process.exit(failed ? 1 : 0);
+  // Restored from her key alone, as a backup restores Ark: every note is found again, the deposit's too.
+  const carolState = carol;
+  carol = null;
+  check((await carolHolds()) === 20, "her wallet restored from its key alone finds the same 20");
+  carol = carolState;
+  await settle("Carol's transactions, settled by A", A);
+  check((await held(m)) === (await tip(A)).configuration && (await carolHolds()) === 20, "settled, the hub holds the machine her wallet rebuilds");
+  check(carol.private.length === 0, "the reveal settled, her wallet forgets the payment");
+
   process.exit(failed ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

@@ -98,6 +98,14 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d92bec98840b8f03a5ff5413de5293bfcd8bf96467cf5452609f939ec6f5de16"
 
 [[package]]
+name = "aseity"
+version = "0.0.0"
+dependencies = [
+ "keccak256",
+ "verifier",
+]
+
+[[package]]
 name = "asn1-rs"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -391,22 +399,28 @@ checksum = "0c9ea0ac24bc397ab3c98583a3c9ba74fa56b09a4449bbe172b9b1ddb016027a"
 name = "coins"
 version = "0.0.0"
 dependencies = [
+ "aseity",
  "keccak256",
  "lean_sphincs",
+ "serde_json",
 ]
 
 [[package]]
 name = "coinsapp"
 version = "0.0.0"
 dependencies = [
+ "aseity",
  "coins",
  "hub",
  "isa",
  "keccak256",
  "lean_sphincs",
  "machine",
+ "serde_json",
  "stable_lean_vm_core",
+ "stable_primitives",
  "verifier",
+ "zkdsl_compiler",
 ]
 
 [[package]]
@@ -1196,6 +1210,7 @@ name = "hub"
 version = "0.0.0"
 dependencies = [
  "aggregation",
+ "aseity",
  "fiat_shamir_prover",
  "isa",
  "keccak256",
@@ -1215,6 +1230,7 @@ dependencies = [
 name = "huboperator"
 version = "0.0.0"
 dependencies = [
+ "aseity",
  "coins",
  "coinsapp",
  "futures",
@@ -1238,6 +1254,7 @@ dependencies = [
 name = "hubsettle"
 version = "0.0.0"
 dependencies = [
+ "aseity",
  "coins",
  "coinsapp",
  "hub",
@@ -2031,6 +2048,7 @@ checksum = "4050469837a6ff301cd14c1f8f24f88549e6d548f24f64e2148eb0f72cebc51f"
 name = "machine"
 version = "0.0.0"
 dependencies = [
+ "aseity",
  "isa",
  "keccak256",
  "stable_lean_vm_core",
@@ -2318,19 +2336,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c08d65885ee38876c4f86fa503fb49d7b507c2b62552df7c70b2fce627e06381"
 
 [[package]]
-name = "operator"
-version = "0.0.0"
-dependencies = [
- "keccak256",
- "machine",
- "serde_json",
- "settle",
- "tiny_http",
- "tree",
- "ureq",
-]
-
-[[package]]
 name = "parking"
 version = "2.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2555,6 +2560,18 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.118",
+]
+
+[[package]]
+name = "prover-wasm"
+version = "0.0.0"
+dependencies = [
+ "hub",
+ "rand 0.9.5",
+ "serde_json",
+ "shielded",
+ "shieldedapp",
+ "shieldedwallet",
 ]
 
 [[package]]
@@ -2798,6 +2815,7 @@ checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 name = "replica"
 version = "0.0.0"
 dependencies = [
+ "aseity",
  "coins",
  "keccak256",
  "machine",
@@ -2809,6 +2827,7 @@ dependencies = [
 name = "replica-wasm"
 version = "0.0.0"
 dependencies = [
+ "aseity",
  "coins",
  "replica",
  "serde_json",
@@ -3057,6 +3076,7 @@ dependencies = [
 name = "shielded"
 version = "0.0.0"
 dependencies = [
+ "aseity",
  "coins",
  "keccak256",
 ]
@@ -3065,6 +3085,7 @@ dependencies = [
 name = "shieldedapp"
 version = "0.0.0"
 dependencies = [
+ "aseity",
  "coins",
  "fiat_shamir_prover",
  "hub",
@@ -3082,7 +3103,8 @@ dependencies = [
 name = "shieldedwallet"
 version = "0.0.0"
 dependencies = [
- "coins",
+ "aseity",
+ "hub",
  "keccak256",
  "ml-kem",
  "rand 0.9.5",
@@ -3516,6 +3538,7 @@ dependencies = [
 name = "tree"
 version = "0.0.0"
 dependencies = [
+ "aggregation",
  "fiat_shamir_prover",
  "isa",
  "keccak256",

@@ -12,6 +12,8 @@
 #   P2P_PORT           the gossip network's port, TCP and UDP (default 18592; empty joins no network)
 #   P2P_EXTERNAL       where peers reach it, as a multiaddr (/dns4/<domain>/tcp/<port>)
 #   P2P_BOOTSTRAP      the peers it asks first, multiaddrs comma separated
+#   PUBLIC_RPC         the node pages are told of, one a browser may ask (empty tells them of none)
+#   PUBLIC_RPC_LOG_RANGE, PUBLIC_RPC_RATE  how pages ask it: blocks one eth_getLogs may span, requests a second
 set -eu
 
 # The prover was built for a CPU with these instructions, and would stop at the first one this CPU lacks.
@@ -32,6 +34,9 @@ set -- --hub "$HUB" --from-block "$HUB_BLOCK" \
   --data /pcs/artifacts/operator --contracts /pcs/contracts --web /pcs/web \
   --confirmations "${CONFIRMATIONS:-2}" --poll-ms "${POLL_MS:-4000}" --log-range "${LOG_RANGE:-2000}" \
   --seal-ms "${SEAL_MS:-2000}"
+[ -z "${PUBLIC_RPC:-}" ] || set -- "$@" --public-rpc "$PUBLIC_RPC"
+[ -z "${PUBLIC_RPC_LOG_RANGE:-}" ] || set -- "$@" --public-rpc-log-range "$PUBLIC_RPC_LOG_RANGE"
+[ -z "${PUBLIC_RPC_RATE:-}" ] || set -- "$@" --public-rpc-rate "$PUBLIC_RPC_RATE"
 port="${P2P_PORT-18592}"
 if [ -n "$port" ]; then
   set -- "$@" --p2p "/ip4/0.0.0.0/tcp/$port,/ip4/0.0.0.0/udp/$port/quic-v1"
