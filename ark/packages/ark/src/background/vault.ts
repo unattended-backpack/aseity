@@ -15,6 +15,7 @@ import { FACTORY, chainName } from '../lib/chains'
 import { toHex } from '../lib/hex'
 import type { Call, Entry, Line, Plan, Secrets, Settings, State, Status } from '../lib/types'
 import { exclusive } from './exclusive'
+import { postPaced } from './node-pace'
 import { readLocal, readSession, writeLocal, writeSession } from './storage'
 
 /** What each relay pays over the base fee, as `pqsa-relay`'s RELAY_TIP: 0.1 gwei. */
@@ -98,16 +99,8 @@ async function awake(): Promise<void> {
 function host(s: Settings) {
   if (!s.rpcUrl) throw new Error(`Ark has no RPC URL for ${chainName(s.chainId)}: give it one in Ark's popup.`)
   return {
-    async post(body: string): Promise<[number, string]> {
-      await awake()
-      // A node that never answers would hold the vault, which waits on it, for good: it is given up on.
-      try {
-        const response = await fetch(s.rpcUrl, { method: 'POST', headers: { 'content-type': 'application/json' }, body, signal: AbortSignal.timeout(NODE_TIMEOUT_MS) })
-        return [response.status, await response.text()]
-      } catch (error) {
-        throw new Error(error instanceof DOMException && error.name === 'TimeoutError' ? `no answer within ${NODE_TIMEOUT_MS / 1000} seconds` : 'a failed connection')
-      }
-    },
+    // Paced to the node's rate, and asked again when it says to slow down (node-pace.ts).
+    post: (body: string): Promise<[number, string]> => postPaced(s.rpcUrl, body, NODE_TIMEOUT_MS, awake),
     sleep: (seconds: number) => new Promise<void>((resolve) => setTimeout(resolve, seconds * 1000)),
   }
 }
