@@ -3,7 +3,7 @@
 ## leanVM
 
 - Source: https://github.com/leanEthereum/leanVM
-- Commit: `ae93adc710f5ad6fbbd31b7ee0de70b0d7fa53e8` (branch `144b-signatures`, 2026-12-11): the 143-bit leanSPHINCS
+- Commit: `ae93adc7102f1266781c8eb3edf8e36790e8a647` (branch `144b-signatures`, 2026-12-11): the 143-bit leanSPHINCS
   (layers 5, 5 and 18, FORS k = 16, WOTS+C w = 16, 143 bits SUF, 36-byte keys and messages, 5,646-byte signatures),
   self-contained KECCAK rows, and the word-challenge Keccak reduction. It is the one leanSPHINCS in this repository:
   ark/ signs with it and the coins machine verifies it.
