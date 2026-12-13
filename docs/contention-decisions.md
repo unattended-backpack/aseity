@@ -81,3 +81,12 @@ and `make machine` and `deploy-machines` pass it as `FACTS`.
 
 **C18. The tracked fixtures are not regenerated.** `artifacts/hub/*.land.json` predate the branch and still land;
 regenerating rewrites them under fresh randomness, which is Tim's call.
+
+**C19. A displaced route is projected again as soon as the logs are read.** A deposit posted while a payment waits in
+the pool takes the queue slot its route was projected into, and the replica drops the projection. The operator
+projects it again behind what is queued after every batch of logs it reads, so the payee's note never leaves the
+run. Before this it waited for the next root.
+
+**C20. An identical second root is left to fail.** Two operators asked of one run build one root, byte for byte; the
+second sender's first call reverts with `SessionExists`. Nothing is lost, and the operator does not try to detect
+it before sending.

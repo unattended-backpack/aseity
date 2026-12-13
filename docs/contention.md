@@ -159,16 +159,25 @@ application, about 65,000 gas with calldata.
     cd contracts && forge test --match-contract Contention   # the hub: routes, rule F, needs, queue walks, checkpoints
     cargo test --release -p shieldedapp --test fact          # the guest: apply, each refusal, forged outcomes, costs
     cargo test --release -p replica --test facts             # the replica: routes, projections, staged facts, walks
+    make test-contention                                     # a payment as a fact, raced, folded from the chain
     make test-operator; make test-shielded-operator          # the lanes that were there, end to end
     make test-gossip SEAL_MS=0
 
 `shieldedwallet send-fact <from> <to> <wei>` makes a payment as a fact against a running operator
 (`/api/payment`; a page's `payment` frame).
 
+`make test-contention` runs the whole on a chain. Alice's wallet hands a payment as a fact to operator A; B takes
+its node from the facts topic. A builds a root; Bob deposits; B builds a root over the payment and the deposit. B's
+lands first. A's lands after it: its fold step skips (the machine has moved), and its fact and its route land all
+the same, so the queue holds a second copy of the payment. C, an operator told of no one, folds that copy from
+chain data alone, as a payment refused for its spent nullifiers. Every operator, both wallets and the hub agree.
+
+Two operators asked to settle the same run build the same root byte for byte: the plain proofs are deterministic.
+The second to send it finds its verification session open (`SessionExists`) and has nothing to land. That is no
+loss; the root it holds is the root that landed.
+
 ## What is not done
 
-- No end-to-end run on a chain makes a payment as a fact, races two operators over it, or has a third party fold
-  it from chain data alone. The parts are each tested; the whole is not.
 - A staged fact entry's need is met by a fact stated in the same transaction. A root applied in parts states its
   facts in its first part, so a step in a later part finds the fact neither in transient storage nor recorded, and
   skips. Routing does not have this problem; the operator routes by default.
