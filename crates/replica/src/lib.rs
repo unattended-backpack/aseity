@@ -33,6 +33,8 @@ pub const STATED: &str = "Stated(bytes32,bytes32,bytes32,uint256)";
 pub const ACCEPTS: &str = "Accepts(uint256,bytes32)";
 /// `Hub.route`: a fact, stated, routed to a machine's queue as a fact entry (`docs/contention.md`).
 pub const ROUTED: &str = "Routed(uint256,uint256,bytes32,bytes32,bytes32,bytes)";
+/// A batch was posted (`Hub.postBatch`): its entries were logged as `Routed`, in its transaction, just before.
+pub const BATCH: &str = "Batch(bytes32,address,bytes32,bytes32,uint256,bytes32,uint256)";
 /// `Hub.pin(machine)`: anyone pins a machine's configuration, so its exits can be withdrawn under it.
 pub const PIN: &str = "pin(uint256)";
 /// `MachineVault.withdraw(envelope, index, to, value, path, payee)`.
@@ -826,7 +828,41 @@ pub struct Replica {
     pub strays: u64,
     /// Every set of facts the hub stated, by its root: each fact's program and word, in the set's order.
     pub facts: std::collections::BTreeMap<Word, Vec<Option<(Word, Word)>>>,
-    topics: [Word; 9],
+    /// Every batch posted (`Hub.postBatch`), in the chain's order.
+    pub batches: Vec<PostedBatch>,
+    /// The `Routed` logs of the transaction being read, until its `Batch` log claims them.
+    routed_in_tx: Vec<(String, BatchEntry)>,
+    topics: [Word; 10],
+}
+
+/// One entry of a posted batch: the machine and queue place it took, and the fact it needs stated.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct BatchEntry {
+    pub machine: u64,
+    pub index: u64,
+    pub program: Word,
+    pub fact: Word,
+}
+
+/// A batch posted to the hub: its aggregate's upload, by fingerprint and length, the word the aggregate claims (the
+/// list tree over its entries' facts), and its entries, in order.
+#[derive(Clone, Debug)]
+pub struct PostedBatch {
+    pub id: Word,
+    pub poster: [u8; 20],
+    pub upload: Word,
+    pub fingerprint: Word,
+    pub length: u64,
+    pub word: Word,
+    pub entries: Vec<BatchEntry>,
+    pub at: At,
+}
+
+impl PostedBatch {
+    /// The facts its aggregate states, in order: what a root that takes the aggregate as a child states.
+    pub fn facts(&self) -> Vec<(Word, Word)> {
+        self.entries.iter().map(|e| (e.program, e.fact)).collect()
+    }
 }
 
 /// `Hub.factWord(program, fact)`: a leaf of a set of facts.
@@ -917,6 +953,7 @@ impl Replica {
                 topic(STATED),
                 topic(ACCEPTS),
                 topic(ROUTED),
+                topic(BATCH),
             ],
             settings,
             machines: Vec::new(),
@@ -926,12 +963,14 @@ impl Replica {
             next_block: 0,
             strays: 0,
             facts: Default::default(),
+            batches: Vec::new(),
+            routed_in_tx: Vec::new(),
         }
     }
 
     /// The topics a filter for the hub's logs names, in the order `Created`, `Posted`, `Settled`, `Staged`,
-    /// `Skipped`, `Pinned`, `Stated`, `Accepts`, `Routed`.
-    pub fn topics(&self) -> [Word; 9] {
+    /// `Skipped`, `Pinned`, `Stated`, `Accepts`, `Routed`, `Batch`.
+    pub fn topics(&self) -> [Word; 10] {
         self.topics
     }
 
@@ -984,6 +1023,7 @@ impl Replica {
             Some(first) if *first == self.topics[6] => self.stated(topics, data),
             Some(first) if *first == self.topics[7] => self.accepts(topics),
             Some(first) if *first == self.topics[8] => self.routed(topics, data, at),
+            Some(first) if *first == self.topics[9] => self.batch(topics, data, at),
             _ => None,
         };
         if taken.is_none() {
@@ -1082,6 +1122,25 @@ impl Replica {
     /// A fact routed to a machine's queue. It takes a place in the queue's order as a posted message does, and a run
     /// takes it before any batched entry (`Hub.sol`'s rule F): the projection puts it before the first message of
     /// its unsettled tail that was not queued, and runs again from there.
+    /// A batch's log: it claims the `Routed` logs its transaction logged before it, its entries.
+    fn batch(&mut self, topics: &[Word], data: &[u8], at: At) -> Option<()> {
+        let id = *topics.get(1)?;
+        let poster: [u8; 20] = topics.get(2)?[12..].try_into().ok()?;
+        let upload: Word = data.get(..32)?.try_into().ok()?;
+        let fingerprint: Word = data.get(32..64)?.try_into().ok()?;
+        let length = number(data.get(64..96)?)?;
+        let word: Word = data.get(96..128)?.try_into().ok()?;
+        let count = usize::try_from(number(data.get(128..160)?)?).ok()?;
+        let routed = std::mem::take(&mut self.routed_in_tx);
+        let mine: Vec<BatchEntry> = routed.into_iter().filter(|(tx, _)| *tx == at.tx).map(|(_, e)| e).collect();
+        if mine.len() < count {
+            return None;
+        }
+        let entries = mine[mine.len() - count..].to_vec();
+        self.batches.push(PostedBatch { id, poster, upload, fingerprint, length, word, entries, at });
+        Some(())
+    }
+
     fn routed(&mut self, topics: &[Word], data: &[u8], at: At) -> Option<()> {
         let machine = number(topics.get(1)?)?;
         let index = number(data.get(..32)?)?;
@@ -1089,6 +1148,8 @@ impl Replica {
         let program: Word = data.get(64..96)?.try_into().ok()?;
         let fact: Word = data.get(96..128)?.try_into().ok()?;
         let first = bytes_at(data, 128)?;
+        self.routed_in_tx.retain(|(tx, _)| *tx == at.tx);
+        self.routed_in_tx.push((at.tx.clone(), BatchEntry { machine, index, program, fact }));
         let followed = self.machines.get_mut(usize::try_from(machine).ok()?)?;
         if index != followed.posted {
             followed.alarm = Some(format!("message {index} was logged where message {} belongs", followed.posted));

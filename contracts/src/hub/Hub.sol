@@ -4,6 +4,7 @@ pragma solidity ^0.8.31;
 import { Codec } from "../machine/Codec.sol";
 import { F } from "../verifier/F.sol";
 import { Verifier, Program } from "../verifier/Verifier.sol";
+import { Uploads } from "./Uploads.sol";
 
 /**
   One machine's step in a settlement: where it starts, where it moves to, and
@@ -87,6 +88,28 @@ struct Route {
   uint256 fact;
   bytes first;
 }
+
+/**
+  One entry of a posted batch (`Hub.postBatch`): a fact for a machine's queue,
+  whose fact node is part of the batch's aggregate.
+
+  @param machine The machine's index.
+  @param program The fact program's id.
+  @param fact The fact.
+  @param first The entry's first byte string.
+*/
+struct PostedEntry {
+  uint256 machine;
+  bytes32 program;
+  bytes32 fact;
+  bytes first;
+}
+
+/// A batch is posted over an upload that is not closed, or was posted already.
+error UnknownUpload ();
+
+/// A batch holds no entry, or more than `MAX_BATCH`.
+error BatchSize ();
 
 /// A run is extended from no run that was recorded.
 error UnknownRun ();
@@ -394,7 +417,8 @@ contract Hub {
     machine's last one ended, and is not the queue's own; 3, it holds messages
     that were not queued while a queued one has waited past the deadline; 4, it
     holds messages that were not queued while a routed fact waits after it; 5,
-    a fact its run needs was neither stated in this call nor recorded.
+    a fact its run needs (a staged fact entry's, or a posted entry's) was
+    neither stated in this call nor recorded.
 
     @param machine The machine's index.
     @param before The configuration the step starts from.
@@ -440,6 +464,32 @@ contract Hub {
   );
 
   /**
+    A batch `batch` was posted by `poster` over the upload `upload`, whose bytes
+    have fingerprint `fingerprint` and length `length`: an aggregate proof whose
+    claim is the list tree `word` over the facts of its `entries` entries, each
+    appended to its machine's queue and logged as `Routed`, in order, before
+    this. Nothing here judges the aggregate: an honest poster's verifies, and
+    every replica checks it (`docs/posted-batches.md`, step 2).
+
+    @param batch The batch's id.
+    @param poster The account that uploaded and posted it.
+    @param upload The upload's id.
+    @param fingerprint The upload's fingerprint.
+    @param length The upload's length.
+    @param word The aggregate's claimed word (`batchWord`).
+    @param entries How many entries it appended.
+  */
+  event Batch (
+    bytes32 indexed batch,
+    address indexed poster,
+    bytes32 upload,
+    bytes32 fingerprint,
+    uint256 length,
+    bytes32 word,
+    uint256 entries
+  );
+
+  /**
     The words one list of a settlement's tree holds, at most: the children one
     bundle of the proof tree takes.
   */
@@ -459,6 +509,9 @@ contract Hub {
 
   /// The bytes a machine's name holds, at most.
   uint256 public constant MAX_NAME = 64;
+
+  /// The entries one posted batch holds, at most: a list tree of depth two.
+  uint256 public constant MAX_BATCH = FANOUT * FANOUT;
 
   /**
     How long a queued message may wait before runs that hold anything else stop
@@ -515,6 +568,9 @@ contract Hub {
   /// This chain and this contract: what every machine's domain starts from.
   bytes32 public immutable base;
 
+  /// Where posted batches' aggregates are uploaded: deployed by this contract.
+  Uploads public immutable uploads;
+
   /// Every machine created, by index.
   Machine[] public machines;
 
@@ -554,6 +610,22 @@ contract Hub {
   mapping (
     uint256 _machine => uint256 _routed
   ) public routed;
+
+  /**
+    The fact each posted entry needs stated before a step folds past it, by
+    machine and queue position: its word (`factWord`), or zero for an entry
+    that was not posted in a batch.
+  */
+  mapping (
+    uint256 _machine => mapping (
+      uint256 _index => bytes32 _word
+    )
+  ) public pending;
+
+  /// The batch posted over each upload, by upload id, or zero for none.
+  mapping (
+    bytes32 _upload => bytes32 _batch
+  ) public batchOf;
 
   /**
     Every set of facts a settlement stated: the Merkle root of their words
@@ -611,6 +683,7 @@ contract Hub {
       )
     );
     base = Codec.domain(block.chainid, address(this));
+    uploads = new Uploads();
   }
 
   /**
@@ -857,9 +930,13 @@ contract Hub {
         if (_reachedQueue >= _messages) {
           revert EmptyQueue();
         }
+        bytes32 _pending = pending[_machine][_reachedQueue];
         Queued storage _queued = queue[_machine][_reachedQueue++];
         if (_queued.time == 0 && _batched) {
           revert LateFact();
+        }
+        if (_pending != 0) {
+          _needs = Codec.hash(_needs, _pending);
         }
         _commitment = _queued.commitment;
       } else if (_entry.kind == WHOLE) {
@@ -1257,10 +1334,13 @@ contract Hub {
             return 5;
           }
         }
-      } else if (
-        _step.batched || !_queueRun(_step.machine, m, _step.consumed, _step.queue)
-      ) {
+      } else if (_step.batched) {
         return 2;
+      } else {
+        uint256 _walk = _queueRun(_step.machine, m, _step.consumed, _step.queue);
+        if (_walk != 0) {
+          return _walk;
+        }
       }
     }
     if (
@@ -1279,29 +1359,39 @@ contract Hub {
   /**
     Whether the queue's own run takes `machine` from where it stands to the
     accumulator `consumed` at queue position `position`: the queued messages
-    between, chained in their order. Such a run needs no staging.
+    between, chained in their order. Such a run needs no staging, but a posted
+    entry in it needs its fact stated (`pending`).
 
     @param _machine The machine's index.
     @param m The machine.
     @param _consumed The accumulator the run must reach.
     @param _position The queue position it must reach.
 
-    @return _ Whether it does.
+    @return _ 0 if it does, 2 if it does not, 5 if it does but a posted
+      entry's fact is not stated.
   */
   function _queueRun (
     uint256 _machine,
     Machine storage m,
     bytes32 _consumed,
     uint256 _position
-  ) private view returns (bool) {
+  ) private view returns (uint256) {
     if (_position < m.taken || _position > m.messages) {
-      return false;
+      return 2;
     }
     bytes32 _at = m.inbox;
+    bool _unstated;
     for (uint256 q = m.taken; q < _position; ++q) {
       _at = Codec.hash(_at, queue[_machine][q].commitment);
+      bytes32 _pending = pending[_machine][q];
+      if (_pending != 0 && !_stated(_pending)) {
+        _unstated = true;
+      }
     }
-    return _at == _consumed;
+    if (_at != _consumed) {
+      return 2;
+    }
+    return _unstated ? 5 : 0;
   }
 
   /**
@@ -1527,6 +1617,81 @@ contract Hub {
     queue[_machine][_index] = Queued({ commitment: _commitment, time: 0 });
     routed[_machine] = _index + 1;
     emit Routed(_machine, _index, _commitment, _program, _fact, _first);
+  }
+
+  /**
+    Post a batch: the aggregate proof the caller uploaded under nonce `nonce`
+    (`Uploads`), and its entries, each appended to its machine's queue as a
+    routed fact is (`Routed`), at time zero, in order. Anyone posts. Order comes
+    from here: every replica folds a machine's queue the same way, so no step
+    is proven twice for ordering. A posted entry's fact is not stated yet: a
+    step folds past the entry only in a call that states it, or once it is
+    recorded (`pending`), so a landing states the batch's facts by taking the
+    aggregate as a child of its root.
+
+    @param _nonce The nonce the caller uploaded under; reverts with
+      `UnknownUpload` unless that upload is closed and no batch was posted over
+      it.
+    @param _entries The entries; reverts with `BatchSize` unless there are 1 to
+      `MAX_BATCH`, and with `UnknownMachine` or `NotAccepted` as `route` says.
+
+    @return _ The batch's id.
+  */
+  function postBatch (
+    uint256 _nonce,
+    PostedEntry[] calldata _entries
+  ) external returns (bytes32) {
+    bytes32 _upload = uploads.id(msg.sender, _nonce);
+    (bytes32 _fingerprint, uint256 _length) = uploads.closed(_upload);
+    if (_fingerprint == 0 || batchOf[_upload] != 0) {
+      revert UnknownUpload();
+    }
+    uint256 n = _entries.length;
+    if (n == 0 || n > MAX_BATCH) {
+      revert BatchSize();
+    }
+    bytes32[] memory _words = new bytes32[](n);
+    for (uint256 i = 0; i < n; ++i) {
+      PostedEntry calldata _e = _entries[i];
+      _route(_e.machine, _e.program, _e.fact, _e.first);
+      bytes32 _word = factWord(_e.program, _e.fact);
+      pending[_e.machine][machines[_e.machine].messages - 1] = _word;
+      _words[i] = _word;
+    }
+    bytes32 _aggregate = batchWord(_words);
+    bytes32 _batch = keccak256(abi.encode(_upload, _fingerprint, _aggregate));
+    batchOf[_upload] = _batch;
+    emit Batch(_batch, msg.sender, _upload, _fingerprint, _length, _aggregate, n);
+    return _batch;
+  }
+
+  /**
+    The word a batch's aggregate claims over `words`, in order: the canonical
+    left-packed list tree, `list(words)` for at most `FANOUT`, and otherwise the
+    list of the lists of each `FANOUT` in turn. The top is always a list.
+
+    @param _words The words, 1 to `MAX_BATCH` of them.
+
+    @return _ The tree's word.
+  */
+  function batchWord (
+    bytes32[] memory _words
+  ) public pure returns (bytes32) {
+    uint256 n = _words.length;
+    if (n <= FANOUT) {
+      return list(_words);
+    }
+    bytes32[] memory _lists = new bytes32[]((n + FANOUT - 1) / FANOUT);
+    for (uint256 c = 0; c < _lists.length; ++c) {
+      uint256 _from = c * FANOUT;
+      uint256 _to = _from + FANOUT < n ? _from + FANOUT : n;
+      bytes32[] memory _chunk = new bytes32[](_to - _from);
+      for (uint256 k = _from; k < _to; ++k) {
+        _chunk[k - _from] = _words[k];
+      }
+      _lists[c] = list(_chunk);
+    }
+    return list(_lists);
   }
 
   /**

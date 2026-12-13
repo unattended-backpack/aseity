@@ -549,6 +549,33 @@ pub fn canonical_tree(leaves: Vec<Tree>) -> Tree {
     build(leaves, span, fanout)
 }
 
+/// A posted batch's aggregate as a subtree of a settlement (`docs/posted-batches.md`, step 2): the canonical tree over
+/// its facts, whose proof is the aggregate. Its word is the batch's (`Hub.batchWord`), and a root that takes it states
+/// every one of its facts, which is what a fold past the batch's entries needs (`Hub.pending`).
+pub fn posted_tree(aggregate: NodeProof, facts: &[(Word, Word)]) -> Tree {
+    let leaves = facts
+        .iter()
+        .map(|(program, fact)| Tree::Fact(NodeProof::claim_only(Claim::Fact { program: *program, fact: *fact })))
+        .collect();
+    match canonical_tree(leaves) {
+        Tree::List(children, _) => Tree::List(children, Some(aggregate)),
+        _ => unreachable!("a canonical tree is a list"),
+    }
+}
+
+/// A batch's aggregate over `facts`, fact nodes in the batch's order: the canonical tree, its inner lists at the
+/// plan's inner rate and its top at the posted rate (`hub::caps::LOG_INV_RATE`), whose shape every judge verifies.
+pub fn prove_aggregate(facts: &[NodeProof], plan: &Plan, report: &mut Report) -> NodeProof {
+    let leaves: Vec<Tree> = facts.iter().cloned().map(Tree::Fact).collect();
+    let Tree::List(children, _) = canonical_tree(leaves) else { unreachable!("a canonical tree is a list") };
+    let nodes: Vec<NodeProof> = children.iter().map(|child| child.prove(plan, report)).collect();
+    let at = Instant::now();
+    let (top, stats) =
+        hub::prove_bundle::<StableProver>(&nodes, hub::caps::LOG_INV_RATE).expect("the batch's facts bundle");
+    report.add("aggregate", stats.cycles, top.proof.len(), at);
+    top
+}
+
 /// The root over `tree`: the tree's node, then a bundle of that one node.
 pub fn root_of(tree: &Tree, plan: &Plan, report: &mut Report) -> RootProof {
     let top = tree.prove(plan, report);
@@ -644,6 +671,18 @@ pub struct Step {
 /// queued entries alone is not staged: the hub walks the queue to it, so a queued entry that is not there yet (a fact
 /// the same settlement routes) can be in it.
 pub fn step(machine: u64, node: &NodeProof, from: replica::run::Point, entries: &[(replica::run::Entry, Word)]) -> Step {
+    step_pending(machine, node, from, entries, &[])
+}
+
+/// [`step`], where `pending` names the queue places a posted batch's entries took and the fact each needs
+/// (`Hub.pending`): a staged run that consumes one needs its fact, in the run's order among its fact entries'.
+pub fn step_pending(
+    machine: u64,
+    node: &NodeProof,
+    from: replica::run::Point,
+    entries: &[(replica::run::Entry, Word)],
+    pending: &[(u64, Word)],
+) -> Step {
     use replica::run::Kind;
     let ends = match &node.claim {
         Claim::One { ends, .. } => *ends,
@@ -655,10 +694,17 @@ pub fn step(machine: u64, node: &NodeProof, from: replica::run::Point, entries: 
         replica::run::stages(machine, from, entries, STAGE_BYTES)
     };
     assert_eq!(reached.accumulator, ends.inbox, "the run chains to the inbox the node consumes");
+    let mut queue = from.queue;
     let needs = entries
         .iter()
-        .filter(|(entry, _)| entry.kind == Kind::Fact)
-        .map(|(entry, _)| entry.second.as_slice().try_into().expect("a fact entry's second stream is its word"))
+        .filter_map(|(entry, _)| match entry.kind {
+            Kind::Fact => Some(entry.second.as_slice().try_into().expect("a fact entry's second stream is its word")),
+            Kind::Queued => {
+                queue += 1;
+                pending.iter().find(|(index, _)| *index == queue - 1).map(|(_, word)| *word)
+            }
+            _ => None,
+        })
         .collect();
     Step { machine, ends, reached, stages, needs }
 }

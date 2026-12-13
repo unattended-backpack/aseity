@@ -501,6 +501,15 @@ fn client(shared: &Arc<Shared>, stream: TcpStream) {
                     Some("state") => {
                         out.push(Frame::Text(json!({ "type": "state", "state": crate::state_json(shared) }).to_string()))
                     }
+                    // Post the pooled payments as one batch (`batches::post`): the aggregate is proven here, and
+                    // the transactions that upload it and post the batch come back for the page to send.
+                    Some("post") => match crate::batches::post(
+                        shared,
+                        body["only"].as_array().map(|words| words.iter().filter_map(|w| w.as_str().and_then(crate::facts::word_of)).collect::<Vec<_>>()).as_deref(),
+                    ) {
+                        Ok(frame) => out.push(Frame::Text(frame.to_string())),
+                        Err(message) => out.push(error("post", &message)),
+                    },
                     Some("settle") => match ask(shared) {
                         Ok(_) => wants_root = true,
                         // One is under way, asked for by this page or another: its root is this page's too.

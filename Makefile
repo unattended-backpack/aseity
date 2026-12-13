@@ -130,7 +130,7 @@ OPERATOR_DOWN = if [ -f $(HUB_DATA)/operator.pid ] && kill -0 "$$(cat $(HUB_DATA
 OPERATOR_LOCAL = read -r hub block _ < $(HUB_DEPLOYMENT); \
 	set -- ./target/release/huboperator --rpc $(LOCAL_RPC) --hub "$$hub" --from-block "$$block" \
 		--listen 127.0.0.1:$(HUB_PAGE_PORT) --data "$(HUB_DATA)/$$hub" --contracts contracts --web "$(HUB_WEB)" \
-		--seal-ms $(SEAL_MS) \
+		--seal-ms $(SEAL_MS) --posted $(POSTED) \
 		$(if $(HUB_P2P),--p2p "$(HUB_P2P)") $(if $(HUB_BOOTSTRAP),--bootstrap "$(HUB_BOOTSTRAP)") $(if $(HUB_MDNS),--mdns)
 
 .PHONY: init
@@ -513,6 +513,10 @@ LOG_RANGE ?= 2000
 # settlement lands whatever has gathered whenever one is asked for. 0 seals
 # only when a settlement is asked for.
 SEAL_MS ?= 2000
+# Whether the operator posts payments in batches (docs/posted-batches.md): 1
+# holds a pooled payment until a batch gives it its queue place, and never
+# projects or routes it.
+POSTED ?= 0
 # Where a public operator listens on this machine: its own page and state
 # (never exposed), and the WebSocket that pages reach.
 OPERATOR_HTTP_PORT ?= 18590
@@ -1063,6 +1067,56 @@ test-contention: wasm
 	node scripts/contention_check.cjs http://127.0.0.1:$(TEST_PAGE_PORT) http://127.0.0.1:$(call GOSSIP_PORT,6) http://127.0.0.1:$(call GOSSIP_PORT,10) || code=1; \
 	cp -f $(TEST_DATA)/operator.log artifacts/test-contention.log 2>/dev/null; \
 	for peer in b c; do $(MAKE) --no-print-directory stop HUB_CHAIN=$(TEST_CHAIN) HUB_CHAIN_PORT=$(TEST_CHAIN_PORT) HUB_DATA=$(TEST_DATA)/peer-$$peer >/dev/null; done; \
+	$(MAKE) --no-print-directory clean $(TEST_INSTANCE); \
+	exit $$code
+
+# Posted batches, the smallest slice (docs/posted-batches.md, step 2): a
+# shielded machine, two operators joined over the gossip network that post
+# payments in batches with their aggregates uploaded in parts, and a third told
+# of no one. A double spend straddles the two batches; the third reads both
+# aggregates back from the chain and lands the fold; every operator and wallet
+# agrees and no leaf is proven twice.
+.PHONY: test-posted
+test-posted: export SEAL_MS := 0
+test-posted: export POSTED := 1
+test-posted: wasm
+	@$(TEST_FREE)
+	@cargo build --release -q -p shieldedwallet
+	@$(MAKE) --no-print-directory up $(TEST_INSTANCE) HUB_P2P=/ip4/127.0.0.1/tcp/$(call GOSSIP_PORT,4)
+	@$(MAKE) --no-print-directory machine $(TEST_INSTANCE) KIND=shielded NAME=Shielded
+	@code=0; hub=$$(cut -d' ' -f1 $(TEST_DATA)/deployment); first=""; \
+	for _ in $$(seq 30); do \
+		first=$$(curl -s -m 2 http://127.0.0.1:$(TEST_PAGE_PORT)/api/state | jq -r '.gossip.listening[0] // empty'); \
+		[ -z "$$first" ] || break; sleep 1; \
+	done; \
+	{ [ -n "$$first" ] || { echo "FAIL the first operator names no gossip address"; false; }; } && \
+	$(MAKE) --no-print-directory peer $(call GOSSIP_PEER,b,6,8) && \
+	$(MAKE) --no-print-directory peer $(call GOSSIP_LONE,c,10,12) && \
+	EXPECT_HUB=$$hub SHIELDED_WALLETS=$(TEST_DATA)/wallets \
+	node scripts/posted_check.cjs http://127.0.0.1:$(TEST_PAGE_PORT) http://127.0.0.1:$(call GOSSIP_PORT,6) http://127.0.0.1:$(call GOSSIP_PORT,10) || code=1; \
+	cp -f $(TEST_DATA)/operator.log artifacts/test-posted.log 2>/dev/null; \
+	for peer in b c; do cp -f $(TEST_DATA)/peer-$$peer/operator.log artifacts/test-posted-$$peer.log 2>/dev/null; \
+		$(MAKE) --no-print-directory stop HUB_CHAIN=$(TEST_CHAIN) HUB_CHAIN_PORT=$(TEST_CHAIN_PORT) HUB_DATA=$(TEST_DATA)/peer-$$peer >/dev/null; done; \
+	$(MAKE) --no-print-directory clean $(TEST_INSTANCE); \
+	exit $$code
+
+# What a posted payment costs (docs/posted-batches.md, step 2): one operator
+# posting in batches; gas per payment at SIZES payments a batch, wallet-to-L1
+# time, and one landing past LONE batches of one payment each (a lone exit).
+# Writes artifacts/measure-posted.json.
+SIZES ?= 1,10,50
+LONE ?= 100
+.PHONY: measure-posted
+measure-posted: export SEAL_MS := 0
+measure-posted: export POSTED := 1
+measure-posted: wasm
+	@$(TEST_FREE)
+	@cargo build --release -q -p shieldedwallet
+	@$(MAKE) --no-print-directory up $(TEST_INSTANCE)
+	@$(MAKE) --no-print-directory machine $(TEST_INSTANCE) KIND=shielded NAME=Shielded
+	@code=0; SHIELDED_WALLETS=$(TEST_DATA)/wallets SIZES=$(SIZES) LONE=$(LONE) MEASURE_OUT=artifacts/measure-posted.json \
+	node scripts/posted_measure.cjs http://127.0.0.1:$(TEST_PAGE_PORT) || code=1; \
+	cp -f $(TEST_DATA)/operator.log artifacts/measure-posted.log 2>/dev/null; \
 	$(MAKE) --no-print-directory clean $(TEST_INSTANCE); \
 	exit $$code
 

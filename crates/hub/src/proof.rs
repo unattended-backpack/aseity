@@ -54,6 +54,12 @@ impl NodeProof {
         Some(Self { claim, defer, proof })
     }
 
+    /// A node that carries a claim and no proof: a leaf of a subtree whose proof is held above it, as each fact of a
+    /// posted aggregate is in a settlement's tree. It proves nothing, and [`Self::verify`] says so.
+    pub fn claim_only(claim: Claim) -> Self {
+        Self { claim, defer: DeferredBytecodeClaim::leaf(), proof: Vec::new() }
+    }
+
     /// The deferred claim's point, `log2` of the stacked bytecode's length long.
     pub fn defer_point(&self) -> Vec<verifier::E> {
         self.defer.bytecode_point.iter().map(to_scalar).collect()
