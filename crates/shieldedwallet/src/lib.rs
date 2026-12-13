@@ -119,6 +119,11 @@ pub struct Machine {
     pub deposits: Vec<(Word, u32, u128, Word)>,
     /// The machine as its last settlement left it: a root every operator has.
     pub settled_ledger: Ledger,
+    /// The machine past every message that is settled or landed in its queue, in the run's order: a run takes the
+    /// queue in order and routed facts before anything batched, so whatever operator settles next, the roots it
+    /// makes are at the same places in the history. A payment anchored there names a slot that holds
+    /// (`docs/contention.md`).
+    pub landed_ledger: Ledger,
     pub transactions: Vec<Made>,
     /// The commitments of the messages in the run.
     pub run: Vec<Word>,
@@ -152,6 +157,7 @@ impl Machine {
         let mut ledger = Ledger::default();
         let (mut transactions, mut run, mut settled, mut deposits) = (Vec::new(), Vec::new(), 0, Vec::new());
         let mut settled_ledger = None;
+        let mut landed_ledger = None;
         let mut revealed = Vec::new();
         for entry in &entries {
             let at = &entry["index"];
@@ -159,10 +165,22 @@ impl Machine {
             if entry["settled"] != true && settled_ledger.is_none() {
                 settled_ledger = Some(ledger.clone());
             }
+            let landed = entry["settled"] == true || (!entry["queued"].is_null() && entry["at"]["tx"].as_str().is_some_and(|tx| !tx.is_empty()));
+            if !landed && landed_ledger.is_none() {
+                landed_ledger = Some(ledger.clone());
+            }
             let commitment = word(&entry["commitment"])?;
             run.push(commitment);
             let transaction = &entry["transaction"];
-            if entry["source"] == "reveal" {
+            if entry["fact"] == true {
+                // A fact entry: the payment it applied, or nothing but the inbox.
+                let published = if transaction.is_null() { None } else { Some(published_of(transaction).map_err(|e| format!("message {at}: {e}"))?) };
+                let slot = ledger.count as u32;
+                ledger.replay_fact(&commitment, published.as_ref());
+                if let Some(published) = published {
+                    transactions.push(Made { published, slot });
+                }
+            } else if entry["source"] == "reveal" {
                 let c = word(&entry["reveals"]).map_err(|_| format!("message {at} reveals no commitment"))?;
                 let claims = entry["claims"].as_u64().ok_or_else(|| format!("message {at} names no entry"))?;
                 revealed.push((c, entry["settled"] == true));
@@ -238,7 +256,8 @@ impl Machine {
         }
         let pool = hub["pool"].as_array().into_iter().flatten().filter(|p| p["machine"].as_u64() == Some(index)).count();
         let settled_ledger = settled_ledger.unwrap_or_else(|| ledger.clone());
-        Ok(Machine { index, domain, ledger, deposits, settled_ledger, transactions, run, settled, pool, revealed })
+        let landed_ledger = landed_ledger.unwrap_or_else(|| ledger.clone());
+        Ok(Machine { index, domain, ledger, deposits, settled_ledger, landed_ledger, transactions, run, settled, pool, revealed })
     }
 
     /// Whether the run holds message `id`, settled or not.
@@ -623,6 +642,54 @@ impl Wallet {
         Ok(Handover { body, id, what, proof_bytes })
     }
 
+    /// A payment of `amount` to `payee` as a fact (`docs/contention.md`): anchored to the root past every landed
+    /// message, at the history slot that root is sure to have, proven here once in zero knowledge, and handed over as
+    /// a `payment` frame. An operator proves its fact node once; any history it lands in proves only its leaf. Every
+    /// note it spends must be under that root.
+    pub fn send_fact(
+        &mut self,
+        machine: &Machine,
+        payee: &Recipient,
+        named: &str,
+        amount: u128,
+        rng: &mut impl CryptoRng,
+    ) -> Result<Handover, String> {
+        let base = &machine.landed_ledger;
+        let (spendable, held) = self.gather(machine, amount)?;
+        if spendable.iter().any(|f| u64::from(f.slot) >= base.count) {
+            return Err("a note this payment spends has not landed yet: wait for it, or pay as a transaction".to_string());
+        }
+        let mut spend = |k: usize| match spendable.get(k) {
+            Some(f) => Spend::at(f.note, self.key, f.slot, &base.commitments),
+            None => Spend::dummy(self.key, rng.random()),
+        };
+        let spends = [spend(0), spend(1)];
+        let anchor = base.root();
+        let slot = *base.anchors.get(&anchor).ok_or("the landed root is in no history")?;
+        let me = Recipient::of(&self.key);
+        let change = held - amount;
+        let rcm: [Word; 2] = [rng.random(), rng.random()];
+        let mut tx = Transaction::new(
+            anchor,
+            spends,
+            [Output { owner: payee.owner, value: amount, rcm: rcm[0] }, Output { owner: me.owner, value: change, rcm: rcm[1] }],
+            shielded::Sealed { note: seal_to(payee, amount, &rcm[0], rng), change: [0; shielded::CHANGE_CIPHERTEXT] },
+        );
+        tx.sealed.change = seal_change(&self.key, change, &rcm[1], &tx.outputs[1].rho);
+        let payment = shieldedapp::prove_payment(&tx, &machine.domain, slot, rng)
+            .map_err(|why| format!("the transaction is not valid: {why:?}"))?;
+        let first = hex(&payment.entry());
+        let id = message_id(&aseity::fact_commitment(&aseity::flat(&payment.entry()), &payment.word()));
+        let body = json!({ "type": "payment", "machine": machine.index, "first": first, "proof": hex(&payment.proof.proof) });
+        let what = format!("payment of {amount} to {named}, as a fact");
+        let remake = json!({ "kind": "send", "to": payee.text(), "amount": amount.to_string() });
+        let proof_bytes = payment.proof.proof.len();
+        // Kept as a transaction is: the entry's first stream, and the proof where a transaction's second stream goes.
+        let second = hex(&payment.proof.proof);
+        self.pending.push(Pending { id: id.clone(), nullifiers: payment.published.nullifiers, first, second, what: what.clone(), remake });
+        Ok(Handover { body, id, what, proof_bytes })
+    }
+
     /// A payment of `amount` to `payee` (named `named` in what is kept), proven here.
     pub fn send(
         &mut self,
@@ -818,15 +885,32 @@ impl Wallet {
         self.pending
             .iter()
             .filter(|p| !stale(machine, p))
-            .map(|p| (p.what.clone(), json!({ "machine": machine.index, "first": p.first, "second": p.second, "witnessed": true })))
+            .map(|p| {
+                let body = if fact_entry(p).is_some() {
+                    json!({ "type": "payment", "machine": machine.index, "first": p.first, "proof": p.second })
+                } else {
+                    json!({ "machine": machine.index, "first": p.first, "second": p.second, "witnessed": true })
+                };
+                (p.what.clone(), body)
+            })
             .collect()
     }
 }
 
 /// Whether pending transaction `p` is anchored to a root the machine never had: it can never land.
 fn stale(machine: &Machine, p: &Pending) -> bool {
+    // A payment as a fact names the slot its anchor stands at: stale once the history holds another root there.
+    if let Some((published, slot)) = fact_entry(p) {
+        let slot = u32::from_le_bytes(slot[..4].try_into().unwrap());
+        return u64::from(slot) <= machine.ledger.count / 2 && machine.ledger.history.leaf(slot) != published.anchor;
+    }
     let anchor = unhex(&p.first).ok().and_then(|bytes| Published::from_message(&bytes)).map(|published| published.anchor);
     anchor.is_some_and(|anchor| !machine.ledger.anchors.contains_key(&anchor))
+}
+
+/// The payment and slot of a pending payment handed over as a fact, or `None` for a transaction.
+fn fact_entry(p: &Pending) -> Option<(Published, Word)> {
+    unhex(&p.first).ok().and_then(|bytes| shielded::read_fact_entry(&bytes))
 }
 
 fn seal_to(recipient: &Recipient, value: u128, rcm: &Word, rng: &mut impl CryptoRng) -> shielded::Ciphertext {

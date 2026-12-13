@@ -767,6 +767,17 @@ impl Ledger {
         assert_eq!(made, published.value != 0, "a transaction that applies pays out what it says");
     }
 
+    /// Replay a fact entry known by its commitment, as a reader that holds its outcome and not its proof does: the
+    /// payment it applied (`published`), or none if it applied nothing. What a wallet rebuilds the machine with from an
+    /// operator's state, which it checks against the configuration the run reaches.
+    pub fn replay_fact(&mut self, commitment: &Word, published: Option<&Published>) {
+        let mut hints = Hints::default();
+        self.standard.take_committed(&Entry::Whole, commitment, &mut hints);
+        if let Some(published) = published {
+            self.publish(published, &mut hints);
+        }
+    }
+
     /// Consume a message that is not witnessed, queued from L1 or staged whole, on the machine of `domain`.
     pub fn take(&mut self, domain: &Word, entry: Entry, first: &[u8], second: &[u8]) -> Taken {
         self.take_hinted(domain, entry, first, second, &mut Hints::default())

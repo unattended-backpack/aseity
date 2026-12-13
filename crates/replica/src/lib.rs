@@ -655,6 +655,68 @@ impl Followed {
         }
     }
 
+    /// Whether a message of the run is a routed fact this replica's operator projects, not yet logged: queued, and
+    /// read from no log.
+    fn speculative(taken: &Taken) -> bool {
+        taken.source.queued().is_some() && taken.at.tx.is_empty()
+    }
+
+    /// The facts projected as routed and not yet logged, in the run's order.
+    pub fn projected_routes(&self) -> Vec<&Taken> {
+        self.run().into_iter().filter(|t| Self::speculative(t)).collect()
+    }
+
+    /// Project a fact this replica's operator is to route to the queue in its next settlement (`Hub.route`): the
+    /// entry of first stream `first` and fact word `word`, at the queue's next free place, before the first batched
+    /// message of the unsettled tail (rule F). The `Routed` log, when it comes, takes its place; a message logged to
+    /// the queue first moves every projected route out (`posted`, `routed`). Returns the message, or `None` if the
+    /// machine takes no facts.
+    pub fn project_route(&mut self, first: &[u8], word: &Word) -> Option<Taken> {
+        self.facts?;
+        let index = self.posted + self.projected_routes().len() as u64;
+        let entry = Entry::Fact { word: *word };
+        let commitment = entry.commitment(&aseity::flat(first), &aseity::ZERO);
+        let taken = Taken {
+            source: Source::Queued(index),
+            entry,
+            first: first.to_vec(),
+            second: word.to_vec(),
+            commitment,
+            at: At::default(),
+            from: None,
+        };
+        let run: Vec<Taken> = self.run().into_iter().cloned().collect();
+        let start = self.settled_count.min(run.len());
+        match run[start..].iter().position(|t| t.source.queued().is_none()) {
+            None => self.push(taken.clone()),
+            Some(k) => {
+                let mut whole = run;
+                whole.insert(start + k, taken.clone());
+                self.rebuild(whole);
+            }
+        }
+        Some(taken)
+    }
+
+    /// The queue's message `index` is logged with `commitment`: a projected route there of the same commitment is that
+    /// message, and is given its log. Any other projected route is moved out of the run: its place in the queue is
+    /// taken. Whether the message was projected.
+    fn logged_to_queue(&mut self, index: u64, commitment: &Word, at: &At) -> bool {
+        let found = self.records.iter_mut().find(|record| {
+            Self::speculative(&record.taken) && record.taken.source == Source::Queued(index) && record.taken.commitment == *commitment
+        });
+        if let Some(record) = found {
+            record.taken.at = at.clone();
+            return true;
+        }
+        if self.projected_routes().is_empty() {
+            return false;
+        }
+        let kept: Vec<Taken> = self.run().into_iter().filter(|t| !Self::speculative(t)).cloned().collect();
+        self.rebuild(kept);
+        false
+    }
+
     /// Take a message no settlement has consumed out of the run, by its id: the run is taken again without it, and
     /// what no longer applies leaves with it. Whether it was there.
     pub fn drop_unsettled(&mut self, id: &str) -> bool {
@@ -999,6 +1061,7 @@ impl Replica {
         if entry.commitment(&aseity::flat(&first), &aseity::flat(&second)) != commitment {
             followed.alarm = Some(format!("message {index} commits otherwise than the hub logged"));
         }
+        followed.logged_to_queue(index, &commitment, &at);
         followed.queue.push(Queued { index, at: at.clone(), commitment, origin, value, first: first.clone(), second: second.clone(), fact: None });
         followed.push(Taken { source: Source::Queued(index), entry, first, second, commitment, at, from: None });
         self.timeline.push((machine, index));
@@ -1049,7 +1112,12 @@ impl Replica {
             fact: Some(word),
         };
         let taken = queued.taken();
+        let projected = followed.logged_to_queue(index, &commitment, &taken.at);
         followed.queue.push(queued);
+        if projected {
+            self.timeline.push((machine, index));
+            return Some(());
+        }
         let run: Vec<Taken> = followed.run().into_iter().cloned().collect();
         let start = followed.settled_count.min(run.len());
         match run[start..].iter().position(|t| t.source.queued().is_none()) {

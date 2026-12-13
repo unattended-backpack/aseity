@@ -288,9 +288,9 @@ peer: build
 # A machine on this instance's hub: make machine KIND=coins NAME="Coins". The
 # same route as on a public chain (deploy-machine): HubCreate, one machine and
 # its vault a call. A new hub has none until one is made.
-MACHINE_CREATE = read -r kind genesis app < <(./target/release/hubsettle kind "$(KIND)"); \
+MACHINE_CREATE = read -r kind genesis app facts < <(./target/release/hubsettle kind "$(KIND)"); \
 	echo "Creating the machine \"$(NAME)\" ($(KIND)) on the hub $$hub, through a vault ..."; \
-	(cd contracts && HUB="$$hub" KIND="$$kind" APP="$$app" GENESIS="$$genesis" NAME="$(NAME)" FOUNDRY_SCRIPT_EXECUTION_PROTECTION=false \
+	(cd contracts && HUB="$$hub" KIND="$$kind" APP="$$app" GENESIS="$$genesis" FACTS="$$facts" NAME="$(NAME)" FOUNDRY_SCRIPT_EXECUTION_PROTECTION=false \
 		forge script script/HubCreate.s.sol:HubCreate --rpc-url "$$rpc" --broadcast --slow --skip-simulation --non-interactive $$wallet 2>&1) | \
 		sed -n 's/^ *machine \([0-9]*\)$$/  Machine \1 created./p; s/^ *vault \(0x[0-9a-fA-F]*\)$$/  Its vault: \1./p; /rror/p'
 .PHONY: machine
@@ -722,9 +722,9 @@ deploy-machines: l1-ready build
 	for pair in brainfuck:Brainfuck coins:Coins shielded:Shielded; do \
 		index=$$((index + 1)); [ "$$index" -gt "$$count" ] || continue; \
 		KIND=$${pair%%:*}; NAME=$${pair#*:}; \
-		read -r kind genesis app < <(./target/release/hubsettle kind "$$KIND"); \
+		read -r kind genesis app facts < <(./target/release/hubsettle kind "$$KIND"); \
 		echo "Creating the machine \"$$NAME\" ($$KIND) on the hub $$hub, through a vault ..."; \
-		out=$$(cd contracts && HUB="$$hub" KIND="$$kind" APP="$$app" GENESIS="$$genesis" NAME="$$NAME" FOUNDRY_SCRIPT_EXECUTION_PROTECTION=false \
+		out=$$(cd contracts && HUB="$$hub" KIND="$$kind" APP="$$app" GENESIS="$$genesis" FACTS="$$facts" NAME="$$NAME" FOUNDRY_SCRIPT_EXECUTION_PROTECTION=false \
 			forge script script/HubCreate.s.sol:HubCreate --rpc-url node --broadcast --slow --skip-simulation --non-interactive $(DEPLOY_WALLET) 2>&1) || { \
 			printf '%s\n' "$$out" | grep -i rror >&2; echo "Error: the machine $$NAME was not created." >&2; exit 1; }; \
 		machine=$$(printf '%s\n' "$$out" | sed -n 's/^ *machine \([0-9]*\)$$/\1/p' | tail -n 1); \

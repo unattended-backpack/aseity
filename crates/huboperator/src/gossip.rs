@@ -104,12 +104,16 @@ pub const WITNESSED: u8 = 1;
 /// it claims, 64 bytes ([`aseity::reveal_stream`]). Its node, made by its
 /// poster, is fetched from a peer by the reveal's id.
 pub const REVEAL: u8 = 2;
+/// The flag byte of a staged fact entry: its second stream is the fact's word, 32 bytes. The fact's node travels on
+/// the facts topic, and must be pooled before the entry is taken.
+pub const FACT: u8 = 3;
 
 /// The flag byte a message travels under.
 pub fn flag_of(taken: &replica::Taken) -> u8 {
     match taken.source {
         replica::Source::Witnessed => WITNESSED,
         replica::Source::Reveal => REVEAL,
+        replica::Source::Fact => FACT,
         _ => WHOLE,
     }
 }
@@ -128,7 +132,7 @@ pub fn encode(first: &[u8], second: &[u8], flag: u8) -> Vec<u8> {
 /// A message from its bytes on a topic, or `None` for bytes that are no message.
 pub fn decode(bytes: &[u8]) -> Option<(Vec<u8>, Vec<u8>, u8)> {
     let flag = *bytes.first()?;
-    if flag > REVEAL {
+    if flag > FACT {
         return None;
     }
     let length = u32::from_be_bytes(bytes.get(1..5)?.try_into().ok()?) as usize;
@@ -141,6 +145,9 @@ pub fn decode(bytes: &[u8]) -> Option<(Vec<u8>, Vec<u8>, u8)> {
     if flag == REVEAL && aseity::reveal_of(second).is_none() {
         return None;
     }
+    if flag == FACT && second.len() != 32 {
+        return None;
+    }
     Some((first.to_vec(), second.to_vec(), flag))
 }
 
@@ -150,6 +157,10 @@ pub fn decode(bytes: &[u8]) -> Option<(Vec<u8>, Vec<u8>, u8)> {
 /// taken or refused (or [`REVEAL_WAIT`] passes): gossipsub relays only what passed. Otherwise, from a pool answer or
 /// an offer, it is taken in the background, and spread from here once taken.
 fn take_carried(shared: &Arc<Shared>, machine: u64, first: &[u8], second: &[u8], flag: u8, wait: bool) -> Result<(String, bool), crate::Refused> {
+    if flag == FACT {
+        let word: crate::Word = second.try_into().map_err(|_| crate::Refused::Invalid("a fact entry's word is 32 bytes".to_string()))?;
+        return crate::take_fact(shared, machine, first, &word);
+    }
     if flag != REVEAL {
         return crate::take(shared, machine, first, second, flag == WITNESSED);
     }

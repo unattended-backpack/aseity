@@ -18,6 +18,8 @@
 //!     shieldedwallet address <name>              print the wallet's address
 //!     shieldedwallet deposit <name> <wei>        the calldata of a deposit to the wallet, for the machine's vault
 //!     shieldedwallet send <from> <to> <wei>      pay `to` (a wallet here, an address, or an address file)
+//!     shieldedwallet send-fact <from> <to> <wei> pay `to` as a fact: anchored at a slot that holds, proven once,
+//!                                                routed to the machine's queue (`docs/contention.md`)
 //!     shieldedwallet withdraw <name> <wei> <to>  pay wei out to the L1 account `to` (20 bytes, hex)
 //!     shieldedwallet balance <name>              the wallet's notes, and its transactions not yet taken in
 //!     shieldedwallet resubmit <name>             hand the transactions not yet taken in to the operators again
@@ -99,8 +101,10 @@ fn rebuild() -> Machine {
 /// Hand a message to every operator named, as `body` gives it. Returns the operators that took it.
 fn hand_over(body: &Value) -> Vec<String> {
     let mut took = Vec::new();
+    // A payment as a fact goes to `/api/payment`; anything else is a message for the pool.
+    let route = if body["type"] == "payment" { "payment" } else { "submit" };
     for operator in operators() {
-        match ureq::post(&format!("{operator}/api/submit")).timeout(std::time::Duration::from_secs(60)).send_json(body.clone()) {
+        match ureq::post(&format!("{operator}/api/{route}")).timeout(std::time::Duration::from_secs(60)).send_json(body.clone()) {
             Ok(_) => took.push(operator),
             Err(ureq::Error::Status(_, response)) => {
                 let why: Value = response.into_json().unwrap_or(Value::Null);
@@ -240,6 +244,15 @@ fn send(from: &str, to: &str, wei: u128) {
     println!("{from} pays {wei} to {named} on machine {}", machine.index);
     let at = Instant::now();
     let handover = wallet.send(&machine, &payee, &named, wei, &mut rand::rng()).unwrap_or_else(|why| fail(why));
+    hand_over_proven(from, &wallet, &handover, at.elapsed().as_secs_f64());
+}
+
+fn send_fact(from: &str, to: &str, wei: u128) {
+    let (payee, named) = recipient(to);
+    let (mut wallet, machine) = gather(from, wei);
+    println!("{from} pays {wei} to {named} on machine {}, as a fact", machine.index);
+    let at = Instant::now();
+    let handover = wallet.send_fact(&machine, &payee, &named, wei, &mut rand::rng()).unwrap_or_else(|why| fail(why));
     hand_over_proven(from, &wallet, &handover, at.elapsed().as_secs_f64());
 }
 
@@ -384,6 +397,7 @@ fn main() {
         ["address", name] => address(name),
         ["deposit", name, wei] => deposit(name, amount(wei)),
         ["send", from, to, wei] => send(from, to, amount(wei)),
+        ["send-fact", from, to, wei] => send_fact(from, to, amount(wei)),
         ["withdraw", name, wei, to] => withdraw(name, amount(wei), to),
         ["balance", name] => balance(name),
         ["resubmit", name] => resubmit(name),

@@ -283,9 +283,10 @@ pub fn settlement_seen(shared: &Shared) {
     let Some(prepared) = &state.prepared else { return };
     // A settlement applies the steps that still start where their machines stand: a root of machines landed if any
     // did, and a root of facts once the hub states them. A root with both needs both: applied in parts, its facts
-    // come in its last part (the tree lists them last), so a root whose first part moved machines is still to be
-    // sent, and its facts kept, until they are stated. Stated alone by another operator, they do not hold the root
-    // back: its machines then decide.
+    // come in its first parts (the tree lists them first, so their routes land before the steps that fold them), so
+    // a root whose facts are stated is still to be sent until its machines move, and one whose machines moved keeps
+    // its facts until they are stated. Stated alone by another operator, they do not hold the root back: its
+    // machines then decide.
     let at = |m: &Move, after: bool| {
         state.replica.machines.get(m.machine as usize).is_some_and(|f| f.settled == if after { m.after } else { m.before })
     };
@@ -466,6 +467,28 @@ fn client(shared: &Arc<Shared>, stream: TcpStream) {
                         Err(message) if message.contains("under way") => wants_root = true,
                         Err(message) => out.push(error("settle", &message)),
                     },
+                    // A shielded payment as a fact: `{machine, first, proof, staged}`, the fact entry's first stream
+                    // and the payment fact program's proof in hex (`pay`).
+                    Some("payment") => {
+                        let stream = |name: &str| body[name].as_str().map(unhex).transpose().ok().flatten();
+                        match (body["machine"].as_u64(), stream("first"), stream("proof")) {
+                            _ if submitted >= MAX_WAITING => out.push(error("payment", "this page has handed over enough")),
+                            (Some(machine), Some(first), Some(proof)) => {
+                                let staged = body["staged"].as_bool().unwrap_or(false);
+                                match crate::pay(shared, machine, &first, proof, staged) {
+                                    Ok((word, commitment)) => {
+                                        submitted += 1;
+                                        out.push(Frame::Text(
+                                            json!({ "type": "payment", "machine": machine, "word": hex(&word), "commitment": hex(&commitment), "staged": staged })
+                                                .to_string(),
+                                        ));
+                                    }
+                                    Err(message) => out.push(error("payment", &message)),
+                                }
+                            }
+                            _ => out.push(error("payment", "a payment is its machine, its entry's first stream and its proof, in hex")),
+                        }
+                    }
                     Some("fact") => {
                         let node = body["node"].as_str().map(unhex).transpose().ok().flatten();
                         match node {

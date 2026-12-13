@@ -419,18 +419,23 @@ fn main() {
     // starts from, and the kind's own word in that configuration, on one line: a vault is given the id and the
     // word, and creates the machine at the genesis.
     if args.get(1).map(String::as_str) == Some("kind") {
-        let (kind, genesis, app) = match args.get(2).map(String::as_str) {
-            Some("brainfuck") => (brainfuck().id(), Machine::on_standard().configuration(), Machine::default().config.hash()),
-            Some("coins") => (coinsapp::app().id(), Ledger::default().configuration(), Ledger::default().tree.root()),
-            Some("shielded") => {
-                (shieldedapp::app().id(), shielded::Ledger::default().config(), shielded::Ledger::default().app())
-            }
+        // The fourth is the fact program whose facts the machine's queue takes routed (`Hub.accepts`): a shielded
+        // machine's payments; none for the others.
+        let (kind, genesis, app, facts) = match args.get(2).map(String::as_str) {
+            Some("brainfuck") => (brainfuck().id(), Machine::on_standard().configuration(), Machine::default().config.hash(), [0; 32]),
+            Some("coins") => (coinsapp::app().id(), Ledger::default().configuration(), Ledger::default().tree.root(), [0; 32]),
+            Some("shielded") => (
+                shieldedapp::app().id(),
+                shielded::Ledger::default().config(),
+                shielded::Ledger::default().app(),
+                shieldedapp::fact_program().id(),
+            ),
             _ => {
                 eprintln!("hubsettle: the kinds are brainfuck, coins and shielded");
                 std::process::exit(1);
             }
         };
-        println!("{} {} {}", word(&kind), word(&genesis), word(&app));
+        println!("{} {} {} {}", word(&kind), word(&genesis), word(&app), word(&facts));
         return;
     }
     // `hubsettle private <config.json> <logs.json> <machine> <program> <input>`: a private message, proven by its
@@ -777,7 +782,7 @@ fn main() {
     let Claim::One { ends: midway, .. } = first_segment.claim else { unreachable!() };
     let (stages, reached) = replica::run::stages(2, before_private, &private_entries, STAGE_BYTES);
     assert_eq!(midway.inbox, aseity::unsettled(&reached.accumulator));
-    let midrun_steps = [Step { machine: 2, ends: midway, reached, stages }];
+    let midrun_steps = [Step { machine: 2, ends: midway, reached, stages, needs: Vec::new() }];
     let midrun = root(&[first_segment], &plan, &mut report);
     write(out, "midrun", &midrun, &midrun_steps, &report);
 

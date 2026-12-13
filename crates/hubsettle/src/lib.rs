@@ -629,24 +629,67 @@ pub fn shielded_span(
 pub const STAGE_BYTES: usize = 96_000;
 
 /// One machine's step in a settlement: its index in the hub, the span the root proves for it, and the run it
-/// consumes: where the run ends, and the `Hub.stage` calls that record it.
+/// consumes: where the run ends, the `Hub.stage` calls that record it (none for a run of queued entries alone, which
+/// the hub walks in the queue), and the words of the facts its staged fact entries need (`Hub.needs`).
 #[derive(Clone, Debug)]
 pub struct Step {
     pub machine: u64,
     pub ends: Ends,
     pub reached: replica::run::Point,
     pub stages: Vec<replica::run::Staging>,
+    pub needs: Vec<Word>,
 }
 
-/// The step a node of one machine proves, over the run of `entries` (each with its commitment) from `from`.
+/// The step a node of one machine proves, over the run of `entries` (each with its commitment) from `from`. A run of
+/// queued entries alone is not staged: the hub walks the queue to it, so a queued entry that is not there yet (a fact
+/// the same settlement routes) can be in it.
 pub fn step(machine: u64, node: &NodeProof, from: replica::run::Point, entries: &[(replica::run::Entry, Word)]) -> Step {
+    use replica::run::Kind;
     let ends = match &node.claim {
         Claim::One { ends, .. } => *ends,
         Claim::List(_) | Claim::Fact { .. } => panic!("a node of one machine"),
     };
-    let (stages, reached) = replica::run::stages(machine, from, entries, STAGE_BYTES);
+    let (stages, reached) = if entries.iter().all(|(entry, _)| entry.kind == Kind::Queued) {
+        (Vec::new(), entries.iter().fold(from, |at, (entry, commitment)| at.after(entry.kind, commitment)))
+    } else {
+        replica::run::stages(machine, from, entries, STAGE_BYTES)
+    };
     assert_eq!(reached.accumulator, ends.inbox, "the run chains to the inbox the node consumes");
-    Step { machine, ends, reached, stages }
+    let needs = entries
+        .iter()
+        .filter(|(entry, _)| entry.kind == Kind::Fact)
+        .map(|(entry, _)| entry.second.as_slice().try_into().expect("a fact entry's second stream is its word"))
+        .collect();
+    Step { machine, ends, reached, stages, needs }
+}
+
+/// A fact a settlement routes to a machine's queue (`Hub.Route`): the machine, the fact's place among the
+/// settlement's facts, and the entry's first stream.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Route {
+    pub machine: u64,
+    pub fact: usize,
+    pub first: Vec<u8>,
+}
+
+/// [`landing_json_tree`] with the facts `routes` routes to machines' queues. The tree must list its facts before its
+/// steps when it applies in parts: a route lands in the part that states its fact, and a step that folds it must
+/// come in that part or a later one.
+pub fn landing_json_routed(root: &RootProof, steps: &[Step], tree: &Tree, routes: &[Route]) -> String {
+    let base = landing_json_tree(root, steps, tree);
+    let quoted = |word: &Word| format!("\"0x{}\"", hex(word));
+    let routes: Vec<String> = routes
+        .iter()
+        .map(|r| format!("{{\"machine\": {}, \"fact\": {}, \"first\": \"0x{}\"}}", r.machine, r.fact, hex(&r.first)))
+        .collect();
+    let mut extra = format!("\"route_count\": {},\n\"routes\": [{}],\n", routes.len(), routes.join(", "));
+    // Needs are given only when some step has them: none at all is what a settlement of no staged fact entry sends.
+    if steps.iter().any(|step| !step.needs.is_empty()) {
+        let needs: Vec<String> =
+            steps.iter().map(|step| format!("[{}]", step.needs.iter().map(quoted).collect::<Vec<_>>().join(", "))).collect();
+        extra.push_str(&format!("\"needs\": [{}],\n", needs.join(", ")));
+    }
+    base.replacen("{\n", &format!("{{\n{extra}"), 1)
 }
 
 fn hex(bytes: &[u8]) -> String {

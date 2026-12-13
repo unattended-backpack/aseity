@@ -231,3 +231,44 @@ fn a_staged_fact_entry_is_read_back_from_its_call() {
     assert_eq!(machine.run()[1].source, Source::Fact);
     assert!(machine.tip_configuration() == Some(after));
 }
+
+#[test]
+fn a_projected_route_is_its_routed_log_when_that_comes() {
+    let mut chain = Chain::new();
+    let (alice, bob) = (word(0xa1), word(0xb0));
+    let (note, slot) = chain.deposit(alice, 1_000, 1);
+    let at = chain.ledger.anchors[&chain.ledger.root()];
+    let pays = send(&chain.ledger, note, slot, alice, bob, 10);
+    let first = pays.fact_entry(at);
+    let word = aseity::fact_word(&PROGRAM, &pays.payment_fact(&domain(), at));
+    let projected = chain.replica.machines[0].project_route(&first, &word).expect("the machine takes facts");
+    assert_eq!(projected.source, Source::Queued(1));
+    let tip = chain.machine().tip_configuration();
+    assert_eq!(chain.machine().projected_routes().len(), 1);
+    // The settlement that routes it lands: its log is the projected message.
+    chain.route(&pays, at);
+    let machine = chain.machine();
+    assert!(machine.projected_routes().is_empty());
+    assert_eq!(machine.run().len(), 2, "one message, not two");
+    assert_eq!(machine.tip_configuration(), tip);
+    assert!(!machine.run()[1].at.tx.is_empty());
+}
+
+#[test]
+fn a_message_queued_first_moves_a_projected_route_out() {
+    let mut chain = Chain::new();
+    let (alice, bob) = (word(0xa1), word(0xb0));
+    let (note, slot) = chain.deposit(alice, 1_000, 1);
+    let at = chain.ledger.anchors[&chain.ledger.root()];
+    let pays = send(&chain.ledger, note, slot, alice, bob, 10);
+    let word = aseity::fact_word(&PROGRAM, &pays.payment_fact(&domain(), at));
+    chain.replica.machines[0].project_route(&pays.fact_entry(at), &word).unwrap();
+    // A deposit takes queue place 1 first: the projection is moved out, to be projected again after it.
+    chain.deposit(bob, 5, 2);
+    let machine = chain.machine();
+    assert!(machine.projected_routes().is_empty());
+    assert_eq!(machine.run().iter().map(|t| t.source).collect::<Vec<_>>(), vec![Source::Queued(0), Source::Queued(1)]);
+    assert!(machine.alarm.is_none(), "{:?}", machine.alarm);
+    let again = chain.replica.machines[0].project_route(&pays.fact_entry(at), &word).unwrap();
+    assert_eq!(again.source, Source::Queued(2));
+}

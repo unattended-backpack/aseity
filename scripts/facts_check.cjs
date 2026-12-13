@@ -17,9 +17,9 @@ const { VAULT, SECRET, HUBSETTLE, RESTART } = process.env;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failed = 0;
 const check = (ok, what) => { console.log(`${ok ? "ok  " : "FAIL"} ${what}`); if (!ok) failed += 1; };
-const SETTLE_TREE = "0x1f6e1f9c";
+const SETTLE_TREE = "0x7f072c4c";
 const LAND = "0x011ee053";
-const APPLY_PART = "0xaae00f08";
+const APPLY_PART = "0xafff8007";
 
 const until = async (what, test, seconds) => {
   const end = Date.now() + seconds * 1000;
