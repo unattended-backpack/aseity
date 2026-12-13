@@ -292,6 +292,7 @@ pub async fn wallet_send(
                 "sweep": sweep.as_ref().map(submitted_json),
             }),
             Outcome::Moving { sweep } => json!({ "outcome": "moving", "sweep": submitted_json(&sweep) }),
+            Outcome::Funding { transfer } => json!({ "outcome": "funding", "sweep": submitted_json(&transfer) }),
         })
     })
 }

@@ -14,7 +14,7 @@ use crate::abi::{uint_at, word_at};
 use crate::chain::{Record, Store};
 use crate::eth::{Address, Fee, Hash, checksum, ether, ether_short};
 use crate::node::{Block, Node, Receipt};
-use crate::relay::{Plan, Relay, Sending, Sent, Settlement, replacement_fee};
+use crate::relay::{Plan, Relay, Sending, Sent, Settlement, Value, replacement_fee};
 
 /// What each relay pays the next address of the chain, as `pqsa-relay` does: 0.01 ether.
 pub const RELAY_FUND: u128 = 10_000_000_000_000_000;
@@ -64,6 +64,9 @@ pub enum Outcome {
     /// Nothing of the holder's was sent: the address before the head never funded it, and its balance is on its way to
     /// the head first.
     Moving { sweep: Submitted },
+    /// Nothing of the holder's was sent: the vault, not yet created, could not pay its creation up front, and the head
+    /// sends it what it lacks first. The head's balance then moves on to the next address, which creates the vault.
+    Funding { transfer: Submitted },
 }
 
 /// What `refresh` found and did.
@@ -236,6 +239,9 @@ impl<'a, N: Node, S: Store> Wallet<'a, N, S> {
             };
             let prefund = with(self.fund).prefund();
             if held < prefund + sent {
+                if let Some(transfer) = self.fund_creation(index, head_balance, held, prefund + sent).await? {
+                    return Ok(Outcome::Funding { transfer });
+                }
                 return Err(format!(
                     "creating the vault and making these calls needs {} ether in it up front, and it holds {}. Send it \
                      {} more.",
@@ -271,6 +277,26 @@ impl<'a, N: Node, S: Store> Wallet<'a, N, S> {
             Sending::Sent(sent) => Ok(Outcome::Sent { call: Submitted { sent, plan, calls }, sweep }),
             Sending::Underfunded { need } if need_note => Err(relay.direct_shortfall(index, gas, need).await?),
             Sending::Underfunded { need } => Err(relay.entry_point_shortfall(index, need).await?),
+        }
+    }
+
+    /// When the vault cannot pay its creation up front and the head can: the head sends the vault what it lacks, with
+    /// the next address's fund if it can spare it. That is the head's one transaction; its balance then moves on to
+    /// the next address (`prior_move`), which still holds enough to pay for the creation's own transaction.
+    async fn fund_creation(&self, index: u64, head_balance: u128, held: u128, need: u128) -> Result<Option<Submitted>> {
+        let relay = &self.relay;
+        let price = relay.chain_price().await?;
+        let lacks = need - held;
+        // The transfer, the move on, and the creation, which costs the next address about what its prefund is.
+        let keep = 2 * 21_000 * price + need;
+        if head_balance < lacks + keep {
+            return Ok(None);
+        }
+        let value = lacks + self.fund.min(head_balance - lacks - keep);
+        let plan = Plan { index, to: self.account, value: Value::Wei(value), data: Vec::new(), gas: 21_000, fee: Fee::Legacy { price }, kind: "fund".into() };
+        match relay.send(plan.clone()).await? {
+            Sending::Sent(sent) => Ok(Some(Submitted { sent, plan, calls: Vec::new() })),
+            Sending::Underfunded { .. } => Ok(None),
         }
     }
 

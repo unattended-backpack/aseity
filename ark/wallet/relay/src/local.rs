@@ -65,7 +65,7 @@ async fn settle<N: Node, S: ark_core::chain::Store>(wallet: &Wallet<'_, N, S>) -
 fn sent_hash(outcome: &Outcome) -> [u8; 32] {
     match outcome {
         Outcome::Sent { call, .. } => call.sent.hash,
-        Outcome::Moving { .. } => panic!("expected the holder's call, not a move"),
+        Outcome::Moving { .. } | Outcome::Funding { .. } => panic!("expected the holder's call, not a move"),
     }
 }
 
@@ -196,5 +196,45 @@ fn a_vault_with_less_than_the_fund() {
         let landed = settle(&wallet).await;
         assert!(landed.landed.iter().any(|(r, receipt)| r.hash == call.sent.hash && receipt.success));
         println!("a head with {short} wei bid {} wei per gas, and landed", call.sent.fee.ceiling());
+    });
+}
+
+#[test]
+#[ignore]
+fn a_vault_created_with_nothing_in_it() {
+    // SAFETY of the URL: a local development chain, never a key.
+    let url = std::env::var("ARK_LOCAL_RPC").unwrap_or("http://127.0.0.1:18545".into());
+    unsafe { std::env::set_var("ETH_RPC_URL", url) };
+    let node = crate::http::from_env().unwrap();
+    block_on(async {
+        let chain = Chain::new(random());
+        let store = MemoryStore::default();
+        let relay = Relay::new(&node, &chain, &store, 100_000_000, 0, Echo::Capture, Replace::Never).await.unwrap();
+        let key = Key::new();
+        let vault: Address = account::account_address(&VERIFIER, &key.public);
+        let wallet = Wallet::new(relay, 1337, vault).unwrap();
+        let to = [0x44; 20];
+        for (who, wei) in [(to, 0), (vault, 0), (chain.address(0), ETHER)] {
+            raw(&node, "anvil_setBalance", &format!(r#"["{}","0x{:x}"]"#, hex(&who), wei)).await;
+        }
+        let pay = vec![Call { target: to, value: 7, data: Vec::new() }];
+
+        // The vault holds nothing: the head funds it first.
+        let Outcome::Funding { transfer } = wallet.send(&key.public, pay.clone(), &|m| key.sign(m)).await.unwrap() else { panic!("expected the head to fund the vault") };
+        settle(&wallet).await;
+        assert!(node.balance(&vault).await.unwrap() >= transfer.sent.value);
+        // The head's balance moves on to the next address (a refresh moves it, or the next send does), and that
+        // address creates the vault and makes the call.
+        let mut outcome = wallet.send(&key.public, pay.clone(), &|m| key.sign(m)).await.unwrap();
+        if let Outcome::Moving { .. } = outcome {
+            settle(&wallet).await;
+            outcome = wallet.send(&key.public, pay, &|m| key.sign(m)).await.unwrap();
+        }
+        let hash = sent_hash(&outcome);
+        let landed = settle(&wallet).await;
+        assert!(landed.landed.iter().any(|(r, receipt)| r.hash == hash && receipt.success));
+        assert!(wallet.status().await.unwrap().deployed);
+        assert_eq!(node.balance(&to).await.unwrap(), 7);
+        println!("a vault with nothing in it was funded by its head ({} wei) and created", transfer.sent.value);
     });
 }

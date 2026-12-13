@@ -223,6 +223,19 @@ export async function lock(): Promise<State> {
   return state()
 }
 
+/** Waits for a transaction of the relay chain to land, for at most three minutes. */
+async function landed(s: Settings, hash: string): Promise<void> {
+  for (let i = 0; i < 90; i++) {
+    const receipt = (await read(s, 'eth_getTransactionReceipt', [hash]).catch(() => null)) as { status?: string } | null
+    if (receipt) {
+      if (receipt.status !== '0x1') throw new Error(`the relay chain's transaction ${hash} failed`)
+      return
+    }
+    await new Promise((done) => setTimeout(done, 2000))
+  }
+  throw new Error(`the relay chain's transaction ${hash} has not landed after three minutes; send again once it does`)
+}
+
 /** Marks what landed, and what it replaced; records a sweep the core sent. */
 async function apply(chainId: number, refreshed: Refreshed, account: string): Promise<void> {
   const entries = await history(chainId)
@@ -386,30 +399,43 @@ export async function send(calls: Call[], origin?: string): Promise<{ state: Sta
     const lines = JSON.parse(ark.describeSend(vault.account, JSON.stringify(calls), st.next)) as Line[]
     await settleFirst(s, vault.account)
     await writeLocal(`intent:${s.chainId}`, { calls, lines, ...(origin ? { origin } : {}), at: Math.floor(Date.now() / 1000) })
-    let text: string
-    try {
-      text = await ark.walletSend(
-        config(s, vault.account),
-        host(s),
-        relayStore(s.chainId),
-        fromHex(open.secrets.relaySeed),
-        fromHex(open.secrets.keys[live]!),
-        JSON.stringify(calls),
-      )
-    } catch (error) {
-      await reconcile(s.chainId, vault.account)
-      throw error
+    // A vault not yet created that cannot pay for its creation is funded by the head first, and the head's balance
+    // then moves on to the next address: each of those is a transaction of the relay chain, waited for here, and the
+    // holder's calls are sent once they have landed, on the holder's one approval.
+    for (let step = 0; ; step++) {
+      let text: string
+      try {
+        text = await ark.walletSend(
+          config(s, vault.account),
+          host(s),
+          relayStore(s.chainId),
+          fromHex(open.secrets.relaySeed),
+          fromHex(open.secrets.keys[live]!),
+          JSON.stringify(calls),
+        )
+      } catch (error) {
+        await reconcile(s.chainId, vault.account)
+        throw error
+      }
+      const outcome = JSON.parse(text) as { outcome: 'sent' | 'moving' | 'funding'; call?: Submitted; sweep: Submitted | null }
+      const entries = await history(s.chainId)
+      if (outcome.sweep) {
+        const lines = outcome.outcome === 'funding'
+          ? [{ text: `Fund the vault from relay address ${String(outcome.sweep.plan.index)}, so that it can pay for its creation`, warning: false }]
+          : sweepLines(outcome.sweep, vault.account)
+        entries.unshift(entry(outcome.sweep, lines))
+      }
+      if (outcome.call) entries.unshift(entry(outcome.call, lines, origin))
+      await saveHistory(s.chainId, entries)
+      if (outcome.outcome === 'sent' || !outcome.sweep) {
+        return { state: await state(), ...(outcome.call ? { hash: outcome.call.sent.hash } : {}) }
+      }
+      if (step === 3) break
+      await landed(s, outcome.sweep.sent.hash)
+      await settleFirst(s, vault.account)
     }
-    const outcome = JSON.parse(text) as { outcome: 'sent' | 'moving'; call?: Submitted; sweep: Submitted | null }
-    const entries = await history(s.chainId)
-    if (outcome.sweep) entries.unshift(entry(outcome.sweep, sweepLines(outcome.sweep, vault.account)))
-    if (outcome.call) entries.unshift(entry(outcome.call, lines, origin))
-    await saveHistory(s.chainId, entries)
-    const notice =
-      outcome.outcome === 'moving'
-        ? 'The relay chain\'s head was never funded: the address before it is moving its balance there first. Nothing of yours was sent; send again once that lands.'
-        : undefined
-    return { state: await state(), ...(outcome.call ? { hash: outcome.call.sent.hash } : {}), ...(notice ? { notice } : {}) }
+    const notice = 'The relay chain is still moving its balance to where it can send from. Nothing of yours was sent; send again once that lands.'
+    return { state: await state(), notice }
   })
 }
 
