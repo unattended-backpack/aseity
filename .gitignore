@@ -26,6 +26,7 @@
 /artifacts/sepolia/
 /artifacts/static-*/
 /artifacts/operator/
+/artifacts/verify/
 
 # Pages built from site/ for a preview, a static host or IPFS.
 /artifacts/site-*/
