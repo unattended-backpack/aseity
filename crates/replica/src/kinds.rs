@@ -94,6 +94,18 @@ pub trait Follow: Send {
     fn query(&self, _what: &str, _argument: &Value) -> Value {
         Value::Null
     }
+    /// The fact program whose facts are routed to the machine (`Accepts`): a kind that reads facts keeps it.
+    fn accept(&mut self, _program: &Word) {}
+}
+
+/// Whether a message is a fact entry: only a kind that reads facts consumes one.
+fn is_fact(taken: &Taken) -> bool {
+    matches!(taken.entry, aseity::Entry::Fact { .. })
+}
+
+/// A machine that reads no facts refuses a fact entry: no leaf of its kind takes one.
+fn no_fact(taken: &Taken) -> Option<Pushed> {
+    is_fact(taken).then(|| Pushed::Refused(format!("message {} is a fact entry, which this kind does not read", taken.id())))
 }
 
 fn merge(out: &mut Value, more: &Value) {
@@ -166,6 +178,9 @@ fn program(taken: &Taken) -> Option<Message> {
 
 impl Follow for BrainfuckMachine {
     fn push(&mut self, taken: &Taken) -> Pushed {
+        if let Some(refused) = no_fact(taken) {
+            return refused;
+        }
         let (message, alarm) = match program(taken) {
             Some(message) => (message, None),
             None => (
@@ -212,7 +227,7 @@ impl Follow for BrainfuckMachine {
 
     /// A reveal is consumed only while the escrow holds an entry under its commitment.
     fn consumes(&self, taken: &Taken) -> bool {
-        taken.source != Source::Reveal || escrow_holds(self.standard(), taken)
+        !is_fact(taken) && (taken.source != Source::Reveal || escrow_holds(self.standard(), taken))
     }
 
     fn app(&self) -> Word {
@@ -337,6 +352,9 @@ fn why(why: Why) -> &'static str {
 
 impl Follow for CoinsMachine {
     fn push(&mut self, taken: &Taken) -> Pushed {
+        if let Some(refused) = no_fact(taken) {
+            return refused;
+        }
         let (ledger, domain) = (&mut self.ledger, &self.domain);
         let mut alarm = None;
         let mut brought = None;
@@ -430,7 +448,7 @@ impl Follow for CoinsMachine {
     /// A reveal is consumed only of its own commitment, which anyone checks (a coins machine hides nothing), and
     /// only while the escrow holds an entry under it.
     fn consumes(&self, taken: &Taken) -> bool {
-        taken.source != Source::Reveal
+        !is_fact(taken) && taken.source != Source::Reveal
             || (aseity::reveal_of(&taken.second).is_some_and(|(c, _)| c == coins::hollow_commitment(&taken.first))
                 && escrow_holds(&self.ledger.standard, taken))
     }
@@ -492,7 +510,7 @@ impl Kind for Shielded {
         self.genesis
     }
     fn start(&self, domain: &Word) -> Box<dyn Follow> {
-        Box::new(ShieldedMachine { ledger: shielded::Ledger::default(), domain: *domain, transactions: 0 })
+        Box::new(ShieldedMachine { ledger: shielded::Ledger::default(), domain: *domain, transactions: 0, facts: [0; 32] })
     }
     /// A transaction's second stream is its proof, which no reader of the chain holds: only its length is shown.
     fn message(&self, taken: &Taken, _detail: &Value) -> Value {
@@ -504,6 +522,8 @@ struct ShieldedMachine {
     ledger: shielded::Ledger,
     domain: Word,
     transactions: u64,
+    /// The payment fact program routed to it, if any: a fact entry of another program's word applies nothing.
+    facts: Word,
 }
 
 impl Follow for ShieldedMachine {
@@ -512,7 +532,17 @@ impl Follow for ShieldedMachine {
     /// run read from the chain never holds one, and a projection does not take one in.
     fn push(&mut self, taken: &Taken) -> Pushed {
         let ledger = &mut self.ledger;
-        let (published, outcome) = if taken.source == Source::Reveal {
+        let mut unapplied = None;
+        let (published, outcome) = if let aseity::Entry::Fact { word } = taken.entry {
+            // A fact entry is consumed whatever it holds: the payment applies, or the leaf proves why not.
+            match ledger.apply_fact(&self.domain, &self.facts, &taken.first, &word) {
+                Ok(published) => (Some(published), None),
+                Err(why) => {
+                    unapplied = Some(format!("{why:?}"));
+                    (None, None)
+                }
+            }
+        } else if taken.source == Source::Reveal {
             match (aseity::reveal_of(&taken.second), shielded::Published::from_message(&taken.first)) {
                 (Some((c, index)), Some(p)) if ledger.open(&c, index, &p, &mut aseity::Hints::default()).is_ok() => (Some(p), None),
                 _ => return Pushed::Refused(format!("message {} reveals a transaction no leaf consumes", taken.id())),
@@ -545,6 +575,7 @@ impl Follow for ShieldedMachine {
             shielded::Taken::Refunded { exit } => json!({ "did": "refunded", "exit": exit }),
             shielded::Taken::Passed => json!({ "did": "nothing" }),
         });
+        let did = did.or_else(|| unapplied.map(|why| json!({ "did": "unapplied", "why": why })));
         let after = ledger.config();
         Pushed::Took(Took {
             steps: 1,
@@ -554,7 +585,8 @@ impl Follow for ShieldedMachine {
                 "first": clip(&taken.first), "first_len": taken.first.len(), "second_len": taken.second.len(),
                 "transaction": transaction, "outcome": did, "after": hex(&after),
                 // A commitment's or a cancel's: what a wallet replays the escrow from.
-                "escrow_streams": shielded::Escrowed::of(&taken.first, &taken.second).filter(|_| matches!(taken.source, Source::Queued(_))).map(|e| json!({
+                "fact": is_fact(taken),
+                "escrow_streams": shielded::Escrowed::of(&taken.first, &taken.second).filter(|_| matches!(taken.entry, aseity::Entry::Queued { .. })).map(|e| json!({
                     "second_digest": hex(&e.second),
                     "second": (e.stream.len() == 32).then(|| hex(&e.stream)),
                 })),
@@ -584,6 +616,10 @@ impl Follow for ShieldedMachine {
 
     fn shielded(&self) -> Option<&shielded::Ledger> {
         Some(&self.ledger)
+    }
+
+    fn accept(&mut self, program: &Word) {
+        self.facts = *program;
     }
 
     fn app(&self) -> Word {

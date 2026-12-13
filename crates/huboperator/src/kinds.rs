@@ -214,7 +214,9 @@ struct ShieldedProver {
 /// (the proof that settled it answered for it); anything else deposits the wei it brings, pays it back, or moves
 /// only the inbox.
 fn take_shielded(ledger: &mut shielded::Ledger, domain: &Word, posting: &Posting) {
-    if let aseity::Entry::Reveal { c, index } = posting.entry {
+    if let aseity::Entry::Fact { word } = posting.entry {
+        let _ = ledger.apply_fact(domain, &shieldedapp::fact_program().id(), &posting.first, &word);
+    } else if let aseity::Entry::Reveal { c, index } = posting.entry {
         if let Some(published) = shielded::Published::from_message(&posting.first) {
             let _ = ledger.open(&c, index, &published, &mut aseity::Hints::default());
         }
@@ -234,6 +236,7 @@ fn shielded_message(domain: &Word, posting: &Posting) -> Result<(shieldedapp::Me
         let (first, second) = (posting.first.clone(), posting.second.clone());
         let message = match posting.entry {
             aseity::Entry::Queued { origin, value } => shieldedapp::Message::Queued { first, second, origin, value },
+            aseity::Entry::Fact { word } => shieldedapp::Message::Fact { first, word },
             _ => shieldedapp::Message::Whole { first, second },
         };
         return Ok((message, None));

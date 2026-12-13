@@ -168,6 +168,10 @@ pub enum Entry {
     /// A private run's public stream, opening the commitment `c` and claiming the escrow's entry `index`, which
     /// holds it: carried with its first stream, and `c` and the index as its second ([`reveal_stream`]).
     Reveal { c: Word, index: u64 },
+    /// A fact entry (`docs/contention.md`), routed to the queue or staged: its first stream, and the word of the fact
+    /// it carries. The guest takes it as a whole entry whose first digest is `H(first, word)` and whose second is
+    /// the tag [`FACTED`]; only a kind that reads facts consumes one.
+    Fact { word: Word },
 }
 
 impl Entry {
@@ -178,6 +182,7 @@ impl Entry {
             Entry::Whole => 1,
             Entry::Witnessed => 2,
             Entry::Reveal { .. } => 3,
+            Entry::Fact { .. } => 1,
         }
     }
 
@@ -189,6 +194,7 @@ impl Entry {
             Entry::Whole => h(first, second),
             Entry::Witnessed => h(first, &WITNESSED),
             Entry::Reveal { c, index } => h(first, &h(&h(c, &REVEALED), &index_word(*index))),
+            Entry::Fact { word } => fact_commitment(first, word),
         }
     }
 }

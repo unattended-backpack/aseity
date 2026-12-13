@@ -70,6 +70,7 @@ fn the_session_is_rebuilt_from_its_logs() {
                         let (c, index) = aseity::reveal_of(&entry.second).unwrap();
                         aseity::Entry::Reveal { c, index }.commitment(&aseity::flat(&entry.first), &aseity::ZERO)
                     }
+                    Kind::Fact => aseity::fact_commitment(&aseity::flat(&entry.first), &entry.second.as_slice().try_into().unwrap()),
                 };
                 reached = reached.after(entry.kind, &commitment);
             }

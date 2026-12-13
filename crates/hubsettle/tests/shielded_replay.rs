@@ -51,6 +51,11 @@ fn the_shielded_state_is_rebuilt_from_the_chain_alone() {
                     Kind::Whole => {
                         ledger.take(&domain, aseity::Entry::Whole, &entry.first, &entry.second);
                     }
+                    // A staged fact entry: the payment its fact states applies, or the leaf proved why not.
+                    Kind::Fact => {
+                        let word = entry.second.as_slice().try_into().expect("a fact's word");
+                        let _ = ledger.apply_fact(&domain, &shieldedapp::fact_program().id(), &entry.first, &word);
+                    }
                     // A witnessed message is what a transaction publishes; its proof stays off chain, and the
                     // settled root answers for it.
                     Kind::Witnessed => {

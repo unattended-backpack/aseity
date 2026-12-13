@@ -691,7 +691,7 @@ impl Ledger {
 
     /// Consume a fact entry: apply the payment it carries if it applies, and otherwise change nothing but the inbox.
     /// Every fact entry is consumed, whatever it holds: a routed one waits in the queue, which no run passes over.
-    pub fn apply_fact(&mut self, domain: &Word, program: &Word, first: &[u8], word: &Word) -> Result<(), Unapplied> {
+    pub fn apply_fact(&mut self, domain: &Word, program: &Word, first: &[u8], word: &Word) -> Result<Published, Unapplied> {
         self.apply_fact_hinted(domain, program, first, word, &mut Hints::default())
     }
 
@@ -703,14 +703,14 @@ impl Ledger {
         first: &[u8],
         word: &Word,
         hints: &mut Hints,
-    ) -> Result<(), Unapplied> {
+    ) -> Result<Published, Unapplied> {
         let outcome = self.fact_outcome(domain, program, first, word);
         let x = aseity::h(&coins::flat(first), word);
         self.standard.take(&Entry::Whole, &x, &aseity::FACTED, hints);
         match outcome {
             Ok(published) => {
                 self.publish(&published, hints);
-                Ok(())
+                Ok(published)
             }
             Err(Unapplied::Exit) => {
                 let published = read_fact_entry(first).unwrap().0;

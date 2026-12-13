@@ -29,6 +29,10 @@ pub const POSTED: &str = "Posted(uint256,uint256,bytes32,address,uint256,bytes,b
 pub const SETTLED: &str = "Settled(uint256,bytes32,bytes32,bytes32,uint256,bool)";
 pub const PINNED: &str = "Pinned(uint256,bytes32)";
 pub const STATED: &str = "Stated(bytes32,bytes32,bytes32,uint256)";
+/// `Hub.create` with a fact program: the machine's queue takes facts of that program routed to it.
+pub const ACCEPTS: &str = "Accepts(uint256,bytes32)";
+/// `Hub.route`: a fact, stated, routed to a machine's queue as a fact entry (`docs/contention.md`).
+pub const ROUTED: &str = "Routed(uint256,uint256,bytes32,bytes32,bytes32,bytes)";
 /// `Hub.pin(machine)`: anyone pins a machine's configuration, so its exits can be withdrawn under it.
 pub const PIN: &str = "pin(uint256)";
 /// `MachineVault.withdraw(envelope, index, to, value, path, payee)`.
@@ -170,6 +174,8 @@ pub enum Source {
     Witnessed,
     /// A private run's public stream, opening the commitment the queued message before it holds.
     Reveal,
+    /// A fact entry staged in a run: its first stream, and the fact's word as its second.
+    Fact,
 }
 
 impl Source {
@@ -179,6 +185,7 @@ impl Source {
             Source::Whole => run::Kind::Whole,
             Source::Witnessed => run::Kind::Witnessed,
             Source::Reveal => run::Kind::Reveal,
+            Source::Fact => run::Kind::Fact,
         }
     }
 
@@ -228,6 +235,13 @@ impl Taken {
         Self { source: Source::Reveal, entry, first: first.to_vec(), second, commitment, at: At::default(), from: None }
     }
 
+    /// A fact entry staged in a run: its first stream `first`, and the word of the fact it carries.
+    pub fn fact(first: &[u8], word: &Word) -> Self {
+        let entry = Entry::Fact { word: *word };
+        let commitment = entry.commitment(&aseity::flat(first), &aseity::ZERO);
+        Self { source: Source::Fact, entry, first: first.to_vec(), second: word.to_vec(), commitment, at: At::default(), from: None }
+    }
+
     /// The same, brought proven from configuration `from`.
     pub fn proven_from(mut self, from: Word) -> Self {
         self.from = Some(from);
@@ -259,12 +273,35 @@ pub struct Queued {
     pub value: Word,
     pub first: Vec<u8>,
     pub second: Vec<u8>,
+    /// For a fact routed to the queue (`Routed`), the word of the fact: its second stream is the word too.
+    pub fact: Option<Word>,
 }
 
 impl Queued {
     /// How the inbox takes it.
     pub fn entry(&self) -> Entry {
-        Entry::Queued { origin: self.origin, value: self.value }
+        match self.fact {
+            Some(word) => Entry::Fact { word },
+            None => Entry::Queued { origin: self.origin, value: self.value },
+        }
+    }
+
+    /// The message of the run it is.
+    pub fn taken(&self) -> Taken {
+        Taken {
+            source: Source::Queued(self.index),
+            entry: self.entry(),
+            first: self.first.clone(),
+            second: self.second.clone(),
+            commitment: self.commitment,
+            at: self.at.clone(),
+            from: None,
+        }
+    }
+
+    /// Whether it is a fact routed to the queue, which a run takes before any batched entry.
+    pub fn routed(&self) -> bool {
+        self.fact.is_some()
     }
 }
 
@@ -461,6 +498,8 @@ pub struct Followed {
     pub alarm: Option<String>,
     /// The runs staged and not yet consumed or passed, by where each starts, and where each call starts and ends.
     pieces: HashMap<(run::Point, run::Point, run::Point), Piece>,
+    /// The fact program whose facts may be routed to its queue (`Accepts`), if any.
+    pub facts: Option<Word>,
 }
 
 impl Followed {
@@ -559,6 +598,7 @@ impl Followed {
                     Source::Whole => run::Entry::whole(&taken.first, &taken.second),
                     Source::Witnessed => run::Entry::witnessed(&taken.first),
                     Source::Reveal => run::Entry { kind: run::Kind::Reveal, first: taken.first.clone(), second: taken.second.clone() },
+                    Source::Fact => run::Entry { kind: run::Kind::Fact, first: taken.first.clone(), second: taken.second.clone() },
                 };
                 (entry, taken.commitment)
             })
@@ -597,7 +637,10 @@ impl Followed {
     /// Run the machine again from its genesis over `run`.
     fn rebuild(&mut self, run: Vec<Taken>) {
         let Some(kind) = self.of.clone() else { return };
-        let follow = kind.start(&self.domain);
+        let mut follow = kind.start(&self.domain);
+        if let Some(program) = self.facts {
+            follow.accept(&program);
+        }
         self.stands = HashMap::from([(follow.configuration(), 0)]);
         self.genesis_envelope = Some(Envelope::of(&follow.app(), follow.standard()));
         self.follow = Some(follow);
@@ -721,7 +764,7 @@ pub struct Replica {
     pub strays: u64,
     /// Every set of facts the hub stated, by its root: each fact's program and word, in the set's order.
     pub facts: std::collections::BTreeMap<Word, Vec<Option<(Word, Word)>>>,
-    topics: [Word; 7],
+    topics: [Word; 9],
 }
 
 /// `Hub.factWord(program, fact)`: a leaf of a set of facts.
@@ -802,7 +845,17 @@ pub fn wei(word: &Word) -> String {
 impl Replica {
     pub fn new(settings: Settings) -> Self {
         Self {
-            topics: [topic(CREATED), topic(POSTED), topic(SETTLED), topic(run::STAGED), topic(run::SKIPPED), topic(PINNED), topic(STATED)],
+            topics: [
+                topic(CREATED),
+                topic(POSTED),
+                topic(SETTLED),
+                topic(run::STAGED),
+                topic(run::SKIPPED),
+                topic(PINNED),
+                topic(STATED),
+                topic(ACCEPTS),
+                topic(ROUTED),
+            ],
             settings,
             machines: Vec::new(),
             timeline: Vec::new(),
@@ -815,8 +868,8 @@ impl Replica {
     }
 
     /// The topics a filter for the hub's logs names, in the order `Created`, `Posted`, `Settled`, `Staged`,
-    /// `Skipped`.
-    pub fn topics(&self) -> [Word; 7] {
+    /// `Skipped`, `Pinned`, `Stated`, `Accepts`, `Routed`.
+    pub fn topics(&self) -> [Word; 9] {
         self.topics
     }
 
@@ -867,6 +920,8 @@ impl Replica {
             Some(first) if *first == self.topics[4] => self.skip(topics, data, at),
             Some(first) if *first == self.topics[5] => self.pinned(topics, data, at),
             Some(first) if *first == self.topics[6] => self.stated(topics, data),
+            Some(first) if *first == self.topics[7] => self.accepts(topics),
+            Some(first) if *first == self.topics[8] => self.routed(topics, data, at),
             _ => None,
         };
         if taken.is_none() {
@@ -918,6 +973,7 @@ impl Replica {
             position,
             alarm: None,
             pieces: HashMap::new(),
+            facts: None,
         };
         followed.rebuild(Vec::new());
         self.machines.push(followed);
@@ -943,8 +999,67 @@ impl Replica {
         if entry.commitment(&aseity::flat(&first), &aseity::flat(&second)) != commitment {
             followed.alarm = Some(format!("message {index} commits otherwise than the hub logged"));
         }
-        followed.queue.push(Queued { index, at: at.clone(), commitment, origin, value, first: first.clone(), second: second.clone() });
+        followed.queue.push(Queued { index, at: at.clone(), commitment, origin, value, first: first.clone(), second: second.clone(), fact: None });
         followed.push(Taken { source: Source::Queued(index), entry, first, second, commitment, at, from: None });
+        self.timeline.push((machine, index));
+        Some(())
+    }
+
+    fn accepts(&mut self, topics: &[Word]) -> Option<()> {
+        let machine = number(topics.get(1)?)?;
+        let program = *topics.get(2)?;
+        let followed = self.machines.get_mut(usize::try_from(machine).ok()?)?;
+        followed.facts = Some(program);
+        if let Some(follow) = &mut followed.follow {
+            follow.accept(&program);
+        }
+        Some(())
+    }
+
+    /// A fact routed to a machine's queue. It takes a place in the queue's order as a posted message does, and a run
+    /// takes it before any batched entry (`Hub.sol`'s rule F): the projection puts it before the first message of
+    /// its unsettled tail that was not queued, and runs again from there.
+    fn routed(&mut self, topics: &[Word], data: &[u8], at: At) -> Option<()> {
+        let machine = number(topics.get(1)?)?;
+        let index = number(data.get(..32)?)?;
+        let commitment: Word = data.get(32..64)?.try_into().ok()?;
+        let program: Word = data.get(64..96)?.try_into().ok()?;
+        let fact: Word = data.get(96..128)?.try_into().ok()?;
+        let first = bytes_at(data, 128)?;
+        let followed = self.machines.get_mut(usize::try_from(machine).ok()?)?;
+        if index != followed.posted {
+            followed.alarm = Some(format!("message {index} was logged where message {} belongs", followed.posted));
+        }
+        followed.posted += 1;
+        if followed.follow.is_none() {
+            return Some(());
+        }
+        let word = fact_word(&program, &fact);
+        if aseity::fact_commitment(&aseity::flat(&first), &word) != commitment {
+            followed.alarm = Some(format!("fact {index} commits otherwise than the hub logged"));
+        }
+        let queued = Queued {
+            index,
+            at,
+            commitment,
+            origin: [0; 32],
+            value: [0; 32],
+            first,
+            second: word.to_vec(),
+            fact: Some(word),
+        };
+        let taken = queued.taken();
+        followed.queue.push(queued);
+        let run: Vec<Taken> = followed.run().into_iter().cloned().collect();
+        let start = followed.settled_count.min(run.len());
+        match run[start..].iter().position(|t| t.source.queued().is_none()) {
+            None => followed.push(taken),
+            Some(k) => {
+                let mut whole = run;
+                whole.insert(start + k, taken);
+                followed.rebuild(whole);
+            }
+        }
         self.timeline.push((machine, index));
         Some(())
     }
@@ -1087,7 +1202,20 @@ impl Replica {
         }
         let mut consumed = Vec::new();
         let mut next_queued = from.queue;
-        for piece in chunks.iter().rev() {
+        // A run of queued messages alone may settle unstaged: the hub walked the queue to it. So does the replica.
+        if !found && !batched && queue >= from.queue {
+            let walked: Option<Vec<Taken>> =
+                (from.queue..queue).map(|k| followed.queue.get(usize::try_from(k).ok()?).map(Queued::taken)).collect();
+            if let Some(walked) = walked {
+                let accumulator = walked.iter().fold(from.accumulator, |acc, t| aseity::h(&acc, &t.commitment));
+                if accumulator == inbox {
+                    found = true;
+                    consumed = walked;
+                    next_queued = queue;
+                }
+            }
+        }
+        for piece in if consumed.is_empty() { chunks.iter().rev().collect::<Vec<_>>() } else { Vec::new() } {
             for entry in &piece.entries {
                 let taken = match entry.kind {
                     run::Kind::Queued => {
@@ -1096,15 +1224,16 @@ impl Replica {
                             break;
                         };
                         next_queued += 1;
-                        Taken {
-                            source: Source::Queued(queued.index),
-                            entry: queued.entry(),
-                            first: queued.first.clone(),
-                            second: queued.second.clone(),
-                            commitment: queued.commitment,
-                            at: queued.at.clone(),
-                            from: None,
-                        }
+                        queued.taken()
+                    }
+                    run::Kind::Fact => {
+                        let Ok(word) = Word::try_from(entry.second.as_slice()) else {
+                            found = false;
+                            break;
+                        };
+                        let mut taken = Taken::fact(&entry.first, &word);
+                        taken.at = piece.logged.clone();
+                        taken
                     }
                     run::Kind::Reveal => {
                         let Some((c, index)) = aseity::reveal_of(&entry.second) else {
@@ -1159,15 +1288,7 @@ impl Replica {
                     whole.iter().chain(rest.iter()).filter_map(|t| t.source.queued()).collect();
                 for queued in &followed.queue {
                     if queued.index >= queue && have.insert(queued.index) {
-                        rest.push(Taken {
-                            source: Source::Queued(queued.index),
-                            entry: queued.entry(),
-                            first: queued.first.clone(),
-                            second: queued.second.clone(),
-                            commitment: queued.commitment,
-                            at: queued.at.clone(),
-                            from: None,
-                        });
+                        rest.push(queued.taken());
                     }
                 }
                 rest.sort_by_key(|t| t.source.queued().map_or(1, |_| 0));
