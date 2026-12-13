@@ -4,8 +4,8 @@
 //
 // Alice deposits and a settlement lands it. She pays Bob as a fact (`shieldedwallet send-fact`), handed to A alone:
 // A checks the proof, proves the fact node once and pools it with its route, B takes it from the facts topic, and
-// both project it into the machine's run. Both are asked for a root at once, and both route and fold the payment.
-// B's lands first; A's lands after it: its fold step skips, and its facts and route land all the same. The machine
+// both project it into the machine's run. A is asked for a root; Bob deposits; B is asked, and its root folds the
+// payment and the deposit. B's lands first; A's lands after it: its fold step skips, and its facts and route land all the same. The machine
 // stands where B left it, with A's copy of the payment in its queue. C, which never saw the payment's proof or node,
 // folds that copy from the chain alone, as a payment refused for its spent nullifiers. At the end every operator,
 // both wallets and the hub agree.
@@ -126,7 +126,10 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   check(await until(async () => (await tip(A)).notes === 2 && (await tip(B)).notes === 2 && (await tip(C)).notes === 2, 60), "Alice's deposit is in every operator's run");
   const first = await ask("the deposit, settled by A", A);
   await send("the deposit, settled by A", first);
-  check(await until(async () => (await held(m)) === (await tip(A)).configuration && (await tip(C)).configuration === (await held(m)), 60), "the hub holds the deposit, and every operator sees it");
+  // A run's tip matches the hub before an operator reads the settlement: wait on what each has settled.
+  const settledAt = async (base) => (await state(base)).hub.machines[m].settled.configuration;
+  const seen = async () => { const now = await held(m); for (const b of [A, B, C]) if ((await settledAt(b)) !== now) return false; return true; };
+  check(await until(seen, 60), "the hub holds the deposit, and every operator has read the settlement");
 
   // Alice pays Bob as a fact, handed to A alone. B takes it from the facts topic.
   const paid = wallet("alice", A, "send-fact", "alice", bobAddress, "30");
@@ -136,11 +139,18 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   check((await tip(C)).transactions === 0, "C, told of no one, knows nothing of it");
   check(spendable(wallet("bob", B, "balance", "bob").out) === 30, "Bob finds his 30 in B's run before anything lands");
 
-  // Both asked at once; B's lands first, A's after.
-  const [fromA, fromB] = await Promise.all([ask("A's root", A), ask("B's root", B)]);
+  // A asks first. Bob then deposits, so B's root folds the payment and the deposit: two roots of one payment that
+  // differ. (Two operators asked of the same run build the same root, byte for byte: the second to send it finds its
+  // verification already open, and has nothing to land.)
+  const fromA = await ask("A's root", A);
+  const notesBefore = (await tip(B)).notes;
+  const bobMade = wallet("bob", B, "deposit", "bob", "5");
+  await sendTx({ to: (await state(B)).hub.machines[m].creator, data: (/^(0x[0-9a-f]+)$/m.exec(bobMade.out) || [])[1], value: "0x5" });
+  check(await until(async () => (await tip(B)).notes > notesBefore, 60), "Bob deposits 5 after A has asked, and B's run takes it");
+  const fromB = await ask("B's root", B);
   await send("B's root, first", fromB);
   const afterB = await held(m);
-  check(await until(async () => (await tip(B)).configuration === afterB, 60), "B's root routes and folds the payment in one landing");
+  check(await until(async () => (await settledAt(B)) === afterB, 60), "B's root routes and folds the payment in one landing");
   const receipts = await send("A's root, second", fromA);
   const skipped = await sha3("Skipped(uint256,bytes32,uint256)");
   check(receipts.some((r) => r.logs.some((l) => l.topics[0] === skipped)), "A's fold step skips: the machine has moved");
@@ -152,10 +162,18 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   // C folds what is left in the queue from the chain alone.
   const left = routes.length - 1;
   if (left > 0) {
-    check(await until(async () => (await state(C)).hub.machines[m].unsettled > 0 || (await tip(C)).position > 0, 60), "C sees A's copy waiting in the queue, read from the chain");
+    const waiting = async () => { const x = (await state(C)).hub.machines[m]; return x.posted > x.settled.queue; };
+    const sees = await until(waiting, 60);
+    check(sees, "C sees A's copy waiting in the queue, read from the chain");
+    if (!sees) {
+      const x = (await state(C)).hub.machines[m];
+      console.log(JSON.stringify({ posted: x.posted, taken: x.taken, unsettled: x.unsettled, settled: x.settled, tip: x.tip }));
+      console.log(JSON.stringify(routes.map((l) => ({ block: l.blockNumber, topics: l.topics.slice(1) }))));
+      console.log(JSON.stringify((await state(C)).hub.timeline.map((e) => ({ id: e.id, source: e.source, queued: e.queued, fact: e.fact, settled: e.settled }))));
+    }
     const fromC = await ask("C's fold", C);
     await send("C's fold, from the chain alone", fromC);
-    check(await until(async () => (await tip(C)).configuration === (await held(m)), 60), "C's fold lands: the copy is a payment refused for its spent nullifiers");
+    check(await until(async () => (await settledAt(C)) === (await held(m)), 60), "C's fold lands: the copy is a payment refused for its spent nullifiers");
   } else {
     console.log("    A's plan dropped its route: the chain held B's first, and nothing is left to fold");
   }
@@ -163,10 +181,10 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   // Everyone agrees.
   const now = await held(m);
   for (const [name, base] of [["A", A], ["B", B], ["C", C]]) {
-    check(await until(async () => (await tip(base)).configuration === now, 60), `${name}'s run ends where the hub stands`);
+    check(await until(async () => (await settledAt(base)) === now && (await tip(base)).configuration === now, 60), `${name}'s run ends where the hub stands`);
   }
   check(spendable(wallet("alice", A, "balance", "alice").out) === 70, "Alice holds 70");
-  check(spendable(wallet("bob", C, "balance", "bob").out) === 30, "Bob holds 30, read from C, which never saw his payment's proof");
+  check(spendable(wallet("bob", C, "balance", "bob").out) === 35, "Bob holds 35, read from C, which never saw his payment's proof");
 
   console.log(failed ? `${failed} checks failed` : "all checks passed");
   process.exit(failed ? 1 : 0);

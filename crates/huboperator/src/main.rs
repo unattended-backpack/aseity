@@ -391,6 +391,11 @@ fn sync(shared: &Shared, rpc: &Rpc) -> Result<(), String> {
                 let _ = std::fs::remove_file(facts::path(shared, word));
             }
         }
+        // A posted message can take the queue slot a pooled payment's route was projected into, which drops the
+        // projection: project it again, behind what is queued now, rather than wait for the next root.
+        if !logs.is_empty() && state.facts.iter().any(|f| f.route.is_some()) {
+            project_routes(shared, &mut state);
+        }
         // A settlement moved these machines: what their runs carried past it, never posted, goes back to the pool,
         // to be ordered again from where each now stands, as every other operator orders it.
         // A settlement that consumed what this run held there leaves its tail in place: that order was fixed when

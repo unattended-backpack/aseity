@@ -21,6 +21,14 @@ const path = require("path");
 const fs = require("fs");
 const W = require(path.join(__dirname, "../target/wasm-node/replica.js"));
 const [phase, statePath, ...bases] = process.argv.slice(2);
+// A machine's move in a root: a run cut at a checkpoint is two steps, the second from where the first ends.
+// Each machine's first and last step of a root (one each unless its run was cut at a checkpoint).
+const firstSteps = (root) => root.steps.filter((s, k) => !root.steps.slice(0, k).some((t) => t.machine === s.machine));
+const lastSteps = (root) => root.steps.filter((s, k) => !root.steps.slice(k + 1).some((t) => t.machine === s.machine));
+const spanOf = (root, machine) => {
+  const steps = root.steps.filter((s) => s.machine === machine);
+  return steps.length ? { ...steps.at(-1), before: steps[0].before } : undefined;
+};
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failed = 0;
 const check = (ok, what) => { console.log(`${ok ? "ok  " : "FAIL"} ${what}`); if (!ok) failed += 1; };
@@ -203,7 +211,7 @@ class Operator {
     // own when it next seals. Each operator holds the two, in its pool or its run, and nothing else.
     const first = await rootC;
     for (const tx of first.transactions) await sendTx(tx);
-    const stepC = first.steps.find((s) => s.machine === cs);
+    const stepC = spanOf(first, cs);
     check(stepC && !stepC.batched && (await held(cs)) === stepC.after, "C's root, the queued mint alone, lands first");
     await Promise.all(ops.map((op) => until(`${op.name} to hold the two, and nothing else`, async () => {
       const s = await op.state();
@@ -214,7 +222,7 @@ class Operator {
     // A and C are asked at once: A's two stayed in its run, C's never left its pool. One root still.
     const [again, root] = await Promise.all([A.settle(), C.settle()]);
     check(again.id === root.id, `A and C, asked at once after the race, prove the same root: ${root.id}`);
-    const step = root.steps.find((s) => s.machine === cs);
+    const step = spanOf(root, cs);
     check(step && step.batched && root.transactions.some((t) => t.data.startsWith("0x85fd63cd")), "it stages a run carrying the two messages no one posted");
     for (const tx of root.transactions) await sendTx(tx);
     check((await held(cs)) === step.after, "the hub holds what it proved");
@@ -243,9 +251,9 @@ class Operator {
     const rootA3 = A.settle();
     await until("A to take the message into its run", async () => (await A.state()).hub.pool.length === 0, 30);
     await sendTx(rootC3.transactions[rootC3.transactions.length - 1]);
-    const stepC3 = rootC3.steps.find((st) => st.machine === cs);
+    const stepC3 = spanOf(rootC3, cs);
     const rest = await rootA3;
-    const stepA3 = rest.steps.find((st) => st.machine === cs);
+    const stepA3 = spanOf(rest, cs);
     check(stepA3 && stepA3.before === stepC3.after,
       `a settlement that lands while A is proving leaves A's run and landing in place: A's root starts where C's ended`);
     for (const tx of rest.transactions) await sendTx(tx);
@@ -314,7 +322,7 @@ class Operator {
     check(root.steps.some((s) => s.machine === saved.cs && s.batched) && root.steps.some((s) => s.machine === saved.bf && s.batched),
       "D's root carries the repost and the program beside the two posted");
     for (const tx of root.transactions) await sendTx(tx);
-    for (const s of root.steps) check((await held(s.machine)) === s.after, `machine ${s.machine}: the hub holds what D's root proved`);
+    for (const s of lastSteps(root)) check((await held(s.machine)) === s.after, `machine ${s.machine}: the hub holds what D's root proved`);
     await settledAll("D's settlement");
     check(true, "A, B, C and D each show everything settled, their pools empty, no alarm");
     const r = await reader();
@@ -357,7 +365,7 @@ class Operator {
     check(/2 messages a previous run kept are back in the pool/.test(fs.readFileSync(process.env.E_LOG, "utf8")), "E's log says the pool was taken back");
     // E settles its side's work as far as a root, and keeps the span it joined. It is not landed.
     const rootE = await E.settle();
-    check(rootE.steps.length === 1 && rootE.steps[0].machine === bf, `E's root covers its side's machine alone: ${rootE.id}`);
+    check(rootE.steps.length >= 1 && rootE.steps.every((st) => st.machine === bf), `E's root covers its side's machine alone: ${rootE.id}`);
     check((await E.state()).hub.pool.length === 0, "E's two programs are in its run, not its pool");
     // SPOIL_SPAN: E's span is spoiled in its files, for A to refuse once the networks are joined.
     if (process.env.SPOIL_SPAN) {
@@ -413,7 +421,7 @@ class Operator {
       check(netA.spans >= 1 && netE.spans_served >= 1, `the status counts it: A has taken ${netA.spans} spans from peers, E has served ${netE.spans_served}`);
     }
     for (const tx of root.transactions) await sendTx(tx);
-    for (const s of root.steps) check((await held(s.machine)) === s.after, `machine ${s.machine}: the hub holds what A's root proved`);
+    for (const s of lastSteps(root)) check((await held(s.machine)) === s.after, `machine ${s.machine}: the hub holds what A's root proved`);
     await settledAll("A's root over both sides");
     check(true, "all six operators show everything settled, their pools empty, no alarm: one landing settled both sides");
     const r = await reader();
@@ -482,7 +490,7 @@ class Operator {
     const B = ops[1];
     const root = await B.settle();
     for (const tx of root.transactions) await sendTx(tx);
-    for (const s of root.steps) check((await held(s.machine)) === s.after, `machine ${s.machine}: the hub holds what B's root proved`);
+    for (const s of lastSteps(root)) check((await held(s.machine)) === s.after, `machine ${s.machine}: the hub holds what B's root proved`);
     check(root.steps.some((s) => s.machine === bf) && root.steps.some((s) => s.machine === cs), "B's root settles both reveals");
     await settledAll("B's root over both reveals", 180);
     check(true, "every operator shows both reveals settled, their pools empty, no alarm");

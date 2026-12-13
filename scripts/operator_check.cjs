@@ -18,6 +18,14 @@ const W = require(path.join(__dirname, "../target/wasm-node/replica.js"));
 const base = process.argv[2] || "http://127.0.0.1:18552";
 const [phase = "all", kept] = process.argv.slice(3);
 const fs = require("fs");
+// A machine's move in a root: a run cut at a checkpoint is two steps, the second from where the first ends.
+// Each machine's first and last step of a root (one each unless its run was cut at a checkpoint).
+const firstSteps = (root) => root.steps.filter((s, k) => !root.steps.slice(0, k).some((t) => t.machine === s.machine));
+const lastSteps = (root) => root.steps.filter((s, k) => !root.steps.slice(k + 1).some((t) => t.machine === s.machine));
+const spanOf = (root, machine) => {
+  const steps = root.steps.filter((s) => s.machine === machine);
+  return steps.length ? { ...steps.at(-1), before: steps[0].before } : undefined;
+};
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failed = 0;
 const check = (ok, what) => { console.log(`${ok ? "ok  " : "FAIL"} ${what}`); if (!ok) failed += 1; };
@@ -144,7 +152,7 @@ const text = (s) => new TextEncoder().encode(s);
     let spent = 0;
     for (const tx of root.transactions) spent += (await sendTx(tx)).gas;
     console.log(`the later page's wallet sent ${root.transactions.length} transactions, ${spent} gas`);
-    for (const s of root.steps) check((await held(s.machine)) === s.after, `machine ${s.machine}: the hub holds what the root proved`);
+    for (const s of lastSteps(root)) check((await held(s.machine)) === s.after, `machine ${s.machine}: the hub holds what the root proved`);
     await next("the operator to see it", (f) => f.type === "status" && f.messages.length === 0 && f.request?.stage === "done", 120);
     check(true, "the operator shows everything settled");
     ws.close();
@@ -200,7 +208,7 @@ const text = (s) => new TextEncoder().encode(s);
   check(root.steps.every((s) => s.before !== s.after) && total >= 3, "the root names each machine's step and the transactions that land it");
   const planned = root.transactions.reduce((n, t) => n + Number(t.gas ?? NaN), 0);
   check(root.transactions.every((t) => /^0x[0-9a-f]+$/.test(t.gas ?? "")) && planned > 100e6 && planned < 200e6, `every transaction carries its gas: ${planned} in all, the cost a page shows before sending`);
-  for (const s of root.steps) check((await held(s.machine)) === s.before, `machine ${s.machine}: the hub stands where the root starts`);
+  for (const s of firstSteps(root)) check((await held(s.machine)) === s.before, `machine ${s.machine}: the hub stands where the root starts`);
   let spent = 0;
   for (const tx of root.transactions.slice(0, 5)) spent += (await sendTx(tx)).gas;
   // Part way: the plan again is what is left, and nothing already mined.
@@ -212,7 +220,7 @@ const text = (s) => new TextEncoder().encode(s);
   check(rest.transactions.length === total - 5, `after five are mined the plan is the ${rest.transactions.length} left (${((Date.now() - t1) / 1000).toFixed(1)} s to work out)`);
   for (const tx of rest.transactions) spent += (await sendTx(tx)).gas;
   console.log(`the wallet sent ${total} transactions, ${spent} gas`);
-  for (const s of root.steps) check((await held(s.machine)) === s.after, `machine ${s.machine}: the hub holds what the root proved`);
+  for (const s of lastSteps(root)) check((await held(s.machine)) === s.after, `machine ${s.machine}: the hub holds what the root proved`);
   const done = await next("the operator to see it", (f) => f.type === "status" && f.messages.length === 0 && f.request?.stage === "done", 30);
   check(done.machines.every((m) => m.settled === m.tip), "the operator shows every machine settled at its tip");
 
@@ -272,7 +280,7 @@ const text = (s) => new TextEncoder().encode(s);
     if (tx.data.startsWith("0x85fd63cd")) stageGas.push(sent.gas);
   }
   console.log(`the wallet sent ${second.transactions.length} transactions, ${spent2} gas; staging the run took ${stageGas.join(", ")} gas, against ${gas[2]} for the posted transfer`);
-  for (const s of second.steps) check((await held(s.machine)) === s.after, `machine ${s.machine}: the hub holds what the second root proved`);
+  for (const s of lastSteps(second)) check((await held(s.machine)) === s.after, `machine ${s.machine}: the hub holds what the second root proved`);
 
   const later = new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps));
   const logs3 = await chainLogs(later);
@@ -337,7 +345,7 @@ const text = (s) => new TextEncoder().encode(s);
   }
   const third = await settle("asked for the private message");
   for (const tx of third.transactions) await sendTx(tx);
-  const bfStep = third.steps.find((s) => s.machine === bf);
+  const bfStep = spanOf(third, bf);
   check(bfStep && (await held(bf)) === bfStep.after && bfStep.before === bfAt, "the hub holds the Brainfuck machine where the private message left it");
   const stale = await bring(secret.first, secret.node);
   check(stale.type === "error" && /proven from/.test(stale.message), `the same node, once the machine has moved on, is refused: prove it again (${stale.message})`);
@@ -376,7 +384,7 @@ const text = (s) => new TextEncoder().encode(s);
   check(revealed.type === "submitted", `the reveal is taken at the tip, brought proven: ${revealed.message ?? revealed.id}`);
   const fourth = await settle("asked for the reveal");
   for (const tx of fourth.transactions) await sendTx(tx);
-  const bfOpened = fourth.steps.find((s) => s.machine === bf);
+  const bfOpened = spanOf(fourth, bf);
   check(bfOpened && (await held(bf)) === bfOpened.after, "the hub holds the Brainfuck machine where the reveal left it, after the message posted between");
   const readBf = async () => {
     const reader = new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps));
