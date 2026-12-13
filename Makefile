@@ -650,8 +650,9 @@ deploy-ark: l1-ready
 verify-ark: l1-ready
 	@$(MAKE) --no-print-directory -C ark verify
 
-# The standard machines on that hub, Brainfuck, Coins and Shielded, each
-# through a vault of its own, while the hub has none; each vault is recorded in
+# The standard machines on that hub, Brainfuck, Coins and Shielded, in that
+# order, each through a vault of its own. A hub that has some of them already
+# (a run that stopped) gets the rest; each vault is recorded in
 # artifacts/public/<chain>/machines and verified on Etherscan when
 # ETHERSCAN_API_KEY is set.
 .PHONY: deploy-machines
@@ -663,9 +664,14 @@ deploy-machines: l1-ready build
 	@[ -n "$$ADMIN_PRIVATE_KEY" ] || unset ADMIN_PRIVATE_KEY; \
 	$(PUBLIC_HUB); \
 	count=$$(cast call "$$hub" 'count()(uint256)'); \
-	if [ "$$count" != 0 ]; then echo "The hub $$hub already has $$count machines: none is created."; exit 0; fi; \
-	record=artifacts/public/$$chain/machines; printf '' > "$$record"; \
+	record=artifacts/public/$$chain/machines; \
+	[ "$$count" != 0 ] || printf '' > "$$record"; \
+	[ "$$(wc -l < "$$record" 2>/dev/null || echo 0)" = "$$count" ] || { \
+		echo "Error: the hub $$hub has $$count machines, and $$record records others: these are not the machines deploy-machines made." >&2; exit 1; }; \
+	[ "$$count" -lt 3 ] || { echo "The hub $$hub has its three machines already."; exit 0; }; \
+	index=0; \
 	for pair in brainfuck:Brainfuck coins:Coins shielded:Shielded; do \
+		index=$$((index + 1)); [ "$$index" -gt "$$count" ] || continue; \
 		KIND=$${pair%%:*}; NAME=$${pair#*:}; \
 		read -r kind genesis app < <(./target/release/hubsettle kind "$$KIND"); \
 		echo "Creating the machine \"$$NAME\" ($$KIND) on the hub $$hub, through a vault ..."; \

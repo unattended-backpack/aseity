@@ -24,6 +24,11 @@ L1_RPC := $(PCS_L1_RPC)
 ADMIN_PRIVATE_KEY := $(PCS_ADMIN_PRIVATE_KEY)
 ETHERSCAN_API_KEY := $(PCS_ETHERSCAN_API_KEY)
 DEPLOY_WALLET := $(PCS_DEPLOY_WALLET)
+# deploy runs verify in a make of its own, which reads this file again: it is
+# handed the node and the explorer's key the same way. The deployer's key is
+# not: verify signs nothing.
+deploy: export PCS_L1_RPC := $(PCS_L1_RPC)
+deploy: export PCS_ETHERSCAN_API_KEY := $(PCS_ETHERSCAN_API_KEY)
 endif
 
 # Inside the pcs repository, its .cargo/config.toml builds for the CPU at hand,
