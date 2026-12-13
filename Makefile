@@ -1039,6 +1039,33 @@ test-shielded-operator: wasm
 	$(MAKE) --no-print-directory clean $(TEST_INSTANCE); \
 	exit $$code
 
+# Payments as facts (docs/contention.md): a shielded machine that takes routed
+# payments, two operators joined over the gossip network and a third told of no
+# one. A payment handed to one as a fact reaches the other; both route and fold
+# it, one lands first, the other's facts and route land behind it, and the third
+# folds what is left from the chain alone.
+.PHONY: test-contention
+test-contention: export SEAL_MS := 0
+test-contention: wasm
+	@$(TEST_FREE)
+	@cargo build --release -q -p shieldedwallet
+	@$(MAKE) --no-print-directory up $(TEST_INSTANCE) HUB_P2P=/ip4/127.0.0.1/tcp/$(call GOSSIP_PORT,4)
+	@$(MAKE) --no-print-directory machine $(TEST_INSTANCE) KIND=shielded NAME=Shielded
+	@code=0; hub=$$(cut -d' ' -f1 $(TEST_DATA)/deployment); first=""; \
+	for _ in $$(seq 30); do \
+		first=$$(curl -s -m 2 http://127.0.0.1:$(TEST_PAGE_PORT)/api/state | jq -r '.gossip.listening[0] // empty'); \
+		[ -z "$$first" ] || break; sleep 1; \
+	done; \
+	{ [ -n "$$first" ] || { echo "FAIL the first operator names no gossip address"; false; }; } && \
+	$(MAKE) --no-print-directory peer $(call GOSSIP_PEER,b,6,8) && \
+	$(MAKE) --no-print-directory peer $(call GOSSIP_LONE,c,10,12) && \
+	EXPECT_HUB=$$hub SHIELDED_WALLETS=$(TEST_DATA)/wallets \
+	node scripts/contention_check.cjs http://127.0.0.1:$(TEST_PAGE_PORT) http://127.0.0.1:$(call GOSSIP_PORT,6) http://127.0.0.1:$(call GOSSIP_PORT,10) || code=1; \
+	cp -f $(TEST_DATA)/operator.log artifacts/test-contention.log 2>/dev/null; \
+	for peer in b c; do $(MAKE) --no-print-directory stop HUB_CHAIN=$(TEST_CHAIN) HUB_CHAIN_PORT=$(TEST_CHAIN_PORT) HUB_DATA=$(TEST_DATA)/peer-$$peer >/dev/null; done; \
+	$(MAKE) --no-print-directory clean $(TEST_INSTANCE); \
+	exit $$code
+
 # Four operators of one hub on the test chain, over the gossip network: a
 # message handed to one reaches the others, one settles what all hold, the
 # others follow; a fourth that comes late takes its peers' proofs, and
