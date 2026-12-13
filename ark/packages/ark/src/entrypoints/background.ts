@@ -5,6 +5,7 @@ import { fromHex, toHex } from '../lib/hex'
 import { create as createKeystore, open as openKeystore } from '../lib/keystore'
 import type { Answer, Answers, CoreStatus, Request } from '../lib/messages'
 import { panelOpen, panelOpened } from '../background/panel'
+import * as batch from '../background/batch'
 import * as provider from '../background/provider'
 import * as vault from '../background/vault'
 
@@ -43,7 +44,7 @@ async function handle(request: Request): Promise<unknown> {
     case 'ark:ping':
       return true
     case 'ark:unlock':
-      return vault.unlock(request.opened)
+      return vault.unlock(request.opened).then(resumed)
     case 'ark:lock':
       return vault.lock()
     case 'ark:refresh':
@@ -125,7 +126,7 @@ const testHooks = {
       const kept = (await browser.storage.local.get('vault')).vault as { sealed: string } | undefined
       if (!kept) throw new Error('There is no vault here yet.')
       const { sealed: _, ...opened } = await openKeystore(kept.sealed, password)
-      return { ok: true, value: await vault.unlock(opened) }
+      return { ok: true, value: await vault.unlock(opened).then(resumed) }
     } catch (error) {
       return { ok: false, error: vault.message(error) }
     }
@@ -179,6 +180,12 @@ function togglePanel(): void {
 export type TestHooks = typeof testHooks
 export type { Answers }
 
+/** Once unlocked, calls a page asked to be sent one after another go on. */
+const resumed = <T>(state: T): T => {
+  void batch.resume()
+  return state
+}
+
 export default defineBackground({
   persistent: true,
   main() {
@@ -206,9 +213,11 @@ export default defineBackground({
 
     browser.alarms.onAlarm.addListener((alarm) => {
       if (alarm.name === 'ark-lock') void vault.lock()
-      if (alarm.name === 'ark-poll') void vault.refresh()
+      if (alarm.name === 'ark-poll') void vault.refresh().then(() => batch.resume())
     })
     // A look at what was sent, each minute, so that the history and the badge keep up while no page is open.
     void browser.alarms.create('ark-poll', { periodInMinutes: 1 })
+    // Calls a page asked to be sent one after another go on where they were.
+    void batch.resume()
   },
 })

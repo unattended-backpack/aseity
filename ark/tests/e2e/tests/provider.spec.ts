@@ -11,7 +11,8 @@ import { serveDapp } from '../support/dapp'
 import { launchFirefox } from '../support/firefox'
 
 // The gate of M6, in each browser: a page finds Ark by EIP-6963, is refused
-// before it connects, connects, sends, batches two calls (EIP-5792), has a
+// before it connects, connects, sends, batches two calls (EIP-5792), has three
+// sent in sequence on one approval and a sequence stopped at its failing call, has a
 // message and typed data signed, and is refused when the holder declines. The
 // holder's answers go through the approval window's own path; the signatures
 // are checked on chain, by the vault's ERC-1271.
@@ -61,6 +62,7 @@ for (const [name, launch] of [
   ['firefox', launchFirefox],
 ] as const) {
   test(`${name}: a page connects, sends, batches, signs, and is declined`, async () => {
+    test.setTimeout(300_000)
     const to = '0x' + randomBytes(20).toString('hex')
     const other = '0x' + randomBytes(20).toString('hex')
     const dapp = await serveDapp({ to, other, typed: typed.document })
@@ -72,7 +74,7 @@ for (const [name, launch] of [
       await bg.run(`(globalThis.browser ?? globalThis.chrome).tabs.create({ url: ${JSON.stringify(dapp.url)} }).then(() => true)`)
       const results = await Promise.race([
         dapp.done,
-        new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`the page stalled after: ${dapp.steps.join(', ')}`)), 100_000)),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error(`the page stalled after: ${dapp.steps.join(', ')}`)), 240_000)),
       ])
       await answering
       expect(results.error).toBeUndefined()
@@ -83,10 +85,19 @@ for (const [name, launch] of [
       const vault = results.account as string
       expect((results.receipt as { status: string }).status).toBe('0x1')
       expect((results.calls as { status: number }).status).toBe(200)
-      expect(await balance(to)).toBe(2n * MILLI)
-      expect(await balance(other)).toBe(2n * MILLI)
+      const sequence = results.sequence as { status: number; atomic: boolean; receipts: { status: string }[] }
+      expect(sequence.status).toBe(200)
+      expect(sequence.atomic).toBe(false)
+      expect(sequence.receipts.map((r) => r.status)).toEqual(['0x1', '0x1', '0x1'])
+      const failing = results.failing as { status: number; receipts: unknown[]; error?: string }
+      expect(failing.status).toBe(600)
+      expect(failing.receipts).toHaveLength(1)
+      expect(failing.error).toMatch(/^transaction 2:/)
+      // One by one, two batched, three in sequence, and the first of the sequence that failed; never its third.
+      expect(await balance(to)).toBe(5n * MILLI)
+      expect(await balance(other)).toBe(3n * MILLI)
       expect((results.declined as { code: number }).code).toBe(4001)
-      expect(seen.map((a) => a.kind)).toEqual(['connect', 'send', 'send', 'sign', 'sign', 'send'])
+      expect(seen.map((a) => a.kind)).toEqual(['connect', 'send', 'send', 'send', 'send', 'sign', 'sign', 'send'])
       expect(seen.every((a) => a.origin === new URL(dapp.url).origin)).toBe(true)
       expect(valid(vault, cast('hash-message', 'hello ark'), results.personal as string)).toBe(true)
       expect(valid(vault, typed.hash, results.typed as string)).toBe(true)

@@ -171,6 +171,46 @@ class Account {
   }
 
   /**
+   * Send transactions, with no value, under EIP-5792 as calls that need not land as one: a wallet that sends calls in
+   * sequence sends each in its own transaction, in order, on one approval. The calls' id; null if the wallet does
+   * not take EIP-5792 calls, and the page sends them one by one itself.
+   */
+  async sendCalls(calls: { to: Hex; data: Hex }[]): Promise<string | null> {
+    const using = this.using;
+    if (!using) throw new Error('no wallet is connected');
+    await this.#here(using.provider, using.name);
+    const from = await this.#from(using);
+    const chainId = '0x' + hub.cfg!.chain.toString(16);
+    try {
+      await this.#ask(using.provider, 'wallet_getCapabilities', [from, [chainId]]);
+    } catch (error) {
+      if (error instanceof Declined) throw error;
+      return null;
+    }
+    let answer: unknown;
+    try {
+      answer = await this.#ask(using.provider, 'wallet_sendCalls', [
+        { version: '2.0.0', chainId, from, atomicRequired: false, calls: calls.map((c) => ({ to: c.to, data: c.data, value: '0x0' })) },
+      ]);
+    } catch (error) {
+      // A wallet that does not know the method, or will not send calls so: the page sends them one by one.
+      if (error instanceof Declined || ![4200, -32601, 5700, 5760].includes(Number(codeOf(error)))) throw error;
+      return null;
+    }
+    const id = typeof answer === 'string' ? answer : (answer as { id?: unknown } | null)?.id;
+    if (typeof id !== 'string') throw new Error(using.name + ' gave no id for the calls');
+    return id;
+  }
+
+  /** EIP-5792's status of calls sent: 100 while they go on, 200 once all landed, and 400 to 600 once they stopped. */
+  async callsStatus(id: string): Promise<{ status: number; receipts: { gasUsed: Hex; status: Hex }[]; error?: string }> {
+    const using = this.using;
+    if (!using) throw new Error('no wallet is connected');
+    const answer = (await this.#ask(using.provider, 'wallet_getCallsStatus', [id])) as { status: number; receipts?: { gasUsed: Hex; status: Hex }[]; error?: string };
+    return { status: answer.status, receipts: answer.receipts ?? [], ...(answer.error ? { error: answer.error } : {}) };
+  }
+
+  /**
    * Wait for a transaction to be mined. A transaction that failed throws; one that is never mined is waited for until
    * `until` says to stop, and then there is no receipt.
    */

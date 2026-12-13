@@ -49,7 +49,8 @@
     : !canSettle() || under || !count);
   // The way out of where things are.
   const out = $derived(
-    phase === 'sending' ? { label: 'Stop', go: () => settling.stop() }
+    // The wallet sends calls it was handed in sequence by itself: the page cannot stop them.
+    phase === 'sending' ? (settling.calls ? null : { label: 'Stop', go: () => settling.stop() })
     : phase === 'asked' ? { label: 'Cancel', go: () => settling.drop() }
     : phase === 'ready' || phase === 'stopped' ? { label: 'Start over', go: () => settling.drop() }
     : null);
@@ -76,7 +77,7 @@
     (phase !== 'ready' && phase !== 'stopped') || !gas ? ''
     : !account.using ? 'Connect a wallet to send them.'
     : 'About ' + number(Math.max(1, Math.round(gas / 1e6))) + ' million gas' + (worth === null ? '' : ', ' + ether(worth) + ' at the price now') + '.'
-      + (poor ? ' This account holds ' + ether(holds!) + '.' : '') + ' ' + account.using.name + ' asks about each one.');
+      + (poor ? ' This account holds ' + ether(holds!) + '.' : '') + ' ' + account.using.name + (account.using.id === 'box.sigil.ark' ? ' asks once, for all of them.' : ' asks about each one, or once for all if it sends calls in sequence.'));
 
   interface Step {
     mark: '' | 'now' | 'done' | 'failed';

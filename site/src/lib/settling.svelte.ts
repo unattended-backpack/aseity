@@ -23,6 +23,8 @@ interface Part {
   sent: number;
   gas: number;
   started: number;
+  /** The wallet's id of the calls it sends one after another, while it sends them. */
+  calls?: string;
 }
 
 function kept<T>(name: string): T | null {
@@ -49,6 +51,8 @@ class Settling {
   /** What the one that landed cost. */
   cost = $state.raw<Stats | null>(null);
   started = $state(0);
+  /** The wallet's id of the calls it sends one after another on one approval: the page only follows them. */
+  calls = $state<string | null>(null);
 
   /** The settlement this page asks for again: what is left is to be worked out anew. */
   #id: string | null = null;
@@ -79,6 +83,12 @@ class Settling {
     this.gas = part.gas;
     this.started = part.started;
     this.phase = 'stopped';
+    // The wallet was sending the rest when the page closed: it goes on, and the page follows it again.
+    if (part.calls) {
+      this.calls = part.calls;
+      this.phase = 'sending';
+      void this.#follow(part.calls, this.sent);
+    }
   }
 
   /** Ask the operator to prove what waits. */
@@ -105,6 +115,7 @@ class Settling {
     this.root = this.error = null;
     this.left = [];
     this.sent = this.gas = 0;
+    this.calls = null;
     this.phase = 'idle';
     this.#part();
   }
@@ -161,6 +172,7 @@ class Settling {
     this.#halt = false;
     this.started ||= Date.now();
     try {
+      if (this.left.length > 1 && (await this.#inSequence())) return;
       while (this.left.length && !this.#halt) {
         // Other settlements may have been first: the hub applies the steps that still start where their machines
         // stand, and once none does what is left of this one would only cost its gas. A root that states facts is
@@ -213,6 +225,72 @@ class Settling {
     this.waits = null;
   }
 
+  /**
+   * Hand every transaction left to the wallet as EIP-5792 calls that need not land as one: a wallet that sends calls
+   * in sequence asks once, and sends each once the one before it lands, stopping at the first that fails. False if
+   * the wallet does not take such calls: then the page sends them one by one.
+   */
+  async #inSequence(): Promise<boolean> {
+    this.waits = 'account';
+    // The first is tried here, as one by one: a root that can no longer land is found out before anything is asked.
+    const need = await account.gas(this.left[0]).catch((error) => {
+      this.left = [];
+      throw error;
+    });
+    if (need > MOST) throw new Error('it would take ' + number(need) + ' gas, which no settlement should');
+    const id = await account.sendCalls(this.left);
+    if (id === null) return false;
+    this.calls = id;
+    this.#part();
+    await this.#follow(id, this.sent);
+    return true;
+  }
+
+  /** Follow calls the wallet sends one after another until they all land or it stops; `before` were sent earlier. */
+  async #follow(id: string, before: number) {
+    const all = this.root?.transactions ?? [];
+    const gasBefore = this.gas;
+    let last = -1;
+    try {
+      this.waits = 'block';
+      for (;;) {
+        const status = await account.callsStatus(id).catch(() => null);
+        if (status) {
+          const landed = status.receipts.filter((r) => Number(r.status) === 1);
+          if (landed.length !== last) {
+            last = landed.length;
+            this.sent = before + landed.length;
+            this.gas = gasBefore + landed.reduce((sum, r) => sum + Number(r.gasUsed), 0);
+            this.left = all.slice(landed.length);
+            this.#part();
+          }
+          if (status.status === 200) break;
+          if (status.status >= 400) {
+            // It stopped at a transaction that failed: what is left is for the operator to say.
+            this.left = [];
+            throw new Error(status.error ?? 'the wallet stopped sending (EIP-5792 status ' + status.status + ')');
+          }
+        }
+        await new Promise((done) => setTimeout(done, 1500));
+      }
+      this.calls = null;
+      this.left = [];
+      this.#part();
+      // A page opened again knows no root: what the chain holds now is for the operator to say, on going on.
+      if (!this.root) this.phase = 'stopped';
+      else {
+        await hub.tick();
+        this.look();
+      }
+    } catch (error) {
+      this.calls = null;
+      this.phase = 'stopped';
+      this.error = messageOf(error) + '.';
+      this.#part();
+    }
+    this.waits = null;
+  }
+
   /** See whether the hub holds what the settlement proved, whoever sent the last of it. */
   look() {
     const root = this.root;
@@ -236,7 +314,9 @@ class Settling {
   }
 
   #part() {
-    const part: Part | null = this.#id && this.sent && hub.cfg ? { hub: hub.cfg.hub, id: this.#id, sent: this.sent, gas: this.gas, started: this.started } : null;
+    const part: Part | null = this.#id && (this.sent || this.calls) && hub.cfg
+      ? { hub: hub.cfg.hub, id: this.#id, sent: this.sent, gas: this.gas, started: this.started, ...(this.calls ? { calls: this.calls } : {}) }
+      : null;
     keep(PART, part);
   }
 

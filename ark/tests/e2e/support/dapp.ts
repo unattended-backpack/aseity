@@ -44,6 +44,16 @@ try {
   const { id } = await ask('wallet_sendCalls', [{ version: '2.0.0', chainId: results.chainId, from: account, atomicRequired: true,
     calls: [{ to: scenario.to, value: '0x38d7ea4c68000' }, { to: scenario.other, value: '0x71afd498d0000' }] }])
   results.calls = await wait(async () => { const s = await ask('wallet_getCallsStatus', [id]); return s.status >= 200 ? s : null })
+  await step('sequence')
+  // Calls that need not land as one: each its own transaction, in order, on one approval.
+  const sequence = await ask('wallet_sendCalls', [{ version: '2.0.0', chainId: results.chainId, from: account, atomicRequired: false,
+    calls: [{ to: scenario.to, value: '0x38d7ea4c68000' }, { to: scenario.other, value: '0x38d7ea4c68000' }, { to: scenario.to, value: '0x38d7ea4c68000' }] }])
+  results.sequence = await wait(async () => { const s = await ask('wallet_getCallsStatus', [sequence.id]); return s.status >= 200 ? s : null })
+  await step('sequence that fails')
+  // The second asks for more than the vault holds: Ark stops there, and never sends the third.
+  const failing = await ask('wallet_sendCalls', [{ version: '2.0.0', chainId: results.chainId, from: account, atomicRequired: false,
+    calls: [{ to: scenario.to, value: '0x38d7ea4c68000' }, { to: scenario.other, value: '0x56bc75e2d63100000' }, { to: scenario.other, value: '0x11c37937e08000' }] }])
+  results.failing = await wait(async () => { const s = await ask('wallet_getCallsStatus', [failing.id]); return s.status >= 200 ? s : null })
   await step('sign')
   results.personal = await ask('personal_sign', ['0x' + [...new TextEncoder().encode('hello ark')].map((b) => b.toString(16).padStart(2, '0')).join(''), account])
   results.typed = await ask('eth_signTypedData_v4', [account, JSON.stringify(scenario.typed)])

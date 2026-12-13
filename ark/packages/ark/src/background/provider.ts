@@ -10,6 +10,7 @@ import { core } from '../lib/core'
 import { fromHex } from '../lib/hex'
 import type { Call, Line } from '../lib/types'
 import { ether } from '../lib/units'
+import * as batch from './batch'
 import { panelIn } from './panel'
 import * as shielded from './shielded'
 import * as vault from './vault'
@@ -222,6 +223,31 @@ export async function sendCalls(origin: string, calls: Call[], lead: Line[] = []
   return sent.hash
 }
 
+/** The most calls Ark sends one after another on one approval. */
+const SEQUENCE_MOST = 64
+
+/**
+ * Asks the holder, once, to send calls one after another, each in its own transaction once the one before it lands:
+ * what a page asks with `atomicRequired: false`, for calls no single transaction could hold.
+ */
+async function approveSequence(origin: string, calls: Call[]): Promise<void> {
+  if (calls.length > SEQUENCE_MOST) throw new RpcError(-32602, `Ark sends at most ${SEQUENCE_MOST} calls one after another.`)
+  const ark = await core()
+  const { account: vaultAddress } = await vault.state()
+  const lines: Line[] = [
+    { text: `${calls.length} transactions, sent one after another: each once the one before it has landed.`, warning: false },
+    { text: 'Ark stops at the first that fails, and sends none after it.', warning: false },
+    { text: `Each funds the relay chain's next address with ${ether(ark.relayFund())} ETH, and pays its own gas.`, warning: false },
+  ]
+  calls.forEach((c, k) => {
+    for (const line of JSON.parse(ark.describeSend(vaultAddress!, JSON.stringify([c]), null)) as Line[]) {
+      lines.push({ ...line, text: `${k + 1}. ${line.text}` })
+    }
+  })
+  const approved = await ask({ origin, kind: 'send', title: `A page asks the vault to send ${calls.length} transactions`, lines })
+  if (!approved) throw rejected()
+}
+
 /** Asks the holder to approve what Ark will do with the shielded notes it keeps: nothing is sent to the chain. */
 export async function approveShielded(origin: string, title: string, lines: Line[]): Promise<void> {
   const approved = await ask({ origin, kind: 'shielded', title, lines })
@@ -308,16 +334,30 @@ async function handle(origin: string, method: string, params: unknown): Promise<
       for (const [name, capability] of Object.entries(capabilities)) {
         if (capability?.optional !== true) throw new RpcError(5700, `Ark does not offer the ${name} capability.`)
       }
-      const hash = await sendCalls(origin, request.calls.map((c) => call(c, address)))
+      const calls = request.calls.map((c) => call(c, address))
       const id = '0x' + [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, '0')).join('')
-      await writeLocal(`calls:${id}`, { chainId: (await vault.settings()).chainId, hash, origin })
+      const chainId = (await vault.settings()).chainId
+      if (request.atomicRequired === false && calls.length > 1) {
+        // Calls that need not land as one: each its own transaction, in order, on one approval.
+        await approveSequence(origin, calls)
+        await writeLocal(`calls:${id}`, { chainId, origin, batch: true })
+        await batch.start(id, chainId, origin, calls)
+      } else {
+        const hash = await sendCalls(origin, calls)
+        await writeLocal(`calls:${id}`, { chainId, hash, origin })
+      }
       return String(request.version ?? '2.0.0').startsWith('1.') ? id : { id }
     }
     case 'wallet_getCallsStatus': {
       const id = list(params)[0]
       if (typeof id !== 'string' || !/^0x[0-9a-f]{64}$/.test(id)) throw new RpcError(-32602, 'not a calls id')
-      const kept = await readLocal<{ chainId: number; hash: string; origin: string }>(`calls:${id}`)
+      const kept = await readLocal<{ chainId: number; hash: string; origin: string; batch?: true }>(`calls:${id}`)
       if (!kept || kept.origin !== origin) throw new RpcError(5730, 'Ark knows no such calls.')
+      if (kept.batch) {
+        const b = await batch.read(id)
+        if (!b) throw new RpcError(5730, 'Ark knows no such calls.')
+        return batch.status(id, b)
+      }
       const status = (await vault.callsStatus(id, kept.chainId, kept.hash)) as { status: number }
       if (status.status !== 100 || Date.now() - lastLook < 2000) return status
       // Still pending as far as Ark knows: look at the chain, at most once every two seconds.

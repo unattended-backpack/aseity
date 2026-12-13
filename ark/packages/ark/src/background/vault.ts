@@ -639,3 +639,28 @@ export async function callsStatus(id: string, chainId: number, first: string): P
       : [],
   }
 }
+
+/** Whether the vault is unlocked now. */
+export const isUnlocked = async (): Promise<boolean> => (await unlocked()) !== undefined
+
+/**
+ * What became of the transaction `hash` sent from the vault, by its history: every re-signing has its sender and
+ * nonce, and at most one of them lands. Lost: all were replaced and none waits.
+ */
+export async function fate(chainId: number, hash: string): Promise<{ status: 'pending' | 'landed' | 'reverted' | 'lost'; hash: string }> {
+  const entries = await history(chainId)
+  const origin = entries.find((e) => e.hash === hash)
+  if (!origin) return { status: 'lost', hash }
+  const signings = entries.filter((e) => e.from === origin.from && e.nonce === origin.nonce)
+  const settled = signings.find((e) => e.status === 'landed' || e.status === 'reverted')
+  if (settled) return { status: settled.status as 'landed' | 'reverted', hash: settled.hash }
+  return { status: signings.some((e) => e.status === 'pending') ? 'pending' : 'lost', hash }
+}
+
+/** The hash of a transaction the page `origin` had sent for `call` since `since` (Unix seconds), if one went out. */
+export async function sentFor(chainId: number, origin: string, call: Call, since: number): Promise<string | undefined> {
+  const entries = await history(chainId)
+  return entries.find(
+    (e) => e.origin === origin && e.sent >= since && e.calls.length === 1 && e.calls[0]!.to.toLowerCase() === call.to.toLowerCase() && e.calls[0]!.data === call.data,
+  )?.hash
+}

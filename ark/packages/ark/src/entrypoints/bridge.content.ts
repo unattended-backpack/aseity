@@ -8,6 +8,8 @@ import { browser, defineContentScript, injectScript } from '#imports'
 
 const LIMIT = 1_000_000
 const SHIELDED_LIMIT = 64_000_000
+/** Calls sent one after another, such as a settlement's: up to sixty-four of 256 KiB each. */
+const CALLS_LIMIT = 40_000_000
 
 export default defineContentScript({
   matches: ['http://*/*', 'https://*/*'],
@@ -34,7 +36,7 @@ export default defineContentScript({
       } catch {
         size = Infinity
       }
-      if (size > (data.method.startsWith('pcs_shielded') ? SHIELDED_LIMIT : LIMIT)) {
+      if (size > (data.method.startsWith('pcs_shielded') ? SHIELDED_LIMIT : data.method === 'wallet_sendCalls' ? CALLS_LIMIT : LIMIT)) {
         reply({ ark: 'response', id: data.id, error: { code: -32602, message: 'the request is too large' } })
         return
       }
