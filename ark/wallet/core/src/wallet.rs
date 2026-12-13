@@ -287,13 +287,25 @@ impl<'a, N: Node, S: Store> Wallet<'a, N, S> {
         let relay = &self.relay;
         let price = relay.chain_price().await?;
         let lacks = need - held;
+        // A transfer's gas is the node's to say: a chain that has repriced creating state charges far more than
+        // 21000 to send to an account not yet there, as the vault and the next address are (Sepolia: 204600).
+        let head = relay.chain.address(index);
+        let estimate = |to: Address, value: u128| async move {
+            match relay.node.estimate(&head, &to, value, &[]).await? {
+                Ok(gas) => Ok(u128::from(gas) * 11 / 10),
+                Err(message) => Err(format!("relay address {index} cannot send to {}: {message}", checksum(&to))),
+            }
+        };
+        let fund_gas = estimate(self.account, lacks).await?;
+        let move_gas = estimate(relay.chain.address(index + 1), 1).await?;
         // The transfer, the move on, and the creation, which costs the next address about what its prefund is.
-        let keep = 2 * 21_000 * price + need;
+        let keep = (fund_gas + move_gas) * price + need;
         if head_balance < lacks + keep {
             return Ok(None);
         }
         let value = lacks + self.fund.min(head_balance - lacks - keep);
-        let plan = Plan { index, to: self.account, value: Value::Wei(value), data: Vec::new(), gas: 21_000, fee: Fee::Legacy { price }, kind: "fund".into() };
+        let gas = u64::try_from(fund_gas).map_err(|_| "a transfer's gas out of range".to_string())?;
+        let plan = Plan { index, to: self.account, value: Value::Wei(value), data: Vec::new(), gas, fee: Fee::Legacy { price }, kind: "fund".into() };
         match relay.send(plan.clone()).await? {
             Sending::Sent(sent) => Ok(Some(Submitted { sent, plan, calls: Vec::new() })),
             Sending::Underfunded { .. } => Ok(None),
