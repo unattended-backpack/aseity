@@ -365,6 +365,16 @@ async function handle(origin: string, method: string, params: unknown): Promise<
       }
       return signFor(origin, 'A page asks for a signature of typed data', JSON.stringify(parsed, null, 2), hash, lines)
     }
+    case 'debug_traceTransaction': {
+      // A page reads what a contract staged on the hub from a call trace: a settlement Ark's vault sends calls the
+      // hub through the EntryPoint, so its entries are in no transaction's input. Only the call tracer, which reads.
+      const [hash, options] = list(params) as [unknown, { tracer?: unknown; tracerConfig?: unknown } | undefined]
+      if (typeof hash !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(hash)) throw new RpcError(-32602, 'a transaction hash is 32 bytes in hex')
+      if (options?.tracer !== 'callTracer') throw new RpcError(4200, 'Ark passes only the call tracer to the node.')
+      const config = options.tracerConfig as { onlyTopCall?: unknown } | undefined
+      const tracerConfig = typeof config?.onlyTopCall === 'boolean' ? { tracerConfig: { onlyTopCall: config.onlyTopCall } } : {}
+      return vault.passthrough(method, [hash, { tracer: 'callTracer', ...tracerConfig }])
+    }
     case 'eth_sign':
     case 'eth_signTransaction':
     case 'eth_sendRawTransaction':
