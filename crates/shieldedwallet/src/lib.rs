@@ -119,10 +119,11 @@ pub struct Machine {
     pub deposits: Vec<(Word, u32, u128, Word)>,
     /// The machine as its last settlement left it: a root every operator has.
     pub settled_ledger: Ledger,
-    /// The machine past every message that is settled or landed in its queue, in the run's order: a run takes the
-    /// queue in order and routed facts before anything batched, so whatever operator settles next, the roots it
-    /// makes are at the same places in the history. A payment anchored there names a slot that holds
-    /// (`docs/contention.md`).
+    /// The machine past its settled messages and then every queued message through the last routed fact that has
+    /// landed: the hub takes the queue in order and a routed fact before anything batched (`LateFact`, reason 4), so
+    /// whatever operator settles next, the roots those messages make are at the same places in the history, and a
+    /// payment anchored there names a slot that holds (`docs/contention.md`). A posted message alone forces nothing:
+    /// a batched step may go before it for half an hour.
     pub landed_ledger: Ledger,
     pub transactions: Vec<Made>,
     /// The commitments of the messages in the run.
@@ -157,7 +158,8 @@ impl Machine {
         let mut ledger = Ledger::default();
         let (mut transactions, mut run, mut settled, mut deposits) = (Vec::new(), Vec::new(), 0, Vec::new());
         let mut settled_ledger = None;
-        let mut landed_ledger = None;
+        let mut landed_ledger = Ledger::default();
+        let mut forced = true;
         let mut revealed = Vec::new();
         for entry in &entries {
             let at = &entry["index"];
@@ -165,10 +167,9 @@ impl Machine {
             if entry["settled"] != true && settled_ledger.is_none() {
                 settled_ledger = Some(ledger.clone());
             }
-            let landed = entry["settled"] == true || (!entry["queued"].is_null() && entry["at"]["tx"].as_str().is_some_and(|tx| !tx.is_empty()));
-            if !landed && landed_ledger.is_none() {
-                landed_ledger = Some(ledger.clone());
-            }
+            let queued_landed = !entry["queued"].is_null() && entry["at"]["tx"].as_str().is_some_and(|tx| !tx.is_empty());
+            forced &= entry["settled"] == true || queued_landed;
+            let fixes = forced && (entry["settled"] == true || entry["fact"] == true);
             let commitment = word(&entry["commitment"])?;
             run.push(commitment);
             let transaction = &entry["transaction"];
@@ -245,6 +246,9 @@ impl Machine {
             if entry["settled"] == true {
                 settled += 1;
             }
+            if fixes {
+                landed_ledger = ledger.clone();
+            }
         }
         let said = word(&machine["tip"]["configuration"])?;
         if ledger.config() != said {
@@ -256,7 +260,6 @@ impl Machine {
         }
         let pool = hub["pool"].as_array().into_iter().flatten().filter(|p| p["machine"].as_u64() == Some(index)).count();
         let settled_ledger = settled_ledger.unwrap_or_else(|| ledger.clone());
-        let landed_ledger = landed_ledger.unwrap_or_else(|| ledger.clone());
         Ok(Machine { index, domain, ledger, deposits, settled_ledger, landed_ledger, transactions, run, settled, pool, revealed })
     }
 

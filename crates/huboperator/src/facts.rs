@@ -121,6 +121,7 @@ pub fn take(shared: &Shared, bytes: &[u8]) -> Result<(Word, bool), Refused> {
             let routed = pooled.route.is_none() && held.route.is_some();
             if routed {
                 pooled.route = held.route.clone();
+                crate::project_routes(shared, &mut state);
                 drop(state);
                 let _ = std::fs::write(path(shared, &word), bytes);
             }
@@ -139,7 +140,13 @@ pub fn take(shared: &Shared, bytes: &[u8]) -> Result<(Word, bool), Refused> {
         if state.facts.len() >= MAX_FACTS {
             return Err(Refused::Not(format!("this operator holds {MAX_FACTS} facts already")));
         }
+        let routed = held.route.is_some();
         state.facts.push(held);
+        // A payment is in its machine's run from now on, as the route the next settlement makes: a wallet sees it
+        // there at once, and may spend what it pays once it lands.
+        if routed {
+            crate::project_routes(shared, &mut state);
+        }
     }
     let _ = std::fs::create_dir_all(folder(shared));
     let _ = std::fs::write(path(shared, &word), bytes);

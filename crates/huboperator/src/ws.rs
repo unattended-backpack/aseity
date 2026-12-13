@@ -143,6 +143,7 @@ fn plan(shared: &Shared, record: &Record) -> Result<String, String> {
         return Err("stale: other settlements moved every machine first".to_string());
     }
     let root = settings.data.join("roots").join(&record.name);
+    drop_routed(shared, &root.with_extension("land.json"))?;
     // What the script would have sent is written under this operator's own folder: the contracts' own is shared
     // by every operator and sender that runs from this tree.
     let broadcast = settings.data.join("broadcast");
@@ -268,6 +269,43 @@ fn replan(shared: &Shared, id: &str) -> Result<Arc<String>, String> {
     Ok(frame)
 }
 
+/// Take out of a root's landing the routes whose entries a queue holds already: another settlement routed the same
+/// payment first. Routes are no part of the proof, so the root lands the same without them; routed twice, the copy
+/// would be folded as a payment refused for its spent nullifiers.
+fn drop_routed(shared: &Shared, land: &std::path::Path) -> Result<(), String> {
+    let text = std::fs::read_to_string(land).map_err(|error| format!("{}: {error}", land.display()))?;
+    let mut json: Value = serde_json::from_str(&text).map_err(|error| format!("{}: {error}", land.display()))?;
+    let Some(routes) = json["routes"].as_array().cloned() else { return Ok(()) };
+    let words = |key: &str| -> Vec<Option<Word>> {
+        json[key].as_array().into_iter().flatten().map(|w| w.as_str().and_then(crate::facts::word_of)).collect()
+    };
+    let (programs, facts) = (words("fact_programs"), words("facts"));
+    let state = lock(shared);
+    let kept: Vec<Value> = routes
+        .into_iter()
+        .filter(|route| {
+            let held = (|| {
+                let k = route["fact"].as_u64()? as usize;
+                let word = hub::word_fact(&(*programs.get(k)?)?, &(*facts.get(k)?)?);
+                let first = unhex(route["first"].as_str()?).ok()?;
+                let commitment = aseity::fact_commitment(&aseity::flat(&first), &word);
+                let followed = state.replica.machines.get(route["machine"].as_u64()? as usize)?;
+                Some(followed.queue.iter().any(|q| q.commitment == commitment))
+            })();
+            held != Some(true)
+        })
+        .collect();
+    drop(state);
+    if kept.len() == json["route_count"].as_u64().unwrap_or(0) as usize {
+        return Ok(());
+    }
+    let dropped = json["route_count"].as_u64().unwrap_or(0) as usize - kept.len();
+    say(&format!("{dropped} routes of {} dropped: another settlement routed them first", land.display()));
+    json["route_count"] = json!(kept.len());
+    json["routes"] = Value::Array(kept);
+    std::fs::write(land, serde_json::to_string_pretty(&json).unwrap()).map_err(|error| format!("{}: {error}", land.display()))
+}
+
 /// The watcher has read the chain: a root a page was given is settled once the hub holds its ends or states its
 /// facts, and of no use once its machines have moved elsewhere and it states no fact.
 pub fn settlement_seen(shared: &Shared) {
@@ -292,7 +330,9 @@ pub fn settlement_seen(shared: &Shared) {
     };
     let record = &prepared.record;
     let facts_done = record.facts.is_empty() || (stated && record.facts == stated_facts);
-    let landed = (record.moves.is_empty() || record.moves.iter().any(|m| at(m, true))) && facts_done;
+    // A machine cut at a checkpoint is landed once it stands where its last move leaves it: a rival that landed the
+    // prefix leaves the rest to apply, and the root is still to be sent.
+    let landed = (record.moves.is_empty() || record.lasts().iter().any(|m| at(m, true))) && facts_done;
     let applies = record.moves.iter().any(|m| at(m, false)) || (!record.facts.is_empty() && !stated);
     if !landed && applies {
         return;
@@ -304,7 +344,7 @@ pub fn settlement_seen(shared: &Shared) {
         say(&format!(
             "root {} was landed by a page's sender: {} machines settled, {} facts stated",
             record.name,
-            record.moves.len(),
+            record.lasts().len(),
             record.facts.len()
         ));
         state.facts.retain(|f| !record.facts.contains(&(f.program, f.fact)));

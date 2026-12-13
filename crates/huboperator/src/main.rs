@@ -197,6 +197,32 @@ struct Record {
     stats: Stats,
 }
 
+impl Record {
+    /// Each machine's first move: where the root finds it. A run cut at a checkpoint moves its machine twice, the
+    /// second from where the first ends.
+    fn firsts(&self) -> Vec<&Move> {
+        let mut out: Vec<&Move> = Vec::new();
+        for m in &self.moves {
+            if !out.iter().any(|o| o.machine == m.machine) {
+                out.push(m);
+            }
+        }
+        out
+    }
+
+    /// Each machine's last move: where the root leaves it.
+    fn lasts(&self) -> Vec<&Move> {
+        let mut out: Vec<&Move> = Vec::new();
+        for m in &self.moves {
+            match out.iter_mut().find(|o| o.machine == m.machine) {
+                Some(o) => *o = m,
+                None => out.push(m),
+            }
+        }
+        out
+    }
+}
+
 /// A root with the transactions that land it, as a page is sent them.
 struct Prepared {
     record: Record,
@@ -460,8 +486,9 @@ fn watch(shared: Arc<Shared>) {
             Ok(()) => {
                 if first {
                     first = false;
-                    restore_pool(&shared);
+                    // The facts first: a staged fact entry in the pool is taken back only beside its fact.
                     facts::restore(&shared);
+                    restore_pool(&shared);
                     pick_up(&shared, &rpc);
                 }
                 keep_pool(&shared);
@@ -1165,7 +1192,7 @@ fn close(shared: &Arc<Shared>, provers: &mut [Option<Prover>]) -> bool {
     };
     say(&format!(
         "root proven over {} machines and {} facts: {} leaves, {} joins, root {} cycles, {} bytes, {:.1} s",
-        record.moves.len(),
+        record.lasts().len(),
         record.facts.len(),
         record.stats.leaves,
         record.stats.joins,
@@ -1207,7 +1234,8 @@ fn held_by_hub(rpc: &Rpc, hub: &str, machine: u64) -> Result<Word, String> {
 /// Whether every machine of a root stands where it starts (`after` false) or where it ends (`after` true); and,
 /// ended, whether the hub has stated the root's facts.
 fn hub_stands(rpc: &Rpc, hub: &str, record: &Record, after: bool) -> bool {
-    record.moves.iter().all(|m| held_by_hub(rpc, hub, m.machine).ok() == Some(if after { m.after } else { m.before }))
+    let moves = if after { record.lasts() } else { record.firsts() };
+    moves.iter().all(|m| held_by_hub(rpc, hub, m.machine).ok() == Some(if after { m.after } else { m.before }))
         && (!after || facts::stated_on_chain(rpc, hub, &record.facts, &record.fact_sets))
 }
 
@@ -1221,7 +1249,7 @@ fn hub_applies(rpc: &Rpc, hub: &str, record: &Record) -> bool {
 fn resumed(record: &Record, note: &str) -> Landing {
     Landing {
         stage: Stage::Planning,
-        steps: record.moves.iter().map(|m| (m.machine, m.target)).collect(),
+        steps: record.lasts().iter().map(|m| (m.machine, m.target)).collect(),
         note: note.to_string(),
         sent: 0,
         total: None,
@@ -1388,7 +1416,7 @@ fn ask(shared: &Arc<Shared>) -> Result<Value, String> {
             && pooled.iter().all(|word| stated.contains(word))
     };
     let stands = |record: &Record| {
-        record.moves.iter().all(|m| state.replica.machines.get(m.machine as usize).is_some_and(|f| f.settled == m.before))
+        record.firsts().iter().all(|m| state.replica.machines.get(m.machine as usize).is_some_and(|f| f.settled == m.before))
     };
     if state.prepared.as_ref().is_some_and(|prepared| covers(&prepared.record) && stands(&prepared.record)) {
         return Ok(json!({ "ready": true }));

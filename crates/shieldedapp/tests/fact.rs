@@ -327,6 +327,17 @@ fn the_outcome_is_not_the_provers_to_choose() {
     // Another program's word: not the fact of this message.
     let foreign = Message::Fact { first: tx.fact_entry(at), word: word(4) };
     refused_at(&applying(&ledger, &foreign, &tx, at), ends(&ledger, &ledger), &["sh_fact"]);
+    // A slot the anchor does not stand at: the history holds no root there yet.
+    refused_at(&applying(&ledger, &fact_message(&tx, at + 1), &tx, at + 1), ends(&ledger, &ledger), &["sh_apply"]);
+    // No room left in the trees.
+    let mut full = ledger.clone();
+    full.count = shielded::CAPACITY - 1;
+    refused_at(&applying(&full, &fact_message(&tx, at), &tx, at), ends(&full, &full), &["sh_apply", "sh_counts"]);
+    // A payout the machine cannot make: it holds less than the payment pays out.
+    let mut greedy = tx;
+    greedy.to = aseity::address(&[0x77; 20]);
+    greedy.value = 5 * ETHER;
+    refused_at(&applying(&ledger, &fact_message(&greedy, at), &greedy, at), ends(&ledger, &ledger), &["sh_apply", "as_exit", "sh_fact"]);
 
     // A fact entry taken as a whole message, and a whole message as a fact entry: each is taken under the other's
     // tag, and the inbox it claims is not the one the entry makes.
