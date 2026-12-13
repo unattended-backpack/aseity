@@ -601,6 +601,52 @@ deploy-hub: l1-ready build
 	@if [ -n "$$ETHERSCAN_API_KEY" ]; then $(MAKE) --no-print-directory verify-hub; \
 	else echo "ETHERSCAN_API_KEY is not set: the contracts are not verified (set it, then make verify-hub)."; fi
 
+# Verification on Etherscan with the compiler's whole input. Compiled with
+# via_ir, a contract's code depends on every source compiled beside it, and
+# forge verify-contract sends only the sources a contract imports: Etherscan
+# then compiles other code than was deployed (StageEnd on Sepolia). So the
+# contracts are compiled whole once (forge build --force --build-info) and that
+# very input goes to Etherscan for each contract (its API v2, by curl). The
+# key reaches curl on its standard input, never on its command line. Defines
+# `verify <address> <path:Name> <constructor arguments, 0x...>`; a contract
+# already verified is skipped, and one the explorer has not indexed yet is
+# asked for again.
+VERIFY_INPUT = input=artifacts/verify/input.json; info=artifacts/verify/build-info; \
+	rm -rf "$$info"; mkdir -p "$$info"; \
+	echo "Compiling the contracts whole, for the explorer ..."; \
+	(cd contracts && forge build --force --build-info --build-info-path "../$$info" >/dev/null) || exit 1; \
+	jq -c .input "$$(ls "$$info"/*.json | head -n 1)" > "$$input"; \
+	compiler=v$$(jq -r .metadata.compiler.version contracts/out/Hub.sol/Hub.json); \
+	api="https://api.etherscan.io/v2/api?chainid=$$(cast chain-id)"; \
+	ask() { printf 'form-string = "apikey=%s"\n' "$$ETHERSCAN_API_KEY" | curl -s -m 120 -K - "$$api" --form-string module=contract "$$@"; }; \
+	verify() { \
+		local address=$$1 source=$$2 arguments=$${3\#0x} reply status result guid; \
+		if [ -n "$$(ask --form-string action=getsourcecode --form-string address="$$address" | jq -r '.result[0].SourceCode // empty' 2>/dev/null)" ]; then \
+			echo "  already verified."; return 0; \
+		fi; \
+		for _ in 1 2 3 4 5 6; do \
+			reply=$$(ask --form-string action=verifysourcecode --form-string codeformat=solidity-standard-json-input \
+				--form-string contractaddress="$$address" --form-string contractname="$$source" \
+				--form-string compilerversion="$$compiler" --form-string constructorArguements="$$arguments" \
+				-F "sourceCode=<$$input"); \
+			status=$$(printf '%s' "$$reply" | jq -r '.status // empty'); result=$$(printf '%s' "$$reply" | jq -r '.result // empty'); \
+			if [ "$$status" = 1 ]; then guid=$$result; break; fi; \
+			case "$$result" in *[Aa]lready\ [Vv]erified*) echo "  already verified."; return 0 ;; esac; \
+			echo "  Etherscan: $$result; asking again in 15 seconds ..."; sleep 15; \
+		done; \
+		[ -n "$${guid:-}" ] || { echo "  Etherscan did not take it."; return 1; }; \
+		for _ in $$(seq 30); do \
+			sleep 10; \
+			result=$$(ask --form-string action=checkverifystatus --form-string guid="$$guid" | jq -r '.result // empty'); \
+			case "$$result" in \
+				*[Pp]ending*) ;; \
+				Pass*|*[Aa]lready\ [Vv]erified*) echo "  verified."; return 0 ;; \
+				*) echo "  Etherscan: $$result"; return 1 ;; \
+			esac; \
+		done; \
+		echo "  Etherscan is still checking it (make the goal again to see)."; return 1; \
+	}
+
 # The source of the verifier, its stages and the hub, verified on Etherscan at
 # the addresses in contracts/script/HubAddresses.sol, each with the
 # constructor arguments it was deployed with (HubVerify). deploy-hub runs this
@@ -613,14 +659,14 @@ verify-hub: l1-ready build
 	@settings=$$(./target/release/hubsettle deployment); eval "$$settings"; \
 	chain=$$(cast chain-id); \
 	lines=$$(cd contracts && forge script script/HubVerify.s.sol:HubVerify 2>&1) || { printf '%s\n' "$$lines" >&2; exit 1; }; \
+	$(VERIFY_INPUT); \
 	failed=0; \
 	while read -r _ source address arguments; do \
 		if [ "$$(cast codesize "$$address")" = 0 ]; then \
 			echo "  $$source is not deployed at $$address on chain $$chain."; failed=1; continue; \
 		fi; \
 		echo "Verifying $$source at $$address ..."; \
-		args=(); [ "$$arguments" = 0x ] || args=(--constructor-args "$$arguments"); \
-		(cd contracts && forge verify-contract --rpc-url node --watch "$${args[@]}" "$$address" "$$source") </dev/null || failed=1; \
+		verify "$$address" "$$source" "$$arguments" </dev/null || failed=1; \
 	done < <(printf '%s\n' "$$lines" | sed -n 's/^ *verify \(.*\)$$/verify \1/p'); \
 	[ "$$failed" = 0 ] || { echo "Error: not every contract is verified on chain $$chain (see above; make verify-hub retries)." >&2; exit 1; }; \
 	echo "Every contract of the hub is verified on chain $$chain."
@@ -700,11 +746,12 @@ verify-machines: l1-ready build
 	@$(PUBLIC_HUB); \
 	record=artifacts/public/$$chain/machines; \
 	[ -s "$$record" ] || { echo "Error: no machines are recorded for chain $$chain (make deploy-machines)." >&2; exit 1; }; \
+	$(VERIFY_INPUT); \
 	failed=0; \
 	while read -r machine vault kind app name; do \
 		echo "Verifying the vault of machine $$machine ($$name) at $$vault ..."; \
 		arguments=$$(cast abi-encode 'constructor(address,bytes32,bytes32,string)' "$$hub" "$$kind" "$$app" "$$name"); \
-		(cd contracts && forge verify-contract --rpc-url node --watch --constructor-args "$$arguments" "$$vault" src/hub/MachineVault.sol:MachineVault) </dev/null || failed=1; \
+		verify "$$vault" src/hub/MachineVault.sol:MachineVault "$$arguments" </dev/null || failed=1; \
 	done < "$$record"; \
 	[ "$$failed" = 0 ] || { echo "Error: not every machine vault is verified on chain $$chain (make verify-machines retries)." >&2; exit 1; }; \
 	echo "Every machine vault is verified on chain $$chain."
