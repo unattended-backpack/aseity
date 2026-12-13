@@ -194,7 +194,7 @@ impl<'a, N: Node, S: Store> Relay<'a, N, S> {
                         hex(&from)
                     ));
                 }
-                plan.fee
+                return self.sign_and_send(plan.clone(), nonce, plan.fee, true).await;
             }
             (Some(last), Replace::Automatically) => {
                 let fee = replacement_fee(plan.fee, last);
@@ -215,7 +215,7 @@ impl<'a, N: Node, S: Store> Relay<'a, N, S> {
                 ));
             }
         };
-        self.sign_and_send(plan, nonce, fee).await
+        self.sign_and_send(plan, nonce, fee, false).await
     }
 
     /// Signs a transaction again, at the fee the holder chose, to replace the one unlanded at its nonce. Refuses a fee
@@ -241,13 +241,38 @@ impl<'a, N: Node, S: Store> Relay<'a, N, S> {
             plan.fee.ceiling()
         ));
         let fee = plan.fee;
-        self.sign_and_send(plan, nonce, fee).await
+        self.sign_and_send(plan, nonce, fee, false).await
     }
 
-    async fn sign_and_send(&self, plan: Plan, nonce: u64, fee: Fee) -> Result<Sending> {
+    /// The highest fee an address holding `available` for gas can bid, below `fee`, if it still clears the base fee:
+    /// a relay holding less than its fund does what it can, at the risk of waiting longer for a block. A replacement
+    /// never bids lower: it must pay more than what it replaces.
+    async fn affordable(&self, fee: Fee, gas: u64, available: u128) -> Result<Option<Fee>> {
+        let per_gas = available / u128::from(gas.max(1));
+        let base = self.node.base_fee().await?;
+        if per_gas <= base || per_gas >= fee.ceiling() {
+            return Ok(None);
+        }
+        Ok(Some(match fee {
+            Fee::Legacy { .. } => Fee::Legacy { price: per_gas },
+            Fee::Dynamic { tip, .. } => Fee::Dynamic { max_fee: per_gas, tip: tip.min(per_gas - base) },
+        }))
+    }
+
+    async fn sign_and_send(&self, plan: Plan, nonce: u64, fee: Fee, best_effort: bool) -> Result<Sending> {
         let key = self.chain.key(plan.index);
         let from = key.address();
         let balance = self.node.balance(&from).await?;
+        let wanted = match plan.value {
+            Value::All => 0,
+            Value::Wei(v) => v,
+        };
+        let mut fee = fee;
+        if best_effort && balance < u128::from(plan.gas) * fee.ceiling() + wanted {
+            if let Some(lower) = self.affordable(fee, plan.gas, balance.saturating_sub(wanted)).await? {
+                fee = lower;
+            }
+        }
         let cost = u128::from(plan.gas) * fee.ceiling();
         let value = match plan.value {
             Value::All if balance < cost => return Ok(Sending::Underfunded { need: cost }),

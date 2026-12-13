@@ -146,7 +146,7 @@ pub fn describe_send(account: &Address, calls: &[Call], next: Option<(&Address, 
     let mut lines: Vec<Line> = calls.iter().map(|call| describe(account, call)).collect();
     if let Some((next, fund)) = next {
         lines.push(line(format!(
-            "Fund the relay chain's next address, {}, with {} ETH: it submits your next transaction",
+            "Fund the relay chain's next address, {}, with {} ETH, or all the vault has left if less: it submits your next transaction",
             checksum(next),
             ether_short(fund)
         )));

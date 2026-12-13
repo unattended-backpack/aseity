@@ -57,7 +57,7 @@ async function approveSequence(calls: Call[]): Promise<void> {
   const lines: Line[] = [
     { text: `${calls.length} transactions, sent one after another: each once the one before it has landed.`, warning: false },
     { text: 'The wallet stops at the first that fails, and sends none after it.', warning: false },
-    { text: `Each funds the relay chain's next address with ${Number(ark.relayFund()) / 1e18} ETH, and pays its own gas.`, warning: false },
+    { text: `Each funds the relay chain's next address with ${Number(ark.relayFund()) / 1e18} ETH, or all the vault has left if less, and pays its own gas.`, warning: false },
   ];
   for (const [k, c] of calls.entries()) for (const line of await describe([c])) lines.push({ ...line, text: `${k + 1}. ${line.text}` });
   if (!(await confirm.ask({ title: `Send ${calls.length} transactions`, wallet: walletName(), lines, button: 'Sign and send all' }))) throw rejected();

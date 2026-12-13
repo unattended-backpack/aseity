@@ -2,6 +2,7 @@
   import Settle from '../../components/Settle.svelte';
   import type { Machine, Model } from '../../lib/survey';
   import type { CoinsTip } from './app';
+  import CoinKeys from './CoinKeys.svelte';
   import CoinStrip from './CoinStrip.svelte';
   import Holders from './Holders.svelte';
   import Pay from './Pay.svelte';
@@ -14,6 +15,7 @@
 
 <CoinStrip {tip} />
 <div class="actions">
+  <CoinKeys machine={machine.index} />
   <Holders {tip} />
 </div>
 <div class="actions">

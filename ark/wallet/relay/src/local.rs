@@ -146,3 +146,55 @@ fn the_wallet_on_a_local_chain() {
         println!("a stall, resolved by signing again at {least} wei per gas");
     });
 }
+
+#[test]
+#[ignore]
+fn a_vault_with_less_than_the_fund() {
+    // SAFETY of the URL: a local development chain, never a key.
+    let url = std::env::var("ARK_LOCAL_RPC").unwrap_or("http://127.0.0.1:18545".into());
+    unsafe { std::env::set_var("ETH_RPC_URL", url) };
+    let node = crate::http::from_env().unwrap();
+    block_on(async {
+        let chain = Chain::new(random());
+        let store = MemoryStore::default();
+        let relay = Relay::new(&node, &chain, &store, 100_000_000, 0, Echo::Capture, Replace::Never).await.unwrap();
+        let key = Key::new();
+        let vault: Address = account::account_address(&VERIFIER, &key.public);
+        let wallet = Wallet::new(relay, 1337, vault).unwrap();
+        let to = [0x43; 20];
+        let set = |who: Address, wei: u128| {
+            let node = &node;
+            async move { raw(node, "anvil_setBalance", &format!(r#"["{}","0x{:x}"]"#, hex(&who), wei)).await }
+        };
+        set(to, 0).await;
+        set(chain.address(0), RELAY_FUND).await;
+        set(vault, ETHER / 10).await;
+        let pay = |value| vec![Call { target: to, value, data: Vec::new() }];
+        wallet.send(&key.public, pay(1), &|m| key.sign(m)).await.unwrap();
+        settle(&wallet).await;
+        assert!(wallet.status().await.unwrap().deployed);
+
+        // The vault holds less than the fund: it funds the next address with all it has left.
+        let little = RELAY_FUND / 4;
+        set(vault, little).await;
+        let outcome = wallet.send(&key.public, pay(1), &|m| key.sign(m)).await.unwrap();
+        let Outcome::Sent { call, .. } = outcome else { panic!() };
+        settle(&wallet).await;
+        let status = wallet.status().await.unwrap();
+        assert_eq!(status.head_index, 2);
+        assert_eq!(status.head_balance, little - 1, "the next address has all the vault had left");
+        println!("a vault with {little} wei funded its next address with {}", status.head_balance);
+
+        // The head holds less than its bid needs: it bids what it holds, above the base fee, and lands.
+        let base = node.base_fee().await.unwrap();
+        let short = u128::from(call.plan.gas) * (base + base / 2);
+        set(chain.address(2), short).await;
+        set(vault, ETHER / 10).await;
+        let outcome = wallet.send(&key.public, pay(1), &|m| key.sign(m)).await.unwrap();
+        let Outcome::Sent { call, .. } = outcome else { panic!() };
+        assert!(u128::from(call.sent.gas) * call.sent.fee.ceiling() <= short, "the bid fits what the head holds");
+        let landed = settle(&wallet).await;
+        assert!(landed.landed.iter().any(|(r, receipt)| r.hash == call.sent.hash && receipt.success));
+        println!("a head with {short} wei bid {} wei per gas, and landed", call.sent.fee.ceiling());
+    });
+}

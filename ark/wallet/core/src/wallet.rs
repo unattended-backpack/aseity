@@ -208,11 +208,14 @@ impl<'a, N: Node, S: Store> Wallet<'a, N, S> {
                 ether_short(self.fund)
             ));
         }
-        let spends: u128 = calls.iter().map(|c| c.value).sum::<u128>() + self.fund;
+        let sent: u128 = calls.iter().map(|c| c.value).sum();
         let held = self.node().balance(&self.account).await?;
+        let created = self.node().code_size(&self.account).await? != 0;
+        // The next address is funded with the relay's fund, or, when the vault holds less, with all it has left, so
+        // that a vault can be tried with less: its next relay then does what it can on that.
+        let fund_from = |reserved: u128| self.fund.min(held.saturating_sub(reserved));
         let mut all = calls.clone();
-        all.push(Call { target: next, value: self.fund, data: Vec::new() });
-        let (plan, need_note) = if self.node().code_size(&self.account).await? == 0 {
+        let (plan, need_note) = if !created {
             if account::account_address(&VERIFIER, public_key) != self.account {
                 return Err("this key's vault is at another address: the vault has no code, so its key cannot have \
                             rotated."
@@ -224,34 +227,34 @@ impl<'a, N: Node, S: Store> Wallet<'a, N, S> {
             )?;
             let tip = relay.tip;
             let max_fee = 2 * self.node().base_fee().await? + tip;
-            let mut op = UserOperation::new(
-                self.account,
-                nonce,
-                account::init_code(&VERIFIER, public_key),
-                batch(&all),
-                tip,
-                max_fee,
-            );
-            if held < op.prefund() + spends {
+            // The prefund is the operation's gas at its price, which a fund of any size leaves the same: it is read
+            // with the full fund, and the fund is then what the vault can spare.
+            let with = |fund: u128| {
+                let mut all = calls.clone();
+                all.push(Call { target: next, value: fund, data: Vec::new() });
+                UserOperation::new(self.account, nonce, account::init_code(&VERIFIER, public_key), batch(&all), tip, max_fee)
+            };
+            let prefund = with(self.fund).prefund();
+            if held < prefund + sent {
                 return Err(format!(
                     "creating the vault and making these calls needs {} ether in it up front, and it holds {}. Send it \
                      {} more.",
-                    ether(op.prefund() + spends),
+                    ether(prefund + sent),
                     ether(held),
-                    ether(op.prefund() + spends - held)
+                    ether(prefund + sent - held)
                 ));
             }
+            let fund = fund_from(prefund + sent);
+            all.push(Call { target: next, value: fund, data: Vec::new() });
+            let mut op = with(fund);
             op.signature = sign(&account::message(&op.hash(relay.chain_id)))?;
             let data = account::handle_ops(&[op], &self.account);
             (relay.entry_point_plan(index, &ENTRY_POINT, data).await?, false)
         } else {
-            if held < spends {
-                return Err(format!(
-                    "these calls send {} ether, with the relay's fund, and the vault holds {}.",
-                    ether(spends),
-                    ether(held)
-                ));
+            if held < sent {
+                return Err(format!("these calls send {} ether, and the vault holds {}.", ether(sent), ether(held)));
             }
+            all.push(Call { target: next, value: fund_from(sent), data: Vec::new() });
             let nonce = uint_at(
                 &self.node().call(&self.account, &account::direct_nonce_call()).await?.map_err(|e| {
                     format!("reading the vault's direct nonce: {e}")

@@ -237,7 +237,7 @@ async function approveSequence(origin: string, calls: Call[]): Promise<void> {
   const lines: Line[] = [
     { text: `${calls.length} transactions, sent one after another: each once the one before it has landed.`, warning: false },
     { text: 'Ark stops at the first that fails, and sends none after it.', warning: false },
-    { text: `Each funds the relay chain's next address with ${ether(ark.relayFund())} ETH, and pays its own gas.`, warning: false },
+    { text: `Each funds the relay chain's next address with ${ether(ark.relayFund())} ETH, or all the vault has left if less, and pays its own gas.`, warning: false },
   ]
   calls.forEach((c, k) => {
     for (const line of JSON.parse(ark.describeSend(vaultAddress!, JSON.stringify([c]), null)) as Line[]) {

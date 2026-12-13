@@ -449,6 +449,7 @@ spend-bench: prover
 .PHONY: site-ark
 site-ark: prover
 	@$(MAKE) --no-print-directory -C ark ark-deps >/dev/null
+	@cd ark && RUSTFLAGS="" pnpm -s run build:wasm >/dev/null 2>&1
 	@mkdir -p site/public/ark/prover
 	@cp ark/packages/ark/src/wasm/core_bg.wasm site/public/ark/core_bg.wasm
 	@cp web/prover/*.js web/prover/pkg/*.wasm site/public/ark/prover/

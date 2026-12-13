@@ -104,7 +104,8 @@
     });
 
   // On a local development chain, its node signs for its prefunded accounts: the page asks it to fund the vault.
-  const local = $derived(!!hub.cfg && /^http:\/\/(localhost|127\.0\.0\.1)[:/]/.test(reads.url || hub.cfg.rpc || ''));
+  // Only chain 1337, Ark's local development chain, on a node on this machine: never a public network.
+  const local = $derived(!!hub.cfg && hub.cfg.chain === 1337 && /^http:\/\/(localhost|127\.0\.0\.1)[:/]/.test(reads.url || hub.cfg.rpc || ''));
   async function node<T>(method: string, params: unknown[]): Promise<T> {
     const response = await fetch(reads.url || hub.cfg!.rpc!, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
     const answer = (await response.json()) as { result?: T; error?: { message?: string } };
@@ -160,16 +161,11 @@
         </form>
       {:else}
         <p class="vault"><span class="soft">Vault</span> <span class="mono" title={chosen.account}>{chosen.account}</span><Copy value={chosen.account} icon />
-          {#if state?.balance !== undefined}<span class="soft"> · {ether(BigInt(state.balance))} ETH</span>{/if}</p>
-        <p class="vault"><span class="soft">Coin key</span> <span class="mono" title={chosen.coinKey}>{short(chosen.coinKey)}</span><Copy value={chosen.coinKey} icon />
-          <span class="soft"> · what a coins machine pays it by</span></p>
+          {#if state?.balance !== undefined}<span class="soft"> · {ether(BigInt(state.balance))}</span>{/if}</p>
         {#if state?.status}
-          {@const poor = BigInt(state.status.headBalance) < BigInt(state.fund)}
-          <p class="note" class:bad={poor && !state.status.deployed}>
-            Send ETH to the vault to fund it. Its transactions are sent by its relay chain's head, which the vault funds from
-            then on{#if !state.status.deployed}; the first needs {ether(BigInt(state.fund))} ETH there, sent once to
-            <span class="mono">{state.status.head}</span><Copy value={state.status.head} icon />{/if}.
-          </p>
+          <!-- The relay chain's head signs the vault's next transaction; the vault funds each head after it. -->
+          <p class="vault"><span class="soft">Next signer</span> <span class="mono" title={state.status.head}>{state.status.head}</span><Copy value={state.status.head} icon />
+            <span class="soft"> · {ether(BigInt(state.status.headBalance))}</span></p>
         {:else if state?.error}<p class="note bad">{state.error}</p>{/if}
         <div class="row">
           {#if local}<button type="button" disabled={!!working} onclick={() => devFund(chosenId)}>Fund from the development account</button>{/if}
