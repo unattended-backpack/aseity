@@ -523,7 +523,7 @@ OPERATOR_WS_PORT ?= 18591
 OPERATOR_P2P_PORT ?= 18592
 OPERATOR_BOOTSTRAP ?=
 
-PUBLIC_GOALS = l1-ready deploy-plan deploy-hub verify-hub deploy-machine info operator static ipfs run-image setup-operator deploy-operator
+PUBLIC_GOALS = l1-ready deploy-plan deploy-hub verify-hub deploy-machine deploy-machines verify-machines deploy-ark verify-ark info operator static ipfs run-image setup-operator deploy-operator
 $(PUBLIC_GOALS): export ETH_RPC_URL := $(L1_RPC)
 
 # The hub to serve: HUB and HUB_BLOCK, or the record of this chain.
@@ -633,6 +633,82 @@ deploy-machine: l1-ready build
 	@[ -n "$$ADMIN_PRIVATE_KEY" ] || unset ADMIN_PRIVATE_KEY; \
 	$(PUBLIC_HUB); rpc=node; wallet="$(DEPLOY_WALLET)"; \
 	$(MACHINE_CREATE)
+
+# Ark's leanSPHINCS verifier and vault factory, by Ark's own goals (make -C ark
+# deploy, verify), on this Makefile's L1_RPC and signed as deploy-hub signs:
+# every vault of the page, Ark's and the embedded wallets', is made by them.
+# They land at the same address on every chain; one already there is kept.
+ARK_GOALS = deploy-ark verify-ark
+$(ARK_GOALS): export PCS_DEPLOY := 1
+$(ARK_GOALS): export PCS_L1_RPC := $(L1_RPC)
+$(ARK_GOALS): export PCS_ADMIN_PRIVATE_KEY := $(ADMIN_PRIVATE_KEY)
+$(ARK_GOALS): export PCS_ETHERSCAN_API_KEY := $(ETHERSCAN_API_KEY)
+$(ARK_GOALS): export PCS_DEPLOY_WALLET := $(DEPLOY_WALLET)
+.PHONY: deploy-ark verify-ark
+deploy-ark: l1-ready
+	@$(MAKE) --no-print-directory -C ark deploy
+verify-ark: l1-ready
+	@$(MAKE) --no-print-directory -C ark verify
+
+# The standard machines on that hub, Brainfuck, Coins and Shielded, each
+# through a vault of its own, while the hub has none; each vault is recorded in
+# artifacts/public/<chain>/machines and verified on Etherscan when
+# ETHERSCAN_API_KEY is set.
+.PHONY: deploy-machines
+deploy-machines: export ADMIN_PRIVATE_KEY := $(ADMIN_PRIVATE_KEY)
+deploy-machines: export ETHERSCAN_API_KEY := $(ETHERSCAN_API_KEY)
+deploy-machines: l1-ready build
+	@[ -n "$$ADMIN_PRIVATE_KEY" ] || [ -n "$(DEPLOY_WALLET)" ] || { \
+		echo "Error: neither ADMIN_PRIVATE_KEY nor DEPLOY_WALLET is set (check .env)." >&2; exit 1; }
+	@[ -n "$$ADMIN_PRIVATE_KEY" ] || unset ADMIN_PRIVATE_KEY; \
+	$(PUBLIC_HUB); \
+	count=$$(cast call "$$hub" 'count()(uint256)'); \
+	if [ "$$count" != 0 ]; then echo "The hub $$hub already has $$count machines: none is created."; exit 0; fi; \
+	record=artifacts/public/$$chain/machines; printf '' > "$$record"; \
+	for pair in brainfuck:Brainfuck coins:Coins shielded:Shielded; do \
+		KIND=$${pair%%:*}; NAME=$${pair#*:}; \
+		read -r kind genesis app < <(./target/release/hubsettle kind "$$KIND"); \
+		echo "Creating the machine \"$$NAME\" ($$KIND) on the hub $$hub, through a vault ..."; \
+		out=$$(cd contracts && HUB="$$hub" KIND="$$kind" APP="$$app" GENESIS="$$genesis" NAME="$$NAME" FOUNDRY_SCRIPT_EXECUTION_PROTECTION=false \
+			forge script script/HubCreate.s.sol:HubCreate --rpc-url node --broadcast --slow --skip-simulation --non-interactive $(DEPLOY_WALLET) 2>&1) || { \
+			printf '%s\n' "$$out" | grep -i rror >&2; echo "Error: the machine $$NAME was not created." >&2; exit 1; }; \
+		machine=$$(printf '%s\n' "$$out" | sed -n 's/^ *machine \([0-9]*\)$$/\1/p' | tail -n 1); \
+		vault=$$(printf '%s\n' "$$out" | sed -n 's/^ *vault \(0x[0-9a-fA-F]*\)$$/\1/p' | tail -n 1); \
+		[ -n "$$vault" ] || { echo "Error: the machine $$NAME logged no vault." >&2; exit 1; }; \
+		echo "  Machine $$machine created; its vault: $$vault."; \
+		printf '%s %s %s %s %s\n' "$$machine" "$$vault" "$$kind" "$$app" "$$NAME" >> "$$record"; \
+	done; \
+	echo "  Recorded in $$record"
+	@if [ -n "$$ETHERSCAN_API_KEY" ]; then $(MAKE) --no-print-directory verify-machines; \
+	else echo "ETHERSCAN_API_KEY is not set: the machines' vaults are not verified (set it, then make verify-machines)."; fi
+
+# The source of each machine vault deploy-machines recorded, verified on
+# Etherscan with the arguments it was created with.
+.PHONY: verify-machines
+verify-machines: export ETHERSCAN_API_KEY := $(ETHERSCAN_API_KEY)
+verify-machines: l1-ready build
+	@[ -n "$$ETHERSCAN_API_KEY" ] || { echo "Error: ETHERSCAN_API_KEY is not set (check .env)." >&2; exit 1; }
+	@$(PUBLIC_HUB); \
+	record=artifacts/public/$$chain/machines; \
+	[ -s "$$record" ] || { echo "Error: no machines are recorded for chain $$chain (make deploy-machines)." >&2; exit 1; }; \
+	failed=0; \
+	while read -r machine vault kind app name; do \
+		echo "Verifying the vault of machine $$machine ($$name) at $$vault ..."; \
+		arguments=$$(cast abi-encode 'constructor(address,bytes32,bytes32,string)' "$$hub" "$$kind" "$$app" "$$name"); \
+		(cd contracts && forge verify-contract --rpc-url node --watch --constructor-args "$$arguments" "$$vault" src/hub/MachineVault.sol:MachineVault) </dev/null || failed=1; \
+	done < "$$record"; \
+	[ "$$failed" = 0 ] || { echo "Error: not every machine vault is verified on chain $$chain (make verify-machines retries)." >&2; exit 1; }; \
+	echo "Every machine vault is verified on chain $$chain."
+
+# Everything a fresh chain needs, in order: Ark's contracts, the verifier and
+# the hub, and the standard machines, each verified when ETHERSCAN_API_KEY is
+# set. Each step keeps what is already there, so a run that stopped is run
+# again from the top.
+.PHONY: deploy-all
+deploy-all:
+	@$(MAKE) --no-print-directory deploy-ark
+	@$(MAKE) --no-print-directory deploy-hub
+	@$(MAKE) --no-print-directory deploy-machines
 
 .PHONY: info
 info: l1-ready
@@ -1203,6 +1279,11 @@ help:
 	@echo "  deploy-plan      Work out a hub deployment's cost on L1_RPC. Sends nothing."
 	@echo "  deploy-hub       Deploy the verifier and a hub on L1_RPC; verify them if ETHERSCAN_API_KEY is set."
 	@echo "  verify-hub       Verify the verifier, its stages and the hub on Etherscan."
+	@echo "  deploy-ark       Deploy Ark's verifier and vault factory on L1_RPC; verify them if ETHERSCAN_API_KEY is set."
+	@echo "  verify-ark       Verify Ark's contracts on Etherscan."
+	@echo "  deploy-machines  Create Brainfuck, Coins and Shielded on that hub, if it has none; verify their vaults."
+	@echo "  verify-machines  Verify the machines' vaults on Etherscan."
+	@echo "  deploy-all       deploy-ark, deploy-hub, then deploy-machines: everything a fresh chain needs."
 	@echo "  info             The hub recorded for L1_RPC's chain."
 	@echo "  operator         Run an operator for that hub on this machine."
 	@echo "  static OUT=dir   That hub's page as a folder for a static host."

@@ -15,6 +15,17 @@
 # Load configuration from `.env` if it exists.
 -include .env
 
+# Run from the pcs Makefile (its deploy-ark and verify-ark), the node, the
+# deployer and the explorer's key are that Makefile's, handed over in the
+# environment as PCS_*: what this directory's .env says of them is set aside,
+# so the contracts land on the chain the hub does.
+ifdef PCS_DEPLOY
+L1_RPC := $(PCS_L1_RPC)
+ADMIN_PRIVATE_KEY := $(PCS_ADMIN_PRIVATE_KEY)
+ETHERSCAN_API_KEY := $(PCS_ETHERSCAN_API_KEY)
+DEPLOY_WALLET := $(PCS_DEPLOY_WALLET)
+endif
+
 # Inside the pcs repository, its .cargo/config.toml builds for the CPU at hand,
 # and Cargo applies it to every workspace below it: the signer's build, which
 # is verified byte for byte, and the WebAssembly core, which wasm-bindgen then
@@ -34,6 +45,7 @@ export FOUNDRY_DISABLE_NIGHTLY_WARNING := 1
 # holds. The leanSPHINCS secret never enters make at all: only its path does,
 # and only the signer reads it.
 unexport L1_RPC ETH_RPC_URL ADMIN_PRIVATE_KEY SUBMITTER_PRIVATE_KEY ETHERSCAN_API_KEY
+unexport PCS_L1_RPC PCS_ADMIN_PRIVATE_KEY PCS_ETHERSCAN_API_KEY PCS_DEPLOY_WALLET
 
 # ---------------------------------------------------------------------------
 # The signer

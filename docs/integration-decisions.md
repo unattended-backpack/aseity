@@ -93,11 +93,19 @@ Each embedded wallet also holds a coin key for the coins machines, the leanSPHIN
 
 Relays make a best effort (Tim, 2026-12-12), so that a vault can be tried with less than 0.01 ETH. A vault that holds less than the relay fund beyond its calls funds the next relay address with all it has left. A relay address that cannot pay its transaction's gas at the usual bid bids what it holds, above the base fee, and may wait longer for a block; a replacement never bids lower. The change is in Ark's core (`wallet.rs`, `relay.rs`), so Ark and the embedded wallets both have it; `pqsa-relay`'s local test `a_vault_with_less_than_the_fund` sees both on a chain. A vault not yet created that cannot pay for its creation up front is funded by the head (Tim, 2026-12-12): the head sends it what it lacks, its balance moves on to the next address, and that address creates the vault; Ark's `vault.send` waits through those steps on one approval. `a_vault_created_with_nothing_in_it` sees it on a chain. The Embedded wallets box shows the next signer, the relay address that signs the vault's next transaction, with its balance; the coin keys are on the coins machines' page.
 
-The operator's page is cross-origin isolated (`Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: credentialless`), so an embedded wallet proves on threads. A page served without them proves on one thread, some fifty times slower. On a local chain whose node signs for its development accounts, the page funds a vault from one: 1 ETH to the relay head and 9 ETH to the vault.
+The operator's page is cross-origin isolated (`Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: credentialless`), so an embedded wallet proves on threads. A page served without them proves on one thread, some fifty times slower. The page funds nothing itself: a vault is funded by sending to its address or to its next signer from any wallet (Tim, 2026-12-12).
 
 ## The escrow (D28)
 
 The reveal race is accepted; a reveal names its escrow entry; a cancel's second stream is read whole, and a cancel of any other length refunds. Tim confirmed all four choices D28 listed as pending (2026-12-12). On `escrow`: the workspace's tests, forge's, the site's, the WebAssembly check, `test-operator`, `test-gossip` (`SEAL_MS=0`), `test-shielded-operator` and `test-facts` all pass. On `integration`: the workspace's tests (58 suites) and the end-to-end suites listed under Checks below.
+
+## Toward Sepolia (Tim, 2026-12-12)
+
+`make deploy-all` readies a fresh chain: Ark's verifier and vault factory (`deploy-ark`, by Ark's own `make -C ark deploy` on this Makefile's node and key), the verifier and the hub (`deploy-hub`), and Brainfuck, Coins and Shielded (`deploy-machines`, while the hub has none). Each is verified on Etherscan when `ETHERSCAN_API_KEY` is set, and `verify-ark`, `verify-hub` and `verify-machines` verify again; the machines' vaults are recorded in `artifacts/public/<chain>/machines` with their constructor arguments.
+
+Public Sepolia nodes mostly refuse `debug_traceTransaction`, and every settlement a vault sends stages from inside a contract. So the replica reads stage calls carried in a transaction's own input as ABI `bytes` (`run::carried_stage_calls`): an `executeSigned`, an EntryPoint operation, a Safe's packed calls all carry the stage call whole after its length. A candidate is taken only when its entries reach where the hub's `Staged` log says, so no bytes but the staged ones pass. The page and the operator both read vault settlements so with no trace; the operator is asked for nothing. A trace is still asked for a stage call no input carries.
+
+`site/public/isolate.js` isolates the page across origins where its host sends no headers for it (a static host, an IPFS gateway): a service worker of the page's origin adds them, `credentialless` in Chromium and `require-corp` elsewhere, and the page loads once more under it. Checked in Chromium and Firefox on a plain static server. The page funds no wallet itself: the development-account button is gone.
 
 ## Checks on `integration`
 

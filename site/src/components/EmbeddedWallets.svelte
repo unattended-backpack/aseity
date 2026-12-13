@@ -6,8 +6,6 @@
   import { confirm } from '../lib/embedded/confirm.svelte';
   import { ether, messageOf, short } from '../lib/format';
   import { hub } from '../lib/hub.svelte';
-  import { reads } from '../lib/reads.svelte';
-  import type { Hex } from '../lib/types';
   import Copy from './Copy.svelte';
 
   const EMBEDDED = 'embedded:';
@@ -103,27 +101,6 @@
       return w.name + ' is removed.';
     });
 
-  // On a local development chain, its node signs for its prefunded accounts: the page asks it to fund the vault.
-  // Only chain 1337, Ark's local development chain, on a node on this machine: never a public network.
-  const local = $derived(!!hub.cfg && hub.cfg.chain === 1337 && /^http:\/\/(localhost|127\.0\.0\.1)[:/]/.test(reads.url || hub.cfg.rpc || ''));
-  async function node<T>(method: string, params: unknown[]): Promise<T> {
-    const response = await fetch(reads.url || hub.cfg!.rpc!, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
-    const answer = (await response.json()) as { result?: T; error?: { message?: string } };
-    if (answer.error) throw new Error(answer.error.message ?? 'the node refused ' + method);
-    return answer.result as T;
-  }
-  const devFund = (id: string) =>
-    act('Funding from the development account', async () => {
-      const st = wallets.state;
-      if (!st?.status) throw new Error('the vault is not read yet');
-      const dev = (await node<Hex[]>('eth_accounts', []))[2];
-      if (!dev) throw new Error('this node signs for no development account');
-      const send = (to: string, wei: bigint) => node<Hex>('eth_sendTransaction', [{ from: dev, to, value: '0x' + wei.toString(16) }]);
-      const sent = [await send(st.status.head, 10n ** 18n), await send(st.status.account, 9n * 10n ** 18n)];
-      for (const hash of sent) for (let i = 0; i < 60 && !(await node<unknown>('eth_getTransactionReceipt', [hash])); i++) await new Promise((r) => setTimeout(r, 500));
-      await wallets.refresh(id);
-      return 'Sent 1 ETH to the relay head and 9 ETH to the vault.';
-    });
 </script>
 
 <section id="embedded" class="embedded">
@@ -168,7 +145,6 @@
             <span class="soft"> · {ether(BigInt(state.status.headBalance))}</span></p>
         {:else if state?.error}<p class="note bad">{state.error}</p>{/if}
         <div class="row">
-          {#if local}<button type="button" disabled={!!working} onclick={() => devFund(chosenId)}>Fund from the development account</button>{/if}
           <button type="button" disabled={!!working} onclick={() => backup(chosenId)}>Back up</button>
           <button type="button" disabled={!!working} onclick={() => lock(chosenId)}>Lock</button>
           <button type="button" disabled={!!working} onclick={() => remove(chosenId)}>Remove</button>
