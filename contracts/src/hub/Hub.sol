@@ -73,6 +73,21 @@ struct Entry {
 /// A call names a machine nobody created.
 error UnknownMachine ();
 
+/**
+  A fact a settlement routes to a machine's queue (`Hub.settleTree`,
+  `Hub.applyPart`): the fact, by its place among the settlement's facts, and the
+  entry's first byte string, which the machine reads beside the fact's word.
+
+  @param machine The machine's index.
+  @param fact The fact's place in the settlement's (or the part's) facts.
+  @param first The entry's first byte string.
+*/
+struct Route {
+  uint256 machine;
+  uint256 fact;
+  bytes first;
+}
+
 /// A run is extended from no run that was recorded.
 error UnknownRun ();
 
@@ -112,6 +127,15 @@ error NotLanded ();
 
 /// A message is posted to a machine by an account that did not create it.
 error NotCreator ();
+
+/**
+  A fact is routed to a machine that accepts no facts, or the facts of another
+  program.
+*/
+error NotAccepted ();
+
+/// A run takes a routed fact after a message that was not queued.
+error LateFact ();
 
 /**
   @custom:benediction DEVS BENEDICAT ET PROTEGAT CONTRACTVM MEVM
@@ -367,8 +391,10 @@ contract Hub {
   /**
     A verified step of `machine` did not apply, for `reason`: 1, the machine
     stands elsewhere than `before`; 2, its run was never staged from where the
-    machine's last one ended; 3, it holds messages that were not queued while a
-    queued one has waited past the deadline.
+    machine's last one ended, and is not the queue's own; 3, it holds messages
+    that were not queued while a queued one has waited past the deadline; 4, it
+    holds messages that were not queued while a routed fact waits after it; 5,
+    a fact its run needs was neither stated in this call nor recorded.
 
     @param machine The machine's index.
     @param before The configuration the step starts from.
@@ -378,6 +404,39 @@ contract Hub {
     uint256 indexed machine,
     bytes32 before,
     uint256 reason
+  );
+
+  /**
+    Machine `machine` takes the facts of program `program` routed to its queue
+    (`route`), and no others. Logged at creation, for a machine that takes any.
+
+    @param machine The machine's index.
+    @param program The fact program's id.
+  */
+  event Accepts (
+    uint256 indexed machine,
+    bytes32 indexed program
+  );
+
+  /**
+    A fact was routed to `machine`'s queue as message `index`, committing to
+    `H(H(flat(first), word), FACTED)` with `word` the fact's word. The queue's
+    messages are consumed in the order of these logs and `Posted`'s together.
+
+    @param machine The machine's index.
+    @param index The entry's position in the machine's queue.
+    @param commitment What the inbox commits to of it.
+    @param program The fact program's id.
+    @param fact The fact.
+    @param first The entry's first byte string.
+  */
+  event Routed (
+    uint256 indexed machine,
+    uint256 index,
+    bytes32 commitment,
+    bytes32 program,
+    bytes32 fact,
+    bytes first
   );
 
   /**
@@ -412,6 +471,7 @@ contract Hub {
   uint8 public constant WHOLE = 1;
   uint8 public constant WITNESSED = 2;
   uint8 public constant REVEAL = 3;
+  uint8 public constant FACT = 4;
 
   /**
     The tags that end the hash of one machine's word and of a root's list of
@@ -469,6 +529,31 @@ contract Hub {
   mapping (
     bytes32 _key => bool _staged
   ) public staged;
+
+  /**
+    The facts a staged run needs, by `runKey`: the chain `H(...H(0, w1)..., wn)`
+    of the words of its fact entries, in order, or zero for a run of none.
+  */
+  mapping (
+    bytes32 _key => bytes32 _needs
+  ) public needs;
+
+  /**
+    The fact program whose facts each machine takes into its queue (`route`),
+    or zero for none: its creator's to say, once, at creation.
+  */
+  mapping (
+    uint256 _machine => bytes32 _program
+  ) public accepts;
+
+  /**
+    One past the queue position of each machine's last routed fact: a run that
+    holds anything but queued messages settles only once it has consumed so
+    far.
+  */
+  mapping (
+    uint256 _machine => uint256 _routed
+  ) public routed;
 
   /**
     Every set of facts a settlement stated: the Merkle root of their words
@@ -536,13 +621,18 @@ contract Hub {
     @param _genesis The hash of the configuration the machine starts from.
     @param _name The machine's name, from 1 to `MAX_NAME` bytes; reverts with
       `BadName` otherwise. Only the `Created` log keeps it.
+    @param _facts The fact program whose facts may be routed to the machine's
+      queue (`route`), or zero for none. The machine's kind is what judges a
+      routed fact; this binds only which program's facts reach it, so that no
+      one fills the queue of a machine with entries its kind cannot read.
 
     @return _ The new machine's index.
   */
   function create (
     bytes32 _kind,
     bytes32 _genesis,
-    string calldata _name
+    string calldata _name,
+    bytes32 _facts
   ) external returns (uint256) {
     if (bytes(_name).length == 0 || bytes(_name).length > MAX_NAME) {
       revert BadName();
@@ -558,6 +648,10 @@ contract Hub {
       })
     );
     emit Created(_machine, _kind, msg.sender, _genesis, _name);
+    if (_facts != 0) {
+      accepts[_machine] = _facts;
+      emit Accepts(_machine, _facts);
+    }
     return _machine;
   }
 
@@ -711,7 +805,12 @@ contract Hub {
       `n` its wei waits in: its first stream is public and its second is `c`
       then `n` as a uint256 (64 bytes), and it commits to `H(flat(first),
       H(H(c, REVEALED), n))`. Only a leaf whose escrow holds entry `n` open
-      under `c` takes it. None is ever a queued message's commitment
+      under `c` takes it. A fact entry carries a fact's word as its second
+      stream (32 bytes) and commits to `H(H(flat(first), word), FACTED)`, as a
+      routed fact does; the run then needs the fact (`needs`), and settles only
+      in a call that states it, or once it is recorded. A queued message that is
+      a routed fact (its time is zero) is taken only before any message that
+      was not queued; reverts with `LateFact` otherwise. None is ever a queued message's commitment
       (`post`): its left half hashes 64 bytes where `flat` hashes at least
       304, and its right half is no tag. So a whole copy of a queued
       message's bytes is a message of no origin and no value.
@@ -744,6 +843,9 @@ contract Hub {
       revert UnknownRun();
     }
     (_reached, _reachedQueue, _batched) = (_at, _atQueue, _atBatched);
+    bytes32 _needs = _empty
+      ? bytes32(0)
+      : needs[runKey(_machine, _from, _fromQueue, _at, _atQueue, _atBatched)];
     uint256 _messages = machines[_machine].messages;
     for (uint256 i = 0; i < _entries.length; ++i) {
       Entry calldata _entry = _entries[i];
@@ -755,7 +857,11 @@ contract Hub {
         if (_reachedQueue >= _messages) {
           revert EmptyQueue();
         }
-        _commitment = queue[_machine][_reachedQueue++].commitment;
+        Queued storage _queued = queue[_machine][_reachedQueue++];
+        if (_queued.time == 0 && _batched) {
+          revert LateFact();
+        }
+        _commitment = _queued.commitment;
       } else if (_entry.kind == WHOLE) {
         _commitment =
           Codec.hash(Codec.flat(_entry.first), Codec.flat(_entry.second));
@@ -778,14 +884,25 @@ contract Hub {
           )
         );
         _batched = true;
+      } else if (_entry.kind == FACT) {
+        if (_entry.second.length != 32) {
+          revert BadEntry();
+        }
+        bytes32 _word = bytes32(_entry.second[0:32]);
+        _commitment = factEntry(_entry.first, _word);
+        _needs = Codec.hash(_needs, _word);
+        _batched = true;
       } else {
         revert BadEntry();
       }
       _reached = Codec.hash(_reached, _commitment);
     }
-    staged[
-      runKey(_machine, _from, _fromQueue, _reached, _reachedQueue, _batched)
-    ] = true;
+    bytes32 _key =
+      runKey(_machine, _from, _fromQueue, _reached, _reachedQueue, _batched);
+    staged[_key] = true;
+    if (_needs != 0) {
+      needs[_key] = _needs;
+    }
     emit Staged(
       _machine, _from, _fromQueue, _at, _atQueue, _atBatched, _reached,
       _reachedQueue, _batched
@@ -1068,27 +1185,52 @@ contract Hub {
   }
 
   /**
-    Why `step` would not apply now: 0 if it would.
+    What a fact entry commits to: `H(H(flat(first), word), FACTED)`. None is a
+    queued message's commitment, a whole entry's, a witnessed one's or a
+    reveal's: its left half hashes 64 bytes where `flat` hashes at least 304,
+    and its right half is a tag no other entry ends with.
+
+    @param _first The entry's first byte string; reverts with `TooLong` if it
+      is longer than `Codec.MAX_BYTES`.
+    @param _word The fact's word (`factWord`).
+
+    @return _ The commitment.
+  */
+  function factEntry (
+    bytes calldata _first,
+    bytes32 _word
+  ) public pure returns (bytes32) {
+    return Codec.hash(Codec.hash(Codec.flat(_first), _word), Codec.FACTED);
+  }
+
+  /**
+    Why `step` would not apply now: 0 if it would. A fact its run needs counts
+    as stated only if it was recorded: the facts of the call that settles it
+    are not known here.
 
     @param _step The step.
+    @param _needs The words of the facts its run needs, in order (`needs`).
 
     @return _ 0, or the `reason` of `Skipped`.
   */
   function hindrance (
-    Step calldata _step
+    Step calldata _step,
+    bytes32[] calldata _needs
   ) external view returns (uint256) {
-    return _hindrance(_step);
+    return _hindrance(_step, _needs);
   }
 
   /**
     `hindrance`, over memory.
 
     @param _step The step.
+    @param _needs The words of the facts its run needs.
 
     @return _ 0, or the `reason` of `Skipped`.
   */
   function _hindrance (
-    Step memory _step
+    Step memory _step,
+    bytes32[] memory _needs
   ) private view returns (uint256) {
     Machine storage m = machines[_step.machine];
     if (m.configuration != _step.before) {
@@ -1096,16 +1238,30 @@ contract Hub {
     }
     bool _empty =
       _step.consumed == m.inbox && _step.queue == m.taken && !_step.batched;
-    if (
-      !_empty &&
-      !staged[
-        runKey(
-          _step.machine, m.inbox, m.taken, _step.consumed, _step.queue,
-          _step.batched
-        )
-      ]
-    ) {
-      return 2;
+    if (!_empty) {
+      bytes32 _key = runKey(
+        _step.machine, m.inbox, m.taken, _step.consumed, _step.queue,
+        _step.batched
+      );
+      if (staged[_key]) {
+        bytes32 _want = needs[_key];
+        if (_want != 0) {
+          bytes32 _chain = 0;
+          for (uint256 i = 0; i < _needs.length; ++i) {
+            if (!_stated(_needs[i])) {
+              return 5;
+            }
+            _chain = Codec.hash(_chain, _needs[i]);
+          }
+          if (_chain != _want) {
+            return 5;
+          }
+        }
+      } else if (
+        _step.batched || !_queueRun(_step.machine, m, _step.consumed, _step.queue)
+      ) {
+        return 2;
+      }
     }
     if (
       _step.batched && _step.queue < m.messages &&
@@ -1114,20 +1270,74 @@ contract Hub {
     ) {
       return 3;
     }
+    if (_step.batched && _step.queue < routed[_step.machine]) {
+      return 4;
+    }
     return 0;
   }
 
   /**
-    Settle the tree `shape` builds over `steps` and `facts`: move each machine
-    by each step that applies (`hindrance`), skip the rest, and keep the facts.
-    `claim` is the claim the root defers to the program opening, and `link` the
-    chunks its verification was sent in (`Verifier.openCommitted`). The public
-    input is built here, from the steps, the facts and this contract's own
-    values, so a verification of anything else is not found. Each step was
-    proven from its own configuration over its own run, so one that applies is
-    sound whatever became of the others; a fact holds whatever became of any
-    step. A tree too wide for one transaction lands (`land`) and applies in
-    parts (`applyPart`).
+    Whether the queue's own run takes `machine` from where it stands to the
+    accumulator `consumed` at queue position `position`: the queued messages
+    between, chained in their order. Such a run needs no staging.
+
+    @param _machine The machine's index.
+    @param m The machine.
+    @param _consumed The accumulator the run must reach.
+    @param _position The queue position it must reach.
+
+    @return _ Whether it does.
+  */
+  function _queueRun (
+    uint256 _machine,
+    Machine storage m,
+    bytes32 _consumed,
+    uint256 _position
+  ) private view returns (bool) {
+    if (_position < m.taken || _position > m.messages) {
+      return false;
+    }
+    bytes32 _at = m.inbox;
+    for (uint256 q = m.taken; q < _position; ++q) {
+      _at = Codec.hash(_at, queue[_machine][q].commitment);
+    }
+    return _at == _consumed;
+  }
+
+  /**
+    Whether the fact of word `word` is stated: by the call under way, or
+    recorded for good.
+
+    @param _word The fact's word.
+
+    @return _ Whether it is.
+  */
+  function _stated (
+    bytes32 _word
+  ) private view returns (bool) {
+    uint256 _now;
+    assembly {
+      _now := tload(_word)
+    }
+    return _now != 0 || recorded[_word];
+  }
+
+  /**
+    Settle the tree `shape` builds over `steps` and `facts`: keep the facts,
+    route those `routes` names to their machines' queues, then move each
+    machine by each step that applies (`hindrance`) and skip the rest. `claim`
+    is the claim the root defers to the program opening, and `link` the chunks
+    its verification was sent in (`Verifier.openCommitted`). The public input is
+    built here, from the steps, the facts and this contract's own values, so a
+    verification of anything else is not found. Each step was proven from its
+    own configuration over its own run, so one that applies is sound whatever
+    became of the others; a fact holds whatever became of any step. A tree too
+    wide for one transaction lands (`land`) and applies in parts (`applyPart`).
+
+    Routes and needs are not proven: they are the sender's to give. A route
+    only queues a fact the settlement states, for a machine that takes that
+    program's facts; a need only names a fact a step's run consumed, which
+    the step's proof already binds.
 
     @param _steps The steps, as `publicInputTree` takes them.
     @param _facts The facts.
@@ -1137,16 +1347,21 @@ contract Hub {
       `NotVerified` unless a verification of this tree under them has
       finished, and with `NothingSettled` if no step applies and there is no
       fact.
+    @param _routes The facts to queue, before any step applies.
+    @param _needs For each step, the words of the facts its run needs, or no
+      list at all when no step's run needs any.
   */
   function settleTree (
     Step[] calldata _steps,
     Fact[] calldata _facts,
     bytes calldata _shape,
     uint256[] calldata _claim,
-    bytes32 _link
+    bytes32 _link,
+    Route[] calldata _routes,
+    bytes32[][] calldata _needs
   ) external {
     _verified(_tree(_steps, _facts, _shape), _claim, _link);
-    _apply(_steps, _facts);
+    _apply(_steps, _facts, _routes, _needs);
   }
 
   /**
@@ -1196,9 +1411,9 @@ contract Hub {
     Apply a part of the landed tree of top word `top`: the words `shape` leaves
     over `steps` and `facts`, side by side, stand at `levels[0].place` onward in
     the lowest list of `levels`, whose word stands at the next level's place,
-    and so on up to `top`. With no level, the part is the whole tree. Each step
-    applies or is skipped as `settleTree` does it, and the part's facts are kept
-    as one set (`factSets`).
+    and so on up to `top`. With no level, the part is the whole tree. The part's
+    facts are kept as one set (`factSets`) and routed as `routes` says, and then
+    each step applies or is skipped as `settleTree` does it.
 
     @param _top The tree's top word; reverts with `NotLanded` unless it landed
       and the levels lead to it.
@@ -1209,13 +1424,17 @@ contract Hub {
       reverts with `BadShape` on a list of more than `FANOUT` words or a place
       the part's words do not fit at. Reverts with `NothingSettled` if no step
       applies and there is no fact.
+    @param _routes The part's facts to queue, by their place in the part.
+    @param _needs For each step, the facts its run needs (`settleTree`).
   */
   function applyPart (
     bytes32 _top,
     Step[] calldata _steps,
     Fact[] calldata _facts,
     bytes calldata _shape,
-    Level[] calldata _levels
+    Level[] calldata _levels,
+    Route[] calldata _routes,
+    bytes32[][] calldata _needs
   ) external {
     bytes32[] memory _words = _forest(_steps, _facts, _shape);
     bytes32 _at;
@@ -1244,25 +1463,123 @@ contract Hub {
     if (_at != _top || !landed[_top]) {
       revert NotLanded();
     }
-    _apply(_steps, _facts);
+    _apply(_steps, _facts, _routes, _needs);
   }
 
   /**
-    Move each machine by each of `steps` that applies (`hindrance`), skip the
-    rest, and keep `facts` as one set. Their verification was checked.
+    Route a fact a settlement stated earlier, and nobody routed then, to
+    `machine`'s queue, as a settlement routes one. Anyone routes. A fact routed
+    twice is two messages: the machine's kind judges each.
+
+    @param _machine The machine's index; reverts with `UnknownMachine` unless it
+      was created, and with `NotAccepted` unless it takes `program`'s facts.
+    @param _program The fact program's id.
+    @param _fact The fact.
+    @param _first The entry's first byte string.
+    @param _root The set's root, as `Stated` logged it.
+    @param _index The fact's place in the set.
+    @param _path The siblings; reverts with `UnknownFacts` unless `isFact`, or
+      the fact was recorded and the path is empty.
+  */
+  function route (
+    uint256 _machine,
+    bytes32 _program,
+    bytes32 _fact,
+    bytes calldata _first,
+    bytes32 _root,
+    uint256 _index,
+    bytes32[] calldata _path
+  ) external {
+    bool _known = _path.length == 0 && _root == 0
+      ? recorded[factWord(_program, _fact)]
+      : isFact(_program, _fact, _root, _index, _path);
+    if (!_known) {
+      revert UnknownFacts();
+    }
+    _route(_machine, _program, _fact, _first);
+  }
+
+  /**
+    Append a fact to `machine`'s queue: the message committing to
+    `factEntry(first, word)`, at time zero, which runs that hold anything but
+    queued messages wait for.
+
+    @param _machine The machine's index; reverts with `UnknownMachine` or
+      `NotAccepted`, as `route` says.
+    @param _program The fact program's id.
+    @param _fact The fact.
+    @param _first The entry's first byte string.
+  */
+  function _route (
+    uint256 _machine,
+    bytes32 _program,
+    bytes32 _fact,
+    bytes calldata _first
+  ) private {
+    if (_machine >= machines.length) {
+      revert UnknownMachine();
+    }
+    if (_program == 0 || accepts[_machine] != _program) {
+      revert NotAccepted();
+    }
+    bytes32 _commitment = factEntry(_first, factWord(_program, _fact));
+    uint256 _index = machines[_machine].messages++;
+    queue[_machine][_index] = Queued({ commitment: _commitment, time: 0 });
+    routed[_machine] = _index + 1;
+    emit Routed(_machine, _index, _commitment, _program, _fact, _first);
+  }
+
+  /**
+    Keep `facts` as one set and mark each stated for the rest of the
+    transaction, route those `routes` names, then move each machine by each of
+    `steps` that applies (`hindrance`) and skip the rest. Their verification
+    was checked.
 
     @param _steps The steps.
     @param _facts The facts; reverts with `NothingSettled` if no step applies
       and there is none.
+    @param _routes The facts to queue; reverts with `BadShape` on a place
+      beyond `facts`.
+    @param _needs For each step, the facts its run needs, or none at all;
+      reverts with `BadShape` on any other count of lists.
   */
   function _apply (
     Step[] memory _steps,
-    Fact[] memory _facts
+    Fact[] memory _facts,
+    Route[] calldata _routes,
+    bytes32[][] calldata _needs
   ) private {
+    if (_needs.length != 0 && _needs.length != _steps.length) {
+      revert BadShape();
+    }
+    if (_facts.length > 0) {
+      bytes32[] memory _words = new bytes32[](_facts.length);
+      for (uint256 i = 0; i < _facts.length; ++i) {
+        bytes32 _word = factWord(_facts[i].program, _facts[i].fact);
+        _words[i] = _word;
+        assembly {
+          tstore(_word, 1)
+        }
+      }
+      bytes32 _root = factRoot(_words);
+      factSets[_root] = _facts.length;
+      for (uint256 i = 0; i < _facts.length; ++i) {
+        emit Stated(_facts[i].program, _facts[i].fact, _root, i);
+      }
+    }
+    for (uint256 r = 0; r < _routes.length; ++r) {
+      Route calldata _r = _routes[r];
+      if (_r.fact >= _facts.length) {
+        revert BadShape();
+      }
+      _route(_r.machine, _facts[_r.fact].program, _facts[_r.fact].fact, _r.first);
+    }
     bool _any = _facts.length > 0;
     for (uint256 i = 0; i < _steps.length; ++i) {
       Step memory _step = _steps[i];
-      uint256 _reason = _hindrance(_step);
+      uint256 _reason = _hindrance(
+        _step, _needs.length == 0 ? new bytes32[](0) : _needs[i]
+      );
       if (_reason != 0) {
         emit Skipped(_step.machine, _step.before, _reason);
         continue;
@@ -1279,17 +1596,6 @@ contract Hub {
     }
     if (!_any) {
       revert NothingSettled();
-    }
-    if (_facts.length > 0) {
-      bytes32[] memory _words = new bytes32[](_facts.length);
-      for (uint256 i = 0; i < _facts.length; ++i) {
-        _words[i] = factWord(_facts[i].program, _facts[i].fact);
-      }
-      bytes32 _root = factRoot(_words);
-      factSets[_root] = _facts.length;
-      for (uint256 i = 0; i < _facts.length; ++i) {
-        emit Stated(_facts[i].program, _facts[i].fact, _root, i);
-      }
     }
   }
 

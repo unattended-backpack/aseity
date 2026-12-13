@@ -31,7 +31,7 @@ contract VaultTest is Test {
       Verifier(address(0)),
       Program({ iv: 0, logBytecode: 0, root: 0, logInvRate: 0 })
     );
-    vault = new MachineVault(hub, KIND, APP, "vault");
+    vault = new MachineVault(hub, KIND, APP, "vault", bytes32(0));
   }
 
   /// An account as an exit names it.

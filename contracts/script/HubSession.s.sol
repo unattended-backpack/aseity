@@ -83,7 +83,7 @@ contract HubSession is
     for (uint256 k = 0; k < _kinds.length; ++k) {
       vm.broadcast();
       require(
-        hub.create(_kinds[k], _genesis[k], "machine") == k,
+        hub.create(_kinds[k], _genesis[k], "machine", bytes32(0)) == k,
         "a machine got another index"
       );
       require(

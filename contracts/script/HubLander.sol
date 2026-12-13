@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-(SEPPUKU WITH VPL) WITH AGPL-3.0-only
 pragma solidity ^0.8.31;
 
-import { Fact, Hub, Level, Step as Move } from "../src/hub/Hub.sol";
+import { Fact, Hub, Level, Route, Step as Move } from "../src/hub/Hub.sol";
 import { Program } from "../src/verifier/Verifier.sol";
 import { Planner } from "./Planner.sol";
 import { Script, console } from "forge-std/Script.sol";
@@ -94,6 +94,56 @@ abstract contract HubLander is
   }
 
   /**
+    The facts a root routes to machines' queues, from its `land.json`: none for
+    a root written before routes. Each names its fact by its place among the
+    root's facts.
+
+    @param _json The root's `land.json`.
+
+    @return _routes The routes, in order.
+  */
+  function routesOf (
+    string memory _json
+  ) internal view returns (Route[] memory _routes) {
+    if (!vm.keyExistsJson(_json, ".route_count")) {
+      return _routes;
+    }
+    _routes = new Route[](vm.parseJsonUint(_json, ".route_count"));
+    for (uint256 k = 0; k < _routes.length; ++k) {
+      string memory _at = string.concat(".routes[", vm.toString(k), "]");
+      _routes[k] = Route({
+        machine: vm.parseJsonUint(_json, string.concat(_at, ".machine")),
+        fact: vm.parseJsonUint(_json, string.concat(_at, ".fact")),
+        first: vm.parseJsonBytes(_json, string.concat(_at, ".first"))
+      });
+    }
+  }
+
+  /**
+    The facts each step's run needs, from its `land.json`: no lists at all for a
+    root none of whose runs needs any.
+
+    @param _json The root's `land.json`.
+    @param _steps How many steps the root has.
+
+    @return _needs A list for each step, or none.
+  */
+  function needsOf (
+    string memory _json,
+    uint256 _steps
+  ) internal view returns (bytes32[][] memory _needs) {
+    if (!vm.keyExistsJson(_json, ".needs")) {
+      return _needs;
+    }
+    _needs = new bytes32[][](_steps);
+    for (uint256 k = 0; k < _steps; ++k) {
+      _needs[k] = vm.parseJsonBytes32Array(
+        _json, string.concat(".needs[", vm.toString(k), "]")
+      );
+    }
+  }
+
+  /**
     Whether the hub states `facts`: a settlement of them is held under their
     root. No facts are stated already.
 
@@ -147,12 +197,16 @@ abstract contract HubLander is
     @param facts The part's facts.
     @param shape The part's shape.
     @param levels The lists above it, the lowest first.
+    @param routes The routes of the part's facts, by their place in the part.
+    @param needs The facts each of the part's steps needs, or no lists.
   */
   struct Part {
     Move[] steps;
     Fact[] facts;
     bytes shape;
     Level[] levels;
+    Route[] routes;
+    bytes32[][] needs;
   }
 
   /**
@@ -191,6 +245,8 @@ abstract contract HubLander is
     string memory _json,
     Move[] memory _steps,
     Fact[] memory _facts,
+    Route[] memory _routes,
+    bytes32[][] memory _needs,
     uint256 _k
   ) internal pure returns (Part memory _part) {
     string memory _at = string.concat(".parts[", vm.toString(_k), "]");
@@ -203,6 +259,29 @@ abstract contract HubLander is
     _part.facts = new Fact[](_f[1] - _f[0]);
     for (uint256 i = 0; i < _part.facts.length; ++i) {
       _part.facts[i] = _facts[_f[0] + i];
+    }
+    uint256 _mine = 0;
+    for (uint256 r = 0; r < _routes.length; ++r) {
+      if (_routes[r].fact >= _f[0] && _routes[r].fact < _f[1]) {
+        ++_mine;
+      }
+    }
+    _part.routes = new Route[](_mine);
+    _mine = 0;
+    for (uint256 r = 0; r < _routes.length; ++r) {
+      if (_routes[r].fact >= _f[0] && _routes[r].fact < _f[1]) {
+        _part.routes[_mine++] = Route({
+          machine: _routes[r].machine,
+          fact: _routes[r].fact - _f[0],
+          first: _routes[r].first
+        });
+      }
+    }
+    if (_needs.length != 0) {
+      _part.needs = new bytes32[][](_part.steps.length);
+      for (uint256 i = 0; i < _part.steps.length; ++i) {
+        _part.needs[i] = _needs[_s[0] + i];
+      }
     }
     _part.shape = vm.parseJsonBytes(_json, string.concat(_at, ".shape"));
     uint256 _levels =
@@ -232,18 +311,20 @@ abstract contract HubLander is
     Move[] memory _steps,
     Fact[] memory _facts
   ) internal view returns (Part[] memory _parts) {
+    Route[] memory _routes = routesOf(_json);
+    bytes32[][] memory _needs = needsOf(_json, _steps.length);
     if (!vm.keyExistsJson(_json, ".part_count")) {
       // A root written without its parts is one part, the whole tree.
       _parts = new Part[](1);
       _parts[0] = Part({
         steps: _steps, facts: _facts, shape: shapeOf(_json, _steps.length),
-        levels: new Level[](0)
+        levels: new Level[](0), routes: _routes, needs: _needs
       });
       return _parts;
     }
     _parts = new Part[](vm.parseJsonUint(_json, ".part_count"));
     for (uint256 k = 0; k < _parts.length; ++k) {
-      _parts[k] = partOf(_json, _steps, _facts, k);
+      _parts[k] = partOf(_json, _steps, _facts, _routes, _needs, k);
     }
   }
 
@@ -310,7 +391,10 @@ abstract contract HubLander is
     */
     if (_parts.length == 1 && _parts[0].levels.length == 0) {
       vm.broadcast();
-      hub.settleTree(_steps, _facts, _shape, _claim, _link);
+      hub.settleTree(
+        _steps, _facts, _shape, _claim, _link, _parts[0].routes,
+        _parts[0].needs
+      );
       ++_countOutput;
     } else {
       if (!hub.landed(_top)) {
@@ -325,7 +409,7 @@ abstract contract HubLander is
         vm.broadcast();
         hub.applyPart(
           _top, _parts[k].steps, _parts[k].facts, _parts[k].shape,
-          _parts[k].levels
+          _parts[k].levels, _parts[k].routes, _parts[k].needs
         );
         ++_countOutput;
       }

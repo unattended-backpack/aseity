@@ -112,15 +112,18 @@ contract MachineVault {
     @param _kind The machine's kind: the id of the program it runs.
     @param _app The kind's word in the machine's first configuration.
     @param _name The machine's name.
+    @param _facts The fact program whose facts may be routed to the machine's
+      queue, or zero for none (`Hub.create`).
   */
   constructor (
     Hub _hub,
     bytes32 _kind,
     bytes32 _app,
-    string memory _name
+    string memory _name,
+    bytes32 _facts
   ) {
     hub = _hub;
-    machine = _hub.create(_kind, genesis(_app), _name);
+    machine = _hub.create(_kind, genesis(_app), _name, _facts);
   }
 
   /**

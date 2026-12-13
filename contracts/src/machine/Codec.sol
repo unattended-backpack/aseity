@@ -45,6 +45,13 @@ library Codec {
   bytes32 internal constant REVEALED = bytes32(bytes8("pcs/rvel"));
 
   /**
+    What a fact entry's commitment ends with, for its second half: the tag
+    "pcs/fact" as a cell, then a zero cell (`Hub.route`, `Hub.stage`, `FACT`).
+    A fact entry commits to `H(H(flat(first), word), FACTED)`.
+  */
+  bytes32 internal constant FACTED = bytes32(bytes8("pcs/fact"));
+
+  /**
     The bytes a stream is hashed in at a time: two blocks of Keccak-256,
     seventeen cells of a guest.
   */
