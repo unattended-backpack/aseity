@@ -2,7 +2,7 @@
 //!
 //! `huboperator --rpc <url> --hub <address> [--from-block n] [--listen 127.0.0.1:18551] [--data artifacts/hubop]
 //!              [--contracts contracts] [--web artifacts/site-live] [--pkg web/pkg]
-//!              [--leaf-steps 2048] [--ws 127.0.0.1:18552] [--public-rpc <url>] [--poll-ms 700] [--log-range 2000]
+//!              [--leaf-steps 2048] [--ws 127.0.0.1:18552] [--public-rpc <url>] [--public-rpc-log-range <blocks>] [--public-rpc-rate <per second>] [--poll-ms 700] [--log-range 2000]
 //!              [--confirmations 0] [--p2p <multiaddr,...>] [--p2p-external <multiaddr,...>]
 //!              [--bootstrap <multiaddr,...>] [--mdns]`. Without `--rpc`
 //!              the node's address is `ETH_RPC_URL`'s. Without `--p2p` the operator joins no gossip network.
@@ -59,6 +59,10 @@ struct Settings {
     /// The node's address as pages are told it: one a browser may ask. The operator's own may hold a provider's
     /// key, and is told to no one.
     public_rpc: Option<String>,
+    /// How pages are to ask that node: the blocks one eth_getLogs may span, and the requests a second. None leaves
+    /// the page's own defaults.
+    public_rpc_log_range: Option<u64>,
+    public_rpc_rate: Option<u64>,
     /// How often the chain is read, how many blocks' logs are asked for at once, and how many blocks behind the
     /// head the operator stays: it cannot take back a log a reorganization removes.
     poll: Duration,
@@ -1989,7 +1993,21 @@ fn handle(shared: &Arc<Shared>, mut request: tiny_http::Request) {
         // What the page suggests, in place of the one it was built with: this operator, and the node it tells pages of.
         (true, _, "/suggestions.json") => {
             let settings = &shared.settings;
-            let suggestions = json!({ "rpc": settings.public_rpc.iter().collect::<Vec<_>>(), "operator": [own_ws(&host, settings)] });
+            let rpc: Vec<Value> = settings
+                .public_rpc
+                .iter()
+                .map(|url| {
+                    let mut entry = json!({ "url": url });
+                    if let Some(range) = settings.public_rpc_log_range {
+                        entry["logRange"] = json!(range);
+                    }
+                    if let Some(rate) = settings.public_rpc_rate {
+                        entry["rate"] = json!(rate);
+                    }
+                    entry
+                })
+                .collect();
+            let suggestions = json!({ "rpc": rpc, "operator": [own_ws(&host, settings)] });
             respond(request, 200, JSON, suggestions.to_string().into_bytes())
         }
         (true, _, "/api/state") => respond(request, 200, JSON, state_json(shared).to_string().into_bytes()),
@@ -2123,6 +2141,8 @@ fn settings() -> Result<(Settings, replica::Settings), String> {
         listen,
         ws_listen,
         public_rpc,
+        public_rpc_log_range: flag("--public-rpc-log-range").filter(|n| !n.is_empty()).map(|n| n.parse().map_err(|_| "--public-rpc-log-range is no number")).transpose()?,
+        public_rpc_rate: flag("--public-rpc-rate").filter(|n| !n.is_empty()).map(|n| n.parse().map_err(|_| "--public-rpc-rate is no number")).transpose()?,
         poll: Duration::from_millis(number("--poll-ms", 700)?.max(50)),
         log_range: number("--log-range", 2000)?.max(1),
         confirmations: number("--confirmations", 0)?,
