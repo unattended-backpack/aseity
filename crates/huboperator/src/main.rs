@@ -1925,7 +1925,11 @@ fn respond(request: tiny_http::Request, status: u16, kind: &str, body: Vec<u8>) 
     let response = tiny_http::Response::from_data(body)
         .with_status_code(status)
         .with_header(header("Content-Type", kind))
-        .with_header(header("Cache-Control", "no-store"));
+        .with_header(header("Cache-Control", "no-store"))
+        // Cross-origin isolated, the page's embedded wallets prove on threads (SharedArrayBuffer). Credentialless
+        // asks nothing of what the page loads from elsewhere, such as a wallet extension's script.
+        .with_header(header("Cross-Origin-Opener-Policy", "same-origin"))
+        .with_header(header("Cross-Origin-Embedder-Policy", "credentialless"));
     let _ = request.respond(response);
 }
 

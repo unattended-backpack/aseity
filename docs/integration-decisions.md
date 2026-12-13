@@ -78,6 +78,21 @@ Tim's choices (2026-12-12): the key and the prover live in Ark; the scope is the
 - The page's shielded machine shows "Your shielded wallet" where the command-line how-to was: the address, the notes, and a form for each kind of transaction, each calling Ark and handing what Ark proves to the operator over the socket. A private payment is revealed by the page as soon as the operator has read its commitment.
 - Checked: `scripts/shielded_check.cjs` (`make test-shielded-operator`) drives a third wallet, Carol's, through the one-thread WebAssembly module under Node's WASI, by the same calls Ark makes, with her key derived as Ark derives it. Her key, address, deposit, payment (7.8 s on one thread), withdrawal (7.9 s), reveal (her transaction and its 285 KB opened proof, proven by both operators in 5.3 s), a restore from her key alone that finds the same notes, and the settlement that takes it in all pass, with Alice's and Bob's whole run beside them (55 checks; the last full run failed only the two reveal checks, from the gossip race an operator now answers with the reveal's id, and `REVEALS_ONLY=1` passed after the fix). `make test-shielded-operator REVEALS_ONLY=1` runs the two private payments alone, in about a minute and a half. Ark's `make test-ark` passes (10 passed, 2 skipped). Ark's typecheck and unit tests pass, and `npm run check` passes for the page. Ark in a browser is Tim's to test: no browser test drives it.
 
+## Embedded wallets (Tim, 2026-12-12)
+
+The page sends from an embedded wallet or from Ark, and from nothing else. Tim's four decisions:
+
+1. An embedded wallet is an Ark vault: a leanSPHINCS smart account with its relay chain, run in the page by Ark's own core WebAssembly. It works where Ark's contracts are, and its backup is Ark's.
+2. Its secrets are sealed under a password with Ark's keystore (Argon2id), and opened once per tab.
+3. The signers are the embedded wallets and Ark. Other browser wallets are not offered; they fund a vault by sending to its address.
+4. An embedded wallet asks in the page before each operation, and once for a settlement sent in sequence. The page draws the dialog, so it guards against a slip, never against the page.
+
+The page imports Ark's background modules unchanged: `vault.ts`, `batch.ts`, `keystore.ts` and `shielded.ts` from `ark/packages/ark/src`. What they ask of the extension (`#imports`) is a stand-in, `site/src/lib/embedded/extension.ts`: local storage is IndexedDB, kept apart for each wallet (a history keeps every call's data, and a settlement's is megabytes); session storage is the tab's; an alarm is a timer; a file URL is under `/ark`, where `make site` copies Ark's core and the client's prover. The shielded wallet's `./provider` resolves to the page's (`ark-provider.ts`): its approvals are the page's dialog. `embedded/provider.ts` answers the page as Ark does (`eth_sendTransaction`, EIP-5792 calls in sequence, `pcs_shielded*`), so posting, settling and the shielded wallet are the same for either. One wallet runs at a time in those modules: another is used only while the one in use does nothing.
+
+Each embedded wallet also holds a coin key for the coins machines, the leanSPHINCS key of SHA-256("pcs/coins/v1" | its first secret): its backup holds it. The coins machines' Wallets box is gone; their payer and payee lists are the embedded wallets. The coin keys kept unsealed under `hub-wallets` before are no longer read.
+
+The operator's page is cross-origin isolated (`Cross-Origin-Opener-Policy: same-origin`, `Cross-Origin-Embedder-Policy: credentialless`), so an embedded wallet proves on threads. A page served without them proves on one thread, some fifty times slower. On a local chain whose node signs for its development accounts, the page funds a vault from one: 1 ETH to the relay head and 9 ETH to the vault.
+
 ## The escrow (D28)
 
 The reveal race is accepted; a reveal names its escrow entry; a cancel's second stream is read whole, and a cancel of any other length refunds. Tim confirmed all four choices D28 listed as pending (2026-12-12). On `escrow`: the workspace's tests, forge's, the site's, the WebAssembly check, `test-operator`, `test-gossip` (`SEAL_MS=0`), `test-shielded-operator` and `test-facts` all pass. On `integration`: the workspace's tests (58 suites) and the end-to-end suites listed under Checks below.

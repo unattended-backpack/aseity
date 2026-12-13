@@ -10,6 +10,8 @@
   import { route } from '../lib/route.svelte';
   import { settling } from '../lib/settling.svelte';
   import Account from './Account.svelte';
+  import Confirm from './Confirm.svelte';
+  import EmbeddedWallets from './EmbeddedWallets.svelte';
   import Alarms from './Alarms.svelte';
   import OperatorUrl from './OperatorUrl.svelte';
   import HubView from './HubView.svelte';
@@ -83,6 +85,8 @@
   {#if hub.failed}<div class="alarm">The page could not start: {hub.failed}. Reloading it may help.</div>{/if}
   {#if fault}<div class="alarm">This page could not draw what it read: {fault}. What it shows may be stale.</div>{/if}
 </div>
+{#if hub.cfg}<svelte:boundary onerror={failed}><EmbeddedWallets /></svelte:boundary>{/if}
+<Confirm />
 {#if at !== null && !setup}<nav class="back"><a href="#/">← All machines</a></nav>{/if}
 <svelte:boundary onerror={failed}>
   <div id="view">

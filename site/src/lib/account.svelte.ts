@@ -1,7 +1,11 @@
-// The Ethereum account this page sends from: the browser wallet's. Until it is connected the page sends nothing.
+// The Ethereum account this page sends from: Ark's vault, if Ark is in this browser and chosen, or an embedded wallet's
+// (embedded/), which the page runs itself. Until one is chosen, and unlocked, the page sends nothing.
 import { messageOf, short } from './format';
 import { hub } from './hub.svelte';
 import { reads } from './reads.svelte';
+import { embedded } from './embedded/provider';
+import { isOpen } from './embedded/extension';
+import { wallets } from './embedded/wallets.svelte';
 import type { Hex } from './types';
 
 interface Provider {
@@ -33,12 +37,19 @@ export interface Receipt {
 export class Declined extends Error {}
 
 const KEPT = 'hub-account';
+/** Ark's EIP-6963 name. */
+export const ARK = 'box.sigil.ark';
+const EMBEDDED = 'embedded:';
 const codeOf = (error: unknown) => (typeof error === 'object' && error !== null ? ((error as { code?: unknown }).code ?? null) : null);
 const isAddress = (x: unknown): x is Hex => typeof x === 'string' && /^0x[0-9a-fA-F]{40}$/.test(x);
 
 class Account {
   #wallets: Found[] = [];
   using = $state.raw<Using | null>(null);
+  /** Ark, once it says it is in this browser. */
+  ark = $state.raw<Found | null>(null);
+  /** The signer chosen: Ark's name, or an embedded wallet's `embedded:` id; kept across visits. */
+  chosen = $state<string | null>(null);
   /** The wallet of the last visit may yet answer. */
   pending = $state(false);
   #heard = new WeakSet<Provider>();
@@ -46,24 +57,22 @@ class Account {
   #sure = new WeakMap<Provider, string>();
 
   constructor() {
-    this.pending = this.#kept() !== null;
+    this.chosen = this.#kept()?.id ?? null;
+    this.pending = this.chosen === ARK;
     setTimeout(() => (this.pending = false), 1500);
     addEventListener('eip6963:announceProvider', (event) => {
       const { info, provider } = (event as CustomEvent).detail ?? {};
-      if (typeof info?.rdns !== 'string' || typeof provider?.request !== 'function') return;
+      // The signers are Ark and the embedded wallets: other browser wallets can fund an embedded wallet's vault.
+      if (info?.rdns !== ARK || typeof provider?.request !== 'function') return;
       this.#add({ id: info.rdns, name: String(info.name || info.rdns).slice(0, 40), provider });
     });
     dispatchEvent(new Event('eip6963:requestProvider'));
-    // A wallet from before EIP-6963 is only ever here.
-    setTimeout(() => {
-      const provider = (window as { ethereum?: Provider }).ethereum;
-      if (!this.#wallets.length && provider) this.#add({ id: 'ethereum', name: 'the wallet', provider });
-    }, 800);
   }
 
   #add(found: Found) {
     if (this.#wallets.some((w) => w.id === found.id)) return;
     this.#wallets.push(found);
+    this.ark = found;
     // The wallet used last time, if it still lets this page see an account. Nobody is asked anything.
     const kept = this.#kept();
     if (!this.using && kept?.id === found.id) {
@@ -78,20 +87,41 @@ class Account {
   }
   #keep() {
     try {
-      if (this.using) localStorage.setItem(KEPT, JSON.stringify({ id: this.using.id }));
+      if (this.chosen) localStorage.setItem(KEPT, JSON.stringify({ id: this.chosen }));
       else localStorage.removeItem(KEPT);
     } catch { /* for this visit only */ }
   }
 
-  /** Connect the browser's wallet: the one that stands at window.ethereum, or else the first that says it is there. */
+  /** Send from embedded wallet `id`: once it is unlocked, the page sends from its vault. */
+  async useEmbedded(id: string) {
+    await wallets.use(id);
+    this.chosen = EMBEDDED + id;
+    this.#keep();
+    this.embeddedChanged();
+    void hub.tick();
+  }
+  /** An embedded wallet was unlocked, locked, renamed or removed: the account follows the one chosen. */
+  embeddedChanged() {
+    if (!this.chosen?.startsWith(EMBEDDED)) return;
+    const id = this.chosen.slice(EMBEDDED.length);
+    const w = wallets.of(id);
+    if (!w) {
+      this.chosen = null;
+      this.using = null;
+      this.#keep();
+      return;
+    }
+    this.using = isOpen(id) ? { id: this.chosen, name: w.name, address: w.account.toLowerCase() as Hex, provider: embedded } : null;
+  }
+
+  /** Send from Ark's vault. */
   async connect() {
-    const { ethereum } = window as { ethereum?: Provider };
-    let found = this.#wallets.find((w) => w.provider === ethereum) ?? this.#wallets[0];
-    if (!found && ethereum) this.#add((found = { id: 'ethereum', name: 'the wallet', provider: ethereum }));
-    if (!found) throw new Error('No wallet was found in this browser.');
+    const found = this.ark;
+    if (!found) throw new Error('Ark is not in this browser.');
     const list = await this.#ask(found.provider, 'eth_requestAccounts', [], found.name);
     if (!Array.isArray(list) || !isAddress(list[0])) throw new Error(found.name + ' gave no account.');
     this.#wallet(found, list[0]);
+    this.chosen = ARK;
     this.#keep();
     if (reads.from === 'wallet') await this.arrive();
     void hub.tick();
@@ -121,19 +151,21 @@ class Account {
     if (this.#heard.has(found.provider)) return;
     this.#heard.add(found.provider);
     found.provider.on?.('accountsChanged', (list) => {
-      if (this.using?.provider !== found.provider) return;
-      if (Array.isArray(list) && isAddress(list[0])) this.using = { ...this.using, address: list[0].toLowerCase() };
-      else this.leave();
+      // Ark locked shows no account, and unlocked shows it again: while it is the one chosen, the page follows.
+      if (this.chosen !== found.id) return;
+      if (Array.isArray(list) && isAddress(list[0])) this.using = { id: found.id, name: found.name, address: list[0].toLowerCase(), provider: found.provider };
+      else this.using = null;
     });
   }
   leave() {
     this.using = null;
+    this.chosen = null;
     this.#keep();
   }
 
-  /** Whether the connected wallet holds shielded notes for a page: Ark does, through its `pcs_shielded*` methods. */
+  /** Whether the wallet in use holds shielded notes: Ark and the embedded wallets do, through `pcs_shielded*`. */
   get shielded(): boolean {
-    return this.using?.id === 'box.sigil.ark';
+    return this.using !== null;
   }
 
   /** One of the connected wallet's own methods (Ark's `pcs_shielded*`), on this page's chain. */

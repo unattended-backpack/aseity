@@ -1,3 +1,5 @@
 node_modules/
 dist/
 .astro/
+# Ark's core and the prover, copied in for embedded wallets (make site).
+public/ark/

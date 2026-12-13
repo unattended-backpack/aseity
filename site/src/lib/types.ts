@@ -229,9 +229,3 @@ export interface Log {
   stageCalls?: Hex[];
 }
 
-/** A leanSPHINCS key made and kept in this browser. */
-export interface Wallet {
-  name: string;
-  secret: Hex;
-  key: Hex;
-}

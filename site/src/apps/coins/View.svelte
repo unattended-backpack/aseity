@@ -6,7 +6,6 @@
   import Holders from './Holders.svelte';
   import Pay from './Pay.svelte';
   import Private from './Private.svelte';
-  import Wallets from './Wallets.svelte';
 
   let { model, machine }: { model: Model; machine: Machine } = $props();
 
@@ -15,7 +14,6 @@
 
 <CoinStrip {tip} />
 <div class="actions">
-  <Wallets machine={machine.index} />
   <Holders {tip} />
 </div>
 <div class="actions">

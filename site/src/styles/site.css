@@ -364,3 +364,25 @@ td a { white-space: nowrap; }
 .shielded-wallet button.link { background: none; border: 0; padding: 0; color: var(--soft); text-decoration: underline; cursor: pointer; }
 .shielded-wallet .doing { font-family: var(--mono); }
 .shielded-wallet .row { margin-top: 10px; }
+
+/* Embedded wallets: the signer the page sends from, at the top of every page. */
+.embedded { margin: 0 0 16px; }
+.embedded .signers { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
+.embedded .signer { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid var(--line); background: var(--well); cursor: pointer; }
+.embedded .signer.on { border-color: var(--accent); }
+.embedded .signer .who { font-weight: 600; }
+.embedded .signer .soft { font-family: var(--mono); font-size: 12px; }
+.embedded .chosen { margin-top: 12px; }
+.embedded .chosen .field { margin: 0; max-width: 520px; }
+.embedded .vault { margin: 0; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.embedded .vault .mono { overflow-wrap: anywhere; }
+.embedded .row { margin-top: 12px; }
+.embedded .making { display: grid; gap: 8px; margin-top: 12px; max-width: 520px; }
+.embedded .making textarea { font-family: var(--mono); font-size: 12px; }
+
+/* An embedded wallet's question before it does anything. */
+.confirm-shade { position: fixed; inset: 0; z-index: 50; background: rgba(16, 17, 18, 0.45); display: grid; place-items: center; padding: 20px; }
+.confirm { background: var(--panel); border: 2px solid var(--line); padding: 18px 20px; width: min(560px, 100%); max-height: calc(100vh - 40px); overflow: auto; }
+.confirm .lines { margin: 12px 0; display: grid; gap: 6px; }
+.confirm .line { margin: 0; overflow-wrap: anywhere; }
+.confirm .line.warning { color: var(--amber); }

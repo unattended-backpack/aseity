@@ -1,8 +1,12 @@
-// A shielded wallet held by Ark, for one machine: this page asks, Ark proves. Ark keeps the spending key and the
-// wallet's state; the page brings it the operator's state, which Ark rebuilds the machine from and checks against the
-// configuration it claims, and hands what Ark proves to the operator. A payment out of the notes is approved in Ark's
-// own window; a deposit and a private payment are sent by Ark's vault, approved there too.
+// A shielded wallet for one machine, held by the wallet in use: Ark, or an embedded wallet, which runs Ark's own
+// shielded wallet in this page. This page asks, the wallet proves. The wallet keeps the spending key and its state;
+// the page brings it the operator's state, which the wallet rebuilds the machine from and checks against the
+// configuration it claims, and hands what the wallet proves to the operator. Every payment, deposit and private
+// payment is approved in the wallet: in Ark's own window, or in the page's dialog for an embedded wallet.
 import { account } from '../../lib/account.svelte';
+
+/** The wallet in use, by name. */
+const who = () => account.using?.name ?? 'the wallet';
 import { messageOf } from '../../lib/format';
 import { link } from '../../lib/link.svelte';
 import type { Hex } from '../../lib/types';
@@ -64,7 +68,7 @@ export class ShieldedWallet {
   address = $state('');
   balance = $state.raw<Balance | null>(null);
   busy = $state(false);
-  /** What is under way, and since when: Ark proving, or a transaction on its way. */
+  /** What is under way, and since when: the wallet proving, or a transaction on its way. */
   doing = $state('');
   since = $state(0);
   text = $state('');
@@ -102,7 +106,7 @@ export class ShieldedWallet {
     this.doing = '';
   }
 
-  /** The address and the notes, from Ark. */
+  /** The address and the notes, from the wallet. */
   async refresh(quiet = false) {
     try {
       if (!this.address) this.address = (await this.#ask<{ address: string }>('pcs_shieldedAddress')).address;
@@ -118,7 +122,7 @@ export class ShieldedWallet {
     await account.mined(hash, () => false);
   }
 
-  /** Waits until Ark's reading of the run says `done`, for at most a minute. */
+  /** Waits until the wallet's reading of the run says `done`, for at most a minute. */
   async #until(done: (b: Balance) => boolean) {
     for (let k = 0; k < 30; k++) {
       await this.refresh(true);
@@ -129,7 +133,7 @@ export class ShieldedWallet {
   }
 
   deposit(amount: string) {
-    return this.#run('Ark sends the deposit', async () => {
+    return this.#run(`${who()} sends the deposit`, async () => {
       const before = BigInt(this.balance?.spendable ?? '0');
       const { hash } = await this.#ask<{ hash: Hex }>('pcs_shieldedDeposit', { amount });
       await this.#mined(hash, 'Deposit sent');
@@ -139,21 +143,21 @@ export class ShieldedWallet {
     });
   }
 
-  /** A payment to a shielded address, or out to an L1 account: proven in Ark, handed to the operator. */
+  /** A payment to a shielded address, or out to an L1 account: proven in the wallet, handed to the operator. */
   pay(to: string, amount: string, out: boolean) {
-    return this.#run('Ark proves the transaction', async () => {
+    return this.#run(`${who()} proves the transaction`, async () => {
       const made = await this.#ask<{ body: Body; id: string; what: string; proof_bytes: number }>(out ? 'pcs_shieldedWithdraw' : 'pcs_shieldedSend', { to, amount });
       const seconds = ((Date.now() - this.since) / 1000).toFixed(1);
       this.doing = 'Handing it to the operator';
       await handOver(made.body);
-      this.say(`Proven in Ark in ${seconds} s and handed to the operator: the ${made.what}. It is in the run within seconds, and settles with the next settlement.`, 'good');
+      this.say(`Proven in ${who()} in ${seconds} s and handed to the operator: the ${made.what}. It is in the run within seconds, and settles with the next settlement.`, 'good');
       await this.#until((b) => b.pending.every((p) => p.in_run));
     });
   }
 
-  /** A private payment through the vault: Ark proves it and posts its commitment; the page reveals it once the run holds the commitment. */
+  /** A private payment through the vault: the wallet proves it and posts its commitment; the page reveals it once the run holds the commitment. */
   private(to: string, amount: string) {
-    return this.#run('Ark proves the private payment', async () => {
+    return this.#run(`${who()} proves the private payment`, async () => {
       const { hash, c } = await this.#ask<{ hash: Hex; c: string }>('pcs_shieldedPrivate', { to, amount });
       await this.#mined(hash, 'Commitment sent');
       this.doing = 'Commitment mined: waiting for the operator to read it, to reveal it';
@@ -173,7 +177,7 @@ export class ShieldedWallet {
     for (const r of ready) {
       this.doing = 'Handing the reveal to the operator';
       await handOver(r.body);
-      this.say(`Revealed: the ${r.what}. The operator proves its leaf at the run's tip, beside the proof Ark made; it claims the escrowed wei, and settles with the next settlement.`, 'good');
+      this.say(`Revealed: the ${r.what}. The operator proves its leaf at the run's tip, beside the proof the wallet made; it claims the escrowed wei, and settles with the next settlement.`, 'good');
     }
     if (!ready.length && !c) {
       const why = reveals.map((r) => ('why' in r ? `${r.what}: ${r.why}` : '')).filter(Boolean);
@@ -190,7 +194,7 @@ export class ShieldedWallet {
   }
 
   cancel() {
-    return this.#run('Ark finds what to cancel', async () => {
+    return this.#run(`${who()} finds what to cancel`, async () => {
       const { hash, cancelled } = await this.#ask<{ hash: Hex | null; cancelled: number }>('pcs_shieldedCancel');
       if (!hash) return this.say('The escrow holds nothing this vault posted.', '');
       await this.#mined(hash, 'Cancel sent');
@@ -200,7 +204,7 @@ export class ShieldedWallet {
   }
 
   resubmit() {
-    return this.#run('Ark makes the kept transactions again where it must', async () => {
+    return this.#run(`${who()} makes the kept transactions again where it must`, async () => {
       const { made, again, failed } = await this.#ask<{ made: { body: Body; what: string }[]; again: { body: Body; what: string }[]; failed: string[] }>('pcs_shieldedResubmit');
       const handed: string[] = [];
       for (const m of [...made, ...again]) {

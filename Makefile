@@ -445,7 +445,15 @@ spend-bench: prover
 	sleep 1; rm -rf $$profile 2>/dev/null; exit $$status
 
 .PHONY: site
-site: wasm
+# Embedded wallets run Ark's core and the client's prover in the page: their files go under site/public/ark.
+.PHONY: site-ark
+site-ark: prover
+	@$(MAKE) --no-print-directory -C ark ark-deps >/dev/null
+	@mkdir -p site/public/ark/prover
+	@cp ark/packages/ark/src/wasm/core_bg.wasm site/public/ark/core_bg.wasm
+	@cp web/prover/*.js web/prover/pkg/*.wasm site/public/ark/prover/
+
+site: wasm site-ark
 	@echo "Building the page into $(SITE_OUT) ..."
 	@[ -d site/node_modules ] || npm --prefix site ci
 	@npm --prefix site run build -- --outDir "$(abspath $(SITE_OUT))" >/dev/null
