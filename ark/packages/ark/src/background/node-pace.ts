@@ -9,9 +9,22 @@ export const RATE_WAITS = [1, 2, 4, 8, 15]
 /** When the next request to each node may go. */
 const nextAt = new Map<string, number>()
 
-/** Holds a request until its node's turn: requests to one node are spaced to its rate, in the order they came. */
+/** A node on this machine: a development chain, which no rate binds. */
+export function local(url: string): boolean {
+  try {
+    return ['127.0.0.1', 'localhost', '[::1]'].includes(new URL(url).hostname)
+  } catch {
+    return false
+  }
+}
+
+/**
+ * Holds a request until its node's turn: requests to one node are spaced to its rate, in the order they came. A node
+ * on this machine is not paced, unless it has refused for the rate.
+ */
 async function paced(url: string): Promise<void> {
   const now = Date.now()
+  if (local(url) && (nextAt.get(url) ?? 0) <= now) return
   const at = Math.max(now, nextAt.get(url) ?? 0)
   nextAt.set(url, at + 1000 / NODE_RATE)
   if (at > now) await new Promise((done) => setTimeout(done, at - now))
@@ -23,7 +36,8 @@ export function rateRefused(status: number, text: string): boolean {
   try {
     const error = (JSON.parse(text) as { error?: { code?: number; message?: string } }).error
     if (!error) return false
-    return error.code === -32005 || error.code === -32029 || /rate|limit exceeded|too many|throttl/i.test(error.message ?? '')
+    // Only a refusal for the rate: a gas limit exceeded, or a reverted call, is the answer itself.
+    return error.code === -32005 || error.code === -32029 || /rate[ -]?limit|too many requests|throttl/i.test(error.message ?? '')
   } catch {
     return false
   }

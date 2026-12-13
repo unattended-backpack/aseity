@@ -12,6 +12,8 @@ describe('node pacing', () => {
     expect(rateRefused(200, JSON.stringify({ error: { code: -32005, message: 'limit' } }))).toBe(true)
     expect(rateRefused(200, JSON.stringify({ error: { code: -32000, message: 'rate-limit exceeded' } }))).toBe(true)
     expect(rateRefused(200, JSON.stringify({ error: { code: -32000, message: 'nonce too low' } }))).toBe(false)
+    expect(rateRefused(200, JSON.stringify({ error: { code: -32000, message: 'gas limit exceeded' } }))).toBe(false)
+    expect(rateRefused(200, JSON.stringify({ error: { code: -32000, message: 'execution reverted: separate' } }))).toBe(false)
     expect(rateRefused(200, JSON.stringify({ result: '0x1' }))).toBe(false)
   })
 
@@ -33,6 +35,13 @@ describe('node pacing', () => {
     vi.stubGlobal('fetch', vi.fn(async () => answer(429, {})))
     const [status] = await postPaced('http://two.invalid', '{}', 1000, undefined, [0.01])
     expect(status).toBe(429)
+  })
+
+  it('does not pace a node on this machine', async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => answer(200, { result: '0x1' })))
+    const began = Date.now()
+    await Promise.all(Array.from({ length: 20 }, () => postPaced('http://127.0.0.1:18571', '{}', 1000)))
+    expect(Date.now() - began).toBeLessThan(500)
   })
 
   it('spaces requests to one node to its rate', async () => {
