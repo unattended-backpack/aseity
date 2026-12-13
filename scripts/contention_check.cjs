@@ -7,7 +7,7 @@
 // both project it into the machine's run. A is asked for a root; Bob deposits; B is asked, and its root folds the
 // payment and the deposit. B's lands first; A's lands after it: its fold step skips, and its facts and route land all the same. The machine
 // stands where B left it, with A's copy of the payment in its queue. C, which never saw the payment's proof or node,
-// folds that copy from the chain alone, as a payment refused for its spent nullifiers. At the end every operator,
+// folds that copy from the chain alone. At the end every operator,
 // both wallets and the hub agree.
 //
 //   node scripts/contention_check.cjs http://127.0.0.1:<A> http://127.0.0.1:<B> http://127.0.0.1:<C>   (make test-contention)
@@ -173,9 +173,9 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
     }
     const fromC = await ask("C's fold", C);
     await send("C's fold, from the chain alone", fromC);
-    check(await until(async () => (await settledAt(C)) === (await held(m)), 60), "C's fold lands: the copy is a payment refused for its spent nullifiers");
+    check(await until(async () => (await settledAt(C)) === (await held(m)), 60), "C's fold lands, and the machine does not move past the copy (its refusal reason is tested in the replica and the guest, not here)");
   } else {
-    console.log("    A's plan dropped its route: the chain held B's first, and nothing is left to fold");
+    check(false, "A's root routed the payment again, leaving a copy in the queue for C to fold");
   }
 
   // Everyone agrees.

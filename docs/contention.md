@@ -154,11 +154,19 @@ routed and folded in the same root, 219,798. A routed entry's queue slot leaves 
 A staged fact entry costs what a whole message does, and its step 32 bytes of need. A checkpoint costs one step's
 application, about 65,000 gas with calldata.
 
+The real verifier changes the picture (`make test-contention`, local chain). Every root costs about 112.7M gas to
+land, almost all of it verification: B's winning root 112,738,608, A's losing root 112,678,986, C's fold of the
+copy 112,609,411. So the branch removes the reproof after a lost race, and the loser still pays a full landing to
+state its fact and route a copy that a third root then pays as much again to fold into a refusal. On L1 a lost race
+costs about two landings, not one proof. An operator that drops a route the chain already holds (`drop_routed`,
+at plan time) avoids the copy; that path is not exercised end to end (below).
+
 ## How to check it
 
     cd contracts && forge test --match-contract Contention   # the hub: routes, rule F, needs, queue walks, checkpoints
     cargo test --release -p shieldedapp --test fact          # the guest: apply, each refusal, forged outcomes, costs
     cargo test --release -p replica --test facts             # the replica: routes, projections, staged facts, walks
+    make prover                                              # the app id changed: rebuild the wallet's module
     make test-contention                                     # a payment as a fact, raced, folded from the chain
     make test-operator; make test-shielded-operator          # the lanes that were there, end to end
     make test-gossip SEAL_MS=0
@@ -170,14 +178,27 @@ application, about 65,000 gas with calldata.
 its node from the facts topic. A builds a root; Bob deposits; B builds a root over the payment and the deposit. B's
 lands first. A's lands after it: its fold step skips (the machine has moved), and its fact and its route land all
 the same, so the queue holds a second copy of the payment. C, an operator told of no one, folds that copy from
-chain data alone, as a payment refused for its spent nullifiers. Every operator, both wallets and the hub agree.
+chain data alone, and the machine does not move past it. Every operator, both wallets and the hub agree. The
+check compares configurations; why the copy is refused (its nullifiers are spent) is tested in the replica and the
+guest, not here.
 
-Two operators asked to settle the same run build the same root byte for byte: the plain proofs are deterministic.
-The second to send it finds its verification session open (`SessionExists`) and has nothing to land. That is no
-loss; the root it holds is the root that landed.
+When both operators were asked to settle the same run, the second root's first transaction reverted with
+`SessionExists`: its verification session was already open. The cause is inferred, not shown: the plain proofs are
+deterministic, so the two roots were probably identical. The root ids were not compared, and whether the losing
+operator's landing state recovers once it reads the rival's settlement is untested.
+
+Test state at the end of the night: `test-contention`, `test-operator` and `test-shielded-operator` pass.
+`make test-gossip SEAL_MS=0` was stopped by the system for low memory after 76 checks, none failed; the checks
+past that point, edited for checkpoints, have not run. `make test-facts` has not run.
 
 ## What is not done
 
+- `test-gossip` past its 76th check and `test-facts` have not run on this branch (above).
+- `test-contention` sends each root as built. An operator whose rival landed first drops the routes the chain
+  holds when it plans its landing (`drop_routed`); the check never asks for a plan after the rival lands, so that
+  path is tested in no end-to-end run.
+- The page served from `artifacts/site-live` carries a replica module built 2026-12-10, before this branch: it
+  does not follow `Routed` or `Accepts` logs.
 - A staged fact entry's need is met by a fact stated in the same transaction. A root applied in parts states its
   facts in its first part, so a step in a later part finds the fact neither in transient storage nor recorded, and
   skips. Routing does not have this problem; the operator routes by default.

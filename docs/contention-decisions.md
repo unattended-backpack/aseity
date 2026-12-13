@@ -87,6 +87,7 @@ the pool takes the queue slot its route was projected into, and the replica drop
 projects it again behind what is queued after every batch of logs it reads, so the payee's note never leaves the
 run. Before this it waited for the next root.
 
-**C20. An identical second root is left to fail.** Two operators asked of one run build one root, byte for byte; the
-second sender's first call reverts with `SessionExists`. Nothing is lost, and the operator does not try to detect
-it before sending.
+**C20. A second root over the same run is left to fail.** Observed once: two operators asked of one run, and the
+second sender's first call reverted with `SessionExists`. Deterministic plain proofs make the roots identical, by
+inference; the ids were not compared. The operator does not detect it before sending, and its recovery once it
+reads the rival's settlement is untested.
