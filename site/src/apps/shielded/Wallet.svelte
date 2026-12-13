@@ -1,6 +1,8 @@
 <!-- A shielded wallet held by the wallet in use, Ark or an embedded one: its address, its notes, and each kind of transaction, proven there. -->
 <script lang="ts">
+  import { untrack } from 'svelte';
   import Copy from '../../components/Copy.svelte';
+  import { hub } from '../../lib/hub.svelte';
   import { account } from '../../lib/account.svelte';
   import { number, short } from '../../lib/format';
   import { kept } from '../../lib/kept';
@@ -9,7 +11,9 @@
 
   let { machine }: { machine: number } = $props();
 
-  const wallet = $derived(kept('machine ' + machine + ' shielded', () => new ShieldedWallet(machine)));
+  // One for each wallet in use: its own address, notes and forms. Switching wallets shows the other's.
+  const signer = $derived(account.using?.address ?? '');
+  const wallet = $derived(kept('machine ' + machine + ' shielded ' + signer, () => new ShieldedWallet(machine)));
   const ready = $derived(account.shielded && link.phase === 'open');
   const who = $derived(account.using?.name ?? 'the wallet');
 
@@ -23,7 +27,20 @@
 
   // The wallet is read once a wallet and an operator are both there, and again after each change of either.
   $effect(() => {
+    void signer;
     if (ready) void wallet.refresh();
+  });
+
+  // A note paid to this wallet shows once the operator's run holds it: the wallet is read again, quietly, whenever the
+  // run of this machine, or where it settled, changes.
+  const run = $derived.by(() => {
+    const h = hub.op?.hub;
+    const m = h?.machines.find((x) => x.index === machine);
+    return (h?.timeline ?? []).filter((e) => e.machine === machine).length + ':' + (m?.tip?.configuration ?? '') + ':' + (m?.settled?.configuration ?? '');
+  });
+  $effect(() => {
+    void run;
+    if (ready && !untrack(() => wallet.busy)) untrack(() => void wallet.refresh(true));
   });
 
   // A clock for what is under way.
