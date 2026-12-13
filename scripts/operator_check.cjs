@@ -93,8 +93,10 @@ const text = (s) => new TextEncoder().encode(s);
   });
   const say = (frame) => ws.send(JSON.stringify(frame));
   const suggested = await (await fetch(base + "/suggestions.json")).json();
-  check(JSON.stringify(suggested.operator) === JSON.stringify([cfg.ws]) && suggested.rpc.every((url) => url === cfg.rpc),
-    `the page suggests this operator, ${suggested.operator.join(", ")}, and its node, ${suggested.rpc.join(", ") || "none"}`);
+  // A node is suggested by its address, or as { url, logRange, rate } with how it likes to be asked.
+  const nodes = suggested.rpc.map((node) => (typeof node === "string" ? node : node.url));
+  check(JSON.stringify(suggested.operator) === JSON.stringify([cfg.ws]) && nodes.every((url) => url === cfg.rpc),
+    `the page suggests this operator, ${suggested.operator.join(", ")}, and its node, ${nodes.join(", ") || "none"}`);
   const hello = await next("hello", (f) => f.type === "hello", 10);
   check(hello.protocol === 2 && hello.hub === cfg.hub, `hello: protocol ${hello.protocol}, hub ${hello.hub}`);
   // The operator stays a few blocks behind the chain: wait until it has seen both machines just created.
