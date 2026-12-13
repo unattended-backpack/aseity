@@ -71,25 +71,32 @@ class Wallets {
   of = (id: string) => this.list.find((w) => w.id === id);
   ofCoinKey = (key: string) => this.list.find((w) => w.coinKey === key);
 
-  /** Requests of the page under way on the wallet in use: another is not used meanwhile. */
-  busy = 0;
-
   /**
-   * Runs Ark's modules on wallet `id`. On the wallet in use, at once. On another, in turn, and the wallet in use is
-   * put back after: so another is only used while the wallet in use does nothing, neither a request of the page nor
-   * transactions it sends one after another.
+   * Runs Ark's modules on wallet `id`, one piece of work at a time across every wallet: Ark's modules keep their
+   * storage under one wallet at once (extension.ts), so the wallet is never changed under work that has begun. The
+   * wallet in use is put back after. Its transactions sent in sequence go on by themselves, under it: another wallet
+   * is not used meanwhile.
    */
   async on<T>(id: string, work: () => Promise<T>): Promise<T> {
-    if (inUse() === id) return work();
     const run = async () => {
       const before = inUse();
-      if (before && (this.busy > 0 || (await this.#sending()))) throw new Error('Wait until the wallet in use has finished what it is doing.');
+      if (before && before !== id && (await this.#sending())) throw new Error('Wait until the transactions the wallet in use sends one after another have landed.');
       this.#use(id);
       try {
         return await work();
       } finally {
-        if (before && this.of(before)) this.#use(before);
+        if (before && before !== id && this.of(before)) this.#use(before);
       }
+    };
+    const next = this.#turn.then(run, run);
+    this.#turn = next.catch(() => undefined);
+    return next;
+  }
+  /** Makes `id` the wallet in use, in turn with all other work. */
+  #choose(id: string): Promise<void> {
+    const run = async () => {
+      if (inUse() && inUse() !== id && (await this.#sending())) throw new Error('Wait until the transactions the wallet in use sends one after another have landed.');
+      this.#use(id);
     };
     const next = this.#turn.then(run, run);
     this.#turn = next.catch(() => undefined);
@@ -117,10 +124,7 @@ class Wallets {
 
   /** Makes the wallet that the page sends from: Ark's state for it read anew. */
   async use(id: string) {
-    if (inUse() !== id) {
-      if (inUse() && (this.busy > 0 || (await this.#sending()))) throw new Error('Wait until the wallet in use has finished what it is doing.');
-      this.#use(id);
-    }
+    await this.#choose(id);
     await this.on(id, async () => {
       await this.#settle();
       this.state = await vault.state();
@@ -128,11 +132,19 @@ class Wallets {
     });
     this.#look();
   }
+  /** A refresh waiting its turn: blocks that come meanwhile ask for no other. */
+  #refreshing = false;
   async refresh(id: string) {
-    await this.on(id, async () => {
-      await this.#settle();
-      this.state = await vault.refresh().catch(() => vault.state());
-    });
+    if (this.#refreshing) return;
+    this.#refreshing = true;
+    try {
+      await this.on(id, async () => {
+        await this.#settle();
+        this.state = await vault.refresh().catch(() => vault.state());
+      });
+    } finally {
+      this.#refreshing = false;
+    }
     this.#look();
   }
 

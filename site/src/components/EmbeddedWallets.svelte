@@ -161,6 +161,8 @@
       {:else}
         <p class="vault"><span class="soft">Vault</span> <span class="mono" title={chosen.account}>{chosen.account}</span><Copy value={chosen.account} icon />
           {#if state?.balance !== undefined}<span class="soft"> · {ether(BigInt(state.balance))} ETH</span>{/if}</p>
+        <p class="vault"><span class="soft">Coin key</span> <span class="mono" title={chosen.coinKey}>{short(chosen.coinKey)}</span><Copy value={chosen.coinKey} icon />
+          <span class="soft"> · what a coins machine pays it by</span></p>
         {#if state?.status}
           {@const poor = BigInt(state.status.headBalance) < BigInt(state.fund)}
           <p class="note" class:bad={poor && !state.status.deployed}>

@@ -34,9 +34,10 @@
 </script>
 
 <h2>Ethereum RPC</h2>
-<p class="note">This page reads Ethereum through your connected signer or an RPC URL that you specify explicitly.</p>
-{#if !account.using || lost}
-  <button type="button" class="primary wide-button" disabled={busy !== ''} onclick={connect}>{busy === 'wallet' ? 'Connecting' : lost ? 'Switch to chain ' + hub.cfg?.chain : 'Connect'}</button>
+<p class="note">This page reads Ethereum through Ark, when it is in this browser, or an RPC URL that you specify explicitly.</p>
+<!-- Ark reads through its own node; an embedded wallet reads through the page's, so it is no way to read. -->
+{#if (account.ark && !account.using) || (lost && account.chosen === 'box.sigil.ark')}
+  <button type="button" class="primary wide-button" disabled={busy !== ''} onclick={connect}>{busy === 'wallet' ? 'Connecting' : lost ? 'Switch to chain ' + hub.cfg?.chain : 'Read through Ark'}</button>
 {/if}
 <form class="field" onsubmit={(event) => { event.preventDefault(); void use(typed); }}>
   <div><input type="text" aria-label="An Ethereum RPC URL" placeholder="https://" spellcheck="false" autocomplete="off" bind:value={typed} /></div>

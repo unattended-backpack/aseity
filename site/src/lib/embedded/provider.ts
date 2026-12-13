@@ -34,6 +34,13 @@ function call(raw: unknown, account: string): Call {
   return { to: c.to, value: quantity(c.value).toString(), data: data.toLowerCase() };
 }
 
+/** Reads passed to the page's node as they are. */
+const READS = new Set([
+  'eth_blockNumber', 'eth_call', 'eth_estimateGas', 'eth_feeHistory', 'eth_gasPrice', 'eth_getBalance', 'eth_getBlockByHash',
+  'eth_getBlockByNumber', 'eth_getCode', 'eth_getLogs', 'eth_getStorageAt', 'eth_getTransactionByHash', 'eth_getTransactionCount',
+  'eth_getTransactionReceipt', 'eth_maxPriorityFeePerGas', 'net_version', 'debug_traceTransaction',
+]);
+
 /** A read, passed to the page's node as it is. */
 async function passthrough(method: string, params: unknown[]): Promise<unknown> {
   const url = reads.url || hub.cfg?.rpc;
@@ -117,18 +124,16 @@ async function handle(method: string, params: unknown): Promise<unknown> {
     }
   }
   if (method.startsWith('pcs_shielded')) return shielded.handle(location.origin, method, list(params)[0]);
-  if (method.startsWith('eth_') || method === 'debug_traceTransaction' || method === 'net_version') return passthrough(method, list(params));
   throw new RpcError(4200, 'an embedded wallet does not offer ' + method);
 }
 
 /** The provider of the embedded wallet in use. */
 export const embedded = {
   async request({ method, params }: { method: string; params?: unknown[] }): Promise<unknown> {
-    wallets.busy += 1;
-    try {
-      return await handle(method, params);
-    } finally {
-      wallets.busy -= 1;
-    }
+    // A read of the chain touches no wallet's storage, and waits on nothing.
+    if (READS.has(method)) return passthrough(method, list(params));
+    const id = inUse();
+    if (!id) throw new RpcError(4100, 'no embedded wallet is chosen');
+    return wallets.on(id, () => handle(method, params));
   },
 };

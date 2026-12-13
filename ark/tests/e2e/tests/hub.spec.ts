@@ -118,7 +118,8 @@ test('chrome: the pcs page\'s own Connect and Post send through Ark', async () =
 
     const tab = await bg.context.newPage()
     await tab.goto(page + '/#/machine/' + bf)
-    await tab.locator('#account').click()
+    // The page sends from the signer chosen in Embedded wallets: Ark, there.
+    await tab.locator('#embedded .signer', { hasText: 'Ark' }).locator('input').check()
     // The page uses only an operator the reader names: the one it suggests, as a reader would paste it.
     const ws = (await (await fetch(page + '/config.json')).json()).ws as string
     await tab.getByRole('textbox', { name: "The operator's address" }).fill(ws)
