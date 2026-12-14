@@ -587,6 +587,16 @@ transcript (`prove_root`). Same `pcs::commit` and `pcs::open`, no vendor change.
     hollow reveal, becomes an entry, and removing `Hub.stage` needs all three. The private lane's present shape is
     Tim's own (D27, D28). So step 8 keeps the private lane as it runs (commit and cancel through the vault, reveal
     staged), and builds the rest: wallets on entries, the clients, the race with a judged batch.
+    **Against the plan, these remain:** `Hub.stage` and staged runs, skip reasons 2 and 3, the deadline, and
+    checkpoint cuts. **Questions for Tim:**
+    - *Brainfuck.* A private message is proven by its poster in segments, in place of the machine's leaf, and only
+      its residue is public. As an entry, what is its credential, and who proves the leaf that consumes it: the
+      poster's node still, carried beside the batch, or a new kind of node the aggregate holds?
+    - *Coins.* The hollow reveal is the digest of a mint under the zero blind, proven by the operator. As an entry,
+      is its credential the coins spend credential with a disclosed key, or a credential of its own?
+    - *Shielded first?* The plan names Shielded's form (the opened transaction, a second message kind with a
+      zero-value second input). Should Shielded move alone first, keeping staging for the other two, or should
+      staging go only when all three can?
 39. **A staged step after a walk in the same settlement is keyed again (`Hub.stageUnder`).** Item 26's edge came up
     in practice: the landing's stage calls run before `settleTree`, under the verdict chain before the walk, so a
     reveal staged after a walk that crossed batches was skipped. `hubsettle` now appends, to a staged step past a

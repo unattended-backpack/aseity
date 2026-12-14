@@ -132,10 +132,22 @@ The aggregate's bytes, in 4,096-byte blocks at absolute positions, the last of w
 where `L` is the byte length, little-endian in its 16-byte cell: the batch node computes it from its own cursors as
 a field element's bits, and the hub swaps the bytes (`Uploads.fingerprint`).
 
+**Caps.** The first block holds the shape: the eight scalars the proof announces first (the memory's log size, each
+table's row count, the code rate), each 16 bytes with its high half zero. At an upload's first append the hub refuses
+(`OutOfCaps`, or the layout's own `AnnouncedTableSizes` or `CommittedSize`) any shape outside the caps
+(`Caps.sol`, the same predicate as `crates/hub` `shape::check_shape`): rate `2^-4`, stacked log at most 28, each bus
+side's depth at most 26, memory and each table at most `2^26` rows; and any upload past 512 KiB. A proof inside the
+caps is one every judge decides within a transaction's gas and size; one outside is never uploaded, so no batch
+exists over it.
+
 ### Header
 
 The aggregate's deferred claim on the join's bytecode, the poster's: each coordinate of its point, then its value,
-each a 16-byte cell (`c0` then `c1`, little-endian). `H(header)` is the hash of those cells.
+each a 16-byte cell (`c0` then `c1`, little-endian). `H(header)` is the hash of those cells. `postMessages` takes
+the cells, refuses any but one cell for each of the program stack's coordinates and one for the value
+(`16 * (logBytecode + 5)` bytes), hashes them, and logs them in `Messages`: the aggregate's proof commits to its
+deferred claim through its public input, so a lander, or the judge, needs the cells beside the uploaded bytes. Read
+as numbers, the cells are the claim words a verification of the aggregate opens with.
 
 ### Aggregate word
 
@@ -162,7 +174,7 @@ machines in ascending order, each a word, as are the counts.
 
 ### Marker
 
-At `postBatch` each machine the batch names gets one queue entry whose commitment is
+At `postMessages` each machine the batch names gets one queue entry whose commitment is
 
     marker = H(batchId | e_m | timestamp | "hub/bat")                                (112 bytes)
 
@@ -183,7 +195,20 @@ settlement gives the batch the verdict ACCEPTED before any step applies.
 ### Verdicts
 
 A batch has at most one verdict: ACCEPTED (1) or REJECTED (2). The first recorded stands, and a contrary one reverts;
-a settlement stating the batch fact of a REJECTED batch reverts.
+a settlement stating the batch fact of a REJECTED batch reverts. A landing records ACCEPTED by stating the batch fact;
+the L1 judge (`Judge.sol`, made by the hub, the only other recorder) records either:
+
+- **Session 1**, one per batch, anyone advancing it: the verifier over the uploaded bytes, the statement pinned from
+  the hub's record (the hub's program, the word, the header's cells). Each advance sends every block's hash (held
+  to the upload's fingerprint) and two windows of whole blocks around the cursors, authenticated before any unit
+  runs; each window is cut to the bytes between the cursors. A stage's content error (an allowlisted selector), a
+  crossing of the cursors, or a read past the bytes left while the windows reach the other cursor records
+  REJECTED; any other failure reverts, to be retried. A node's bytes end at its claims (`Hd.NODE`): after `glue` the
+  session is DONE, and the cursors must meet there (else REJECTED, `ProofNotConsumed`).
+- **Session 2**, any number at once: an opening of the hub's program commitment at the bus's point and the deferred
+  claim's, in a transcript of its own seeded with the node's public input, both claims' values sent first
+  (`Init.opening`). Every failure reverts; at the end, values equal to the node's claims record ACCEPTED, other
+  values (which a verified opening proves false) REJECTED.
 
 ### Verdict chain
 
@@ -201,6 +226,13 @@ build), an empty chain leaves the accumulator alone as the inbox word (`Hub.inbo
 
 A step's range crosses at most `MAX_STEP_BATCHES = 32` batches. A step whose range holds a batch with no verdict
 yet is skipped (reason 6), as is one past the cap (reason 7); neither reverts.
+
+**Markers are walked, never staged.** A step that crosses a marker is a walk of the queue, which folds the verdict the
+hub holds. `Hub.stage` refuses a marker (`LateFact`): a leaf's verdict for a marker is a hint, tied to L1's only by
+the inbox word. A staged run (the private lane's messages, until they move to entries) is keyed by the accumulator
+it reaches; past a batch its step names the inbox word, so the hub also keys it by that word (`stagedAt`), under the
+chain at staging, or under the chain a walk earlier in the same settlement leaves (`stageUnder`, which anyone calls,
+and which a wrong chain only makes useless).
 
 ## Totality
 
