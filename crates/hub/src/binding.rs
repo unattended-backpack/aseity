@@ -120,3 +120,39 @@ pub fn back_by_ties(read: &Read, proof: &[u8]) -> Option<Vec<u8>> {
 pub fn counts(read: &Read) -> Vec<(usize, usize)> {
     read.openings.iter().map(|o| (distinct(o).len(), opening_by_ties(o, 0).len() - distinct(o).len())).collect()
 }
+
+/// What a batch node is told of the proof it binds (`guests/binding.py`, `bind_check`): the front's cells, the back
+/// as 8-byte lanes in file order, and each opening's sibling count at each level of its tree, by the tie rule.
+pub struct Layout {
+    pub front_cells: usize,
+    pub lanes: Vec<u64>,
+    pub levels: Vec<Vec<usize>>,
+}
+
+/// One opening's siblings at each level, by the tie rule.
+fn level_counts(paths: &[MerklePath]) -> Vec<usize> {
+    let paths = distinct(paths);
+    let height = paths.first().map_or(0, |path| path.siblings.len());
+    let tie = ties(&paths, height);
+    let mut counts = vec![0; height];
+    for p in 0..paths.len() {
+        for (level, count) in counts.iter_mut().enumerate().take(tie[p]) {
+            if tie[p + 1..].iter().find(|&&t| t >= level) != Some(&level) {
+                *count += 1;
+            }
+        }
+    }
+    counts
+}
+
+/// The layout of `proof`, whose replay is `read`, or `None` if its back is not the one the tie rule rebuilds.
+pub fn layout(read: &Read, proof: &[u8]) -> Option<Layout> {
+    let front = 16 * read.scalars.len();
+    let back = back_by_ties(read, proof)?;
+    (back == proof[front..] && back.len() % 8 == 0).then_some(())?;
+    Some(Layout {
+        front_cells: read.scalars.len(),
+        lanes: back.chunks(8).map(|lane| u64::from_le_bytes(lane.try_into().unwrap())).collect(),
+        levels: read.openings.iter().map(|o| level_counts(o)).collect(),
+    })
+}

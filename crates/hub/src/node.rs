@@ -43,6 +43,7 @@ enum Kind {
     Bundle,
     ClaimLift,
     Fact,
+    Batch,
 }
 
 /// What every node is told first: its kind, its child count, then the proving environment.
@@ -53,6 +54,7 @@ fn head(kind: Kind, children: usize) -> Vec<F128> {
         Kind::Bundle => 2,
         Kind::ClaimLift => 3,
         Kind::Fact => 4,
+        Kind::Batch => 5,
     });
     let mut head = vec![kind, count(children)];
     head.extend(fiat_shamir_iv_scalars());
@@ -392,7 +394,7 @@ fn check_chain(children: &[NodeProof]) -> Result<(), AggregateError> {
         .iter()
         .map(|child| match &child.claim {
             Claim::One { program, domain, ends } => Some((program, domain, ends)),
-            Claim::List(_) | Claim::Fact { .. } | Claim::Message { .. } => None,
+            Claim::List(_) | Claim::Fact { .. } | Claim::Message { .. } | Claim::Batch { .. } => None,
         })
         .collect();
     let spans = spans.ok_or(AggregateError::InvalidInput(
@@ -464,6 +466,95 @@ pub fn prove_bundle_forged<P: Prover>(
     let (claim, defer, mut hints) = bundle_witness::<P>(children)?;
     forge(&mut hints);
     prove::<P>(claim, defer, hints.witness(), log_inv_rate)
+}
+
+/// A batch node over `aggregate` for the batch `batch` (`docs/posted-standard.md`, "Batch fact"): it verifies the
+/// aggregate, holds the bytes it verified to their fingerprint, and states the batch fact over the batch id, the
+/// fingerprint, the hash of the aggregate's deferred claim (the header) and its word.
+///
+/// The aggregate must be valid (checked with [`NodeProof::verify`]): otherwise proving fails.
+pub fn prove_batch<P: Prover>(
+    aggregate: &NodeProof,
+    batch: super::Word,
+    log_inv_rate: usize,
+) -> Result<(NodeProof, Stats), AggregateError> {
+    prove_batch_forged::<P>(aggregate, batch, log_inv_rate, |_| {})
+}
+
+/// The claim a batch node over `aggregate` states for `batch`.
+pub fn batch_claim(aggregate: &NodeProof, batch: super::Word) -> Claim {
+    let limbs = |s: &verifier::E| [s.c0, s.c1];
+    let point: Vec<[u64; 2]> = aggregate.defer_point().iter().map(limbs).collect();
+    Claim::Batch {
+        batch,
+        upload: super::posted::fingerprint(&aggregate.proof),
+        header: super::posted::header_hash(&point, limbs(&aggregate.defer_value())),
+        word: aggregate.claim.word(),
+    }
+}
+
+/// [`prove_batch`], with an edit to the node's hints before it proves.
+#[doc(hidden)]
+pub fn prove_batch_forged<P: Prover>(
+    aggregate: &NodeProof,
+    batch: super::Word,
+    log_inv_rate: usize,
+    forge: impl FnOnce(&mut Hints),
+) -> Result<(NodeProof, Stats), AggregateError> {
+    let _proving = PROVING.lock().unwrap_or_else(PoisonError::into_inner);
+    check_rate(log_inv_rate)?;
+    let claim = batch_claim(aggregate, batch);
+    if super::fake::on() {
+        return faked(claim);
+    }
+    let mut hints = Hints::default();
+    let defer = verify_children::<P>(Kind::Batch, std::slice::from_ref(aggregate), &mut hints)?;
+    let mut words = hash_to_scalars::<F128>(&aggregate.claim.word()).to_vec();
+    words.extend(hash_to_scalars::<F128>(&batch));
+    hints.push("batch_words", words);
+    let summary = verifier::replay_unchecked(unified_guest().bytecode(), &aggregate.public_input(), &aggregate.proof)
+        .map_err(|_| AggregateError::InvalidChild)?;
+    let layout = super::binding::layout(&summary.read, &aggregate.proof).ok_or(AggregateError::InvalidChild)?;
+    for (name, entry) in bind_hints(&layout) {
+        hints.push(name, entry);
+    }
+    forge(&mut hints);
+    prove::<P>(claim, defer, hints.witness(), log_inv_rate)
+}
+
+/// The binding's hints (`guests/binding.py`): the shape, the back in blocks of 512 lanes, and each opening's
+/// sibling count at each level.
+fn bind_hints(layout: &super::binding::Layout) -> Vec<(&'static str, Vec<F128>)> {
+    const LANES: usize = 512;
+    let n = layout.front_cells;
+    let t = layout.lanes.len();
+    let total = 2 * n + t;
+    let blocks = total.div_ceil(LANES);
+    let tail = total - LANES * (blocks - 1);
+    let length = (16 * n + 8 * t) as u128;
+    let shape = vec![
+        count(t),
+        count(t.div_ceil(LANES)),
+        count(t / 2),
+        F128::new((t % 2) as u64, 0),
+        F128::new(length as u64, (length >> 64) as u64),
+        count(blocks),
+        count(tail / 2 / 17),
+        count(tail / 2 % 17),
+        F128::new((tail % 2) as u64, 0),
+    ];
+    let mut out = vec![("bind_shape", shape)];
+    for block in layout.lanes.chunks(LANES) {
+        let mut cells: Vec<F128> = block.iter().map(|&lane| F128::new(lane, 0)).collect();
+        cells.resize(LANES, F128::ZERO);
+        out.push(("bind_back", cells));
+    }
+    for levels in &layout.levels {
+        for &c in levels {
+            out.push(("bind_count", vec![count(c)]));
+        }
+    }
+    out
 }
 
 /// What a chain and a bundle share: each child's verification, and the batch of the claims the children leave on the
@@ -542,7 +633,7 @@ pub(super) fn chain_witness<P: Prover>(
     let defer = verify_children::<P>(Kind::Chain, children, &mut hints)?;
     let span = |child: &NodeProof| match &child.claim {
         Claim::One { program, domain, ends } => Ok((*program, *domain, *ends)),
-        Claim::List(_) | Claim::Fact { .. } | Claim::Message { .. } => Err(AggregateError::InvalidInput(
+        Claim::List(_) | Claim::Fact { .. } | Claim::Message { .. } | Claim::Batch { .. } => Err(AggregateError::InvalidInput(
             "a chain's children are of one machine each",
         )),
     };

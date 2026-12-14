@@ -1,11 +1,12 @@
 //! Assembling the hub's guest and compiling it to a fixed point on its own size.
 //!
-//! The source is four pieces, joined here so that upstream's files are used as vendored, not copied:
+//! The source is five pieces, joined here so that upstream's files are used as vendored, not copied:
 //!
 //! 1. upstream's guest from its first line through `verify_sub` (the constants, then the in-guest verifier);
 //! 2. upstream's `aggregate_claims`, the batching of deferred bytecode claims;
 //! 3. upstream's zero-knowledge verifier, `guests/zk.py` (`zk_verify_execution`), with its own copy of the opening;
-//! 4. the hub's node, `guests/hub.py`, which holds `main`.
+//! 4. a batch node's byte binding, `guests/binding.py`;
+//! 5. the hub's node, `guests/hub.py`, which holds `main`.
 //!
 //! It holds no app: an app is a program of its own (`app`).
 //!
@@ -31,6 +32,8 @@ const UPSTREAM: &str = include_str!(concat!(
     "/../../vendor/leanVM/guests/lean_ethereum.py"
 ));
 const NODE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/guests/hub.py"));
+/// A batch node's byte binding (`guests/binding.py`): read by the node, so assembled before it.
+const BINDING: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/guests/binding.py"));
 const ZK: &str = aggregation::zk_guest::ZK_SOURCE;
 /// The prefix of the zero-knowledge verifier's copies: `zh_` on a function, `ZH_` on a table.
 const ZH_FUNCTION: &str = "zh_";
@@ -247,7 +250,10 @@ pub(super) fn source() -> String {
     );
 
     let mut functions = upstream_functions;
-    for (index, piece) in [zk_constants, &NODE[..first_function(NODE)]].into_iter().enumerate() {
+    for (index, piece) in [zk_constants, &BINDING[..first_function(BINDING)], &NODE[..first_function(NODE)]]
+        .into_iter()
+        .enumerate()
+    {
         for line in piece.lines() {
             // The one import zkDSL allows is already upstream's first line.
             if !line.starts_with("from snark_lib import") && !line.starts_with("import snark_lib") {
@@ -260,6 +266,8 @@ pub(super) fn source() -> String {
             functions.push_str(&zk_side);
         }
     }
+    functions.push_str("\n\n");
+    functions.push_str(&BINDING[first_function(BINDING)..]);
     functions.push_str("\n\n");
     functions.push_str(&NODE[first_function(NODE)..]);
     constants + &functions

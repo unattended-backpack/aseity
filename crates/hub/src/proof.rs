@@ -18,6 +18,9 @@ pub enum Claim {
     /// A credential program `program` made the outputs of hash `outputs`, zero-knowledge, as a message of `kind` for
     /// `machine`: a message node's claim (`docs/posted-standard.md`, "Message word").
     Message { machine: u64, kind: u64, program: Word, outputs: Word },
+    /// An aggregate of word `word`, under the deferred claim of hash `header`, verified over exactly the bytes of
+    /// fingerprint `upload`, for the batch `batch`: a batch node's claim (`docs/posted-standard.md`, "Batch fact").
+    Batch { batch: Word, upload: Word, header: Word, word: Word },
 }
 
 impl Claim {
@@ -30,6 +33,7 @@ impl Claim {
             Claim::Message { machine, kind, program, outputs } => {
                 super::posted::message_word_of(*machine, *kind, program, outputs)
             }
+            Claim::Batch { batch, upload, header, word } => super::posted::batch_fact(batch, upload, header, word),
         }
     }
 }
@@ -129,6 +133,12 @@ pub fn node_bytes(node: &NodeProof) -> Vec<u8> {
                 out.extend(word);
             }
         }
+        Claim::Batch { batch, upload, header, word } => {
+            out.push(5);
+            for word in [batch, upload, header, word] {
+                out.extend(word);
+            }
+        }
     }
     let point = node.defer_point();
     out.extend((point.len() as u16).to_le_bytes());
@@ -169,6 +179,10 @@ pub fn node_of(bytes: &[u8]) -> Option<NodeProof> {
             let words: Vec<Word> = (0..4).map(|_| take(32).map(word)).collect::<Option<_>>()?;
             let small = |w: &Word| w[..24].iter().all(|&b| b == 0).then(|| u64::from_be_bytes(w[24..].try_into().unwrap()));
             Claim::Message { machine: small(&words[0])?, kind: small(&words[1])?, program: words[2], outputs: words[3] }
+        }
+        5 => {
+            let words: Vec<Word> = (0..4).map(|_| take(32).map(word)).collect::<Option<_>>()?;
+            Claim::Batch { batch: words[0], upload: words[1], header: words[2], word: words[3] }
         }
         _ => return None,
     };

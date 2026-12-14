@@ -129,3 +129,19 @@ the message word, the marker, the batch fact and a verdict step equal to Rust's 
   leaves its front's end and each opening's runs, shape and cap, and a path's run keeps its tie. The join compiled
   with it: 449,055 instructions, so 75,233 spare for the rebuild (the record alone costs 8,538, `level_queries`
   being specialized at every opening shape).
+
+## Step 5: the batch node and the byte binding (2026-12-14)
+
+- **The batch node** is kind 5 of the join (`hub_batch_node`): one child, the aggregate, verified by `verify_sub`
+  with a record; then `bind_check` (`crates/hub/guests/binding.py`) holds a hinted copy of the proof's back to the
+  verified paths token by token, chains the front's cells and the back's lanes into U over 4,096-byte blocks, and
+  checks `L = 16 n + 8 T`; the node states `H(batchId | U | H(header) | word | "hub/bfct" | 0)` over the hinted batch
+  id. Rust: `prove_batch`, `batch_claim`, `Claim::Batch` (node bytes kind 5), `binding::layout`.
+- **The cap's flags are pinned.** Upstream hints every cap node a path reaches as active and leaves an unreached
+  flag free; the binding asserts each flag boolean, each internal node but the root flagged exactly when a child is,
+  and as many cap leaves flagged as paths that reach a new one. Upstream never flags the root.
+- **Size:** the join is 453,011 instructions (440,517 before step 5), 71,277 spare of 2^19. The gate did not fire.
+- **Measured** (`cargo test --release -p hub --test batch`): over a two-message aggregate of 152,536 bytes, the batch
+  node runs 692,564 cycles and proves in 0.6 s to 290,064 bytes, and the claim's U equals
+  `posted::fingerprint` of the aggregate's bytes. Refused, each inside the binding: a sibling's lane changed, a row's
+  lane changed, a length 8 bytes longer, a level's count one more.

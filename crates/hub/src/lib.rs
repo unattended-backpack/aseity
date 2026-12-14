@@ -50,7 +50,8 @@ pub use guest::{JOIN_LOG, unified_guest, upstream_constants, upstream_function, 
 pub use hints::Hints;
 pub use node::{
     Witness, last_refusal, prove_bundle, prove_bundle_forged, prove_chain, prove_chain_forged, prove_fact,
-    prove_fact_as, prove_lift, prove_claim_lift, prove_claim_lift_as, prove_lift_as, prove_message,
+    prove_fact_as, prove_lift, prove_claim_lift, prove_claim_lift_as, prove_lift_as, prove_message, prove_batch,
+    prove_batch_forged, batch_claim,
 };
 pub use program::{RootProof, commitment, prove_root_bundle};
 pub use proof::{Claim, NodeProof, node_bytes, node_of};
@@ -64,3 +65,9 @@ pub use statement::{
 pub const MAX_RECURSIONS: usize = 16;
 
 pub use verifier::{MAX_LOG_INV_RATE, MIN_LOG_INV_RATE};
+
+/// The join's assembled source, for reading a refusal's line number.
+#[doc(hidden)]
+pub fn join_source() -> String {
+    guest::source()
+}

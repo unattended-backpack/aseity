@@ -50,6 +50,8 @@ HUB_TAG_FACT = 8386654022603535720
 # a fact's tag (docs/posted-standard.md). And "hub/msg", a message node's word.
 HUB_TAG_FACT_TO_CRED = 1154631266662875136
 HUB_TAG_MSG = 29118835384808808
+# "hub/bfct": a batch fact (docs/posted-standard.md, "Batch fact").
+HUB_TAG_BFCT = 8386659502981805416
 
 # An app's image: its rows in pages of APP_PAGE, a row the 13 words of a bytecode tuple (opcode, then twelve
 # operands) as seven cells, two words a cell and the last cell one word. A page is hashed as APP_PAGE_CHUNKS
@@ -368,6 +370,34 @@ def hub_bundle(n_children_g, iv_0, iv_1, word, defer_stmt):
     return
 
 
+def hub_batch_node(iv_0, iv_1, word, defer_stmt):
+    # A batch node (docs/posted-standard.md, "Batch fact"): verifies one aggregate under the deferred claim it
+    # carries, the header, holds the bytes it verified to the upload's fingerprint U (`bind_check`), and states the
+    # batch fact over the hinted batch id, U, H(header) and the aggregate's word. The hub holds the four to its record.
+    child_pi = HeapBuf(GEN ** 2)
+    child_fresh = HeapBuf(GEN ** DEFER_SIZE)
+    child_carried = HeapBuf(GEN ** DEFER_STMT_CELLS)
+    bind = HeapBuf(GEN ** (BIND_HEAD + BIND_REC * LIG_MAX_LEVELS))
+    g_squares = exponent_tables()
+    # The aggregate's word, then the batch id.
+    batch = StackBuf(4)
+    hint_witness(batch, "batch_words")
+    hint_witness(child_carried[0:DEFER_STMT_CELLS], "child_defer")
+    pi_0, pi_1 = hub_digest(iv_0, iv_1, batch[0], batch[1], child_carried)
+    child_pi[GEN ** 0] = pi_0
+    child_pi[GEN ** 1] = pi_1
+    verify_sub(pi_0, pi_1, iv_0, iv_1, g_squares, child_fresh, bind)
+    aggregate_claims(GEN, child_pi, child_fresh, child_carried, defer_stmt, g_squares * GEN ** WIN_TAB_AT)
+    u_0, u_1 = bind_check(bind, g_squares)
+    header = StackBuf(2)
+    keccak_cells([child_carried[GEN ** k] for k in unroll(0, DEFER_STMT_CELLS)], header)
+    out = StackBuf(2)
+    keccak_cells([batch[2], batch[3], u_0, u_1, header[0], header[1], batch[0], batch[1], HUB_TAG_BFCT, 0], out)
+    word[1] = out[0]
+    word[GEN] = out[1]
+    return
+
+
 def hub_join(kind, n_children_g, iv_0, iv_1, word, defer_stmt):
     # A join of no children would publish a word no proof stands behind.
     assert log(n_children_g) < MAX_RECURSIONS + 1
@@ -391,6 +421,8 @@ def main():
         hub_claim_lift_node(word, defer_stmt)
     elif head[0] == GEN ** 4:
         hub_fact_node(word, defer_stmt)
+    elif head[0] == GEN ** 5:
+        hub_batch_node(head[2], head[3], word, defer_stmt)
     else:
         hub_join(head[0], head[1], head[2], head[3], word, defer_stmt)
     pi_0, pi_1 = hub_digest(head[2], head[3], word[GEN ** 0], word[GEN ** 1], defer_stmt)
