@@ -1,10 +1,9 @@
 //! The shielded coins app, as executable Rust: toy coins held as notes, spent by tag, in transactions whose every
 //! secret a zero-knowledge proof hides.
 //!
-//! This is the specification. The guests (`crates/shieldedapp/guests`) prove the same rules: a spend's credential,
-//! made in zero knowledge by whoever holds its secrets and posted as an entry of a batch (`docs/posted-standard.md`);
-//! an opened transaction's proof, which reveals a private commitment through the vault; and a leaf, made by anyone,
-//! which consumes one message of the machine's inbox. An observer rebuilds the same state from what each settled
+//! This is the specification. The guests (`crates/shieldedapp/guests`) prove the same rules: the credentials of a
+//! spend and of a reveal, each made in zero knowledge by whoever holds its secrets and posted as an entry of a batch
+//! (`docs/posted-standard.md`); and a leaf, made by anyone, which consumes one message of the machine's inbox. An observer rebuilds the same state from what each settled
 //! leaf consumed, with this very code.
 //!
 //! # Keys and notes
@@ -49,12 +48,22 @@
 //! A transaction spends two notes and makes two. It names an anchor, a batch end the history records, and each spent
 //! note is in the tree under that root or has value zero (a dummy, whose `rho` its maker draws at random). The values
 //! balance: the two spent against the two made, the value it pays out to an L1 account it names (none if zero), and
-//! for an opened transaction the wei its reveal brings in. What it pays out is public; everything else is not.
+//! for a reveal the wei its commitment escrowed. What it pays out is public; everything else is not.
 //!
 //! A spend travels as an entry of a batch ([`Transaction::entry`]): kind [`SPEND`], its payload the transaction's
 //! message ([`Published::message`]), its credential's outputs the standard's, with the two tags and the anchor's
 //! expiry. A spend applies only if its anchor's record is at the slot it names with its expiry: so a spend is good
 //! for `E` epochs after the batch it anchors to, and a reproof after that is linkable to it only through its notes.
+//!
+//! # The private lane
+//!
+//! A transaction can bring in wei without showing who paid it in. Its maker posts a commitment through the vault,
+//! `c = H(flat(message) | blind | "pcs/priv")` holding the wei, which the standard escrows. Later, the reveal travels
+//! as an entry of a batch ([`Transaction::reveal_entry`]): kind [`REVEAL`], its payload the message, then `c`, the
+//! number of the escrow's entry it claims and the wei it brings in ([`Reveal`]), its credential the spend's with the
+//! commitment opened and its second input worth nothing. It applies as a spend does, and claims the escrow's entry,
+//! which must be open under `c` holding that wei; otherwise it is refused, and the entry waits for another reveal or
+//! its poster's cancel.
 //!
 //! # Messages
 //!
@@ -63,7 +72,6 @@
 //! - A batch's marker and its entries: the standard opens and closes the batch, reads each entry, and refuses what
 //!   it refuses (`aseity::Refusal`); a spend it takes applies unless the kind refuses it ([`Unapplied`]), and either
 //!   way the leaf proves the outcome. At the batch's last entry the history records its end.
-//! - The reveal of a private commitment through the vault, an opened transaction's message ([`Ledger::open`]).
 //! - A queued message that brings wei is a deposit if its first stream is 32 bytes, an inner commitment: the machine
 //!   makes the note of that inner commitment, of the wei it brought, with the `rho` of the inbox's accumulator before
 //!   it ([`deposit_rho`]), in the next two slots (the second left empty). Any other message that brings wei, a value
@@ -81,7 +89,7 @@ pub const DEPTH: usize = 32;
 /// The slots of the commitment tree and of the history.
 pub const CAPACITY: u64 = 1 << DEPTH;
 /// The tags: an address's preimage, a note's, a configuration's, an output's `rho`, an inner commitment's, a deposit's
-/// `rho`, a reserve fact's, an opened transaction's claim, and a history leaf end with them.
+/// `rho`, a reserve fact's, and a history leaf end with them.
 pub const TAG_KEY: u64 = u64::from_le_bytes(*b"shld/key");
 pub const TAG_NOTE: u64 = u64::from_le_bytes(*b"shld/not");
 pub const TAG_CONFIG: u64 = u64::from_le_bytes(*b"shld/cfg");
@@ -89,12 +97,13 @@ pub const TAG_RHO: u64 = u64::from_le_bytes(*b"shld/rho");
 pub const TAG_INNER: u64 = u64::from_le_bytes(*b"shld/inr");
 pub const TAG_DEPOSIT: u64 = u64::from_le_bytes(*b"shld/dep");
 pub const TAG_RESERVE: u64 = u64::from_le_bytes(*b"shld/rsv");
-pub const TAG_OPENED: u64 = u64::from_le_bytes(*b"shld/opn");
 pub const TAG_HISTORY: u64 = u64::from_le_bytes(*b"shld/his");
 /// The bytes of a deposit's first stream: the inner commitment of the note it makes.
 pub const DEPOSIT_BYTES: usize = 32;
 /// The kind of a spend's entry.
 pub const SPEND: u64 = 1;
+/// The kind of a reveal's entry: an opened transaction claiming the escrow's entry of its commitment.
+pub const REVEAL: u64 = 2;
 /// The machine's rules for posted batches: epochs of 2^10 seconds, a lifetime of eight, anchors.
 pub const RULES: Rules = Rules { epoch_log: 10, life: 8, anchored: true, repeatable: false };
 
@@ -226,10 +235,38 @@ pub struct Published {
 pub const CIPHERTEXTS_AT: usize = 240;
 /// The bytes of a transaction's message.
 pub const MESSAGE_BYTES: usize = CIPHERTEXTS_AT + NOTE_CIPHERTEXT + CHANGE_CIPHERTEXT;
+/// The bytes of a reveal's payload: the message, then three words.
+pub const REVEAL_BYTES: usize = MESSAGE_BYTES + 96;
+
+/// A reveal's payload after the transaction's message: the private commitment `c` it opens, the number of the
+/// escrow's entry it claims as a uint256 word, and the wei it brings in as one. The words are as posted: the number
+/// may name no entry, and the wei may be more than a note holds.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Reveal {
+    pub c: Word,
+    pub index: Word,
+    pub deposit: Word,
+}
+
+impl Reveal {
+    /// The payload of a reveal of `published` with these words.
+    pub fn payload(&self, published: &Published) -> Vec<u8> {
+        [published.message(), self.c.to_vec(), self.index.to_vec(), self.deposit.to_vec()].concat()
+    }
+
+    /// The words of a reveal's payload, if it is of a reveal's length.
+    pub fn read(payload: &[u8]) -> Option<Self> {
+        if payload.len() != REVEAL_BYTES {
+            return None;
+        }
+        let word = |i: usize| -> Word { payload[MESSAGE_BYTES + 32 * i..MESSAGE_BYTES + 32 * i + 32].try_into().unwrap() };
+        Some(Self { c: word(0), index: word(1), deposit: word(2) })
+    }
+}
 
 impl Published {
     /// The transaction's message: the anchor, its slot as a number, the tags, the commitments, the account paid and
-    /// the value's cell, then the note's ciphertext and the change's. A spend's payload, and a reveal's first stream.
+    /// the value's cell, then the note's ciphertext and the change's. A spend's payload, and the head of a reveal's.
     pub fn message(&self) -> Vec<u8> {
         let mut bytes = Vec::with_capacity(MESSAGE_BYTES);
         let slot = aseity::posted::number(self.slot.into());
@@ -264,45 +301,19 @@ impl Published {
         })
     }
 
-    /// The claim of the transaction posted through the vault under the commitment `c`, bringing `deposit` wei into
-    /// its balance, on the machine of `domain`: the hash of the domain, the message's digest, `c`, the deposit's
-    /// cell and its tag. Its proof derives `c` from the digest and a blind its maker keeps.
-    pub fn opened_claim(&self, domain: &Word, c: &Word, deposit: u128) -> Word {
-        hash_cells(&[domain, &coins::flat(&self.message()), c, &value_cell(deposit), &cell(TAG_OPENED)])
-    }
-
     /// The commitment the transaction is posted through the vault under, hidden by `blind`.
     pub fn private_commitment(&self, blind: &Word) -> Word {
         aseity::private_commitment(&coins::flat(&self.message()), blind)
     }
 }
 
-/// Why a reveal does not apply: no leaf consumes it, and the escrow's entry waits for another or a cancel.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Refusal {
-    /// The history records no batch end of the anchor at the slot it names.
-    Anchor,
-    /// A tag is spent, or is zero (the list's head).
-    Spent,
-    /// The two tags are one.
-    Twice,
-    /// The trees, or the spent list, have no room for two more.
-    Full,
-    /// What it pays out cannot go into the outbox: the outbox is full, or the machine holds less.
-    Exit,
-    /// The commitment it opens holds more wei than a note's value can.
-    Deposit,
-    /// A reveal of a commitment the escrow holds no entry of.
-    NoEntry,
-}
-
-/// Why a spend the standard takes does not apply: the kind's reasons, which its leaf proves, in the order the leaf's
-/// prover looks for one.
+/// Why a spend or a reveal the standard takes does not apply: the kind's reasons, which its leaf proves, in the order
+/// the leaf's prover looks for one.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Unapplied {
-    /// The entry is of another kind than a spend.
+    /// The entry is of neither kind.
     Kind,
-    /// Its payload is not of a transaction's length.
+    /// Its payload is not of its kind's length.
     Length,
     /// Its slot word is not a number below 2^32.
     Slot,
@@ -312,6 +323,10 @@ pub enum Unapplied {
     Full,
     /// What it pays out cannot go into the outbox.
     Exit,
+    /// A reveal's entry number is not a number below 2^32.
+    Index,
+    /// The escrow's entry a reveal names is not open under its commitment holding the wei it brings in.
+    Escrow,
 }
 
 impl Unapplied {
@@ -326,13 +341,13 @@ impl Unapplied {
 pub struct Consumed {
     /// What the standard decided, and whether the batch closed.
     pub standard: aseity::Consumed,
-    /// Why the kind refused a spend the standard took.
+    /// Why the kind refused a spend or a reveal the standard took.
     pub unapplied: Option<Unapplied>,
     /// The transaction it applied.
     pub applied: Option<Published>,
 }
 
-/// What a message that is not an entry or a reveal did.
+/// What a queued message did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Taken {
     /// It brought wei and made the note of this commitment, in this slot.
@@ -446,13 +461,16 @@ impl Ledger {
 
     /// Why the kind refuses `entry`, which the standard takes: the first reason, in the leaf prover's order.
     pub fn unapplied(&self, entry: &aseity::posted::Entry) -> Option<Unapplied> {
-        if entry.kind != SPEND {
+        if entry.kind != SPEND && entry.kind != REVEAL {
             return Some(Unapplied::Kind);
         }
-        if entry.payload.len() != MESSAGE_BYTES {
+        let length = if entry.kind == SPEND { MESSAGE_BYTES } else { REVEAL_BYTES };
+        if entry.payload.len() != length {
             return Some(Unapplied::Length);
         }
-        let Some(published) = Published::from_message(&entry.payload) else { return Some(Unapplied::Slot) };
+        let Some(published) = Published::from_message(&entry.payload[..MESSAGE_BYTES]) else {
+            return Some(Unapplied::Slot);
+        };
         let expiry = aseity::posted::Outputs::read(&entry.outputs).expect("the standard takes it, so it reads").expiry;
         if self.history.leaf(published.slot) != history_leaf(&published.anchor, expiry) {
             return Some(Unapplied::History);
@@ -463,16 +481,27 @@ impl Ledger {
         if !self.pays(published.value, &self.standard.held) {
             return Some(Unapplied::Exit);
         }
+        if let Some(reveal) = Reveal::read(&entry.payload).filter(|_| entry.kind == REVEAL) {
+            let Some(index) = aseity::word_index(&reveal.index) else { return Some(Unapplied::Index) };
+            if !self.standard.escrows(&reveal.c, index, &reveal.deposit) {
+                return Some(Unapplied::Escrow);
+            }
+        }
         None
     }
 
     /// Consume `entry`, the open batch's next: the standard reads it and spends its tags if it applies, which a spend
-    /// does unless the standard or the kind refuses it; at the batch's last entry the history records its end.
+    /// or a reveal does unless the standard or the kind refuses it, a reveal claiming its escrow's entry; at the
+    /// batch's last entry the history records its end.
     pub fn take_entry(&mut self, entry: &aseity::posted::Entry, hints: &mut Hints) -> Consumed {
         let refused = self.standard.refusal(entry, &RULES);
         let unapplied = if refused.is_none() { self.unapplied(entry) } else { None };
         let standard = self.standard.take_entry(entry, &RULES, refused.is_none() && unapplied.is_none(), hints);
-        let applied = standard.applied.then(|| Published::from_message(&entry.payload).unwrap());
+        let applied = standard.applied.then(|| Published::from_message(&entry.payload[..MESSAGE_BYTES]).unwrap());
+        if let (true, Some(reveal)) = (applied.is_some() && entry.kind == REVEAL, Reveal::read(&entry.payload)) {
+            let index = aseity::word_index(&reveal.index).expect("a reveal that applies names an entry");
+            self.standard.claim(&reveal.c, index, hints).expect("a reveal that applies claims its entry");
+        }
         if let Some(published) = &applied {
             self.make(published.commitments);
             let made = self.standard.exit(published.value != 0, &published.to, &aseity::number(published.value), hints);
@@ -497,47 +526,7 @@ impl Ledger {
         self.standard.escrow.holds(index, c).then(|| self.standard.escrow.entries[index as usize].unwrap().2)
     }
 
-    /// Whether the opened transaction `published` would apply, the machine holding `held` wei: its anchor recorded at
-    /// its slot (whatever its expiry: the vault's lane has no clock), its tags apart and unspent, room, its exit.
-    fn check_reveal(&self, published: &Published, held: &Word) -> Result<(), Refusal> {
-        if self.records.get(published.slot as usize).map(|r| r.0) != Some(published.anchor) {
-            return Err(Refusal::Anchor);
-        }
-        if published.tags[0] == published.tags[1] {
-            return Err(Refusal::Twice);
-        }
-        if published.tags.iter().any(|t| self.standard.tags.contains(t)) {
-            return Err(Refusal::Spent);
-        }
-        if !self.room() || self.standard.tags.slots() + 2 > aseity::MAX_SLOTS {
-            return Err(Refusal::Full);
-        }
-        if !self.pays(published.value, held) {
-            return Err(Refusal::Exit);
-        }
-        Ok(())
-    }
-
-    /// Consume the reveal of the private commitment `c`, an opened transaction's message: it claims the escrow's entry
-    /// `index`, whose wei the purse already holds and goes into the transaction's balance, and the transaction
-    /// applies, its tags spent. The wei it brings in. Changes nothing if that entry is not open under `c`, if the wei
-    /// is too much for a note, or if the transaction is refused; then no leaf consumes the reveal.
-    pub fn open(&mut self, c: &Word, index: u64, published: &Published, hints: &mut Hints) -> Result<u128, Refusal> {
-        let value = self.escrowed(c, index).ok_or(Refusal::NoEntry)?;
-        let deposit = note_value(&value).ok_or(Refusal::Deposit)?;
-        self.check_reveal(published, &self.standard.held)?;
-        self.standard.reveal(&coins::flat(&published.message()), c, index, hints).expect("the escrow holds the entry");
-        for tag in &published.tags {
-            self.standard.spend_tag(tag, hints);
-        }
-        self.make(published.commitments);
-        let made = self.standard.exit(published.value != 0, &published.to, &aseity::number(published.value), hints);
-        assert_eq!(made, published.value != 0, "a reveal that applies pays out what it says");
-        Ok(deposit)
-    }
-
-    /// Consume a message that is not an entry or a reveal, queued from L1 or staged whole, on the machine of
-    /// `domain`.
+    /// Consume a queued message, posted through the vault, on the machine of `domain`.
     pub fn take(&mut self, domain: &Word, entry: Entry, first: &[u8], second: &[u8]) -> Taken {
         self.take_hinted(domain, entry, first, second, &mut Hints::default())
     }
@@ -562,9 +551,8 @@ impl Ledger {
         escrow: Option<(&Word, &Word, &[u8])>,
         hints: &mut Hints,
     ) -> Taken {
-        assert!(!matches!(entry, Entry::Witnessed | Entry::Reveal { .. }), "a reveal is opened");
         let accumulator = self.standard.inbox;
-        if let (Entry::Queued { .. }, Some((first, second, stream))) = (entry, escrow) {
+        if let Some((first, second, stream)) = escrow {
             assert_eq!(entry.commitment(first, second), *commitment, "the escrow's streams are the message's");
             let taken = self.standard.take(&entry, first, second, hints);
             self.standard.wei(first, second, stream, &taken, false, hints);
@@ -648,7 +636,7 @@ pub enum Invalid {
     Unbalanced,
     /// A note made has another `rho` than the transaction derives.
     Rho,
-    /// An opened transaction's second input is worth something (plan v4, decision 15).
+    /// A reveal's second input is worth something (plan v4, decision 15).
     SecondInput,
 }
 
@@ -727,6 +715,32 @@ impl Transaction {
         }
     }
 
+    /// The reveal it travels as, opening its private commitment under `blind` and claiming the escrow's entry
+    /// `index`, which holds its deposit.
+    pub fn reveal(&self, blind: &Word, index: u64) -> Reveal {
+        Reveal {
+            c: self.published().private_commitment(blind),
+            index: aseity::index_word(index),
+            deposit: aseity::number(self.deposit),
+        }
+    }
+
+    /// A reveal's credential's outputs: as a spend's, of the reveal's payload.
+    pub fn reveal_outputs(&self, reveal: &Reveal) -> aseity::posted::Outputs {
+        aseity::posted::Outputs { msg_hash: keccak256::hash(&reveal.payload(&self.published())), ..self.outputs() }
+    }
+
+    /// The entry a reveal travels as, its credential a proof of `pid`.
+    pub fn reveal_entry(&self, pid: &Word, reveal: &Reveal) -> aseity::posted::Entry {
+        aseity::posted::Entry {
+            machine: self.place.machine,
+            kind: REVEAL,
+            pid: *pid,
+            outputs: self.reveal_outputs(reveal).bytes(),
+            payload: reveal.payload(&self.published()),
+        }
+    }
+
     /// Whether the transaction is valid: what its proof shows. Whether it applies is the state's affair.
     pub fn check(&self) -> Result<(), Invalid> {
         for s in &self.spends {
@@ -750,8 +764,7 @@ impl Transaction {
         Ok(())
     }
 
-    /// Whether it is valid as an opened transaction, posted through the vault: valid, and its second input worth
-    /// nothing.
+    /// Whether it is valid as a reveal: valid, and its second input worth nothing.
     pub fn check_opened(&self) -> Result<(), Invalid> {
         self.check()?;
         if self.spends[1].note.value != 0 {

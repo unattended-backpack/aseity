@@ -61,11 +61,11 @@ fn run(from: &Ledger, messages: &[Message], forge: &dyn Fn(&mut Hints, usize)) -
     for (k, message) in messages.iter().enumerate() {
         match message {
             Message::Marker { batch, e_m, time, verdict } => {
-                hints.push("stub_reveal", vec![number_cell(2)]);
+                hints.push("stub_what", vec![number_cell(1)]);
                 ledger.take_marker(batch, e_m, *time, *verdict, &RULES, &mut hints);
             }
             Message::Entry { entry, kind } => {
-                hints.push("stub_reveal", vec![number_cell(3)]);
+                hints.push("stub_what", vec![number_cell(2)]);
                 let consumed = ledger.take_entry(entry, &RULES, *kind, &mut hints);
                 hints.push("stub_apply", vec![number_cell(u64::from(consumed.applied))]);
                 outcomes.push(consumed);
@@ -196,17 +196,18 @@ fn no_message_through_the_vault_is_taken_inside_a_batch() {
     let messages = batch(1, 2_500, Verdict::Accepted, &entries[..], &[]);
     let (open, ..) = run(&Ledger::default(), &messages[..2], &honest);
     assert!(open.cursor.is_open());
-    // The prover passes a whole message off as the next: the leaf refuses before anything else.
+    // The prover passes a message through the vault off as the next: the leaf refuses before anything else.
     let mut hints = Hints::default();
     hints.push("as_ledger", open.cells());
     hints.push("stub_before", cells(&APP).to_vec());
     hints.push("stub_messages", vec![gpow(1)]);
-    hints.push("stub_reveal", vec![number_cell(0)]);
+    hints.push("stub_what", vec![number_cell(0)]);
     hints.push("stub_digests", [cells(&w(1)), cells(&w(2))].concat());
     let mut after = open.clone();
     let mut sink = Hints::default();
-    after.inbox = aseity::h(&open.inbox, &aseity::Entry::Whole.commitment(&w(1), &w(2)));
-    sink.push("as_entry", vec![gpow(1)]);
+    let queued = aseity::Entry::Queued { origin: w(3), value: [0; 32] };
+    after.inbox = aseity::h(&open.inbox, &queued.commitment(&w(1), &w(2)));
+    sink.push("as_from", [cells(&w(3)), cells(&[0; 32])].concat());
     hints.extend(sink);
     let ends = Ends::of(&APP, &open, &APP, &after);
     assert!(KIND.leaf_refusal::<StableProver>(&DOMAIN, ends, hints.0).is_some());
@@ -275,7 +276,7 @@ fn a_marker_waits_for_the_open_batch_and_a_tampered_entry_never_closes_it() {
     hints.push("as_ledger", open.cells());
     hints.push("stub_before", cells(&APP).to_vec());
     hints.push("stub_messages", vec![gpow(1)]);
-    hints.push("stub_reveal", vec![number_cell(2)]);
+    hints.push("stub_what", vec![number_cell(1)]);
     let mut after = open.clone();
     after.cursor = Default::default();
     after.take_marker(&w(7), &w(7), 2_600, Verdict::Rejected, &RULES, &mut hints);

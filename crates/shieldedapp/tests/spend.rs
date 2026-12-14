@@ -60,7 +60,7 @@ fn a_batch_applies_and_refuses_each_spend_with_its_outcome_proven() {
     let to_bob = send(&ledger, a, a_slot, alice, bob, 20);
     let wrong_kind = {
         let mut e = send(&ledger, b, b_slot, bob, alice, 21).entry(&pid);
-        e.kind = 2;
+        e.kind = 3;
         e
     };
     let wrong_expiry = {
@@ -80,7 +80,7 @@ fn a_batch_applies_and_refuses_each_spend_with_its_outcome_proven() {
             let mut r = reference.clone();
             outcomes.push(r.take_entry(entry, &mut aseity::Hints::default()));
         }
-        message.consume(&mut reference, &domain()).unwrap();
+        message.consume(&mut reference, &domain());
         settle(&mut ledger, message);
     }
     let seen: Vec<_> = outcomes.iter().map(|c| (c.applied.is_some(), c.standard.refusal, c.unapplied)).collect();
@@ -115,7 +115,7 @@ fn the_outcome_is_not_the_provers_to_choose() {
     // Open a batch of the two, as the reference does.
     let messages = batch(2, T0 + 30, Verdict::Accepted, &[good.clone(), stale.clone()]);
     let mut open = ledger.clone();
-    messages[0].consume(&mut open, &domain()).unwrap();
+    messages[0].consume(&mut open, &domain());
     // The good spend called refused, for a reason that does not hold (its anchor's record is there).
     let honest = leaf_streams_on(&open, &messages[1], &domain());
     let forged = replaced(&honest, "sh_outcome", vec![vec![cell(&coins::cell(0))]]);
@@ -129,21 +129,21 @@ fn the_outcome_is_not_the_provers_to_choose() {
     let forged = replaced(&forged, "sh_differ", vec![vec![cell(&coins::cell(0)), cell(&coins::cell(1))]]);
     let mut refused = open.clone();
     refused.standard.take_entry(&good, &shielded::RULES, false, &mut aseity::Hints::default());
-    let why = refused_by_a_check(&forged, ends(&open, &refused), None);
+    let why = refused_by_a_check(&forged, ends(&open, &refused));
     println!("a good spend refused: {why}");
     // The stale spend called applied: its history record is not its anchor's.
     let mut mid = open.clone();
-    messages[1].consume(&mut mid, &domain()).unwrap();
+    messages[1].consume(&mut mid, &domain());
     let mut after = mid.clone();
     assert_eq!(after.take_entry(&stale, &mut aseity::Hints::default()).unapplied, Some(Unapplied::History));
     let honest = leaf_streams_on(&mid, &messages[2], &domain());
     let forged = replaced(&honest, "sh_outcome", vec![vec![cell(&coins::cell(1))]]);
-    let why = refused_by_a_check(&forged, ends(&mid, &after), None);
+    let why = refused_by_a_check(&forged, ends(&mid, &after));
     assert!(why.contains("in sh_recorded"), "refused by the kind's own check: {why}");
 }
 
 #[test]
-fn two_leaves_chain_across_a_batch_under_the_claim_wrapper() {
+fn two_leaves_chain_across_a_batch_under_the_wrapper() {
     hub::unified_guest();
     let alice = word(1);
     let mut ledger = Ledger::default();
@@ -152,16 +152,16 @@ fn two_leaves_chain_across_a_batch_under_the_claim_wrapper() {
     let tx = send(&ledger, a, a_slot, alice, alice, 20);
     let messages = batch(2, T0 + 30, Verdict::Accepted, &[tx.entry(&spend_program().id())]);
     // The marker's leaf ends inside the batch, stating the unsettled inbox; the entry's closes it.
-    let (marker, _) = shieldedapp::prove_leaf(&ledger, &messages[0], &domain()).unwrap();
+    let (marker, _) = shieldedapp::prove_leaf(&ledger, &messages[0], &domain());
     let mut middle = ledger.clone();
     marker.verify(&mut middle).unwrap();
     assert_eq!(marker.proof.ends.inbox, aseity::unsettled(&middle.standard.inbox_word()));
-    let (entry, _) = shieldedapp::prove_leaf(&middle, &messages[1], &domain()).unwrap();
+    let (entry, _) = shieldedapp::prove_leaf(&middle, &messages[1], &domain());
     let mut last = middle.clone();
     entry.verify(&mut last).unwrap();
     assert_eq!(entry.proof.ends.inbox, last.standard.inbox_word());
     let lifted: Vec<_> =
-        [&marker, &entry].iter().map(|l| shieldedapp::lift(l, None, shieldedapp::LOG_INV_RATE).unwrap().0).collect();
+        [&marker, &entry].iter().map(|l| shieldedapp::lift(l, shieldedapp::LOG_INV_RATE).unwrap().0).collect();
     let (chain, _) = hub::prove_chain::<lean_vm_core::StableProver>(&lifted, shieldedapp::LOG_INV_RATE).unwrap();
     assert!(chain.verify());
     match &chain.claim {
@@ -298,7 +298,7 @@ impl hub::posted::conformance::Machine for Harnessed {
         let verdict = if accepted { Verdict::Accepted } else { Verdict::Rejected };
         let e_m = aseity::posted::entries_step(&[0; 32], &entry.hash());
         let marker = Message::Marker { batch: word(0x80 + self.batches), e_m, time, verdict };
-        marker.consume(&mut self.ledger, &domain()).unwrap();
+        marker.consume(&mut self.ledger, &domain());
         if !accepted {
             return Outcome::Refused("its batch was rejected".into());
         }
@@ -355,7 +355,7 @@ fn a_spend_from_an_older_anchor_applies_inside_its_window() {
     assert_eq!(ledger.count, 4, "the spend from the older end applies");
     let expired = (first.2 + 1) << shielded::RULES.epoch_log;
     for message in batch(3, expired, Verdict::Accepted, &[entry]) {
-        message.consume(&mut late, &domain()).unwrap();
+        message.consume(&mut late, &domain());
     }
     assert_eq!(late.count, 2, "past its expiry it is refused");
 }
@@ -376,7 +376,7 @@ fn no_reason_refuses_a_spend_that_applies_and_none_applies_one_refused() {
         e.outputs = o.bytes();
         e
     };
-    let wrong_kind = aseity::posted::Entry { kind: 2, ..nothing(&ledger, alice, 30).entry(&pid) };
+    let wrong_kind = aseity::posted::Entry { kind: 3, ..nothing(&ledger, alice, 30).entry(&pid) };
     let long = resign({
         let mut e = nothing(&ledger, alice, 32).entry(&pid);
         e.payload.push(0);
@@ -391,7 +391,7 @@ fn no_reason_refuses_a_spend_that_applies_and_none_applies_one_refused() {
     let entries = [good.clone(), wrong_kind, long, far, greedy];
     let messages = batch(2, T0 + 30, Verdict::Accepted, &entries);
     let mut at = ledger.clone();
-    messages[0].consume(&mut at, &domain()).unwrap();
+    messages[0].consume(&mut at, &domain());
     let mut seen = Vec::new();
     let mut applied_streams = shieldedapp::Streams::new();
     for (k, message) in messages[1..].iter().enumerate() {
@@ -412,12 +412,12 @@ fn no_reason_refuses_a_spend_that_applies_and_none_applies_one_refused() {
             refused.standard.take_entry(entry, &shielded::RULES, false, &mut told);
             let published = shielded::Published::from_message(&entry.payload).unwrap();
             let held = at.history.leaf(published.slot);
-            for reason in 0..6 {
+            for reason in 0..8 {
                 let forged = replaced(&honest, "sh_outcome", vec![vec![cell(&coins::cell(0))]]);
                 let forged = replaced(&forged, "sh_reason", vec![vec![gpow(reason)]]);
                 let forged = replaced(&forged, "sh_hist_other", vec![vec![cell(&held[..16]), cell(&held[16..])]]);
                 let forged = replaced(&forged, "sh_differ", vec![vec![cell(&coins::cell(0)), cell(&coins::cell(1))]]);
-                let why = refused_by_a_check(&forged, ends(&at, &refused), None);
+                let why = refused_by_a_check(&forged, ends(&at, &refused));
                 println!("reason {reason} claimed of a spend that applies: {why}");
             }
         } else {
@@ -435,10 +435,10 @@ fn no_reason_refuses_a_spend_that_applies_and_none_applies_one_refused() {
                 rich.standard.held = aseity::number(10_000);
                 forged = replaced(&leaf_streams_on(&rich, message, &domain()), "as_ledger", stream(&honest, "as_ledger"));
             }
-            let why = refused_by_a_check(&forged, ends(&at, &after), None);
+            let why = refused_by_a_check(&forged, ends(&at, &after));
             println!("{:?} claimed applied: {why}", consumed.unapplied);
             if consumed.unapplied == Some(Unapplied::Exit) {
-                assert!(why.contains("in sh_spend_apply") || why.contains("in as_exit"), "{why}");
+                assert!(why.contains("in sh_apply") || why.contains("in as_exit"), "{why}");
             }
         }
         at = after;

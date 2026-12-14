@@ -72,36 +72,6 @@ impl Rpc {
         self.call(to, signature, &[])?.try_into().map_err(|_| format!("{signature} returned no word"))
     }
 
-    /// Each `Staged` log among `logs` with the `Hub.stage` calls of its transaction beside it (`stageCalls`): the
-    /// transaction's input when it calls the hub itself, else what a trace of it shows. A node that cannot trace
-    /// leaves a call made from inside another contract unread, and says so once.
-    pub fn with_stage_calls(&self, hub: &str, mut logs: Vec<Value>) -> Result<Vec<Value>, String> {
-        let address: [u8; 20] = replica::unhex(hub)?.try_into().map_err(|_| "the hub is no address")?;
-        let staged = replica::hex(&replica::topic(replica::run::STAGED));
-        let mut seen: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
-        for log in logs.iter_mut().filter(|log| log["topics"][0].as_str().is_some_and(|t| t.eq_ignore_ascii_case(&staged))) {
-            let Some(hash) = log["transactionHash"].as_str().map(str::to_string) else { continue };
-            if !seen.contains_key(&hash) {
-                let transaction = self.request("eth_getTransactionByHash", json!([hash]))?;
-                let trace = if replica::run::stages_directly(&address, &transaction) {
-                    None
-                } else {
-                    match self.request("debug_traceTransaction", json!([hash, { "tracer": "callTracer" }])) {
-                        Ok(trace) => Some(trace),
-                        Err(error) => {
-                            eprintln!("transaction {hash} staged from inside a contract, and the node cannot trace it: {error}");
-                            None
-                        }
-                    }
-                };
-                let calls = replica::run::stage_calls(&address, &transaction, trace.as_ref());
-                seen.insert(hash.clone(), calls.iter().map(|c| replica::hex(c)).collect());
-            }
-            log["stageCalls"] = json!(seen[&hash]);
-        }
-        Ok(logs)
-    }
-
     /// Each `Marker` log among `logs` with its batch's entries for the machine beside it (`batchEntries`): the
     /// `appendEntry` calls of the upload the batch was posted over (named by the `Messages` log of the same
     /// transaction), read from the `Entry` logs of `uploads` from block `from` on, in `log_range` blocks at a time.

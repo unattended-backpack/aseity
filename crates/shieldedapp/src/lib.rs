@@ -1,25 +1,25 @@
-//! The shielded coins app as programs the hub takes (`guests/`): the leaf app under the hub's claim wrapper, the
-//! spend's credential under its credential wrapper, and a reserve fact program.
+//! The shielded coins app as programs the hub takes (`guests/`): the leaf app under the hub's wrapper, the
+//! credentials of a spend and of a reveal under its credential wrapper, and a reserve fact program.
 //!
 //! A spend is proven once, in zero knowledge, by whoever holds its secrets ([`prove_spend`]): the credential's proof,
 //! publishing the standard's outputs (the message's hash, the place, the anchor's expiry and the two tags). It travels
-//! as an entry of a posted batch ([`SpendProof::entry`]); the hub's message node verifies the proof, and the leaf
-//! that consumes the entry names no claim. An opened transaction reveals a private commitment through the vault
-//! ([`prove_opened`]): the app's proof in its claim mode, which the leaf that consumes the reveal names.
+//! as an entry of a posted batch ([`SpendProof::entry`]); the hub's message node verifies the proof. A reveal, which
+//! brings in the wei of a private commitment through the vault, is proven and travels the same way
+//! ([`prove_reveal`]).
 //!
 //! A leaf consumes one message, and anyone can prove it ([`prove_leaf`]): a batch's marker, an entry of the open
-//! batch (applied or refused, either proven), a reveal, or a message through the vault. Anyone holding the leaf's
+//! batch (applied or refused, either proven), or a message through the vault. Anyone holding the leaf's
 //! message can check that it ends at the state the message leads to ([`Leaf::verify`]).
 
 use aseity::Entry;
 use aseity::posted::Verdict;
 use coins::{Word, cell};
 use fiat_shamir_prover::merkle::hash_to_scalars;
-use hub::{App, ClaimProof, CredentialProof, Ends, HubError, LeafProof, NodeProof};
+use hub::{App, CredentialProof, Ends, HubError, LeafProof, NodeProof};
 use isa::{Program, Stats};
 use lean_vm_core::StableProver;
 use primitives::field::F128;
-use shielded::{Ledger, Place, Published, Refusal, Transaction, Unapplied, address, value_cell};
+use shielded::{Ledger, Place, Published, Reveal, Transaction, Unapplied, address, value_cell};
 use std::sync::OnceLock;
 
 /// The transaction and what it shares with the leaf.
@@ -36,6 +36,21 @@ const SPEND: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/guests/sh
 pub fn spend_program() -> &'static App {
     static APP: OnceLock<App> = OnceLock::new();
     APP.get_or_init(|| App::credential(&format!("{TX}\n\n{SPEND}")).expect("the spend's credential compiles"))
+}
+
+/// The reveal's credential, compiled after the transaction alone.
+const REVEAL: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/guests/shielded_reveal.py"));
+
+/// The reveal's credential program (`guests/shielded_reveal.py`): the program a shielded machine fixes for kind
+/// [`shielded::REVEAL`].
+pub fn reveal_program() -> &'static App {
+    static APP: OnceLock<App> = OnceLock::new();
+    APP.get_or_init(|| App::credential(&format!("{TX}\n\n{REVEAL}")).expect("the reveal's credential compiles"))
+}
+
+/// The credential programs of a shielded machine, kind 1 first: what it fixes at creation.
+pub fn programs() -> [Word; 2] {
+    [spend_program().id(), reveal_program().id()]
 }
 
 /// The app's source: the transaction, then the leaf.
@@ -103,10 +118,10 @@ pub fn reserve_fact(
 /// The rate the leaves and the transactions' proofs are proven at.
 pub const LOG_INV_RATE: usize = 1;
 
-/// The app: the guest under the hub's claim wrapper, padded to the hub's bytecode size.
+/// The app: the guest under the hub's wrapper, padded to the hub's bytecode size.
 pub fn app() -> &'static App {
     static APP: OnceLock<App> = OnceLock::new();
-    APP.get_or_init(|| App::with_upstream_claims("", source(), &[]).expect("the shielded guest compiles as an app"))
+    APP.get_or_init(|| App::with_upstream("", source(), &[]).expect("the shielded guest compiles as an app"))
 }
 
 /// The program, for its sizes.
@@ -266,93 +281,100 @@ pub fn prove_credential(
     streams: Streams,
     rng: &mut impl rand::CryptoRng,
 ) -> Result<CredentialProof, lean_vm_core::cpu::ProveError> {
-    let made = CredentialProof { program: spend_program().id(), outputs: *outputs, proof: Vec::new() };
-    let mut witness = spend_program().fact_head();
+    prove_credential_of(spend_program(), outputs, streams, rng)
+}
+
+/// The zero-knowledge proof of the credential program `program` told `streams`, publishing outputs whose hash is
+/// `outputs`.
+fn prove_credential_of(
+    program: &App,
+    outputs: &Word,
+    streams: Streams,
+    rng: &mut impl rand::CryptoRng,
+) -> Result<CredentialProof, lean_vm_core::cpu::ProveError> {
+    let made = CredentialProof { program: program.id(), outputs: *outputs, proof: Vec::new() };
+    let mut witness = program.fact_head();
     witness.extend(streams);
     let (proof, _) =
-        lean_vm_core::cpu::prove_zk(spend_program().program(), &witness, made.public_input_scalars(), LOG_INV_RATE, rng)?;
+        lean_vm_core::cpu::prove_zk(program.program(), &witness, made.public_input_scalars(), LOG_INV_RATE, rng)?;
     Ok(CredentialProof { proof, ..made })
 }
 
-/// An opened transaction's proof: what it published, on the machine of `domain`, opening the private commitment `c`
-/// and bringing in `deposit` wei, and the zero-knowledge proof of its claim.
+/// A reveal's credential: the transaction, the reveal it travels as, and the zero-knowledge proof of the reveal's
+/// credential program.
 #[derive(Clone, Debug)]
-pub struct TxProof {
-    pub domain: Word,
-    pub published: Published,
-    pub proof: ClaimProof,
-    pub opens: (Word, u128),
+pub struct RevealProof {
+    pub tx: Transaction,
+    pub reveal: Reveal,
+    pub proof: CredentialProof,
 }
 
-impl TxProof {
-    /// Whether the proof makes the claim of what was published on this machine, verified natively.
+impl RevealProof {
+    /// The entry the reveal travels as.
+    pub fn entry(&self) -> aseity::posted::Entry {
+        self.tx.reveal_entry(&reveal_program().id(), &self.reveal)
+    }
+
+    /// Whether the proof is the reveal's credential's, of these outputs, and verifies, natively.
     pub fn verify(&self) -> bool {
-        self.proof.claim == self.claim() && self.proof.verify(app())
+        self.proof.program == reveal_program().id()
+            && self.proof.outputs == keccak256::hash(&self.tx.reveal_outputs(&self.reveal).bytes())
+            && self.proof.verify(reveal_program())
     }
 
-    /// The claim it makes.
-    pub fn claim(&self) -> Word {
-        self.published.opened_claim(&self.domain, &self.opens.0, self.opens.1)
-    }
-
-    /// The reveal's first stream: the transaction's message.
-    pub fn message(&self) -> Vec<u8> {
-        self.published.message()
+    /// The message node over the credential: what the hub's batch node takes.
+    pub fn node(&self, log_inv_rate: usize) -> Result<(NodeProof, Stats), HubError> {
+        hub::prove_message::<StableProver>(reveal_program(), &self.proof, self.tx.place.machine, shielded::REVEAL, log_inv_rate)
     }
 }
 
-/// The opened transaction's proof's hint streams, in the order its claim mode pops them.
-pub fn opened_streams(tx: &Transaction, blind: &Word) -> Streams {
+/// The reveal's credential's hint streams for `tx`, opening its commitment under `blind` and naming the escrow's
+/// entry `index`.
+pub fn reveal_streams(tx: &Transaction, blind: &Word, index: u64) -> Streams {
     let mut h = Hints::default();
     h.push("sh_place", place_cells(&tx.place));
+    h.push("sh_expiry", word_cells(&aseity::posted::number(tx.expiry)).to_vec());
+    let [d0, d1] = word_cells(&aseity::number(tx.deposit));
     let [b0, b1] = word_cells(blind);
-    h.push("sh_open", vec![value(tx.deposit), b0, b1]);
+    let [i0, i1] = word_cells(&aseity::index_word(index));
+    h.push("sh_open", vec![d0, d1, b0, b1, i0, i1]);
     transaction_hints(tx, &mut h);
     h.0
 }
 
-/// Prove `tx`, posted through the vault under the private commitment its message's digest and `blind` make, which
-/// brings in `tx.deposit` wei: what the poster brings with its reveal. Fails if `tx` is not a valid opened
-/// transaction (its second input worth nothing).
-pub fn prove_opened(tx: &Transaction, blind: &Word, rng: &mut impl rand::CryptoRng) -> Result<TxProof, shielded::Invalid> {
-    tx.check_opened()?;
-    let domain = tx.place.domain();
-    let published = tx.published();
-    let c = published.private_commitment(blind);
-    let claim = published.opened_claim(&domain, &c, tx.deposit);
-    let proof = prove_claim(&domain, &claim, opened_streams(tx, blind), rng).expect("a valid opened transaction proves");
-    Ok(TxProof { domain, published, proof, opens: (c, tx.deposit) })
-}
-
-/// The zero-knowledge proof of the app's claim mode told `streams`, claiming `claim`; the prover's refusal if the
-/// program fails. For tests that hand it what an honest maker would not.
+/// The zero-knowledge proof of the reveal's credential program told `streams`, publishing outputs whose hash is
+/// `outputs`; the prover's refusal if the program fails. For tests that hand it what an honest maker would not.
 #[doc(hidden)]
-pub fn prove_claim(
-    domain: &Word,
-    claim: &Word,
+pub fn prove_reveal_credential(
+    outputs: &Word,
     streams: Streams,
     rng: &mut impl rand::CryptoRng,
-) -> Result<ClaimProof, lean_vm_core::cpu::ProveError> {
-    let made = ClaimProof { program: app().id(), claim: *claim, proof: Vec::new() };
-    let mut witness = app().claim_head(domain);
-    witness.extend(streams);
-    let (proof, _) =
-        lean_vm_core::cpu::prove_zk(app().program(), &witness, made.public_input_scalars(), LOG_INV_RATE, rng)?;
-    Ok(ClaimProof { proof, ..made })
+) -> Result<CredentialProof, lean_vm_core::cpu::ProveError> {
+    prove_credential_of(reveal_program(), outputs, streams, rng)
 }
 
-/// A message as a leaf consumes it. A reveal holds its transaction's published message inline: a leaf takes one
-/// message at a time, so the size is no cost.
-#[allow(clippy::large_enum_variant)]
+/// Prove `tx` as a reveal's credential, in zero knowledge: it opens the private commitment its message's digest and
+/// `blind` make, posted through the vault and held in the escrow's entry `index`, and brings in `tx.deposit` wei.
+/// Fails if `tx` is not a valid reveal (its second input worth nothing).
+pub fn prove_reveal(
+    tx: &Transaction,
+    blind: &Word,
+    index: u64,
+    rng: &mut impl rand::CryptoRng,
+) -> Result<RevealProof, shielded::Invalid> {
+    tx.check_opened()?;
+    let reveal = tx.reveal(blind, index);
+    let outputs = keccak256::hash(&tx.reveal_outputs(&reveal).bytes());
+    let proof = prove_credential_of(reveal_program(), &outputs, reveal_streams(tx, blind, index), rng)
+        .expect("a valid reveal proves");
+    Ok(RevealProof { tx: *tx, reveal, proof })
+}
+
+/// A message as a leaf consumes it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Message {
-    /// A message staged whole: its two streams.
-    Whole { first: Vec<u8>, second: Vec<u8> },
     /// A message posted through the machine's vault from `origin`, bringing `value` wei.
     Queued { first: Vec<u8>, second: Vec<u8>, origin: Word, value: Word },
-    /// The reveal of a private commitment posted through the vault, an opened transaction's message: it claims the
-    /// escrow's entry `index`, open under `c`, whose wei goes into the transaction's balance.
-    Revealed { c: Word, index: u64, published: Published },
     /// A batch's marker for this machine.
     Marker { batch: Word, e_m: Word, time: u64, verdict: Verdict },
     /// An entry of the open batch.
@@ -360,28 +382,17 @@ pub enum Message {
 }
 
 impl Message {
-    /// Consume it as the leaf does: the claim the leaf names. A reveal that does not apply is one no leaf consumes.
-    pub fn consume(&self, ledger: &mut Ledger, domain: &Word) -> Result<Option<Word>, Refusal> {
+    /// Consume it as the leaf does: every message has an outcome.
+    pub fn consume(&self, ledger: &mut Ledger, domain: &Word) {
         match self {
-            Message::Revealed { c, index, published } => {
-                let deposit = ledger.open(c, *index, published, &mut aseity::Hints::default())?;
-                Ok(Some(published.opened_claim(domain, c, deposit)))
-            }
             Message::Marker { batch, e_m, time, verdict } => {
                 ledger.take_marker(batch, e_m, *time, *verdict, &mut aseity::Hints::default());
-                Ok(None)
             }
             Message::Entry(entry) => {
                 ledger.take_entry(entry, &mut aseity::Hints::default());
-                Ok(None)
-            }
-            Message::Whole { first, second } => {
-                ledger.take(domain, Entry::Whole, first, second);
-                Ok(None)
             }
             Message::Queued { first, second, origin, value } => {
                 ledger.take(domain, Entry::Queued { origin: *origin, value: *value }, first, second);
-                Ok(None)
             }
         }
     }
@@ -395,17 +406,12 @@ fn config_cells(ledger: &Ledger) -> Vec<F128> {
     cells
 }
 
-/// The leaf's hint streams for consuming `message` against `ledger`, the ends it proves and the claim it names.
-/// A reveal that does not apply is refused.
-pub fn leaf_witness(
-    ledger: &Ledger,
-    message: &Message,
-    domain: &Word,
-) -> Result<(Ends, Option<Word>, Streams), Refusal> {
+/// The leaf's hint streams for consuming `message` against `ledger`, and the ends it proves.
+pub fn leaf_witness(ledger: &Ledger, message: &Message, domain: &Word) -> (Ends, Streams) {
     let mut after = ledger.clone();
-    let claim = message.consume(&mut after, domain)?;
+    message.consume(&mut after, domain);
     let ends = Ends::of(&ledger.app(), &ledger.standard, &after.app(), &after.standard);
-    Ok((ends, claim, leaf_streams_on(ledger, message, domain)))
+    (ends, leaf_streams_on(ledger, message, domain))
 }
 
 /// The leaf's hint streams for `message` against `ledger`, whether or not it applies: what a cheating prover would
@@ -424,18 +430,14 @@ pub fn leaf_streams_on(ledger: &Ledger, message: &Message, domain: &Word) -> Str
     let mut after = ledger.clone();
     let mut told = aseity::Hints::default();
     let what = match message {
-        Message::Whole { .. } | Message::Queued { .. } => 0,
-        Message::Revealed { .. } => 1,
-        Message::Marker { .. } => 2,
-        Message::Entry(_) => 3,
+        Message::Queued { .. } => 0,
+        Message::Marker { .. } => 1,
+        Message::Entry(_) => 2,
     };
     h.push("sh_what", vec![number(what)]);
     match message {
-        Message::Whole { first, second } | Message::Queued { first, second, .. } => {
-            let entry = match message {
-                Message::Queued { origin, value, .. } => Entry::Queued { origin: *origin, value: *value },
-                _ => Entry::Whole,
-            };
+        Message::Queued { first, second, origin, value } => {
+            let entry = Entry::Queued { origin: *origin, value: *value };
             h.stream(first);
             h.push("sh_second", word_cells(&coins::flat(second)).to_vec());
             let taken = after.standard.take(&entry, &coins::flat(first), &coins::flat(second), &mut told);
@@ -449,23 +451,6 @@ pub fn leaf_streams_on(ledger: &Ledger, message: &Message, domain: &Word) -> Str
                 after.standard.wei(&coins::flat(first), &coins::flat(second), second, &taken, taken.paid, &mut told);
             }
         }
-        Message::Revealed { c, index, published } => {
-            let bytes = published.message();
-            h.stream(&bytes);
-            h.push("sh_open_c", word_cells(c).to_vec());
-            after.standard.reveal(&coins::flat(&bytes), c, *index, &mut told);
-            h.push("sh_hist_path", path_cells(&ledger.history.path(published.slot)));
-            let expiry = ledger.records.get(published.slot as usize).map_or(0, |r| r.1);
-            h.push("sh_hist_expiry", vec![number(expiry)]);
-            for tag in &published.tags {
-                if after.standard.tags.contains(tag) {
-                    break;
-                }
-                after.standard.spend_tag(tag, &mut told);
-            }
-            make_hints(ledger, &published.commitments, &mut h);
-            after.standard.exit(published.value != 0, &published.to, &aseity::number(published.value), &mut told);
-        }
         Message::Marker { batch, e_m, time, verdict } => {
             after.take_marker(batch, e_m, *time, *verdict, &mut told);
         }
@@ -476,11 +461,12 @@ pub fn leaf_streams_on(ledger: &Ledger, message: &Message, domain: &Word) -> Str
                 h.push("sh_hist_path", path_cells(&ledger.history.path(published.slot)));
                 make_hints(ledger, &published.commitments, &mut h);
             } else if let Some(why) = consumed.unapplied {
+                let published = || Published::from_message(&entry.payload[..shielded::MESSAGE_BYTES]).unwrap();
                 let power = aseity::gpow(why.number());
                 h.push("sh_reason", vec![F128::new(power.c0, power.c1)]);
                 match why {
                     Unapplied::History => {
-                        let published = Published::from_message(&entry.payload).unwrap();
+                        let published = published();
                         let expiry = aseity::posted::Outputs::read(&entry.outputs).unwrap().expiry;
                         let other = ledger.history.leaf(published.slot);
                         h.push("sh_hist_other", word_cells(&other).to_vec());
@@ -489,11 +475,16 @@ pub fn leaf_streams_on(ledger: &Ledger, message: &Message, domain: &Word) -> Str
                         differ(word_cells(&other), word_cells(&expected), &mut h);
                     }
                     Unapplied::Exit => {
-                        let published = Published::from_message(&entry.payload).unwrap();
+                        let published = published();
                         let mut standard = ledger.standard.clone();
                         standard.exit(true, &published.to, &aseity::number(published.value), &mut told);
                     }
-                    Unapplied::Kind | Unapplied::Length | Unapplied::Slot | Unapplied::Full => {}
+                    Unapplied::Escrow => {
+                        let reveal = Reveal::read(&entry.payload).unwrap();
+                        let index = aseity::word_index(&reveal.index).unwrap();
+                        ledger.standard.escrow_absent(&reveal.c, index, &reveal.deposit, &mut told);
+                    }
+                    Unapplied::Kind | Unapplied::Length | Unapplied::Slot | Unapplied::Full | Unapplied::Index => {}
                 }
             }
             if consumed.standard.closed {
@@ -529,14 +520,13 @@ pub struct Leaf {
     pub proof: LeafProof,
 }
 
-/// Prove a leaf consuming `message` against `ledger` on the machine of `domain`. A reveal that does not apply is
-/// refused.
-pub fn prove_leaf(ledger: &Ledger, message: &Message, domain: &Word) -> Result<(Leaf, Stats), Refusal> {
-    let (ends, claim, streams) = leaf_witness(ledger, message, domain)?;
+/// Prove a leaf consuming `message` against `ledger` on the machine of `domain`.
+pub fn prove_leaf(ledger: &Ledger, message: &Message, domain: &Word) -> (Leaf, Stats) {
+    let (ends, streams) = leaf_witness(ledger, message, domain);
     let (proof, stats) = app()
-        .prove_claim_leaf::<StableProver>(domain, ends, claim, to_witness(streams), LOG_INV_RATE)
-        .expect("a leaf of a message that applies proves");
-    Ok((Leaf { message: message.clone(), proof }, stats))
+        .prove_leaf::<StableProver>(domain, ends, to_witness(streams), LOG_INV_RATE)
+        .expect("a leaf of a message proves");
+    (Leaf { message: message.clone(), proof }, stats)
 }
 
 /// Why a leaf is refused.
@@ -544,9 +534,7 @@ pub fn prove_leaf(ledger: &Ledger, message: &Message, domain: &Word) -> Result<(
 pub enum Refused {
     /// The leaf is not against the ledger's configuration.
     Stale,
-    /// Its message does not apply.
-    Refusal(Refusal),
-    /// Its message leads elsewhere than it proves, or it names another claim.
+    /// Its message leads elsewhere than it proves.
     Mismatch,
     /// The proof does not verify.
     Proof,
@@ -554,16 +542,14 @@ pub enum Refused {
 
 impl Leaf {
     /// Check the leaf against `ledger` as an observer does, and apply it: that it starts at the ledger's
-    /// configuration, that its message ends at the configuration it proves and names the claim it names, and the
-    /// proof, natively.
+    /// configuration, that its message ends at the configuration it proves, and the proof, natively.
     pub fn verify(&self, ledger: &mut Ledger) -> Result<(), Refused> {
         if self.proof.ends.before != ledger.config() {
             return Err(Refused::Stale);
         }
         let mut after = ledger.clone();
-        let claim = self.message.consume(&mut after, &self.proof.domain).map_err(Refused::Refusal)?;
-        if after.config() != self.proof.ends.after || after.inbox() != self.proof.ends.inbox || claim != self.proof.claim
-        {
+        self.message.consume(&mut after, &self.proof.domain);
+        if after.config() != self.proof.ends.after || after.inbox() != self.proof.ends.inbox {
             return Err(Refused::Mismatch);
         }
         if !self.proof.verify(app()) {
@@ -574,13 +560,9 @@ impl Leaf {
     }
 }
 
-/// Lift a leaf: beside the transaction's proof if it names a claim, plainly if it passes a message.
-pub fn lift(leaf: &Leaf, tx: Option<&TxProof>, log_inv_rate: usize) -> Result<(NodeProof, Stats), HubError> {
-    match (&leaf.proof.claim, tx) {
-        (Some(_), Some(tx)) => hub::prove_claim_lift::<StableProver>(app(), &leaf.proof, &tx.proof, log_inv_rate),
-        (Some(_), None) => Err(HubError::InvalidInput("a leaf that names a claim lifts beside its proof")),
-        (None, _) => hub::prove_lift::<StableProver>(app(), &leaf.proof, log_inv_rate),
-    }
+/// Lift a leaf.
+pub fn lift(leaf: &Leaf, log_inv_rate: usize) -> Result<(NodeProof, Stats), HubError> {
+    hub::prove_lift::<StableProver>(app(), &leaf.proof, log_inv_rate)
 }
 
 /// A note to make for `key`'s holder, its commitment hidden by `rcm`.
@@ -601,6 +583,7 @@ mod tests {
         hub::unified_guest();
         println!("app: {} pages", super::app().pages());
         println!("spend: {} instructions", super::spend_program().program().code_len());
+        println!("reveal: {} instructions", super::reveal_program().program().code_len());
         println!("reserve: {} instructions", super::reserve().program().code_len());
     }
 }

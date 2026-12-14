@@ -70,9 +70,6 @@ struct Settings {
     poll: Duration,
     log_range: u64,
     confirmations: u64,
-    /// How often the pool is sealed into the runs: a message's notes are in its machine's run, its leaf proven,
-    /// within that, and a settlement later lands whatever has gathered. None seals only when a settlement is asked.
-    seal: Option<Duration>,
     data: PathBuf,
     contracts: PathBuf,
     web: PathBuf,
@@ -305,12 +302,6 @@ struct State {
     landings: Vec<Value>,
     /// The root a page asked for, with its transactions, until the hub holds it or has moved elsewhere.
     prepared: Option<Prepared>,
-    /// Messages pages handed this operator, not posted to any queue: each waits for the next seal (or settlement
-    /// asked for), which takes them into its machine's run after its queued messages, sorted by
-    /// `hash(T, commitment)` for the configuration `T` at the run's tip then.
-    pool: Vec<Pending>,
-    /// Whether the pool a previous run kept has been taken back: until then, the file is not written over.
-    restored: bool,
     /// Facts handed to this operator or heard from its peers, each proven by a node, for the next settlement.
     facts: Vec<facts::Held>,
     /// How many times each message's leaf was proven here, by machine and message: a count past one is a reproof.
@@ -322,16 +313,6 @@ struct State {
     aggregates: std::collections::HashMap<Word, NodeProof>,
 }
 
-/// A message in the pool: its machine, the message, when it came, and how many of the run's messages were settled
-/// then (a settlement after that which consumes it takes it out of the pool).
-#[derive(Clone)]
-struct Pending {
-    pub machine: u64,
-    pub taken: replica::Taken,
-    pub came: u64,
-    pub from: usize,
-}
-
 struct Shared {
     settings: Settings,
     state: Mutex<State>,
@@ -341,8 +322,6 @@ struct Shared {
     plans: Mutex<Option<(String, Instant, Arc<String>)>>,
     /// A page said it posted: the watcher looks at the chain now.
     nudge: AtomicBool,
-    /// A fingerprint of the pool as last written to disk; held while it is written, so two writes never cross.
-    kept_pool: Mutex<u64>,
     /// The gossip network, if the operator joined one.
     gossip: Option<gossip::Gossip>,
 }
@@ -391,7 +370,7 @@ fn sync(shared: &Shared, rpc: &Rpc) -> Result<(), String> {
     let mut from = lock(shared).replica.next_block.max(shared.settings.from_block);
     while from <= read_to {
         let to = (from + shared.settings.log_range - 1).min(read_to);
-        let logs = rpc.with_stage_calls(&shared.settings.hub, rpc.logs(&shared.settings.hub, from, to)?)?;
+        let logs = rpc.logs(&shared.settings.hub, from, to)?;
         let logs = match uploads(shared, rpc) {
             Some(uploads) => rpc.with_batch_entries(&uploads, logs, shared.settings.from_block, shared.settings.log_range)?,
             None => logs,
@@ -414,25 +393,9 @@ fn sync(shared: &Shared, rpc: &Rpc) -> Result<(), String> {
                 let _ = std::fs::remove_file(facts::path(shared, word));
             }
         }
-        // A settlement moved these machines: what their runs carried past it, never posted, goes back to the pool,
-        // to be ordered again from where each now stands, as every other operator orders it.
-        // A settlement that consumed what this run held there leaves its tail in place: that order was fixed when
-        // it was sealed, and the roots past it may be anchors already.
+        // A settlement that consumed otherwise than the queue holds: the replica raised the alarm.
         let moved: std::collections::BTreeSet<u64> =
             state.replica.settlements[settlements..].iter().filter(|s| !s.agreed).map(|s| s.machine).collect();
-        for &machine in &moved {
-            let Some(followed) = state.replica.machines.get_mut(machine as usize) else { continue };
-            let released = followed.release();
-            let from = followed.settled_count;
-            if !released.is_empty() {
-                say(&format!("machine {machine}: {} messages the settlement did not carry go back to the pool", released.len()));
-            }
-            for taken in released {
-                if !state.pool.iter().any(|p| p.machine == machine && p.taken.commitment == taken.commitment) {
-                    state.pool.push(Pending { machine, taken, came: now(), from });
-                }
-            }
-        }
         // A landing still gathering its leaves, for a machine another settlement moved short of where it settles
         // it, would wait for a leaf its run no longer has: it ends, and a page may ask again from where the
         // machine now stands.
@@ -470,30 +433,19 @@ fn sync(shared: &Shared, rpc: &Rpc) -> Result<(), String> {
         for (machine, index) in &state.replica.timeline[messages..] {
             say(&format!("machine {machine}: message {index} posted"));
         }
+        // Each machine's run from its settled configuration, told to the peers when it grew: an operator sees whether
+        // others settle what it does.
+        if let Some(gossip) = &shared.gossip {
+            let grew: std::collections::BTreeSet<u64> = state.replica.timeline[messages..].iter().map(|(m, _)| *m).collect();
+            for followed in state.replica.machines.iter().filter(|f| grew.contains(&f.index) && f.unsettled() > 0) {
+                let (settled, count, digest) = run_of(followed);
+                gossip.announce(gossip::Announce::Run { machine: followed.index, settled, count, digest });
+            }
+        }
         from = to + 1;
     }
     let mut state = lock(shared);
     state.head = head;
-    // A message a settlement consumed since it came, or one the queue now holds, leaves the pool: another
-    // operator's settlement may have carried what this one never asked to settle. So does a shielded transaction
-    // that no longer applies where the run stands (another spent a note of it first): no leaf will consume it.
-    let state = &mut *state;
-    let replica = &state.replica;
-    let mut dead = Vec::new();
-    state.pool.retain(|pending| {
-        replica.machines.get(pending.machine as usize).is_some_and(|followed| {
-            let live = !followed.consumed_since(pending.from, &pending.taken.commitment)
-                && !followed.holds_unsettled(&pending.taken.commitment);
-            let applies = followed.follow.as_ref().is_none_or(|follow| follow.consumes(&pending.taken));
-            if live && !applies {
-                dead.push((pending.machine, pending.taken.id()));
-            }
-            live && applies
-        })
-    });
-    for (machine, id) in dead {
-        say(&format!("machine {machine}: message {id} no longer applies where the run stands: it leaves the pool"));
-    }
     state.alarm = state.replica.machines.iter().find_map(|followed| {
         followed.alarm.as_ref().map(|alarm| format!("machine {}: {alarm}", followed.index))
     });
@@ -509,12 +461,9 @@ fn watch(shared: Arc<Shared>) {
             Ok(()) => {
                 if first {
                     first = false;
-                    // The facts first: a staged fact entry in the pool is taken back only beside its fact.
                     facts::restore(&shared);
-                    restore_pool(&shared);
                     pick_up(&shared, &rpc);
                 }
-                keep_pool(&shared);
                 let now_settled = lock(&shared).replica.settlements.len();
                 if settlements != now_settled || settlements == 0 {
                     settlements = now_settled;
@@ -913,27 +862,6 @@ fn advance(shared: &Shared, machine: usize, prover: &mut Option<Prover>) -> bool
         Kept::None => {}
     }
 
-    // A message brought proven is proven by its poster's node alone, which no one else could make: with none that
-    // holds here, it leaves the run, and its poster proves it again from where the machine then stands.
-    let brought = {
-        let state = lock(shared);
-        let followed = &state.replica.machines[machine];
-        p.bounds
-            .front()
-            .filter(|bound| bound.2)
-            .and_then(|bound| followed.records.iter().find(|m| m.taken.id() == bound.0 && m.start == p.at))
-            .and_then(|m| m.taken.from.is_some().then(|| m.taken.id()))
-    };
-    if let Some(id) = brought {
-        let mut state = lock(shared);
-        if state.replica.machines[machine].drop_unsettled(&id) {
-            say(&format!("machine {machine}: message {id} was brought proven, and no node of it holds here: it leaves the run"));
-        }
-        drop(state);
-        *prover = None;
-        return true;
-    }
-
     // Prove one leaf of what the engine has. A leaf holds micro-steps of one message only, so that each message
     // ends in a node of its own. The provers stop by panicking when a witness is not what they expect: that stops
     // this machine's proving and no other's.
@@ -1018,10 +946,9 @@ fn close(shared: &Arc<Shared>, provers: &mut [Option<Prover>]) -> bool {
     let plan = &settings.plan;
     // Each machine of the landing is settled that far already (by someone else), ready, or not yet.
     let mut ready = Vec::new();
-    // Each machine's run, from where it settled to where the landing settles it, and where it is cut at a checkpoint:
-    // the count of the run's leading queued entries, and the held node that ends there.
-    let mut runs: Vec<(replica::run::Point, Vec<(replica::run::Entry, Word)>)> = Vec::new();
-    let mut cuts: Vec<Option<(usize, usize, u64)>> = Vec::new();
+    // Each machine's run, from where it settled to where the landing settles it: the queue's commitments, each with
+    // the batch its marker carries, if it is one.
+    let mut runs: Vec<(replica::run::Point, Vec<(Word, Option<(Word, aseity::posted::Verdict)>)>)> = Vec::new();
     // The facts the landing states: those of its words still pooled.
     let fact_nodes: Vec<facts::Held>;
     {
@@ -1053,26 +980,11 @@ fn close(shared: &Arc<Shared>, provers: &mut [Option<Prover>]) -> bool {
                 Some(through) => {
                     ready.push((*machine, *target, through));
                     let to = followed.consumed_by(*target);
-                    let entries = followed.entries(followed.settled_count, to);
-                    // A checkpoint after the run's leading queued entries (option 1 of `docs/contention.md`): the hub
-                    // walks the queue to it with nothing staged, and a rival that lands the same prefix leaves the
-                    // rest to apply. A run whose prefix crosses a batch's marker must be cut there: a staged run
-                    // crosses no marker (`Hub.LateFact`), and the replica puts every marker ahead of the run's
-                    // first message that was not queued.
-                    let lead = entries.iter().take_while(|(entry, _)| entry.kind == replica::run::Kind::Queued).count();
-                    let cut = (lead > 0 && lead < entries.len()).then(|| {
-                        let end = followed.records[followed.settled_count + lead - 1].end;
-                        prover.held[..through].iter().position(|held| held.1 == end).map(|at| (lead, at, end))
-                    });
-                    let marked = followed.run()[followed.settled_count..followed.settled_count + lead].iter().any(|t| t.batch.is_some());
-                    if cut == Some(None) && marked {
-                        let error = format!("machine {machine}: a run that crosses a batch's marker and stages after it cannot be cut there");
-                        drop(state);
-                        fail(shared, error);
-                        return true;
-                    }
-                    cuts.push(cut.flatten());
-                    runs.push((followed.start(), entries));
+                    let walked = followed.run()[followed.settled_count..to]
+                        .iter()
+                        .map(|t| (t.commitment, t.batch.as_ref().map(|b| (b.batch, b.verdict))))
+                        .collect();
+                    runs.push((followed.start(), walked));
                 }
                 None => return false,
             }
@@ -1099,7 +1011,7 @@ fn close(shared: &Arc<Shared>, provers: &mut [Option<Prover>]) -> bool {
         let (mut spans, mut steps, mut targets) = (Vec::new(), Vec::new(), Vec::new());
         // The queue places each step consumes: a posted batch with an entry among them is a child of the root.
         let mut consumed: Vec<(u64, u64, u64)> = Vec::new();
-        for (((machine, target, through), (from, entries)), cut) in ready.iter().zip(&runs).zip(&cuts) {
+        for ((machine, target, through), (from, walked)) in ready.iter().zip(&runs) {
             let prover = provers[*machine as usize].as_mut().unwrap();
             let nodes: Vec<NodeProof> = prover.held[..=*through].iter().map(|held| held.0.clone()).collect();
             leaves += nodes.len();
@@ -1112,38 +1024,19 @@ fn close(shared: &Arc<Shared>, provers: &mut [Option<Prover>]) -> bool {
             };
             // The span is held in the place of the nodes it joins: a landing that fails is sent again, or joined
             // with what came after, without proving them twice. It is kept on disk too, for a peer that comes to
-            // the same run, as one on the far side of a partition does once it hears of these messages. A run cut
-            // at a checkpoint is two spans, and two steps.
-            let pieces: Vec<(NodeProof, u64, &[(replica::run::Entry, Word)])> = match cut {
-                Some((lead, at, end)) => {
-                    let rest = nodes[at + 1..].to_vec();
-                    let head = join(nodes[..=*at].to_vec());
-                    vec![(head, *end, &entries[..*lead]), (join(rest), *target, &entries[*lead..])]
-                }
-                None => vec![(join(nodes), *target, &entries[..])],
-            };
-            prover.held.splice(..=*through, pieces.iter().map(|(span, end, _)| (span.clone(), *end)));
-            let mut at = *from;
-            // The verdict chain where the run starts, and the batches whose markers each piece's queue walk crosses.
-            let (mut vacc, queue): (Word, Vec<replica::Queued>) = {
-                let state = lock(shared);
-                let followed = &state.replica.machines[*machine as usize];
-                (followed.settled_vacc, followed.queue.clone())
-            };
-            for (span, end, run) in pieces {
-                ws::keep_span(shared, *machine, &span);
-                let queued = run.iter().filter(|(entry, _)| entry.kind == replica::run::Kind::Queued).count() as u64;
-                let crossed: Vec<(Word, aseity::posted::Verdict)> = (at.queue..at.queue + queued)
-                    .filter_map(|k| queue.get(k as usize)?.batch.as_ref().map(|b| (b.batch, b.verdict)))
-                    .collect();
-                let (step, after) = hubsettle::step_crossing(*machine, &span, at, run, &vacc, &crossed);
-                vacc = after;
-                consumed.push((*machine, at.queue, step.reached.queue));
-                at = step.reached;
-                steps.push(step);
-                targets.push((*machine, end));
-                spans.push(span);
-            }
+            // the same run.
+            let span = join(nodes);
+            prover.held.splice(..=*through, [(span.clone(), *target)]);
+            ws::keep_span(shared, *machine, &span);
+            // The verdict chain where the run starts, and the batches whose markers the walk crosses.
+            let vacc = lock(shared).replica.machines[*machine as usize].settled_vacc;
+            let commitments: Vec<Word> = walked.iter().map(|(c, _)| *c).collect();
+            let crossed: Vec<(Word, aseity::posted::Verdict)> = walked.iter().filter_map(|(_, b)| *b).collect();
+            let (step, _) = hubsettle::step_crossing(*machine, &span, *from, &commitments, &vacc, &crossed);
+            consumed.push((*machine, from.queue, step.reached.queue));
+            steps.push(step);
+            targets.push((*machine, *target));
+            spans.push(span);
         }
         if let Some(landing) = &mut lock(shared).landing {
             landing.note = format!("the root over {} machines and {} facts", spans.len(), fact_nodes.len());
@@ -1371,7 +1264,6 @@ pub(crate) fn state_json(shared: &Shared) -> Value {
         entry["status"] = json!(status_of(&state, entry["machine"].as_u64().unwrap_or(0), start, end));
     }
     hub["landings"] = Value::Array(state.landings.clone());
-    hub["pool"] = Value::Array(state.pool.iter().map(pending_json).collect());
     let gossip = shared.gossip.as_ref().map(|gossip| {
         let ours = |machine: u64| state.replica.machines.get(machine as usize).map(run_of);
         gossip.json(&ours)
@@ -1427,8 +1319,6 @@ fn ask(shared: &Arc<Shared>) -> Result<Value, String> {
     if !state.synced {
         return Err("the chain is not read yet".to_string());
     }
-    // What waits in the pool is sealed into the runs now, so the batch takes it in.
-    seal(&mut state, shared.gossip.as_ref());
     // The batch is fixed here: for each machine with messages not settled, the end of its run now.
     let broken = |machine: u64| state.progress.get(machine as usize).is_some_and(|p| p.broken.is_some());
     let steps: Vec<(u64, u64)> = state
@@ -1440,10 +1330,9 @@ fn ask(shared: &Arc<Shared>) -> Result<Value, String> {
         .collect();
     // Every fact pooled: facts depend on nothing, so each settlement states all it holds.
     let pooled: Vec<Word> = state.facts.iter().map(facts::Held::word).collect();
-    // A root over the same machines, each settled no further than its run's tip: the runs grow between seals,
-    // and a root proven over less of them still lands, the rest settling with the next. It must state every fact
-    // pooled now.
-    // A machine cut at a checkpoint moves twice: its last move is where the root takes it.
+    // A root over the same machines, each settled no further than its run's tip: the runs grow as messages are
+    // posted, and a root proven over less of them still lands, the rest settling with the next. It must state every
+    // fact pooled now.
     let covers = |record: &Record| {
         let stated: Vec<Word> = record.facts.iter().map(|(program, fact)| hub::word_fact(program, fact)).collect();
         let last: std::collections::BTreeMap<u64, u64> = record.moves.iter().map(|m| (m.machine, m.target)).collect();
@@ -1492,488 +1381,11 @@ fn ask(shared: &Arc<Shared>) -> Result<Value, String> {
     Ok(json!({ "machines": steps.iter().map(|s| s.0).collect::<Vec<_>>(), "messages": messages, "facts": pooled.len() }))
 }
 
-/// Take the pool into the runs: each machine's after the queued messages its run holds, sorted by
-/// `hash(T, commitment)` for the configuration `T` at the run's tip, which no poster knows before the run before
-/// it is fixed. A shielded transaction that does not apply where the run stands is dropped. The peers are told
-/// each run that grew. Returns how many messages were taken in.
-fn seal(state: &mut State, gossip: Option<&gossip::Gossip>) -> usize {
-    let pool = std::mem::take(&mut state.pool);
-    let mut by_machine: std::collections::BTreeMap<u64, Vec<replica::Taken>> = std::collections::BTreeMap::new();
-    for pending in pool {
-        by_machine.entry(pending.machine).or_default().push(pending.taken);
-    }
-    let mut sealed = 0;
-    let mut grew = Vec::new();
-    for (machine, mut takens) in by_machine {
-        let Some(followed) = state.replica.machines.get_mut(machine as usize) else { continue };
-        takens.retain(|taken| !followed.holds_unsettled(&taken.commitment));
-        let tip = followed.tip_configuration().unwrap_or(followed.settled);
-        takens.sort_by_key(|taken| aseity::h(&tip, &taken.commitment));
-        // A message brought proven applies only where its proof starts, which is where the run stood when it was
-        // brought: it goes first.
-        takens.sort_by_key(|taken| taken.from.is_none());
-        let offered = takens.len();
-        let left = followed.admit(takens);
-        if offered > left.len() {
-            sealed += offered - left.len();
-            grew.push(machine);
-            say(&format!("machine {machine}: {} messages from the pool sealed into its run", offered - left.len()));
-        }
-        for taken in left {
-            say(&format!("machine {machine}: message {} no longer applies where the run stands: it is dropped", taken.id()));
-        }
-    }
-    // Each machine's run from its settled configuration, told to the peers: an operator sees whether others
-    // settle what it does.
-    if let Some(gossip) = gossip {
-        for followed in state.replica.machines.iter().filter(|f| grew.contains(&f.index) && f.unsettled() > 0) {
-            let (settled, count, digest) = run_of(followed);
-            gossip.announce(gossip::Announce::Run { machine: followed.index, settled, count, digest });
-        }
-    }
-    sealed
-}
-
-/// Seal the pool into the runs every `settings.seal`, once the chain is read and the kept pool taken back.
-fn sealer(shared: Arc<Shared>) {
-    let Some(every) = shared.settings.seal else { return };
-    loop {
-        std::thread::sleep(every);
-        let sealed = {
-            let mut state = lock(&shared);
-            if !state.synced || !state.restored || state.pool.is_empty() {
-                continue;
-            }
-            seal(&mut state, shared.gossip.as_ref())
-        };
-        if sealed > 0 {
-            keep_pool(&shared);
-        }
-    }
-}
-
 /// A machine's run past its last settlement, as an announcement carries it.
 fn run_of(followed: &replica::Followed) -> (String, u64, String) {
     let run = followed.run();
     let tail: Vec<Word> = run[followed.settled_count.min(run.len())..].iter().map(|t| t.commitment).collect();
     (hex(&followed.settled), tail.len() as u64, gossip::digest(&tail))
-}
-
-fn pending_json(pending: &Pending) -> Value {
-    json!({
-        "machine": pending.machine, "id": pending.taken.id(), "source": pending.taken.source.kind().name(),
-        "first_len": pending.taken.first.len(), "second_len": pending.taken.second.len(), "came": pending.came,
-        "status": "pending",
-    })
-}
-
-/// The messages the pool holds, at most.
-const MAX_POOL: usize = 4096;
-
-/// Why a message was not taken into the pool.
-pub enum Refused {
-    /// It failed a check that needs no state: no operator should relay it, and a peer that does is counted against.
-    Invalid(String),
-    /// It is not taken here now, for a reason of this operator's: a machine it does not follow or has not read, a
-    /// full pool.
-    Not(String),
-}
-
-impl Refused {
-    fn text(self) -> String {
-        match self {
-            Refused::Invalid(text) | Refused::Not(text) => text,
-        }
-    }
-}
-
-/// Take a message into the pool, if it passes the checks a relay makes of a message: its machine is followed, its
-/// streams fit, and its app's checks that need no state pass (a coins transfer is signed by its owner for this
-/// machine, a witnessed message is a transfer, a Brainfuck message is posted whole). A message the pool, the
-/// queue or a run already holds is not taken twice. Returns its id, and whether it is new here.
-fn take(shared: &Shared, machine: u64, first: &[u8], second: &[u8], witnessed: bool) -> Result<(String, bool), Refused> {
-    take_at(shared, machine, first, second, witnessed, None, None)
-}
-
-/// Take a message into the pool, as `take` does; one a previous run kept comes with when it came and how many of
-/// the run's messages were settled then, and is dropped if a settlement consumed it since.
-fn take_at(
-    shared: &Shared,
-    machine: u64,
-    first: &[u8],
-    second: &[u8],
-    witnessed: bool,
-    origin: Option<(u64, usize)>,
-    proven: Option<Word>,
-) -> Result<(String, bool), Refused> {
-    take_entry(shared, machine, first, second, witnessed, origin, proven, None)
-}
-
-/// [`take_at`], of a reveal of the commitment `reveal` when one is named.
-#[allow(clippy::too_many_arguments)]
-fn take_entry(
-    shared: &Shared,
-    machine: u64,
-    first: &[u8],
-    second: &[u8],
-    witnessed: bool,
-    origin: Option<(u64, usize)>,
-    proven: Option<Word>,
-    reveal: Option<(Word, u64)>,
-) -> Result<(String, bool), Refused> {
-    // The kind's own checks first, with the state let go: a witness only the operator holds (a shielded
-    // transaction's proof) is verified natively, for no one reading the chain sees it.
-    let found = {
-        let state = lock(shared);
-        let followed = state.replica.machines.get(machine as usize).ok_or(Refused::Not("no such machine".to_string()))?;
-        prover_of(followed).map(|kind| (kind, followed.domain))
-    };
-    let Some((kind, domain)) = found else { return Err(Refused::Not("this operator does not follow that machine".to_string())) };
-    if first.len() > machine::MAX_BYTES || second.len() > kind.witness_cap(witnessed) {
-        return Err(Refused::Invalid("a stream is longer than a message may be".to_string()));
-    }
-    // A message brought proven needs no check of the kind's: its poster's proof answers for it (`bring`).
-    // A reveal with no node is checked by the pairing and the kind's `consumes`, never as a message off the chain:
-    // a coins reveal is a deposit, which no deposit off the chain may be.
-    match (proven, reveal) {
-        (Some(_), _) => {}
-        (None, Some(_)) if !kind.reveals_alone() => {
-            return Err(Refused::Invalid("a reveal on a machine of this kind is brought with its poster's node".to_string()));
-        }
-        (None, Some(_)) => {}
-        (None, None) => kind.admit(&domain, first, second, witnessed).map_err(Refused::Invalid)?,
-    }
-    let mut state = lock(shared);
-    let followed = state.replica.machines.get(machine as usize).ok_or(Refused::Not("no such machine".to_string()))?;
-    // Whether it applies where the run stands now; the settlement that takes it in checks again.
-    let mut taken = match reveal {
-        Some((c, index)) => replica::Taken::revealed(first, &c, index),
-        None => replica::Taken::carried(first, second, witnessed),
-    };
-    taken.from = proven;
-    if !followed.applies(&taken) && proven.is_some() {
-        return Err(Refused::Not("the run was proven from a configuration the machine's run no longer stands at: prove it again".to_string()));
-    }
-    if !followed.applies(&taken) && reveal.is_some() {
-        return Err(Refused::Not(
-            "the machine's escrow does not hold the entry this reveal names open under its commitment, or this reveals another message than its commitment: post the commitment, and reveal once the operator has read it"
-                .to_string(),
-        ));
-    }
-    if !followed.applies(&taken) {
-        return Err(Refused::Not(
-            "the message does not apply where the machine stands, so no leaf would consume it (a shielded transaction: a note it spends is spent, it is anchored to no root the machine has had, or its notes are not yet in the run)"
-                .to_string(),
-        ));
-    }
-    let id = taken.id();
-    // A message whose bytes wait in the queue is consumed from there, and one the run already carries is carried:
-    // the copy is dropped. One settled before is a repost, and is taken.
-    if followed.holds_unsettled(&taken.commitment) || state.pool.iter().any(|p| p.machine == machine && p.taken.commitment == taken.commitment) {
-        return Ok((id, false));
-    }
-    let (came, from) = origin.map_or((now(), followed.settled_count), |(came, from)| (came, from.min(followed.settled_count)));
-    if origin.is_some() && followed.consumed_since(from, &taken.commitment) {
-        return Ok((id, false));
-    }
-    if state.pool.len() >= MAX_POOL {
-        return Err(Refused::Not("the pool is full: post to the hub instead".to_string()));
-    }
-    say(&format!("machine {machine}: a {} message joined the pool", taken.source.kind().name()));
-    state.pool.push(Pending { machine, taken, came, from });
-    Ok((id, true))
-}
-
-/// The longest node a poster brings with a message.
-const MAX_BROUGHT: usize = 2 * 1024 * 1024;
-
-/// Take a message a page brings proven: its streams, and a node its poster made of the run that takes it (a private
-/// message's segments, lifted and chained), which no one else could make. It is the standard's, for every kind: the
-/// node claims the machine's program and domain, starts where the machine's run stands, consumes the inbox exactly
-/// as far as this message, and verifies; its proof answers for the message, so the kind checks nothing. It is
-/// kept as a proof of the message, which the prover takes in the place of a leaf, and the message applies only
-/// where its proof starts: a run that would take it elsewhere leaves it out, and its poster proves it again.
-pub(crate) fn bring(
-    shared: &Shared,
-    machine: u64,
-    first: &[u8],
-    second: &[u8],
-    witnessed: bool,
-    node: &[u8],
-    reveal: Option<(Word, u64)>,
-) -> Result<String, String> {
-    if node.len() > MAX_BROUGHT {
-        return Err("the node is longer than a node may be".to_string());
-    }
-    let node = std::panic::catch_unwind(|| ws::node_of(node)).ok().flatten().ok_or("these bytes are no node")?;
-    let hubsettle::Claim::One { program, domain, ends } = node.claim.clone() else { return Err("the node claims no machine".to_string()) };
-    let taken = match reveal {
-        Some((c, index)) => replica::Taken::revealed(first, &c, index),
-        None => replica::Taken::carried(first, second, witnessed),
-    };
-    {
-        let state = lock(shared);
-        let followed = state.replica.machines.get(machine as usize).ok_or("no such machine")?;
-        if program != followed.app || domain != followed.domain {
-            return Err("the node is of another machine".to_string());
-        }
-        // Proven at the tip, a reveal as any other: a reveal claims the escrow's entry it names there.
-        if let Some((c, index)) = reveal {
-            if followed.follow.as_ref().is_some_and(|f| !f.standard().escrow.holds(index, &c)) {
-                return Err("the machine's escrow does not hold the entry this reveal names open under its commitment".to_string());
-            }
-        }
-        let (stands, inbox, vacc) = (
-            followed.tip_configuration().unwrap_or(followed.settled),
-            followed.records.last().map_or(followed.settled_inbox, |record| record.accumulator),
-            followed.records.last().map_or(followed.settled_vacc, |record| record.vacc),
-        );
-        if ends.before != stands {
-            return Err(format!(
-                "the run was proven from {}, and the machine's run stands at {}: prove it again from there",
-                replica::hex(&ends.before),
-                replica::hex(&stands)
-            ));
-        }
-        if ends.inbox != aseity::inbox_word(&aseity::h(&inbox, &taken.commitment), &vacc) {
-            return Err("the node does not consume this message, and it alone, where the run stands".to_string());
-        }
-    }
-    if !std::panic::catch_unwind(|| node.verify()).unwrap_or(false) {
-        return Err("the node does not verify".to_string());
-    }
-    // The proof first: the prover may come to the message as soon as it is sealed.
-    let id = taken.id();
-    ws::publish(shared, machine, &id, &node);
-    match take_entry(shared, machine, first, second, witnessed, None, Some(ends.before), reveal) {
-        Ok((id, new)) => {
-            if new {
-                keep_pool(shared);
-                // A reveal goes out alone; a peer fetches its node by its id, kept just above.
-                if let Some(gossip) = &shared.gossip {
-                    gossip.spread(machine, &id, first, &carried_second(second, reveal), carried_flag(witnessed, reveal));
-                }
-            }
-            say(&format!("machine {machine}: message {id} was brought proven by its poster"));
-            Ok(id)
-        }
-        Err(refused) => {
-            ws::forget(shared, machine, &id);
-            Err(refused.text())
-        }
-    }
-}
-
-/// The flag a message travels the gossip network under.
-fn carried_flag(witnessed: bool, reveal: Option<(Word, u64)>) -> u8 {
-    match (reveal, witnessed) {
-        (Some(_), _) => gossip::REVEAL,
-        (None, true) => gossip::WITNESSED,
-        (None, false) => gossip::WHOLE,
-    }
-}
-
-/// The second stream a message travels the gossip network with: a reveal's is the commitment whose entry it claims
-/// and that entry's number ([`aseity::reveal_stream`]), which a page names apart from its streams.
-fn carried_second(second: &[u8], reveal: Option<(Word, u64)>) -> std::borrow::Cow<'_, [u8]> {
-    match reveal {
-        Some((c, index)) => std::borrow::Cow::Owned(aseity::reveal_stream(&c, index)),
-        None => std::borrow::Cow::Borrowed(second),
-    }
-}
-
-/// Whether machine `machine`'s unsettled run or the pool holds the reveal of `c` naming entry `index`.
-fn holds(shared: &Shared, machine: u64, first: &[u8], c: &Word, index: u64) -> bool {
-    let commitment = replica::Taken::revealed(first, c, index).commitment;
-    let state = lock(shared);
-    state.replica.machines.get(machine as usize).is_some_and(|followed| followed.holds_unsettled(&commitment))
-        || state.pool.iter().any(|p| p.machine == machine && p.taken.commitment == commitment)
-}
-
-/// A shielded reveal handed over with its transaction's opened proof and no node: this operator proves the leaf at
-/// the run's tip and lifts it beside the proof, as its poster would have, and takes it as brought proven (`bring`),
-/// so that the node is kept by its id and its peers fetch it. A browser cannot prove a reveal: its leaf and lift
-/// peak near 6 GB, and WebAssembly addresses 4 (Tim, 2026-12-12). The operator learns nothing it would not from any
-/// shielded payment, whose proof it is handed the same way: the proof is zero-knowledge, and the transaction is
-/// published by the reveal. Nothing for another kind, or a reveal with no proof: the kind's rule applies to it.
-fn prove_shielded_reveal(shared: &Shared, machine: u64, first: &[u8], second: &[u8], c: Word, index: u64) -> Result<Option<Vec<u8>>, String> {
-    if second.is_empty() {
-        return Ok(None);
-    }
-    let found = {
-        let state = lock(shared);
-        let Some(followed) = state.replica.machines.get(machine as usize) else { return Ok(None) };
-        match followed.follow.as_ref().and_then(|follow| follow.shielded()) {
-            Some(ledger) => (ledger.clone(), followed.domain),
-            None => return Ok(None),
-        }
-    };
-    let (ledger, domain) = found;
-    if second.len() > kinds::MAX_WITNESS {
-        return Err("the transaction's proof is longer than one may be".to_string());
-    }
-    let published = shielded::Published::from_message(first).ok_or("a shielded reveal's first stream is its transaction")?;
-    let Some(Some((_, _, value))) = ledger.standard.escrow.entries.get(index as usize) else {
-        return Err("the machine's escrow does not hold the entry this reveal names: post the commitment, and reveal once the operator has read it".to_string());
-    };
-    let deposit = shielded::note_value(value).ok_or("the entry holds more wei than a note can")?;
-    let tx = shieldedapp::TxProof {
-        domain,
-        published,
-        proof: hub::ClaimProof { program: shieldedapp::app().id(), claim: published.opened_claim(&domain, &c, deposit), proof: second.to_vec() },
-        opens: (c, deposit),
-    };
-    if !std::panic::catch_unwind(|| tx.verify()).unwrap_or(false) {
-        return Err("the transaction's opened proof does not verify for this machine, this commitment and this entry's wei".to_string());
-    }
-    let message = shieldedapp::Message::Revealed { c, index, published };
-    let (leaf, _) = shieldedapp::prove_leaf(&ledger, &message, &domain).map_err(|why| format!("the reveal does not apply at the tip: {why:?}"))?;
-    let (node, _) = shieldedapp::lift(&leaf, Some(&tx), shieldedapp::LOG_INV_RATE).map_err(|why| format!("the leaf does not lift beside its proof: {why:?}"))?;
-    say(&format!("machine {machine}: proved a shielded reveal handed over with its proof"));
-    Ok(Some(hub::node_bytes(&node)))
-}
-
-/// Whether machine `machine`'s kind takes a reveal with no node, if this operator follows it.
-pub(crate) fn reveals_alone(shared: &Shared, machine: u64) -> Option<bool> {
-    let state = lock(shared);
-    let followed = state.replica.machines.get(machine as usize)?;
-    prover_of(followed).map(|kind| kind.reveals_alone())
-}
-
-/// Take a message a page handed over, and pass it to the operator's peers if it is new here. Returns its id.
-pub(crate) fn submit(shared: &Shared, machine: u64, first: &[u8], second: &[u8], witnessed: bool, reveal: Option<(Word, u64)>) -> Result<String, String> {
-    if let Some((c, index)) = reveal {
-        // Held already (a peer's copy, come over the gossip network while this one was proving, or the same reveal
-        // handed over twice): its id, as `take_entry` answers for a message it holds.
-        let id = replica::Taken::revealed(first, &c, index).id();
-        if holds(shared, machine, first, &c, index) {
-            return Ok(id);
-        }
-        if let Some(node) = prove_shielded_reveal(shared, machine, first, second, c, index)? {
-            return bring(shared, machine, first, &[], false, &node, reveal).or_else(|refused| {
-                if holds(shared, machine, first, &c, index) { Ok(id) } else { Err(refused) }
-            });
-        }
-    }
-    let (id, new) = match reveal {
-        // A reveal brought with no node, of a kind whose private run keeps no secret: this operator proves it.
-        Some(_) => take_entry(shared, machine, first, second, witnessed, None, None, reveal),
-        None => take(shared, machine, first, second, witnessed),
-    }
-    .map_err(Refused::text)?;
-    if new {
-        // On disk before the page is told it was taken: a restart does not lose it.
-        keep_pool(shared);
-        if let Some(gossip) = &shared.gossip {
-            gossip.spread(machine, &id, first, &carried_second(second, reveal), carried_flag(witnessed, reveal));
-        }
-    }
-    Ok(id)
-}
-
-/// Where the pool is kept between runs: what waits in it, and what a run carries that no settlement has consumed
-/// (a restart rebuilds the runs from the chain alone, so those go back to the pool).
-fn pool_path(shared: &Shared) -> std::path::PathBuf {
-    shared.settings.data.join("pool.json")
-}
-
-/// Write the pool to disk, if it changed since it was last written: a fingerprint of what it holds (no message's
-/// bytes) is taken on every read of the chain, and the file, which may be large, is written only when it differs.
-fn keep_pool(shared: &Shared) {
-    use std::hash::{Hash, Hasher};
-    let mut kept = shared.kept_pool.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-    let (text, print) = {
-        let state = lock(shared);
-        if !state.restored {
-            return;
-        }
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        for p in &state.pool {
-            (p.machine, p.taken.commitment, p.came, p.from).hash(&mut hasher);
-        }
-        for followed in &state.replica.machines {
-            for t in followed.carried_unsettled() {
-                (followed.index, t.commitment, followed.settled_count).hash(&mut hasher);
-            }
-        }
-        let print = hasher.finish() | 1;
-        if *kept == print {
-            return;
-        }
-        let entry = |machine: u64, taken: &replica::Taken, came: Option<u64>, from: usize| {
-            json!({
-                "machine": machine, "first": replica::hex(&taken.first), "second": replica::hex(&taken.second),
-                "witnessed": taken.source == replica::Source::Witnessed, "came": came, "from": from,
-                "proven_from": taken.from.map(|w| replica::hex(&w)),
-                "reveal": taken.source == replica::Source::Reveal,
-            })
-        };
-        let mut messages: Vec<Value> = state.pool.iter().map(|p| entry(p.machine, &p.taken, Some(p.came), p.from)).collect();
-        for followed in &state.replica.machines {
-            messages.extend(followed.carried_unsettled().into_iter().map(|t| entry(followed.index, t, None, followed.settled_count)));
-        }
-        (json!({ "messages": messages }).to_string(), print)
-    };
-    let path = pool_path(shared);
-    let part = path.with_extension("json.part");
-    let written = std::fs::File::create(&part)
-        .and_then(|mut file| file.write_all(text.as_bytes()).and_then(|()| file.sync_all()))
-        .and_then(|()| std::fs::rename(&part, &path));
-    match written {
-        Ok(()) => *kept = print,
-        Err(error) => say(&format!("the pool could not be kept: {error}")),
-    }
-}
-
-/// Take back the pool a previous run kept, once the chain is read: each message passes the checks a message
-/// handed in does, and one a settlement consumed meanwhile, or that the queue now holds, is dropped. What is
-/// taken back is passed to the peers, which may have pulled this operator's pool before it was restored.
-fn restore_pool(shared: &Shared) {
-    let saved: Value = std::fs::read_to_string(pool_path(shared)).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
-    let mut messages = saved["messages"].as_array().cloned().unwrap_or_default();
-    // What a run carried (kept with no time it came) goes back first, in its order, each into the run before the
-    // next is checked: a spend may be anchored to a root that only the messages before it make.
-    messages.sort_by_key(|message| !message["came"].is_null());
-    let (mut back, mut dropped) = (0, 0);
-    for message in &messages {
-        let bytes = |key: &str| message[key].as_str().and_then(|t| replica::unhex(t).ok());
-        let (Some(machine), Some(first), Some(second)) = (message["machine"].as_u64(), bytes("first"), bytes("second")) else {
-            dropped += 1;
-            continue;
-        };
-        let witnessed = message["witnessed"].as_bool().unwrap_or(false);
-        let origin = (message["came"].as_u64().unwrap_or_else(now), message["from"].as_u64().unwrap_or(0) as usize);
-        let proven = message["proven_from"].as_str().and_then(|t| replica::unhex_word(t).ok());
-        let reveal = message["reveal"].as_bool().unwrap_or(false).then(|| aseity::reveal_of(&second)).flatten();
-        match take_entry(shared, machine, &first, &second, witnessed, Some(origin), proven, reveal) {
-            Ok((id, true)) => {
-                back += 1;
-                if message["came"].is_null() {
-                    carry_back(shared, machine, &id);
-                }
-                if let Some(gossip) = &shared.gossip {
-                    gossip.publish(machine, &first, &carried_second(&second, reveal), carried_flag(witnessed, reveal));
-                }
-            }
-            _ => dropped += 1,
-        }
-    }
-    if !messages.is_empty() {
-        say(&format!("{back} messages a previous run kept are back in the pool; {dropped} were settled since, held elsewhere, or refused"));
-    }
-    lock(shared).restored = true;
-}
-
-/// Move message `id` of `machine` from the pool into the run, where a previous run of this operator carried it.
-fn carry_back(shared: &Shared, machine: u64, id: &str) {
-    let mut state = lock(shared);
-    let Some(at) = state.pool.iter().position(|p| p.machine == machine && p.taken.id() == id) else { return };
-    let pending = state.pool.remove(at);
-    if let Some(followed) = state.replica.machines.get_mut(machine as usize) {
-        for taken in followed.admit(vec![pending.taken]) {
-            say(&format!("machine {machine}: message {} no longer applies where the run stands: it is dropped", taken.id()));
-        }
-    }
 }
 
 /// Delete the spans no prover can use again: every span a settlement joins starts at its machine's settled
@@ -2152,33 +1564,6 @@ fn handle(shared: &Arc<Shared>, mut request: tiny_http::Request) {
                 None => respond(request, 404, JSON, b"{\"error\":\"no such message\"}".to_vec()),
             }
         }
-        // `{machine, first, second, witnessed, reveal?, node?}`, the streams in hex: a message handed over for the pool, as a page's
-        // `submit` hands one over the WebSocket. For a client that holds no WebSocket, such as the shielded wallet.
-        (_, true, "/api/submit") => {
-            let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-            let stream = |name: &str| body[name].as_str().and_then(|text| unhex(text).ok());
-            let (status, answer) = match (body["machine"].as_u64(), stream("first"), stream("second")) {
-                (Some(machine), Some(first), Some(second)) => {
-                    let witnessed = body["witnessed"].as_bool().unwrap_or(false);
-                    // With `reveal` (hex) and `entry`, a reveal of the commitment it opens, naming the escrow's entry it
-                    // claims; with `node`, brought proven.
-                    let reveal = body["reveal"].as_str().and_then(|t| replica::unhex_word(t).ok()).zip(body["entry"].as_u64());
-                    let taken = match stream("node") {
-                        _ if reveal.is_none() && !body["reveal"].is_null() => {
-                            Err("a reveal names its commitment, 32 bytes in hex, and its entry, a number".to_string())
-                        }
-                        Some(node) => bring(shared, machine, &first, &second, witnessed, &node, reveal),
-                        None => submit(shared, machine, &first, &second, witnessed, reveal),
-                    };
-                    match taken {
-                        Ok(id) => (200, json!({ "machine": machine, "id": id })),
-                        Err(error) => (400, json!({ "error": error })),
-                    }
-                }
-                _ => (400, json!({ "error": "a message is its machine and its streams, in hex" })),
-            };
-            respond(request, status, JSON, answer.to_string().into_bytes())
-        }
         // `{entry, proof}`: a posted entry with its credential's proof, as the WebSocket's `entry` frame hands one over.
         (_, true, "/api/entry") => {
             let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
@@ -2292,7 +1677,6 @@ fn settings() -> Result<(Settings, replica::Settings), String> {
         poll: Duration::from_millis(number("--poll-ms", 700)?.max(50)),
         log_range: number("--log-range", 2000)?.max(1),
         confirmations: number("--confirmations", 0)?,
-        seal: Some(number("--seal-ms", 2000)?).filter(|&ms| ms > 0).map(Duration::from_millis),
         data: path("--data", "artifacts/hubop")?,
         contracts: path("--contracts", "contracts")?,
         web: path("--web", "artifacts/site-live")?,
@@ -2379,8 +1763,6 @@ fn main() {
         landing: None,
         landings,
         prepared: None,
-        pool: Vec::new(),
-        restored: false,
         facts: Vec::new(),
         proven: Default::default(),
         entries: Vec::new(),
@@ -2392,7 +1774,6 @@ fn main() {
         planning: Mutex::new(()),
         plans: Mutex::new(None),
         nudge: AtomicBool::new(false),
-        kept_pool: Mutex::new(0),
         gossip,
     });
     if let Some(starter) = starter {
@@ -2409,10 +1790,6 @@ fn main() {
     {
         let shared = shared.clone();
         std::thread::spawn(move || prove(shared));
-    }
-    {
-        let shared = shared.clone();
-        std::thread::spawn(move || sealer(shared));
     }
     {
         let shared = shared.clone();

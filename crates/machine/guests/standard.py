@@ -5,9 +5,9 @@
 # configuration, seven cells after its sixteen, and only consuming a message touches it.
 #
 # The kind's word is the root of the configuration's eight words (`bf_hash`), whose inbox word stays zero here: the
-# inbox is the standard's. A message is taken as the standard takes it (`as_take`), queued or staged whole, and
-# whatever wei it holds goes straight back to its account (`as_exit`): Brainfuck keeps no value. A witnessed entry
-# is a private message, run in segments (guests/private.py), which a micro-step never takes.
+# inbox is the standard's. A message through the vault is taken as the standard takes it (`as_take`), and whatever
+# wei it holds goes straight back to its account (`as_exit`): Brainfuck keeps no value. A batch's entries are
+# messages too (`bf_entry`).
 
 
 # An idle machine takes the next message: `bf_consume`, with the inbox the standard's, the ledger going from `led`
@@ -17,11 +17,10 @@ def bf_take(cfg, nxt, led, nled):
     pd0, pd1, pr0, pr1 = bf_load(tab, tab * GEN ** BF_BYTES, GEN ** 9)
     id0, id1, ir0, ir1 = bf_load(tab, tab * GEN ** (2 * BF_BYTES), 0)
     mid = HeapBuf(AS_CELLS)
-    e, o0, o1, v0, v1, paid = as_take(led, mid, pd0, pd1, id0, id1)
-    assert e != GEN ** 2
+    o0, o1, v0, v1, paid = as_take(led, mid, pd0, pd1, id0, id1)
     # A commitment's wei goes into the escrow and a cancel cancels (their programs do nothing); any other message's
     # goes back to its account.
-    special = as_wei(mid, nled, pd0, pd1, id0, id1, e, o0, o1, v0, v1, paid, paid)
+    special = as_wei(mid, nled, pd0, pd1, id0, id1, o0, o1, v0, v1, paid, paid)
     for k in unroll(BF_TAPE, BF_PROGRAM):
         nxt[GEN ** k] = cfg[GEN ** k]
     nxt[GEN ** BF_PROGRAM] = pr0
@@ -143,7 +142,7 @@ def bf_stay(cfg, nxt):
 
 
 # One micro-step on the standard: from the row at `cfg` to the one at `nxt`, each a configuration and its ledger. An
-# idle machine takes what its inbox holds next (`bf_what`): 0 a message through the vault, 2 a batch's marker, 3 an
+# idle machine takes what its inbox holds next (`bf_what`): 0 a message through the vault, 1 a batch's marker, 2 an
 # entry of the open batch. The standard binds which: a marker only when no batch is open, an entry only inside an
 # accepted one, a message through the vault only between batches.
 def bf_std_step(cfg, nxt):
@@ -152,11 +151,11 @@ def bf_std_step(cfg, nxt):
     mode = cfg[GEN ** BF_MODE]
     if mode == GEN ** 3:
         what = hint_witness("bf_what")
-        assert what * (what + 2) * (what + 3) == 0
-        if what == 2:
+        assert what * (what + 1) * (what + 2) == 0
+        if what == 1:
             v = as_marker(led, nled, BF_EPOCH_LOG)
             bf_stay(cfg, nxt)
-        elif what == 3:
+        elif what == 2:
             bf_entry(cfg, nxt, led, nled)
         else:
             bf_take(cfg, nxt, led, nled)
@@ -166,10 +165,11 @@ def bf_std_step(cfg, nxt):
     return
 
 
-# The machine goes, in the number of micro-steps the prover gives, from the configuration the prover gives, and
-# the ledger the wrapper reads, to another. Into `out` the kind's word before and after, and no claim; the ledger after
-# into `nled`.
-def bf_steps_leaf(out, led, nled):
+# A leaf: the machine goes, in the number of micro-steps the prover gives, from the configuration the prover gives,
+# and the ledger the wrapper reads, to another. Into `out` the kind's word before and after. Returns the ledger
+# after.
+def app_leaf(out, led, dom_0, dom_1):
+    nled = HeapBuf(AS_CELLS)
     count = hint_witness("bf_steps")
     assert log(count) < BF_MAX_STEPS
     run = HeapBuf(count ** (BF_CELLS + AS_CELLS) * GEN ** (BF_CELLS + AS_CELLS))
@@ -182,19 +182,5 @@ def bf_steps_leaf(out, led, nled):
         bf_std_step(cfg, cfg * GEN ** (BF_CELLS + AS_CELLS))
     last = run * count ** (BF_CELLS + AS_CELLS)
     bf_hash(last, out * GEN ** 2)
-    out[GEN ** 4] = 0
-    out[GEN ** 5] = 0
-    out[GEN ** 6] = 0
-    out[GEN ** 7] = 0
     as_keep(last * GEN ** BF_CELLS, nled)
-    return 1
-
-
-# A leaf of the claim wrapper (crates/hub/guests/app_claim_main.py): micro-steps (`bf_leaf` 1) or a segment of a
-# private message (`GEN`, guests/private.py). Returns the ledger after.
-def app_leaf(out, led, dom_0, dom_1):
-    kind = hint_witness("bf_leaf")
-    assert log(kind) < 2
-    nled = HeapBuf(AS_CELLS)
-    done = match(log(kind), range(0, 1), lambda k: bf_steps_leaf(out, led, nled), range(1, 2), lambda k: bf_segment(out, led, nled, dom_0, dom_1))
     return nled

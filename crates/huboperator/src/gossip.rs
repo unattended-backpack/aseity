@@ -1,25 +1,17 @@
 //! The gossip network between operators.
 //!
-//! Operators of one hub pass each other the messages pages hand them, so every operator's pool holds what any
-//! page handed any of them, and each orders its machines' runs by the same rule. A swarm of rust-libp2p 0.56 runs
-//! on a tokio runtime in a thread of its own; the rest of the operator is synchronous and talks to it over
-//! channels. What it carries:
+//! Every machine's run is its queue, which every operator reads off the chain: messages posted through its vault and
+//! the markers of posted batches, whose entries are the upload's calldata. So operators pass each other no message.
+//! What they share is work: proofs of the run every one of them proves the same way. A swarm of rust-libp2p 0.56 runs
+//! on a tokio runtime in a thread of its own; the rest of the operator is synchronous and talks to it over channels.
+//! What it carries:
 //!
-//! - **messages**, on gossipsub, one topic a machine. Every message is checked before it is relayed, by the checks
-//!   a page's message passes at the door ([`crate::submit`]): those need no state, so a transfer that arrives
-//!   before the coins it spends is still relayed. A message that fails them is rejected, and gossipsub's peer
-//!   scoring counts it against the peer that sent it.
 //! - **announcements**, on gossipsub, one topic a machine: which leaf proofs an operator holds, and the run it
 //!   settles next. Both are hints: a proof is checked whole when it is used, and a run is compared, never followed.
-//! - **offers**, on the announcement topic: a message whose witness is more than a topic carries (a shielded
-//!   transaction's proof, about 280 KB) is announced by its id, and a peer that does not hold it asks the one
-//!   that offered it for the whole message, checks it as at the door, and offers it in turn. A peer's pool answer
-//!   names such messages the same way.
-//! - **pools, proofs and spans**, on request-response: an operator asks a peer for its pool when the peer joins
-//!   a machine's topic, so a message taken before any peer listened (or taken into a run on the far side of a
-//!   partition) still reaches every one; it asks for a leaf proof before proving the leaf itself; and a prover at
-//!   a machine's settled configuration asks for a span: one node that proves a whole stretch of its run, made by a
-//!   peer that joined those leaves for a settlement of its own.
+//!   An announcement that is none is rejected, and gossipsub's peer scoring counts it against the peer that sent it.
+//! - **proofs and spans**, on request-response: an operator asks a peer for a leaf proof before proving the leaf
+//!   itself; and a prover at a machine's settled configuration asks for a span: one node that proves a whole
+//!   stretch of its run, made by a peer that joined those leaves for a settlement of its own.
 //!
 //! - **facts**, on a topic of the hub's own: an operator that takes a fact into its pool announces the fact's word,
 //!   and a peer that does not hold it asks for the fact node, checks it under the join, pools it, and announces it
@@ -30,7 +22,7 @@
 //! are scoped by chain, the chain's genesis block, and hub, so operators of two hubs, or of two local chains that
 //! share an id and a hub address, never hear each other.
 
-use crate::{Shared, lock, say, ws};
+use crate::{Shared, say, ws};
 use futures::StreamExt;
 use libp2p::gossipsub::{self, IdentTopic, MessageAcceptance, MessageAuthenticity, MessageId, TopicHash};
 use libp2p::request_response::{self, OutboundRequestId, ProtocolSupport};
@@ -39,17 +31,14 @@ use libp2p::{Multiaddr, PeerId, StreamProtocol, Swarm, identify, identity, kad, 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::sync::{Arc, Mutex};
+use std::sync::Mutex;
 use std::time::Duration;
 use tokio::sync::mpsc;
 
-/// The largest message a topic carries: a message's two streams at their longest, and the framing and signature
-/// gossipsub adds.
-const MAX_TRANSMIT: usize = 2 * machine::MAX_BYTES + 4096;
+/// The largest message a topic carries: an announcement, and the framing and signature gossipsub adds.
+const MAX_TRANSMIT: usize = 64 * 1024;
 /// The largest proof a peer is asked for: a leaf proof is about 300 KB, sent as hex in JSON.
 const MAX_RESPONSE: u64 = 4 * 1024 * 1024;
-/// The messages of a pool one answer carries, at most.
-const MAX_POOL_ANSWER: usize = 512;
 /// How long a peer is waited on for a proof before the leaf is proven here.
 const FETCH_WAIT: Duration = Duration::from_secs(20);
 /// The peers asked for one proof, at most.
@@ -96,168 +85,7 @@ impl Config {
     }
 }
 
-/// The flag byte of a message staged whole.
-pub const WHOLE: u8 = 0;
-/// The flag byte of a witnessed message.
-pub const WITNESSED: u8 = 1;
-/// The flag byte of a reveal: its second stream is the commitment `c` it opens and the number of the escrow's entry
-/// it claims, 64 bytes ([`aseity::reveal_stream`]). Its node, made by its
-/// poster, is fetched from a peer by the reveal's id.
-pub const REVEAL: u8 = 2;
-
-/// The flag byte a message travels under.
-pub fn flag_of(taken: &replica::Taken) -> u8 {
-    match taken.source {
-        replica::Source::Witnessed => WITNESSED,
-        replica::Source::Reveal => REVEAL,
-        _ => WHOLE,
-    }
-}
-
-/// A message as a topic carries it: a flag byte ([`WHOLE`], [`WITNESSED`] or [`REVEAL`]), the first stream's
-/// length in four bytes, the first stream, the second.
-pub fn encode(first: &[u8], second: &[u8], flag: u8) -> Vec<u8> {
-    let mut out = Vec::with_capacity(5 + first.len() + second.len());
-    out.push(flag);
-    out.extend_from_slice(&(first.len() as u32).to_be_bytes());
-    out.extend_from_slice(first);
-    out.extend_from_slice(second);
-    out
-}
-
-/// A message from its bytes on a topic, or `None` for bytes that are no message.
-pub fn decode(bytes: &[u8]) -> Option<(Vec<u8>, Vec<u8>, u8)> {
-    let flag = *bytes.first()?;
-    if flag > REVEAL {
-        return None;
-    }
-    let length = u32::from_be_bytes(bytes.get(1..5)?.try_into().ok()?) as usize;
-    let first = bytes.get(5..5usize.checked_add(length)?)?;
-    let second = &bytes[5 + length..];
-    // A witness may be a shielded transaction's proof; what a machine takes is checked at its door.
-    if first.len() > machine::MAX_BYTES || second.len() > crate::kinds::MAX_WITNESS {
-        return None;
-    }
-    if flag == REVEAL && aseity::reveal_of(second).is_none() {
-        return None;
-    }
-    Some((first.to_vec(), second.to_vec(), flag))
-}
-
-/// Take a message a peer sent, as at the door. A reveal is taken by [`reveal_from_peer`]: of a kind that keeps a
-/// secret, with its poster's node, fetched from a peer by the reveal's id; and only once this operator has read the
-/// commitment it opens off the chain. With `wait`, a topic's message, it is taken here, the verdict held until it is
-/// taken or refused (or [`REVEAL_WAIT`] passes): gossipsub relays only what passed. Otherwise, from a pool answer or
-/// an offer, it is taken in the background, and spread from here once taken.
-fn take_carried(shared: &Arc<Shared>, machine: u64, first: &[u8], second: &[u8], flag: u8, wait: bool) -> Result<(String, bool), crate::Refused> {
-    if flag != REVEAL {
-        return crate::take(shared, machine, first, second, flag == WITNESSED);
-    }
-    let (c, index) = aseity::reveal_of(second)
-        .ok_or_else(|| crate::Refused::Invalid("a reveal's second stream is its commitment and an entry's number".to_string()))?;
-    let id = replica::Taken::revealed(first, &c, index).id();
-    if holds(shared, machine, &id) {
-        return Ok((id, false));
-    }
-    // A kind that takes a reveal with no node hides nothing: its commitment is the reveal's digest, checked before
-    // anything else. (Coins is the one such kind.)
-    if crate::reveals_alone(shared, machine) == Some(true) && c != coins::hollow_commitment(first) {
-        return Err(crate::Refused::Invalid("the reveal is not of the commitment it names".to_string()));
-    }
-    let started = {
-        let mut waiting = REVEALS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        waiting.len() < MAX_REVEALS && waiting.insert((machine, id.clone()))
-    };
-    if !started {
-        return Ok((id, false));
-    }
-    if wait {
-        let outcome = reveal_from_peer(shared, machine, first, (c, index), &id, REVEAL_WAIT);
-        REVEALS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&(machine, id.clone()));
-        return match outcome {
-            Revealed::Taken => Ok((id, true)),
-            Revealed::Refused(why) => Err(crate::Refused::Not(why)),
-            Revealed::NotYet => Ok((id, false)),
-        };
-    }
-    let (shared, first, id2) = (shared.clone(), first.to_vec(), id.clone());
-    std::thread::spawn(move || {
-        reveal_from_peer(&shared, machine, &first, (c, index), &id2, REVEAL_PATIENCE);
-        REVEALS.lock().unwrap_or_else(std::sync::PoisonError::into_inner).remove(&(machine, id2));
-    });
-    // Not new as it stands: nothing has checked it yet. Once taken, `submit` or `bring` spreads it.
-    Ok((id, false))
-}
-
-/// The reveals being taken, and how many at most.
-static REVEALS: std::sync::LazyLock<Mutex<std::collections::HashSet<(u64, String)>>> =
-    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashSet::new()));
-const MAX_REVEALS: usize = 256;
-/// How long a reveal from a pool answer or an offer is tried in the background, at most.
-const REVEAL_PATIENCE: Duration = Duration::from_secs(600);
-/// How long a reveal on a topic is tried before its verdict, at most: a commitment just posted, a node just brought.
-const REVEAL_WAIT: Duration = Duration::from_secs(90);
-
-/// What came of a reveal a peer sent.
-enum Revealed {
-    Taken,
-    Refused(String),
-    /// Its commitment not read, or its node not found, in the time allowed.
-    NotYet,
-}
-
-/// Take a reveal a peer sent: of a kind whose private run keeps no secret, as a page's reveal with no node; of any
-/// other, with its poster's node, fetched from the peers by the reveal's id and checked by [`crate::bring`]. Tried
-/// again while this operator has not read the commitment off the chain, or while no peer has the node yet.
-fn reveal_from_peer(shared: &Arc<Shared>, machine: u64, first: &[u8], c: ([u8; 32], u64), id: &str, patience: Duration) -> Revealed {
-    let Some(gossip) = &shared.gossip else { return Revealed::NotYet };
-    let began = std::time::Instant::now();
-    let mut node: Option<Vec<u8>> = None;
-    while began.elapsed() < patience {
-        if holds(shared, machine, id) {
-            return Revealed::Taken;
-        }
-        let tried = if crate::reveals_alone(shared, machine) == Some(true) {
-            crate::submit(shared, machine, first, &[], false, Some(c))
-        } else {
-            if node.is_none() {
-                node = gossip.fetch_fresh(machine, id).and_then(|(bytes, _)| node_of_frame(&bytes));
-            }
-            match &node {
-                Some(node) => crate::bring(shared, machine, first, &[], false, node, Some(c)),
-                None => Err("no peer has its node yet".to_string()),
-            }
-        };
-        match tried {
-            Ok(_) => {
-                say(&format!("gossip: machine {machine}: reveal {id} from a peer taken"));
-                return Revealed::Taken;
-            }
-            // Its commitment or machine not read here yet, or no node yet: tried again. A node proven from where
-            // the run no longer stands is fetched again, for its poster may have proven it again. Anything else is
-            // final.
-            Err(why) if why.contains("prove it again") => node = None,
-            Err(why) if why.contains("commitment") || why.contains("no peer") || why.contains("no such machine") || why.contains("does not follow") => {}
-            Err(why) => {
-                say(&format!("gossip: machine {machine}: reveal {id} from a peer refused: {why}"));
-                return Revealed::Refused(why);
-            }
-        }
-        std::thread::sleep(Duration::from_secs(2));
-    }
-    Revealed::NotYet
-}
-
-/// The node of a kept proof's file: its `node` field, in hex.
-fn node_of_frame(bytes: &[u8]) -> Option<Vec<u8>> {
-    let frame: Value = serde_json::from_slice(bytes).ok()?;
-    crate::unhex(frame["node"].as_str()?).ok()
-}
-
-/// A message's id on the network: the hash of all its bytes. It is not the message's inbox commitment, which
-/// leaves a witnessed transfer's signature out: two copies of one transfer, one badly signed, are two messages
-/// here, so a copy with a forged signature sent first cannot shadow the true one. The same message from two
-/// operators is one message.
+/// A fact announcement's id on the network: the hash of its bytes. The same fact from two operators is one.
 fn message_id(data: &[u8]) -> MessageId {
     MessageId::from(keccak256::hash(data).to_vec())
 }
@@ -278,12 +106,9 @@ fn id_of(message: &gossipsub::Message) -> MessageId {
     }
 }
 
-/// Whether `id` names a message as proofs are kept: `q` and a queue index, or a commitment in hex.
+/// Whether `id` names a message as proofs are kept: `q` and a queue index.
 pub fn is_id(id: &str) -> bool {
-    match id.strip_prefix('q') {
-        Some(digits) => !digits.is_empty() && digits.len() <= 20 && digits.bytes().all(|b| b.is_ascii_digit()),
-        None => id.len() == 66 && id.starts_with("0x") && id[2..].bytes().all(|b| matches!(b, b'0'..=b'9' | b'a'..=b'f')),
-    }
+    id.strip_prefix('q').is_some_and(|digits| !digits.is_empty() && digits.len() <= 20 && digits.bytes().all(|b| b.is_ascii_digit()))
 }
 
 /// What an operator announces of a machine.
@@ -295,14 +120,12 @@ pub enum Announce {
     /// The run it settles next: from settled configuration `settled`, `count` messages whose commitments hash to
     /// `digest`.
     Run { machine: u64, settled: String, count: u64, digest: String },
-    /// It holds message `id`, more than a topic carries: ask it for the message.
-    Offered { machine: u64, id: String },
 }
 
 impl Announce {
     fn machine(&self) -> u64 {
         match self {
-            Announce::Proven { machine, .. } | Announce::Run { machine, .. } | Announce::Offered { machine, .. } => *machine,
+            Announce::Proven { machine, .. } | Announce::Run { machine, .. } => *machine,
         }
     }
 }
@@ -310,15 +133,11 @@ impl Announce {
 #[derive(Serialize, Deserialize, Debug, Clone)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Request {
-    /// The messages the peer's pool holds for a machine, and those its unsettled run carries.
-    Pool { machine: u64 },
     /// The peer's proof of message `id`.
     Proof { machine: u64, id: String },
     /// A span the peer keeps from configuration `before` to whichever of `afters` comes last in that list: the
     /// asker's run reaches each of them, in order.
     Span { machine: u64, before: String, afters: Vec<String> },
-    /// The whole message `id` the peer offered.
-    Message { machine: u64, id: String },
     /// The fact node of the fact whose word is `word`.
     Fact { word: String },
     /// The words of every fact the peer pools.
@@ -328,16 +147,6 @@ pub enum Request {
 #[derive(Serialize, Deserialize, Debug)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Response {
-    /// A machine's messages as topics carry them, in hex; and the ids of those more than a topic carries, to ask
-    /// for one by one.
-    Pool {
-        machine: u64,
-        messages: Vec<String>,
-        #[serde(default)]
-        offered: Vec<String>,
-    },
-    /// The message as a topic would carry it, in hex, or none.
-    Message { machine: u64, message: Option<String> },
     /// The proof's file in hex, or none.
     Proof { proof: Option<String> },
     /// The span's file in hex, or none.
@@ -369,10 +178,8 @@ mod behaviour {
 
 /// What the rest of the operator asks of the swarm.
 enum Command {
-    /// Listen for a machine's messages and announcements.
+    /// Listen for a machine's announcements.
     Follow(u64),
-    /// Send a message to every peer that follows its machine.
-    Publish { machine: u64, data: Vec<u8> },
     Announce(Announce),
     /// Ask peers for the proof of a message; the answer is the proof's bytes and the peer that sent them.
     Fetch { machine: u64, id: String, reply: std::sync::mpsc::Sender<Option<(Vec<u8>, PeerId)>> },
@@ -402,13 +209,10 @@ struct View {
     runs: BTreeMap<(String, u64), (String, u64, String)>,
     relayed: u64,
     refused: u64,
-    pulled: u64,
     fetched: u64,
     served: u64,
     spans: u64,
     spans_served: u64,
-    /// Messages too large for a topic, asked of the peers that offered them and taken.
-    offers_taken: u64,
 }
 
 /// The operator's handle on the swarm.
@@ -427,21 +231,6 @@ impl Gossip {
         let _ = self.commands.send(Command::Follow(machine));
     }
 
-    /// Send a message a page handed this operator to the operator's peers.
-    pub fn publish(&self, machine: u64, first: &[u8], second: &[u8], flag: u8) {
-        let _ = self.commands.send(Command::Publish { machine, data: encode(first, second, flag) });
-    }
-
-    /// Pass on a message just taken into the pool: on its topic, or, if it is more than a topic carries, as an offer
-    /// peers ask for.
-    pub fn spread(&self, machine: u64, id: &str, first: &[u8], second: &[u8], flag: u8) {
-        if first.len().max(second.len()) <= machine::MAX_BYTES {
-            self.publish(machine, first, second, flag);
-        } else {
-            self.announce(Announce::Offered { machine, id: id.to_string() });
-        }
-    }
-
     pub fn announce(&self, announce: Announce) {
         let _ = self.commands.send(Command::Announce(announce));
     }
@@ -452,12 +241,6 @@ impl Gossip {
         if !self.asked.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert((machine, id.to_string())) {
             return None;
         }
-        self.fetch_fresh(machine, id)
-    }
-
-    /// [`Gossip::fetch`], asked however often it was before: a reveal's node, which its poster may bring to a peer
-    /// after this operator first asked.
-    pub fn fetch_fresh(&self, machine: u64, id: &str) -> Option<(Vec<u8>, PeerId)> {
         self.wait_for_peers();
         let (reply, answer) = std::sync::mpsc::channel();
         self.commands.send(Command::Fetch { machine, id: id.to_string(), reply }).ok()?;
@@ -516,12 +299,12 @@ impl Gossip {
         let view = self.view.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         json!({
             "peers": view.peers.len(), "relayed": view.relayed, "refused": view.refused, "fetched": view.fetched,
-            "served": view.served, "spans": view.spans, "spans_served": view.spans_served, "offers_taken": view.offers_taken,
+            "served": view.served, "spans": view.spans, "spans_served": view.spans_served,
         })
     }
 
     /// The network as a page's status shows it: this operator's peer id and addresses, its peers, the runs they
-    /// announced, and how many messages it relayed and refused.
+    /// announced, and how many announcements it relayed and refused.
     pub fn json(&self, ours: &dyn Fn(u64) -> Option<(String, u64, String)>) -> Value {
         let view = self.view.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let runs: Vec<Value> = view
@@ -534,9 +317,8 @@ impl Gossip {
             .collect();
         json!({
             "peer": view.peer, "listening": view.listening, "peers": view.peers.iter().collect::<Vec<_>>(),
-            "runs": runs, "relayed": view.relayed, "refused": view.refused, "pulled": view.pulled,
+            "runs": runs, "relayed": view.relayed, "refused": view.refused,
             "fetched": view.fetched, "served": view.served, "spans": view.spans, "spans_served": view.spans_served,
-            "offers_taken": view.offers_taken,
         })
     }
 }
@@ -564,10 +346,6 @@ struct Topics {
 }
 
 impl Topics {
-    fn messages(&self, machine: u64) -> IdentTopic {
-        IdentTopic::new(format!("{}/{machine}/messages", self.scope))
-    }
-
     fn announce(&self, machine: u64) -> IdentTopic {
         IdentTopic::new(format!("{}/{machine}/announce", self.scope))
     }
@@ -577,15 +355,16 @@ impl Topics {
         IdentTopic::new(format!("{}/facts", self.scope))
     }
 
-    /// The machine and kind a topic of this hub names.
-    fn of(&self, topic: &TopicHash) -> Option<(u64, bool)> {
+    /// The machine an announcement topic of this hub names.
+    fn of(&self, topic: &TopicHash) -> Option<u64> {
         let rest = topic.as_str().strip_prefix(&self.scope)?.strip_prefix('/')?;
         let (machine, kind) = rest.split_once('/')?;
-        Some((machine.parse().ok()?, kind == "messages"))
+        (kind == "announce").then_some(())?;
+        machine.parse().ok()
     }
 }
 
-/// The score a topic gives its peers. Only a message that fails the checks counts against a peer: gossipsub's
+/// The score a topic gives its peers. Only an announcement that fails the checks counts against a peer: gossipsub's
 /// default penalties for delivering too few messages would punish every peer of a quiet machine.
 /// A peer earns at most 20 for messages it delivered first, and loses 20 times the square of the invalid messages
 /// it sent, forgotten by a tenth a second: three put even a peer with all its credit below the graylist (-80),
@@ -720,8 +499,6 @@ async fn swarm_loop(starter: Starter, shared: std::sync::Arc<Shared>) -> Result<
     let mut offers: HashMap<(u64, String), Vec<PeerId>> = HashMap::new();
     let mut distrusted: HashSet<PeerId> = HashSet::new();
     let mut fetching: HashMap<OutboundRequestId, Fetching> = HashMap::new();
-    // The messages asked of the peers that offered them, and not yet answered.
-    let mut asking: HashMap<OutboundRequestId, (u64, String)> = HashMap::new();
     // The facts asked of peers, and not yet answered.
     let mut asking_facts: HashMap<OutboundRequestId, String> = HashMap::new();
     let facts_topic = topics.facts();
@@ -739,18 +516,9 @@ async fn swarm_loop(starter: Starter, shared: std::sync::Arc<Shared>) -> Result<
             Some(command) = inbox.recv() => match command {
                 Command::Follow(machine) => {
                     if followed.insert(machine) {
-                        for topic in [topics.messages(machine), topics.announce(machine)] {
-                            let _ = swarm.behaviour_mut().gossipsub.subscribe(&topic);
-                            let _ = swarm.behaviour_mut().gossipsub.set_topic_params(topic, topic_score());
-                        }
-                    }
-                }
-                Command::Publish { machine, data } => {
-                    // A message no peer hears now reaches each when it joins: it asks for this operator's pool.
-                    match swarm.behaviour_mut().gossipsub.publish(topics.messages(machine), data) {
-                        Ok(_) => view(&mut |v| v.relayed += 1),
-                        Err(gossipsub::PublishError::NoPeersSubscribedToTopic | gossipsub::PublishError::Duplicate) => {}
-                        Err(error) => say(&format!("gossip: machine {machine}: a message was not sent: {error}")),
+                        let topic = topics.announce(machine);
+                        let _ = swarm.behaviour_mut().gossipsub.subscribe(&topic);
+                        let _ = swarm.behaviour_mut().gossipsub.set_topic_params(topic, topic_score());
                     }
                 }
                 Command::Announce(announce) => {
@@ -761,7 +529,7 @@ async fn swarm_loop(starter: Starter, shared: std::sync::Arc<Shared>) -> Result<
                 }
                 Command::Fetch { machine, id, reply } => {
                     // Those who announced the proof first, then any peer that follows the machine.
-                    let topic = topics.messages(machine).hash();
+                    let topic = topics.announce(machine).hash();
                     let mut peers: Vec<PeerId> = offers.get(&(machine, id.clone())).cloned().unwrap_or_default();
                     for (peer, their) in swarm.behaviour().gossipsub.all_peers() {
                         if their.contains(&&topic) && !peers.contains(peer) {
@@ -773,7 +541,7 @@ async fn swarm_loop(starter: Starter, shared: std::sync::Arc<Shared>) -> Result<
                     next_peer(&mut swarm, &mut fetching, Fetching { request: Request::Proof { machine, id }, rest: peers, reply });
                 }
                 Command::FetchSpan { machine, before, afters, reply } => {
-                    let topic = topics.messages(machine).hash();
+                    let topic = topics.announce(machine).hash();
                     let mut peers: Vec<PeerId> = swarm
                         .behaviour()
                         .gossipsub
@@ -843,10 +611,6 @@ async fn swarm_loop(starter: Starter, shared: std::sync::Arc<Shared>) -> Result<
                         if topic == facts_topic.hash() {
                             swarm.behaviour_mut().exchange.send_request(&peer_id, Request::Facts);
                         }
-                        // A peer that joins a machine's messages is asked for its pool, as it asks for this one's.
-                        if let Some((machine, true)) = topics.of(&topic) {
-                            swarm.behaviour_mut().exchange.send_request(&peer_id, Request::Pool { machine });
-                        }
                     }
                     BehaviourEvent::Gossipsub(gossipsub::Event::Message { propagation_source, message_id, message })
                         if message.topic == facts_topic.hash() =>
@@ -869,20 +633,8 @@ async fn swarm_loop(starter: Starter, shared: std::sync::Arc<Shared>) -> Result<
                     BehaviourEvent::Gossipsub(gossipsub::Event::Message { propagation_source, message_id, message }) => {
                         let tx = checked_tx.clone();
                         match topics.of(&message.topic) {
-                            Some((machine, true)) => {
-                                let shared = shared.clone();
-                                tokio::task::spawn_blocking(move || {
-                                    let verdict = check_message(&shared, machine, &message.data);
-                                    let _ = tx.send(Checked::Message { id: message_id, source: propagation_source, verdict });
-                                });
-                            }
-                            Some((machine, false)) => {
+                            Some(machine) => {
                                 let verdict = match serde_json::from_slice::<Announce>(&message.data) {
-                                    Ok(Announce::Offered { machine: of, id }) if of == machine && is_id(&id) => {
-                                        let from = message.source.unwrap_or(propagation_source);
-                                        ask_message(&mut swarm, &mut asking, &shared, from, machine, id);
-                                        MessageAcceptance::Accept
-                                    }
                                     Ok(announce) if announce.machine() == machine => {
                                         let from = message.source.unwrap_or(propagation_source);
                                         heard(&mut offers, gossip, from, announce);
@@ -908,26 +660,6 @@ async fn swarm_loop(starter: Starter, shared: std::sync::Arc<Shared>) -> Result<
                             let _ = swarm.behaviour_mut().exchange.send_response(channel, response);
                         }
                         request_response::Message::Response { request_id, response } => match response {
-                            Response::Pool { machine, messages, offered } => {
-                                let puller = shared.clone();
-                                let count = messages.len().min(MAX_POOL_ANSWER);
-                                tokio::task::spawn_blocking(move || pulled(&puller, peer, machine, messages));
-                                if count > 0 {
-                                    view(&mut |v| v.pulled += count as u64);
-                                }
-                                for id in offered.into_iter().filter(|id| is_id(id)).take(MAX_POOL_ANSWER) {
-                                    ask_message(&mut swarm, &mut asking, &shared, peer, machine, id);
-                                }
-                            }
-                            Response::Message { machine, message } => {
-                                if let Some((asked, id)) = asking.remove(&request_id)
-                                    && asked == machine
-                                    && let Some(text) = message
-                                {
-                                    let shared = shared.clone();
-                                    tokio::task::spawn_blocking(move || offered_message(&shared, peer, machine, &id, &text));
-                                }
-                            }
                             Response::Fact { node } => {
                                 if let Some(word) = asking_facts.remove(&request_id)
                                     && let Some(bytes) = node.and_then(|text| crate::unhex(&text).ok())
@@ -955,7 +687,6 @@ async fn swarm_loop(starter: Starter, shared: std::sync::Arc<Shared>) -> Result<
                         },
                     },
                     BehaviourEvent::Exchange(request_response::Event::OutboundFailure { request_id, .. }) => {
-                        asking.remove(&request_id);
                         asking_facts.remove(&request_id);
                         if let Some(fetch) = fetching.remove(&request_id) {
                             next_peer(&mut swarm, &mut fetching, fetch);
@@ -978,23 +709,6 @@ fn next_peer(swarm: &mut Swarm<Behaviour>, fetching: &mut HashMap<OutboundReques
     let peer = fetch.rest.remove(0);
     let request = swarm.behaviour_mut().exchange.send_request(&peer, fetch.request.clone());
     fetching.insert(request, fetch);
-}
-
-/// Ask `peer` for message `id` of `machine`, which it offered, unless the pool or the run holds it already or it
-/// is asked for already. The table of what is asked is bounded.
-fn ask_message(
-    swarm: &mut Swarm<Behaviour>,
-    asking: &mut HashMap<OutboundRequestId, (u64, String)>,
-    shared: &Shared,
-    peer: PeerId,
-    machine: u64,
-    id: String,
-) {
-    if asking.len() >= MAX_OFFERS || asking.values().any(|(m, i)| *m == machine && *i == id) || holds(shared, machine, &id) {
-        return;
-    }
-    let request = swarm.behaviour_mut().exchange.send_request(&peer, Request::Message { machine, id: id.clone() });
-    asking.insert(request, (machine, id));
 }
 
 /// Ask `peer` for the fact node of `word`, unless the pool holds it or it is asked for already.
@@ -1033,34 +747,6 @@ fn fact_from(shared: &Shared, peer: PeerId, word: &str, bytes: &[u8]) {
     }
 }
 
-/// Whether the pool, or the machine's run, holds message `id`.
-fn holds(shared: &Shared, machine: u64, id: &str) -> bool {
-    let state = lock(shared);
-    state.pool.iter().any(|p| p.machine == machine && p.taken.id() == id)
-        || state.replica.machines.get(machine as usize).is_some_and(|f| f.run().iter().any(|t| t.id() == id))
-}
-
-/// Take a message a peer sent when asked for one it offered, checked as at the door, and offer it in turn.
-fn offered_message(shared: &Arc<Shared>, peer: PeerId, machine: u64, id: &str, text: &str) {
-    let Some((first, second, flag)) = crate::unhex(text).ok().as_deref().and_then(decode) else {
-        say(&format!("gossip: peer {peer} answered for message {id} with bytes that are no message"));
-        return;
-    };
-    match take_carried(shared, machine, &first, &second, flag, false) {
-        Ok((taken, true)) if taken == id => {
-            crate::keep_pool(shared);
-            say(&format!("gossip: machine {machine}: message {id}, offered by peer {peer}, taken into the pool"));
-            if let Some(gossip) = &shared.gossip {
-                gossip.view.lock().unwrap_or_else(std::sync::PoisonError::into_inner).offers_taken += 1;
-                gossip.spread(machine, id, &first, &second, flag);
-            }
-        }
-        Ok((taken, _)) if taken != id => say(&format!("gossip: peer {peer} answered for message {id} with message {taken}")),
-        Ok(_) => {}
-        Err(refused) => say(&format!("gossip: machine {machine}: message {id} from peer {peer} refused: {}", refused.text())),
-    }
-}
-
 /// Take what an announcement says: a proof offered, or a run.
 fn heard(offers: &mut HashMap<(u64, String), Vec<PeerId>>, gossip: &Gossip, from: PeerId, announce: Announce) {
     match announce {
@@ -1073,7 +759,6 @@ fn heard(offers: &mut HashMap<(u64, String), Vec<PeerId>>, gossip: &Gossip, from
                 }
             }
         }
-        Announce::Offered { .. } => {}
         Announce::Run { machine, settled, count, digest } => {
             let mut view = gossip.view.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
             if view.runs.len() < 4096 || view.runs.contains_key(&(from.to_string(), machine)) {
@@ -1083,71 +768,9 @@ fn heard(offers: &mut HashMap<(u64, String), Vec<PeerId>>, gossip: &Gossip, from
     }
 }
 
-/// Check a message a peer relayed, as a page's message is checked at the door, and take it into the pool. It is
-/// relayed on if it is new here, rejected (and counted against the peer) if it fails a check that needs no state,
-/// and dropped quietly otherwise: a message already held, a full pool, a machine not read yet.
-fn check_message(shared: &Arc<Shared>, machine: u64, data: &[u8]) -> MessageAcceptance {
-    let Some((first, second, flag)) = decode(data) else { return MessageAcceptance::Reject };
-    match take_carried(shared, machine, &first, &second, flag, true) {
-        Ok((_, true)) => MessageAcceptance::Accept,
-        Ok((_, false)) => MessageAcceptance::Ignore,
-        Err(crate::Refused::Invalid(_)) => MessageAcceptance::Reject,
-        Err(crate::Refused::Not(_)) => MessageAcceptance::Ignore,
-    }
-}
-
-/// Take a peer's pool into this one's, and pass on to the other peers what was new here.
-fn pulled(shared: &Arc<Shared>, peer: PeerId, machine: u64, messages: Vec<String>) {
-    // A peer's pool can arrive before this operator has read the chain and knows its machines: it waits for the
-    // first read, or every message in it would be refused as of no machine followed here.
-    let waited = std::time::Instant::now();
-    while !crate::lock(shared).synced && waited.elapsed() < Duration::from_secs(120) {
-        std::thread::sleep(Duration::from_millis(250));
-    }
-    let (mut new, mut invalid) = (0, 0);
-    for text in messages.into_iter().take(MAX_POOL_ANSWER) {
-        let Some((first, second, flag)) = crate::unhex(&text).ok().as_deref().and_then(decode) else {
-            invalid += 1;
-            continue;
-        };
-        match take_carried(shared, machine, &first, &second, flag, false) {
-            Ok((id, true)) => {
-                new += 1;
-                if let Some(gossip) = &shared.gossip {
-                    gossip.spread(machine, &id, &first, &second, flag);
-                }
-            }
-            Ok(_) | Err(crate::Refused::Not(_)) => {}
-            Err(crate::Refused::Invalid(_)) => invalid += 1,
-        }
-    }
-    if new > 0 || invalid > 0 {
-        say(&format!("gossip: peer {peer}'s pool gave {new} new messages{}", if invalid > 0 { format!(", {invalid} refused") } else { String::new() }));
-    }
-}
-
-/// Answer a peer's request: the pool of a machine, or a proof this operator keeps.
+/// Answer a peer's request: a proof, a span or a fact this operator keeps.
 fn answer(shared: &Shared, request: Request) -> Response {
     match request {
-        Request::Pool { machine } => {
-            let state = lock(shared);
-            let frame = |t: &replica::Taken| crate::hex(&encode(&t.first, &t.second, flag_of(t)));
-            // What waits in the pool, and what a run carries that no settlement has consumed yet: on the far side
-            // of a partition, the second is all another operator has of the messages handed to this one.
-            let carried = state.replica.machines.get(machine as usize).map(|f| f.carried_unsettled()).unwrap_or_default();
-            let messages = state
-                .pool
-                .iter()
-                .filter(|p| p.machine == machine)
-                .map(|p| &p.taken)
-                .chain(carried)
-                .collect::<Vec<_>>();
-            // A message more than a topic carries is named, to be asked for by itself.
-            let fits = |t: &&replica::Taken| t.first.len().max(t.second.len()) <= machine::MAX_BYTES;
-            let offered = messages.iter().filter(|t| !fits(t)).take(MAX_POOL_ANSWER).map(|t| t.id()).collect();
-            let messages = messages.into_iter().filter(fits).take(MAX_POOL_ANSWER).map(frame).collect();
-            Response::Pool { machine, messages, offered }
-        }
         Request::Span { machine, before, afters } => {
             let word = |text: &String| crate::unhex(text).ok().and_then(|b| <[u8; 32]>::try_from(b).ok());
             let Some(before) = word(&before) else { return Response::Span { span: None } };
@@ -1176,19 +799,6 @@ fn answer(shared: &Shared, request: Request) -> Response {
             Response::Fact { node }
         }
         Request::Facts => Response::Facts { words: crate::facts::words(shared).iter().map(|w| crate::hex(w)).collect() },
-        Request::Message { machine, id } => {
-            let state = lock(shared);
-            let carried = state.replica.machines.get(machine as usize).map(|f| f.carried_unsettled()).unwrap_or_default();
-            let message = state
-                .pool
-                .iter()
-                .filter(|p| p.machine == machine)
-                .map(|p| &p.taken)
-                .chain(carried)
-                .find(|t| t.id() == id)
-                .map(|t| crate::hex(&encode(&t.first, &t.second, flag_of(t))));
-            Response::Message { machine, message }
-        }
     }
 }
 
@@ -1197,38 +807,20 @@ mod tests {
     use super::*;
 
     #[test]
-    fn messages_are_framed_and_unframed() {
-        let framed = encode(b"first", b"second", WITNESSED);
-        assert_eq!(decode(&framed), Some((b"first".to_vec(), b"second".to_vec(), WITNESSED)));
-        assert_eq!(decode(&encode(b"", b"", WHOLE)), Some((vec![], vec![], WHOLE)));
-        // A reveal carries the commitment it opens and the entry it claims, 64 bytes, and nothing else.
-        let named = aseity::reveal_stream(&[7; 32], 5);
-        assert_eq!(decode(&encode(b"tape", &named, REVEAL)), Some((b"tape".to_vec(), named, REVEAL)));
-        assert_eq!(decode(&encode(b"tape", &[7; 32], REVEAL)), None);
-        assert_eq!(decode(&encode(b"tape", &[7; 64], REVEAL)), None, "an entry's number is below 2^32");
-        assert_eq!(decode(&[3, 0, 0, 0, 0]), None);
-        // A flag that is neither, a length past the end, a stream too long: no message.
-        assert_eq!(decode(&[2, 0, 0, 0, 0]), None);
-        assert_eq!(decode(&[0, 0, 0, 0, 9, 1]), None);
-        assert_eq!(decode(&[0, 0xff, 0xff, 0xff, 0xff]), None);
-        assert_eq!(decode(&[]), None);
-        let long = vec![0u8; machine::MAX_BYTES + 1];
-        assert_eq!(decode(&encode(&long, b"", WHOLE)), None);
-        // One transfer signed two ways is two messages on the network.
-        assert_ne!(message_id(&encode(b"t", b"sig-a", WITNESSED)), message_id(&encode(b"t", b"sig-b", WITNESSED)));
+    fn announcements_are_told_apart_by_sender() {
         // One announcement from two operators is two.
         let (a, b) = (PeerId::random(), PeerId::random());
         assert_ne!(announcement_id(Some(&a), b"run"), announcement_id(Some(&b), b"run"));
         assert_eq!(announcement_id(Some(&a), b"run"), announcement_id(Some(&a), b"run"));
     }
 
-    /// A peer that relays messages no operator could take falls below the graylist after three, by the scores this
+    /// A peer that relays announcements that are none falls below the graylist after three, by the scores this
     /// operator gives its topics: two real swarms on 127.0.0.1.
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn a_peer_that_relays_invalid_messages_is_graylisted() {
         let mut a = build(identity::Keypair::generate_ed25519(), false).unwrap();
         let mut b = build(identity::Keypair::generate_ed25519(), false).unwrap();
-        let topic = IdentTopic::new("pcs/test/0/messages");
+        let topic = IdentTopic::new("pcs/test/0/announce");
         for swarm in [&mut a, &mut b] {
             swarm.behaviour_mut().gossipsub.subscribe(&topic).unwrap();
             swarm.behaviour_mut().gossipsub.set_topic_params(topic.clone(), topic_score()).unwrap();
@@ -1249,14 +841,14 @@ mod tests {
             assert!(tokio::time::Instant::now() < deadline, "only {rejected} messages arrived");
             tokio::select! {
                 _ = tick.tick() => {
-                    // A flag byte that is neither whole nor witnessed: no message.
+                    // Bytes that are no announcement.
                     if b.behaviour_mut().gossipsub.publish(topic.clone(), vec![2, sent, 0, 0, 0]).is_ok() {
                         sent += 1;
                     }
                 }
                 event = a.select_next_some() => {
                     if let SwarmEvent::Behaviour(BehaviourEvent::Gossipsub(gossipsub::Event::Message { propagation_source, message_id, message })) = event {
-                        assert!(decode(&message.data).is_none());
+                        assert!(serde_json::from_slice::<Announce>(&message.data).is_err());
                         a.behaviour_mut().gossipsub.report_message_validation_result(&message_id, &propagation_source, MessageAcceptance::Reject);
                         rejected += 1;
                         scores.push(a.behaviour().gossipsub.peer_score(&spammer).unwrap_or(0.0));
@@ -1274,8 +866,7 @@ mod tests {
     #[test]
     fn ids_are_strict() {
         assert!(is_id("q0") && is_id("q12345"));
-        assert!(is_id(&format!("0x{}", "ab".repeat(32))));
-        for bad in ["q", "q-1", "q1/../x", "0x", "../q1", &format!("0x{}", "AB".repeat(32)), &format!("0x{}", "ab".repeat(33))] {
+        for bad in ["q", "q-1", "q1/../x", "0x", "../q1", &format!("0x{}", "ab".repeat(32))] {
             assert!(!is_id(bad), "{bad}");
         }
     }

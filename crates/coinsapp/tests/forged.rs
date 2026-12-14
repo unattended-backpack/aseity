@@ -4,7 +4,7 @@
 mod common;
 
 use aseity::posted::Entry as Posted;
-use aseity::{Entry, Hints, address, exit_leaf, flat, gpow, number};
+use aseity::{Hints, address, exit_leaf, flat, number};
 use coins::{Ledger, RULES, SPENT, Transfer, ZERO, mint, mint_id};
 use coinsapp::witness::{self, Message};
 use common::*;
@@ -18,7 +18,7 @@ fn skipped(ledger: &Ledger, messages: &[Message]) -> Ledger {
     for message in messages {
         match message {
             Message::Vault(posting) => {
-                out.take(posting).unwrap();
+                out.take(posting);
             }
             Message::Marker { batch, e_m, time, verdict } => out.take_marker(batch, e_m, *time, *verdict, &mut Hints::default()),
             Message::Entry(entry) => {
@@ -156,7 +156,7 @@ fn the_prover_has_no_say() {
 }
 
 /// What a message is (`cs_what`) is not the prover's to say: a deposit's, a marker's and an entry's leaves, each told
-/// it is either of the other two, are refused. A reveal's own bindings are `tests/standard.rs`'s.
+/// it is either of the other two, are refused.
 #[test]
 fn what_a_message_is_is_bound() {
     let (a, b) = (key(&ALICE), key(&BOB));
@@ -172,7 +172,7 @@ fn what_a_message_is_is_bound() {
     let mut kinds = Kinds::new();
     let mut tried = 0;
     for ((what, _, _), leaf) in runs.iter().zip(&leaves) {
-        for said in [0u64, 2, 3] {
+        for said in [0u64, 1, 2] {
             if entries(&leaf.streams, "cs_what")[0][0] == E::new(said, 0) {
                 continue;
             }
@@ -192,20 +192,6 @@ fn what_a_message_is_is_bound() {
     }
     assert_eq!(tried, 6);
     println!("what a message is, said otherwise: {kinds:?}");
-}
-
-/// A witnessed message through the vault is no coins machine's: the leaf refuses it, as the reference does.
-#[test]
-fn a_witnessed_message_is_refused_by_the_leaf() {
-    let a = key(&ALICE);
-    let start = Ledger::default();
-    let bytes = mint(&a, &salt(1));
-    let (whole_leaf, _) = honest(&start, &[whole(&bytes, b"")]);
-    let mut claimed = start.clone();
-    claimed.standard.take(&Entry::Witnessed, &flat(&bytes), &ZERO, &mut Hints::default());
-    let told = replaced(&whole_leaf.streams, "as_entry", vec![vec![gpow(Entry::Witnessed.number())]]);
-    let said = refused("a witnessed message", &mut Kinds::new(), &domain(), claim(&whole_leaf, &claimed), &padded(&told));
-    assert!(said.contains("cs_message"), "refused by the leaf's own assertion: {said}");
 }
 
 /// A spent id is not the prover's to revive: a deposit whose id was spent cannot be proven as making its coin again,

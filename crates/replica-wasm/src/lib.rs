@@ -32,32 +32,14 @@ impl Replica {
         Ok(Replica(replica::Replica::new(replica::Settings::of_apps(chain_id as u64, hub, &apps).map_err(fail)?)))
     }
 
-    /// The hub's event topics, as a JSON array of seven: `Created`, `Posted`, `Settled`, `Staged`, `Skipped`, `Pinned`, `Stated`.
+    /// The hub's event topics, as a JSON array of nine: `Created`, `Posted`, `Settled`, `Skipped`, `Pinned`,
+    /// `Stated`, `Marker`, `Messages`, `Verdict`.
     pub fn topics(&self) -> String {
         serde_json::to_string(&self.0.topics().map(|topic| replica::hex(&topic))).unwrap()
     }
 
-    /// Whether a transaction (as `eth_getTransactionByHash` gives it, in JSON) is itself a call of `Hub.stage` to
-    /// this hub: if not, the calls its `Staged` logs are of are inside it, and only a trace shows them.
-    #[wasm_bindgen(js_name = stagesDirectly)]
-    pub fn stages_directly(&self, transaction: &str) -> Result<bool, JsError> {
-        let transaction: serde_json::Value = serde_json::from_str(transaction).map_err(fail)?;
-        Ok(replica::run::stages_directly(&self.0.settings.hub, &transaction))
-    }
-
-    /// The `Hub.stage` calls to this hub in a transaction, as a JSON array of hex: its own input, or what a trace
-    /// of it (`debug_traceTransaction` with the call tracer, in JSON) shows. A `Staged` log is taken with these
-    /// beside it, as its `stageCalls`.
-    #[wasm_bindgen(js_name = stageCalls)]
-    pub fn stage_calls(&self, transaction: &str, trace: Option<String>) -> Result<String, JsError> {
-        let transaction: serde_json::Value = serde_json::from_str(transaction).map_err(fail)?;
-        let trace: Option<serde_json::Value> = trace.map(|t| serde_json::from_str(&t)).transpose().map_err(fail)?;
-        let calls = replica::run::stage_calls(&self.0.settings.hub, &transaction, trace.as_ref());
-        Ok(serde_json::to_string(&calls.iter().map(|c| replica::hex(c)).collect::<Vec<_>>()).unwrap())
-    }
-
-    /// Take logs: the JSON text of the array `eth_getLogs` returns, each `Staged` log with its `stageCalls`
-    /// ([`Replica::stage_calls`]). They must come in the chain's order, each once. Returns how many were taken.
+    /// Take logs: the JSON text of the array `eth_getLogs` returns, each `Marker` log with its `batchEntries`. They
+    /// must come in the chain's order, each once. Returns how many were taken.
     #[wasm_bindgen(js_name = takeLogs)]
     pub fn take_logs(&mut self, logs: &str) -> Result<u32, JsError> {
         let logs: Vec<serde_json::Value> = serde_json::from_str(logs).map_err(fail)?;
@@ -194,17 +176,8 @@ pub fn transfer_outputs(domain: &str, owner: &[u8], payload: &[u8]) -> Result<St
     Ok(serde_json::to_string(&ids).unwrap())
 }
 
-/// The commitment (hex) a coins machine's private message is posted under, for the reveal `first` (a deposit's first
-/// stream, [`mint_message`]): posted through the vault as a message's second stream, its first empty, with the wei
-/// the deposit holds. Nothing is hidden by it: anyone holding the reveal computes the same.
-#[wasm_bindgen(js_name = hollowCommitment)]
-pub fn hollow_commitment(first: &[u8]) -> String {
-    replica::hex(&coins::hollow_commitment(first))
-}
-
 /// The standard's private commitment (hex) of a payload under a blind, each 32 bytes of hex: `H(payload | blind |
-/// "pcs/priv")`. A Brainfuck machine's payload is `h(program_root, input_root)`, which `hubsettle private-commit`
-/// prints with the blind.
+/// "pcs/priv")`. A shielded transaction's payload is `flat` of its message.
 #[wasm_bindgen(js_name = privateCommitment)]
 pub fn private_commitment(payload: &str, blind: &str) -> Result<String, JsError> {
     let payload = replica::unhex_word(payload).map_err(fail)?;
@@ -239,18 +212,4 @@ pub fn from_hex(text: &str) -> Result<Vec<u8>, JsError> {
 #[wasm_bindgen]
 pub fn selftest() -> Result<String, JsError> {
     replica::selftest().map_err(fail)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_hollow_commitment_is_the_private_commitment_of_its_reveal_under_the_zero_blind() {
-        let first = mint_message(&[7; 32], &[9; 16]).unwrap();
-        let payload = replica::hex(&coins::flat(&first));
-        let zero = replica::hex(&[0; 32]);
-        assert_eq!(hollow_commitment(&first), private_commitment(&payload, &zero).unwrap());
-        assert_eq!(hollow_commitment(&first), replica::hex(&coins::hollow_commitment(&first)));
-    }
 }

@@ -105,10 +105,9 @@ fn rebuild() -> Machine {
 /// Hand a message to every operator named, as `body` gives it. Returns the operators that took it.
 fn hand_over(body: &Value) -> Vec<String> {
     let mut took = Vec::new();
-    // A spend is a posted entry for the operator's pool of entries; a reveal is a message for its pool.
-    let route = if body["entry"].is_object() { "entry" } else { "submit" };
+    // A spend and a reveal are posted entries, for the operator's pool of entries.
     for operator in operators() {
-        match ureq::post(&format!("{operator}/api/{route}")).timeout(std::time::Duration::from_secs(60)).send_json(body.clone()) {
+        match ureq::post(&format!("{operator}/api/entry")).timeout(std::time::Duration::from_secs(60)).send_json(body.clone()) {
             Ok(_) => took.push(operator),
             Err(ureq::Error::Status(_, response)) => {
                 let why: Value = response.into_json().unwrap_or(Value::Null);
@@ -297,20 +296,20 @@ fn cancel(name: &str) {
 }
 
 fn reveal(name: &str) {
-    let mut wallet = load(name);
+    let wallet = load(name);
     let machine = rebuild();
-    let reveals = wallet.reveals(&machine).unwrap_or_else(|why| fail(why));
+    let reveals = wallet.reveals(&machine, &mut rand::rng()).unwrap_or_else(|why| fail(why));
     for reveal in reveals {
         match reveal {
             Reveal::Waiting { what, why } => println!("{what}: {why}"),
-            Reveal::Ready { c, what, body, proof_bytes } => {
-                println!("{what}: its transaction and its opened proof ({} KB) handed over; the operator proves the reveal at the tip", proof_bytes / 1000);
+            Reveal::Ready { what, body, proof_bytes, .. } => {
+                println!("{what}: its reveal proven here ({} KB), an entry of the next batch", proof_bytes / 1000);
                 let took = hand_over(&body);
                 if took.is_empty() {
                     println!("{what}: no operator took the reveal");
                 } else {
+                    // Kept until a settled batch reveals it: a batch the judge rejects leaves it to reveal again.
                     println!("{what}: revealed to {}", took.join(", "));
-                    wallet.revealed(&c);
                 }
             }
         }

@@ -100,14 +100,14 @@ fn a_shielded_reserve_is_a_fact_that_names_no_note() {
             origin: aseity::address(&[0xa1; 20]),
             value: number(value),
         };
-        deposit.consume(&mut ledger, &domain).unwrap();
+        deposit.consume(&mut ledger, &domain);
     }
     // A batch the standard refuses whole: its close records the anchor Alice's spend names.
     let batch = |ledger: &mut shielded::Ledger, id: u8, time: u64, entries: &[Entry]| {
         let e_m = entries.iter().fold([0; 32], |e, x| entries_step(&e, &x.hash()));
-        Message::Marker { batch: [id; 32], e_m, time, verdict: Verdict::Accepted }.consume(ledger, &domain).unwrap();
+        Message::Marker { batch: [id; 32], e_m, time, verdict: Verdict::Accepted }.consume(ledger, &domain);
         for entry in entries {
-            Message::Entry(entry.clone()).consume(ledger, &domain).unwrap();
+            Message::Entry(entry.clone()).consume(ledger, &domain);
         }
     };
     let dud = Entry { machine: place.machine, kind: shielded::SPEND, pid: [0; 32], outputs: vec![], payload: vec![] };

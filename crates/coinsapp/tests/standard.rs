@@ -21,12 +21,12 @@ fn wei_comes_in_moves_and_leaves() {
     let salt = [1u8; 16];
     let one = mint_id(&a, &salt);
     let ether = 1_000_000_000_000_000_000u128;
-    // A deposit of one ether, the same deposit again (refunded: its id is used), a deposit's bytes staged whole
-    // (nothing: they hold no wei), and a free mint no longer.
+    // A deposit of one ether, the same deposit again (refunded: its id is used), a deposit's bytes with no wei
+    // (nothing), and a free mint no longer.
     let postings: Vec<Message> = [
         queued(&mint(&a, &salt), ether),
         queued(&mint(&a, &salt), 5),
-        Posting::whole(&mint(&a, &[2; 16]), b""),
+        queued(&mint(&a, &[2; 16]), 0),
         queued(&mint(&a, &[3; 16]), 0),
     ]
     .into_iter()
@@ -127,43 +127,30 @@ fn the_coins_ledger_passes_the_standards_harness() {
     hub::posted::conformance::check(&Harnessed { ledger, batches: 0 }, &context(), &good).unwrap();
 }
 
-/// The demonstration of a private message through the vault: a coins machine hides nothing, so its commitment is the
-/// reveal's digest under the zero blind, and the leaf checks it itself. The commitment's 9 wei wait in the escrow
-/// while other messages run, and the reveal, at the tip, claims them as its deposit. A commitment no reveal claims,
-/// whatever its 32 bytes, waits until its poster cancels it; a reveal of another message than the commitment's, or of
-/// a claimed entry, is consumed by no leaf.
+/// A commitment through the vault puts its wei in the standard's escrow, which a coins machine, having no reveal,
+/// keeps until its poster cancels it. A cancel whose number is no 32-byte word pays back only its own wei.
 #[test]
-fn a_private_message_through_the_vault_is_a_hollow_demonstration() {
+fn a_commitment_waits_until_its_poster_cancels_it() {
     let a = key(&ALICE);
     let mut ledger = Ledger::default();
-    let body = mint(&a, &[9; 16]);
-    let c = coins::hollow_commitment(&body);
-    let commitment = Posting::queued(b"", &c, address(&ALICE_L1), number(9));
-    let reveal = Posting { first: body.to_vec(), second: aseity::reveal_stream(&c, 0), entry: Entry::Reveal { c, index: 0 } };
+    let commitment = Posting::queued(b"", &[0xcc; 32], address(&ALICE_L1), number(9));
     let cancel = Posting::queued(aseity::CANCEL, &aseity::index_word(2), address(&ALICE_L1), number(0));
     // A cancel whose number is no 32-byte word, which no vault posts: its own 2 wei go back, and the escrow stays.
     let garbled = Posting::queued(aseity::CANCEL, &[1, 2, 3, 4, 5], address(&ALICE_L1), number(2));
-    let postings: Vec<Message> = [commitment, queued(&mint(&a, &[8; 16]), 3), queued(b"", 4), reveal.clone(), queued(b"", 5), cancel, garbled]
+    let postings: Vec<Message> = [commitment, queued(&mint(&a, &[8; 16]), 3), queued(b"", 4), queued(b"", 5), cancel, garbled]
         .into_iter()
         .map(Message::from)
         .collect();
     println!(
-        "a commitment, a deposit, a commitment, the first's reveal, a commitment, a cancel and a garbled cancel: {} cycles",
+        "a commitment, a deposit, two commitments, a cancel and a garbled cancel: {} cycles",
         post(&mut ledger, &postings).0
     );
-    assert_eq!(ledger.owned(&a).len(), 2, "the escrowed wei made the reveal's coin");
-    assert!(ledger.owned(&a).contains(&(mint_id(&a, &[9; 16]), number(9))));
+    assert_eq!(ledger.owned(&a).len(), 1, "the deposit made its coin");
     assert_eq!(
         ledger.standard.outbox.owed,
         vec![(address(&ALICE_L1), number(5)), (address(&ALICE_L1), number(2))],
         "the cancelled entry is paid back, and the garbled cancel's own wei"
     );
     let open: Vec<_> = ledger.standard.escrow.open().map(|(i, _, _, value)| (i, value)).collect();
-    assert_eq!(open, vec![(1, number(4))], "the second commitment waits; the third is cancelled");
-
-    let other = mint(&a, &[10; 16]);
-    let mut reference = ledger.clone();
-    assert_eq!(reference.reveal(&c, 0, &other), None, "another message claims nothing");
-    assert_eq!(reference.reveal(&c, 0, &body), None, "a claimed entry is claimed once");
-    assert_eq!(reference.reveal(&c, 1, &body), None, "entry 1 is under another commitment");
+    assert_eq!(open, vec![(0, number(9)), (1, number(4))], "the first two wait; the third is cancelled");
 }

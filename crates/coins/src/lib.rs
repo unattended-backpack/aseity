@@ -39,7 +39,7 @@
 //! - **Deposit.** A message through the vault that holds wei and whose first stream is 64 bytes: a zero cell, a key
 //!   and a salt. A coin of the wei it holds is made for the key under the deposit's id. The second stream is ignored.
 //!   Any other message through the vault that holds wei is refunded to its account, and a message through the vault
-//!   that holds none does nothing; a witnessed one is refused, and no leaf consumes it.
+//!   that holds none does nothing.
 //! - **Transfer.** An entry of a posted batch, of kind [`SPEND`], whose payload is 144 bytes ([`Transfer::payload`]):
 //!   the cell `1`, two coin ids, the recipient's key and an amount, a `uint256`. Its credential's outputs carry one
 //!   tag and the owner's key. The coins (one coin, if the ids are equal) must be unspent, the key's, and hold at
@@ -104,9 +104,8 @@ pub const TAG_SPEND: u64 = u64::from_le_bytes(*b"coins/tx");
 pub const TAG_MINT: u64 = u64::from_le_bytes(*b"coins/mi");
 /// What the id of a coin a transfer makes ends with.
 pub const TAG_OUT: u64 = u64::from_le_bytes(*b"coins/ou");
-pub use aseity::WITNESSED;
 /// A message, as every kind on the standard takes it: shared with all of them (`aseity`).
-pub use aseity::{Posting, commitment, flat, witnessed_commitment};
+pub use aseity::{Posting, flat};
 
 /// A number as a cell: sixteen bytes, little-endian.
 pub fn cell(n: u64) -> [u8; 16] {
@@ -118,11 +117,6 @@ pub fn cell(n: u64) -> [u8; 16] {
 /// A node of every tree here: the hash of its two children.
 pub fn hash(left: &Word, right: &Word) -> Word {
     aseity::h(left, right)
-}
-
-/// The inbox's accumulator after a message staged whole.
-pub fn accumulate(inbox: &Word, first: &[u8], second: &[u8]) -> Word {
-    hash(inbox, &commitment(first, second))
 }
 
 /// `keccak256(a | b | cell(tag))`, the shape of both kinds of id.
@@ -250,13 +244,6 @@ pub enum Why {
     Unpaid,
     /// The outbox has no room for its exit.
     Full,
-}
-
-/// The commitment a coins machine's private message is posted under: the standard's private commitment of its
-/// reveal's digest under the zero blind. A demonstration of the mechanism with nothing hidden: the reveal is the whole
-/// message, so the leaf checks the commitment itself and no proof of the poster's is wanted.
-pub fn hollow_commitment(first: &[u8]) -> Word {
-    aseity::private_commitment(&flat(first), &ZERO)
 }
 
 /// What a message did.
@@ -446,36 +433,15 @@ impl Ledger {
         self.coins.insert(*id, coin);
     }
 
-    /// Consume a message through the vault: `None`, and nothing done, for a witnessed one, which no leaf consumes.
-    pub fn take(&mut self, posting: &Posting) -> Option<Outcome> {
-        match posting.entry {
-            Entry::Witnessed => None,
-            Entry::Reveal { c, index } => self.reveal(&c, index, &posting.first),
-            entry => Some(self.consume(&posting.first, &posting.second, entry)),
-        }
+    /// Consume a message through the vault.
+    pub fn take(&mut self, posting: &Posting) -> Outcome {
+        self.consume(&posting.first, &posting.second, posting.entry)
     }
 
-    /// Consume the reveal `first` of the private commitment `c`: it claims the escrow's entry `index`, which must be
-    /// open under `c`, and the entry's wei is what the reveal holds. A coins machine keeps no secret in its private
-    /// run: its commitment is [`hollow_commitment`], which anyone holding the reveal checks, with no proof. `None`,
-    /// and nothing done, if `c` is not the reveal's or entry `index` is not open under it: then no leaf consumes the
-    /// reveal.
-    pub fn reveal(&mut self, c: &Word, index: u64, first: &[u8]) -> Option<Outcome> {
-        if *c != hollow_commitment(first) {
-            return None;
-        }
-        let (origin, value) = self.standard.reveal(&flat(first), c, index, &mut Hints::default())?;
-        if value == ZERO {
-            return Some(Outcome::Nothing(Why::Unpaid));
-        }
-        Some(self.deposit_or_refund(first, &origin, &value))
-    }
-
-    /// Consume a message through the vault that is neither witnessed nor a reveal: queued, staged whole, or a fact's.
+    /// Consume a message through the vault, of these streams.
     pub fn consume(&mut self, first: &[u8], second: &[u8], entry: Entry) -> Outcome {
-        assert!(!matches!(entry, Entry::Witnessed | Entry::Reveal { .. }), "no leaf consumes a witnessed message, and a reveal is `reveal`'s");
         let taken = self.standard.take(&entry, &flat(first), &flat(second), &mut Hints::default());
-        if taken.entry == 0 && (first.is_empty() || first == aseity::CANCEL) {
+        if first.is_empty() || first == aseity::CANCEL {
             return Outcome::Escrow(self.standard.wei(&flat(first), &flat(second), second, &taken, false, &mut Hints::default()));
         }
         if taken.paid {
@@ -693,10 +659,11 @@ mod tests {
         assert_eq!(deposit(&mut ledger, &a, &salt(2), 100), Outcome::Deposited { id: two });
         assert_ne!(ledger.configuration(), empty);
         assert_eq!(ledger.standard.held, number(200));
-        // A deposit whose id is used is refunded; a deposit's bytes staged whole hold nothing and make nothing.
+        // A deposit whose id is used is refunded; a deposit's bytes holding no wei make nothing.
         let root = ledger.tree.root();
         assert_eq!(deposit(&mut ledger, &a, &salt(1), 5), Outcome::Refunded { why: Why::Used, exit: 0 });
-        assert_eq!(ledger.consume(&mint(&a, &salt(3)), b"", Entry::Whole), Outcome::Nothing(Why::Unpaid));
+        let unpaid = Entry::Queued { origin: aseity::address(&ALICE_L1), value: ZERO };
+        assert_eq!(ledger.consume(&mint(&a, &salt(3)), b"", unpaid), Outcome::Nothing(Why::Unpaid));
         assert_eq!(ledger.tree.root(), root);
         assert_eq!(ledger.standard.held, number(200));
         // Both coins, 130 of their 200 to Bob.
@@ -758,14 +725,10 @@ mod tests {
     }
 
     #[test]
-    fn a_witnessed_message_is_refused() {
-        let a = public_key(&PLACE, &ALICE);
+    fn an_old_transfer_through_the_vault_is_of_no_kind() {
         let mut ledger = Ledger::default();
-        let before = ledger.configuration();
-        assert_eq!(ledger.take(&Posting::witnessed(&mint(&a, &salt(1)), b"")), None);
-        assert_eq!(ledger.configuration(), before);
-        // An old transfer's bytes through the vault are a message of no kind.
-        assert_eq!(ledger.take(&Posting::whole(&[1u8; 176], b"")), Some(Outcome::Nothing(Why::Shape)));
+        let posting = Posting::queued(&[1u8; 176], b"", aseity::address(&ALICE_L1), ZERO);
+        assert_eq!(ledger.take(&posting), Outcome::Nothing(Why::Shape));
     }
 
     /// The fix the ids are for: a transfer that spends another's change, consumed first, does nothing and leaves

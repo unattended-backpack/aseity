@@ -1,7 +1,7 @@
 //! What the step guest (`guests/machine.py`) is told: the reference machine's micro-steps as the guest's hint
 //! streams.
 //!
-//! The guest's `bf_leaf` takes nothing but hints. It pops, in this order: the number of micro-steps
+//! The guest's leaf (`app_leaf` of `guests/standard.py`) takes nothing but hints. It pops, in this order: the number of micro-steps
 //! (`bf_steps`), the sixteen cells of the configuration before (`bf_config`), then for each micro-step either
 //! the message consumed or the opcode under the instruction pointer (`bf_op`) and its siblings (`bf_path`), then
 //! for `,` the input's leaf (`bf_byte`) and its siblings, then for an opcode that reads the cell under the data
@@ -19,7 +19,7 @@ use verifier::{Digest, E};
 /// Named hint streams, as a prover takes them: each `hint_witness` of a name pops that stream's next entry.
 pub type Streams = Vec<(String, Vec<Vec<E>>)>;
 
-/// A run of micro-steps, as `bf_leaf` proves it.
+/// A run of micro-steps, as the guest's leaf proves it.
 #[derive(Clone, Debug)]
 pub struct Leaf {
     /// The configuration before the first micro-step.
@@ -167,7 +167,6 @@ pub fn leaf_cut(machine: &mut Machine, n: u64, weight: u64, per_message: bool) -
         }
     }
     let mut streams = vec![
-        ("bf_leaf".to_string(), vec![vec![E::from(crate::gpow(0))]]),
         ("bf_steps".to_string(), vec![vec![E::from(crate::gpow(steps))]]),
         ("bf_config".to_string(), vec![cells(&before.words())]),
         ("bf_what".to_string(), whats),

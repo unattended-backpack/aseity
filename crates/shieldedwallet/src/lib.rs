@@ -12,7 +12,8 @@
 //!
 //! A wallet's state ([`Wallet::state`]) is how many deposits it made (a deposit's note is found by its commitment,
 //! which no ciphertext carries, and its `rcm` is derived from the key and the deposit's number), the transactions it
-//! made that no settlement has taken in yet, and the private payments it has not revealed. Its spending key is kept
+//! made that no settlement has taken in yet, and the private payments it has not revealed, each kept as what makes its
+//! transaction again and the blind of its commitment. Its spending key is kept
 //! apart from it, by the caller. Its notes are not kept: they are found again in the run each time. A wallet restored
 //! from its key alone finds every note again, its deposits' included; it loses only its private payments not yet
 //! revealed, whose wei [`Wallet::escrowed_from`] still finds for a cancel.
@@ -129,7 +130,7 @@ pub struct Machine {
     pub run: Vec<Word>,
     pub settled: usize,
     pub pool: usize,
-    /// The commitments revealed in the run, and whether a settlement took each reveal in.
+    /// The commitments a reveal in the run claimed the escrow's entry of, and whether a settlement took each in.
     pub revealed: Vec<(Word, bool)>,
 }
 
@@ -172,7 +173,6 @@ impl Machine {
             }
             let commitment = word(&entry["commitment"])?;
             run.push(commitment);
-            let transaction = &entry["transaction"];
             let marker = &entry["marker"];
             if !marker.is_null() {
                 // A posted batch's marker, then its entries, each applied or refused as the leaf decides.
@@ -194,6 +194,9 @@ impl Machine {
                     let slot = ledger.count as u32;
                     if let Some(published) = ledger.take_entry(&posted, &mut aseity::Hints::default()).applied {
                         transactions.push(Made { published, slot });
+                        if let Some(reveal) = shielded::Reveal::read(&posted.payload).filter(|_| posted.kind == shielded::REVEAL) {
+                            revealed.push((reveal.c, entry["settled"] == true));
+                        }
                     }
                     while snapshots.len() < ledger.records.len() {
                         snapshots.push((ledger.count, ledger.commitments.clone()));
@@ -202,30 +205,15 @@ impl Machine {
                 while snapshots.len() < ledger.records.len() {
                     snapshots.push((ledger.count, ledger.commitments.clone()));
                 }
-            } else if entry["source"] == "reveal" {
-                let c = word(&entry["reveals"]).map_err(|_| format!("message {at} reveals no commitment"))?;
-                let claims = entry["claims"].as_u64().ok_or_else(|| format!("message {at} names no entry"))?;
-                revealed.push((c, entry["settled"] == true));
-                let published = published_of(transaction).map_err(|e| format!("message {at}: {e}"))?;
-                let slot = ledger.count as u32;
-                ledger
-                    .open(&c, claims, &published, &mut aseity::Hints::default())
-                    .map_err(|why| format!("message {at} of the run does not apply: {why:?}"))?;
-                transactions.push(Made { published, slot });
-            } else if transaction.is_null() {
-                // A message the machine takes as it does every one not witnessed: its first stream matters only if it
-                // is 32 bytes, a deposit's inner commitment, which the state shows whole.
-                let taken = match entry["source"].as_str() {
-                    Some("queued") => {
-                        let origin: [u8; 20] = unhex(entry["origin"].as_str().unwrap_or_default())
-                            .ok()
-                            .and_then(|bytes| bytes.try_into().ok())
-                            .ok_or_else(|| format!("message {at} has no origin"))?;
-                        let value = wei(entry["value"].as_str().unwrap_or_default()).map_err(|why| format!("message {at}: {why}"))?;
-                        aseity::Entry::Queued { origin: aseity::address(&origin), value }
-                    }
-                    _ => aseity::Entry::Whole,
-                };
+            } else {
+                // A message through the vault: its first stream matters only if it is 32 bytes, a deposit's inner
+                // commitment, which the state shows whole.
+                let origin: [u8; 20] = unhex(entry["origin"].as_str().unwrap_or_default())
+                    .ok()
+                    .and_then(|bytes| bytes.try_into().ok())
+                    .ok_or_else(|| format!("message {at} has no origin"))?;
+                let value = wei(entry["value"].as_str().unwrap_or_default()).map_err(|why| format!("message {at}: {why}"))?;
+                let taken = aseity::Entry::Queued { origin: aseity::address(&origin), value };
                 let inner: Option<Word> = if entry["first_len"].as_u64() == Some(shielded::DEPOSIT_BYTES as u64) {
                     Some(word(&entry["first"])?)
                 } else {
@@ -254,12 +242,10 @@ impl Machine {
                     escrow.as_ref().map(|(f, s, w)| (f, s, w.as_slice())),
                     &mut aseity::Hints::default(),
                 );
-                if let (Taken::Deposited { commitment, slot }, aseity::Entry::Queued { value, .. }) = (did, taken) {
+                if let Taken::Deposited { commitment, slot } = did {
                     let value = u128::from_be_bytes(value[16..].try_into().unwrap());
                     deposits.push((commitment, slot, value, deposit_rho(&domain, &before)));
                 }
-            } else {
-                return Err(format!("message {at} is a witnessed message, which no shielded machine takes"));
             }
             if entry["settled"] == true {
                 settled += 1;
@@ -304,29 +290,6 @@ impl Machine {
             "configuration": format!("0x{}", hex(&ledger.config())), "anchor": format!("0x{}", hex(&ledger.root())),
         })
     }
-}
-
-fn published_of(transaction: &Value) -> Result<Published, String> {
-    let pair =
-        |name: &str| -> Result<[Word; 2], String> { Ok([word(&transaction[name][0])?, word(&transaction[name][1])?]) };
-    let bytes = |k: usize| -> Result<Vec<u8>, String> {
-        let text = transaction["ciphertexts"][k].as_str().ok_or("no ciphertexts: the operator is older than this wallet")?;
-        unhex(text)
-    };
-    let length = |_| "a ciphertext of another length: the operator is of another version than this wallet".to_string();
-    Ok(Published {
-        anchor: word(&transaction["anchor"])?,
-        slot: transaction["slot"].as_u64().and_then(|s| u32::try_from(s).ok()).ok_or("a transaction names no anchor slot")?,
-        tags: pair("tags")?,
-        commitments: pair("commitments")?,
-        // The whole word the transaction published, whatever it pays: its commitment covers every byte.
-        to: word(&transaction["to"])?,
-        value: transaction["paid"].as_str().unwrap_or("0").parse().map_err(|_| "a payout is a number below 2^128")?,
-        sealed: shielded::Sealed {
-            note: bytes(0)?.try_into().map_err(length)?,
-            change: bytes(1)?.try_into().map_err(length)?,
-        },
-    })
 }
 
 // ---------------------------------------------------------------- wallets
@@ -377,8 +340,9 @@ pub struct Wallet {
     /// The `rcm` of each deposit made before deposits were numbered, drawn at random.
     pub deposits: Vec<Word>,
     pub pending: Vec<Pending>,
-    /// Payments through the vault this wallet proved and has not revealed: each `{first, proof, c, deposit, what}`,
-    /// the transaction's message, its opened proof, its commitment and the wei it brings in.
+    /// Payments through the vault this wallet made and has not revealed: each `{recipe, blind, c, deposit, what}`, what
+    /// makes its transaction again ([`Self::reveal_of`]), the blind of its commitment, the commitment, and the wei it
+    /// brings in.
     pub private: Vec<Value>,
 }
 
@@ -396,7 +360,7 @@ pub enum Standing {
     Spending,
 }
 
-/// What an operator's `/api/submit` takes, and the message's id.
+/// What an operator's `/api/entry` takes, and the message's id.
 pub struct Handover {
     pub body: Value,
     pub id: String,
@@ -422,7 +386,8 @@ pub struct Cancel {
     pub calldata: Vec<u8>,
 }
 
-/// A reveal to hand over, of the private payment under `c` (the operator proves it), or why it cannot be revealed yet.
+/// A reveal to hand over, of the private payment under `c`, proven here as an entry with its credential's proof, or
+/// why it cannot be revealed yet.
 pub enum Reveal {
     Ready { c: Word, what: String, body: Value, proof_bytes: usize },
     Waiting { what: String, why: String },
@@ -782,9 +747,10 @@ impl Wallet {
     }
 
     /// A payment of `amount` new wei to `payee` through the machine's vault: a transaction spending nothing, bringing
-    /// the wei in and making the payee's note, proven here under a fresh blind. The payment is kept, and the post of its
-    /// private commitment returned, to be sent with the wei; the payee and the note stay hidden until
-    /// [`Self::reveals`], and the wei is the vault's from the first.
+    /// the wei in and making the payee's note, under a fresh blind. The payment is kept, and the post of its private
+    /// commitment returned, to be sent with the wei; the payee and the note stay hidden until [`Self::reveals`], and the
+    /// wei is the vault's from the first. The reveal is proven once the commitment lands, for it names the escrow's
+    /// entry; it anchors to the newest batch end now, so it must be revealed within the machine's lifetime of it.
     pub fn private(
         &mut self,
         machine: &Machine,
@@ -793,30 +759,48 @@ impl Wallet {
         amount: u128,
         rng: &mut impl CryptoRng,
     ) -> Result<Post, String> {
-        let me = Recipient::of(&self.key);
         let rcm: [Word; 2] = [rng.random(), rng.random()];
+        let rho: [Word; 2] = [rng.random(), rng.random()];
         // A reveal names a batch end it anchors to, as a spend does: the newest.
         let anchor = machine.ledger.anchor().ok_or("no batch has ended on the machine yet: a reveal anchors to a batch end")?;
-        let mut tx = Transaction::new(
-            machine.place,
-            anchor,
-            [Spend::dummy(self.key, rng.random()), Spend::dummy(self.key, rng.random())],
-            [Output { owner: payee.owner, value: amount, rcm: rcm[0] }, Output { owner: me.owner, value: 0, rcm: rcm[1] }],
-            &[0; 20],
-            0,
-            shielded::Sealed { note: seal_to(payee, amount, &rcm[0], rng), change: [0; shielded::CHANGE_CIPHERTEXT] },
-        );
-        tx.sealed.change = seal_change(&self.key, 0, &rcm[1], &tx.outputs[1].commitment());
-        tx.deposit = amount;
+        let note = seal_to(payee, amount, &rcm[0], rng);
+        let recipe = json!({
+            "anchor": hex(&anchor.0), "slot": anchor.1, "expiry": anchor.2, "rho": [hex(&rho[0]), hex(&rho[1])],
+            "payee": hex(&payee.owner), "rcm": [hex(&rcm[0]), hex(&rcm[1])], "note": hex(&note), "amount": amount.to_string(),
+        });
         let blind: Word = rng.random();
-        let proof = shieldedapp::prove_opened(&tx, &blind, rng)
-            .map_err(|why| format!("the transaction is not valid: {why:?}"))?;
-        let (c, _) = proof.opens;
+        let tx = self.reveal_of(machine, &recipe)?;
+        tx.check_opened().map_err(|why| format!("the transaction is not valid: {why:?}"))?;
+        let c = tx.published().private_commitment(&blind);
         self.private.push(json!({
-            "first": hex(&proof.message()), "proof": hex(&proof.proof.proof), "c": hex(&c), "deposit": amount.to_string(),
+            "recipe": recipe, "blind": hex(&blind), "c": hex(&c), "deposit": amount.to_string(),
             "what": format!("private payment of {amount} to {named}"),
         }));
         Ok(Post { calldata: post_calldata(None, Some(&c)), value: amount, names: c })
+    }
+
+    /// The transaction of a private payment, from what [`Self::private`] kept: the same bytes each time, so its
+    /// message's digest, and the commitment, are the same.
+    fn reveal_of(&self, machine: &Machine, recipe: &Value) -> Result<Transaction, String> {
+        let me = Recipient::of(&self.key);
+        let amount: u128 = recipe["amount"].as_str().unwrap_or("0").parse().map_err(|_| "an amount is wei")?;
+        let anchor = (word(&recipe["anchor"])?, recipe["slot"].as_u64().unwrap_or(0) as u32, recipe["expiry"].as_u64().unwrap_or(0));
+        let rcm = [word(&recipe["rcm"][0])?, word(&recipe["rcm"][1])?];
+        let note: shielded::Ciphertext = unhex(recipe["note"].as_str().unwrap_or_default())?
+            .try_into()
+            .map_err(|_| "a note's ciphertext is of its length")?;
+        let mut tx = Transaction::new(
+            machine.place,
+            anchor,
+            [Spend::dummy(self.key, word(&recipe["rho"][0])?), Spend::dummy(self.key, word(&recipe["rho"][1])?)],
+            [Output { owner: word(&recipe["payee"])?, value: amount, rcm: rcm[0] }, Output { owner: me.owner, value: 0, rcm: rcm[1] }],
+            &[0; 20],
+            0,
+            shielded::Sealed { note, change: [0; shielded::CHANGE_CIPHERTEXT] },
+        );
+        tx.sealed.change = seal_change(&self.key, 0, &rcm[1], &tx.outputs[1].commitment());
+        tx.deposit = amount;
+        Ok(tx)
     }
 
     /// The cancels of each of the wallet's private payments the escrow holds, by its entry's index: posted from the
@@ -853,13 +837,12 @@ impl Wallet {
         out
     }
 
-    /// The reveals of the wallet's private payments whose commitment the escrow holds: for each, the body that hands
-    /// the operators the transaction, its opened proof and the escrow's entry it claims. The operator proves the leaf
-    /// at the run's tip and lifts it beside the proof (a browser cannot: the two peak near 6 GB, past WebAssembly's
-    /// 4); it learns nothing a payment's proof does not tell it. A reveal names the first open entry under its
-    /// commitment that holds the wei the payment brings in, so another account's commitment of the same `c` with other
-    /// wei is passed over. The payment stays in the wallet until a settled message reveals it ([`Self::reckon`]).
-    pub fn reveals(&self, machine: &Machine) -> Result<Vec<Reveal>, String> {
+    /// The reveals of the wallet's private payments whose commitment the escrow holds: for each, proven here, the entry
+    /// that reveals the payment and claims the escrow's entry, with its credential's proof, the body an operator's
+    /// `/api/entry` takes. A reveal names the first open entry under its commitment that holds the wei the payment
+    /// brings in, so another account's commitment of the same `c` with other wei is passed over. The payment stays in
+    /// the wallet until a settled batch reveals it ([`Self::reckon`]).
+    pub fn reveals(&self, machine: &Machine, rng: &mut impl CryptoRng) -> Result<Vec<Reveal>, String> {
         let mut out = Vec::new();
         for item in &self.private {
             let c = word(&item["c"])?;
@@ -880,13 +863,26 @@ impl Wallet {
                 out.push(Reveal::Waiting { what, why });
                 continue;
             };
-            let (first, proof) = (item["first"].as_str().unwrap_or_default(), item["proof"].as_str().unwrap_or_default());
-            let proof_bytes = proof.len() / 2;
+            let tx = self.reveal_of(machine, &item["recipe"])?;
+            if tx.expiry < machine.ledger.standard.end {
+                let why = "the batch end it anchors to is past its lifetime: no batch takes the reveal now; cancel it";
+                out.push(Reveal::Waiting { what, why: why.to_string() });
+                continue;
+            }
+            let blind = word(&item["blind"])?;
+            let proof = shieldedapp::prove_reveal(&tx, &blind, index, rng).map_err(|why| format!("the reveal is not valid: {why:?}"))?;
+            if proof.reveal.c != c {
+                return Err(format!("{what}: the transaction made again is not the one committed to"));
+            }
+            let entry = proof.entry();
             let body = json!({
-                "machine": machine.index, "first": first, "second": proof, "witnessed": false,
-                "reveal": hex(&c), "entry": index,
+                "entry": {
+                    "machine": entry.machine, "kind": entry.kind, "pid": format!("0x{}", hex(&entry.pid)),
+                    "outputs": format!("0x{}", hex(&entry.outputs)), "payload": format!("0x{}", hex(&entry.payload)),
+                },
+                "proof": format!("0x{}", hex(&proof.proof.proof)),
             });
-            out.push(Reveal::Ready { c, what, body, proof_bytes });
+            out.push(Reveal::Ready { c, what, body, proof_bytes: proof.proof.proof.len() });
         }
         Ok(out)
     }

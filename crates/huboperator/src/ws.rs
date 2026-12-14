@@ -336,13 +336,10 @@ fn posted_in(state: &State, tx: &str) -> Vec<(u64, String)> {
     found
 }
 
-/// Whether the hub is settled past a message, or it is in no run and no pool.
+/// Whether the hub is settled past a message, or it is in no run.
 fn settled_past(state: &State, machine: u64, id: &str) -> bool {
     let Some(followed) = state.replica.machines.get(machine as usize) else { return true };
     let Some(position) = followed.position else { return true };
-    if state.pool.iter().any(|p| p.machine == machine && p.taken.id() == id) {
-        return false;
-    }
     followed.records.iter().find(|m| m.taken.id() == id).is_none_or(|m| position >= m.end)
 }
 
@@ -360,14 +357,13 @@ fn status(shared: &Shared) -> String {
         }));
         let Some(position) = followed.position else { continue };
         let spans: Vec<(String, Option<u64>, u64, u64)> =
-            followed.records.iter().map(|m| (m.taken.id(), m.taken.source.queued(), m.start, m.end)).collect();
+            followed.records.iter().map(|m| (m.taken.id(), Some(m.taken.index), m.start, m.end)).collect();
         for (id, index, start, end) in spans.into_iter().filter(|span| span.3 > position) {
             messages.push(json!({
                 "machine": followed.index, "id": id, "queued": index, "status": status_of(&state, followed.index, start, end),
             }));
         }
     }
-    messages.extend(state.pool.iter().map(pending_json));
     let request = state.landing.as_ref().map(|landing| {
         json!({
             "stage": landing.stage.name(), "id": landing.id, "error": landing.error, "note": landing.note,
@@ -426,37 +422,22 @@ fn client(shared: &Arc<Shared>, stream: TcpStream) {
                             _ => out.push(error("proof", "a message is named by its machine and its id")),
                         }
                     }
+                    // A Brainfuck program and its input, whole (`first` and `second`, in hex): made an entry under a
+                    // credential of this operator's and taken into the pool of entries (`entries::brainfuck`).
                     Some("submit") => {
                         let stream = |name: &str| body[name].as_str().map(unhex).transpose().ok().flatten();
                         let asked = (body["machine"].as_u64(), stream("first"), stream("second").or(Some(Vec::new())));
                         match asked {
                             _ if submitted >= MAX_WAITING => out.push(error("submit", "this page has handed over enough messages")),
-                            (Some(machine), Some(first), Some(second)) => {
-                                let witnessed = body["witnessed"].as_bool().unwrap_or(false);
-                                // A node with it: the message brought proven by its poster (`bring`).
-                                let node = body["node"].as_str().map(unhex);
-                                // With `reveal` (hex) and `entry`, the message reveals the commitment it opens and
-                                // names the escrow's entry it claims.
-                                let reveal = body["reveal"].as_str().and_then(|t| replica::unhex_word(t).ok()).zip(body["entry"].as_u64());
-                                let taken = match node {
-                                    _ if reveal.is_none() && !body["reveal"].is_null() => {
-                                        Err("a reveal names its commitment, 32 bytes in hex, and its entry, a number".to_string())
-                                    }
-                                    Some(Ok(node)) => crate::bring(shared, machine, &first, &second, witnessed, &node, reveal),
-                                    Some(Err(_)) => Err("a node is its bytes, in hex".to_string()),
-                                    None => submit(shared, machine, &first, &second, witnessed, reveal),
-                                };
-                                match taken {
-                                    Ok(id) => {
-                                        submitted += 1;
-                                        out.push(Frame::Text(json!({ "type": "submitted", "machine": machine, "id": id }).to_string()));
-                                        if wanted.len() < MAX_WAITING {
-                                            wanted.push((machine, id));
-                                        }
-                                    }
-                                    Err(message) => out.push(error("submit", &message)),
+                            (Some(machine), Some(first), Some(second)) => match crate::entries::brainfuck(shared, machine, &first, &second) {
+                                Ok((word, timely)) => {
+                                    submitted += 1;
+                                    out.push(Frame::Text(
+                                        json!({ "type": "entry", "machine": machine, "word": hex(&word), "timely": timely }).to_string(),
+                                    ));
                                 }
-                            }
+                                Err(message) => out.push(error("submit", &message)),
+                            },
                             _ => out.push(error("submit", "a message is its machine and its streams, in hex")),
                         }
                     }

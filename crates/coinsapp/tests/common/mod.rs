@@ -84,9 +84,9 @@ pub fn deposit(owner: &Key, n: u8, value: u128) -> Message {
     paid(&coins::mint(owner, &salt(n)), b"", value)
 }
 
-/// A message staged whole through the vault.
-pub fn whole(first: &[u8], second: &[u8]) -> Message {
-    Message::Vault(Posting::whole(first, second))
+/// A message through the vault that holds no wei.
+pub fn unpaid(first: &[u8], second: &[u8]) -> Message {
+    Message::Vault(Posting::queued(first, second, address(&ALICE_L1), ZERO))
 }
 
 /// The entry of `transfer` by the holder of `secret`, under the nonce `[x; 32]`.

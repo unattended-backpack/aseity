@@ -1,7 +1,8 @@
 # The shielded coins app (`crates/shielded` is its spec), on the machine standard (crates/aseity). This file is the
 # transaction and what it shares with the leaf; `shielded_leaf.py` is the leaf, compiled after it into the app under
-# the hub's claim wrapper, and `shielded_spend.py` the spend's credential, compiled after it alone under the hub's
-# credential wrapper. `reserve.py` is a fact program about the machine, compiled after the app's source.
+# the hub's wrapper, and `shielded_spend.py` and `shielded_reveal.py` the credentials of a spend and of a reveal, each
+# compiled after it alone under the hub's credential wrapper. `reserve.py` is a fact program about the machine,
+# compiled after the app's source.
 #
 # A TRANSACTION (`sh_transaction`) is proven in zero knowledge by its maker, who alone holds its secrets: the spending
 # keys, the notes, their slots and paths. It shows that each spent note is under the anchor it names (or has value
@@ -14,15 +15,15 @@
 #
 # - A spend's credential (`shielded_spend.py`) outputs the message's hash, the place, the expiry and the two tags:
 #   the hub checks the place at append, so a tag of another machine never reaches this one.
-# - PROOF MODE (`app_proof`) is the opened transaction, which reveals a private commitment through the vault: it
-#   derives the domain from the place it is told and asserts it is the machine's, claims the domain, the message's
-#   digest, the commitment and the wei it brings in, and asserts its second input is worth nothing (decision 15).
+# - A reveal's credential (`shielded_reveal.py`) is a spend's that brings in the wei of a private commitment through
+#   the vault: its payload is the message, then the commitment it opens, the escrow's entry it claims and the wei,
+#   and it asserts its second input is worth nothing (decision 15).
 #
 # A transaction branches on nothing: every check is an assertion or a product that vanishes, every loop has a fixed
 # count. A spend of a dummy climbs the tree like any other and is excused from matching the anchor by the product
 # value * (root climbed + anchor), which only a value of zero lets vanish.
 #
-# LEAF MODE (`app_leaf`, `shielded_leaf.py`) is anyone's to prove: it consumes one message of the machine's inbox.
+# The leaf (`app_leaf`, `shielded_leaf.py`) is anyone's to prove: it consumes one message of the machine's inbox.
 #
 # A count is a cell holding a number below 2^32, little-endian. A value is a cell as the standard hands it over: the
 # low sixteen bytes of a uint256 word, big-endian, so its bit i is the cell's bit 8 * (15 - i // 8) + i % 8.
@@ -31,16 +32,14 @@ SH_DEPTH = 32
 # The bits a count's sums are carried in, and a value's: three values below 2^128 sum below 2^130.
 SH_COUNT_BITS = 36
 SH_VALUE_BITS = 130
-# The tags an address, an inner commitment, a note, a configuration, a transaction's derived rho, a deposit's rho, an
-# opened transaction's claim and a history leaf end with: "shld/key", "shld/inr", "shld/not", "shld/cfg", "shld/rho",
-# "shld/dep", "shld/opn", "shld/his".
+# The tags an address, an inner commitment, a note, a configuration, a transaction's derived rho, a deposit's rho and
+# a history leaf end with: "shld/key", "shld/inr", "shld/not", "shld/cfg", "shld/rho", "shld/dep", "shld/his".
 SH_TAG_KEY = 8747515702529517683
 SH_TAG_INNER = 8245643620031162483
 SH_TAG_NOTE = 8390045780641867891
 SH_TAG_CONFIG = 7450751688730503283
 SH_TAG_RHO = 8027791883661764723
 SH_TAG_DEPOSIT = 8098989659606771827
-SH_TAG_OPENED = 7957982790902638707
 SH_TAG_HIST = 8316292739673909363
 # A stream is hashed in chunks of SH_CHUNK cells into a Keccak state of SH_STATE cells; a posted stream takes fewer
 # than SH_CHUNKS chunks (`Codec.MAX_BYTES`).
@@ -54,6 +53,10 @@ SH_MESSAGE_BYTES = 1456
 SH_MESSAGE_CELLS = 91
 SH_MESSAGE_CHUNKS = 6
 SH_HEAD = 15
+# A reveal's payload: the message, then the commitment it opens, the escrow's entry it claims and the wei it brings
+# in, a word each (six cells).
+SH_REVEAL_BYTES = 1552
+SH_REVEAL_CELLS = 97
 # A deposit's first stream: an inner commitment.
 SH_DEPOSIT_BYTES = 32
 # The cells of the kind's configuration: the commitment root, the count, the history's root, its count.
@@ -61,8 +64,9 @@ SH_CFG = 6
 # The machine's rules (`shielded::RULES`): epochs of 2^10 seconds, a lifetime of eight epochs, anchors.
 SH_EPOCH_LOG = 10
 SH_LIFE = 8
-# A spend's kind, as the standard reads it: the low cell of the word of 1.
+# A spend's kind and a reveal's, as the standard reads them: the low cells of the words of 1 and of 2.
 SH_KIND_SPEND = 1329227995784915872903807060280344576
+SH_KIND_REVEAL = 2658455991569831745807614120560689152
 # The word of 2 as cells: a spend's credential's tag count.
 SH_TWO_HI = 2658455991569831745807614120560689152
 
@@ -276,30 +280,3 @@ def sh_transaction(pl, din, msg):
     for k in unroll(SH_MESSAGE_CELLS, SH_MESSAGE_CHUNKS * SH_CHUNK):
         msg[GEN ** k] = 0
     return xb
-
-
-# The claim of an opened transaction on the machine of (dom_0, dom_1), whose message's digest is (d0, d1), opening
-# the private commitment (c0, c1) and bringing in the wei of the value cell `v`.
-def sh_opened_claim(dom_0, dom_1, d0, d1, c0, c1, v, out):
-    keccak_cells([dom_0, dom_1, d0, d1, c0, c1, v, SH_TAG_OPENED], out[0:2])
-    return
-
-
-# Proof mode: an opened transaction, its claim into `out`. The place it is told derives the machine's domain, which
-# is the one the wrapper hands over, so its tags are of this machine.
-def app_proof(out, dom_0, dom_1):
-    pl = HeapBuf(6)
-    hint_witness(pl[0:6], "sh_place")
-    e0, e1 = as_place_domain(pl)
-    assert e0 == dom_0
-    assert e1 == dom_1
-    # The wei the reveal brings in, and the blind the commitment hides the message's digest under.
-    op = StackBuf(3)
-    hint_witness(op, "sh_open")
-    msg = HeapBuf(SH_MESSAGE_CHUNKS * SH_CHUNK)
-    xb = sh_transaction(pl, op[0], msg)
-    assert xb == 0
-    d0, d1 = sh_digest(msg, GEN ** SH_MESSAGE_CHUNKS, const(SH_MESSAGE_BYTES))
-    c0, c1 = as_commit(d0, d1, op[1], op[2])
-    sh_opened_claim(dom_0, dom_1, d0, d1, c0, c1, op[0], out)
-    return

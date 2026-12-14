@@ -31,6 +31,7 @@ pub fn credential(kind: &str, message: u64) -> Option<&'static App> {
         ("brainfuck", machine::KIND_MESSAGE) => Some(hubsettle::bf_credential()),
         ("coins", coins::SPEND) => Some(coinsapp::spend_program()),
         ("shielded", shielded::SPEND) => Some(shieldedapp::spend_program()),
+        ("shielded", shielded::REVEAL) => Some(shieldedapp::reveal_program()),
         _ => None,
     }
 }
@@ -82,6 +83,45 @@ pub fn take(shared: &Shared, entry: Entry, proof: Vec<u8>) -> Result<Word, Strin
     }
     state.entries.push(Pooled { entry, node, word });
     Ok(word)
+}
+
+/// A Brainfuck program and its input handed over whole: made an entry under a credential of this operator's own, a
+/// fresh secret and nonce, and taken into the pool. Brainfuck carries the credential and ignores it but for its
+/// expiry (plan v4, decision 19), so whoever proves it, the message is the same. The expiry is the furthest the
+/// machine's window allows, its latest batch end's epoch plus the lifetime; a machine that has ended no batch yet,
+/// or none for longer than the lifetime, has no window, and its next batch refuses the entry and opens one. Returns
+/// the message word, and whether the entry falls in the window now.
+pub fn brainfuck(shared: &Shared, machine: u64, program: &[u8], input: &[u8]) -> Result<(Word, bool), String> {
+    if program.len() > machine::MAX_BYTES || input.len() > machine::MAX_BYTES {
+        return Err("a Brainfuck program and its input are each at most 32,767 bytes".to_string());
+    }
+    let end = {
+        let state = lock(shared);
+        let followed = state.replica.machines.get(machine as usize).ok_or("no such machine")?;
+        if followed.kind() != Some("brainfuck") {
+            return Err("a message reaches this machine through its vault, or as an entry with its credential's proof".to_string());
+        }
+        followed.follow.as_ref().map_or(0, |f| f.standard().end)
+    };
+    let rules = &machine::RULES;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) >> rules.epoch_log;
+    let expiry = end + rules.life;
+    let hub: [u8; 20] = crate::unhex(&shared.settings.hub)?.try_into().map_err(|_| "the hub is no address")?;
+    let place = aseity::posted::Place { chain: shared.settings.chain_id, hub, machine };
+    let payload = machine::payload(program, input);
+    let (secret, x): (Word, Word) = (rand::random(), rand::random());
+    let outputs = machine::credential(&place, &secret, &x, expiry, &payload);
+    let entry = Entry {
+        machine,
+        kind: machine::KIND_MESSAGE,
+        pid: hubsettle::bf_credential().id(),
+        outputs: outputs.bytes(),
+        payload,
+    };
+    let streams = hubsettle::bf_credential_streams(&place, &secret, &x, expiry, &outputs.msg_hash);
+    let proof = hubsettle::prove_credential(hubsettle::bf_credential(), &keccak256::hash(&entry.outputs), streams, &mut rand::rng())
+        .map_err(|e| format!("the credential does not prove: {e}"))?;
+    Ok((take(shared, entry, proof.proof)?, expiry >= now))
 }
 
 /// An entry and its credential's proof as a page or a wallet hands them over: `{entry: {machine, kind, pid, outputs,

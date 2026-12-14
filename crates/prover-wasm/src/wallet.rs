@@ -101,7 +101,7 @@ pub fn call(name: &[u8], input: &Value) -> Result<Value, String> {
         b"reveals" => {
             let (wallet, machine) = (wallet(input)?, machine(input)?);
             let reveals: Vec<Value> = wallet
-                .reveals(&machine)?
+                .reveals(&machine, rng)?
                 .into_iter()
                 .map(|r| match r {
                     Reveal::Ready { c, what, body, proof_bytes } => {

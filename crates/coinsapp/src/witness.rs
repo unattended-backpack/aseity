@@ -7,7 +7,7 @@
 //!
 //! The wrapper pops the ledger the run starts from (`as_ledger`). The leaf pops the number of messages
 //! (`cs_messages`) and the root before (`cs_config`), then for each message what it is (`cs_what`: 0 through the
-//! vault, 1 a reveal, 2 a marker, 3 an entry).
+//! vault, 1 a marker, 2 an entry).
 //!
 //! - A marker: what the standard's `as_marker` reads.
 //! - An entry: what the standard's `as_entry_read` reads, and whether it applies (`cs_outcome`). For an entry the
@@ -15,14 +15,13 @@
 //!   (`cs_leaf`), siblings (`cs_path`) and, if it holds a coin, the coin (`cs_coin`); then for each coin it would make
 //!   whose value is not zero, its id's leaf and siblings.
 //! - Through the vault: its two streams, each as its chunk count (`cs_chunks`), its length (`cs_length`) and its
-//!   chunks (`cs_block`); its entry as the standard takes it (`as_entry`, and `as_from` for a queued one), or for a
-//!   reveal its commitment (`cs_open_c`) and what `as_reveal` reads. For a deposit-shaped message that holds wei,
-//!   its id's leaf and siblings.
+//!   chunks (`cs_block`); its account and wei as the standard takes them (`as_from`). For a deposit-shaped message
+//!   that holds wei, its id's leaf and siblings.
 //!
 //! Every exit made, a refund's or a withdrawal's, pops its siblings in the outbox (`as_path`).
 
 use aseity::posted::{Entry as Posted, Outputs, Verdict};
-use aseity::{Entry, Hints};
+use aseity::Hints;
 use coins::{CHUNK, Coin, Id, KIND_TRANSFER, KIND_WITHDRAW, Key, Ledger, MINT_BYTES, Outcome, PAYLOAD_BYTES, Posting, RULES, SPEND, SPENT, Word, ZERO, cell, flat};
 use machine::gpow;
 use verifier::E;
@@ -36,7 +35,7 @@ pub const MAX_MESSAGES: usize = 1024;
 /// A message a coins machine consumes.
 #[derive(Clone, Debug)]
 pub enum Message {
-    /// A message through the vault: queued, staged whole, a fact's, or a reveal.
+    /// A message through the vault.
     Vault(Posting),
     /// A batch's marker.
     Marker { batch: Word, e_m: Word, time: u64, verdict: Verdict },
@@ -147,29 +146,14 @@ fn deposit_or_refund(hints: &mut Hints, ledger: &mut Ledger, first: &[u8], origi
     }
 }
 
-/// The reveal of a private commitment posted through the vault: it claims the escrow's entry, whose wei it holds.
-fn revealed(hints: &mut Hints, ledger: &mut Ledger, reveal: &Posting) {
-    let Entry::Reveal { c, index } = reveal.entry else { panic!("a reveal") };
-    let first = reveal.first.as_slice();
-    hints.push("cs_what", vec![E::new(1, 0)]);
-    stream(hints, first);
-    stream(hints, &[]);
-    hints.push("cs_open_c", cells(&c));
-    let (origin, value) = ledger.standard.reveal(&flat(first), &c, index, hints).expect("the escrow holds the entry");
-    if value != ZERO {
-        deposit_or_refund(hints, ledger, first, &origin, &value);
-    }
-}
-
-/// A message through the vault that is not a reveal.
+/// A message through the vault.
 fn vault(hints: &mut Hints, ledger: &mut Ledger, posting: &Posting) {
-    assert!(posting.entry != Entry::Witnessed, "no leaf consumes a witnessed message");
     let (first, second) = (posting.first.as_slice(), posting.second.as_slice());
     hints.push("cs_what", vec![E::new(0, 0)]);
     stream(hints, first);
     stream(hints, second);
     let taken = ledger.standard.take(&posting.entry, &flat(first), &flat(second), hints);
-    if taken.entry == 0 && (first.is_empty() || first == aseity::CANCEL) {
+    if first.is_empty() || first == aseity::CANCEL {
         // A commitment, or a cancel: the standard's escrow rules on its wei.
         ledger.standard.wei(&flat(first), &flat(second), second, &taken, false, hints);
     } else if taken.paid {
@@ -179,7 +163,7 @@ fn vault(hints: &mut Hints, ledger: &mut Ledger, posting: &Posting) {
 
 /// An entry of the open batch, as the leaf's `cs_entry` computes it.
 fn entry(hints: &mut Hints, ledger: &mut Ledger, domain: &Word, entry: &Posted) {
-    hints.push("cs_what", vec![E::new(3, 0)]);
+    hints.push("cs_what", vec![E::new(2, 0)]);
     let outputs = Outputs::read(&entry.outputs);
     let key = outputs.as_ref().and_then(|o| o.key.filter(|_| o.tags.len() == 1));
     let taken = ledger.standard.refusal(entry, &RULES).is_none();
@@ -222,8 +206,7 @@ pub fn leaf(ledger: &mut Ledger, domain: &Word, postings: &[Posting]) -> Leaf {
     leaf_of(ledger, domain, &postings.iter().cloned().map(Message::from).collect::<Vec<_>>())
 }
 
-/// The machine's run over `messages`, as the leaf proves it. The machine is left after the last of them. Panics on a
-/// message no leaf consumes: a witnessed one, or a reveal the escrow does not hold.
+/// The machine's run over `messages`, as the leaf proves it. The machine is left after the last of them.
 pub fn leaf_of(ledger: &mut Ledger, domain: &Word, messages: &[Message]) -> Leaf {
     assert!(messages.len() <= MAX_MESSAGES);
     let mut hints = Hints::default();
@@ -236,15 +219,11 @@ pub fn leaf_of(ledger: &mut Ledger, domain: &Word, messages: &[Message]) -> Leaf
     for message in messages {
         match message {
             Message::Vault(posting) => {
-                if matches!(posting.entry, Entry::Reveal { .. }) {
-                    revealed(&mut hints, ledger, posting);
-                } else {
-                    vault(&mut hints, ledger, posting);
-                }
-                outcomes.push(reference.take(posting).expect("a message the machine may consume"));
+                vault(&mut hints, ledger, posting);
+                outcomes.push(reference.take(posting));
             }
             Message::Marker { batch, e_m, time, verdict } => {
-                hints.push("cs_what", vec![E::new(2, 0)]);
+                hints.push("cs_what", vec![E::new(1, 0)]);
                 ledger.take_marker(batch, e_m, *time, *verdict, &mut hints);
                 reference.take_marker(batch, e_m, *time, *verdict, &mut Hints::default());
             }

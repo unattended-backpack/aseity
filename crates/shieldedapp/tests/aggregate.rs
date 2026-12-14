@@ -52,7 +52,7 @@ fn spend_nodes(n: usize) -> Vec<NodeProof> {
             value: aseity::number(ETHER),
         };
         let slot = ledger.count as u32;
-        message.consume(&mut ledger, &PLACE.domain()).unwrap();
+        message.consume(&mut ledger, &PLACE.domain());
         held.push((key, note, slot));
     }
     let dud = aseity::posted::Entry { machine: PLACE.machine, kind: 0, pid: [0; 32], outputs: vec![], payload: vec![] };
@@ -60,7 +60,7 @@ fn spend_nodes(n: usize) -> Vec<NodeProof> {
     let marker =
         Message::Marker { batch: [1; 32], e_m, time: 2_500, verdict: aseity::posted::Verdict::Accepted };
     for message in [marker, Message::Entry(dud)] {
-        message.consume(&mut ledger, &PLACE.domain()).unwrap();
+        message.consume(&mut ledger, &PLACE.domain());
     }
     let started = Instant::now();
     let mut nodes = Vec::new();

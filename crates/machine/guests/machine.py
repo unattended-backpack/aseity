@@ -97,10 +97,6 @@ BF_STATE = 13
 # The byte values, and the tables by byte: its bits as a word, its program leaf, its input leaf.
 BF_BYTES = 256
 BF_TABLES = 3 * BF_BYTES
-# A private message's hidden state (guests/private.py): its sixteen cells, the message's first digest and its
-# residue's root, a blind, then this tag, "bf/hiddn".
-BF_TAG_HIDDEN = 7954593245725419106
-BF_HIDDEN = 23
 # On the standard (guests/standard.py): the kind cell of a message posted as an entry, kind 1, and the machine's rules,
 # epochs of 2^10 seconds and an expiry at most 8 epochs past the latest batch end. Brainfuck is repeatable.
 BF_KIND_MESSAGE = 1329227995784915872903807060280344576

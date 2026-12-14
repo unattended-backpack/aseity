@@ -1,8 +1,7 @@
 //! A shielded machine's state, rebuilt from what the chain holds and nothing else: the messages posted to it (from
-//! `Posted` logs) and the runs staged for it (from `Hub.stage` calldata). A user the operators censor needs that
-//! state to prove a leaf of their own, stage its run and settle alone. Each settlement's configuration must be the
+//! `Posted` logs), in the queue's order. A user the operators censor needs that state to prove a leaf of their own
+//! and settle alone. Each settlement's configuration must be the
 //! one the replay reaches. Reads the hub session (`cargo run --release -p hubsettle`).
-use replica::run::{Kind, decode_stage_call};
 use replica::unhex;
 use serde_json::Value;
 
@@ -28,39 +27,13 @@ fn the_shielded_state_is_rebuilt_from_the_chain_alone() {
     let mut ledger = shielded::Ledger::default();
     assert_eq!(ledger.config().to_vec(), bytes(&session["geneses"][MACHINE as usize]));
     let (mut taken, mut settlements) = (0, 0);
-    for name in ["first", "second", "third", "fourth"] {
+    for name in ["first", "second", "third"] {
         let land = read(&format!("{name}.land.json"));
         let Some(at) = land["machines"].as_array().unwrap().iter().position(|m| m.as_u64() == Some(MACHINE)) else {
             continue;
         };
         assert_eq!(ledger.config().to_vec(), bytes(&land["before"][at]));
-        for data in land["stage_data"].as_array().unwrap() {
-            let (machine, staged) = decode_stage_call(&bytes(data)).unwrap();
-            if machine != MACHINE {
-                continue;
-            }
-            for entry in &staged.entries {
-                match entry.kind {
-                    // A queued message is never a transaction's: the machine deposits the wei it brings, pays it
-                    // back, or passes it.
-                    Kind::Queued => {
-                        let (first, second, posted) = &queued[taken];
-                        ledger.take(&domain, *posted, first, second);
-                        taken += 1;
-                    }
-                    Kind::Whole => {
-                        ledger.take(&domain, aseity::Entry::Whole, &entry.first, &entry.second);
-                    }
-                    // No leaf consumes a fact entry on a shielded machine since step 6b.
-                    // A shielded payment is a posted entry since step 6b of `docs/posted-batches.md`: no run stages a
-                    // witnessed message for the machine.
-                    Kind::Witnessed => panic!("a shielded machine consumes no witnessed message"),
-                    // The session posts no private message through the vault.
-                    Kind::Reveal => panic!("the session stages no reveal"),
-                }
-            }
-        }
-        // A step that stages nothing consumes queued messages only, up to where the settlement left the queue.
+        // A step walks the queue, up to where the settlement left it.
         let reached = land["queue"][at].as_u64().unwrap() as usize;
         while taken < reached {
             let (first, second, posted) = &queued[taken];
@@ -71,6 +44,6 @@ fn the_shielded_state_is_rebuilt_from_the_chain_alone() {
         assert_eq!(ledger.inbox().to_vec(), bytes(&land["inbox"][at]));
         settlements += 1;
     }
-    assert_eq!((settlements, taken), (2, queued.len()));
+    assert_eq!((settlements, taken), (1, queued.len()));
     assert_eq!(ledger.config().to_vec(), bytes(&session["final_configurations"][MACHINE as usize]));
 }

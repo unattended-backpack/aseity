@@ -1240,6 +1240,7 @@ dependencies = [
  "keccak256",
  "libp2p",
  "machine",
+ "rand 0.9.5",
  "replica",
  "serde",
  "serde_json",

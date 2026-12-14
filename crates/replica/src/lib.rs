@@ -1,9 +1,10 @@
 //! The hub's machines, rebuilt from the chain's logs alone.
 //!
 //! The hub contract keeps a few words a machine. Everything else is in its logs: `Created` names a machine's app
-//! and where it starts, `Posted` carries each queued message's bytes in the chain's order, `Staged` where a
-//! `Hub.stage` call took a run (the bytes of the messages it carries are that call's calldata, fetched beside the
-//! log as its `stageCalls`), `Settled` which run a proof consumed and where it moved the machine. A [`Replica`] is fed those logs, in order, and runs the reference machines over them: each
+//! and where it starts, `Posted` carries each queued message's bytes in the chain's order, `Marker` each batch's
+//! place in a machine's queue (its entries are the upload's calldata, fetched beside the log), `Settled` how far a
+//! proof consumed the queue and where it moved the machine. A [`Replica`] is fed those logs, in order, and runs the
+//! reference machines over them: each
 //! machine's kind, as registered ([`kinds`]). What it holds is what anyone can check from the chain,
 //! with no operator to trust and no prover to run.
 //!
@@ -26,7 +27,7 @@ pub type Word = [u8; 32];
 /// The events of `Hub.sol`.
 pub const CREATED: &str = "Created(uint256,bytes32,address,bytes32,string)";
 pub const POSTED: &str = "Posted(uint256,uint256,bytes32,address,uint256,bytes,bytes)";
-pub const SETTLED: &str = "Settled(uint256,bytes32,bytes32,bytes32,uint256,bool)";
+pub const SETTLED: &str = "Settled(uint256,bytes32,bytes32,bytes32,uint256)";
 pub const PINNED: &str = "Pinned(uint256,bytes32)";
 pub const STATED: &str = "Stated(bytes32,bytes32,bytes32,uint256)";
 /// `Hub.Marker`: a posted batch's marker in a machine's queue (plan v4).
@@ -206,90 +207,28 @@ impl std::fmt::Debug for Settings {
     }
 }
 
-/// Where a message of a run came from: the machine's queue (by its index there), or a run that carried it
-/// whole or witnessed.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Source {
-    Queued(u64),
-    Whole,
-    Witnessed,
-    /// A private run's public stream, opening the commitment the queued message before it holds.
-    Reveal,
-}
-
-impl Source {
-    pub fn kind(self) -> run::Kind {
-        match self {
-            Source::Queued(_) => run::Kind::Queued,
-            Source::Whole => run::Kind::Whole,
-            Source::Witnessed => run::Kind::Witnessed,
-            Source::Reveal => run::Kind::Reveal,
-        }
-    }
-
-    /// Its index in the queue, for a queued message.
-    pub fn queued(self) -> Option<u64> {
-        match self {
-            Source::Queued(index) => Some(index),
-            _ => None,
-        }
-    }
-}
-
-/// A message of a machine's run, as it is consumed: where it came from, its streams (a witnessed message read
-/// from the chain has no second), what the inbox commits to of it, and where its bytes were logged.
+/// A message of a machine's run, as it is consumed: its index in the queue, its streams, what the inbox commits to
+/// of it, and where its bytes were logged.
 #[derive(Clone, Debug)]
 pub struct Taken {
-    pub source: Source,
-    /// How the inbox takes it: for a queued message, with the account that posted it and the wei it holds.
+    pub index: u64,
+    /// How the inbox takes it: with the account that posted it and the wei it holds.
     pub entry: Entry,
     pub first: Vec<u8>,
     pub second: Vec<u8>,
     pub commitment: Word,
     pub at: At,
-    /// For a message brought proven (its poster's node, which no one else could make): the configuration its proof
-    /// starts at. It applies there alone, so a run that would take it elsewhere leaves it out.
-    pub from: Option<Word>,
     /// For a posted batch's marker: the batch and the machine's entries of it.
     pub batch: Option<Batched>,
 }
 
 impl Taken {
-    /// A message carried by a run, not posted: whole, or witnessed with its signature (which the operator that
-    /// proves it holds, and no one reading the chain does).
-    pub fn carried(first: &[u8], second: &[u8], witnessed: bool) -> Self {
-        let (source, entry, commitment) = if witnessed {
-            (Source::Witnessed, Entry::Witnessed, aseity::witnessed_commitment(first))
-        } else {
-            (Source::Whole, Entry::Whole, aseity::commitment(first, second))
-        };
-        Self { source, entry, first: first.to_vec(), second: second.to_vec(), commitment, at: At::default(), from: None, batch: None }
-    }
-
-    /// A reveal: a private run's public stream `first`, opening the commitment `c` and claiming the escrow's entry
-    /// `index`. Its second stream names both ([`aseity::reveal_stream`]).
-    pub fn revealed(first: &[u8], c: &Word, index: u64) -> Self {
-        let entry = Entry::Reveal { c: *c, index };
-        let commitment = entry.commitment(&aseity::flat(first), &aseity::ZERO);
-        let second = aseity::reveal_stream(c, index);
-        Self { source: Source::Reveal, entry, first: first.to_vec(), second, commitment, at: At::default(), from: None, batch: None }
-    }
-
-    /// The same, brought proven from configuration `from`.
-    pub fn proven_from(mut self, from: Word) -> Self {
-        self.from = Some(from);
-        self
-    }
-
-    /// What names it among a machine's messages: `q<index>` for a queued one, the commitment for another.
+    /// What names it among a machine's messages: `q<index>`.
     pub fn id(&self) -> String {
-        match self.source {
-            Source::Queued(index) => format!("q{index}"),
-            _ => hex(&self.commitment),
-        }
+        format!("q{}", self.index)
     }
 
-    /// The posting a prover consumes, if it holds all of it.
+    /// The posting a prover consumes.
     pub fn posting(&self) -> aseity::Posting {
         aseity::Posting { first: self.first.clone(), second: self.second.clone(), entry: self.entry }
     }
@@ -319,29 +258,20 @@ impl Queued {
     /// The message of the run it is.
     pub fn taken(&self) -> Taken {
         Taken {
-            source: Source::Queued(self.index),
+            index: self.index,
             entry: self.entry(),
             first: self.first.clone(),
             second: self.second.clone(),
             commitment: self.commitment,
             at: self.at.clone(),
-            from: None,
             batch: self.batch.clone(),
         }
     }
 
-    /// Whether it is a batch's marker, which a run takes before any batched entry (`Hub.LateFact`).
+    /// Whether it is a batch's marker.
     pub fn marker(&self) -> bool {
         self.batch.is_some()
     }
-}
-
-/// One `Hub.stage` call, kept until a settlement consumes its run or moves past where it starts.
-#[derive(Clone, Debug)]
-struct Piece {
-    at: run::Point,
-    entries: Vec<run::Entry>,
-    logged: At,
 }
 
 /// A configuration of the standard, opened: its kind's word and its standard ledger's words, which
@@ -427,12 +357,12 @@ pub struct Record {
 }
 
 /// What a message did to the standard's escrow: whichever kind took it, the same.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Escrowed {
     /// A commitment: its wei went in as entry `index`.
     Put(u64),
-    /// A reveal claimed entry `index`.
-    Claimed(u64),
+    /// A batch's reveals claimed these entries.
+    Claimed(Vec<u64>),
     /// A cancel paid entry `index` back to its poster.
     Cancelled(u64),
     /// A cancel that found no open entry of its poster's at its index.
@@ -442,21 +372,26 @@ pub enum Escrowed {
 impl Escrowed {
     /// What `taken` did, the escrow `before` it and `after` it.
     fn of(taken: &Taken, before: &aseity::Escrow, after: &aseity::Escrow) -> Option<Self> {
-        let cleared = (0..before.entries.len()).find(|&i| before.entries[i].is_some() && after.entries.get(i).is_some_and(Option::is_none));
-        let cancel = matches!(taken.source, Source::Queued(_)) && taken.first == aseity::CANCEL;
-        match cleared {
-            Some(i) if taken.source == Source::Reveal => Some(Self::Claimed(i as u64)),
-            Some(i) => Some(Self::Cancelled(i as u64)),
+        let cleared: Vec<u64> = (0..before.entries.len())
+            .filter(|&i| before.entries[i].is_some() && after.entries.get(i).is_some_and(Option::is_none))
+            .map(|i| i as u64)
+            .collect();
+        if taken.batch.is_some() {
+            return (!cleared.is_empty()).then_some(Self::Claimed(cleared));
+        }
+        let cancel = taken.first == aseity::CANCEL;
+        match cleared.first().copied() {
+            Some(i) => Some(Self::Cancelled(i)),
             None if after.entries.len() > before.entries.len() => Some(Self::Put(before.entries.len() as u64)),
             None if cancel => Some(Self::Idle),
             None => None,
         }
     }
 
-    fn json(self) -> Value {
+    fn json(&self) -> Value {
         match self {
             Self::Put(index) => json!({ "did": "escrowed", "index": index }),
-            Self::Claimed(index) => json!({ "did": "claimed", "index": index }),
+            Self::Claimed(indices) => json!({ "did": "claimed", "index": indices[0], "indices": indices }),
             Self::Cancelled(index) => json!({ "did": "cancelled", "index": index }),
             Self::Idle => json!({ "did": "idle", "index": null }),
         }
@@ -490,7 +425,6 @@ pub struct Settlement {
     pub after: Word,
     pub inbox: Word,
     pub queue: u64,
-    pub batched: bool,
     /// The messages its run consumed.
     pub messages: usize,
     /// Where `after` is in the machine's run, if it was found.
@@ -501,10 +435,8 @@ pub struct Settlement {
 
 /// A machine of the hub.
 ///
-/// Its run is every message it has consumed, in order: first the runs settlements consumed, as the hub logged
-/// them; then a projection of what is to come, which is this replica's own (the queue's messages not yet
-/// consumed, and on an operator the messages it took in). A settlement that consumed something else than the
-/// projection's start replaces it: the machine is run again over the settled run and what is left.
+/// Its run is its queue, in order: the messages posted through its vault and its batches' markers, each taken with
+/// its entries. Settlements consume a prefix of it; the rest is what is to come.
 pub struct Followed {
     pub index: u64,
     /// What its creator named it, as the `Created` log has it.
@@ -543,8 +475,6 @@ pub struct Followed {
     pub position: Option<u64>,
     /// Something the chain said that the reference does not agree with.
     pub alarm: Option<String>,
-    /// The runs staged and not yet consumed or passed, by where each starts, and where each call starts and ends.
-    pieces: HashMap<(run::Point, run::Point, run::Point), Piece>,
 }
 
 impl Followed {
@@ -569,46 +499,16 @@ impl Followed {
             .collect()
     }
 
-    /// The messages never posted in the run's unsettled tail: an operator took them from its pool into a run that
-    /// no settlement has consumed yet.
-    pub fn carried_unsettled(&self) -> Vec<&Taken> {
-        let run = self.run();
-        run[self.settled_count.min(run.len())..].iter().copied().filter(|t| t.source.queued().is_none()).collect()
-    }
-
-    /// Whether a message of this commitment waits to be consumed: in the queue past the last settlement, or in the
-    /// run's unsettled tail. A message settled before may be posted or handed over again: the app decides what a
-    /// second copy does.
+    /// Whether a message of this commitment waits in the queue past the last settlement. A message settled before
+    /// may be posted again: the app decides what a second copy does.
     pub fn holds_unsettled(&self, commitment: &Word) -> bool {
-        let run = self.run();
         self.queue.iter().any(|q| q.index >= self.taken && q.commitment == *commitment)
-            || run[self.settled_count.min(run.len())..].iter().any(|t| t.commitment == *commitment)
     }
 
     /// Whether a settlement consumed a message of this commitment among the run's messages `from..` that are settled.
     pub fn consumed_since(&self, from: usize, commitment: &Word) -> bool {
         let run = self.run();
         run[from.min(self.settled_count).min(run.len())..self.settled_count.min(run.len())].iter().any(|t| t.commitment == *commitment)
-    }
-
-    /// Take out of the run's unsettled tail the messages never posted, keeping its queued ones. A settlement moved
-    /// the machine and did not carry them: they are ordered again, after the queue, from where it now stands.
-    pub fn release(&mut self) -> Vec<Taken> {
-        let run = self.run();
-        let start = self.settled_count.min(run.len());
-        if run[start..].iter().all(|t| t.source.queued().is_some()) {
-            return Vec::new();
-        }
-        let mut keep: Vec<Taken> = run[..start].iter().map(|t| (*t).clone()).collect();
-        let mut out = Vec::new();
-        for taken in &run[start..] {
-            match taken.source {
-                Source::Queued(_) => keep.push((*taken).clone()),
-                _ => out.push((*taken).clone()),
-            }
-        }
-        self.rebuild(keep);
-        out
     }
 
     /// Where the machine stands with every message of its run taken: the end of its run so far.
@@ -630,23 +530,6 @@ impl Followed {
     /// Where the machine's next run starts.
     pub fn start(&self) -> run::Point {
         run::Point::start(self.settled_inbox, self.taken)
-    }
-
-    /// The run's messages past the last settled one, each with its commitment, as a run's entries: what a
-    /// settlement of the whole projection stages. A witnessed message is carried by its first stream alone.
-    pub fn entries(&self, from: usize, to: usize) -> Vec<(run::Entry, Word)> {
-        self.run()[from..to]
-            .iter()
-            .map(|taken| {
-                let entry = match taken.source {
-                    Source::Queued(_) => run::Entry::queued(),
-                    Source::Whole => run::Entry::whole(&taken.first, &taken.second),
-                    Source::Witnessed => run::Entry::witnessed(&taken.first),
-                    Source::Reveal => run::Entry { kind: run::Kind::Reveal, first: taken.first.clone(), second: taken.second.clone() },
-                };
-                (entry, taken.commitment)
-            })
-            .collect()
     }
 
     /// The count of the run's messages consumed by `position`: a message of no micro-step at `position` is.
@@ -690,66 +573,8 @@ impl Followed {
         self.follow = Some(follow);
         self.records.clear();
         for taken in run {
-            // A message the projection held that no longer applies (a shielded transaction whose note another run
-            // spent first) drops out of it.
-            if taken.at.tx.is_empty() && !self.applies(&taken) {
-                continue;
-            }
             self.push(taken);
         }
-    }
-
-    /// Take a queued message into the run: at its end, or, for a batch's marker, before the first message of the
-    /// unsettled tail that was not queued, since a staged run crosses no marker (`Hub.LateFact`); the run is then
-    /// taken again from there.
-    fn queue_taken(&mut self, taken: Taken) {
-        if taken.batch.is_none() {
-            self.push(taken);
-            return;
-        }
-        let run: Vec<Taken> = self.run().into_iter().cloned().collect();
-        let start = self.settled_count.min(run.len());
-        match run[start..].iter().position(|t| t.source.queued().is_none()) {
-            None => self.push(taken),
-            Some(k) => {
-                let mut whole = run;
-                whole.insert(start + k, taken);
-                self.rebuild(whole);
-            }
-        }
-    }
-
-    /// Take a message no settlement has consumed out of the run, by its id: the run is taken again without it, and
-    /// what no longer applies leaves with it. Whether it was there.
-    pub fn drop_unsettled(&mut self, id: &str) -> bool {
-        let run: Vec<Taken> = self.run().into_iter().cloned().collect();
-        let Some(at) = run.iter().position(|taken| taken.id() == id).filter(|at| *at >= self.settled_count) else { return false };
-        let kept: Vec<Taken> = run.into_iter().enumerate().filter(|(k, _)| *k != at).map(|(_, taken)| taken).collect();
-        self.rebuild(kept);
-        true
-    }
-
-    /// Take into the run messages that were never posted: an operator's, which a settlement may carry. Returns
-    /// those the machine cannot consume where its run stands (a shielded transaction that does not apply), which
-    /// are left out.
-    pub fn admit(&mut self, messages: Vec<Taken>) -> Vec<Taken> {
-        let mut left = Vec::new();
-        for taken in messages {
-            if !self.applies(&taken) {
-                left.push(taken);
-            } else {
-                self.push(taken);
-            }
-        }
-        left
-    }
-
-    /// Whether a message not posted applies where the run stands: the kind consumes it there, and one brought proven
-    /// starts where its proof does.
-    pub fn applies(&self, taken: &Taken) -> bool {
-        let Some(follow) = &self.follow else { return true };
-        // A reveal is no different: it applies at the tip, while the escrow holds an entry under its commitment.
-        taken.from.is_none_or(|from| follow.configuration() == from) && follow.consumes(taken)
     }
 
     /// The configuration the run stood at before its message `k`.
@@ -832,7 +657,7 @@ pub struct Replica {
     pub messages: Vec<MessagesBatch>,
     /// Each batch's verdict, once the hub records one (`Verdict`).
     pub verdicts: HashMap<Word, aseity::posted::Verdict>,
-    topics: [Word; 10],
+    topics: [Word; 9],
 }
 
 /// A batch of posted messages (`Hub.Messages`): its upload, by id, fingerprint and length; the hash of the
@@ -935,7 +760,6 @@ impl Replica {
                 topic(CREATED),
                 topic(POSTED),
                 topic(SETTLED),
-                topic(run::STAGED),
                 topic(run::SKIPPED),
                 topic(PINNED),
                 topic(STATED),
@@ -956,9 +780,9 @@ impl Replica {
         }
     }
 
-    /// The topics a filter for the hub's logs names, in the order `Created`, `Posted`, `Settled`, `Staged`,
-    /// `Skipped`, `Pinned`, `Stated`, `Marker`, `Messages`, `Verdict`.
-    pub fn topics(&self) -> [Word; 10] {
+    /// The topics a filter for the hub's logs names, in the order `Created`, `Posted`, `Settled`, `Skipped`,
+    /// `Pinned`, `Stated`, `Marker`, `Messages`, `Verdict`.
+    pub fn topics(&self) -> [Word; 9] {
         self.topics
     }
 
@@ -981,14 +805,6 @@ impl Replica {
             .collect::<Result<_, _>>()?;
         let data = unhex(field("data")?)?;
         let at = At { block: count("blockNumber")?, tx: field("transactionHash")?.to_string(), log: count("logIndex")? };
-        // A `Staged` log comes with the `Hub.stage` calls of its transaction, which hold its entries: whoever
-        // fetched the log fetched them (`run::stage_calls`).
-        let calls: Vec<Vec<u8>> = log["stageCalls"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|call| call.as_str().and_then(|text| unhex(text).ok()))
-            .collect();
         // A `Marker` log comes with its batch's entries for the machine, read from the upload's calls.
         let entries: Vec<aseity::posted::Entry> = log["batchEntries"]
             .as_array()
@@ -996,34 +812,28 @@ impl Replica {
             .flatten()
             .filter_map(|call| call.as_str().and_then(|text| unhex(text).ok()).and_then(|input| append_entry(&input)))
             .collect();
-        self.take_full(&topics, &data, at, &calls, entries);
+        self.take_full(&topics, &data, at, entries);
         Ok(())
     }
 
     /// Take a log of the hub: its topics, its data, where it is.
     pub fn take(&mut self, topics: &[Word], data: &[u8], at: At) {
-        self.take_with(topics, data, at, &[]);
+        self.take_full(topics, data, at, Vec::new());
     }
 
-    /// Take a log of the hub, with the `Hub.stage` calls of its transaction.
-    pub fn take_with(&mut self, topics: &[Word], data: &[u8], at: At, calls: &[Vec<u8>]) {
-        self.take_full(topics, data, at, calls, Vec::new());
-    }
-
-    /// Take a log of the hub, with the `Hub.stage` calls of its transaction and, for a `Marker`, its entries.
-    pub fn take_full(&mut self, topics: &[Word], data: &[u8], at: At, calls: &[Vec<u8>], entries: Vec<aseity::posted::Entry>) {
+    /// Take a log of the hub, with, for a `Marker`, its entries.
+    pub fn take_full(&mut self, topics: &[Word], data: &[u8], at: At, entries: Vec<aseity::posted::Entry>) {
         self.next_block = self.next_block.max(at.block + 1);
         let taken = match topics.first() {
             Some(first) if *first == self.topics[0] => self.created(topics, data, at),
             Some(first) if *first == self.topics[1] => self.posted(topics, data, at),
             Some(first) if *first == self.topics[2] => self.settled(topics, data, at),
-            Some(first) if *first == self.topics[3] => self.staged(topics, data, at, calls),
-            Some(first) if *first == self.topics[4] => self.skip(topics, data, at),
-            Some(first) if *first == self.topics[5] => self.pinned(topics, data, at),
-            Some(first) if *first == self.topics[6] => self.stated(topics, data),
-            Some(first) if *first == self.topics[7] => self.marker(topics, data, at, entries),
-            Some(first) if *first == self.topics[8] => self.messages_batch(topics, data, at),
-            Some(first) if *first == self.topics[9] => self.verdict(topics, data),
+            Some(first) if *first == self.topics[3] => self.skip(topics, data, at),
+            Some(first) if *first == self.topics[4] => self.pinned(topics, data, at),
+            Some(first) if *first == self.topics[5] => self.stated(topics, data),
+            Some(first) if *first == self.topics[6] => self.marker(topics, data, at, entries),
+            Some(first) if *first == self.topics[7] => self.messages_batch(topics, data, at),
+            Some(first) if *first == self.topics[8] => self.verdict(topics, data),
             _ => None,
         };
         if taken.is_none() {
@@ -1075,7 +885,6 @@ impl Replica {
             settled_count: 0,
             position,
             alarm: None,
-            pieces: HashMap::new(),
         };
         followed.rebuild(Vec::new());
         self.machines.push(followed);
@@ -1119,16 +928,7 @@ impl Replica {
             second: Vec::new(),
             batch: Some(batched.clone()),
         });
-        followed.queue_taken(Taken {
-            source: Source::Queued(index),
-            entry,
-            first: Vec::new(),
-            second: Vec::new(),
-            commitment,
-            at,
-            from: None,
-            batch: Some(batched),
-        });
+        followed.push(Taken { index, entry, first: Vec::new(), second: Vec::new(), commitment, at, batch: Some(batched) });
         self.timeline.push((machine, index));
         Some(())
     }
@@ -1216,26 +1016,8 @@ impl Replica {
             second: second.clone(),
             batch: None,
         });
-        followed.push(Taken { source: Source::Queued(index), entry, first, second, commitment, at, from: None, batch: None });
+        followed.push(Taken { index, entry, first, second, commitment, at, batch: None });
         self.timeline.push((machine, index));
-        Some(())
-    }
-
-    fn staged(&mut self, topics: &[Word], data: &[u8], at: At, calls: &[Vec<u8>]) -> Option<()> {
-        let machine = number(topics.get(1)?)?;
-        let mut staged = run::decode_staged(machine, data)?;
-        let followed = self.machines.get_mut(usize::try_from(machine).ok()?)?;
-        // Its entries, from the call it is of. A log whose call was not fetched (made inside another contract, by a
-        // reader that cannot trace) stages nothing here: a settlement that consumes its run raises an alarm.
-        let queue = &followed.queue;
-        staged.entries = run::entries_of(&staged, calls, |position| {
-            queue.iter().find(|q| q.index == position).map(|q| q.commitment)
-        })?;
-        // A run that starts before the machine's next is of no use to any settlement to come. One that starts
-        // further on may be of use once the settlements before it land.
-        if staged.from.queue >= followed.taken {
-            followed.pieces.insert((staged.from, staged.at, staged.reached), Piece { at: staged.at, entries: staged.entries, logged: at });
-        }
         Some(())
     }
 
@@ -1331,159 +1113,46 @@ impl Replica {
         let word = |k: usize| -> Option<Word> { data.get(32 * k..32 * k + 32)?.try_into().ok() };
         let (before, after, inbox) = (word(0)?, word(1)?, word(2)?);
         let queue = number(data.get(96..128)?)?;
-        let batched = match number(data.get(128..160)?)? {
-            0 => false,
-            1 => true,
-            _ => return None,
-        };
         let followed = self.machines.get_mut(usize::try_from(machine).ok()?)?;
         if before != followed.settled {
             followed.alarm = Some("a settlement starts elsewhere than the last one ended".to_string());
         }
+        // The hub walked the queue from where the last step ended, chaining the verdict of each batch whose marker it
+        // crossed (`Hub._queueRun`); so does the replica.
         let from = followed.start();
-        let mut reached = run::Point { accumulator: inbox, queue, batched };
-        // Past a batch the step names the inbox word: a staged run ends at the accumulator that gives it
-        // (`Hub.stagedAt`).
-        if followed.settled_vacc != [0; 32]
-            && let Some(end) = followed.pieces.keys().map(|key| key.2).find(|end| {
-                end.queue == queue && end.batched == batched && aseity::inbox_word(&end.accumulator, &followed.settled_vacc) == inbox
-            })
-        {
-            reached = end;
-        }
-
-        // The run the settlement consumed, from the staging calls back to where it starts.
-        let mut chunks = Vec::new();
-        let mut end = reached;
-        let mut found = true;
-        while end != from {
-            let Some((key, _)) = followed.pieces.iter().find(|(key, _)| key.0 == from && key.2 == end) else {
-                found = false;
-                break;
-            };
-            let key = *key;
-            let piece = followed.pieces[&key].clone();
-            end = piece.at;
-            chunks.push(piece);
-        }
-        let mut consumed = Vec::new();
-        let mut next_queued = from.queue;
-        // The accumulator and the verdict chain the hub keeps after the step: the inbox the step states is the
-        // accumulator alone until a batch is crossed, then `H(acc | vacc)` (`Hub.inboxWord`).
-        let (mut acc_after, mut vacc_after) = (reached.accumulator, followed.settled_vacc);
-        // A run of queued messages alone may settle unstaged: the hub walked the queue to it, chaining the verdict of
-        // each batch whose marker it crossed. So does the replica.
-        if !found && !batched && queue >= from.queue {
-            let walked: Option<Vec<Taken>> =
-                (from.queue..queue).map(|k| followed.queue.get(usize::try_from(k).ok()?).map(Queued::taken)).collect();
-            if let Some(walked) = walked {
-                let accumulator = walked.iter().fold(from.accumulator, |acc, t| aseity::h(&acc, &t.commitment));
-                let vacc = walked.iter().filter_map(|t| t.batch.as_ref()).fold(followed.settled_vacc, |vacc, b| {
+        let walked: Option<Vec<Taken>> = (from.queue..queue.max(from.queue))
+            .map(|k| followed.queue.get(usize::try_from(k).ok()?).map(Queued::taken))
+            .collect();
+        let skipped = followed.follow.is_none();
+        let (mut acc_after, mut vacc_after) = (from.accumulator, followed.settled_vacc);
+        let mut consumed = 0;
+        let mut agreed = false;
+        match walked {
+            Some(walked) if queue >= from.queue => {
+                acc_after = walked.iter().fold(from.accumulator, |acc, t| aseity::h(&acc, &t.commitment));
+                vacc_after = walked.iter().filter_map(|t| t.batch.as_ref()).fold(followed.settled_vacc, |vacc, b| {
                     aseity::posted::verdict_step(&vacc, &b.batch, b.verdict)
                 });
-                if aseity::inbox_word(&accumulator, &vacc) == inbox {
-                    found = true;
-                    consumed = walked;
-                    next_queued = queue;
-                    (acc_after, vacc_after) = (accumulator, vacc);
+                consumed = walked.len();
+                agreed = aseity::inbox_word(&acc_after, &vacc_after) == inbox;
+                if !agreed && !skipped {
+                    followed.alarm = Some("a settlement consumed otherwise than the queue holds".to_string());
                 }
             }
+            _ if !skipped => followed.alarm = Some("a settlement consumed messages this replica never saw posted".to_string()),
+            _ => {}
         }
-        for piece in if consumed.is_empty() { chunks.iter().rev().collect::<Vec<_>>() } else { Vec::new() } {
-            for entry in &piece.entries {
-                let taken = match entry.kind {
-                    run::Kind::Queued => {
-                        let Some(queued) = followed.queue.get(next_queued as usize) else {
-                            found = false;
-                            break;
-                        };
-                        next_queued += 1;
-                        queued.taken()
-                    }
-                    run::Kind::Reveal => {
-                        let Some((c, index)) = aseity::reveal_of(&entry.second) else {
-                            found = false;
-                            break;
-                        };
-                        let mut taken = Taken::revealed(&entry.first, &c, index);
-                        taken.at = piece.logged.clone();
-                        taken
-                    }
-                    run::Kind::Whole | run::Kind::Witnessed => {
-                        let mut taken = Taken::carried(&entry.first, &entry.second, entry.kind == run::Kind::Witnessed);
-                        taken.at = piece.logged.clone();
-                        taken
-                    }
-                };
-                consumed.push(taken);
-            }
-        }
-        let skipped = followed.follow.is_none();
-        if !found && !skipped {
-            followed.alarm = Some("a settlement consumed a run this replica never saw staged".to_string());
-        }
-
-        // The projection's start is what was consumed, or the machine is run again over what was.
-        let mut agreed = false;
-        if found && !skipped {
-            let start = followed.settled_count;
-            let run = followed.run();
-            let agrees = run.len() >= start + consumed.len()
-                && run[start..start + consumed.len()].iter().zip(&consumed).all(|(a, b)| a.commitment == b.commitment);
-            agreed = agrees;
-            if !agrees {
-                let mut carried: Vec<Word> = consumed.iter().filter(|t| t.source.queued().is_none()).map(|t| t.commitment).collect();
-                let mut rest = Vec::new();
-                for taken in &run[start..] {
-                    match taken.source {
-                        Source::Queued(index) if index < queue => {}
-                        Source::Queued(_) => rest.push((*taken).clone()),
-                        _ => match carried.iter().position(|c| *c == taken.commitment) {
-                            Some(k) => {
-                                carried.swap_remove(k);
-                            }
-                            None => rest.push((*taken).clone()),
-                        },
-                    }
-                }
-                // Queued messages the projection had not taken yet, which the settled run leaves in the queue.
-                let mut whole: Vec<Taken> = run[..start].iter().map(|t| (*t).clone()).collect();
-                whole.extend(consumed.iter().cloned());
-                let mut have: std::collections::HashSet<u64> =
-                    whole.iter().chain(rest.iter()).filter_map(|t| t.source.queued()).collect();
-                for queued in &followed.queue {
-                    if queued.index >= queue && have.insert(queued.index) {
-                        rest.push(queued.taken());
-                    }
-                }
-                rest.sort_by_key(|t| t.source.queued().map_or(1, |_| 0));
-                whole.extend(rest);
-                followed.rebuild(whole);
-            }
-            followed.settled_count = start + consumed.len();
-        }
+        followed.settled_count += consumed;
         followed.settled = after;
         followed.settled_inbox = acc_after;
         followed.settled_vacc = vacc_after;
         followed.taken = queue;
-        followed.pieces.retain(|key, _| key.0 != from && key.0.queue >= queue);
         followed.position = followed.locate(&after);
         if followed.position.is_none() && !skipped {
             followed.alarm = Some("the hub settled a configuration the reference never stood at".to_string());
         }
         let position = followed.position;
-        self.settlements.push(Settlement {
-            machine,
-            at,
-            before,
-            after,
-            inbox,
-            queue,
-            batched,
-            messages: consumed.len(),
-            position,
-            agreed,
-        });
+        self.settlements.push(Settlement { machine, at, before, after, inbox, queue, messages: consumed, position, agreed });
         Some(())
     }
 
@@ -1492,7 +1161,7 @@ impl Replica {
         let followed = self.machines.get(usize::try_from(machine).ok()?)?;
         let record = followed.records.iter().find(|record| record.taken.id() == id)?;
         let mut out = followed.of.as_ref()?.message(&record.taken, &record.detail);
-        let fields = json!({ "machine": machine, "id": id, "queued": record.taken.source.queued() });
+        let fields = json!({ "machine": machine, "id": id, "queued": record.taken.index });
         out.as_object_mut()?.extend(fields.as_object()?.clone());
         Some(out)
     }
@@ -1546,16 +1215,10 @@ impl Replica {
     }
 
     fn taken_json(taken: &Taken) -> Value {
-        let (origin, value) = match &taken.entry {
-            Entry::Queued { origin, value } => (Some(hex(&origin[12..])), Some(wei(value))),
-            _ => (None, None),
-        };
+        let Entry::Queued { origin, value } = &taken.entry;
         json!({
-            "id": taken.id(), "queued": taken.source.queued(), "source": taken.source.kind().name(),
-            "at": taken.at.json(), "commitment": hex(&taken.commitment), "origin": origin, "value": value,
-            // A reveal names the commitment `c` whose escrowed entry it claims, and that entry's number.
-            "reveals": (taken.source == Source::Reveal).then(|| aseity::reveal_of(&taken.second).map(|(c, _)| hex(&c))).flatten(),
-            "claims": (taken.source == Source::Reveal).then(|| aseity::reveal_of(&taken.second).map(|(_, i)| i)).flatten(),
+            "id": taken.id(), "queued": taken.index, "source": if taken.batch.is_some() { "marker" } else { "queued" },
+            "at": taken.at.json(), "commitment": hex(&taken.commitment), "origin": hex(&origin[12..]), "value": wei(value),
             // A batch's marker: what a wallet takes it with, as the machine does, its entries' bytes whole.
             "marker": taken.batch.as_ref().map(|b| json!({
                 "batch": hex(&b.batch), "e_m": hex(&b.e_m), "time": b.time, "verdict": b.verdict as u64,
@@ -1591,7 +1254,7 @@ impl Replica {
         out.as_object_mut()?.extend(fields.as_object()?.clone());
         // Its place in the machine's run: what a page counts and orders a machine's messages by.
         out["index"] = json!(k);
-        out["escrow"] = m.escrow.map_or(Value::Null, Escrowed::json);
+        out["escrow"] = m.escrow.as_ref().map_or(Value::Null, Escrowed::json);
         // A commitment's `c`, which its reveal names: a page finds the entry a payment of its own is under by it.
         if matches!(m.escrow, Some(Escrowed::Put(_))) && m.taken.second.len() == 32 {
             out["escrow"]["c"] = json!(hex(&m.taken.second));
@@ -1631,7 +1294,7 @@ impl Replica {
             "timeline": self.timeline_json(),
             "settlements": self.settlements.iter().map(|s| json!({
                 "machine": s.machine, "at": s.at.json(), "before": hex(&s.before), "after": hex(&s.after),
-                "inbox": hex(&s.inbox), "queue": s.queue, "batched": s.batched, "messages": s.messages,
+                "inbox": hex(&s.inbox), "queue": s.queue, "messages": s.messages,
                 "position": s.position,
             })).collect::<Vec<_>>(),
             "skipped": self.skipped.iter().map(|(machine, at, before, reason)| json!({
@@ -1698,7 +1361,7 @@ pub mod logs {
         index: u64,
     ) -> Value {
         let padded = |len: usize| len.div_ceil(32) * 32;
-        let Entry::Queued { origin, value } = entry else { panic!("only a queued message is posted") };
+        let Entry::Queued { origin, value } = entry;
         let commitment = entry.commitment(&aseity::flat(first), &aseity::flat(second));
         let mut data = Vec::new();
         data.extend(number(message));
@@ -1730,7 +1393,6 @@ pub mod logs {
             after,
             &reached.accumulator,
             &number(reached.queue),
-            &number(u64::from(reached.batched)),
         ]
         .concat();
         log(hub, &[topic(SETTLED), number(machine)], &data, block, index)
@@ -1780,20 +1442,6 @@ pub mod logs {
         log(hub, &[topic(VERDICT), *batch], &number(verdict), block, index)
     }
 
-    /// The `Staged` log of a `Hub.stage` call, from its calldata and where it reached, with the call beside it as a
-    /// reader fetches it (`stageCalls`).
-    pub fn staged(hub: &[u8; 20], calldata: &[u8], reached: &run::Point, block: u64, index: u64) -> Value {
-        let body = &calldata[4..];
-        let machine = number(u64::from_be_bytes(body[24..32].try_into().unwrap()));
-        let mut data = Vec::new();
-        data.extend(&body[32..32 * 6]);
-        data.extend(reached.accumulator);
-        data.extend(number(reached.queue));
-        data.extend(number(u64::from(reached.batched)));
-        let mut log = log(hub, &[topic(run::STAGED), machine], &data, block, index);
-        log["stageCalls"] = serde_json::json!([hex(calldata)]);
-        log
-    }
 }
 
 /// Checks that are the same wherever this is compiled: a page runs them in the browser, a test natively, and
@@ -1822,13 +1470,13 @@ pub fn selftest() -> Result<String, String> {
     let mut ledger = Ledger::default();
     let wallet = aseity::address(&[0xa1; 20]);
     let deposit = Entry::Queued { origin: wallet, value: aseity::number(100) };
-    let whole = Entry::Whole;
+    let unpaid = Entry::Queued { origin: wallet, value: [0; 32] };
     ensure(ledger.consume(&coins::mint(&a, &salt), &[], deposit) == Outcome::Deposited { id: minted }, "a deposit")?;
     ensure(
         ledger.consume(&coins::mint(&a, &salt), &[], deposit) == Outcome::Refunded { why: Why::Used, exit: 0 },
         "a deposit again, refunded",
     )?;
-    ensure(ledger.consume(&coins::mint(&a, &[8; 16]), &[], whole) == Outcome::Nothing(Why::Unpaid), "a deposit of nothing")?;
+    ensure(ledger.consume(&coins::mint(&a, &[8; 16]), &[], unpaid) == Outcome::Nothing(Why::Unpaid), "a deposit of nothing")?;
     let mut hints = aseity::Hints::default();
     ledger.take_marker(&[0xee; 32], &[0xee; 32], 2_500 - 1_024, aseity::posted::Verdict::Rejected, &mut hints);
     let mut batch = |ledger: &mut Ledger, id: u8, entries: &[&aseity::posted::Entry]| -> Vec<Outcome> {
@@ -1917,7 +1565,7 @@ mod tests {
             aseity::posted::verdict_step(&v, &b.batch, b.verdict)
         });
         let after = followed.follow.as_ref().unwrap().configuration();
-        let reached = run::Point { accumulator: aseity::inbox_word(&acc, &vacc), queue: 1, batched: false };
+        let reached = run::Point { accumulator: aseity::inbox_word(&acc, &vacc), queue: 1 };
         replica.take_rpc_log(&logs::settled(&hub, 0, &genesis, &after, &reached, 4, 0)).unwrap();
         let followed = &replica.machines[0];
         assert_eq!(followed.alarm, None, "the replica agrees with the settlement");
@@ -1930,26 +1578,8 @@ mod tests {
         assert!(replica.machines[0].alarm.as_deref().is_some_and(|a| a.contains("not all read")));
     }
 
-    /// A marker logged while the run's unsettled tail holds a message that was not queued goes ahead of it: a staged
-    /// run crosses no marker (`Hub.LateFact`), so the walk past the marker settles first.
-    #[test]
-    fn a_marker_goes_ahead_of_a_message_not_queued() {
-        let hub = [0x11; 20];
-        let app = [0xbf; 32];
-        let mut replica = Replica::new(Settings::standard(1337, hub, app, [0xc0; 32], None));
-        let genesis = machine::Machine::on_standard().configuration();
-        replica.take_rpc_log(&logs::created(&hub, 0, &app, &[0x22; 20], &genesis, "bf", 1, 0)).unwrap();
-        let carried = Taken::carried(b",.", b"w", false);
-        assert!(replica.machines[0].admit(vec![carried.clone()]).is_empty());
-        replica.take_rpc_log(&logs::marker(&hub, 0, 0, &[1; 32], &[], 2_500, 3, 0)).unwrap();
-        let followed = &replica.machines[0];
-        assert_eq!(followed.alarm, None);
-        let run: Vec<String> = followed.run().iter().map(|t| t.id()).collect();
-        assert_eq!(run, vec!["q0".to_string(), carried.id()], "the marker first, then the message carried");
-    }
-
     /// A rebuild after a settlement that crossed a batch runs the verdict chain from genesis again, so each batch is
-    /// folded once: a second marker logged behind a carried message forces the rebuild.
+    /// folded once: a second batch's rejection forces the rebuild.
     #[test]
     fn a_rebuild_past_a_settled_batch_folds_each_batch_once() {
         let hub = [0x11; 20];
@@ -1966,20 +1596,18 @@ mod tests {
         let (c0, b0) = (followed.queue[0].commitment, followed.queue[0].batch.clone().unwrap());
         let vacc0 = aseity::posted::verdict_step(&[0; 32], &b0.batch, b0.verdict);
         let after = followed.follow.as_ref().unwrap().configuration();
-        let reached = run::Point { accumulator: aseity::inbox_word(&aseity::h(&[0; 32], &c0), &vacc0), queue: 1, batched: false };
+        let reached = run::Point { accumulator: aseity::inbox_word(&aseity::h(&[0; 32], &c0), &vacc0), queue: 1 };
         replica.take_rpc_log(&logs::settled(&hub, 0, &genesis, &after, &reached, 4, 0)).unwrap();
         assert_eq!(replica.machines[0].settled_vacc, vacc0);
-        let carried = Taken::carried(b",.", b"w", false);
-        assert!(replica.machines[0].admit(vec![carried.clone()]).is_empty());
         replica.take_rpc_log(&logs::marker(&hub, 0, 1, &[2; 32], &entries, 2_600, 5, 0)).unwrap();
+        replica.take_rpc_log(&logs::verdict(&hub, &[2; 32], 2, 6, 0)).unwrap();
         let followed = &replica.machines[0];
         assert_eq!(followed.alarm, None);
-        let b1 = followed.queue[1].batch.clone().unwrap();
-        let both = aseity::posted::verdict_step(&vacc0, &b1.batch, b1.verdict);
+        let both = aseity::posted::verdict_step(&vacc0, &[2; 32], aseity::posted::Verdict::Rejected);
         let run: Vec<String> = followed.run().iter().map(|t| t.id()).collect();
-        assert_eq!(run, vec!["q0".to_string(), "q1".to_string(), carried.id()]);
-        assert_eq!(followed.records[1].vacc, both, "each batch folded once, from zero");
-        assert_eq!(followed.records[2].vacc, both);
+        assert_eq!(run, vec!["q0".to_string(), "q1".to_string()]);
+        assert_eq!(followed.records[0].vacc, vacc0, "each batch folded once, from zero");
+        assert_eq!(followed.records[1].vacc, both);
     }
 
     /// A marker is taken as accepted until a verdict comes; a batch the judge rejects is taken again, rejected:

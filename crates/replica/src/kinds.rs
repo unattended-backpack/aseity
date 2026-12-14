@@ -5,7 +5,7 @@
 //! The three kinds this crate knows (Brainfuck, coins, shielded coins) are written against them as any other would
 //! be.
 
-use crate::{Source, Taken, Word, clip, hex, wei};
+use crate::{Taken, Word, clip, hex, wei};
 use coins::{Ledger, Outcome, Why};
 use machine::{End, Machine, Message};
 use serde_json::{Value, json};
@@ -66,10 +66,6 @@ pub enum Pushed {
 pub trait Follow: Send {
     /// Take the run's next message.
     fn push(&mut self, taken: &Taken) -> Pushed;
-    /// Whether, where it stands, it consumes `taken`: a projection takes nothing in that no leaf would consume.
-    fn consumes(&self, _taken: &Taken) -> bool {
-        true
-    }
     fn configuration(&self) -> Word;
     /// The machine as it stands, for a page, at `position` in its run.
     fn tip(&self, position: u64) -> Value;
@@ -86,7 +82,7 @@ pub trait Follow: Send {
     fn envelope_at(&self, _run: &[&Taken], _position: u64) -> Option<(Word, aseity::Ledger)> {
         None
     }
-    /// The shielded machine as it stands, for an operator that proves a shielded reveal at the tip itself.
+    /// The shielded machine as it stands, for an operator that proves its leaves.
     fn shielded(&self) -> Option<&shielded::Ledger> {
         None
     }
@@ -149,12 +145,6 @@ struct BrainfuckMachine {
     machine: Machine,
 }
 
-/// Whether the escrow of `ledger` holds the entry the reveal `taken` names open under its commitment: both in its
-/// second stream.
-fn escrow_holds(ledger: &aseity::Ledger, taken: &Taken) -> bool {
-    aseity::reveal_of(&taken.second).is_some_and(|(c, index)| ledger.escrow.holds(index, &c))
-}
-
 /// Post `taken` to a Brainfuck machine: a batch's marker and its entries, or a message (`program`). `None` if it is
 /// none the machine can consume.
 fn post_taken(machine: &mut Machine, taken: &Taken) -> Option<()> {
@@ -171,11 +161,9 @@ fn post_taken(machine: &mut Machine, taken: &Taken) -> Option<()> {
     Some(())
 }
 
-/// The message a Brainfuck machine takes for `taken`: a witnessed one is private, carried by its residue alone
-/// (`machine::private`), and has no second stream.
+/// The message a Brainfuck machine takes for `taken`.
 fn program(taken: &Taken) -> Option<Message> {
-    let private = taken.source == Source::Witnessed;
-    let mut message = Message::new(&taken.first, &taken.second).ok().filter(|_| !private || taken.second.is_empty())?;
+    let mut message = Message::new(&taken.first, &taken.second).ok()?;
     message.entry = taken.entry;
     Some(message)
 }
@@ -200,7 +188,6 @@ impl Follow for BrainfuckMachine {
                     End::Halted => "halted",
                     End::Unmatched => "unmatched bracket",
                     End::Exhausted => "budget spent",
-                    End::Private => "ran in private",
                 };
             }
         }
@@ -229,11 +216,6 @@ impl Follow for BrainfuckMachine {
 
     fn configuration(&self) -> Word {
         self.machine.configuration()
-    }
-
-    /// A reveal is consumed only while the escrow holds an entry under its commitment.
-    fn consumes(&self, taken: &Taken) -> bool {
-        taken.source != Source::Reveal || escrow_holds(self.standard(), taken)
     }
 
     fn app(&self) -> Word {
@@ -392,34 +374,8 @@ impl Follow for CoinsMachine {
                 alarm: None,
             });
         }
-        let (ledger, domain) = (&mut self.ledger, &self.domain);
-        let mut alarm = None;
-        let mut brought = None;
-        let outcome = match taken.source {
-            Source::Reveal => {
-                let Some((c, index)) = aseity::reveal_of(&taken.second) else {
-                    return Pushed::Refused(format!("message {} is a reveal that names no commitment and entry", taken.id()));
-                };
-                brought = ledger.standard.escrow.holds(index, &c).then(|| ledger.standard.escrow.entries[index as usize].unwrap().2);
-                match ledger.reveal(&c, index, &taken.first) {
-                    Some(outcome) => Some(outcome),
-                    None => {
-                        return Pushed::Refused(format!(
-                            "message {} names an entry the escrow does not hold open under its commitment, or reveals another message than its own",
-                            taken.id()
-                        ));
-                    }
-                }
-            }
-            // A transfer is a posted entry (step 6c): no coins leaf consumes a witnessed message. The replica follows a
-            // coins machine's vault lane only until 6d ports its batches.
-            Source::Witnessed => {
-                return Pushed::Refused(format!("message {} is witnessed, and no coins machine consumes one", taken.id()));
-            }
-            _ => Some(ledger.consume(&taken.first, &taken.second, taken.entry)),
-        };
-        let _ = (domain, &mut alarm);
-        let outcome = outcome.expect("a vault message has an outcome");
+        let ledger = &mut self.ledger;
+        let outcome = ledger.consume(&taken.first, &taken.second, taken.entry);
         let first = &taken.first;
         // What the message asks for, read as each kind reads it, whatever came of it.
         let asks = if first.len() == coins::MINT_BYTES {
@@ -430,11 +386,8 @@ impl Follow for CoinsMachine {
         } else {
             json!({ "what": "neither" })
         };
-        let value = match (&taken.entry, brought) {
-            (aseity::Entry::Queued { value, .. }, _) => wei(value),
-            (_, Some(value)) => wei(&value),
-            _ => "0".to_string(),
-        };
+        let aseity::Entry::Queued { value, .. } = &taken.entry;
+        let value = wei(value);
         let did = outcome_view(&outcome, &value);
         Pushed::Took(Took {
             steps: 1,
@@ -445,7 +398,7 @@ impl Follow for CoinsMachine {
                 "asks": asks, "outcome": did,
             }),
             detail: Value::Null,
-            alarm,
+            alarm: None,
         })
     }
 
@@ -455,14 +408,6 @@ impl Follow for CoinsMachine {
 
     fn app(&self) -> Word {
         self.ledger.tree.root()
-    }
-
-    /// A reveal is consumed only of its own commitment, which anyone checks (a coins machine hides nothing), and
-    /// only while the escrow holds an entry under it.
-    fn consumes(&self, taken: &Taken) -> bool {
-        taken.source != Source::Reveal
-            || (aseity::reveal_of(&taken.second).is_some_and(|(c, _)| c == coins::hollow_commitment(&taken.first))
-                && escrow_holds(&self.ledger.standard, taken))
     }
 
     fn standard(&self) -> &aseity::Ledger {
@@ -524,7 +469,7 @@ impl Kind for Shielded {
     fn start(&self, domain: &Word) -> Box<dyn Follow> {
         Box::new(ShieldedMachine { ledger: shielded::Ledger::default(), domain: *domain, transactions: 0 })
     }
-    /// A transaction's second stream is its proof, which no reader of the chain holds: only its length is shown.
+    /// A message through the vault: its first stream, and its second's length.
     fn message(&self, taken: &Taken, _detail: &Value) -> Value {
         json!({ "first": hex(&taken.first), "second_len": taken.second.len() })
     }
@@ -537,13 +482,12 @@ struct ShieldedMachine {
 }
 
 impl Follow for ShieldedMachine {
-    /// A witnessed message is a transaction's, and is applied; anything else deposits the wei it brings, pays it
-    /// back, or changes nothing but the inbox. A witnessed message that does not apply is consumed by no leaf: a
-    /// run read from the chain never holds one, and a projection does not take one in.
+    /// A batch's spends and reveals, each applied or refused as the leaf decides; a message through the vault
+    /// deposits the wei it brings, pays it back, puts it in the escrow, cancels, or changes nothing but the inbox.
     fn push(&mut self, taken: &Taken) -> Pushed {
         let ledger = &mut self.ledger;
         if let Some(b) = &taken.batch {
-            // A posted batch: its spends, each applied or refused as the leaf decides.
+            // A posted batch: its spends and reveals, each applied or refused as the leaf decides.
             ledger.take_marker(&b.batch, &b.e_m, b.time, b.verdict, &mut aseity::Hints::default());
             let mut spends = Vec::new();
             if b.verdict == aseity::posted::Verdict::Accepted {
@@ -552,8 +496,10 @@ impl Follow for ShieldedMachine {
                     spends.push(match (&consumed.applied, consumed.standard.refusal) {
                         (Some(p), _) => {
                             self.transactions += 1;
+                            let reveal = (entry.kind == shielded::REVEAL).then(|| shielded::Reveal::read(&entry.payload)).flatten();
                             json!({
-                                "did": "applied", "slot": p.slot, "tags": [hex(&p.tags[0]), hex(&p.tags[1])],
+                                "did": "applied", "kind": if reveal.is_some() { "reveal" } else { "spend" },
+                                "claimed": reveal.and_then(|r| aseity::word_index(&r.index)), "slot": p.slot, "tags": [hex(&p.tags[0]), hex(&p.tags[1])],
                                 "commitments": [hex(&p.commitments[0]), hex(&p.commitments[1])],
                                 "to": hex(&p.to), "paid": p.value.to_string(),
                                 "ciphertexts": [hex(&p.sealed.note), hex(&p.sealed.change)],
@@ -573,37 +519,16 @@ impl Follow for ShieldedMachine {
                 alarm: None,
             });
         }
-        let (published, outcome) = if taken.source == Source::Reveal {
-            match (aseity::reveal_of(&taken.second), shielded::Published::from_message(&taken.first)) {
-                (Some((c, index)), Some(p)) if ledger.open(&c, index, &p, &mut aseity::Hints::default()).is_ok() => (Some(p), None),
-                _ => return Pushed::Refused(format!("message {} reveals a transaction no leaf consumes", taken.id())),
-            }
-        } else if taken.source == Source::Witnessed {
-            // Spends are posted entries: a witnessed message is no shielded machine's, and no leaf consumes one.
-            return Pushed::Refused(format!("message {} is a witnessed message, which no shielded leaf consumes", taken.id()));
-        } else {
-            (None, Some(ledger.take(&self.domain, taken.entry, &taken.first, &taken.second)))
-        };
-        self.transactions += u64::from(published.is_some());
-        // A transaction's whole published data: what a wallet rebuilds the machine from, and the note ciphertexts
-        // it scans for its own notes.
-        let transaction = published.map(|p| {
-            json!({
-                "anchor": hex(&p.anchor), "slot": p.slot, "tags": [hex(&p.tags[0]), hex(&p.tags[1])],
-                "commitments": [hex(&p.commitments[0]), hex(&p.commitments[1])],
-                "to": hex(&p.to), "paid": p.value.to_string(),
-                "ciphertexts": [hex(&p.sealed.note), hex(&p.sealed.change)],
-            })
-        });
+        let outcome = ledger.take(&self.domain, taken.entry, &taken.first, &taken.second);
         // A deposit's note: its commitment and slot, which its owner's wallet finds by the inner commitment it
         // posted.
-        let did = outcome.map(|outcome| match outcome {
+        let did = match outcome {
             shielded::Taken::Deposited { commitment, slot } => {
                 json!({ "did": "deposited", "commitment": hex(&commitment), "slot": slot })
             }
             shielded::Taken::Refunded { exit } => json!({ "did": "refunded", "exit": exit }),
             shielded::Taken::Passed => json!({ "did": "nothing" }),
-        });
+        };
         let after = ledger.config();
         Pushed::Took(Took {
             steps: 1,
@@ -611,9 +536,9 @@ impl Follow for ShieldedMachine {
             accumulator: ledger.accumulator(),
             view: json!({
                 "first": clip(&taken.first), "first_len": taken.first.len(), "second_len": taken.second.len(),
-                "transaction": transaction, "outcome": did, "after": hex(&after),
+                "outcome": did, "after": hex(&after),
                 // A commitment's or a cancel's: what a wallet replays the escrow from.
-                "escrow_streams": shielded::Escrowed::of(&taken.first, &taken.second).filter(|_| matches!(taken.entry, aseity::Entry::Queued { .. })).map(|e| json!({
+                "escrow_streams": shielded::Escrowed::of(&taken.first, &taken.second).map(|e| json!({
                     "second_digest": hex(&e.second),
                     "second": (e.stream.len() == 32).then(|| hex(&e.stream)),
                 })),
@@ -621,20 +546,6 @@ impl Follow for ShieldedMachine {
             detail: Value::Null,
             alarm: None,
         })
-    }
-
-    fn consumes(&self, taken: &Taken) -> bool {
-        match taken.source {
-            Source::Witnessed => false,
-            // A reveal claims the escrow's entry it names, open under its commitment, and its transaction must apply.
-            Source::Reveal => {
-                match (aseity::reveal_of(&taken.second), shielded::Published::from_message(&taken.first)) {
-                    (Some((c, index)), Some(p)) => self.ledger.clone().open(&c, index, &p, &mut aseity::Hints::default()).is_ok(),
-                    _ => false,
-                }
-            }
-            _ => true,
-        }
     }
 
     fn configuration(&self) -> Word {

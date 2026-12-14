@@ -1,13 +1,11 @@
 # The coins app's leaf, compiled under the hub's app wrapper, on the machine standard (`as_*`, crates/aseity).
 #
 # It proves what `crates/coins` computes: the machine consumes the messages the prover gives, in order. Each is a
-# batch's marker, an entry of the open batch, the reveal of a private commitment through the vault, or another
-# message through the vault, as its two streams were posted. Everything a poster controls is read from the streams
+# batch's marker, an entry of the open batch, or a message through the vault, as its two streams were posted. Everything a poster controls is read from the streams
 # and the entries, which the inbox binds, and every outcome is computed: a message that is not a deposit, a transfer
 # or a withdrawal, or one that fails any check, moves the ledger's inbox and nothing else, and one that holds wei and
 # makes no coin of it pays the wei back to its account. No check a poster can fail is an assertion, since a failed
-# assertion is a message no proof can pass, and the machine would stop there for good. A witnessed message is no
-# coins machine's: no leaf consumes one.
+# assertion is a message no proof can pass, and the machine would stop there for good.
 #
 # A transfer or a withdrawal is an entry of kind 1, its payload the cell 1 or 2, two coin ids, the recipient's key or
 # L1 account and an amount; its credential's outputs carry one tag and the key whose coins it spends, which only the
@@ -373,15 +371,15 @@ def cs_message(cfg, nxt, dom_0, dom_1):
     r0 = cfg[1]
     r1 = cfg[GEN]
     out = StackBuf(2)
-    # What the message is: 0 a message through the vault, 1 a reveal, 2 a batch's marker, 3 an entry.
+    # What the message is: 0 a message through the vault, 1 a batch's marker, 2 an entry.
     what = hint_witness("cs_what")
-    assert what * (what + 1) * (what + 2) * (what + 3) == 0
-    if what == 2:
+    assert what * (what + 1) * (what + 2) == 0
+    if what == 1:
         v = as_marker(led, mid, CS_EPOCH_LOG)
         as_keep(mid, after)
         out[0] = r0
         out[1] = r1
-    elif what == 3:
+    elif what == 2:
         n0, n1 = cs_entry(r0, r1, led, mid, after, dom_0, dom_1)
         out[0] = n0
         out[1] = n1
@@ -390,43 +388,21 @@ def cs_message(cfg, nxt, dom_0, dom_1):
         g0, g1, sig, chunks2, len2 = cs_stream()
         # A deposit's length: one chunk.
         short = cs_zk(len1 + const(CS_MINT_BYTES)) * cs_zk(chunks1 + GEN)
-        if what == 1:
-            # The reveal of a private commitment posted through the vault, the first stream: a coins machine hides
-            # nothing in it, and the commitment is the reveal's digest under the zero blind, checked here. It claims
-            # the escrow's entry, whose wei makes the reveal's deposit or goes back to its account.
-            c = StackBuf(2)
-            hint_witness(c, "cs_open_c")
-            k0, k1 = as_commit(f0, f1, 0, 0)
-            assert k0 == c[0]
-            assert k1 == c[1]
-            o0, o1, v0, v1 = as_reveal(led, mid, f0, f1, c[0], c[1])
-            paid = 1 + as_zero(v0) * as_zero(v1)
-            if paid == 1:
-                d0, d1 = cs_paid(r0, r1, body, short, mid, after, o0, o1, v0, v1)
-                out[0] = d0
-                out[1] = d1
-            else:
-                out[0] = r0
-                out[1] = r1
-                as_keep(mid, after)
+        o0, o1, v0, v1, paid = as_take(led, mid, f0, f1, g0, g1)
+        special = as_special(f0, f1)
+        if special == 1:
+            # A commitment, or a cancel: the standard's escrow rules on its wei, and the coins are as they were.
+            out[0] = r0
+            out[1] = r1
+            ruled = as_wei(mid, after, f0, f1, g0, g1, o0, o1, v0, v1, paid, 0)
+        elif paid == 1:
+            d0, d1 = cs_paid(r0, r1, body, short, mid, after, o0, o1, v0, v1)
+            out[0] = d0
+            out[1] = d1
         else:
-            e, o0, o1, v0, v1, paid = as_take(led, mid, f0, f1, g0, g1)
-            # No witnessed message is the machine's: a transfer is a posted entry.
-            assert cs_zk(e + GEN ** 2) == 0
-            special = as_special(f0, f1, e)
-            if special == 1:
-                # A commitment, or a cancel: the standard's escrow rules on its wei, and the coins are as they were.
-                out[0] = r0
-                out[1] = r1
-                ruled = as_wei(mid, after, f0, f1, g0, g1, e, o0, o1, v0, v1, paid, 0)
-            elif paid == 1:
-                d0, d1 = cs_paid(r0, r1, body, short, mid, after, o0, o1, v0, v1)
-                out[0] = d0
-                out[1] = d1
-            else:
-                out[0] = r0
-                out[1] = r1
-                as_keep(mid, after)
+            out[0] = r0
+            out[1] = r1
+            as_keep(mid, after)
     nxt[1] = out[0]
     nxt[GEN] = out[1]
     return

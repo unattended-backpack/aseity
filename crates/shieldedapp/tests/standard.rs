@@ -11,12 +11,12 @@ use shieldedapp::{Message, lift, output_for, prove_leaf, prove_spend};
 
 /// Prove a leaf of `message` against `ledger`, check it as an observer does, lift it, and apply it.
 fn settled(ledger: &mut Ledger, message: &Message) -> u64 {
-    let (leaf, stats) = prove_leaf(ledger, message, &domain()).expect("the message is consumed");
+    let (leaf, stats) = prove_leaf(ledger, message, &domain());
     let mut checked = ledger.clone();
     leaf.verify(&mut checked).expect("an observer accepts the leaf");
-    let (node, _) = lift(&leaf, None, shieldedapp::LOG_INV_RATE).expect("the leaf lifts");
+    let (node, _) = lift(&leaf, shieldedapp::LOG_INV_RATE).expect("the leaf lifts");
     assert!(node.verify(), "the lift verifies");
-    message.consume(ledger, &domain()).unwrap();
+    message.consume(ledger, &domain());
     assert_eq!(ledger.config(), checked.config());
     stats.cycles as u64
 }
@@ -39,7 +39,8 @@ fn wei_comes_in_moves_in_secret_and_leaves() {
     assert_eq!(ledger.commitments.leaf(0), note.commitment());
     let junk = Message::Queued { first: vec![9; 40], second: vec![], origin: from, value: number(7) };
     println!("refund: {} cycles", settled(&mut ledger, &junk));
-    println!("pass: {} cycles", settled(&mut ledger, &Message::Whole { first: vec![9; 32], second: vec![] }));
+    let pass = Message::Queued { first: vec![9; 32], second: vec![], origin: from, value: number(0) };
+    println!("pass: {} cycles", settled(&mut ledger, &pass));
     assert_eq!(ledger.standard.outbox.exits(), 1);
     for message in batch(1, T0, Verdict::Accepted, &[dud()]) {
         println!("anchoring batch: {} cycles", settled(&mut ledger, &message));
@@ -82,8 +83,8 @@ fn the_longest_message_is_consumed() {
     };
     println!("longest, refunded: {} cycles", settled(&mut ledger, &longest));
     assert_eq!(ledger.standard.outbox.leaves, [aseity::exit_leaf(&from, &number(1_000_000_007))]);
-    let whole = Message::Whole { first: vec![0xee; MAX_BYTES], second: vec![0xdd; MAX_BYTES] };
-    println!("longest, passed: {} cycles", settled(&mut ledger, &whole));
+    let unpaid = Message::Queued { first: vec![0xee; MAX_BYTES], second: vec![0xdd; MAX_BYTES], origin: from, value: number(0) };
+    println!("longest, passed: {} cycles", settled(&mut ledger, &unpaid));
     assert_eq!(ledger.standard.outbox.exits(), 1);
 }
 

@@ -56,8 +56,7 @@ struct Envelope {
   The vault creates its machine in its constructor, so the hub knows the vault
   as the machine's creator, and the creator alone posts. Anyone posts through
   the vault (`post`), with ether or without: the message is from the caller,
-  holding the ether sent, and the inbox commits to both. A staged copy of the
-  same bytes carries neither.
+  holding the ether sent, and the inbox commits to both.
 
   The machine's configuration holds an outbox: a Merkle tree of depth 32 whose
   leaf `i` is exit `i`, `H(to, value)`. The standard library of the machine's
@@ -68,7 +67,8 @@ struct Envelope {
 
   It holds an escrow too: a tree of the same depth whose leaf `i` is the
   entry of a private message's commitment, a message posted with an empty
-  first byte string, its ether kept for the reveal that claims it. Its poster
+  first byte string, its ether kept for the reveal that claims it: an entry
+  of a later batch, of a kind whose machine has one. Its poster
   takes it back with a cancel (`cancel`), which no operator can keep from
   the machine.
 

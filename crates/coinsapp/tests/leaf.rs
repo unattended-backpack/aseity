@@ -86,11 +86,11 @@ fn streams_of_no_kind_do_nothing() {
     let mut kind_one = mint(&a, &salt(1));
     kind_one[0] = 1;
     let messages = vec![
-        whole(b"", b""),
-        whole(&noise(1, 176), &noise(2, 5_696)),
-        whole(&noise(3, 64), b""),
-        whole(&noise(4, 3_000), &noise(5, 17)),
-        whole(&kind_one, b""),
+        unpaid(&noise(8, 1), b""),
+        unpaid(&noise(1, 176), &noise(2, 5_696)),
+        unpaid(&noise(3, 64), b""),
+        unpaid(&noise(4, 3_000), &noise(5, 17)),
+        unpaid(&kind_one, b""),
         paid(&noise(6, 100), b"", 0),
         paid(&noise(7, 176), b"", 9),
         paid(&kind_one, b"", 11),

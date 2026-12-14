@@ -17,11 +17,11 @@
 #
 # The escrow holds the wei of private messages through the vault. A queued message whose first stream is empty is a
 # commitment: its wei goes into the escrow under its second stream's digest, and its kind does nothing. A reveal,
-# staged later wherever the run stands, claims it: the prover names the entry, the leaf is cleared, and the kind
-# uses the wei by its own rule. A queued message whose first stream is the tag "pcs/cncl" is a cancel, its second
+# an entry of a later batch of a kind that has one, names the entry and claims it (`as_claim`), or is refused
+# (`as_escrow_absent`): the leaf is cleared, and the kind uses the wei by its own rule. A queued message whose first stream is the tag "pcs/cncl" is a cancel, its second
 # stream the 32-byte number of an entry (the vault posts no other with that tag): an entry its poster made is
 # cleared, and its wei paid back with the cancel's. Nothing else touches the escrow, and an entry waits as long as
-# its poster lets it. A kind threads ledgers through its messages: `as_take` takes a
+# its poster lets it. A kind threads ledgers through its messages: `as_take` takes a queued
 # message into one ledger from the one before, `as_exit` appends an exit, or copies the ledger when none is made.
 #
 # Nothing a poster controls is asserted here, so no message stops a machine: a queued message's origin and value
@@ -40,14 +40,11 @@ AS_TAG_POSTED = 8391173058344477552
 # The outbox's depth, and the most exits it takes: one short of its leaves.
 AS_DEPTH = 32
 AS_MAX_EXITS = 4294967295
-# What stands for a witnessed message's second stream in its commitment: "pcs/witn", then a zero cell.
-AS_TAG_WITNESS = 7959102402088625008
-# A running word's tag, "pcs/runs", and a segment claim's, "pcs/segm" (`as_running`, `as_segment`).
+# The tag of an unsettled inbox, "pcs/runs": a span that ends with a batch open states `H(inbox, "pcs/runs")`, which
+# no settlement takes (the hub's wrapper).
 AS_TAG_RUNS = 8317714695082697584
-AS_TAG_SEGMENT = 7883381218127078256
-# A private message's commitment's tag, "pcs/priv", and a reveal's, "pcs/rvel" (`as_commit`, `as_take_reveal`).
+# A private message's commitment's tag, "pcs/priv" (`as_commit`).
 AS_TAG_PRIV = 8532476795188110192
-AS_TAG_REVEALED = 7810779361538433904
 # A cancel's first stream, "pcs/cncl" (`as_wei`).
 AS_TAG_CANCEL = 7810207551067480944
 # A stream's chunk in cells, the cells of a sponge's state, and one more than the chunks of the longest stream the
@@ -169,31 +166,6 @@ def as_count(n):
     return bits
 
 
-# A message whose private part is too long for one zero-knowledge proof is run in segments. A segment is a leaf that
-# names a claim and a zero-knowledge proof of the kind's program that makes it, which the hub's claim lift verifies
-# together; the segments of one message are leaves of one machine, and the hub's chain links them as it links any.
-# Between two segments the kind's word is a running word,
-#
-#   H(public | hidden | "pcs/runs")
-#
-# of the word the machine stood at when it took the message and a commitment to the run's state so far, blinded by
-# whoever runs it. No proof but the next segment's opens it, so a machine left at a running word could be moved by no
-# one else. A leaf that ends at one says so, and the claim wrapper then states an inbox no run consumes: no settlement
-# leaves a machine partway through a message.
-def as_running(p0, p1, h0, h1):
-    w = StackBuf(2)
-    keccak_cells([p0, p1, h0, h1, AS_TAG_RUNS], w)
-    return w[0], w[1]
-
-
-# The claim a segment names, into `out` (two cells): of the machine's domain, the kind's words before and after it,
-# the message's first digest `f`, a word `x` the kind carries through the run, and the segment's role, 1 if it takes
-# the message plus 2 if it ends it. The leaf acts on the role; the proof holds each word to the form the role says.
-def as_segment(dom_0, dom_1, b0, b1, a0, a1, f0, f1, x0, x1, role, out):
-    keccak_cells([dom_0, dom_1, b0, b1, a0, a1, f0, f1, x0, x1, role, AS_TAG_SEGMENT], out[0:2])
-    return
-
-
 # The hash of the configuration whose kind's word is `(a0, a1)` and whose ledger is at `led`.
 def as_hash(a0, a1, led):
     bits = as_count(led[GEN ** 6])
@@ -247,63 +219,37 @@ def as_keep(cur, nxt):
     return
 
 
-# Take a message whose streams' digests are `(f0, f1)` and `(s0, s1)`, from the ledger at `cur` into the one at
-# `mid`. The prover says which entry it is (0 queued, 1 whole, 2 witnessed, as `g^e`), and for a queued one the
-# origin and the value; the commitment is built from what it says and folded into the inbox, which binds it.
-# A queued message's value goes into the purse. Returns the entry, the origin and the value (zero but for a
-# queued message), and whether the message held any wei. The machine computes `(f0, f1)` from the first stream it
-# loads: with both digests told, a whole message could stand for a queued one under the same commitment.
+# Take a queued message whose streams' digests are `(f0, f1)` and `(s0, s1)`, from the ledger at `cur` into the one
+# at `mid`. The prover gives its origin and its value; the commitment is built from what it says and folded into the
+# inbox, which binds it. Its value goes into the purse. Returns the origin and the value, and whether the message
+# held any wei. The machine computes `(f0, f1)` from the first stream it loads.
 def as_take(cur, mid, f0, f1, s0, s1):
     assert cur[GEN ** 19] == 0
-    e = hint_witness("as_entry")
-    assert log(e) < 3
-    got = StackBuf(5)
+    fr = StackBuf(4)
+    hint_witness(fr, "as_from")
+    inner = StackBuf(2)
+    keccak([f0, f1], [s0, s1], inner)
+    ov = StackBuf(2)
+    keccak([fr[0], fr[1]], [fr[2], fr[3]], ov)
     c = StackBuf(2)
-    if e == 1:
-        fr = StackBuf(4)
-        hint_witness(fr, "as_from")
-        inner = StackBuf(2)
-        keccak([f0, f1], [s0, s1], inner)
-        ov = StackBuf(2)
-        keccak([fr[0], fr[1]], [fr[2], fr[3]], ov)
-        keccak(inner, ov, c)
-        paid = 1 + as_zero(fr[2]) * as_zero(fr[3])
-        got[0] = fr[0]
-        got[1] = fr[1]
-        got[2] = fr[2]
-        got[3] = fr[3]
-        got[4] = paid
-        if paid == 1:
-            n0, n1 = as_add(cur[GEN ** 2], cur[GEN ** 3], fr[2], fr[3])
-            mid[GEN ** 2] = n0
-            mid[GEN ** 3] = n1
-        else:
-            mid[GEN ** 2] = cur[GEN ** 2]
-            mid[GEN ** 3] = cur[GEN ** 3]
+    keccak(inner, ov, c)
+    paid = 1 + as_zero(fr[2]) * as_zero(fr[3])
+    if paid == 1:
+        n0, n1 = as_add(cur[GEN ** 2], cur[GEN ** 3], fr[2], fr[3])
+        mid[GEN ** 2] = n0
+        mid[GEN ** 3] = n1
     else:
-        if e == GEN:
-            # A whole message's second digest is a stream's keccak, never the witnessed tag: told the tag, a prover
-            # could take a witnessed message as a whole one, under the same commitment, and skip what it does.
-            assert s0 != AS_TAG_WITNESS
-            keccak([f0, f1], [s0, s1], c)
-        else:
-            keccak([f0, f1], [AS_TAG_WITNESS, 0], c)
-        got[0] = 0
-        got[1] = 0
-        got[2] = 0
-        got[3] = 0
-        got[4] = 0
         mid[GEN ** 2] = cur[GEN ** 2]
         mid[GEN ** 3] = cur[GEN ** 3]
     keccak(cur[0:2], c, mid[0:2])
     for k in unroll(4, AS_CELLS):
         mid[GEN ** k] = cur[GEN ** k]
-    return e, got[0], got[1], got[2], got[3], got[4]
+    return fr[0], fr[1], fr[2], fr[3], paid
 
 
 # A private message's commitment: `H(payload | blind | "pcs/priv")`, the payload a word the kind's private run
 # computes of what it hides, the blind the poster's. Posted through the vault as a queued message's second stream,
-# its first empty: the standard puts its wei in the escrow (`as_wei`), and the reveal claims it (`as_reveal`).
+# its first empty: the standard puts its wei in the escrow (`as_wei`), and a reveal claims it (`as_claim`).
 def as_commit(p0, p1, b0, b1):
     c = StackBuf(2)
     keccak_cells([p0, p1, b0, b1, AS_TAG_PRIV], c)
@@ -316,25 +262,6 @@ def as_flat_word(c0, c1):
     d = StackBuf(2)
     keccak_cells([c0, c1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 32, 0], d)
     return d[0], d[1]
-
-
-# Take the reveal of `c` naming the escrow's entry numbered by the word `(w0, w1)`, a private run's public stream
-# of digest `(f0, f1)`, from the ledger at `cur` into the one at `nxt`: its commitment
-# `H(f, H(H(c, "pcs/rvel"), w))` is folded into the inbox.
-def as_take_reveal(cur, nxt, f0, f1, c0, c1, w0, w1):
-    assert cur[GEN ** 19] == 0
-    e = hint_witness("as_entry")
-    assert e == GEN ** 3
-    t = StackBuf(2)
-    keccak([c0, c1], [AS_TAG_REVEALED, 0], t)
-    u = StackBuf(2)
-    keccak(t, [w0, w1], u)
-    c = StackBuf(2)
-    keccak([f0, f1], u, c)
-    keccak(cur[0:2], c, nxt[0:2])
-    for k in unroll(2, AS_CELLS):
-        nxt[GEN ** k] = cur[GEN ** k]
-    return
 
 
 # Append the exit `H(to, value)` at the outbox's next index, from the ledger at `cur` into the one at `nxt`, whose
@@ -512,19 +439,40 @@ def as_claim(cur, nxt, c0, c1, gi):
     return fr[0], fr[1], fr[2], fr[3]
 
 
-# Take the reveal of `c`, a private run's public stream of digest `(f0, f1)`, and claim the escrow's entry it names,
-# which must be under `c`, from the ledger at `cur` into the one at `nxt`. The entry's number is the prover's word
-# until the inbox holds the reveal's commitment, which hashes it; no reveal claims an entry it does not name.
-# Returns the entry's account and wei, for the kind's rule.
-def as_reveal(cur, nxt, f0, f1, c0, c1):
-    mid = HeapBuf(AS_CELLS)
-    w = StackBuf(2)
-    hint_witness(w, "as_eindex")
-    ok, gi = as_slot(w[0], w[1])
-    assert ok == 1
-    as_take_reveal(cur, mid, f0, f1, c0, c1, w[0], w[1])
-    o0, o1, v0, v1 = as_claim(mid, nxt, c0, c1, gi)
-    return o0, o1, v0, v1
+# That the escrow's entry at `gi` (its index `i` as `g^i`) is not open under the private commitment `c` with the wei
+# `(d0, d1)`, proven against the ledger at `cur`: the prover gives the entry's leaf, which the root binds, and when it
+# is not cleared, what it hashes, which the leaf binds, and which of its commitment's digest and its wei differs from
+# the reveal's, with the inverse of the difference there. A reveal that claims no entry is refused this way, and no
+# prover refuses one whose entry is there.
+def as_escrow_absent(cur, gi, c0, c1, d0, d1):
+    s0, s1 = as_flat_word(c0, c1)
+    lf = StackBuf(2)
+    hint_witness(lf, "as_eleaf")
+    r0, r1, n0, n1 = as_escrow_climb(gi, lf[0], lf[1], 0, 0)
+    assert r0 == cur[GEN ** 7]
+    assert r1 == cur[GEN ** 8]
+    empty = as_zero(lf[0]) * as_zero(lf[1])
+    if empty == 0:
+        pre = StackBuf(6)
+        hint_witness(pre, "as_epre")
+        k0, k1 = as_escrow_leaf(pre[0], pre[1], pre[2], pre[3], pre[4], pre[5])
+        assert k0 == lf[0]
+        assert k1 == lf[1]
+        dif = StackBuf(2)
+        hint_witness(dif, "as_ediff")
+        which = dif[0]
+        assert log(which) < 4
+        x = StackBuf(1)
+        if which == 1:
+            x[0] = pre[0] + s0
+        elif which == GEN:
+            x[0] = pre[1] + s1
+        elif which == GEN ** 2:
+            x[0] = pre[4] + d0
+        else:
+            x[0] = pre[5] + d1
+        assert x[0] * dif[1] == 1
+    return
 
 
 # A cancel of the escrow's entry numbered by the word `(w0, w1)`, from `(o0, o1)`, which holds `(v0, v1)` wei
@@ -581,20 +529,14 @@ def as_cancel(cur, nxt, w0, w1, o0, o1, v0, v1, paid):
     return
 
 
-# 1 if the message the kind took (`as_take` gave `e`) is a commitment or a cancel, whose wei the standard alone
-# rules on (`as_wei`), else 0.
-def as_special(f0, f1, e):
-    special = StackBuf(1)
+# 1 if a queued message of first digest `(f0, f1)` is a commitment or a cancel, whose wei the standard alone rules on
+# (`as_wei`), else 0.
+def as_special(f0, f1):
     empty = StackBuf(2)
     keccak_cells([0, 0], empty)
     tag = StackBuf(2)
     keccak_cells([AS_TAG_CANCEL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0], tag)
-    either = 1 + (1 + as_zero(f0 + empty[0]) * as_zero(f1 + empty[1])) * (1 + as_zero(f0 + tag[0]) * as_zero(f1 + tag[1]))
-    if e == 1:
-        special[0] = either
-    else:
-        special[0] = 0
-    return special[0]
+    return 1 + (1 + as_zero(f0 + empty[0]) * as_zero(f1 + empty[1])) * (1 + as_zero(f0 + tag[0]) * as_zero(f1 + tag[1]))
 
 
 # A stream of digest `(s0, s1)` read whole: the prover gives its chunks (a power of GEN), its length and its bytes,
@@ -627,13 +569,13 @@ def as_stream_word(s0, s1):
     return out[0], out[1], out[2]
 
 
-# The wei of a message the kind took (`as_take` gave `e`, the account, the wei and `paid`), from the ledger at `mid`
-# into the one at `nxt`. A queued commitment goes into the escrow, and a queued cancel cancels if its second stream
-# is a 32-byte number; a cancel of any other second stream pays back its wei. For any other message the kind's rule
-# holds, an exit of the wei back to its account if `want`. Returns 1 for a commitment or a cancel, which the kind
-# does nothing with, else 0. The first digest is the kind's own, of the stream it loaded, so the inbox binds which a
+# The wei of a queued message the kind took (`as_take` gave the account, the wei and `paid`), from the ledger at
+# `mid` into the one at `nxt`. A commitment goes into the escrow, and a cancel cancels if its second stream is a
+# 32-byte number; a cancel of any other second stream pays back its wei. For any other message the kind's rule holds,
+# an exit of the wei back to its account if `want`. Returns 1 for a commitment or a cancel, which the kind does
+# nothing with, else 0. The first digest is the kind's own, of the stream it loaded, so the inbox binds which a
 # message is.
-def as_wei(mid, nxt, f0, f1, s0, s1, e, o0, o1, v0, v1, paid, want):
+def as_wei(mid, nxt, f0, f1, s0, s1, o0, o1, v0, v1, paid, want):
     special = StackBuf(1)
     empty = StackBuf(2)
     keccak_cells([0, 0], empty)
@@ -641,24 +583,20 @@ def as_wei(mid, nxt, f0, f1, s0, s1, e, o0, o1, v0, v1, paid, want):
     keccak_cells([AS_TAG_CANCEL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0], tag)
     is_commit = as_zero(f0 + empty[0]) * as_zero(f1 + empty[1])
     is_cancel = as_zero(f0 + tag[0]) * as_zero(f1 + tag[1])
-    if e == 1:
-        if is_commit == 1:
-            as_escrow_put(mid, nxt, s0, s1, o0, o1, v0, v1, paid)
+    if is_commit == 1:
+        as_escrow_put(mid, nxt, s0, s1, o0, o1, v0, v1, paid)
+        special[0] = 1
+    else:
+        if is_cancel == 1:
+            is_word, w0, w1 = as_stream_word(s0, s1)
+            if is_word == 1:
+                as_cancel(mid, nxt, w0, w1, o0, o1, v0, v1, paid)
+            else:
+                as_exit(mid, nxt, paid, o0, o1, v0, v1)
             special[0] = 1
         else:
-            if is_cancel == 1:
-                is_word, w0, w1 = as_stream_word(s0, s1)
-                if is_word == 1:
-                    as_cancel(mid, nxt, w0, w1, o0, o1, v0, v1, paid)
-                else:
-                    as_exit(mid, nxt, paid, o0, o1, v0, v1)
-                special[0] = 1
-            else:
-                as_exit(mid, nxt, want, o0, o1, v0, v1)
-                special[0] = 0
-    else:
-        as_exit(mid, nxt, want, o0, o1, v0, v1)
-        special[0] = 0
+            as_exit(mid, nxt, want, o0, o1, v0, v1)
+            special[0] = 0
     return special[0]
 
 

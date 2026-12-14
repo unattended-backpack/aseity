@@ -43,7 +43,7 @@ pub fn deposit(ledger: &Ledger, key: Word, value: u128, seed: u8) -> (Message, N
 /// Consume a message through a leaf, as an observer checks it: the leaf's cycles.
 pub fn settle(ledger: &mut Ledger, message: &Message) -> usize {
     let started = std::time::Instant::now();
-    let (leaf, stats) = prove_leaf(ledger, message, &domain()).expect("it is consumed");
+    let (leaf, stats) = prove_leaf(ledger, message, &domain());
     println!("leaf: {} cycles, {:.2} s", stats.cycles, started.elapsed().as_secs_f64());
     leaf.verify(ledger).expect("the leaf verifies");
     stats.cycles
@@ -62,7 +62,7 @@ pub fn deposited(ledger: &mut Ledger, key: Word, value: u128, seed: u8) -> (Note
 pub fn given(ledger: &mut Ledger, key: Word, value: u128, seed: u8) -> (Note, u32) {
     let (message, note) = deposit(ledger, key, value, seed);
     let slot = ledger.count as u32;
-    message.consume(ledger, &domain()).unwrap();
+    message.consume(ledger, &domain());
     (note, slot)
 }
 
@@ -90,7 +90,7 @@ pub fn dud() -> aseity::posted::Entry {
 /// A batch of one refused entry, as the reference does it: the anchor it records.
 pub fn primed(ledger: &mut Ledger, id: u8, time: u64) {
     for message in batch(id, time, Verdict::Accepted, &[dud()]) {
-        message.consume(ledger, &domain()).unwrap();
+        message.consume(ledger, &domain());
     }
 }
 
@@ -170,10 +170,10 @@ pub fn padded(streams: &Streams) -> Streams {
     out
 }
 
-/// The leaf refuses `streams` claiming `ends` and naming `claim`, by a check: why.
-pub fn refused_by_a_check(streams: &Streams, ends: hub::Ends, claim: Option<Word>) -> String {
+/// The leaf refuses `streams` claiming `ends`, by a check: why.
+pub fn refused_by_a_check(streams: &Streams, ends: hub::Ends) -> String {
     let why = app()
-        .claim_leaf_refusal::<lean_vm_core::StableProver>(&domain(), ends, claim, to_witness(padded(streams)))
+        .leaf_refusal::<lean_vm_core::StableProver>(&domain(), ends, to_witness(padded(streams)))
         .expect("the leaf refuses");
     assert!(!why.contains("witness stream"), "stopped for want of a witness, not by a check: {why}");
     println!("refused: {why}");

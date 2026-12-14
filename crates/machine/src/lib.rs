@@ -43,8 +43,9 @@
 //! # On the machine standard
 //!
 //! On the hub Brainfuck runs on the standard (`aseity`, [`Machine::on_standard`]): the inbox is the standard's,
-//! which commits to each message with its entry (queued from an L1 account holding wei, or staged whole), and the
-//! configuration's own inbox word stays zero. Brainfuck keeps no value: whatever wei a message holds goes straight
+//! which commits to each message posted through the vault with the L1 account it is from and the wei it holds, and
+//! to each batch's marker; a batch's entries are messages too ([`KIND_MESSAGE`]). The configuration's own inbox word
+//! stays zero. Brainfuck keeps no value: whatever wei a message holds goes straight
 //! back to its account as an exit, the moment the message is consumed. The configuration's hash is the standard's
 //! envelope around [`Config::hash`] ([`Machine::configuration`]).
 //!
@@ -59,7 +60,6 @@
 use std::collections::VecDeque;
 use verifier::{Digest, E, K};
 
-pub mod private;
 pub mod witness;
 
 /// The depth of every tree.
@@ -298,7 +298,8 @@ pub struct TooLong;
 pub struct Message {
     pub program: Vec<u8>,
     pub input: Vec<u8>,
-    /// Staged whole unless said otherwise ([`Message::queued`]). Only a machine on the standard reads it.
+    /// Through the vault from no account, holding nothing, unless said otherwise ([`Message::queued`]). Only a
+    /// machine on the standard reads it.
     pub entry: aseity::Entry,
     program_tree: Tree,
     input_tree: Tree,
@@ -312,7 +313,7 @@ impl Message {
         Ok(Self {
             program: program.to_vec(),
             input: input.to_vec(),
-            entry: aseity::Entry::Whole,
+            entry: aseity::Entry::Queued { origin: ZERO, value: ZERO },
             program_tree: Tree::new(program.iter().map(|&byte| power(opcode(byte) as u64)), power(op::END as u64)),
             input_tree: Tree::new(input.iter().map(|&byte| power(byte as u64)), ZERO),
         })
@@ -463,9 +464,6 @@ pub enum End {
     Unmatched,
     /// The budget of micro-steps was spent.
     Exhausted,
-    /// A private message ([`private`]), which ran where no one saw it: the machine took its residue in one
-    /// micro-step.
-    Private,
 }
 
 /// A read of one leaf of a tree, with what a guest needs to check it.
@@ -497,7 +495,7 @@ pub struct Step {
     pub end: Option<End>,
     /// On the standard, what the micro-step that consumed a message told the standard's guest functions.
     pub standard: Option<aseity::Hints>,
-    /// What an idle micro-step took (`bf_what`): 0 a message through the vault, 2 a batch's marker, 3 an entry.
+    /// What an idle micro-step took (`bf_what`): 0 a message through the vault, 1 a batch's marker, 2 an entry.
     pub what: Option<u64>,
 }
 
@@ -545,8 +543,7 @@ impl Machine {
         }
     }
 
-    /// Queue a message, in the order the inbox holds them. On the standard a witnessed message is a private one, by
-    /// its residue alone, as the chain shows it: its program is the residue and its input is empty.
+    /// Queue a message, in the order the inbox holds them.
     pub fn post(&mut self, message: Message) {
         self.pending.push_back(Item::Message(message));
     }
@@ -607,7 +604,7 @@ impl Machine {
                     let ledger = self.standard.as_mut().expect("a batch reaches a machine on the standard");
                     let mut hints = aseity::Hints::default();
                     ledger.take_marker(&batch, &e_m, time, verdict, &RULES, &mut hints);
-                    (step.what, step.standard) = (Some(2), Some(hints));
+                    (step.what, step.standard) = (Some(1), Some(hints));
                     return Some(step);
                 }
                 Item::Entry(entry) => {
@@ -616,17 +613,13 @@ impl Machine {
                     let parsed = if entry.kind == KIND_MESSAGE { parse(&entry.payload) } else { None };
                     let mut hints = aseity::Hints::default();
                     let consumed = ledger.take_entry(&entry, &RULES, parsed.is_some(), &mut hints);
-                    (step.what, step.standard) = (Some(3), Some(hints));
+                    (step.what, step.standard) = (Some(2), Some(hints));
                     let Some((program, input)) = parsed.filter(|_| consumed.applied) else { return Some(step) };
                     let message = Message::new(&program, &input).expect("a parsed payload's streams fit");
                     self.load(message, &mut step);
                     return Some(step);
                 }
             };
-            if matches!(message.entry, aseity::Entry::Witnessed | aseity::Entry::Reveal { .. }) && self.standard.is_some() {
-                self.take_residue(&message.program, &message.entry, aseity::Hints::default(), &mut step);
-                return Some(step);
-            }
             match &mut self.standard {
                 Some(ledger) => {
                     let mut hints = aseity::Hints::default();
@@ -638,8 +631,6 @@ impl Machine {
                     step.standard = Some(hints);
                     step.what = Some(0);
                 }
-                // A private message's run ([`private`]): the standard's inbox took it, and the run's own word stays.
-                None if message.entry == aseity::Entry::Witnessed => {}
                 None => self.config.inbox = hash(&self.config.inbox, &message.commitment()),
             }
             step.message = Some((message.program.clone(), message.input.clone()));
@@ -771,34 +762,6 @@ impl Machine {
             step.end = Some(End::Exhausted);
         }
         Some(step)
-    }
-
-    /// A private message, as the chain shows it: the standard takes its residue as a witnessed entry, and the machine
-    /// stands on the residue's tape, its output, inbox word and counters as they were, the message's roots zero
-    /// (`bf_private_end` of `guests/private.py`). What [`Machine::run_private`] proves in segments, in one micro-step.
-    fn take_residue(&mut self, residue: &[u8], entry: &aseity::Entry, mut hints: aseity::Hints, step: &mut Step) {
-        let ledger = self.standard.as_mut().unwrap();
-        match entry {
-            // Through the vault: the reveal claims the escrow's entry, and its wei goes back, as every deposit's does.
-            aseity::Entry::Reveal { c, index } => {
-                let (origin, value) = ledger
-                    .reveal(&flat(residue), c, *index, &mut hints)
-                    .expect("a reveal is taken only of an entry the escrow holds under its commitment");
-                ledger.exit(value != aseity::ZERO, &origin, &value, &mut hints);
-            }
-            _ => {
-                ledger.take(entry, &flat(residue), &aseity::WITNESSED, &mut hints);
-            }
-        }
-        self.cells = vec![0; LEAVES];
-        self.cells[..residue.len()].copy_from_slice(residue);
-        self.tape = Tree::new(residue.iter().map(|&byte| power(byte as u64)), power(0));
-        let c = &mut self.config;
-        c.tape = self.tape.root();
-        (c.program, c.input) = (ZERO, ZERO);
-        (c.dp, c.ip, c.depth, c.cursor, c.steps) = (0, 0, 0, 0, 0);
-        step.end = Some(End::Private);
-        step.standard = Some(hints);
     }
 
     /// Start running `message`: its roots are the configuration's, from cell zero and its first opcode, with its

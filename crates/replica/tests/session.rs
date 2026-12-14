@@ -1,10 +1,9 @@
-//! The replica over the hub session's logs (`cargo run --release -p hubsettle`): five machines of three apps, twelve
-//! messages interleaved, three settlements of queued messages, then a fourth of messages carried by the runs it
-//! staged, ahead of a message posted after the third. What it rebuilds is what the provers' own reference machines
-//! hold, the shielded machine (4) among them: it passes what was posted to it and applies the two transactions a
-//! run carried witnessed, their proofs never on the chain.
+//! The replica over the hub session's logs (`cargo run --release -p hubsettle`): five machines of three apps,
+//! thirteen messages interleaved, three settlements that walk the queues, then a message posted after the third,
+//! which waits. What it rebuilds is what the provers' own reference machines hold, the shielded machine (4) among
+//! them: it passes what was posted to it and makes Carol's deposited note.
 //! The logs and the state it rebuilds are written beside the session, for the same check in WebAssembly.
-use replica::run::{Kind, Point, decode_stage_call};
+use replica::run::Point;
 use replica::{Replica, Settings, Word, hex, logs, unhex, unhex_word};
 use serde_json::{Value, json};
 
@@ -54,47 +53,24 @@ fn the_session_is_rebuilt_from_its_logs() {
     }
     let nobody = aseity::Entry::Queued { origin: origins[0], value: [0; 32] };
     all.push(logs::posted(&hub, 5, 0, &nobody, b"to nobody", b"", 31, 0));
-    // Each root's runs staged, then its steps settled.
-    let land_root = |all: &mut Vec<Value>, queues: &[Vec<Word>], block: u64, name: &str| {
+    // Each root's steps settled: each walks its machine's queue.
+    let land_root = |all: &mut Vec<Value>, block: u64, name: &str| {
         let land = read(&format!("{name}.land.json"));
-        for (k, data) in land["stage_data"].as_array().unwrap().iter().enumerate() {
-            let data = unhex(data.as_str().unwrap()).unwrap();
-            let (machine, staged) = decode_stage_call(&data).unwrap();
-            let mut reached = staged.at;
-            for entry in &staged.entries {
-                let commitment = match entry.kind {
-                    Kind::Queued => queues[machine as usize][reached.queue as usize],
-                    Kind::Whole => aseity::commitment(&entry.first, &entry.second),
-                    Kind::Witnessed => aseity::witnessed_commitment(&entry.first),
-                    Kind::Reveal => {
-                        let (c, index) = aseity::reveal_of(&entry.second).unwrap();
-                        aseity::Entry::Reveal { c, index }.commitment(&aseity::flat(&entry.first), &aseity::ZERO)
-                    }
-                };
-                reached = reached.after(entry.kind, &commitment);
-            }
-            all.push(logs::staged(&hub, &data, &reached, block, k as u64));
-        }
         let (before, after, inbox) = (words(&land["before"]), words(&land["after"]), words(&land["inbox"]));
         for (k, machine) in land["machines"].as_array().unwrap().iter().enumerate() {
-            let reached = Point {
-                accumulator: inbox[k],
-                queue: land["queue"][k].as_u64().unwrap(),
-                batched: land["batched"][k].as_bool().unwrap(),
-            };
+            let reached = Point { accumulator: inbox[k], queue: land["queue"][k].as_u64().unwrap() };
             all.push(logs::settled(&hub, machine.as_u64().unwrap(), &before[k], &after[k], &reached, block + 1, k as u64));
         }
     };
     for (block, name) in [(40, "first"), (50, "second"), (60, "third")] {
-        land_root(&mut all, &queues, block, name);
+        land_root(&mut all, block, name);
     }
-    // A deposit of 100 wei posted to machine 1 after the third settlement: the fourth's run goes ahead of it.
+    // A deposit of 100 wei posted to machine 1 after the third settlement: it waits in the queue.
     let keys = words(&session["keys"]);
     let late = coins::mint(&keys[1], &[9; 16]);
     let late_entry = aseity::Entry::Queued { origin: origins[4], value: aseity::number(100) };
     queues[1].push(late_entry.commitment(&aseity::flat(&late), &aseity::flat(b"")));
     all.push(logs::posted(&hub, 1, 3, &late_entry, &late, b"", 65, 0));
-    land_root(&mut all, &queues, 70, "fourth");
 
     let mut replica = Replica::new(settings.clone());
     // Settled as far as the first settlement, then the rest: a page sees the chain in pieces.
@@ -170,29 +146,20 @@ fn the_session_is_rebuilt_from_its_logs() {
     assert!(replica.machine_fact(&program, &configuration, &other).is_none(), "a statement never stated");
     assert!(replica.machines[1].exit_proof(&replica.machines[1].genesis, 0).is_none(), "an exit under a configuration never pinned");
 
-    let (configurations, fourths, inboxes, domains) = (
-        words(&session["configurations"]),
-        words(&session["fourth_configurations"]),
-        words(&session["inboxes"]),
-        words(&session["domains"]),
-    );
+    let (configurations, inboxes, domains) =
+        (words(&session["configurations"]), words(&session["inboxes"]), words(&session["domains"]));
     for k in 0..4 {
         let machine = &replica.machines[k];
-        // The fourth moves machines 1, 3, 4 and 2, in that order; machine 0 stays where the third left it.
-        let settled = match k {
-            0 => configurations[0],
-            2 => fourths[3],
-            _ => fourths[k / 2],
-        };
+        let settled = configurations[k];
         assert_eq!(machine.domain, domains[k]);
         assert_eq!(machine.settled, settled, "machine {k} is settled where the prover's machine stood");
         assert_eq!(machine.settled_inbox, inboxes[k]);
         assert_eq!(machine.alarm, None);
         if k == 1 {
-            // The late deposit: still queued, and projected after the run that went ahead of it.
+            // The late deposit: still queued, past the settled run.
             assert_eq!(machine.unsettled(), 1);
             assert_eq!(machine.position, Some(machine.settled_count as u64));
-            assert_eq!(machine.run().last().unwrap().source, replica::Source::Queued(3));
+            assert_eq!(machine.run().last().unwrap().index, 3);
             continue;
         }
         assert_eq!(machine.tip_configuration(), Some(settled), "machine {k} stands where the prover's did");
@@ -204,17 +171,13 @@ fn the_session_is_rebuilt_from_its_logs() {
     assert_eq!(state["machines"][3]["creator"], hex(&[0xc3; 20]));
     assert_eq!(state["machines"][0]["tip"]["inbox"], hex(&inboxes[0]));
     assert_eq!(state["machines"][3]["tip"]["inbox"], hex(&inboxes[3]));
-    let sources: Vec<&str> =
-        replica.machines[1].run().iter().map(|taken| taken.source.kind().name()).collect();
-    // The gift and the withdrawal are posted entries since step 6c; this session carries their payloads whole, as
-    // messages of no kind the machine passes.
-    assert_eq!(sources, ["queued", "queued", "queued", "whole", "whole", "queued"]);
+    let indices: Vec<u64> = replica.machines[1].run().iter().map(|taken| taken.index).collect();
+    assert_eq!(indices, [0, 1, 2, 3]);
     let outputs = streams(&session["outputs"]);
     for (k, machine) in [0usize, 2].into_iter().enumerate() {
         assert_eq!(replica.query(machine as u64, "output", &Value::Null), hex(&outputs[k]));
     }
-    // The shielded machine: the junk posted to it passed, and Carol's deposit made her note. Her payment to Dave is a
-    // posted entry since step 6b, and this session posts no batch: its run carries a message the machine passes.
+    // The shielded machine: the junk posted to it passed, and Carol's deposit made her note.
     let shielding = &replica.machines[4];
     let finals = words(&session["final_configurations"]);
     assert_eq!(shielding.kind(), Some("shielded"));
@@ -222,8 +185,7 @@ fn the_session_is_rebuilt_from_its_logs() {
     assert_eq!(shielding.settled, finals[4]);
     assert_eq!(shielding.tip_configuration(), Some(finals[4]));
     assert_eq!((shielding.alarm.clone(), shielding.unsettled()), (None, 0));
-    let sources: Vec<&str> = shielding.run().iter().map(|taken| taken.source.kind().name()).collect();
-    assert_eq!(sources, ["queued", "queued", "whole"]);
+    assert_eq!(shielding.run().len(), 2);
     let tip = &state["machines"][4]["tip"];
     assert_eq!((tip["notes"].as_u64(), tip["spent"].as_u64(), tip["exits"].as_u64()), (Some(2), Some(0), Some(0)));
     assert_eq!(tip["held"], "100");
@@ -231,16 +193,11 @@ fn the_session_is_rebuilt_from_its_logs() {
     assert_eq!(replica.machines[5].kind(), None);
     assert_eq!(replica.machines[6].kind(), None);
     assert_eq!(replica.machines[5].posted, 1);
-    assert_eq!(replica.timeline.len(), 14);
-    assert_eq!(replica.settlements.len(), 12, "ten of the followed machines, two of the shielded one");
-    // Machine 2's last message is the private one, which its run carried by its residue: it ran where no one saw,
-    // and printed nothing the machine keeps.
-    let private = replica.machines[2].records.last().unwrap();
-    assert_eq!((private.taken.source.kind().name(), private.view["end"].as_str(), private.end - private.start), ("witnessed", Some("ran in private"), 1));
-    assert_eq!(private.view["output_len"], 0);
+    assert_eq!(replica.timeline.len(), 15);
+    assert_eq!(replica.settlements.len(), 8, "seven of the followed machines, one of the shielded one");
     assert_eq!(replica.strays, 0);
     let timeline = state["timeline"].as_array().unwrap();
-    assert_eq!(timeline.len(), 19);
+    assert_eq!(timeline.len(), 14);
     assert_eq!(timeline.iter().filter(|entry| entry["settled"] != true).count(), 1, "the late deposit alone");
     // The keys hold what the session left them, and the late deposit is Bob's on the tip.
     let values = |machine: u64, key: &Word| -> Vec<u128> {
@@ -248,9 +205,9 @@ fn the_session_is_rebuilt_from_its_logs() {
         values.sort_unstable();
         values
     };
-    // Transfers and withdrawals are posted entries since step 6c, and this session posts no batch: its runs carry
-    // their payloads whole, which the machines pass. So every coin is a deposit's. Keys are a machine's own: machine
-    // 3's are the same secrets' keys there.
+    // Transfers and withdrawals are posted entries since step 6c, and this session posts no batch: the payloads
+    // posted through the vault are messages of no kind, which the machines pass. So every coin is a deposit's. Keys
+    // are a machine's own: machine 3's are the same secrets' keys there.
     assert_eq!(values(1, &keys[0]), vec![100, 100]);
     assert_eq!(state["machines"][1]["tip"]["exits"], 0);
     assert_eq!(state["machines"][0]["tip"]["exits"], 1, "Brainfuck paid back the wei sent with its second message");
