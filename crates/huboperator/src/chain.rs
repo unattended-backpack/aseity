@@ -102,6 +102,54 @@ impl Rpc {
         Ok(logs)
     }
 
+    /// Each `Marker` log among `logs` with its batch's entries for the machine beside it (`batchEntries`): the
+    /// `appendEntry` calls of the upload the batch was posted over (named by the `Messages` log of the same
+    /// transaction), read from the `Entry` logs of `uploads` from block `from` on, in `log_range` blocks at a time.
+    /// An entry appended from inside another contract is not read here, and the replica then raises the alarm.
+    pub fn with_batch_entries(&self, uploads: &str, mut logs: Vec<Value>, from: u64, log_range: u64) -> Result<Vec<Value>, String> {
+        let marker = replica::hex(&replica::topic(replica::MARKER));
+        let messages = replica::hex(&replica::topic(replica::MESSAGES));
+        let entry = replica::hex(&replica::topic("Entry(bytes32,uint256,uint256,uint256,bytes32)"));
+        let is = |log: &Value, topic: &str| log["topics"][0].as_str().is_some_and(|t| t.eq_ignore_ascii_case(topic));
+        // The upload of each transaction that posted messages.
+        let uploads_of: std::collections::HashMap<String, String> = logs
+            .iter()
+            .filter(|log| is(log, &messages))
+            .filter_map(|log| {
+                let data = log["data"].as_str()?.trim_start_matches("0x");
+                Some((log["transactionHash"].as_str()?.to_string(), format!("0x{}", data.get(..64)?)))
+            })
+            .collect();
+        let mut head = None;
+        for log in logs.iter_mut().filter(|log| is(log, &marker)) {
+            let (Some(hash), Some(machine)) = (log["transactionHash"].as_str(), log["topics"][1].as_str()) else { continue };
+            let Some(upload) = uploads_of.get(hash).cloned() else { continue };
+            let machine = machine.to_string();
+            let to = match head {
+                Some(head) => head,
+                None => *head.insert(self.block_number()?),
+            };
+            let mut found = Vec::new();
+            let mut at = from;
+            while at <= to {
+                let end = (at + log_range - 1).min(to);
+                found.extend(self.logs_topics(uploads, at, end, json!([entry, upload, machine]))?);
+                at = end + 1;
+            }
+            let mut calls = Vec::new();
+            for entry in &found {
+                let hash = entry["transactionHash"].as_str().ok_or("an Entry log has no transaction")?;
+                let tx = self.request("eth_getTransactionByHash", json!([hash]))?;
+                if !tx["to"].as_str().is_some_and(|to| to.eq_ignore_ascii_case(uploads)) {
+                    continue;
+                }
+                calls.push(tx["input"].as_str().unwrap_or("").to_string());
+            }
+            log["batchEntries"] = json!(calls);
+        }
+        Ok(logs)
+    }
+
     /// The logs of `address` in the blocks `from..=to` whose topics match `topics` (`eth_getLogs`' filter: a list, a
     /// null standing for any).
     pub fn logs_topics(&self, address: &str, from: u64, to: u64, topics: Value) -> Result<Vec<Value>, String> {

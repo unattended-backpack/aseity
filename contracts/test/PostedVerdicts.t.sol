@@ -67,7 +67,7 @@ contract PostedVerdictsTest is Test {
     }
     uploads.append(_nonce, _agg);
     uploads.close(_nonce);
-    _batch = hub.postMessages(_nonce, keccak256("header"), _words);
+    _batch = hub.postMessages(_nonce, bytes("header"), _words);
     vm.stopPrank();
   }
 

@@ -37,6 +37,8 @@ pub const ROUTED: &str = "Routed(uint256,uint256,bytes32,bytes32,bytes32,bytes)"
 pub const BATCH: &str = "Batch(bytes32,address,bytes32,bytes32,uint256,bytes32,uint256)";
 /// `Hub.Marker`: a posted batch's marker in a machine's queue (plan v4).
 pub const MARKER: &str = "Marker(uint256,uint256,bytes32,bytes32,bytes32,uint256)";
+/// `Hub.Messages`: a batch of posted messages (plan v4), with its aggregate's deferred claim.
+pub const MESSAGES: &str = "Messages(bytes32,address,bytes32,bytes32,uint256,bytes32,bytes32,bytes32,uint256,bytes)";
 /// `Uploads.appendEntry`, whose calldata holds a posted entry's bytes.
 pub const APPEND_ENTRY: &str = "appendEntry(uint256,uint256,uint256,bytes32,bytes,bytes)";
 
@@ -430,6 +432,8 @@ pub struct Pin {
 pub struct Record {
     pub taken: Taken,
     pub accumulator: Word,
+    /// The verdict chain after it: the machine's, from its creation, over every batch whose marker its run crossed.
+    pub vacc: Word,
     pub start: u64,
     pub end: u64,
     pub after: Word,
@@ -484,7 +488,16 @@ pub struct Boundary {
     pub end: u64,
     pub index: usize,
     pub after: Word,
+    /// The inbox word a span that ends here claims (`Hub.inboxWord`).
     pub accumulator: Word,
+}
+
+impl Record {
+    /// The inbox word a span that ends with this message claims: the accumulator alone until a batch is crossed,
+    /// then `H(accumulator | vacc)` (`Hub.inboxWord`).
+    pub fn inbox(&self) -> Word {
+        aseity::inbox_word(&self.accumulator, &self.vacc)
+    }
 }
 
 /// One settlement of one machine.
@@ -573,7 +586,7 @@ impl Followed {
             .iter()
             .enumerate()
             .filter(|(_, m)| m.start >= position && m.end > position && m.end <= limit)
-            .map(|(k, m)| Boundary { end: m.end, index: k, after: m.after, accumulator: m.accumulator })
+            .map(|(k, m)| Boundary { end: m.end, index: k, after: m.after, accumulator: m.inbox() })
             .collect()
     }
 
@@ -682,7 +695,9 @@ impl Followed {
                 }
                 let (accumulator, after, view, detail) = (took.accumulator, took.after, took.view, took.detail);
                 let escrow = Escrowed::of(&taken, &escrow, &follow.standard().escrow);
-                self.records.push(Record { taken, accumulator, start, end, after, envelope, view, detail, escrow });
+                let before = self.records.last().map_or(self.settled_vacc, |record| record.vacc);
+                let vacc = taken.batch.as_ref().map_or(before, |b| aseity::posted::verdict_step(&before, &b.batch, b.verdict));
+                self.records.push(Record { taken, accumulator, vacc, start, end, after, envelope, view, detail, escrow });
             }
         }
     }
@@ -882,9 +897,11 @@ pub struct Replica {
     pub facts: std::collections::BTreeMap<Word, Vec<Option<(Word, Word)>>>,
     /// Every batch posted (`Hub.postBatch`), in the chain's order.
     pub batches: Vec<PostedBatch>,
+    /// The batches of posted messages, in the chain's order.
+    pub messages: Vec<MessagesBatch>,
     /// The `Routed` logs of the transaction being read, until its `Batch` log claims them.
     routed_in_tx: Vec<(String, BatchEntry)>,
-    topics: [Word; 11],
+    topics: [Word; 12],
 }
 
 /// One entry of a posted batch: the machine and queue place it took, and the fact it needs stated.
@@ -915,6 +932,24 @@ impl PostedBatch {
     pub fn facts(&self) -> Vec<(Word, Word)> {
         self.entries.iter().map(|e| (e.program, e.fact)).collect()
     }
+}
+
+/// A batch of posted messages (`Hub.Messages`): its upload, by id, fingerprint and length; the hash of the
+/// aggregate's deferred claim and the claim's cells, which a lander needs beside the uploaded proof; the aggregate
+/// word the hub computed; the entries hash; how many entries.
+#[derive(Clone, Debug)]
+pub struct MessagesBatch {
+    pub id: Word,
+    pub poster: [u8; 20],
+    pub upload: Word,
+    pub fingerprint: Word,
+    pub length: u64,
+    pub header: Word,
+    pub word: Word,
+    pub entries: Word,
+    pub count: u64,
+    pub header_cells: Vec<u8>,
+    pub at: At,
 }
 
 /// `Hub.factWord(program, fact)`: a leaf of a set of facts.
@@ -1007,6 +1042,7 @@ impl Replica {
                 topic(ROUTED),
                 topic(BATCH),
                 topic(MARKER),
+                topic(MESSAGES),
             ],
             settings,
             machines: Vec::new(),
@@ -1017,13 +1053,14 @@ impl Replica {
             strays: 0,
             facts: Default::default(),
             batches: Vec::new(),
+            messages: Vec::new(),
             routed_in_tx: Vec::new(),
         }
     }
 
     /// The topics a filter for the hub's logs names, in the order `Created`, `Posted`, `Settled`, `Staged`,
-    /// `Skipped`, `Pinned`, `Stated`, `Accepts`, `Routed`, `Batch`, `Marker`.
-    pub fn topics(&self) -> [Word; 11] {
+    /// `Skipped`, `Pinned`, `Stated`, `Accepts`, `Routed`, `Batch`, `Marker`, `Messages`.
+    pub fn topics(&self) -> [Word; 12] {
         self.topics
     }
 
@@ -1090,6 +1127,7 @@ impl Replica {
             Some(first) if *first == self.topics[8] => self.routed(topics, data, at),
             Some(first) if *first == self.topics[9] => self.batch(topics, data, at),
             Some(first) if *first == self.topics[10] => self.marker(topics, data, at, entries),
+            Some(first) if *first == self.topics[11] => self.messages_batch(topics, data, at),
             _ => None,
         };
         if taken.is_none() {
@@ -1197,6 +1235,24 @@ impl Replica {
             batch: Some(batched),
         });
         self.timeline.push((machine, index));
+        Some(())
+    }
+
+    fn messages_batch(&mut self, topics: &[Word], data: &[u8], at: At) -> Option<()> {
+        let word = |k: usize| -> Option<Word> { data.get(32 * k..32 * k + 32)?.try_into().ok() };
+        self.messages.push(MessagesBatch {
+            id: *topics.get(1)?,
+            poster: topics.get(2)?[12..].try_into().ok()?,
+            upload: word(0)?,
+            fingerprint: word(1)?,
+            length: number(&word(2)?)?,
+            header: word(3)?,
+            word: word(4)?,
+            entries: word(5)?,
+            count: number(&word(6)?)?,
+            header_cells: bytes_at(data, 7 * 32)?,
+            at,
+        });
         Some(())
     }
 

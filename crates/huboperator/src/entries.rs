@@ -1,0 +1,304 @@
+//! Posted entries (plan v4, step 6d of `docs/posted-batches.md`): a message handed over with its credential's proof
+//! is checked here as the hub checks it at append, its message node is proven, and it waits in the pool of entries.
+//! [`post`] proves the pool's aggregate and makes the transactions that upload it, append each entry, close the
+//! upload and post the batch (`Hub.postMessages`), the aggregate's deferred claim beside it. A landing that crosses a
+//! batch's marker states the batch's fact by a batch node over the aggregate ([`for_landing`]), which records the
+//! batch as accepted before any step crosses it.
+
+use crate::batches::{CHUNK, uploads_of};
+use crate::chain::{Rpc, selector};
+use crate::{Shared, hex, lock, say};
+use aseity::posted::{Entry, Outputs};
+use hubsettle::{App, NodeProof, Plan, Report, Word};
+use lean_vm_core::StableProver;
+use serde_json::{Value, json};
+use std::time::Instant;
+
+/// The most entries a batch holds (`Uploads.MAX_ENTRIES`).
+pub const MAX_ENTRIES: usize = 256;
+
+/// An entry in the pool: the entry, its message node, and its message word.
+#[derive(Clone)]
+pub struct Pooled {
+    pub entry: Entry,
+    pub node: NodeProof,
+    pub word: Word,
+}
+
+/// The credential program a machine of the kind named `kind` fixes for messages of kind `message`, if any.
+pub fn credential(kind: &str, message: u64) -> Option<&'static App> {
+    match (kind, message) {
+        ("brainfuck", machine::KIND_MESSAGE) => Some(hubsettle::bf_credential()),
+        ("coins", coins::SPEND) => Some(coinsapp::spend_program()),
+        ("shielded", shielded::SPEND) => Some(shieldedapp::spend_program()),
+        _ => None,
+    }
+}
+
+fn word_of(n: u64) -> Word {
+    let mut w = [0u8; 32];
+    w[24..].copy_from_slice(&n.to_be_bytes());
+    w
+}
+
+/// Take an entry handed over with its credential's proof (`proof`, the VM proof's bytes) into the pool: the hub's
+/// checks at append (the machine fixed the program for the kind; the outputs read, name this chain, hub and machine,
+/// and sign the payload), the credential's proof, then its message node. Returns the message word.
+pub fn take(shared: &Shared, entry: Entry, proof: Vec<u8>) -> Result<Word, String> {
+    let kind = {
+        let state = lock(shared);
+        let followed = state.replica.machines.get(entry.machine as usize).ok_or("no such machine")?;
+        followed.kind().ok_or("this operator does not follow the machine")?
+    };
+    let app = credential(kind, entry.kind).ok_or("the machine takes no message of this kind")?;
+    if entry.pid != app.id() {
+        return Err("the machine fixed another program for this kind".to_string());
+    }
+    let outputs = Outputs::read(&entry.outputs).ok_or("the outputs do not read")?;
+    let hub: [u8; 20] = crate::unhex(&shared.settings.hub)?.try_into().map_err(|_| "the hub is no address")?;
+    if outputs.chain != shared.settings.chain_id || outputs.hub != hub || outputs.machine != entry.machine {
+        return Err("the outputs are for another chain, hub or machine".to_string());
+    }
+    if outputs.msg_hash != keccak256::hash(&entry.payload) || entry.payload.len() > aseity::posted::MAX_STREAM {
+        return Err("the outputs do not sign the payload".to_string());
+    }
+    let word = aseity::posted::message_word(entry.machine, entry.kind, &entry.pid, &entry.outputs);
+    if lock(shared).entries.iter().any(|p| p.word == word && p.entry == entry) {
+        return Ok(word);
+    }
+    let credential = hub::CredentialProof { program: entry.pid, outputs: keccak256::hash(&entry.outputs), proof };
+    if !credential.verify(app) {
+        return Err("the credential's proof does not verify".to_string());
+    }
+    let at = Instant::now();
+    let (node, _) = hub::prove_message::<StableProver>(app, &credential, entry.machine, entry.kind, hub::caps::LOG_INV_RATE)
+        .map_err(|e| format!("the message node does not prove: {e:?}"))?;
+    say(&format!("entry for machine {}: message node in {:.1} s", entry.machine, at.elapsed().as_secs_f64()));
+    let mut state = lock(shared);
+    if state.entries.len() >= MAX_ENTRIES * 4 {
+        return Err("the pool of entries is full".to_string());
+    }
+    state.entries.push(Pooled { entry, node, word });
+    Ok(word)
+}
+
+/// The cells of `aggregate`'s deferred claim (`docs/posted-standard.md`, "Header"): each coordinate of its point,
+/// then its value, each two little-endian 64-bit limbs.
+pub fn header_cells(aggregate: &NodeProof) -> Vec<u8> {
+    let cell = |s: &verifier::E| [s.c0.to_le_bytes(), s.c1.to_le_bytes()].concat();
+    let mut out: Vec<u8> = aggregate.defer_point().iter().flat_map(cell).collect();
+    out.extend(cell(&aggregate.defer_value()));
+    out
+}
+
+/// An aggregate from its upload (the VM proof's bytes), its header's cells and its message words in posted order:
+/// what a lander rebuilds from the chain. `None` if the header does not read.
+pub fn aggregate_of(proof: Vec<u8>, header: &[u8], words: &[Word]) -> Option<NodeProof> {
+    if header.len() < 16 || header.len() % 16 != 0 {
+        return None;
+    }
+    let limbs: Vec<[u64; 2]> = header
+        .chunks(16)
+        .map(|c| [u64::from_le_bytes(c[..8].try_into().unwrap()), u64::from_le_bytes(c[8..].try_into().unwrap())])
+        .collect();
+    let (point, value) = limbs.split_at(limbs.len() - 1);
+    let claim = if words.len() <= 16 {
+        hub::Claim::List(words.to_vec())
+    } else {
+        hub::Claim::List(words.chunks(16).map(hub::word_list).collect())
+    };
+    NodeProof::from_parts(claim, point, value[0], proof)
+}
+
+/// The ABI encoding of `postMessages(nonce, header, words)`.
+fn post_messages_call(nonce: u64, header: &[u8], words: &[Word]) -> Vec<u8> {
+    let padded = header.len().div_ceil(32) * 32;
+    let mut data = selector("postMessages(uint256,bytes,bytes32[])");
+    data.extend(word_of(nonce));
+    data.extend(word_of(96));
+    data.extend(word_of(96 + 32 + padded as u64));
+    data.extend(word_of(header.len() as u64));
+    data.extend(header);
+    data.resize(data.len() + padded - header.len(), 0);
+    data.extend(word_of(words.len() as u64));
+    for word in words {
+        data.extend(word);
+    }
+    data
+}
+
+/// The ABI encoding of `append(nonce, chunk)`.
+fn append_call(nonce: u64, chunk: &[u8]) -> Vec<u8> {
+    let mut data = selector("append(uint256,bytes)");
+    data.extend(word_of(nonce));
+    data.extend(word_of(64));
+    data.extend(word_of(chunk.len() as u64));
+    data.extend(chunk);
+    while (data.len() - 4) % 32 != 0 {
+        data.push(0);
+    }
+    data
+}
+
+/// Post the pool's entries as one batch: prove their aggregate and make the transactions, in order, that upload its
+/// proof, append each entry, close the upload and post the batch. Returns the frame a page is sent. The aggregate is
+/// kept, by its upload's fingerprint, for the landing that states the batch's fact.
+pub fn post(shared: &Shared) -> Result<Value, String> {
+    let pooled: Vec<Pooled> = {
+        let state = lock(shared);
+        state.entries.iter().take(MAX_ENTRIES).cloned().collect()
+    };
+    if pooled.is_empty() {
+        return Err("this operator holds no entry to post".to_string());
+    }
+    let uploads = uploads_of(&Rpc::new(&shared.settings.rpc), &shared.settings.hub)?;
+    let began = Instant::now();
+    let mut report = Report::default();
+    let nodes: Vec<NodeProof> = pooled.iter().map(|p| p.node.clone()).collect();
+    let plan: Plan = shared.settings.plan;
+    let aggregate = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hubsettle::prove_aggregate(&nodes, &plan, &mut report)))
+        .map_err(|_| "the aggregate did not prove: see the operator's log".to_string())?;
+    let words: Vec<Word> = pooled.iter().map(|p| p.word).collect();
+    if aggregate.claim.word() != hub::posted::aggregate_word(&words) {
+        return Err("the aggregate claims another word than its entries'".to_string());
+    }
+    let header = header_cells(&aggregate);
+    let bytes = aggregate.proof.clone();
+    let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+    let mut transactions: Vec<Value> =
+        bytes.chunks(CHUNK).map(|chunk| json!({ "to": uploads, "data": hex(&append_call(nonce, chunk)) })).collect();
+    for p in &pooled {
+        transactions.push(json!({ "to": uploads, "data": hex(&replica::logs::append_entry_calldata(nonce, &p.entry)) }));
+    }
+    let mut close = selector("close(uint256)");
+    close.extend(word_of(nonce));
+    transactions.push(json!({ "to": uploads, "data": hex(&close) }));
+    transactions.push(json!({ "to": shared.settings.hub, "data": hex(&post_messages_call(nonce, &header, &words)) }));
+    let fingerprint = hub::posted::fingerprint(&bytes);
+    {
+        let mut state = lock(shared);
+        state.aggregates.insert(fingerprint, aggregate);
+        state.entries.retain(|e| !pooled.iter().any(|p| p.word == e.word && p.entry == e.entry));
+    }
+    say(&format!(
+        "batch of {} entries: aggregate {} bytes in {:.1} s, {} transactions",
+        pooled.len(),
+        bytes.len(),
+        began.elapsed().as_secs_f64(),
+        transactions.len()
+    ));
+    Ok(json!({
+        "type": "batch", "entries": pooled.len(), "bytes": bytes.len(), "seconds": began.elapsed().as_secs_f64(),
+        "fingerprint": hex(&fingerprint), "transactions": transactions,
+    }))
+}
+
+/// The batch nodes a landing states: one for each batch whose marker a run it folds crosses, `runs` naming per
+/// machine the queue places `from..to` its step consumes. Each is proven over the batch's aggregate, the one this
+/// operator posted or the one it rebuilt from the chain (`batches::watch`).
+pub fn for_landing(shared: &Shared, runs: &[(u64, u64, u64)], plan: &Plan, report: &mut Report) -> Result<Vec<NodeProof>, String> {
+    let wanted: Vec<(Word, Word)> = {
+        let state = lock(shared);
+        let mut out: Vec<(Word, Word)> = Vec::new();
+        for &(machine, from, to) in runs {
+            let Some(followed) = state.replica.machines.get(machine as usize) else { continue };
+            for queued in followed.queue.iter().filter(|q| (from..to).contains(&q.index)) {
+                let Some(b) = &queued.batch else { continue };
+                let posted = state.replica.messages.iter().find(|m| m.id == b.batch).ok_or("a crossed batch was never logged")?;
+                if !out.iter().any(|(id, _)| *id == b.batch) {
+                    out.push((b.batch, posted.fingerprint));
+                }
+            }
+        }
+        out
+    };
+    let mut nodes = Vec::new();
+    for (batch, fingerprint) in wanted {
+        let aggregate = lock(shared)
+            .aggregates
+            .get(&fingerprint)
+            .cloned()
+            .ok_or_else(|| format!("batch {}'s aggregate is not at hand yet", hex(&batch)))?;
+        let at = Instant::now();
+        let (node, stats) = hub::prove_batch::<StableProver>(&aggregate, batch, plan.inner_rate)
+            .map_err(|e| format!("batch {}'s node does not prove: {e:?}", hex(&batch)))?;
+        report.add("batch node", stats.cycles, node.proof.len(), at);
+        nodes.push(node);
+    }
+    Ok(nodes)
+}
+
+/// The message words of the upload `upload`, in posted order: the `Entry` logs of `uploads` from block `from` on.
+fn words_of(rpc: &Rpc, uploads: &str, upload: &Word, from: u64, log_range: u64) -> Result<Vec<Word>, String> {
+    let topic = hex(&replica::topic("Entry(bytes32,uint256,uint256,uint256,bytes32)"));
+    let head = rpc.block_number()?;
+    let mut logs = Vec::new();
+    let mut at = from;
+    while at <= head {
+        let to = (at + log_range - 1).min(head);
+        logs.extend(rpc.logs_topics(uploads, at, to, json!([topic, hex(upload)]))?);
+        at = to + 1;
+    }
+    logs.iter()
+        .map(|log| {
+            let data = crate::unhex(log["data"].as_str().ok_or("an Entry log has no data")?)?;
+            data.get(64..96).and_then(|w| w.try_into().ok()).ok_or_else(|| "an Entry log holds no word".to_string())
+        })
+        .collect()
+}
+
+/// Rebuild, once each, the aggregate of every batch of posted messages the replica has read and this operator did
+/// not post: its proof from the upload, its deferred claim from the `Messages` log, its claim from the upload's
+/// message words. One that does not verify is refused, and never landed here. Run beside the watcher.
+pub fn watch(shared: std::sync::Arc<Shared>) {
+    let rpc = Rpc::new(&shared.settings.rpc);
+    let mut refused: std::collections::HashSet<Word> = Default::default();
+    loop {
+        let next = {
+            let state = lock(&shared);
+            state
+                .replica
+                .messages
+                .iter()
+                .find(|m| !state.aggregates.contains_key(&m.fingerprint) && !refused.contains(&m.id))
+                .cloned()
+        };
+        let Some(batch) = next else {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+            continue;
+        };
+        let rebuilt = (|| -> Result<NodeProof, String> {
+            let uploads = uploads_of(&rpc, &shared.settings.hub)?;
+            let bytes = crate::batches::fetch(&rpc, &uploads, &batch.upload, shared.settings.from_block, shared.settings.log_range)?;
+            if bytes.len() as u64 != batch.length || hub::posted::fingerprint(&bytes) != batch.fingerprint {
+                return Err("the upload is not the one the batch names".to_string());
+            }
+            let words = words_of(&rpc, &uploads, &batch.upload, shared.settings.from_block, shared.settings.log_range)?;
+            if words.len() as u64 != batch.count || hub::posted::aggregate_word(&words) != batch.word {
+                return Err("the upload's words are not the batch's".to_string());
+            }
+            if keccak256::hash(&batch.header_cells) != batch.header {
+                return Err("the logged header is not the batch's".to_string());
+            }
+            let node = aggregate_of(bytes, &batch.header_cells, &words).ok_or("the header does not read")?;
+            if !node.verify() {
+                return Err("the aggregate does not verify".to_string());
+            }
+            Ok(node)
+        })();
+        match rebuilt {
+            Ok(node) => {
+                say(&format!("batch of messages {}: {} entries, its aggregate verifies", hex(&batch.id), batch.count));
+                lock(&shared).aggregates.insert(batch.fingerprint, node);
+            }
+            Err(error) if error.contains("eth_") => {
+                say(&format!("batch of messages {}: its upload could not be read now: {error}", hex(&batch.id)));
+                std::thread::sleep(std::time::Duration::from_secs(2));
+            }
+            Err(error) => {
+                say(&format!("batch of messages {} is refused here: {error}", hex(&batch.id)));
+                refused.insert(batch.id);
+            }
+        }
+    }
+}

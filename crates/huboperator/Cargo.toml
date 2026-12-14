@@ -16,6 +16,8 @@ shielded = { path = "../shielded" }
 shieldedapp = { path = "../shieldedapp" }
 machine = { path = "../machine" }
 keccak256 = { path = "../../vendor/leanVM/crates/keccak256" }
+verifier = { path = "../../vendor/leanVM/crates/verifier" }
+lean_vm_core = { package = "stable_lean_vm_core", path = "../../vendor/leanVM/crates/stable_prover/lean_vm_core" }
 serde_json = "1"
 tiny_http = "0.12"
 tungstenite = { version = "0.24", default-features = false, features = ["handshake"] }

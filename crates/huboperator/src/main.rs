@@ -28,6 +28,7 @@
 
 mod batches;
 mod chain;
+mod entries;
 mod facts;
 mod gossip;
 mod kinds;
@@ -319,6 +320,11 @@ struct State {
     batches: std::collections::HashMap<Word, batches::Checked>,
     /// How many times each message's leaf was proven here, by machine and message: a count past one is a reproof.
     proven: std::collections::HashMap<(u64, String), u64>,
+    /// Posted entries handed to this operator, each with its message node, for the next batch it posts.
+    entries: Vec<entries::Pooled>,
+    /// The aggregates of batches of posted messages, by their upload's fingerprint: the ones this operator posted,
+    /// and the ones it rebuilt from the chain, for the landings that state their facts.
+    aggregates: std::collections::HashMap<Word, NodeProof>,
 }
 
 /// A message in the pool: its machine, the message, when it came, and how many of the run's messages were settled
@@ -374,6 +380,16 @@ fn say(text: &str) {
 // ---------------------------------------------------------------------------------------------------------------
 // The watcher.
 
+/// The uploads contract the hub deployed, asked once.
+fn uploads(shared: &Shared, rpc: &Rpc) -> Option<String> {
+    static UPLOADS: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    if let Some(known) = UPLOADS.get() {
+        return Some(known.clone());
+    }
+    let found = batches::uploads_of(rpc, &shared.settings.hub).ok()?;
+    Some(UPLOADS.get_or_init(|| found).clone())
+}
+
 fn sync(shared: &Shared, rpc: &Rpc) -> Result<(), String> {
     let head = rpc.block_number()?;
     let read_to = head.saturating_sub(shared.settings.confirmations);
@@ -381,6 +397,10 @@ fn sync(shared: &Shared, rpc: &Rpc) -> Result<(), String> {
     while from <= read_to {
         let to = (from + shared.settings.log_range - 1).min(read_to);
         let logs = rpc.with_stage_calls(&shared.settings.hub, rpc.logs(&shared.settings.hub, from, to)?)?;
+        let logs = match uploads(shared, rpc) {
+            Some(uploads) => rpc.with_batch_entries(&uploads, logs, shared.settings.from_block, shared.settings.log_range)?,
+            None => logs,
+        };
         let mut state = lock(shared);
         let (machines, messages) = (state.replica.machines.len(), state.replica.timeline.len());
         let settlements = state.replica.settlements.len();
@@ -567,7 +587,7 @@ struct Prover {
 /// A message as a prover takes it: the posting, what names it, the accumulator after it, and where it starts and
 /// ends in the machine's run.
 struct Fed {
-    posting: aseity::Posting,
+    taken: replica::Taken,
     id: String,
     accumulator: Word,
     start: u64,
@@ -581,7 +601,7 @@ fn feed(shared: &Shared, machine: usize, from: usize) -> Vec<Fed> {
         .records
         .iter()
         .skip(from)
-        .map(|m| Fed { posting: m.taken.posting(), id: m.taken.id(), accumulator: m.accumulator, start: m.start, end: m.end })
+        .map(|m| Fed { taken: m.taken.clone(), id: m.taken.id(), accumulator: m.accumulator, start: m.start, end: m.end })
         .collect()
 }
 
@@ -610,7 +630,7 @@ impl Prover {
             if message.start >= position {
                 break;
             }
-            if let Err(error) = prover.engine.feed(&message.posting) {
+            if let Err(error) = prover.engine.feed(&message.taken) {
                 prover.broken = Some(error);
             }
             (prover.fed, prover.fed_end) = (prover.fed + 1, message.end);
@@ -674,7 +694,7 @@ fn kept(shared: &Shared, machine: usize, p: &mut Prover, domain: &Word, limit: u
             .and_then(|bound| followed.records.iter().position(|m| m.taken.id() == bound.0 && m.start == p.at))
             .map(|at| &followed.records[at])
             .filter(|m| m.end <= limit)
-            .map(|m| (m.taken.id(), m.end, m.accumulator, app))
+            .map(|m| (m.taken.id(), m.end, m.inbox(), app))
     };
     let Some((index, end, accumulator, app)) = found else { return Kept::None };
     let stands = p.engine.configuration();
@@ -871,7 +891,7 @@ fn advance(shared: &Shared, machine: usize, prover: &mut Option<Prover>) -> bool
         if message.start >= limit {
             break;
         }
-        if let Err(error) = p.engine.feed(&message.posting) {
+        if let Err(error) = p.engine.feed(&message.taken) {
             say(&format!("machine {machine}: message {}: {error}", message.id));
             p.broken = Some(error);
             tell(shared, machine, p, None);
@@ -1128,9 +1148,20 @@ fn close(shared: &Arc<Shared>, provers: &mut [Option<Prover>]) -> bool {
                 .iter()
                 .flat_map(|b| b.entries.iter().filter(|e| e.machine == *machine).map(|e| (e.index, replica::fact_word(&e.program, &e.fact))))
                 .collect();
+            // The verdict chain where the run starts, and the batches whose markers each piece's queue walk crosses.
+            let (mut vacc, queue): (Word, Vec<replica::Queued>) = {
+                let state = lock(shared);
+                let followed = &state.replica.machines[*machine as usize];
+                (followed.settled_vacc, followed.queue.clone())
+            };
             for (span, end, run) in pieces {
                 ws::keep_span(shared, *machine, &span);
-                let step = hubsettle::step_pending(*machine, &span, at, run, &pending);
+                let queued = run.iter().filter(|(entry, _)| entry.kind == replica::run::Kind::Queued).count() as u64;
+                let crossed: Vec<(Word, aseity::posted::Verdict)> = (at.queue..at.queue + queued)
+                    .filter_map(|k| queue.get(k as usize)?.batch.as_ref().map(|b| (b.batch, b.verdict)))
+                    .collect();
+                let (step, after) = hubsettle::step_crossing(*machine, &span, at, run, &pending, &vacc, &crossed);
+                vacc = after;
                 consumed.push((*machine, at.queue, step.reached.queue));
                 at = step.reached;
                 steps.push(step);
@@ -1144,9 +1175,13 @@ fn close(shared: &Arc<Shared>, provers: &mut [Option<Prover>]) -> bool {
         // The facts, then the posted batches' aggregates, then the machines' spans, in the canonical tree: applied
         // in parts, a part states its facts and makes their routes before a later part's step folds them.
         let posted = batches::for_landing(shared, &consumed)?;
+        // The batches of posted messages whose markers the runs cross: a batch node each, stating the batch's fact,
+        // which records the batch as accepted before any step crosses it.
+        let crossed = entries::for_landing(shared, &consumed, plan, &mut report)?;
         let leaves: Vec<hubsettle::Tree> = fact_nodes
             .iter()
             .map(|f| hubsettle::Tree::Fact(f.node.clone()))
+            .chain(crossed.into_iter().map(hubsettle::Tree::Fact))
             .chain(posted.into_iter().map(|(node, facts)| hubsettle::posted_tree(node, &facts)))
             .chain(spans.into_iter().map(hubsettle::Tree::Step))
             .collect();
@@ -1757,9 +1792,10 @@ pub(crate) fn bring(
                 return Err("the machine's escrow does not hold the entry this reveal names open under its commitment".to_string());
             }
         }
-        let (stands, inbox) = (
+        let (stands, inbox, vacc) = (
             followed.tip_configuration().unwrap_or(followed.settled),
             followed.records.last().map_or(followed.settled_inbox, |record| record.accumulator),
+            followed.records.last().map_or(followed.settled_vacc, |record| record.vacc),
         );
         if ends.before != stands {
             return Err(format!(
@@ -1768,7 +1804,7 @@ pub(crate) fn bring(
                 replica::hex(&stands)
             ));
         }
-        if ends.inbox != aseity::h(&inbox, &taken.commitment) {
+        if ends.inbox != aseity::inbox_word(&aseity::h(&inbox, &taken.commitment), &vacc) {
             return Err("the node does not consume this message, and it alone, where the run stands".to_string());
         }
     }
@@ -2468,6 +2504,8 @@ fn main() {
         facts: Vec::new(),
         batches: Default::default(),
         proven: Default::default(),
+        entries: Vec::new(),
+        aggregates: Default::default(),
     };
     let shared = Arc::new(Shared {
         settings,
@@ -2500,6 +2538,10 @@ fn main() {
     {
         let shared = shared.clone();
         std::thread::spawn(move || batches::watch(shared));
+    }
+    {
+        let shared = shared.clone();
+        std::thread::spawn(move || entries::watch(shared));
     }
     let mut servers = Vec::new();
     for _ in 0..4 {

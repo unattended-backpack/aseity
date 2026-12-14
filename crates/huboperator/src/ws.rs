@@ -510,6 +510,37 @@ fn client(shared: &Arc<Shared>, stream: TcpStream) {
                         Ok(frame) => out.push(Frame::Text(frame.to_string())),
                         Err(message) => out.push(error("post", &message)),
                     },
+                    // A posted entry with its credential's proof: `{entry: {machine, kind, pid, outputs, payload},
+                    // proof}`, the streams and the proof in hex (`entries::take`).
+                    Some("entry") => {
+                        let e = &body["entry"];
+                        let stream = |v: &Value| v.as_str().map(unhex).transpose().ok().flatten();
+                        let entry = (|| {
+                            Some(aseity::posted::Entry {
+                                machine: e["machine"].as_u64()?,
+                                kind: e["kind"].as_u64()?,
+                                pid: stream(&e["pid"])?.try_into().ok()?,
+                                outputs: stream(&e["outputs"])?,
+                                payload: stream(&e["payload"])?,
+                            })
+                        })();
+                        match (entry, stream(&body["proof"])) {
+                            _ if submitted >= MAX_WAITING => out.push(error("entry", "this page has handed over enough")),
+                            (Some(entry), Some(proof)) => match crate::entries::take(shared, entry, proof) {
+                                Ok(word) => {
+                                    submitted += 1;
+                                    out.push(Frame::Text(json!({ "type": "entry", "word": hex(&word) }).to_string()));
+                                }
+                                Err(message) => out.push(error("entry", &message)),
+                            },
+                            _ => out.push(error("entry", "an entry is its machine, kind, program, outputs and payload, with its credential's proof, in hex")),
+                        }
+                    }
+                    // Post the pooled entries as one batch of posted messages (`entries::post`).
+                    Some("post-entries") => match crate::entries::post(shared) {
+                        Ok(frame) => out.push(Frame::Text(frame.to_string())),
+                        Err(message) => out.push(error("post-entries", &message)),
+                    },
                     Some("settle") => match ask(shared) {
                         Ok(_) => wants_root = true,
                         // One is under way, asked for by this page or another: its root is this page's too.

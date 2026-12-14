@@ -6,6 +6,7 @@
 
 use aseity::Posting;
 use coins::Ledger;
+use replica::Taken;
 use hubsettle::{NodeProof, Plan, Report};
 use machine::{Machine, Message};
 use replica::Word;
@@ -17,8 +18,8 @@ pub const MAX_WITNESS: usize = 1 << 20;
 /// A machine of a kind, as its prover runs it: fed the run's messages in order, it runs them unproven or proves them
 /// a leaf at a time. Where it stands is counted as its follower counts (messages, or Brainfuck's micro-steps).
 pub trait Prove: Send {
-    /// The run's next message.
-    fn feed(&mut self, posting: &Posting) -> Result<(), String>;
+    /// The run's next message: a message through the vault, or a posted batch's marker with its entries.
+    fn feed(&mut self, taken: &Taken) -> Result<(), String>;
     fn configuration(&self) -> Word;
     /// Run, proving nothing, as far as `end`: to check a kept proof or a peer's span. Whether it got there.
     fn run_to(&mut self, end: u64) -> bool;
@@ -79,9 +80,16 @@ impl ProverKind for Brainfuck {
 }
 
 impl Prove for BrainfuckProver {
-    fn feed(&mut self, posting: &Posting) -> Result<(), String> {
-        let mut message = Message::new(&posting.first, &posting.second).map_err(|_| "a message is longer than a message may be")?;
-        message.entry = posting.entry;
+    fn feed(&mut self, taken: &Taken) -> Result<(), String> {
+        if let Some(b) = &taken.batch {
+            self.machine.post_marker(b.batch, b.e_m, b.time, b.verdict);
+            for entry in &b.entries {
+                self.machine.post_entry(entry.clone());
+            }
+            return Ok(());
+        }
+        let mut message = Message::new(&taken.first, &taken.second).map_err(|_| "a message is longer than a message may be")?;
+        message.entry = taken.entry;
         self.machine.post(message);
         Ok(())
     }
@@ -114,7 +122,7 @@ pub struct Coins;
 /// taken.
 struct Fed {
     domain: Word,
-    fed: VecDeque<Posting>,
+    fed: VecDeque<Taken>,
     taken: u64,
 }
 
@@ -124,7 +132,7 @@ impl Fed {
     }
 
     /// The next message fed, counted as taken.
-    fn next(&mut self) -> Option<Posting> {
+    fn next(&mut self) -> Option<Taken> {
         let posting = self.fed.pop_front()?;
         self.taken += 1;
         Some(posting)
@@ -136,10 +144,40 @@ struct CoinsProver {
     run: Fed,
 }
 
+/// What a coins leaf consumes of a record: a message through the vault, or a batch's marker and (accepted) its
+/// entries.
+fn coins_messages(taken: &Taken) -> Vec<coinsapp::witness::Message> {
+    match &taken.batch {
+        Some(b) => {
+            let mut out = vec![coinsapp::witness::Message::Marker { batch: b.batch, e_m: b.e_m, time: b.time, verdict: b.verdict }];
+            if b.verdict == aseity::posted::Verdict::Accepted {
+                out.extend(b.entries.iter().cloned().map(coinsapp::witness::Message::Entry));
+            }
+            out
+        }
+        None => vec![coinsapp::witness::Message::Vault(taken.posting())],
+    }
+}
+
 /// A coins machine takes a message through its vault as the chain has it. A transfer is a posted entry (step 6c), and
 /// no coins leaf consumes a witnessed message: the operator skips one, and follows a coins machine's batches once
 /// 6d ports them.
-fn take_coins(ledger: &mut Ledger, posting: &Posting) {
+fn take_coins(ledger: &mut Ledger, domain: &Word, taken: &Taken) {
+    if taken.batch.is_some() {
+        for message in coins_messages(taken) {
+            match message {
+                coinsapp::witness::Message::Marker { batch, e_m, time, verdict } => {
+                    ledger.take_marker(&batch, &e_m, time, verdict, &mut aseity::Hints::default())
+                }
+                coinsapp::witness::Message::Entry(entry) => {
+                    ledger.take_entry(domain, &entry, &mut aseity::Hints::default());
+                }
+                coinsapp::witness::Message::Vault(_) => unreachable!("a batch holds no vault message"),
+            }
+        }
+        return;
+    }
+    let posting = &taken.posting();
     if let aseity::Entry::Reveal { c, index } = posting.entry {
         let _ = ledger.reveal(&c, index, &posting.first);
     } else if !posting.is_witnessed() {
@@ -168,8 +206,8 @@ impl ProverKind for Coins {
 }
 
 impl Prove for CoinsProver {
-    fn feed(&mut self, posting: &Posting) -> Result<(), String> {
-        self.run.fed.push_back(posting.clone());
+    fn feed(&mut self, taken: &Taken) -> Result<(), String> {
+        self.run.fed.push_back(taken.clone());
         Ok(())
     }
     fn configuration(&self) -> Word {
@@ -178,19 +216,19 @@ impl Prove for CoinsProver {
     fn run_to(&mut self, end: u64) -> bool {
         while self.run.taken < end {
             let Some(posting) = self.run.next() else { return false };
-            take_coins(&mut self.ledger, &posting);
+            take_coins(&mut self.ledger, &self.run.domain, &posting);
         }
         true
     }
     fn prove_leaf(&mut self, domain: &Word, plan: &Plan, report: &mut Report) -> Option<Result<(NodeProof, u64), String>> {
-        let posting = self.run.next()?;
-        if posting.is_witnessed() {
+        let taken = self.run.next()?;
+        if taken.batch.is_none() && taken.posting().is_witnessed() {
             return Some(Err("the message is witnessed and no coins leaf consumes one".to_string()));
         }
-        // A reveal is proven here like any message: a coins machine's private run keeps no secret.
-        let leaf = coinsapp::witness::leaf(&mut self.ledger, domain, std::slice::from_ref(&posting));
-        let ends = hubsettle::Ends { before: leaf.before, after: leaf.after, inbox: leaf.inbox };
-        Some(hubsettle::lifted(coinsapp::app(), domain, ends, leaf.streams, plan, report).map(|node| (node, 1)))
+        // A batch is proven in leaves of the plan's size, chained to one node; a reveal like any message, since a
+        // coins machine's private run keeps no secret.
+        let messages = coins_messages(&taken);
+        Some(Ok((hubsettle::coins_span_of(&mut self.ledger, domain, &messages, plan, report), 1)))
     }
 }
 
@@ -207,7 +245,17 @@ struct ShieldedProver {
 /// A shielded machine takes a message as the chain has it: a reveal opens its transaction; anything else deposits
 /// the wei it brings, pays it back, or moves only the inbox. A shielded payment is a posted entry since step 6b of
 /// `docs/posted-batches.md`, which this operator takes in step 6d: no witnessed message is the machine's.
-fn take_shielded(ledger: &mut shielded::Ledger, domain: &Word, posting: &Posting) {
+fn take_shielded(ledger: &mut shielded::Ledger, domain: &Word, taken: &Taken) {
+    if let Some(b) = &taken.batch {
+        ledger.take_marker(&b.batch, &b.e_m, b.time, b.verdict, &mut aseity::Hints::default());
+        if b.verdict == aseity::posted::Verdict::Accepted {
+            for entry in &b.entries {
+                ledger.take_entry(entry, &mut aseity::Hints::default());
+            }
+        }
+        return;
+    }
+    let posting = &taken.posting();
     if let aseity::Entry::Reveal { c, index } = posting.entry {
         if let Some(published) = shielded::Published::from_message(&posting.first) {
             let _ = ledger.open(&c, index, &published, &mut aseity::Hints::default());
@@ -255,8 +303,8 @@ impl ProverKind for Shielded {
 }
 
 impl Prove for ShieldedProver {
-    fn feed(&mut self, posting: &Posting) -> Result<(), String> {
-        self.run.fed.push_back(posting.clone());
+    fn feed(&mut self, taken: &Taken) -> Result<(), String> {
+        self.run.fed.push_back(taken.clone());
         Ok(())
     }
     fn configuration(&self) -> Word {
@@ -270,10 +318,33 @@ impl Prove for ShieldedProver {
         true
     }
     fn prove_leaf(&mut self, domain: &Word, plan: &Plan, report: &mut Report) -> Option<Result<(NodeProof, u64), String>> {
-        let posting = self.run.next()?;
+        let taken = self.run.next()?;
+        if let Some(b) = &taken.batch {
+            // A batch: its marker and (accepted) its entries, a leaf each, chained to one node.
+            let mut messages = vec![shieldedapp::Message::Marker { batch: b.batch, e_m: b.e_m, time: b.time, verdict: b.verdict }];
+            if b.verdict == aseity::posted::Verdict::Accepted {
+                messages.extend(b.entries.iter().cloned().map(shieldedapp::Message::Entry));
+            }
+            let proven = (|| -> Result<NodeProof, String> {
+                let mut level = Vec::new();
+                for message in &messages {
+                    let at = std::time::Instant::now();
+                    let (leaf, stats) = shieldedapp::prove_leaf(&self.ledger, message, domain).map_err(|why| format!("{why:?}"))?;
+                    report.add("leaf", stats.cycles, leaf.proof.proof.len(), at);
+                    let at = std::time::Instant::now();
+                    let (node, stats) = shieldedapp::lift(&leaf, None, plan.inner_rate).map_err(|why| format!("{why:?}"))?;
+                    report.add("lift", stats.cycles, node.proof.len(), at);
+                    message.consume(&mut self.ledger, domain).map_err(|why| format!("{why:?}"))?;
+                    level.push(node);
+                }
+                Ok(hubsettle::chain_down(level, plan, report, &mut |_| ()))
+            })();
+            return Some(proven.map(|node| (node, 1)));
+        }
+        let posting = taken.posting();
         if matches!(posting.entry, aseity::Entry::Reveal { .. }) {
             // Its poster proves it, and the node it brought is kept: this prover only follows it.
-            take_shielded(&mut self.ledger, domain, &posting);
+            take_shielded(&mut self.ledger, domain, &taken);
             return Some(Err("a private message through the vault is proven by its poster".to_string()));
         }
         let proven = (|| -> Result<NodeProof, String> {

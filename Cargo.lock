@@ -1245,10 +1245,12 @@ dependencies = [
  "serde_json",
  "shielded",
  "shieldedapp",
+ "stable_lean_vm_core",
  "tiny_http",
  "tokio",
  "tungstenite",
  "ureq",
+ "verifier",
 ]
 
 [[package]]

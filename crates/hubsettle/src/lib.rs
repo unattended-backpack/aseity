@@ -730,6 +730,22 @@ pub fn step_pending(
     entries: &[(replica::run::Entry, Word)],
     pending: &[(u64, Word)],
 ) -> Step {
+    step_crossing(machine, node, from, entries, pending, &[0; 32], &[]).0
+}
+
+/// [`step_pending`] for a run that crosses posted batches' markers: `vacc` is the verdict chain the hub holds where
+/// the run starts, and `crossed` the batches whose markers the run walks past, in order, each with its verdict. The
+/// node's inbox is `H(acc | vacc)` once a batch is crossed (`Hub.inboxWord`). Returns the step and the verdict chain
+/// after it. A run that crosses a batch is a walk of the queue: it is never staged.
+pub fn step_crossing(
+    machine: u64,
+    node: &NodeProof,
+    from: replica::run::Point,
+    entries: &[(replica::run::Entry, Word)],
+    pending: &[(u64, Word)],
+    vacc: &Word,
+    crossed: &[(Word, aseity::posted::Verdict)],
+) -> (Step, Word) {
     use replica::run::Kind;
     let ends = match &node.claim {
         Claim::One { ends, .. } => *ends,
@@ -738,9 +754,11 @@ pub fn step_pending(
     let (stages, reached) = if entries.iter().all(|(entry, _)| entry.kind == Kind::Queued) {
         (Vec::new(), entries.iter().fold(from, |at, (entry, commitment)| at.after(entry.kind, commitment)))
     } else {
+        assert!(crossed.is_empty(), "a run that crosses a posted batch is a walk of the queue, never staged");
         replica::run::stages(machine, from, entries, STAGE_BYTES)
     };
-    assert_eq!(reached.accumulator, ends.inbox, "the run chains to the inbox the node consumes");
+    let vacc_after = crossed.iter().fold(*vacc, |v, (batch, verdict)| aseity::posted::verdict_step(&v, batch, *verdict));
+    assert_eq!(aseity::inbox_word(&reached.accumulator, &vacc_after), ends.inbox, "the run chains to the inbox the node consumes");
     let mut queue = from.queue;
     let needs = entries
         .iter()
@@ -753,7 +771,7 @@ pub fn step_pending(
             _ => None,
         })
         .collect();
-    Step { machine, ends, reached, stages, needs }
+    (Step { machine, ends, reached, stages, needs }, vacc_after)
 }
 
 /// A fact a settlement routes to a machine's queue (`Hub.Route`): the machine, the fact's place among the

@@ -519,6 +519,9 @@ contract Hub {
     @param word The aggregate word the hub computed.
     @param entries The entries hash.
     @param count How many entries it holds.
+    @param headerCells The deferred claim itself, which anyone who lands the
+      batch needs beside the uploaded proof: the proof's public input commits
+      to it.
   */
   event Messages (
     bytes32 indexed batch,
@@ -529,7 +532,8 @@ contract Hub {
     bytes32 header,
     bytes32 word,
     bytes32 entries,
-    uint256 count
+    uint256 count,
+    bytes headerCells
   );
 
   /**
@@ -1932,7 +1936,9 @@ contract Hub {
 
     @param _nonce The upload's nonce; reverts with `UnknownUpload` if a batch
       was posted over it, and as `Uploads.closeBatch` says.
-    @param _header The hash of the aggregate's deferred claim.
+    @param _header The aggregate's deferred claim, its cells as the standard
+      writes them (`docs/posted-standard.md`, "Header"); the hub hashes it.
+      It is logged, so that anyone may land the batch from the chain alone.
     @param _words The message words, in posted order; reverts with `BadShape`
       unless they are the upload's.
 
@@ -1940,9 +1946,10 @@ contract Hub {
   */
   function postMessages (
     uint256 _nonce,
-    bytes32 _header,
+    bytes calldata _header,
     bytes32[] calldata _words
   ) external returns (bytes32 _batch) {
+    bytes32 _headerHash = keccak256(_header);
     bytes32 _upload = uploads.id(msg.sender, _nonce);
     if (batchOf[_upload] != 0) {
       revert UnknownUpload();
@@ -1968,12 +1975,12 @@ contract Hub {
     }
     bytes32 _word = batchWord(_words);
     _batch = keccak256(
-      abi.encodePacked(_upload, _fingerprint, _header, _word, _entries)
+      abi.encodePacked(_upload, _fingerprint, _headerHash, _word, _entries)
     );
     batchOf[_upload] = _batch;
     batchFacts[_batch] = keccak256(
       abi.encodePacked(
-        _batch, _fingerprint, _header, _word, bytes16("hub/bfct"), bytes16(0)
+        _batch, _fingerprint, _headerHash, _word, bytes16("hub/bfct"), bytes16(0)
       )
     );
     for (uint256 k = 0; k < _machines.length; ++k) {
@@ -1987,8 +1994,8 @@ contract Hub {
       emit Marker(_machine, _index, _marker, _batch, _es[k], block.timestamp);
     }
     emit Messages(
-      _batch, msg.sender, _upload, _fingerprint, _length, _header, _word,
-      _entries, _count
+      _batch, msg.sender, _upload, _fingerprint, _length, _headerHash, _word,
+      _entries, _count, _header
     );
   }
 

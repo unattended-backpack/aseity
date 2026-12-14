@@ -90,7 +90,7 @@ contract PostedMessagesTest is Test {
     bytesClose(_nonce);
     vm.recordLogs();
     vm.prank(POSTER);
-    _batch = hub.postMessages(_nonce, keccak256("header"), _words);
+    _batch = hub.postMessages(_nonce, bytes("header"), _words);
   }
 
   function test_the_hubs_word_is_the_aggregates_for_1_16_and_64 () public {
@@ -185,7 +185,7 @@ contract PostedMessagesTest is Test {
     // The proof's bytes not closed yet.
     vm.prank(POSTER);
     vm.expectRevert(UploadClosed.selector);
-    hub.postMessages(1, 0, _words);
+    hub.postMessages(1, "", _words);
     bytesClose(1);
     // No entry appends after the close.
     vm.expectRevert(UploadClosed.selector);
@@ -195,24 +195,24 @@ contract PostedMessagesTest is Test {
     _wrong[0] = keccak256("another");
     vm.prank(POSTER);
     vm.expectRevert(BadShape.selector);
-    hub.postMessages(1, 0, _wrong);
+    hub.postMessages(1, "", _wrong);
     bytes32[] memory _two = new bytes32[](2);
     vm.prank(POSTER);
     vm.expectRevert(BadShape.selector);
-    hub.postMessages(1, 0, _two);
+    hub.postMessages(1, "", _two);
     // Only the hub closes a batch; the poster's posts once.
     vm.expectRevert(NotHub.selector);
     uploads.closeBatch(POSTER, 1);
     vm.prank(POSTER);
-    hub.postMessages(1, 0, _words);
+    hub.postMessages(1, "", _words);
     vm.prank(POSTER);
     vm.expectRevert(UnknownUpload.selector);
-    hub.postMessages(1, 0, _words);
+    hub.postMessages(1, "", _words);
     // An upload with no entry is no batch.
     bytesClose(2);
     vm.prank(POSTER);
     vm.expectRevert(EmptyUpload.selector);
-    hub.postMessages(2, 0, new bytes32[](0));
+    hub.postMessages(2, "", new bytes32[](0));
   }
 
   function test_an_upload_holds_at_most_256_entries () public {
@@ -244,7 +244,7 @@ contract PostedMessagesTest is Test {
     bytesClose(1);
     vm.prank(POSTER);
     _g = gasleft();
-    hub.postMessages(1, 0, _words);
+    hub.postMessages(1, "", _words);
     emit log_named_uint("close of 64 entries over 2 machines, gas", _g - gasleft());
   }
 }
