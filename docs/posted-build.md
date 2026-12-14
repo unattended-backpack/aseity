@@ -183,3 +183,22 @@ the message word, the marker, the batch fact and a verdict step equal to Rust's 
 - **A batch node stands in a root:** a bundle over it verifies, its list word the batch fact the hub reads.
 - **Swapped entries** make another batch with another word and another fact (`PostedVerdicts`, 9 of 9).
 - `bind_check` bounds every hinted shape value's log.
+
+## Step 6a: the standard takes batches (design, 2026-12-14)
+
+- **Ledger** (`as_*`, `aseity::Ledger`), 21 cells: the ten of today (acc, held, outbox, exits, escrow, entries),
+  then `vacc` (10, 11), the spent-tag tree's root and slot count `g^n` (12 to 14; slot 0 is the sorted list's
+  head, as shielded's nullifier list), and the batch cursor (15 to 20): the marker's entries hash `e_m`, the
+  running hash over the entries taken so far, the verdict and the marker's epoch, all zero when no batch is open.
+- **Configuration:** `H(H(app, inboxWord), H(H(held, H(escrow, entries)), H(H(outbox, exits), H(H(tags, n),
+  cursor))))`, `inboxWord = vacc == 0 ? acc : H(acc | vacc)` (the hub's `inboxWord`, kept as the rule), `cursor`
+  the hash of the six cursor cells.
+- **Taking a marker** (`as_take`, entry `g^3`): the prover names the batch id, `e_m`, the block and the verdict;
+  the leaf folds `H(batchId | e_m | block | "hub/bat")` into `acc` and `(batchId, verdict)` into `vacc`, and opens
+  the cursor. Each entry after is hinted whole, hashed into the running `e`, and applied or refused; when the
+  running `e` reaches `e_m` the cursor closes. A leaf that ends with a cursor open states an inbox no run consumes
+  (`as_unsettled`), so a step cuts only at a batch boundary (P4) and the hub never sees a cursor.
+- **An entry applies** only if the verdict is ACCEPTED, its expiry is the machine's rule (P3: coarse epochs,
+  `EPOCH_BLOCKS` per epoch, against the marker's block), its tags are distinct and none is in the spent-tag tree,
+  and the kind accepts its payload. Its tags then enter the tree. Anything else refuses it: nothing changes but the
+  cursor. A rejected batch's entries are all refused.
