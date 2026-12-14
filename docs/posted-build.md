@@ -2,6 +2,38 @@
 
 What each step of `docs/posted-batches.md` measured and decided while it was built. Newest last.
 
+## The state of the build (for review, 2026-12-14)
+
+**Where it stands.** Steps 0 to 8 are built on `posted`, committed locally, never pushed. Neither gate fired: step 5's
+(the rebuild fits the bytecode) and step 7's (no disagreement over the corpus, no unit over the gas cap). Step 9 is
+under way.
+
+**Against the plan, read first.** Reveals were not moved to batch entries (item 38): the private lane is still
+staged, so `Hub.stage`, staged runs, skip reasons 2 and 3, the deadline and checkpoint cuts all remain. The plan's
+own text does not say how a Brainfuck private message in segments, or a Coins hollow reveal, becomes an entry; the
+questions are under item 38.
+
+**What runs.**
+- Every machine (Brainfuck, Coins, Shielded) takes posted entries through markers; Brainfuck is repeatable.
+- Operators pool entries with their credentials' proofs, post batches (an aggregate uploaded in parts, then
+  `postMessages`), rebuild other posters' aggregates from the chain, and land settlements whose batch nodes accept
+  the batches their runs cross.
+- The L1 judge (`Judge.sol`) decides a batch no landing accepts: session 1 over the uploaded bytes, session 2 over
+  an opening of the program commitment. A junk batch was rejected on a chain by real transactions.
+- The shielded wallet and the page work on entries; the coins page proves transfers in the browser.
+- Checks: forge 123; `test-operator` 52; `test-shielded-operator` 65; `test-posted` 30 (the race, a judged junk
+  batch, a refused spend reposted); `test-facts` 28; the corpus (332 cases, three verifiers agreeing).
+
+**Decisions for Tim's review:** items 1 to 42 below, under each step's "decisions made while Tim was away". The ones
+that change contracts or the standard: 21 (the header's cells are posted and logged), 26, 39 and 42 (`stagedAt`,
+`stageUnder`, and the soundness fix that a staged run takes no marker), 33 (the guest leg of the corpus covers 68
+cases), 35 (windows, not a `left` count in the transcript), and the caps at upload (step 7's checks).
+
+**Not done yet.** The session does not post batches (item 43; its fixtures were regenerated as it stands, and the
+two fixture tests run again); `test-gossip` is
+dark since 6c (item 32); the colleague doc and the deviations doc cannot be reached from this session (their edits
+are queued below); nothing is deployed.
+
 ## Step 0: baseline (2026-12-14)
 
 - `make test-gossip SEAL_MS=0` on `contention`, run alone: 85 checks, none failed, not stopped for memory (the
@@ -619,6 +651,13 @@ transcript (`prove_root`). Same `pcs::commit` and `pcs::open`, no vendor change.
     entries with no credential checked. The advisor's review found it; `stage` now refuses every marker
     (`LateFact`, whatever stands before it), so `stageUnder` relabels only marker-free runs, whose inbox word the
     configuration's committed chain fixes. `test_a_staged_run_takes_no_marker` failed before the fix and passes after.
+43. **The session posts no batch; its fixtures are regenerated as it stands.** Porting hubsettle's five-machine
+    session to batches needs every replay (forge, the chain script, the replica) to pin the posting block's timestamp,
+    the poster and the nonce, so that markers and batch ids match the proofs made offline; batches are covered by
+    forge (`PostedVerdicts`, `Judge`), the corpus and three chain checks instead. The session's transfers,
+    withdrawal and Carol's payment are carried whole and passed, so machine 1 owes no exit; the fixtures were proven
+    again (`make hub-session PROVE=1`), landed on a chain, and `replica/tests/session.rs` and `shielded_replay` run
+    again, their expectations brought to that story. A session that posts batches is left for after review.
 
 ### Step 6d, part 1: Brainfuck on posted batches (done)
 

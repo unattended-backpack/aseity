@@ -9,7 +9,6 @@ use serde_json::Value;
 const MACHINE: u64 = 4;
 
 #[test]
-#[ignore = "reads the hub session fixtures, which carry the retired witnessed payment until they are regenerated after step 6d"]
 fn the_shielded_state_is_rebuilt_from_the_chain_alone() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../artifacts/hub");
     let read =

@@ -900,8 +900,9 @@ fn main() {
         Ledger::default().tree.root(),
         shielded::Ledger::default().app(),
     ];
-    // Every exit the machines owe: Brainfuck's refund of the tip and Alice's withdrawal.
-    let exits: [(usize, Word, Word); 2] = [(0, from_alice, number(TIP)), (1, from_alice, number(50))];
+    // Every exit the machines owe: Brainfuck's refund of the tip. Alice's withdrawal is a posted entry since step 6c,
+    // and this session posts no batch: through the vault its payload is a message of no kind, and pays nothing.
+    let exits: [(usize, Word, Word); 1] = [(0, from_alice, number(TIP))];
     for (k, (_, ledger)) in opened.iter().enumerate() {
         let owed: Vec<Word> =
             exits.iter().filter(|(machine, ..)| *machine == k).map(|(_, to, value)| aseity::exit_leaf(to, value)).collect();

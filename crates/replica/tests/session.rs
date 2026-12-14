@@ -17,7 +17,6 @@ fn streams(value: &Value) -> Vec<Vec<u8>> {
 }
 
 #[test]
-#[ignore = "reads the hub session fixtures, which carry the retired witnessed payment until they are regenerated after step 6d"]
 fn the_session_is_rebuilt_from_its_logs() {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../artifacts/hub");
     let read = |name: &str| -> Value { serde_json::from_str(&std::fs::read_to_string(dir.join(name)).unwrap()).unwrap() };
@@ -207,13 +206,15 @@ fn the_session_is_rebuilt_from_its_logs() {
     assert_eq!(state["machines"][3]["tip"]["inbox"], hex(&inboxes[3]));
     let sources: Vec<&str> =
         replica.machines[1].run().iter().map(|taken| taken.source.kind().name()).collect();
-    assert_eq!(sources, ["queued", "queued", "queued", "witnessed", "witnessed", "queued"]);
+    // The gift and the withdrawal are posted entries since step 6c; this session carries their payloads whole, as
+    // messages of no kind the machine passes.
+    assert_eq!(sources, ["queued", "queued", "queued", "whole", "whole", "queued"]);
     let outputs = streams(&session["outputs"]);
     for (k, machine) in [0usize, 2].into_iter().enumerate() {
         assert_eq!(replica.query(machine as u64, "output", &Value::Null), hex(&outputs[k]));
     }
-    // The shielded machine: the junk posted to it passed, Carol's deposit made her note, and her payment to Dave,
-    // which pays 10 wei out to her L1 account, applied.
+    // The shielded machine: the junk posted to it passed, and Carol's deposit made her note. Her payment to Dave is a
+    // posted entry since step 6b, and this session posts no batch: its run carries a message the machine passes.
     let shielding = &replica.machines[4];
     let finals = words(&session["final_configurations"]);
     assert_eq!(shielding.kind(), Some("shielded"));
@@ -222,10 +223,10 @@ fn the_session_is_rebuilt_from_its_logs() {
     assert_eq!(shielding.tip_configuration(), Some(finals[4]));
     assert_eq!((shielding.alarm.clone(), shielding.unsettled()), (None, 0));
     let sources: Vec<&str> = shielding.run().iter().map(|taken| taken.source.kind().name()).collect();
-    assert_eq!(sources, ["queued", "queued", "witnessed"]);
+    assert_eq!(sources, ["queued", "queued", "whole"]);
     let tip = &state["machines"][4]["tip"];
-    assert_eq!((tip["notes"].as_u64(), tip["spent"].as_u64(), tip["exits"].as_u64()), (Some(4), Some(2), Some(1)));
-    assert_eq!(tip["held"], "90");
+    assert_eq!((tip["notes"].as_u64(), tip["spent"].as_u64(), tip["exits"].as_u64()), (Some(2), Some(0), Some(0)));
+    assert_eq!(tip["held"], "100");
     assert_eq!(replica.machines[5].name, "unknown");
     assert_eq!(replica.machines[5].kind(), None);
     assert_eq!(replica.machines[6].kind(), None);
@@ -247,13 +248,17 @@ fn the_session_is_rebuilt_from_its_logs() {
         values.sort_unstable();
         values
     };
-    // Alice's: the gift, and the change of her withdrawal of 50, which machine 1 pays out of its vault.
-    assert_eq!(values(1, &keys[0]), vec![20, 30]);
-    assert_eq!(state["machines"][1]["tip"]["exits"], 1);
+    // Transfers and withdrawals are posted entries since step 6c, and this session posts no batch: its runs carry
+    // their payloads whole, which the machines pass. So every coin is a deposit's. Keys are a machine's own: machine
+    // 3's are the same secrets' keys there.
+    assert_eq!(values(1, &keys[0]), vec![100, 100]);
+    assert_eq!(state["machines"][1]["tip"]["exits"], 0);
     assert_eq!(state["machines"][0]["tip"]["exits"], 1, "Brainfuck paid back the wei sent with its second message");
-    assert_eq!(values(1, &keys[1]), vec![100, 100]);
-    assert_eq!(values(3, &keys[0]), vec![60]);
-    assert_eq!(values(3, &keys[1]), vec![40]);
+    assert_eq!(values(1, &keys[1]), vec![100]);
+    let on3 = coins::Place { chain: session["chain_id"].as_u64().unwrap(), hub, machine: 3 };
+    let (alice3, bob3) = (coins::public_key(&on3, &[0xa1; 32]), coins::public_key(&on3, &[0xb0; 32]));
+    assert_eq!(values(3, &alice3), Vec::<u128>::new());
+    assert_eq!(values(3, &bob3), vec![100]);
 
     // A log of another contract, and one of no event of the hub's, are counted and change nothing.
     let mut stray = all[0].clone();
