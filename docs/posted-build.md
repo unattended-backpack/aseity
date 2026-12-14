@@ -4,39 +4,33 @@ What each step of `docs/posted-batches.md` measured and decided while it was bui
 
 ## The state of the build (for review, 2026-12-14)
 
-**Where it stands.** Steps 0 to 9 are built on `posted`, committed locally, never pushed. Neither gate fired: step 5's
+**Where it stands.** Steps 0 to 9 are built on `posted`, committed locally, never pushed, and the plan's private
+lane is now built as the plan says (item 46): reveals are batch entries, and `Hub.stage`, staged runs, the deadline,
+`LateFact`, skip reasons 3 to 5, checkpoint cuts and the join's claim lift are deleted. Neither gate fired: step 5's
 (the rebuild fits the bytecode) and step 7's (no disagreement over the corpus, no unit over the gas cap).
 
-**Against the plan, read first.** Reveals were not moved to batch entries (item 38): the private lane is still
-staged, so `Hub.stage`, staged runs, skip reasons 2 and 3, the deadline and checkpoint cuts all remain. The plan's
-own text does not say how a Brainfuck private message in segments, or a Coins hollow reveal, becomes an entry; the
-questions are under item 38.
-
 **What runs.**
-- Every machine (Brainfuck, Coins, Shielded) takes posted entries through markers; Brainfuck is repeatable.
+- Every machine (Brainfuck, Coins, Shielded) takes posted entries through markers; every step is a queue walk.
+- Shielded's private payment: a commitment with wei through the vault, then a reveal, a posted entry of kind 2
+  proven by the payer, which claims the escrow entry or is refused with a proven reason. Brainfuck and Coins keep
+  commit and cancel through the vault, with no reveal. A Brainfuck program handed over whole becomes an entry under
+  the operator's credential.
 - Operators pool entries with their credentials' proofs, post batches (an aggregate uploaded in parts, then
   `postMessages`), rebuild other posters' aggregates from the chain, and land settlements whose batch nodes accept
   the batches their runs cross.
 - The L1 judge (`Judge.sol`) decides a batch no landing accepts: session 1 over the uploaded bytes, session 2 over
-  an opening of the program commitment. A junk batch was rejected on a chain by real transactions.
-- The shielded wallet and the page work on entries; the coins page proves transfers in the browser.
+  an opening of the program commitment.
 - The escape hatch: a user posts a batch with no operator (`hubsettle batch`), and any operator lands it.
-- Checks, the final sequential pass on `posted`: the Rust workspace 183 (12 ignored: fixture writers that prove for
-  minutes); forge 123; `test-operator` 52; `test-facts` 28; `test-shielded-operator` 65; `test-posted` 57 (the
-  race, a judged junk batch, a refused spend reposted, a payment anchored before the verdict, the escape hatch); `test-gossip` 87; the corpus (332 cases,
-  three verifiers agreeing).
+- Checks after item 46: see "Closing the plan" at the end of this log.
 
-**Calls for Tim.** Item 38 (reveals as entries: three questions), item 42 (a soundness hole in `stageUnder`, found
-in review and closed: read it first among the contract changes), item 43 (the session posts no batch), item 45
-(optimistic anchoring is on by default, against decision 17's opt-in).
+**Calls for Tim.** Item 45 (optimistic anchoring is on by default, against decision 17's opt-in), item 43 (the
+session posts no batch), item 46 (the shape of the cut, Brainfuck and Coins included).
 
-**Decisions for Tim's review:** items 1 to 45 below, under each step's "decisions made while Tim was away". The ones
-that change contracts or the standard: 21 (the header's cells are posted and logged), 26, 39 and 42 (`stagedAt`,
-`stageUnder`, and the soundness fix that a staged run takes no marker), 33 (the guest leg of the corpus covers 68
-cases), 35 (windows, not a `left` count in the transcript), and the caps at upload (step 7's checks).
+**Decisions for Tim's review:** items 1 to 46 below. Items 26, 29 to 31, 38, 39 and 42 are superseded by 46; their
+text stays as the record.
 
-**Not done yet.** Reveals as entries (item 38); the session on batches (item 43, in `TODO.md`). The colleague doc
-and the deviations doc cannot be reached from this account (their edits are queued below). The page is built, not
+**Not done yet.** Decision 17 (item 45); the session on batches (item 43, in `TODO.md`). The colleague doc and
+the deviations doc cannot be reached from this account (their edits are queued below). The page is built, not
 published. Nothing is deployed.
 
 ## Step 0: baseline (2026-12-14)
@@ -518,8 +512,8 @@ compare inbox words once a machine takes batches.
 
 After the account switch this session cannot reach the colleague doc (3jHrFHjGezt98FFdW4i4ky). To apply when it
 can: `postMessages(nonce, header cells, words)` logs the header's cells (item 21); a third operator lands a batch
-from the chain alone; past a batch a staged run is keyed by its inbox word (`Hub.stagedAt`, item 26); an expiry
-counts epochs of `2^k` seconds.
+from the chain alone; an expiry counts epochs of `2^k` seconds; the hub keeps no staged runs, and a shielded
+reveal is a posted entry of kind 2 that claims the escrow entry of its commitment (item 46).
 
 ### ZK deviations doc entries waiting for access (2026-12-14)
 
@@ -569,6 +563,7 @@ transcript (`prove_root`). Same `pcs::commit` and `pcs::open`, no vendor change.
     not supported; see 23). Past a batch, a step naming the raw accumulator names no staged run (reason 2). The
     replica matches staged pieces the same way; it needs no mirror of that refusal, since the hub logs no such
     step.
+    **Superseded (item 46):** staged runs, `stagedAt` and the deadline are gone.
 27. **Batch facts in a landing's record** are checked against the hub's leaf word (`batchFacts`), not
     `factWord`, when the operator decides a root landed (`facts::stated_on_chain`).
 28. **The session and its fixtures move to step 9.** hubsettle's five-machine session writes the fixtures that forge
@@ -582,12 +577,15 @@ transcript (`prove_root`). Same `pcs::commit` and `pcs::open`, no vendor change.
     served them only (`route`, `accepts`, FACT entries, `needs`, `pending`, reasons 4 and 5, step 2's `postBatch`
     and `Batch`), and leaves staging, reasons 2 and 3, the deadline, checkpoint cuts and `LateFact` for step 8.
     `LateFact` now guards markers alone: a staged run crosses no marker.
+    **Superseded (item 46):** the rest of the list went with the private lane's move to entries.
 30. **A marker goes ahead of the unsettled tail's first message that was not queued,** in the replica's run, as a
     routed fact did; the operator then settles the walk past it and the staged rest as two steps (its checkpoint
     cut), and fails the landing plainly when no held node ends at the cut.
+    **Superseded (item 46):** with nothing staged, every run is the queue in order, and no checkpoint cut remains.
 31. **Skip reason 3 meets markers too.** A marker is queued at time zero, so a batched step that stops in front
     of an unconsumed marker is skipped for the deadline at once. With item 30 the operator never makes such a
     step; a sender that did would be skipped, not harmed.
+    **Superseded (item 46):** reason 3 is retired.
 32. **`test-gossip` is dark since 6c.** `gossip_check.cjs` gossips witnessed coins transfers, which 6c retired;
     its phases are rewritten around Brainfuck messages and posted entries in step 9 (scripts). 6e's change to the
     gossip code is the removal of the fact flag.
@@ -640,11 +638,14 @@ transcript (`prove_root`). Same `pcs::commit` and `pcs::open`, no vendor change.
     - *Shielded first?* The plan names Shielded's form (the opened transaction, a second message kind with a
       zero-value second input). Should Shielded move alone first, keeping staging for the other two, or should
       staging go only when all three can?
+    **Reversed (item 46).** Tim: move all three together, Brainfuck and Coins as the build sees fit. Reveals are
+    entries; the private lanes of Brainfuck and Coins are gone.
 39. **A staged step after a walk in the same settlement is keyed again (`Hub.stageUnder`).** Item 26's edge came up
     in practice: the landing's stage calls run before `settleTree`, under the verdict chain before the walk, so a
     reveal staged after a walk that crossed batches was skipped. `hubsettle` now appends, to a staged step past a
     batch, a `stageUnder` call that keys the staged run again by its inbox word under the chain the step is settled
     under. Anyone calls it; a chain no step is settled under keys a word no step names.
+    **Superseded (item 46):** `stageUnder` is deleted with `stage`.
 40. **A fresh or idle shielded machine is primed by the wallet (`shieldedwallet prime`):** a spend of two dummies
     under an anchor never recorded, which its batch refuses; the batch's close records the batch end later spends
     anchor to. A deposit becomes spendable once a batch ends after it.
@@ -662,6 +663,7 @@ transcript (`prove_root`). Same `pcs::commit` and `pcs::open`, no vendor change.
     entries with no credential checked. The advisor's review found it; `stage` now refuses every marker
     (`LateFact`, whatever stands before it), so `stageUnder` relabels only marker-free runs, whose inbox word the
     configuration's committed chain fixes. `test_a_staged_run_takes_no_marker` failed before the fix and passes after.
+    **Superseded (item 46):** the hole closed with the code it lived in; no staged run exists to take a marker.
 43. **The session posts no batch; its fixtures are regenerated as it stands.** Porting hubsettle's five-machine
     session to batches needs every replay (forge, the chain script, the replica) to pin the posting block's timestamp,
     the poster and the nonce, so that markers and batch ids match the proofs made offline; batches are covered by
@@ -669,6 +671,8 @@ transcript (`prove_root`). Same `pcs::commit` and `pcs::open`, no vendor change.
     withdrawal and Carol's payment are carried whole and passed, so machine 1 owes no exit; the fixtures were proven
     again (`make hub-session PROVE=1`), landed on a chain, and `replica/tests/session.rs` and `shielded_replay` run
     again, their expectations brought to that story. A session that posts batches is left for after review.
+    **Since item 46:** the session is first, second, third, forged, otherhub and holding, every step a walk, proven
+    again and landed on a chain (five machines settled). It still posts no batch.
 44. **The escape hatch is a command, and the race checks it.** Step 8 names a user posting a batch with no operator;
     no tool made one. `hubsettle batch <hub> <uploads> <body.json>...` checks each entry's credential, proves its
     message node and the aggregate (the default plan), and prints the upload, append, close and `postMessages`
@@ -688,6 +692,23 @@ transcript (`prove_root`). Same `pcs::commit` and `pcs::open`, no vendor change.
     branch). **For Tim:** should a wallet anchor by default only to the end of a batch with a verdict (a landing's
     batch fact or the judge's), with optimistic anchoring the opt-in the plan names? It costs a spend the time to the
     next landing after the batch that made its note.
+46. **The staged lane is gone; reveals are entries (Tim, 2026-12-14).** Tim's call on item 38: move all three
+    together; Brainfuck and Coins are toy machines, theirs to shape. What was built:
+    - *Shielded.* A reveal is a posted entry of kind 2 (`REVEAL`), proven by the payer's wallet with the reveal
+      credential (`shielded_reveal.py`, 21,063 instructions; the spend's is 20,836). Its payload is the
+      transaction's message, `c`, the escrow index and the deposit (1552 bytes). The leaf applies it and claims
+      the escrow entry, or refuses it with a proven reason: out of range, closed, or a leaf that differs (its
+      preimage, the differing cell and an inverse; `as_escrow_absent`). Spends and reveals share one tag list.
+    - *Brainfuck and Coins.* Their private lanes are gone: a commitment through the vault waits for its cancel.
+      Brainfuck's segments, `private.py` and the poster-proven leaf are deleted; Coins' hollow reveal too. A
+      Brainfuck program handed to an operator whole (`submit`) becomes an entry under the operator's credential.
+    - *The hub.* `stage`, `stageUnder`, `staged`, `stagedAt`, the deadline, `LateFact`, `EmptyQueue`, `BadEntry`,
+      the `Staged` event and the `batched` flag are deleted; every step is a queue walk; skip reasons 3 to 5 are
+      retired. The join loses the claim lift (node kind 3), its programs and `prove_claim_leaf`.
+    - *The operator.* No pool of whole messages, no seal (`SEAL_MS`, `--seal-ms`), no `/api/submit`; gossip
+      carries announcements and proofs, never messages; one span per machine per settlement.
+    - *The session.* `fourth`, `fourth3` and `midrun` (staged runs, the deadline) are gone; the session is first,
+      second, third, forged, otherhub and holding, proven again and landed on a chain.
 
 ### Step 6d, part 1: Brainfuck on posted batches (done)
 

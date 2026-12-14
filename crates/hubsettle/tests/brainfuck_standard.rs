@@ -73,17 +73,16 @@ fn a_paid_load_weighs_no_more_than_its_weight() {
     }
 }
 
-/// Every cell the standard tells a Brainfuck leaf (`as_ledger`, `as_entry`, `as_from`, `as_path`), changed one at a
-/// time, is refused by a guest check: the prover has no say in the ledger the leaf starts from, which entry a
-/// message is, whom it is from, what it brings, or where its refund goes in the outbox. Tried on a consume that pays
-/// wei back, and on one of a whole message.
+/// Every cell the standard tells a Brainfuck leaf (`as_ledger`, `as_from`, `as_path`), changed one at a time, is
+/// refused by a guest check: the prover has no say in the ledger the leaf starts from, whom a message is from, what
+/// it brings, or where its refund goes in the outbox. Tried on a consume that pays wei back.
 #[test]
 fn every_cell_the_standard_tells_is_bound() {
     use verifier::E;
     let alice = address(&[0xa1; 20]);
     let mut kinds = std::collections::BTreeMap::<String, usize>::new();
     let mut tried = 0;
-    for message in [Message::queued(b"+.", b"x", alice, number(77)).unwrap(), Message::new(b"+.", b"x").unwrap()] {
+    for message in [Message::queued(b"+.", b"x", alice, number(77)).unwrap()] {
         let mut machine = Machine::on_standard();
         // A refund already in the outbox, so the path climbs past a leaf that is not empty.
         machine.post(Message::queued(b"", b"", alice, number(5)).unwrap());
@@ -91,7 +90,7 @@ fn every_cell_the_standard_tells_is_bound() {
         machine.post(message);
         assert!(machine.next_load().is_some(), "the next micro-step consumes the message");
         let leaf = machine::witness::leaf_within(&mut machine, 1, u64::MAX);
-        assert!(leaf.streams.iter().any(|(name, held)| name == "as_entry" && !held.is_empty()));
+        assert!(leaf.streams.iter().any(|(name, held)| name == "as_ledger" && !held.is_empty()));
         let ends = leaf_span(&leaf);
         let refusal = |streams: &machine::witness::Streams| {
             brainfuck().leaf_refusal::<StableProver>(&DOMAIN, ends, streams.clone())

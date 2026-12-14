@@ -1158,10 +1158,10 @@ test-facts: wasm
 #
 # A machine of zero-knowledge transactions on this computer: wallets mint and
 # send notes, each transaction is proven by its sender with the zero-knowledge
-# prover, and the chain log is replayed with every proof verified. The hub's
-# join lifts a transaction's leaf beside its proof with its claim lift
-# (`lift`); a shielded machine settles on a chain beside the others
-# (hubsettle).
+# prover, and the chain log is replayed with every proof verified. A
+# transaction is a posted entry, its proof its credential's; the hub's join
+# lifts the machine's leaf (`lift`), and a shielded machine settles on a chain
+# beside the others (hubsettle).
 # ---------------------------------------------------------------------------
 
 SHIELDED_DIR ?= artifacts/shielded

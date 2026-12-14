@@ -1,6 +1,6 @@
 //! The outcome is the prover's to compute, not to choose: a transfer, a withdrawal or a deposit that passes cannot be
 //! proven as one that does nothing, nor the reverse; what a message is cannot be said otherwise; no cell the leaf is
-//! told can be another; and a witnessed message is no coins machine's.
+//! told can be another.
 mod common;
 
 use aseity::posted::Entry as Posted;

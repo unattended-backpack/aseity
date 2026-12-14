@@ -227,12 +227,27 @@ build), an empty chain leaves the accumulator alone as the inbox word (`Hub.inbo
 A step's range crosses at most `MAX_STEP_BATCHES = 32` batches. A step whose range holds a batch with no verdict
 yet is skipped (reason 6), as is one past the cap (reason 7); neither reverts.
 
-**Markers are walked, never staged.** A step that crosses a marker is a walk of the queue, which folds the verdict the
-hub holds. `Hub.stage` refuses a marker (`LateFact`): a leaf's verdict for a marker is a hint, tied to L1's only by
-the inbox word. A staged run (the private lane's messages, until they move to entries) is keyed by the accumulator
-it reaches; past a batch its step names the inbox word, so the hub also keys it by that word (`stagedAt`), under the
-chain at staging, or under the chain a walk earlier in the same settlement leaves (`stageUnder`, which anyone calls,
-and which a wrong chain only makes useless).
+**Every step is a walk.** A step that crosses a marker is a walk of the queue, which folds the verdict the hub holds:
+a leaf's verdict for a marker is a hint, tied to L1's only by the inbox word. The hub keeps no staged runs: a step
+that is not the queue's next range is skipped (reason 1 for a configuration that does not match, 2 for a range that
+is not the queue's), and so are reasons 6 and 7 above. Reasons 3 to 5 are retired with the staged lane.
+
+## The private lane
+
+A private message through the vault is a commitment `c`, posted with wei and an empty first stream; the standard
+holds the wei in its escrow, as an entry whose leaf is `H(H(flat(c), origin), value)`. Its poster may cancel it, by
+its index, through the vault, and the cancel pays the wei back as an exit.
+
+On a shielded machine the reveal is a posted entry of kind 2 (`REVEAL`), proven by the payer with the reveal
+credential (`shielded_reveal.py`). Its payload is the transaction's message, `c`, the escrow index and the
+deposit (1552 bytes, 97 cells); its outputs are a spend's. The leaf claims the escrow entry when the transaction is
+valid, the index holds `c` from that payer with that deposit, and the entry is open; otherwise it refuses the reveal
+with a proven reason (an index out of range, an entry already closed, or a leaf that differs, shown by its preimage,
+the differing cell and an inverse). A spend and a reveal draw on one tag list, so a note is spent once by either.
+
+Brainfuck and Coins have no reveal: their commitments wait for their cancels. A Brainfuck program handed to an
+operator whole (the WebSocket `submit` frame) becomes an entry under the operator's own credential, with an expiry
+of the latest batch end plus the machine's life.
 
 ## Totality
 

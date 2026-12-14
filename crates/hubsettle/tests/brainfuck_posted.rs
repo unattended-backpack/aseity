@@ -144,7 +144,7 @@ fn what_an_idle_step_takes_is_bound() {
     assert_eq!(whats, 4, "two markers and two entries");
     let mut tried = 0;
     for k in 0..whats {
-        for other in [0u64, 2, 3] {
+        for other in [0u64, 1, 2, 3] {
             let mut streams = leaf.streams.clone();
             if streams[at].1[k][0] == E::new(other, 0) {
                 continue;
@@ -154,7 +154,7 @@ fn what_an_idle_step_takes_is_bound() {
             tried += 1;
         }
     }
-    assert_eq!(tried, 8);
+    assert_eq!(tried, 12);
 }
 
 /// The witness with every stream given many more entries than the leaf reads, each a copy of the stream's last: a

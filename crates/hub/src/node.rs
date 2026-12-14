@@ -1,5 +1,5 @@
-//! Proving one node of the hub: a lift of an app's leaf, a claim lift of a leaf and the zero-knowledge proof of the
-//! claim it names, a fact a fact program's proof states, a chain of one machine's nodes, or a bundle of nodes.
+//! Proving one node of the hub: a lift of an app's leaf, a fact a fact program's proof states, a posted batch, a chain
+//! of one machine's nodes, or a bundle of nodes.
 
 use super::app::{App, FactProof, LeafProof};
 use super::cells::count;
@@ -40,7 +40,7 @@ pub fn take_refusal() -> Option<String> {
 // Two proofs at once would share the pool and hold both proofs' memory.
 pub(super) static PROVING: Mutex<()> = Mutex::new(());
 
-/// A node's kind, as the guest's `main` reads it: one for a lift, `g^3` for a claim lift, `g^4` for a fact, `g` for a
+/// A node's kind, as the guest's `main` reads it: one for a lift, `g^4` for a fact, `g^5` for a batch, `g` for a
 /// chain, anything else for a bundle.
 #[derive(Clone, Copy)]
 enum Kind {

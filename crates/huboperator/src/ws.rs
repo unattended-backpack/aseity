@@ -15,12 +15,12 @@
 //! A page sends:
 //! - `posted {tx}`: it sent `Hub.post` in that transaction. The operator looks at the chain now, and sends the
 //!   proof of each message that transaction posted when it has one.
-//! - `submit {machine, first, second, witnessed}`: take this message into the pool, which the next seal takes into
-//!   its machine's run, for a settlement to carry. The operator answers `submitted {machine, id}`, or an error if the message fails the checks a relay
-//!   makes. A witnessed message's signature never reaches the chain: the proof answers for it. Nothing binds the
-//!   operator to settle it: `Hub.post` is the path no operator can refuse. With `node` (hex), the message is brought
-//!   proven: its poster's node of the run that takes it, which the operator checks and settles in the place of a
-//!   leaf (a private message's segments, lifted and chained).
+//! - `entry {entry, proof}`: a posted entry and its credential's proof (a shielded spend or reveal, a coins
+//!   transfer). The operator checks the proof and pools the entry for its next batch, and answers `entry {word}`, the
+//!   entry's message word, or an error. Nothing binds it to post the entry: anyone may post a batch of their own.
+//! - `submit {machine, first, second}`: a Brainfuck program and its input, handed over whole. The operator makes it
+//!   an entry under its own credential and pools it, and answers `entry {machine, word, timely}`, or an error.
+//! - `post-entries {}`: post the pool as a batch now, from the operator's account.
 //! - `proof {machine, id}`: send that message's proof (`id` is `q<index>` for a queued message, or the message's
 //!   commitment).
 //! - `settle {}`: prove a root over every message not settled and every fact pooled, and send it with its
@@ -33,7 +33,7 @@
 //!   `FactVault.pay` take, or an error. It reads the chain for it and holds nothing.
 //! - `plan {id}`: send root `id` again, with the transactions still to send as the chain now stands.
 //! - `state {}`: send `state {state}`, what `/api/state` answers: the hub's machines, every message of each run
-//!   with what it published, the pool. A wallet that proves on its reader's computer rebuilds its machine from it, and
+//!   with what it published. A wallet that proves on its reader's computer rebuilds its machine from it, and
 //!   checks it against the configuration it claims.
 //!
 //! The operator sends no transaction and holds no key for this: the page's own account sends a root's
@@ -46,8 +46,8 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::AtomicUsize;
 use tungstenite::Message as Frame;
 
-/// The protocol's version, in `hello`: 2 brought `submit`, and messages named by id.
-const PROTOCOL: u64 = 2;
+/// The protocol's version, in `hello`: 2 brought `submit`, and messages named by id; 3, posted entries.
+const PROTOCOL: u64 = 3;
 /// The pages served at once.
 const MAX_CLIENTS: usize = 64;
 /// What one page may have waiting: transactions it announced, proofs it asked for.

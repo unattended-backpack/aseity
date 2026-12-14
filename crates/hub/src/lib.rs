@@ -7,9 +7,8 @@
 //! - a lift, which verifies one proof of an app and answers the claim that verification leaves on the app's bytecode
 //!   from the app's rows, which it is given and hashes to the app's id;
 //! - a fact node, which verifies one proof of a fact program (`guests/app_fact_main.py`), plain or zero-knowledge, and
-//!   claims the fact it states, about no machine;
-//! - a claim lift, which verifies a plain proof of an app's leaf that names a claim and a zero-knowledge proof of the
-//!   same app that makes it, with upstream's zero-knowledge verifier;
+//!   claims the fact it states, about no machine; a posted entry's message node is one, under its credential;
+//! - a batch node, which verifies a posted batch's aggregate against the batch's header and claims its batch fact;
 //! - a chain, which joins nodes of one app and one machine whose spans chain;
 //! - a bundle, which joins nodes of any machines and claims the list of their words.
 //!

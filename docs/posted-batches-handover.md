@@ -36,7 +36,7 @@ Anything else that fails is fixed and retried in place.
 - Prose in docs and commit messages: no em-dashes or en-dashes as punctuation.
 - After a fix, rerun only the failing checks in a focused mode, not the whole suite.
 - Run heavy builds and proofs one at a time; the machine has run out of memory before.
-- `make test-gossip SEAL_MS=0`: a `.env` can break sealing; pass `SEAL_MS=0` on the command line, and run it alone.
+- `make test-gossip`: run it alone. (The operator no longer seals, so `SEAL_MS` is gone.)
 - Append every deviation from upstream leanVM (P8's separate-transcript opening, the batch node's in-guest rebuild,
   any patch to `vendor/leanVM/guests/lean_ethereum.py`) to the ZK deviations doc (Claude Doc MJ5EbukK7g39yEX167nAGx).
 - Leave Tim's untracked files alone: `docs/ZK-IOPPs.pdf`, `docs/mempool-design.md`, `docs/zk-coins-morning.md`,

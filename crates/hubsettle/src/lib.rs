@@ -179,7 +179,7 @@ impl Report {
     /// A line a kind of proof, for a reader.
     pub fn lines(&self) -> String {
         let mut out = String::new();
-        for kind in ["leaf", "lift", "zk segment", "claim lift", "zk leaf", "zk lift", "fact", "chain", "bundle", "root"] {
+        for kind in ["leaf", "shielded leaf", "lift", "fact", "aggregate", "batch node", "chain", "bundle", "root"] {
             let of: Vec<_> = self.proofs.iter().filter(|proof| proof.0 == kind).collect();
             if of.is_empty() {
                 continue;

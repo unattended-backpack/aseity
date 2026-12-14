@@ -111,7 +111,7 @@ const text = (s) => new TextEncoder().encode(s);
   check(JSON.stringify(suggested.operator) === JSON.stringify([cfg.ws]) && nodes.every((url) => url === cfg.rpc),
     `the page suggests this operator, ${suggested.operator.join(", ")}, and its node, ${nodes.join(", ") || "none"}`);
   const hello = await next("hello", (f) => f.type === "hello", 10);
-  check(hello.protocol === 2 && hello.hub === cfg.hub, `hello: protocol ${hello.protocol}, hub ${hello.hub}`);
+  check(hello.protocol === 3 && hello.hub === cfg.hub, `hello: protocol ${hello.protocol}, hub ${hello.hub}`);
   // The operator stays a few blocks behind the chain: wait until it has seen both machines just created.
   const both = (f) => ["brainfuck", "coins"].every((k) => f.machines.some((m) => m.kind === k));
   const first = await next("a status with both machines", (f) => f.type === "status" && f.synced && both(f), 60);

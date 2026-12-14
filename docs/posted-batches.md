@@ -227,7 +227,7 @@ transaction carries a zero-value second input.
 |---|---|---|
 | Shielded | once-only; nullifiers become standard tags | the default path |
 | Coins | transparent; leanSPHINCS removed | deliberate transparency |
-| Brainfuck | repeatable | pure contention, private segments, replay tolerance |
+| Brainfuck | repeatable | pure contention, replay tolerance (private segments dropped; build log item 46) |
 
 ## Data availability (P6)
 
