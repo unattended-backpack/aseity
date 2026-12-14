@@ -8,10 +8,8 @@ use hubsettle::Word;
 use serde_json::json;
 
 /// The bytes the hub takes a block at a time (`Uploads.BLOCK`).
+#[cfg(test)]
 pub const BLOCK: usize = 4096;
-
-/// The bytes one append carries: whole blocks, inside the 131,072 bytes a transaction the public pool takes.
-pub const CHUNK: usize = 24 * BLOCK;
 
 /// `Uploads.Appended`.
 const APPENDED: &str = "Appended(bytes32,address,uint256)";

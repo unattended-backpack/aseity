@@ -992,3 +992,79 @@ mod tests {
         assert_eq!(fact_root(&[[7; 32]]), [7; 32]);
     }
 }
+
+/// A posted batch's transactions (`docs/posted-standard.md`, "Upload", "Header"), the operator's and anyone's: the
+/// upload of an aggregate's proof in parts, each entry appended, the close, and `postMessages`.
+pub mod posting {
+    use super::{NodeProof, Word};
+    use aseity::posted::Entry;
+
+    /// The bytes one append carries: whole blocks of 4,096 (`Uploads.BLOCK`), inside the 131,072 bytes a
+    /// transaction the public pool takes.
+    pub const CHUNK: usize = 24 * 4096;
+
+    fn selector(signature: &str) -> Vec<u8> {
+        keccak256::hash(signature.as_bytes())[..4].to_vec()
+    }
+
+    fn word_of(n: u64) -> Word {
+        let mut w = [0u8; 32];
+        w[24..].copy_from_slice(&n.to_be_bytes());
+        w
+    }
+
+    /// The cells of `aggregate`'s deferred claim: each coordinate of its point, then its value, each two
+    /// little-endian 64-bit limbs.
+    pub fn header_cells(aggregate: &NodeProof) -> Vec<u8> {
+        let cell = |s: &verifier::E| [s.c0.to_le_bytes(), s.c1.to_le_bytes()].concat();
+        let mut out: Vec<u8> = aggregate.defer_point().iter().flat_map(cell).collect();
+        out.extend(cell(&aggregate.defer_value()));
+        out
+    }
+
+    /// The ABI encoding of `postMessages(nonce, header, words)`.
+    pub fn post_messages_call(nonce: u64, header: &[u8], words: &[Word]) -> Vec<u8> {
+        let padded = header.len().div_ceil(32) * 32;
+        let mut data = selector("postMessages(uint256,bytes,bytes32[])");
+        data.extend(word_of(nonce));
+        data.extend(word_of(96));
+        data.extend(word_of(96 + 32 + padded as u64));
+        data.extend(word_of(header.len() as u64));
+        data.extend(header);
+        data.resize(data.len() + padded - header.len(), 0);
+        data.extend(word_of(words.len() as u64));
+        for word in words {
+            data.extend(word);
+        }
+        data
+    }
+
+    /// The ABI encoding of `append(nonce, chunk)`.
+    pub fn append_call(nonce: u64, chunk: &[u8]) -> Vec<u8> {
+        let mut data = selector("append(uint256,bytes)");
+        data.extend(word_of(nonce));
+        data.extend(word_of(64));
+        data.extend(word_of(chunk.len() as u64));
+        data.extend(chunk);
+        while !(data.len() - 4).is_multiple_of(32) {
+            data.push(0);
+        }
+        data
+    }
+
+    /// The ABI encoding of `close(nonce)`.
+    pub fn close_call(nonce: u64) -> Vec<u8> {
+        let mut data = selector("close(uint256)");
+        data.extend(word_of(nonce));
+        data
+    }
+
+    /// A batch's calls in order: those to the uploads contract (the proof's parts, each entry, the close), then the
+    /// one to the hub.
+    pub fn calls(aggregate: &NodeProof, entries: &[Entry], words: &[Word], nonce: u64) -> (Vec<Vec<u8>>, Vec<u8>) {
+        let mut uploads: Vec<Vec<u8>> = aggregate.proof.chunks(CHUNK).map(|chunk| append_call(nonce, chunk)).collect();
+        uploads.extend(entries.iter().map(|entry| replica::logs::append_entry_calldata(nonce, entry)));
+        uploads.push(close_call(nonce));
+        (uploads, post_messages_call(nonce, &header_cells(aggregate), words))
+    }
+}

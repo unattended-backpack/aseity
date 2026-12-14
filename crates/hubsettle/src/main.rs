@@ -512,6 +512,50 @@ fn main() {
         );
         return;
     }
+    // `hubsettle batch <hub> <uploads> <body.json>...`: a posted batch with no operator, its transactions printed as
+    // JSON, in order, for anyone to send. Each body is an entry and its credential's proof as a wallet hands them over
+    // (`{entry, proof}`); each proof is checked, each message node proven, then the aggregate over them.
+    if args.get(1).map(String::as_str) == Some("batch") {
+        let usage = "hubsettle batch <hub> <uploads> <body.json>...";
+        let (hub, uploads) = (args.get(2).expect(usage), args.get(3).expect(usage));
+        let stream = |v: &serde_json::Value| replica::unhex(v.as_str().expect(usage)).expect("hex");
+        let mut entries = Vec::new();
+        let mut nodes = Vec::new();
+        for file in &args[4..] {
+            let body: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(file).expect("a body")).expect("JSON");
+            let e = &body["entry"];
+            let entry = aseity::posted::Entry {
+                machine: e["machine"].as_u64().expect("machine"),
+                kind: e["kind"].as_u64().expect("kind"),
+                pid: stream(&e["pid"]).try_into().expect("a program id"),
+                outputs: stream(&e["outputs"]),
+                payload: stream(&e["payload"]),
+            };
+            let app = [hubsettle::bf_credential(), coinsapp::spend_program(), shieldedapp::spend_program()]
+                .into_iter()
+                .find(|app| app.id() == entry.pid)
+                .expect("no credential program of ours has this id");
+            let credential =
+                hub::CredentialProof { program: entry.pid, outputs: keccak256::hash(&entry.outputs), proof: stream(&body["proof"]) };
+            assert!(credential.verify(app), "{file}: the credential's proof does not verify");
+            let (node, _) = hub::prove_message::<lean_vm_core::StableProver>(app, &credential, entry.machine, entry.kind, hub::caps::LOG_INV_RATE)
+                .expect("the message node proves");
+            nodes.push(node);
+            entries.push(entry);
+        }
+        assert!(!entries.is_empty(), "{usage}");
+        let words: Vec<Word> =
+            entries.iter().map(|e| aseity::posted::message_word(e.machine, e.kind, &e.pid, &e.outputs)).collect();
+        let aggregate = hubsettle::prove_aggregate(&nodes, &Plan::default(), &mut Report::default());
+        assert_eq!(aggregate.claim.word(), hub::posted::aggregate_word(&words), "the aggregate claims its entries' word");
+        let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+        let (to_uploads, to_hub) = hubsettle::posting::calls(&aggregate, &entries, &words, nonce);
+        let mut transactions: Vec<serde_json::Value> =
+            to_uploads.iter().map(|data| serde_json::json!({ "to": uploads, "data": replica::hex(data) })).collect();
+        transactions.push(serde_json::json!({ "to": hub, "data": replica::hex(&to_hub) }));
+        println!("{}", serde_json::json!({ "entries": entries.len(), "bytes": aggregate.proof.len(), "transactions": transactions }));
+        return;
+    }
     if args.get(1).map(String::as_str) == Some("hollow-commit") {
         let first = replica::unhex(args.get(2).expect("hubsettle hollow-commit <first hex>")).expect("hex");
         println!("{}", replica::hex(&coins::hollow_commitment(&first)));

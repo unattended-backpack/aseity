@@ -664,6 +664,14 @@ transcript (`prove_root`). Same `pcs::commit` and `pcs::open`, no vendor change.
     withdrawal and Carol's payment are carried whole and passed, so machine 1 owes no exit; the fixtures were proven
     again (`make hub-session PROVE=1`), landed on a chain, and `replica/tests/session.rs` and `shielded_replay` run
     again, their expectations brought to that story. A session that posts batches is left for after review.
+44. **The escape hatch is a command, and the race checks it.** Step 8 names a user posting a batch with no operator;
+    no tool made one. `hubsettle batch <hub> <uploads> <body.json>...` checks each entry's credential, proves its
+    message node and the aggregate (the default plan), and prints the upload, append, close and `postMessages`
+    transactions for anyone to send; `shieldedwallet send-entry` makes a payment and prints its body, handed to no
+    one. The batch's calldata moved from the operator into `hubsettle::posting`, which both use. In `test-posted`,
+    an account no operator knows posts Bob's payment to Carol; A, B and C rebuild its aggregate from the chain and
+    find it valid, and C's settlement applies it (38 checks, none failed). Still unchecked from step 8's list:
+    optimistic anchoring (a spend anchored to a batch end before that batch's verdict, made stale by a rejection).
 
 ### Step 6d, part 1: Brainfuck on posted batches (done)
 

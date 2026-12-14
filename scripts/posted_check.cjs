@@ -8,7 +8,9 @@
 // pays Carol from the other, handed to B: a double spend. A posts a batch of Alice's spend, B a batch of the twin's,
 // so the double spend straddles two batches, in L1's order. C, which never saw either spend's proof, rebuilds every
 // aggregate from the chain, and lands the fold of them all: the first spend applies, the second is refused. At the end
-// every operator, every wallet and the hub agree, and no operator proved any message's leaf twice.
+// every operator, every wallet and the hub agree, and no operator proved any message's leaf twice. Then a junk
+// batch, which the L1 judge rejects, and the escape hatch: Bob pays Carol in a batch no operator made, posted by an
+// account no operator knows (`hubsettle batch`), and a settlement applies it.
 //
 //   node scripts/posted_check.cjs http://127.0.0.1:<A> http://127.0.0.1:<B> http://127.0.0.1:<C>   (make test-posted)
 const { execFileSync } = require("node:child_process");
@@ -52,9 +54,10 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   const account = (await rpc("eth_accounts", []))[5];
   const sendTx = async (tx) => {
     const value = tx.value ?? "0x0";
-    const gas = tx.gas ?? "0x" + Math.ceil(Number(await rpc("eth_estimateGas", [{ from: account, to: tx.to, data: tx.data, value }])) * 1.2).toString(16);
+    const from = tx.from ?? account;
+    const gas = tx.gas ?? "0x" + Math.ceil(Number(await rpc("eth_estimateGas", [{ from, to: tx.to, data: tx.data, value }])) * 1.2).toString(16);
     const fee = "0x" + (2n * BigInt(await rpc("eth_gasPrice", [])) + 1n).toString(16);
-    const hash = await rpc("eth_sendTransaction", [{ from: account, to: tx.to, data: tx.data, value, gas, maxFeePerGas: fee, maxPriorityFeePerGas: "0x1" }]);
+    const hash = await rpc("eth_sendTransaction", [{ from, to: tx.to, data: tx.data, value, gas, maxFeePerGas: fee, maxPriorityFeePerGas: "0x1" }]);
     for (;;) {
       const receipt = await rpc("eth_getTransactionReceipt", [hash]);
       if (receipt) {
@@ -245,6 +248,34 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   const finalHeld = await held(m);
   for (const [name, base] of [["A", A], ["B", B], ["C", C]]) {
     check(await until(async () => (await settledAt(base)) === finalHeld, 60), `${name}'s run ends where the hub stands`);
+  }
+
+  // The escape hatch: a batch with no operator. Bob's wallet makes a payment of 4 to Carol and hands it to no one;
+  // `hubsettle batch` proves its message node and the aggregate, and an account no operator knows sends the upload
+  // and the post. Every operator rebuilds the aggregate from the chain, and C's settlement applies the payment.
+  const batchesBefore = (await state(A)).batches.length;
+  const handedNone = wallet("bob", C, "send-entry", "bob", carolAddress, "4");
+  check(handedNone.ok, "Bob's wallet makes a payment of 4 to Carol, handed to no operator");
+  const bodyFile = path.join(root, "escape-body.json");
+  fs.writeFileSync(bodyFile, handedNone.out.trim().split("\n").at(-1));
+  const t2 = Date.now();
+  const built = JSON.parse(execFileSync("target/release/hubsettle", ["batch", cfg.hub, uploadsAt, bodyFile], { encoding: "utf8", stdio: ["ignore", "pipe", "inherit"], maxBuffer: 1 << 28 }));
+  check(built.entries === 1, `hubsettle batch proves the aggregate of one entry on this computer (${built.bytes} bytes, ${((Date.now() - t2) / 1000).toFixed(0)} s)`);
+  const stranger = (await rpc("eth_accounts", []))[7];
+  for (const tx of built.transactions) await sendTx({ ...tx, from: stranger });
+  console.log(`    the batch posted by ${stranger}, in ${built.transactions.length} transactions`);
+  for (const [name, base] of [["A", A], ["B", B], ["C", C]]) {
+    check(await until(async () => { const b = (await state(base)).batches; return b.length === batchesBefore + 1 && b.at(-1).verdict === "valid"; }, 120),
+      `${name} reads the stranger's batch and finds its aggregate valid, rebuilt from the chain`);
+  }
+  check(await until(async () => spendable(wallet("carol", C, "balance", "carol").out) === 4, 180), "the stranger's batch is found valid, its payment in C's run: Carol holds 4");
+  const escaped = await ask("C's settlement of the stranger's batch", C);
+  const escapedLanded = await sendAll("C's settlement of the stranger's batch", escaped.root.transactions);
+  escaped.ws.close();
+  check(!escapedLanded.receipts.some((r) => r.logs.some((l) => l.topics[0] === skipped)), "C's settlement states the batch's fact and applies the payment: no operator was handed it");
+  const escapeHeld = await held(m);
+  for (const [name, base] of [["A", A], ["B", B], ["C", C]]) {
+    check(await until(async () => (await settledAt(base)) === escapeHeld, 60), `${name}'s run ends where the hub stands`);
   }
 
   console.log(failed ? `${failed} checks failed` : "all checks passed");

@@ -5,8 +5,8 @@
 //! batch's marker states the batch's fact by a batch node over the aggregate ([`for_landing`]), which records the
 //! batch as accepted before any step crosses it.
 
-use crate::batches::{CHUNK, uploads_of};
-use crate::chain::{Rpc, selector};
+use crate::batches::uploads_of;
+use crate::chain::Rpc;
 use crate::{Shared, hex, lock, say};
 use aseity::posted::{Entry, Outputs};
 use hubsettle::{App, NodeProof, Plan, Report, Word};
@@ -33,12 +33,6 @@ pub fn credential(kind: &str, message: u64) -> Option<&'static App> {
         ("shielded", shielded::SPEND) => Some(shieldedapp::spend_program()),
         _ => None,
     }
-}
-
-fn word_of(n: u64) -> Word {
-    let mut w = [0u8; 32];
-    w[24..].copy_from_slice(&n.to_be_bytes());
-    w
 }
 
 /// Take an entry handed over with its credential's proof (`proof`, the VM proof's bytes) into the pool: the hub's
@@ -105,15 +99,6 @@ pub fn parse(body: &Value) -> Option<(Entry, Vec<u8>)> {
     Some((entry, stream(&body["proof"])?))
 }
 
-/// The cells of `aggregate`'s deferred claim (`docs/posted-standard.md`, "Header"): each coordinate of its point,
-/// then its value, each two little-endian 64-bit limbs.
-pub fn header_cells(aggregate: &NodeProof) -> Vec<u8> {
-    let cell = |s: &verifier::E| [s.c0.to_le_bytes(), s.c1.to_le_bytes()].concat();
-    let mut out: Vec<u8> = aggregate.defer_point().iter().flat_map(cell).collect();
-    out.extend(cell(&aggregate.defer_value()));
-    out
-}
-
 /// An aggregate from its upload (the VM proof's bytes), its header's cells and its message words in posted order:
 /// what a lander rebuilds from the chain. `None` if the header does not read.
 pub fn aggregate_of(proof: Vec<u8>, header: &[u8], words: &[Word]) -> Option<NodeProof> {
@@ -131,36 +116,6 @@ pub fn aggregate_of(proof: Vec<u8>, header: &[u8], words: &[Word]) -> Option<Nod
         hub::Claim::List(words.chunks(16).map(hub::word_list).collect())
     };
     NodeProof::from_parts(claim, point, value[0], proof)
-}
-
-/// The ABI encoding of `postMessages(nonce, header, words)`.
-fn post_messages_call(nonce: u64, header: &[u8], words: &[Word]) -> Vec<u8> {
-    let padded = header.len().div_ceil(32) * 32;
-    let mut data = selector("postMessages(uint256,bytes,bytes32[])");
-    data.extend(word_of(nonce));
-    data.extend(word_of(96));
-    data.extend(word_of(96 + 32 + padded as u64));
-    data.extend(word_of(header.len() as u64));
-    data.extend(header);
-    data.resize(data.len() + padded - header.len(), 0);
-    data.extend(word_of(words.len() as u64));
-    for word in words {
-        data.extend(word);
-    }
-    data
-}
-
-/// The ABI encoding of `append(nonce, chunk)`.
-fn append_call(nonce: u64, chunk: &[u8]) -> Vec<u8> {
-    let mut data = selector("append(uint256,bytes)");
-    data.extend(word_of(nonce));
-    data.extend(word_of(64));
-    data.extend(word_of(chunk.len() as u64));
-    data.extend(chunk);
-    while !(data.len() - 4).is_multiple_of(32) {
-        data.push(0);
-    }
-    data
 }
 
 /// Post the pool's entries as one batch: prove their aggregate and make the transactions, in order, that upload its
@@ -200,18 +155,13 @@ pub fn post(shared: &Shared) -> Result<Value, String> {
     if aggregate.claim.word() != hub::posted::aggregate_word(&words) {
         return Err("the aggregate claims another word than its entries'".to_string());
     }
-    let header = header_cells(&aggregate);
     let bytes = aggregate.proof.clone();
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
+    let entries: Vec<Entry> = pooled.iter().map(|p| p.entry.clone()).collect();
+    let (to_uploads, to_hub) = hubsettle::posting::calls(&aggregate, &entries, &words, nonce);
     let mut transactions: Vec<Value> =
-        bytes.chunks(CHUNK).map(|chunk| json!({ "to": uploads, "data": hex(&append_call(nonce, chunk)) })).collect();
-    for p in &pooled {
-        transactions.push(json!({ "to": uploads, "data": hex(&replica::logs::append_entry_calldata(nonce, &p.entry)) }));
-    }
-    let mut close = selector("close(uint256)");
-    close.extend(word_of(nonce));
-    transactions.push(json!({ "to": uploads, "data": hex(&close) }));
-    transactions.push(json!({ "to": shared.settings.hub, "data": hex(&post_messages_call(nonce, &header, &words)) }));
+        to_uploads.iter().map(|data| json!({ "to": uploads, "data": hex(data) })).collect();
+    transactions.push(json!({ "to": shared.settings.hub, "data": hex(&to_hub) }));
     let fingerprint = hub::posted::fingerprint(&bytes);
     {
         let mut state = lock(shared);
