@@ -27,6 +27,50 @@ pub fn brainfuck() -> &'static App {
     APP.get_or_init(|| App::with_upstream_claims("", BRAINFUCK, &[]).expect("the step function compiles as an app"))
 }
 
+/// A Brainfuck message's credential (`guests/bf_credential.py`): the program a Brainfuck machine fixes for kind
+/// [`machine::KIND_MESSAGE`].
+const BF_CREDENTIAL: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/guests/bf_credential.py"));
+
+pub fn bf_credential() -> &'static App {
+    static APP: OnceLock<App> = OnceLock::new();
+    APP.get_or_init(|| App::credential(BF_CREDENTIAL).expect("the Brainfuck credential compiles"))
+}
+
+/// What Brainfuck's credential is told: the place, the secret, the nonce, the expiry and the payload's hash.
+pub fn bf_credential_streams(
+    place: &aseity::posted::Place,
+    secret: &Word,
+    x: &Word,
+    expiry: u64,
+    msg_hash: &Word,
+) -> Vec<(String, Vec<Vec<verifier::E>>)> {
+    let words = |words: &[Word]| -> Vec<verifier::E> { words.iter().flat_map(aseity::cells).collect() };
+    let at = [aseity::posted::number(place.chain), aseity::posted::address(&place.hub), aseity::posted::number(place.machine)];
+    vec![
+        ("bc_place".to_string(), vec![words(&at)]),
+        ("bc_secret".to_string(), vec![words(&[*secret])]),
+        ("bc_nonce".to_string(), vec![words(&[*x])]),
+        ("bc_expiry".to_string(), vec![words(&[aseity::posted::number(expiry)])]),
+        ("bc_msg".to_string(), vec![words(&[*msg_hash])]),
+    ]
+}
+
+/// A credential's zero-knowledge proof by `program` of the outputs whose hash is `outputs`, from `streams`.
+pub fn prove_credential(
+    program: &App,
+    outputs: &Word,
+    streams: Vec<(String, Vec<Vec<verifier::E>>)>,
+    rng: &mut impl rand::CryptoRng,
+) -> Result<hub::CredentialProof, String> {
+    let made = hub::CredentialProof { program: program.id(), outputs: *outputs, proof: Vec::new() };
+    let mut witness = program.fact_head();
+    let field = |cells: Vec<verifier::E>| cells.into_iter().map(|x| primitives::field::F128::new(x.c0, x.c1)).collect();
+    witness.extend(streams.into_iter().map(|(name, entries)| (name, entries.into_iter().map(field).collect())));
+    let (proof, _) = lean_vm_core::cpu::prove_zk(program.program(), &witness, made.public_input_scalars(), 1, rng)
+        .map_err(|e| format!("the credential does not prove: {e:?}"))?;
+    Ok(hub::CredentialProof { proof, ..made })
+}
+
 /// The hash lock, a fact program: whoever knows the secret states `hash(hash(secret, secret), payload)`.
 const LOCK: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/guests/lock.py"));
 

@@ -126,7 +126,7 @@ contract HubTest is
     bytes32[] memory _geneses = vm.parseJsonBytes32Array(session, ".geneses");
     bytes32[] memory _words = vm.parseJsonBytes32Array(session, ".app_words");
     for (uint256 k = 0; k < _domains.length; ++k) {
-      MachineVault _vault = new MachineVault(hub, _kinds[k], _words[k], "machine", bytes32(0));
+      MachineVault _vault = new MachineVault(hub, _kinds[k], _words[k], "machine", bytes32(0), new bytes32[](0));
       vaults.push(_vault);
       assertEq(_vault.machine(), k);
       assertEq(hub.creators(k), address(_vault));

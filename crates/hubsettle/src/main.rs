@@ -415,22 +415,37 @@ fn main() {
     // word, and creates the machine at the genesis.
     if args.get(1).map(String::as_str) == Some("kind") {
         // The fourth is the fact program whose facts the machine's queue takes routed (`Hub.accepts`): none, since a
-        // shielded payment is a posted entry (step 6b of `docs/posted-batches.md`).
-        let (kind, genesis, app, facts) = match args.get(2).map(String::as_str) {
-            Some("brainfuck") => (brainfuck().id(), Machine::on_standard().configuration(), Machine::default().config.hash(), [0; 32]),
-            Some("coins") => (coinsapp::app().id(), Ledger::default().configuration(), Ledger::default().tree.root(), [0; 32]),
+        // shielded payment is a posted entry (step 6b of `docs/posted-batches.md`). The fifth is the program the
+        // machine fixes for each kind of posted message, kind 1 first, comma-separated (`Hub.createWithPrograms`).
+        let (kind, genesis, app, facts, programs) = match args.get(2).map(String::as_str) {
+            Some("brainfuck") => (
+                brainfuck().id(),
+                Machine::on_standard().configuration(),
+                Machine::default().config.hash(),
+                [0; 32],
+                vec![hubsettle::bf_credential().id()],
+            ),
+            Some("coins") => (
+                coinsapp::app().id(),
+                Ledger::default().configuration(),
+                Ledger::default().tree.root(),
+                [0; 32],
+                vec![coinsapp::spend_program().id()],
+            ),
             Some("shielded") => (
                 shieldedapp::app().id(),
                 shielded::Ledger::default().config(),
                 shielded::Ledger::default().app(),
                 [0; 32],
+                vec![shieldedapp::spend_program().id()],
             ),
             _ => {
                 eprintln!("hubsettle: the kinds are brainfuck, coins and shielded");
                 std::process::exit(1);
             }
         };
-        println!("{} {} {} {}", word(&kind), word(&genesis), word(&app), word(&facts));
+        let programs: Vec<String> = programs.iter().map(|p| word(p)).collect();
+        println!("{} {} {} {} {}", word(&kind), word(&genesis), word(&app), word(&facts), programs.join(","));
         return;
     }
     // `hubsettle private <config.json> <logs.json> <machine> <program> <input>`: a private message, proven by its

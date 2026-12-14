@@ -288,9 +288,9 @@ peer: build
 # A machine on this instance's hub: make machine KIND=coins NAME="Coins". The
 # same route as on a public chain (deploy-machine): HubCreate, one machine and
 # its vault a call. A new hub has none until one is made.
-MACHINE_CREATE = read -r kind genesis app facts < <(./target/release/hubsettle kind "$(KIND)"); \
+MACHINE_CREATE = read -r kind genesis app facts programs < <(./target/release/hubsettle kind "$(KIND)"); \
 	echo "Creating the machine \"$(NAME)\" ($(KIND)) on the hub $$hub, through a vault ..."; \
-	(cd contracts && HUB="$$hub" KIND="$$kind" APP="$$app" GENESIS="$$genesis" FACTS="$$facts" NAME="$(NAME)" FOUNDRY_SCRIPT_EXECUTION_PROTECTION=false \
+	(cd contracts && HUB="$$hub" KIND="$$kind" APP="$$app" GENESIS="$$genesis" FACTS="$$facts" PROGRAMS="$$programs" NAME="$(NAME)" FOUNDRY_SCRIPT_EXECUTION_PROTECTION=false \
 		forge script script/HubCreate.s.sol:HubCreate --rpc-url "$$rpc" --broadcast --slow --skip-simulation --non-interactive $$wallet 2>&1) | \
 		sed -n 's/^ *machine \([0-9]*\)$$/  Machine \1 created./p; s/^ *vault \(0x[0-9a-fA-F]*\)$$/  Its vault: \1./p; /rror/p'
 .PHONY: machine

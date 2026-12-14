@@ -124,16 +124,21 @@ contract MachineVault {
     @param _name The machine's name.
     @param _facts The fact program whose facts may be routed to the machine's
       queue, or zero for none (`Hub.create`).
+    @param _programs The program the machine fixes for each kind of posted
+      message, kind 1 first (`Hub.createWithPrograms`), or none.
   */
   constructor (
     Hub _hub,
     bytes32 _kind,
     bytes32 _app,
     string memory _name,
-    bytes32 _facts
+    bytes32 _facts,
+    bytes32[] memory _programs
   ) {
     hub = _hub;
-    machine = _hub.create(_kind, genesis(_app), _name, _facts);
+    machine = _programs.length == 0
+      ? _hub.create(_kind, genesis(_app), _name, _facts)
+      : _hub.createWithPrograms(_kind, genesis(_app), _name, _facts, _programs);
   }
 
   /**

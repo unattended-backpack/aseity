@@ -267,6 +267,20 @@ pub fn parse(payload: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     (payload.len() == at + li).then(|| (payload[16..16 + lp].to_vec(), payload[at..].to_vec()))
 }
 
+/// The outputs of a message's credential on the machine at `place`: the payload's hash, the place, `expiry` and one
+/// tag, of `secret` and the nonce `x`, with no key (`guests/bf_credential.py` of `crates/hubsettle`).
+pub fn credential(place: &aseity::posted::Place, secret: &Word, x: &Word, expiry: u64, payload: &[u8]) -> aseity::posted::Outputs {
+    aseity::posted::Outputs {
+        msg_hash: keccak256::hash(payload),
+        chain: place.chain,
+        hub: place.hub,
+        machine: place.machine,
+        expiry,
+        tags: vec![place.tag(secret, x)],
+        key: None,
+    }
+}
+
 /// What waits in a machine's inbox: a message through the vault, a batch's marker, or an entry of a batch.
 #[derive(Clone)]
 pub enum Item {

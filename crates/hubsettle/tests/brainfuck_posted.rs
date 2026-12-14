@@ -245,3 +245,25 @@ fn a_marker_and_an_entry_weigh_no_more_than_their_weight() {
         }
     }
 }
+
+/// A message's credential publishes the reference's outputs, and the hub's message node takes it for the Brainfuck
+/// machine's kind; outputs for another place have no proof.
+#[test]
+fn a_messages_credential_proves_and_its_message_node_proves() {
+    let place = aseity::posted::Place { chain: 1337, hub: [0x11; 20], machine: 0 };
+    let (secret, x) = ([0x5e; 32], [0x0c; 32]);
+    let payload = machine::payload(ECHO, b"x");
+    let outputs = machine::credential(&place, &secret, &x, EPOCH, &payload);
+    let digest = keccak256::hash(&outputs.bytes());
+    let streams = hubsettle::bf_credential_streams(&place, &secret, &x, EPOCH, &outputs.msg_hash);
+    let proof = hubsettle::prove_credential(hubsettle::bf_credential(), &digest, streams.clone(), &mut rand::rng())
+        .expect("the credential proves");
+    assert!(proof.verify(hubsettle::bf_credential()));
+    let (node, stats) =
+        hub::prove_message::<StableProver>(hubsettle::bf_credential(), &proof, place.machine, KIND_MESSAGE, 1)
+            .expect("the message node proves");
+    println!("a Brainfuck message node: {} cycles, {} bytes", stats.cycles, node.proof.len());
+    let elsewhere = aseity::posted::Place { machine: 1, ..place };
+    let lie = keccak256::hash(&machine::credential(&elsewhere, &secret, &x, EPOCH, &payload).bytes());
+    assert!(hubsettle::prove_credential(hubsettle::bf_credential(), &lie, streams, &mut rand::rng()).is_err());
+}

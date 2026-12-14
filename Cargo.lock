@@ -1268,6 +1268,7 @@ dependencies = [
  "shielded",
  "shieldedapp",
  "stable_lean_vm_core",
+ "stable_primitives",
  "verifier",
 ]
 
