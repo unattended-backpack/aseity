@@ -57,6 +57,8 @@
   const mint = () => note.post(machine, minted);
 
   const handing = $derived(link.phase === 'open');
+  // The machine's window for posted entries, as the operator reads it.
+  const win = $derived(hub.op?.hub.machines.find((m) => m.index === machine)?.window ?? null);
   // A transfer is a posted entry: the payload names the coins spent, the payee's key and the amount; its credential,
   // proven here in zero knowledge from the payer's coin secret, discloses the payer's key on this machine and spends
   // a fresh tag. The operator pools it until a batch carries it.
@@ -78,8 +80,11 @@
     const at = performance.now();
     const secret = await wallets.secretOf(payer.id);
     const payload = transferPayload(spent[0], spent[1], bytes(paid), String(sum));
-    // Good for four epochs of 2^10 seconds past now: the machine's window reaches eight past its latest batch end.
-    const expiry = Math.floor(Date.now() / 1000 / 1024) + 4;
+    // The furthest the machine's window allows: its latest batch end's epoch plus the lifetime. A shut window refuses
+    // every entry, so the transfer waits for a primer.
+    if (!win) throw new Error('the operator has not said where the machine\'s window stands yet');
+    if (win.stale) throw new Error('no batch has ended on this machine lately, so it would refuse the transfer: prime it first (Post, beside Settle)');
+    const expiry = win.closes;
     const body = await proverCall<EntryBody>('coins.entry', {
       chain: hub.cfg!.chain, hub: hub.cfg!.hub, machine,
       secret: '0x' + Array.from(secret, (b) => b.toString(16).padStart(2, '0')).join(''),
@@ -131,6 +136,7 @@
   <div class="field" style="margin-top:10px">
     <label><span>Amount</span><input type="number" min="1" step="1" aria-label="Amount" disabled={none} bind:value={draft.amount} /></label>
   </div>
+  {#if win?.stale}<p class="note bad">No batch has ended on this machine lately, so a transfer now would be refused. Prime it first: Post, beside Settle.</p>{/if}
   <button type="button" class="primary wide-button" disabled={!handing || note.busy || none} onclick={pay}>{handing ? 'Prove the transfer and hand it to the operator' : 'Connect to an operator to transfer'}</button>
   <NoteLine {note} />
 </section>

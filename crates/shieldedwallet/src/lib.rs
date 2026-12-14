@@ -700,28 +700,7 @@ impl Wallet {
     /// anchor the machine never recorded. The batch that carries it refuses it, and the batch's close records the
     /// batch end every later spend anchors to. Nothing of the wallet's is spent, and nothing is kept.
     pub fn primer(&self, machine: &Machine, rng: &mut impl CryptoRng) -> Result<Handover, String> {
-        let me = Recipient::of(&self.key);
-        let (key, rcm): (Word, [Word; 2]) = (rng.random(), [rng.random(), rng.random()]);
-        let mut tx = Transaction::new(
-            machine.place,
-            ([0; 32], 0, 0),
-            [Spend::dummy(key, rng.random()), Spend::dummy(key, rng.random())],
-            [Output { owner: me.owner, value: 0, rcm: rcm[0] }, Output { owner: me.owner, value: 0, rcm: rcm[1] }],
-            &[0; 20],
-            0,
-            shielded::Sealed { note: seal_to(&me, 0, &rcm[0], rng), change: [0; shielded::CHANGE_CIPHERTEXT] },
-        );
-        tx.sealed.change = seal_change(&self.key, 0, &rcm[1], &tx.outputs[1].commitment());
-        let spend = shieldedapp::prove_spend(&tx, rng).map_err(|why| format!("the primer is not valid: {why:?}"))?;
-        let entry = spend.entry();
-        let body = json!({
-            "entry": {
-                "machine": entry.machine, "kind": entry.kind, "pid": format!("0x{}", hex(&entry.pid)),
-                "outputs": format!("0x{}", hex(&entry.outputs)), "payload": format!("0x{}", hex(&entry.payload)),
-            },
-            "proof": format!("0x{}", hex(&spend.proof.proof)),
-        });
-        Ok(Handover { body, id: message_id(&tx.outputs[0].commitment()), what: "a primer".to_string(), proof_bytes: spend.proof.proof.len() })
+        primer(machine.place, &self.key, rng)
     }
 
     /// A payment of `amount` to `payee` (named `named` in what is kept), proven here.
@@ -971,6 +950,34 @@ impl Wallet {
 fn stale(machine: &Machine, p: &Pending) -> bool {
     let (anchor, slot, expiry) = p.anchor;
     machine.ledger.records.get(slot as usize).map(|r| r.0) != Some(anchor) || expiry < machine.ledger.standard.end
+}
+
+/// A primer at `place`: a spend of two dummies, its outputs of no value sealed to `key`'s owner, under the zero
+/// anchor no batch end records, so the machine's next batch refuses it and its close records a batch end. Anyone can
+/// make one: the key decides only who could open two notes that never exist. An operator primes with a fresh key.
+pub fn primer(place: Place, key: &SpendingKey, rng: &mut impl CryptoRng) -> Result<Handover, String> {
+    let me = Recipient::of(key);
+    let (dummy, rcm): (Word, [Word; 2]) = (rng.random(), [rng.random(), rng.random()]);
+    let mut tx = Transaction::new(
+        place,
+        ([0; 32], 0, 0),
+        [Spend::dummy(dummy, rng.random()), Spend::dummy(dummy, rng.random())],
+        [Output { owner: me.owner, value: 0, rcm: rcm[0] }, Output { owner: me.owner, value: 0, rcm: rcm[1] }],
+        &[0; 20],
+        0,
+        shielded::Sealed { note: seal_to(&me, 0, &rcm[0], rng), change: [0; shielded::CHANGE_CIPHERTEXT] },
+    );
+    tx.sealed.change = seal_change(key, 0, &rcm[1], &tx.outputs[1].commitment());
+    let spend = shieldedapp::prove_spend(&tx, rng).map_err(|why| format!("the primer is not valid: {why:?}"))?;
+    let entry = spend.entry();
+    let body = json!({
+        "entry": {
+            "machine": entry.machine, "kind": entry.kind, "pid": format!("0x{}", hex(&entry.pid)),
+            "outputs": format!("0x{}", hex(&entry.outputs)), "payload": format!("0x{}", hex(&entry.payload)),
+        },
+        "proof": format!("0x{}", hex(&spend.proof.proof)),
+    });
+    Ok(Handover { body, id: message_id(&tx.outputs[0].commitment()), what: "a primer".to_string(), proof_bytes: spend.proof.proof.len() })
 }
 
 fn seal_to(recipient: &Recipient, value: u128, rcm: &Word, rng: &mut impl CryptoRng) -> shielded::Ciphertext {

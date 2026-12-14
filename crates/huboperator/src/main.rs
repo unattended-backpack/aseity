@@ -1259,6 +1259,17 @@ pub(crate) fn state_json(shared: &Shared) -> Value {
             "cycles": progress.cycles, "seconds": progress.seconds, "broken": progress.broken,
         });
     }
+    // Each machine's window for posted entries: its latest batch end's epoch, the last epoch an entry may expire in,
+    // the epoch now and the epoch's length; `stale` when a batch posted now would refuse every entry (`entries::stale`).
+    for (machine, followed) in hub["machines"].as_array_mut().into_iter().flatten().zip(&state.replica.machines) {
+        if let Some(rules) = followed.kind().and_then(entries::rules_of) {
+            let end = followed.follow.as_ref().map_or(0, |f| f.standard().end);
+            machine["window"] = json!({
+                "end": end, "closes": end + rules.life, "now": entries::epoch_now(&rules),
+                "seconds": 1u64 << rules.epoch_log, "stale": entries::stale(end, &rules),
+            });
+        }
+    }
     for entry in hub["timeline"].as_array_mut().into_iter().flatten() {
         let (start, end) = span_of(entry);
         entry["status"] = json!(status_of(&state, entry["machine"].as_u64().unwrap_or(0), start, end));
@@ -1583,6 +1594,14 @@ fn handle(shared: &Arc<Shared>, mut request: tiny_http::Request) {
         // Post the pooled entries as one batch: the frame `post-entries` answers, its transactions for the asker to send.
         (_, true, "/api/post-entries") => {
             let (status, answer) = match entries::post(shared) {
+                Ok(frame) => (200, frame),
+                Err(error) => (400, json!({ "error": error })),
+            };
+            respond(request, status, JSON, answer.to_string().into_bytes())
+        }
+        // Prime every machine whose window is shut: the frame `prime` answers.
+        (_, true, "/api/prime") => {
+            let (status, answer) = match entries::prime(shared) {
                 Ok(frame) => (200, frame),
                 Err(error) => (400, json!({ "error": error })),
             };

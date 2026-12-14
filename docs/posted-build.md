@@ -958,3 +958,25 @@ beside Settle on the hub view and on every machine's view (`components/PostPool.
 operator's state, which gains `pool`: the machine of each pooled entry no accepted batch carried yet, the same
 filter `entries::post` applies (`entries::carried`). Checked: huboperator's unit tests, the page's build and tests
 (39 of 40, the known local-landing case). Not run on a chain since.
+
+### Priming is the hub's (2026-12-14)
+
+Every machine needs a batch to have ended on it within its lifetime before a posted entry applies: Shielded's spends
+anchor to a batch end, and Coins' and Brainfuck's expiries are bounded by the latest one's epoch plus the lifetime
+(`docs/posted-standard.md`, "Expiry"). Only Shielded's wallet could prime, and a Coins transfer on a fresh machine was
+refused without a word. Now:
+
+- The operator's state gives each machine's `window` (its latest batch end's epoch, the last epoch an entry may
+  expire in, the epoch now, the epoch's length, and `stale`, from `entries::stale`).
+- `prime` (a WebSocket frame, and `POST /api/prime`) makes a primer for every stale machine under a fresh credential
+  of the operator's own (Brainfuck and Coins: an entry with expiry 0; Shielded: the wallet's spend of two dummies,
+  now `shieldedwallet::primer`, made with a fresh key) and answers with one batch of them alone, as `post-entries`
+  does. The pool's other entries wait for the next post.
+- The Post panel lists each machine's window, offers Prime when one is shut, and warns when pooled entries are for a
+  shut machine. Shielded's own Prime button is gone. A Coins transfer takes the furthest expiry the window allows
+  and is refused at the form while the window is shut.
+
+Checked on a throwaway chain with all three machines: all stale; `prime` posted three primers in one batch (seven
+transactions), the operator found it valid, every window opened for eight epochs, and a second `prime` answered that
+no machine needs it. Page build and tests as before (39 of 40). Not checked: a settlement crossing a primer batch
+(refused entries in a landing are covered by `test-posted` and the corpus).

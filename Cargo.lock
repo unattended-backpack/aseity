@@ -1246,6 +1246,7 @@ dependencies = [
  "serde_json",
  "shielded",
  "shieldedapp",
+ "shieldedwallet",
  "stable_lean_vm_core",
  "tiny_http",
  "tokio",

@@ -101,9 +101,6 @@
       </ul>
       <button type="button" disabled={wallet.busy} onclick={() => wallet.resubmit()}>Hand these over again</button>
     {/if}
-    <div class="row">
-      <button type="button" disabled={wallet.busy} onclick={() => wallet.prime()}>Prime the machine</button>
-    </div>
 
     <hr class="split" />
     <div class="field">

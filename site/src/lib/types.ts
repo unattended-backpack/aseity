@@ -209,10 +209,22 @@ export interface Operator {
   /** The gossip network the operator is on, or null for one on none. */
   network?: Network | null;
   hub: {
-    machines: { index: number; prover: Prover | null }[];
+    machines: { index: number; kind?: string; prover: Prover | null; window?: Window }[];
     timeline: { machine: number; id: string; status: Status }[];
     landings: { moves: { machine: number; after: Hex }[]; stats: Stats }[];
   };
+}
+
+/**
+ * A machine's window for posted entries, in epochs of `seconds`: its latest batch end's epoch, the last epoch an entry
+ * may expire in, and the epoch now. `stale` when a batch posted now would refuse every entry: it needs priming.
+ */
+export interface Window {
+  end: number;
+  closes: number;
+  now: number;
+  seconds: number;
+  stale: boolean;
 }
 
 /** A log as eth_getLogs gives it. */

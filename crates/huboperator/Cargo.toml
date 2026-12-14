@@ -14,6 +14,7 @@ aseity = { path = "../aseity" }
 coinsapp = { path = "../coinsapp" }
 shielded = { path = "../shielded" }
 shieldedapp = { path = "../shieldedapp" }
+shieldedwallet = { path = "../shieldedwallet" }
 machine = { path = "../machine" }
 keccak256 = { path = "../../vendor/leanVM/crates/keccak256" }
 verifier = { path = "../../vendor/leanVM/crates/verifier" }

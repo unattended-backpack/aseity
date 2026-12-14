@@ -207,16 +207,6 @@ export class ShieldedWallet {
     });
   }
 
-  /** Hands over a primer: a spend of two dummies the machine's next batch refuses, so the batch's close records a
-   * batch end that spends anchor to. A fresh machine, or one no batch has reached lately, needs one. */
-  prime() {
-    return this.#run(`${who()} makes a primer`, async () => {
-      const { handover } = await this.#ask<{ handover: { body: Body } }>('pcs_shieldedPrime');
-      await handOver(handover.body);
-      this.say('Handed over a primer: once a batch carries it and closes, spends here have a batch end to anchor to.', 'good');
-    });
-  }
-
   resubmit() {
     return this.#run(`${who()} makes the kept transactions again where it must`, async () => {
       const { made, again, failed } = await this.#ask<{ made: { body: Body; what: string }[]; again: { body: Body; what: string }[]; failed: string[] }>('pcs_shieldedResubmit');
