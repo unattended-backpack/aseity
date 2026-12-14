@@ -31,10 +31,22 @@ contract PostedTest is Test {
   Uploads uploads;
   address constant POSTER = address(0xb0b);
 
+  /// A real aggregate's first 128 bytes: a shape inside the caps (`Caps`), which an upload's first block must hold.
+  function shaped (bytes memory _b) internal view returns (bytes memory _out) {
+    bytes memory _real = vm.readFileBinary("../artifacts/posted/aggregates/aggregate-1.proof");
+    _out = bytes.concat(_b);
+    if (_out.length < 128) {
+      _out = bytes.concat(_out, new bytes(128 - _out.length));
+    }
+    for (uint256 k = 0; k < 128; ++k) {
+      _out[k] = _real[k];
+    }
+  }
+
   function setUp () public {
     hub = new Hub(
       Verifier(address(new Believer())),
-      Program({ iv: 0, logBytecode: 0, root: 0, logInvRate: 0 })
+      Program({ iv: 0, logBytecode: 19, root: 0, logInvRate: 0 })
     );
     uploads = hub.uploads();
   }
@@ -55,6 +67,7 @@ contract PostedTest is Test {
 
   /// Upload `proof` as `poster` under `nonce`, cut after each of `cuts`, and close it.
   function upload (address _poster, uint256 _nonce, bytes memory _proof, uint256[] memory _cuts) internal {
+    _proof = shaped(_proof);
     uint256 _at = 0;
     vm.startPrank(_poster);
     for (uint256 k = 0; k <= _cuts.length; ++k) {
@@ -82,7 +95,7 @@ contract PostedTest is Test {
   }
 
   function test_the_fingerprint_is_the_bytes_not_the_cut () public {
-    bytes memory _proof = bytesOf(3 * 4096 + 1000, 1);
+    bytes memory _proof = shaped(bytesOf(3 * 4096 + 1000, 1));
     upload(POSTER, 1, _proof, new uint256[](0));
     uint256[] memory _cuts = new uint256[](2);
     (_cuts[0], _cuts[1]) = (4096, 3 * 4096);
@@ -99,9 +112,9 @@ contract PostedTest is Test {
 
   function test_an_upload_takes_whole_blocks_then_one_short_one () public {
     vm.startPrank(POSTER);
-    uploads.append(1, bytesOf(100, 2));
+    uploads.append(1, shaped(bytesOf(200, 2)));
     vm.expectRevert(UploadClosed.selector);
-    uploads.append(1, bytesOf(100, 2));
+    uploads.append(1, shaped(bytesOf(200, 2)));
     vm.expectRevert(EmptyUpload.selector);
     uploads.append(2, "");
     vm.expectRevert(EmptyUpload.selector);
@@ -110,11 +123,11 @@ contract PostedTest is Test {
     vm.expectRevert(UploadClosed.selector);
     uploads.close(1);
     vm.expectRevert(UploadTooLong.selector);
-    uploads.append(4, bytesOf(512 * 1024 + 1, 3));
+    uploads.append(4, shaped(bytesOf(512 * 1024 + 1, 3)));
     vm.stopPrank();
     // Another account's append is to another upload.
     vm.prank(address(0xa11ce));
-    uploads.append(1, bytesOf(4096, 4));
+    uploads.append(1, shaped(bytesOf(4096, 4)));
     (bytes32 _theirs, ) = uploads.closed(uploads.id(address(0xa11ce), 1));
     assertEq(_theirs, bytes32(0));
   }

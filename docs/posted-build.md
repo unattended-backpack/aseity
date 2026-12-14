@@ -716,4 +716,18 @@ REJECTED by session 2's comparison. A batch must never sit at reason 6 for good.
   contention chain; L1 resolution of one batch, 131M to 160M, is the other figure.
 - forge 117 (Judge 4, SpikeS1 with S1c 11), replica 9, operator 6, `test-operator` 52 of 52 after the contract
   changes.
+- **Checks after the advisor's review (gate evidence):**
+  - *Valid proofs off the frozen shape.* The 1-message aggregate proven at rates 1, 2 and 3 is valid natively and in
+    the batch node's guest, and outside the caps (rate pinned to 4). The plan has the hub check the caps from the
+    proof's first 128 bytes when its first block arrives; that check was not built. It is now (`Caps.sol`, at an
+    upload's first append, the same predicate as `hub::check_shape`): an off-cap proof is never uploaded, so no
+    batch exists for any verifier to judge differently. The corpus's announced-scalar cases (123) are refused at
+    upload, the rest (207) through session 1, the two empty truncations make no upload. The operator's watcher
+    checks `check_node` again, as the old one did.
+  - *The per-transaction bound, measured.* Session 1 at one unit a call, windows sized from a replay as a planner
+    sizes them: the largest advance is 59,492 bytes and 6.79M gas as a transaction, calldata and intrinsic gas
+    included. Overhead beyond a unit is at most about 1M of calldata and 0.15M of block and window checks, so the
+    fabricated worst unit (11.18M) comes to about 12.3M, under 16,777,216, and every call is well under 131,072
+    bytes. (Doubling both windows at once, as a careless planner would, reached 149,604 bytes: windows must be
+    sized per side.)
 - **Step 7's gate did not fire.**

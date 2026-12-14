@@ -285,6 +285,8 @@ pub fn watch(shared: std::sync::Arc<Shared>) {
                 return Err("the logged header is not the batch's".to_string());
             }
             let node = aggregate_of(bytes, &batch.header_cells, &words).ok_or("the header does not read")?;
+            // The caps, as the hub checks them at upload: one outside them is never posted, so this is a guard.
+            hub::check_node(&node).map_err(|why| format!("the aggregate is outside the caps: {why:?}"))?;
             if !node.verify() {
                 return Err("the aggregate does not verify".to_string());
             }

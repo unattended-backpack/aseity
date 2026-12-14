@@ -35,10 +35,22 @@ contract PostedMessagesTest is Test {
     return headerBytes;
   }
 
+  /// A real aggregate's first 128 bytes: a shape inside the caps (`Caps`), which an upload's first block must hold.
+  function shaped (bytes memory _b) internal view returns (bytes memory _out) {
+    bytes memory _real = vm.readFileBinary("../artifacts/posted/aggregates/aggregate-1.proof");
+    _out = bytes.concat(_b);
+    if (_out.length < 128) {
+      _out = bytes.concat(_out, new bytes(128 - _out.length));
+    }
+    for (uint256 k = 0; k < 128; ++k) {
+      _out[k] = _real[k];
+    }
+  }
+
   function setUp () public {
     hub = new Hub(
       Verifier(address(0)),
-      Program({ iv: 0, logBytecode: 0, root: 0, logInvRate: 0 })
+      Program({ iv: 0, logBytecode: 19, root: 0, logInvRate: 0 })
     );
     uploads = hub.uploads();
     bytes32[] memory _programs = new bytes32[](2);
@@ -83,7 +95,7 @@ contract PostedMessagesTest is Test {
 
   function bytesClose (uint256 _nonce) internal {
     vm.startPrank(POSTER);
-    uploads.append(_nonce, abi.encode("an aggregate's bytes"));
+    uploads.append(_nonce, shaped(abi.encode("an aggregate's bytes")));
     uploads.close(_nonce);
     vm.stopPrank();
   }

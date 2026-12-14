@@ -2,6 +2,7 @@
 pragma solidity ^0.8.31;
 
 import { F } from "../verifier/F.sol";
+import { Caps } from "./Caps.sol";
 import { Codec } from "../machine/Codec.sol";
 
 /// An upload is appended to after it was closed, or after a short block.
@@ -26,6 +27,11 @@ error TooManyEntries ();
 
 /// Only the hub closes a batch.
 error NotHub ();
+
+/// What uploads reads of the hub: its program's size, which a shape's layout depends on.
+interface IHubShape {
+  function logBytecode () external view returns (uint256);
+}
 
 /// What the uploads read of the hub that deployed them.
 interface MachinePrograms {
@@ -215,6 +221,10 @@ contract Uploads {
     uint256 _length = uint256(u.length) + _chunk.length;
     if (_length > MAX_BYTES) {
       revert UploadTooLong();
+    }
+    // The first block holds the shape: one outside the caps is never uploaded (`Caps`).
+    if (u.length == 0) {
+      Caps.check(_chunk, IHubShape(hub).logBytecode());
     }
     bytes32 _chain = u.chain;
     for (uint256 at = 0; at < _chunk.length; at += BLOCK) {

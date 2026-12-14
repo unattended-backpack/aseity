@@ -41,10 +41,22 @@ contract PostedVerdictsTest is Test {
     return headerBytes;
   }
 
+  /// A real aggregate's first 128 bytes: a shape inside the caps (`Caps`), which an upload's first block must hold.
+  function shaped (bytes memory _b) internal view returns (bytes memory _out) {
+    bytes memory _real = vm.readFileBinary("../artifacts/posted/aggregates/aggregate-1.proof");
+    _out = bytes.concat(_b);
+    if (_out.length < 128) {
+      _out = bytes.concat(_out, new bytes(128 - _out.length));
+    }
+    for (uint256 k = 0; k < 128; ++k) {
+      _out[k] = _real[k];
+    }
+  }
+
   function setUp () public {
     hub = new HubHarness(
       Verifier(address(new Believer())),
-      Program({ iv: 0, logBytecode: 0, root: 0, logInvRate: 0 })
+      Program({ iv: 0, logBytecode: 19, root: 0, logInvRate: 0 })
     );
     uploads = hub.uploads();
     batchFact = hub.BATCH_FACT();
@@ -74,7 +86,7 @@ contract PostedVerdictsTest is Test {
       uploads.appendEntry(_nonce, a, 1, SPEND, _outputs, _payload);
       _words[i] = Posted.messageWord(a, 1, SPEND, keccak256(_outputs));
     }
-    uploads.append(_nonce, _agg);
+    uploads.append(_nonce, shaped(_agg));
     uploads.close(_nonce);
     _batch = hub.postMessages(_nonce, header(), _words);
     vm.stopPrank();

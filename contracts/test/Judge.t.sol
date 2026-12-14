@@ -3,6 +3,7 @@ pragma solidity ^0.8.31;
 
 import { HubHarness } from "./fakes/HubHarness.sol";
 import { Judge, NoSession, WindowNotUploaded } from "../src/hub/Judge.sol";
+import { OutOfCaps } from "../src/hub/Caps.sol";
 import { Uploads } from "../src/hub/Uploads.sol";
 import "../src/verifier/Errors.sol";
 import { State, Ph, Hd } from "../src/verifier/S.sol";
@@ -71,6 +72,15 @@ contract JudgeTest is Test {
     judge.open(_batch, _upload, _header, _word, bytes32(uint256(0xe)));
   }
 
+  /// `post`, from outside: an upload the caps refuse reverts here.
+  function postFromOutside (
+    bytes memory _proof,
+    bytes memory _header,
+    bytes32 _word
+  ) external returns (bytes32 _batch) {
+    (_batch, ) = post(_proof, _header, _word);
+  }
+
   function slice (bytes calldata _b, uint256 _from, uint256 _to) external pure returns (bytes memory) {
     return _b[_from:_to];
   }
@@ -96,6 +106,9 @@ contract JudgeTest is Test {
     uint256 bpos;
     uint256 nblocks;
     uint256 gasUsed;
+    /// The largest advance: its calldata in bytes, and its gas as a transaction (intrinsic, calldata, execution).
+    uint256 maxBytes;
+    uint256 maxTx;
   }
 
   /**
@@ -112,7 +125,7 @@ contract JudgeTest is Test {
     uint256 _units
   ) internal returns (bytes memory, uint256) {
     bytes32[] memory h = hashes(_proof);
-    Run memory r = Run(_batch, _state, 0, _proof.length, h.length, 0);
+    Run memory r = Run(_batch, _state, 0, _proof.length, h.length, 0, 0, 0);
     for (uint256 calls = 0; calls < 4000; ++calls) {
       if (hub.verdicts(_batch) != 0) {
         return ("", r.gasUsed);
@@ -137,22 +150,45 @@ contract JudgeTest is Test {
     uint256 _wide,
     uint256 _units
   ) internal returns (uint256) {
+    // A planner's windows: the blocks the units read, from a replay of them here; a proof whose units fail has
+    // none, and its windows double until the judge decides.
+    uint256 fNeed;
+    uint256 bNeed;
+    bool planned;
+    try this.replay(r.state, _proof, r.fpos, r.bpos, _units) returns (bytes memory, uint256 f2, uint256 b2) {
+      (fNeed, bNeed, planned) = (f2 - r.fpos, r.bpos - b2, true);
+    } catch {}
     while (true) {
       Judge.Cut memory c;
       (c.fpos, c.bpos) = (r.fpos, r.bpos);
       c.fa = r.fpos / B;
-      uint256 fEnd = c.fa + _wide < r.nblocks ? c.fa + _wide : r.nblocks;
       uint256 bEnd = r.bpos == 0 ? 0 : (r.bpos + B - 1) / B;
-      c.ba = bEnd > _wide ? bEnd - _wide : 0;
+      uint256 fEnd;
+      if (planned) {
+        fEnd = (r.fpos + fNeed + B - 1) / B;
+        if (fEnd <= c.fa) fEnd = c.fa + 1;
+        if (fEnd > r.nblocks) fEnd = r.nblocks;
+        c.ba = (r.bpos - bNeed) / B;
+        if (c.ba >= bEnd && bEnd > 0) c.ba = bEnd - 1;
+      } else {
+        fEnd = c.fa + _wide < r.nblocks ? c.fa + _wide : r.nblocks;
+        c.ba = bEnd > _wide ? bEnd - _wide : 0;
+      }
       bytes memory front = this.slice(_proof, c.fa * B, fEnd * B < _proof.length ? fEnd * B : _proof.length);
       bytes memory back = this.slice(_proof, c.ba * B, bEnd * B < _proof.length ? bEnd * B : _proof.length);
       uint256 g = gasleft();
       try judge.advance(r.batch, r.state, c, h, front, back, _units) {
-        r.gasUsed += g - gasleft();
+        uint256 used = g - gasleft();
+        r.gasUsed += used;
+        bytes memory data = abi.encodeCall(judge.advance, (r.batch, r.state, c, h, front, back, _units));
+        uint256 tx = 21_000 + calldataGas(data) + used;
+        if (data.length > r.maxBytes) r.maxBytes = data.length;
+        if (tx > r.maxTx) r.maxTx = tx;
         return _units;
       } catch (bytes memory why) {
         if (bytes4(why) == SliceShort.selector && _wide < r.nblocks) {
           _wide *= 2;
+          planned = false;
           continue;
         }
         if (bytes4(why) == WrongStage.selector && _units > 1) {
@@ -165,6 +201,33 @@ contract JudgeTest is Test {
       }
     }
     return _units;
+  }
+
+  /// Calldata's gas: 16 a nonzero byte, 4 a zero one.
+  function calldataGas (bytes memory _data) internal pure returns (uint256 g) {
+    for (uint256 k = 0; k < _data.length; ++k) {
+      g += _data[k] == 0 ? 4 : 16;
+    }
+  }
+
+  /**
+    Every advance of session 1 at one unit a call, its windows as narrow as the
+    judge takes, on the largest aggregate: each is a transaction under the gas
+    cap (16,777,216, calldata included) and under the 131,072 bytes the public
+    pool takes.
+  */
+  function test_every_advance_fits_a_transaction () public {
+    (bytes memory proof, bytes memory header, bytes32 w) = load(16);
+    (bytes32 batch, ) = post(proof, header, w);
+    bytes32[] memory h = hashes(proof);
+    Run memory r = Run(batch, judge.initialState(header, w), 0, proof.length, h.length, 0, 0, 0);
+    while (judge.sessions(batch) != bytes32(uint256(1))) {
+      uint256 units = call(r, h, proof, 1, 1);
+      (r.state, r.fpos, r.bpos) = this.replay(r.state, proof, r.fpos, r.bpos, units);
+    }
+    console.log("session 1, one unit a call: the largest advance %d bytes, %d gas as a transaction", r.maxBytes, r.maxTx);
+    assertLt(r.maxTx, 16_777_216, "every advance under the gas cap");
+    assertLt(r.maxBytes, 131_072, "every advance under the pool's size");
   }
 
   /// The units the judge just ran, run again here to learn where the cursors went.
@@ -272,7 +335,7 @@ contract JudgeTest is Test {
       (st, fpos, bpos) = this.replay(st, proof, fpos, bpos, 1);
     }
     (bytes32 batch2, ) = post(proof, header, w);
-    Run memory r = Run(batch2, judge.initialState(header, w), 0, proof.length, h.length, 0);
+    Run memory r = Run(batch2, judge.initialState(header, w), 0, proof.length, h.length, 0, 0, 0);
     while (uint256(bytes32(this.word(r.state, 1))) < Ph.T_SUMCHECK) {
       uint256 units = call(r, h, proof, h.length, 1);
       (r.state, r.fpos, r.bpos) = this.replay(r.state, proof, r.fpos, r.bpos, units);
@@ -306,6 +369,25 @@ contract JudgeTest is Test {
     cut.fpos = 16;
     vm.expectRevert(NoSession.selector);
     judge.advance(batch, st, cut, h, front, back, 1);
+  }
+
+  /**
+    Valid aggregates proven at rates 1, 2 and 3 (`aggregate-1-rate<r>`): the
+    native verifier and the batch node's guest accept each, but each is outside
+    the caps, which pin the rate to 4; the hub never takes its upload, so no
+    batch exists for any verifier to judge.
+  */
+  function test_a_valid_aggregate_off_the_caps_is_never_uploaded () public {
+    for (uint256 r = 1; r <= 3; ++r) {
+      string memory name = string.concat(DIR, "aggregate-1-rate", vm.toString(r));
+      string memory json = vm.readFile(string.concat(name, ".json"));
+      assertTrue(vm.parseJsonBool(json, ".native") && vm.parseJsonBool(json, ".guest"), "valid natively and in the guest");
+      assertFalse(vm.parseJsonBool(json, ".caps"), "outside the caps");
+      bytes memory first = this.slice(vm.readFileBinary(string.concat(name, ".proof")), 0, 4 * B);
+      vm.prank(POSTER);
+      vm.expectRevert(OutOfCaps.selector);
+      uploads.append(100 + r, first);
+    }
   }
 
   /// Apply a corpus case's mutation to the proof or the header.
@@ -360,14 +442,30 @@ contract JudgeTest is Test {
   /**
     The corpus's Solidity leg: every case, made again from its mutation, is
     REJECTED through session 1 at windows of random sizes and random units a
-    call; none reverts for good, none is accepted. `CORPUS_FROM` and
-    `CORPUS_TO` pick a range of cases.
+    call; none reverts for good, none is accepted. A case the caps refuse at
+    upload makes no batch. In four ranges, each a test: one test's gas runs out
+    before 332 sessions do.
   */
-  function test_the_judge_rejects_every_corpus_case () public {
+  function test_the_judge_rejects_the_corpus_0_to_80 () public {
+    corpus(0, 80);
+  }
+
+  function test_the_judge_rejects_the_corpus_80_to_160 () public {
+    corpus(80, 160);
+  }
+
+  function test_the_judge_rejects_the_corpus_160_to_240 () public {
+    corpus(160, 240);
+  }
+
+  function test_the_judge_rejects_the_corpus_240_on () public {
+    corpus(240, 1000);
+  }
+
+  function corpus (uint256 from, uint256 to) internal {
     string memory json = vm.readFile("../artifacts/posted/corpus.json");
-    uint256 from = vm.envOr("CORPUS_FROM", uint256(0));
-    uint256 to = vm.envOr("CORPUS_TO", uint256(1000));
     uint256 rejected;
+    uint256 refusedAtUpload;
     for (uint256 k = from; k < to; ++k) {
       string memory at = string.concat(".cases[", vm.toString(k), "]");
       if (!vm.keyExistsJson(json, at)) {
@@ -380,7 +478,19 @@ contract JudgeTest is Test {
         // An empty upload cannot be posted at all (`Uploads.EmptyUpload`): no batch.
         continue;
       }
-      (bytes32 batch, ) = post(p, h, w);
+      bytes32 batch;
+      try this.postFromOutside(p, h, w) returns (bytes32 b) {
+        batch = b;
+      } catch (bytes memory why) {
+        // A shape outside the caps is never uploaded: no batch, nothing to judge.
+        bytes4 e = bytes4(why);
+        assertTrue(
+          e == OutOfCaps.selector || e == AnnouncedTableSizes.selector || e == CommittedSize.selector,
+          "an upload refused for its shape alone"
+        );
+        ++refusedAtUpload;
+        continue;
+      }
       runOne(batch, judge.initialState(h, w), p, 1 + random(4), 1 + random(6));
       assertEq(
         hub.verdicts(batch), hub.REJECTED(),
@@ -388,6 +498,6 @@ contract JudgeTest is Test {
       );
       ++rejected;
     }
-    console.log("corpus cases rejected through session 1: %d", rejected);
+    console.log("corpus cases rejected through session 1: %d; refused at upload, out of the caps: %d", rejected, refusedAtUpload);
   }
 }

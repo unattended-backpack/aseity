@@ -78,3 +78,34 @@ fn write_aggregates() {
         );
     }
 }
+
+/// Valid aggregates off the frozen shape (rates 1, 2 and 3): what native verification, the caps (`check_node`) and
+/// the batch node's guest each say. Writes `aggregate-1-rate<r>.{proof,json}` for the Solidity leg.
+#[test]
+#[ignore = "proves an aggregate at three rates and a batch node over each: a minute"]
+fn aggregates_off_the_frozen_rate() {
+    std::fs::create_dir_all(OUT).unwrap();
+    let messages: Vec<NodeProof> = (0..1).map(|k| message(1000 + k)).collect();
+    let words: Vec<Word> = messages.iter().map(|m| m.claim.word()).collect();
+    for rate in [1usize, 2, 3] {
+        let (aggregate, _) = prove_bundle::<StableProver>(&messages, rate).expect("the batch bundles");
+        let native = aggregate.verify();
+        let capped = check_node(&aggregate).map(|_| ()).map_err(|e| format!("{e:?}"));
+        let _ = take_refusal();
+        let guest = prove_batch::<StableProver>(&aggregate, [0x5b; 32], 1).map(|_| ()).map_err(|e| format!("{e:?}: {:?}", take_refusal()));
+        println!("rate {rate}: {} bytes; native {native}; caps {capped:?}; guest {guest:?}", aggregate.proof.len());
+        let limbs = |s: &verifier::E| [s.c0, s.c1];
+        let point: Vec<[u64; 2]> = aggregate.defer_point().iter().map(limbs).collect();
+        let value = limbs(&aggregate.defer_value());
+        let cells: Vec<u8> = point.iter().chain([&value]).flat_map(|s| [s[0].to_le_bytes(), s[1].to_le_bytes()].concat()).collect();
+        let json = serde_json::json!({
+            "messages": 1, "rate": rate,
+            "words": words.iter().map(|w| hex(w)).collect::<Vec<_>>(),
+            "word": hex(&aggregate.claim.word()), "header": hex(&cells),
+            "public_input": hex(&aggregate.public_input()), "length": aggregate.proof.len(),
+            "native": native, "caps": capped.is_ok(), "guest": guest.is_ok(),
+        });
+        std::fs::write(format!("{OUT}/aggregate-1-rate{rate}.json"), serde_json::to_string_pretty(&json).unwrap()).unwrap();
+        std::fs::write(format!("{OUT}/aggregate-1-rate{rate}.proof"), &aggregate.proof).unwrap();
+    }
+}
