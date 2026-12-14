@@ -117,6 +117,8 @@ const SETTLE_TREE = '0x1f6e1f9c';
 const LAND = '0x011ee053';
 const APPLY_PART = '0xaae00f08';
 const STAGE = '0x85fd63cd';
+/** Hub.stageUnder: a staged run keyed again by the inbox word it reaches under a verdict chain (after a walk past a batch). */
+const STAGE_UNDER = '0xb200d3c8';
 
 /**
  * Why a settlement's transactions must not be sent, or null if they may. The operator that names them is not trusted with
@@ -132,7 +134,7 @@ export function refusal(root: Root, hub: Hex, verifier: Hex): string | null {
   for (const t of root.transactions) {
     const toHub = t.to === hub.toLowerCase();
     if (!toHub && t.to !== verifier.toLowerCase()) return bad('a transaction to ' + t.to);
-    if (toHub && ![SETTLE_TREE, LAND, APPLY_PART, STAGE].some((call) => t.data.startsWith(call))) return bad('a call to the hub that neither stages nor settles');
+    if (toHub && ![SETTLE_TREE, LAND, APPLY_PART, STAGE, STAGE_UNDER].some((call) => t.data.startsWith(call))) return bad('a call to the hub that neither stages nor settles');
     if (t.data.length < 10 || t.data.length % 2) return bad('a call that is none');
   }
   return null;

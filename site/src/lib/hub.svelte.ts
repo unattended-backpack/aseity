@@ -179,6 +179,32 @@ class Hub {
     }
   }
 
+  /**
+   * Put beside each `Marker` log its batch's entries for the machine (`batchEntries`): the `appendEntry` calls of the
+   * upload the `Messages` log of the same transaction names, found by the uploads contract's `Entry` logs. An entry
+   * appended from inside another contract is not read here, and the machine's alarm says its entries were not all read.
+   */
+  async #batchEntries(replica: Replica, cfg: Config, logs: Log[]) {
+    const [marker, messages] = (JSON.parse(replica.topics()) as Hex[]).slice(7, 9).map((t) => t.toLowerCase());
+    const uploadOf = new Map(logs.filter((l) => l.topics[0]?.toLowerCase() === messages).map((l) => [l.transactionHash, ('0x' + l.data.slice(2, 66)) as Hex]));
+    if (!logs.some((l) => l.topics[0]?.toLowerCase() === marker)) return;
+    // `Hub.uploads()`, and `Uploads.Entry(bytes32,uint256,uint256,uint256,bytes32)`.
+    const uploads = ('0x' + (await this.rpc<Hex>('eth_call', [{ to: cfg.hub, data: '0xcf055acc' }, 'latest'])).slice(-40)) as Hex;
+    const entryTopic = '0x15691f6e63970eb25327c3321a65fa10d7aafa08e1308eef85b50fd7fb4300f5';
+    for (const log of logs) {
+      if (log.topics[0]?.toLowerCase() !== marker) continue;
+      const upload = uploadOf.get(log.transactionHash);
+      if (!upload) continue;
+      const found = await this.rpc<Log[]>('eth_getLogs', [{ address: uploads, fromBlock: '0x' + cfg.from.toString(16), toBlock: 'latest', topics: [entryTopic, upload, log.topics[1]] }]);
+      const calls: Hex[] = [];
+      for (const e of found) {
+        const tx = await this.rpc<{ to: Hex; input: Hex }>('eth_getTransactionByHash', [e.transactionHash]);
+        if (tx.to?.toLowerCase() === uploads.toLowerCase()) calls.push(tx.input);
+      }
+      log.batchEntries = calls;
+    }
+  }
+
   /** Take the logs there are since the last turn. False if the chain is not the one read before. */
   async #sync(replica: Replica, cfg: Config): Promise<boolean> {
     const last = Number(await this.rpc<string>('eth_blockNumber', []));
@@ -199,6 +225,7 @@ class Hub {
         continue;
       }
       await this.#stageCalls(replica, logs);
+      await this.#batchEntries(replica, cfg, logs);
       replica.takeLogs(JSON.stringify(logs));
       replica.scannedTo(to + 1);
       this.#keep(replica, logs);

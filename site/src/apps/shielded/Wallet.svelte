@@ -96,10 +96,11 @@
     {#if wallet.balance?.pending.length}
       <ul class="notes">
         {#each wallet.balance.pending as p}
-          <li>{p.what}: {p.stale ? 'anchored to a root the run no longer has' : p.in_run ? 'in the run, kept by ' + who + ' until a settlement takes it in' : 'waiting to enter the run'}</li>
+          <li>{p.what}: {p.stale ? 'its batch end left the run, or it expired: hand it over again to make it anew' : p.in_run ? 'in the run, kept by ' + who + ' until a settlement takes it in' : 'waiting to enter the run'}</li>
         {/each}
       </ul>
       <button type="button" disabled={wallet.busy} onclick={() => wallet.resubmit()}>Hand these over again</button>
+      <button type="button" disabled={wallet.busy} onclick={() => wallet.post()}>Post the operator's pool as a batch</button>
     {/if}
 
     <hr class="split" />

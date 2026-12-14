@@ -595,6 +595,13 @@ transcript (`prove_root`). Same `pcs::commit` and `pcs::open`, no vendor change.
 40. **A fresh or idle shielded machine is primed by the wallet (`shieldedwallet prime`):** a spend of two dummies
     under an anchor never recorded, which its batch refuses; the batch's close records the batch end later spends
     anchor to. A deposit becomes spendable once a batch ends after it.
+41. **A coin wallet's key on each machine is learned when the wallet is unlocked, and kept by the page.** Since 6c a
+    coins owner is a key disclosed per machine, `H(DISCLOSE, chain, hub, machine, secret)`, which only the coin
+    secret makes; the page had one leanSPHINCS coin key per wallet, shown without unlocking. Now the coin keys table
+    shows a wallet's key on a machine once it has been unlocked there (a button learns it), deposits and private
+    commitments learn the key as they are made, and a transfer is proven in the page's own prover (`coins.entry`,
+    from the coin secret) and handed to the operator as an entry. The posting of the operator's pool is a button
+    any connected account presses. The page is built, not published; Tim's live QA decides the look.
 
 ### Step 6d, part 1: Brainfuck on posted batches (done)
 
@@ -785,3 +792,17 @@ REJECTED by session 2's comparison. A batch must never sit at reason 6 for good.
 - **A spend refused because its batch was rejected is reposted verbatim:** the junk batch carries a real pending
   spend of Alice's; after the rejection, A's pool still holds it (an operator prunes only entries an accepted batch
   carried) and posts it again; it applies, and C's settlement crosses both markers. 30 checks.
+
+### Step 8, part 3: the page (built, not published)
+
+- The page's chain reader fetches each marker's entries (`batchEntries`), as the operator and the scripts do.
+- The shielded wallet hands spends over as entries (`entry` frame) and posts the operator's pool from the page's
+  account (`post-entries`); the shared helpers are `site/src/lib/entries.ts`.
+- Coins (item 41): keys per machine, transfers proven in the page's prover (`prover-wasm` gains `coins.entry`, over
+  `coinsapp::entry_of`, which `hubsettle entry coins` uses too), handed over as entries, the pool posted by a button.
+- The page's settlement check allows `stageUnder` among a landing's hub calls.
+- `npm run build` succeeds (the page had not built since 6c removed `transferMessage`); `npm test` 40 of 41: the
+  one failure reads a landing recorded on this machine on December 8 (`contracts/broadcast`, ignored by git), which
+  calls an older hub; it is Tim's local file and is left alone. Type-check errors that remain are older than this
+  step (Ark's modules in the page, `EmbeddedWallets.svelte`, `held.ts`, a line of `shielded/Wallet.svelte`).
+- Ark needs no change: it hands the prover's bodies to the page as they come.

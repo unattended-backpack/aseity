@@ -496,25 +496,7 @@ fn main() {
             "coins" => {
                 let secret: Word = replica::unhex(arg(7)).expect("the secret in hex").try_into().expect("a word");
                 let payload = replica::unhex(arg(8)).expect("the payload in hex");
-                let outputs = aseity::posted::Outputs {
-                    msg_hash: keccak256::hash(&payload),
-                    chain: place.chain,
-                    hub: place.hub,
-                    machine: place.machine,
-                    expiry,
-                    tags: vec![place.tag(&secret, &x)],
-                    key: Some(place.key(&secret)),
-                };
-                let entry = aseity::posted::Entry {
-                    machine: place.machine,
-                    kind: coins::SPEND,
-                    pid: coinsapp::spend_program().id(),
-                    outputs: outputs.bytes(),
-                    payload: payload.clone(),
-                };
-                let streams = coinsapp::spend_streams(&place, &secret, &x, expiry, &outputs.msg_hash);
-                let proof = coinsapp::prove_credential(&keccak256::hash(&entry.outputs), streams, &mut rng).expect("the credential proves");
-                (entry, proof)
+                coinsapp::entry_of(&place, &secret, &payload, expiry, &mut rng).expect("the credential proves")
             }
             other => panic!("no entries for the kind {other}: {usage}"),
         };

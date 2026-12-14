@@ -11,6 +11,8 @@ crate-type = ["cdylib", "rlib"]
 [dependencies]
 hub = { path = "../hub" }
 shielded = { path = "../shielded" }
+coins = { path = "../coins" }
+coinsapp = { path = "../coinsapp" }
 shieldedapp = { path = "../shieldedapp" }
 shieldedwallet = { path = "../shieldedwallet", default-features = false }
 rand = "0.9"

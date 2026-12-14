@@ -7,21 +7,36 @@
   import { worth } from './held';
 
   let { machine }: { machine: number } = $props();
+  // Each wallet's key on this machine, learned when it is unlocked here.
+  const here = $derived(wallets.on(machine));
+  let failed = $state('');
+  const learn = async (id: string) => {
+    failed = '';
+    try {
+      await wallets.learn(id, machine);
+    } catch (error) {
+      failed = String((error as Error).message ?? error);
+    }
+  };
 </script>
 
 <section>
   <h2>Coin keys</h2>
-  {#if wallets.list.length}
+  {#if here.length}
     <div class="scroll tight">
       <table id="coin-keys">
         <thead><tr><th>Wallet</th><th>Coin key</th><th class="num">Balance</th></tr></thead>
         <tbody>
-          {#each wallets.list as w (w.key)}
-            {@const owned = hub.coinsOf(machine, w.key)}
+          {#each here as w (w.id)}
+            {@const owned = w.key ? hub.coinsOf(machine, w.key) : []}
             <tr>
               <td class="line">{w.name}</td>
-              <td class="nowrap"><span class="copyable"><span class="mono" title={w.key}>{short(w.key)}</span><Copy value={w.key} icon /></span></td>
-              <td class="num">{number(worth(owned))}<span class="soft">{' in ' + plural(owned.length, 'coin')}</span></td>
+              {#if w.key}
+                <td class="nowrap"><span class="copyable"><span class="mono" title={w.key}>{short(w.key)}</span><Copy value={w.key} icon /></span></td>
+                <td class="num">{number(worth(owned))}<span class="soft">{' in ' + plural(owned.length, 'coin')}</span></td>
+              {:else}
+                <td colspan="2"><button type="button" class="copy" onclick={() => learn(w.id)}>Learn its key here: it must be unlocked</button></td>
+              {/if}
             </tr>
           {/each}
         </tbody>
@@ -30,5 +45,6 @@
   {:else}
     <p class="note">Each embedded wallet holds a coin key: make one in Embedded wallets.</p>
   {/if}
-  <p class="note low-note">leanSPHINCS keys, one for each embedded wallet, derived from its secret. A payer pays one by its key; signing for its coins needs its wallet unlocked.</p>
+  {#if failed}<p class="note">{failed}</p>{/if}
+  <p class="note low-note">Each embedded wallet's key on this machine, disclosed from its coin secret: one per machine, so no key links a wallet's coins across machines. A payer pays one by its key; spending its coins needs its wallet unlocked.</p>
 </section>

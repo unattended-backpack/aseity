@@ -1,8 +1,8 @@
 // Embedded wallets: Ark vaults the page keeps and runs, each sealed under its holder's password. A wallet is Ark's
 // own code (ark/packages/ark/src: the vault, its relay chain, its batches, its keystore, its shielded wallet), run
-// on its own storage here (extension.ts). Each one is a leanSPHINCS smart account; it also holds a leanSPHINCS coin
-// key, derived from its first key, for the coins machines. The list is kept in the clear, and holds nothing secret:
-// names, vault addresses and coin keys.
+// on its own storage here (extension.ts). Each one is a leanSPHINCS smart account; it also holds a coin secret,
+// derived from its first key, whose key on each coins machine its coins are held by (`../wallets.svelte.ts`). The
+// list is kept in the clear, and holds nothing secret: names and vault addresses.
 import * as batch from '../../../../ark/packages/ark/src/background/batch';
 import * as vault from '../../../../ark/packages/ark/src/background/vault';
 import { create, open } from '../../../../ark/packages/ark/src/lib/keystore';
@@ -10,7 +10,6 @@ import type { State } from '../../../../ark/packages/ark/src/lib/types';
 import { hexOf } from '../format';
 import { hub } from '../hub.svelte';
 import { reads } from '../reads.svelte';
-import { publicKey } from '../wasm';
 import { nameWallet } from './current';
 import { browser, close, forget, inUse, isOpen, within } from './extension';
 
@@ -19,8 +18,6 @@ export interface Embedded {
   name: string;
   /** The vault's address: the same on every chain with Ark's contracts. */
   account: string;
-  /** The leanSPHINCS public key of its coins. */
-  coinKey: string;
 }
 
 const LIST = 'embedded-wallets';
@@ -69,7 +66,6 @@ class Wallets {
   }
 
   of = (id: string) => this.list.find((w) => w.id === id);
-  ofCoinKey = (key: string) => this.list.find((w) => w.coinKey === key);
 
   /**
    * Runs Ark's modules on wallet `id`, one piece of work at a time across every wallet: Ark's modules keep their
@@ -159,12 +155,11 @@ class Wallets {
   }
   async #keep(name: string, opened: Awaited<ReturnType<typeof create>>, imported: boolean): Promise<Embedded> {
     const id = crypto.randomUUID();
-    const coinKey = hexOf(publicKey(await coinSecretOf(opened.secrets.keys[0]!)));
     await this.on(id, async () => {
       await this.#settle();
       await vault.create(opened, imported);
     });
-    const made = { id, name: name.trim() || 'wallet ' + (this.list.length + 1), account: opened.secrets.account.toLowerCase(), coinKey };
+    const made = { id, name: name.trim() || 'wallet ' + (this.list.length + 1), account: opened.secrets.account.toLowerCase() };
     this.read();
     this.#write([...this.list, made]);
     return made;

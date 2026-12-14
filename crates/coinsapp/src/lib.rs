@@ -91,6 +91,38 @@ pub fn prove_transfer(
     (entry, proof)
 }
 
+/// A transfer or a withdrawal of `payload` (`coins::Transfer::payload`, as a page makes it) by the holder of `secret` on
+/// the machine at `place`, good until the epoch `expiry`, under a fresh nonce: the entry it travels as, and its
+/// credential's proof, in zero knowledge.
+pub fn entry_of(
+    place: &Place,
+    secret: &Secret,
+    payload: &[u8],
+    expiry: u64,
+    rng: &mut impl rand::CryptoRng,
+) -> Result<(aseity::posted::Entry, CredentialProof), String> {
+    let x: Word = rand::Rng::random(rng);
+    let outputs = aseity::posted::Outputs {
+        msg_hash: keccak256::hash(payload),
+        chain: place.chain,
+        hub: place.hub,
+        machine: place.machine,
+        expiry,
+        tags: vec![place.tag(secret, &x)],
+        key: Some(place.key(secret)),
+    };
+    let entry = aseity::posted::Entry {
+        machine: place.machine,
+        kind: coins::SPEND,
+        pid: spend_program().id(),
+        outputs: outputs.bytes(),
+        payload: payload.to_vec(),
+    };
+    let streams = spend_streams(place, secret, &x, expiry, &outputs.msg_hash);
+    let proof = prove_credential(&keccak256::hash(&entry.outputs), streams, rng).map_err(|e| format!("the credential does not prove: {e:?}"))?;
+    Ok((entry, proof))
+}
+
 /// The zero-knowledge proof of the credential program told `streams`, publishing outputs whose hash is `outputs`; the
 /// prover's refusal if the program fails. For tests that hand it what an honest owner would not.
 #[doc(hidden)]

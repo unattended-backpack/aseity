@@ -8,6 +8,7 @@ import { account } from '../../lib/account.svelte';
 /** The wallet in use, by name. */
 const who = () => account.using?.name ?? 'the wallet';
 import { messageOf } from '../../lib/format';
+import { postPool } from '../../lib/entries';
 import { link } from '../../lib/link.svelte';
 import type { Hex } from '../../lib/types';
 
@@ -28,12 +29,16 @@ export interface Balance {
 }
 
 interface Body {
-  machine: number;
-  first: string;
-  second: string;
-  witnessed: boolean;
+  machine?: number;
+  first?: string;
+  second?: string;
+  witnessed?: boolean;
+  /** A spend: the posted entry and its credential's proof. */
+  entry?: unknown;
+  proof?: string;
   [more: string]: unknown;
 }
+
 
 type Reveal = { c: string; what: string; body: Body; proof_bytes: number } | { what: string; why: string };
 
@@ -49,8 +54,21 @@ function chainState(): Promise<unknown> {
   });
 }
 
-/** Hand a message to the operator: it answers with the message's id. */
+/**
+ * Hand a message to the operator: it answers with the message's id. A spend is a posted entry with its credential's
+ * proof (`{entry, proof}`), which the operator pools until a batch carries it; a reveal is a message for its pool.
+ */
 function handOver(body: Body): Promise<string> {
+  if (body.entry && typeof body.entry === 'object') {
+    return new Promise((done, fail) => {
+      const stop = link.hear((f) => {
+        if (f.type === 'entry') (stop(), done(String(f.word)));
+        else if (f.type === 'error' && f.about === 'entry') (stop(), fail(new Error(String(f.message))));
+      });
+      setTimeout(() => (stop(), fail(new Error('the operator did not answer'))), 120_000);
+      if (!link.say({ type: 'entry', entry: body.entry, proof: body.proof })) (stop(), fail(new Error('no operator is connected')));
+    });
+  }
   return new Promise((done, fail) => {
     const stop = link.hear((f) => {
       if (f.type === 'submitted' && f.machine === body.machine) (stop(), done(String(f.id)));
@@ -150,7 +168,19 @@ export class ShieldedWallet {
       const seconds = ((Date.now() - this.since) / 1000).toFixed(1);
       this.doing = 'Handing it to the operator';
       await handOver(made.body);
-      this.say(`Proven in ${who()} in ${seconds} s and handed to the operator: the ${made.what}. It is in the run within seconds, and settles with the next settlement.`, 'good');
+      this.say(`Proven in ${who()} in ${seconds} s and handed to the operator: the ${made.what}. It enters the run once a batch carries it (post the pool), and settles with the next settlement.`, 'good');
+    });
+  }
+
+  /**
+   * Post the operator's pooled entries as one batch, from this page's account: the operator proves the aggregate and
+   * gives the transactions (the upload in parts, each entry, the close, the post), which the account sends in order.
+   * Any account may post; one that posts its own spends needs no operator to (the escape hatch).
+   */
+  post() {
+    return this.#run('the operator proves the batch', async () => {
+      const carried = await postPool((text) => (this.doing = text));
+      this.say(`Posted a batch of ${carried}: its spends enter the run as the operator reads it.`, 'good');
       await this.#until((b) => b.pending.every((p) => p.in_run));
     });
   }

@@ -55,8 +55,10 @@
   let { machine: m }: { machine: Machine } = $props();
 
   const draft = $derived(kept('machine ' + m.index + ' private', () => new Draft()));
-  const none = $derived(!wallets.list.length);
-  const owner = $derived(draft.owner !== undefined && wallets.of(draft.owner) ? draft.owner : wallets.list[0]?.key);
+  const here = $derived(wallets.on(m.index));
+  const none = $derived(!here.length);
+  // The wallet chosen to hold the coin, by its id: its key on this machine is learned when the deposit is made.
+  const owner = $derived(draft.owner !== undefined && here.some((w) => w.id === draft.owner) ? draft.owner : here[0]?.id);
   const store = sealed();
   const mine = $derived(store.list.filter((s) => s.hub === hub.cfg?.hub && s.machine === m.index));
 
@@ -81,13 +83,14 @@
   // The deposit's body is made first: the commitment is its digest, and the commitment's wei is what the deposit holds.
   // The reveal is kept before the commitment is sent: a commitment mined late must still find it. One never posted
   // stays listed, not in the run, until it is forgotten.
-  const commit = () => draft.note.post(m.index, () => {
+  const commit = () => draft.note.post(m.index, async () => {
     const wei = Number(draft.wei);
     if (!owner) throw new Error('make a wallet to hold the coin');
     if (!Number.isInteger(wei) || wei < 1) throw new Error('a deposit is a whole number of wei from 1');
-    const first = mintMessage(bytes(owner), crypto.getRandomValues(new Uint8Array(16)));
+    const key = await wallets.learn(owner, m.index);
+    const first = mintMessage(bytes(key), crypto.getRandomValues(new Uint8Array(16)));
     const c = hollowCommitment(first);
-    store.set([...store.list, { hub: hub.cfg!.hub, machine: m.index, c, first: hexOf(first), owner, wei: String(wei), revealed: false }]);
+    store.set([...store.list, { hub: hub.cfg!.hub, machine: m.index, c, first: hexOf(first), owner: key, wei: String(wei), revealed: false }]);
     return { first: new Uint8Array(0), second: bytes(c), value: '0x' + wei.toString(16), more: '; commitment ' + short(c) };
   });
 
@@ -128,7 +131,7 @@
     <label>
       <span>A new coin for</span>
       <select aria-label="Who the private deposit is for" disabled={none} value={owner} onchange={(e) => (draft.owner = e.currentTarget.value)}>
-        {#each wallets.list as w}<option value={w.key}>{w.name}</option>{/each}
+        {#each here as w}<option value={w.id}>{w.name}</option>{/each}
       </select>
     </label>
     <label><span>Wei</span><input type="number" min="1" step="1" aria-label="The wei the private deposit holds" disabled={none} bind:value={draft.wei} /></label>

@@ -229,5 +229,7 @@ export interface Log {
   blockNumber: Hex;
   transactionHash: Hex;
   stageCalls?: Hex[];
+  /** For a batch's `Marker`, the `appendEntry` calls of the machine's entries, which the log does not hold. */
+  batchEntries?: Hex[];
 }
 

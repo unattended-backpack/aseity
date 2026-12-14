@@ -114,6 +114,7 @@ pub fn call(name: &[u8], input: &[u8]) -> Result<Vec<u8>, String> {
             Ok(Vec::new())
         }
         b"selftest" => selftest(input),
+        b"coins.entry" => coins_entry(input),
         name if name.starts_with(b"shielded.") => {
             let input: serde_json::Value = serde_json::from_slice(input).map_err(|e| format!("the input is no JSON: {e}"))?;
             wallet::call(&name[b"shielded.".len()..], &input).map(|answer| answer.to_string().into_bytes())
@@ -121,6 +122,33 @@ pub fn call(name: &[u8], input: &[u8]) -> Result<Vec<u8>, String> {
         b"panic" => panic!("asked to panic"),
         other => Err(format!("no call named {:?}", String::from_utf8_lossy(other))),
     }
+}
+
+/// A coins transfer as a posted entry, proven here: `{chain, hub, machine, secret, payload, expiry}` (hub, secret and
+/// payload in hex), answered with `{entry, proof}` as an operator's `entry` frame takes it. The secret is the coin
+/// key's; the payload is the transfer's (`transferPayload`).
+fn coins_entry(input: &[u8]) -> Result<Vec<u8>, String> {
+    let v: serde_json::Value = serde_json::from_slice(input).map_err(|_| "the input is no JSON")?;
+    let unhex = |name: &str| -> Result<Vec<u8>, String> {
+        let text = v[name].as_str().ok_or(format!("no {name}"))?.trim_start_matches("0x");
+        (0..text.len()).step_by(2).map(|i| u8::from_str_radix(text.get(i..i + 2).unwrap_or("x"), 16).map_err(|_| format!("{name} is no hex"))).collect()
+    };
+    let place = coins::Place {
+        chain: v["chain"].as_u64().ok_or("no chain")?,
+        hub: unhex("hub")?.try_into().map_err(|_| "a hub is 20 bytes")?,
+        machine: v["machine"].as_u64().ok_or("no machine")?,
+    };
+    let secret: [u8; 32] = unhex("secret")?.try_into().map_err(|_| "a secret is 32 bytes")?;
+    let (entry, proof) = coinsapp::entry_of(&place, &secret, &unhex("payload")?, v["expiry"].as_u64().ok_or("no expiry")?, &mut rand::rng())?;
+    Ok(serde_json::json!({
+        "entry": {
+            "machine": entry.machine, "kind": entry.kind, "pid": format!("0x{}", hex(&entry.pid)),
+            "outputs": format!("0x{}", hex(&entry.outputs)), "payload": format!("0x{}", hex(&entry.payload)),
+        },
+        "proof": format!("0x{}", hex(&proof.proof)),
+    })
+    .to_string()
+    .into_bytes())
 }
 
 fn hex(bytes: &[u8]) -> String {

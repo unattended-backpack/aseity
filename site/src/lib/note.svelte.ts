@@ -33,6 +33,18 @@ export class Note {
     this.kind = kind;
   }
 
+  /** Do `work`, which says how it goes; a failure is said too. */
+  async run(work: () => Promise<void>) {
+    if (this.busy) return;
+    this.busy = true;
+    try {
+      await work();
+    } catch (error) {
+      this.say('Not done: ' + messageOf(error), 'bad');
+    }
+    this.busy = false;
+  }
+
   /** Post a message and say how it went. `make` gives its two strings, and may add words to what is said. */
   async post(machine: number, make: () => Streams | Promise<Streams>) {
     if (this.busy) return;
