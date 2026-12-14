@@ -442,6 +442,8 @@ compare inbox words once a machine takes batches.
 16. **Dark until 6d:** the operator admits no coins transfer and skips witnessed coins messages; the replica's coins
     kind follows the vault lane only and refuses a witnessed message; hubsettle's session carries the coins
     transfers' payloads through the vault, where they pass, with its asserts set to that and still unrun.
+17. **`cs_what` is bound for a deposit, a marker and an entry, not yet for a reveal:** `forged.rs` flips the first
+    three; a reveal's flip waits for 6d, where the operator proves coins reveals through batches again.
 
 ### Step 6c: Coins on posted entries (done)
 
