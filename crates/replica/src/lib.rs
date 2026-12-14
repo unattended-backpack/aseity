@@ -671,7 +671,8 @@ impl Followed {
                 }
                 let (accumulator, after, view, detail) = (took.accumulator, took.after, took.view, took.detail);
                 let escrow = Escrowed::of(&taken, &escrow, &follow.standard().escrow);
-                let before = self.records.last().map_or(self.settled_vacc, |record| record.vacc);
+                // The records run from genesis (a rebuild replays them all), so the chain starts from zero.
+                let before = self.records.last().map_or([0; 32], |record| record.vacc);
                 let vacc = taken.batch.as_ref().map_or(before, |b| aseity::posted::verdict_step(&before, &b.batch, b.verdict));
                 self.records.push(Record { taken, accumulator, vacc, start, end, after, envelope, view, detail, escrow });
             }
@@ -1887,6 +1888,40 @@ mod tests {
         assert_eq!(followed.alarm, None);
         let run: Vec<String> = followed.run().iter().map(|t| t.id()).collect();
         assert_eq!(run, vec!["q0".to_string(), carried.id()], "the marker first, then the message carried");
+    }
+
+    /// A rebuild after a settlement that crossed a batch runs the verdict chain from genesis again, so each batch is
+    /// folded once: a second marker logged behind a carried message forces the rebuild.
+    #[test]
+    fn a_rebuild_past_a_settled_batch_folds_each_batch_once() {
+        let hub = [0x11; 20];
+        let app = [0xbf; 32];
+        let mut replica = Replica::new(Settings::standard(1337, hub, app, [0xc0; 32], None));
+        let genesis = machine::Machine::on_standard().configuration();
+        replica.take_rpc_log(&logs::created(&hub, 0, &app, &[0x22; 20], &genesis, "bf", 1, 0)).unwrap();
+        let place = aseity::posted::Place { chain: 1337, hub, machine: 0 };
+        let payload = machine::payload(b",.", b"x");
+        let outputs = machine::credential(&place, &[5; 32], &[6; 32], 2, &payload).bytes();
+        let entries = [aseity::posted::Entry { machine: 0, kind: machine::KIND_MESSAGE, pid: [0x77; 32], outputs, payload }];
+        replica.take_rpc_log(&logs::marker(&hub, 0, 0, &[1; 32], &entries, 2_500, 3, 0)).unwrap();
+        let followed = &replica.machines[0];
+        let (c0, b0) = (followed.queue[0].commitment, followed.queue[0].batch.clone().unwrap());
+        let vacc0 = aseity::posted::verdict_step(&[0; 32], &b0.batch, b0.verdict);
+        let after = followed.follow.as_ref().unwrap().configuration();
+        let reached = run::Point { accumulator: aseity::inbox_word(&aseity::h(&[0; 32], &c0), &vacc0), queue: 1, batched: false };
+        replica.take_rpc_log(&logs::settled(&hub, 0, &genesis, &after, &reached, 4, 0)).unwrap();
+        assert_eq!(replica.machines[0].settled_vacc, vacc0);
+        let carried = Taken::carried(b",.", b"w", false);
+        assert!(replica.machines[0].admit(vec![carried.clone()]).is_empty());
+        replica.take_rpc_log(&logs::marker(&hub, 0, 1, &[2; 32], &entries, 2_600, 5, 0)).unwrap();
+        let followed = &replica.machines[0];
+        assert_eq!(followed.alarm, None);
+        let b1 = followed.queue[1].batch.clone().unwrap();
+        let both = aseity::posted::verdict_step(&vacc0, &b1.batch, b1.verdict);
+        let run: Vec<String> = followed.run().iter().map(|t| t.id()).collect();
+        assert_eq!(run, vec!["q0".to_string(), "q1".to_string(), carried.id()]);
+        assert_eq!(followed.records[1].vacc, both, "each batch folded once, from zero");
+        assert_eq!(followed.records[2].vacc, both);
     }
 
     #[test]
