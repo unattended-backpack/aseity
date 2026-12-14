@@ -136,18 +136,24 @@ pub struct Entry {
     pub payload: Vec<u8>,
 }
 
+/// The longest outputs or payload an entry carries: the longest stream the standard hashes (`Codec.MAX_BYTES`).
+pub const MAX_STREAM: usize = 32_767;
+
+/// The standard's stream hash (`Codec.flat`, `aseity::flat`): the bytes zero-padded to whole chunks of 272, then a
+/// word whose first two bytes are the length, the low one first.
+pub fn flat(stream: &[u8]) -> Word {
+    let padded = stream.len().div_ceil(272) * 272;
+    let mut data = vec![0u8; padded + 32];
+    data[..stream.len()].copy_from_slice(stream);
+    data[padded..padded + 8].copy_from_slice(&(stream.len() as u64).to_le_bytes());
+    keccak256::hash(&data)
+}
+
 impl Entry {
-    /// `machine | kind | pid | len(outputs) | outputs | len(payload) | payload`.
-    pub fn bytes(&self) -> Vec<u8> {
-        let mut out = Vec::new();
-        out.extend(number(self.machine));
-        out.extend(number(self.kind));
-        out.extend(self.pid);
-        out.extend(number(self.outputs.len() as u64));
-        out.extend(&self.outputs);
-        out.extend(number(self.payload.len() as u64));
-        out.extend(&self.payload);
-        out
+    /// `H(entry) = H(machine | kind | pid | flat(outputs) | flat(payload))`, 160 bytes: a leaf reads the outputs and
+    /// the payload as it reads any stream.
+    pub fn hash(&self) -> Word {
+        hash(&[&number(self.machine), &number(self.kind), &self.pid, &flat(&self.outputs), &flat(&self.payload)])
     }
 
     pub fn word(&self) -> Word {
@@ -165,9 +171,9 @@ pub fn aggregate_word(words: &[Word]) -> Word {
     }
 }
 
-/// A machine's running entries hash, one entry further: `H(e | H(entry))`.
-pub fn entries_step(e: &Word, entry: &[u8]) -> Word {
-    hash(&[e, &keccak256::hash(entry)])
+/// A machine's running entries hash, one entry further: `H(e | H(entry))`, `entry` the entry's hash.
+pub fn entries_step(e: &Word, entry: &Word) -> Word {
+    hash(&[e, entry])
 }
 
 /// The batch's entries hash over each machine's `(machine, e_m, count)`, machines in ascending order.
@@ -408,7 +414,7 @@ pub mod conformance {
         }
 
         fn consume(&mut self, entry: &Entry, accepted: bool) -> Outcome {
-            self.inbox = super::entries_step(&self.inbox, &entry.bytes());
+            self.inbox = super::entries_step(&self.inbox, &entry.hash());
             match self.refusal(entry, accepted) {
                 Some(why) => Outcome::Refused(why.to_string()),
                 None => {

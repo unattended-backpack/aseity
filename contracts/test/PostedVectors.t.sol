@@ -49,18 +49,18 @@ contract PostedVectorsTest is Test {
     assertEq(Posted.disclosedKey(1, HUB, 3, w(3)), v("disclosed_key"));
   }
 
-  function entry (uint256 _k) internal pure returns (bytes memory) {
-    if (_k == 0) return Posted.entry(3, 1, w(9), outputs(false), "payload");
-    if (_k == 1) return Posted.entry(3, 2, w(8), outputs(true), "payload");
+  function entry (uint256 _k) internal pure returns (bytes32) {
+    if (_k == 0) return Posted.entryHash(3, 1, w(9), outputs(false), "payload");
+    if (_k == 1) return Posted.entryHash(3, 2, w(8), outputs(true), "payload");
     bytes memory _payload = new bytes(1456);
     for (uint256 i = 0; i < 1456; ++i) _payload[i] = 0xab;
-    return Posted.entry(5, 1, w(9), outputs(false), _payload);
+    return Posted.entryHash(5, 1, w(9), outputs(false), _payload);
   }
 
   function test_the_batchs_formats () public view {
-    assertEq(entry(0), b("entry_0"));
-    bytes32 _e3 = Posted.entriesStep(Posted.entriesStep(0, keccak256(entry(0))), keccak256(entry(1)));
-    bytes32 _e5 = Posted.entriesStep(0, keccak256(entry(2)));
+    assertEq(entry(0), v("entry_0"));
+    bytes32 _e3 = Posted.entriesStep(Posted.entriesStep(0, entry(0)), entry(1));
+    bytes32 _e5 = Posted.entriesStep(0, entry(2));
     assertEq(_e3, v("entries_3"));
     assertEq(_e5, v("entries_5"));
     uint256[] memory _machines = new uint256[](2);

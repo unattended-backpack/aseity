@@ -228,3 +228,14 @@ the message word, the marker, the batch fact and a verdict step equal to Rust's 
   hub (standard, claim, skeleton, fact, wide, size, posted_vectors), and the forge suite. Rust sites that pass a
   ledger's accumulator as a statement's inbox are still right only while `vacc` is zero; layer B moves them to
   `inbox_word()`.
+
+### Step 6a, layer B: decisions made while Tim was away (for review)
+
+1. **The entry hash reads as streams.** `H(entry) = H(machine | kind | pid | flat(outputs) | flat(payload))` in
+   place of keccak over the raw concatenation, so a leaf hashes an entry a 272-byte chunk at a time with the
+   standard's stream reader; payloads are capped at `Codec.MAX_BYTES` (32,767), where `Uploads` allowed 512 KiB.
+   A frozen format changed: vectors, `Uploads.appendEntry`, `Posted.entryHash` and `posted.rs` move together.
+2. **A fresh machine's first batch.** The anchorless window `now <= expiry <= epoch(latest end) + E` is empty while
+   no batch has ended, so a machine's first batch, and the first after an idle gap longer than `E`, refuses every
+   entry. Every batch close moves the latest end, accepted or rejected, so one such batch primes the window and no
+   machine freezes. Tim's rule is kept as stated; the cost is one wasted batch.

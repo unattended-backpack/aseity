@@ -2,6 +2,7 @@
 pragma solidity ^0.8.31;
 
 import { F } from "../verifier/F.sol";
+import { Codec } from "../machine/Codec.sol";
 
 /// An upload is appended to after it was closed, or after a short block.
 error UploadClosed ();
@@ -254,7 +255,9 @@ contract Uploads {
     that a closed batch holds no entry the hub would refuse: the machine exists
     and fixed `pid` for `kind` at its creation; the outputs name this chain,
     this hub and the machine, and sign the payload's hash. The entry moves the
-    machine's running hash, `H(e, H(entry))`, and the chain of message words.
+    machine's running hash, `H(e, H(entry))`, `H(entry)` being
+    `H(machine | kind | pid | flat(outputs) | flat(payload))` with `flat` the
+    standard's stream hash (`Codec.flat`), and the chain of message words.
 
     @param _nonce The upload's nonce; reverts with `UploadClosed` once the
       upload is closed, and `TooManyEntries` past `MAX_ENTRIES`.
@@ -294,7 +297,7 @@ contract Uploads {
       _outputs.length < OUTPUT_HEAD ||
       _outputs.length % 32 != 0 ||
       _outputs.length > OUTPUT_HEAD + 32 * (MAX_ENTRIES + 1) ||
-      _payload.length > MAX_BYTES ||
+      _payload.length > Codec.MAX_BYTES ||
       bytes32(_outputs[0:32]) != keccak256(_payload) ||
       uint256(bytes32(_outputs[32:64])) != block.chainid ||
       uint256(bytes32(_outputs[64:96])) != uint256(uint160(hub)) ||
@@ -305,8 +308,7 @@ contract Uploads {
     bytes32 _outputsHash = keccak256(_outputs);
     bytes32 _entry = keccak256(
       abi.encodePacked(
-        _machine, _kind, _pid, _outputs.length, _outputs, _payload.length,
-        _payload
+        _machine, _kind, _pid, Codec.flat(_outputs), Codec.flat(_payload)
       )
     );
     if (countOf[_id][_machine]++ == 0) {

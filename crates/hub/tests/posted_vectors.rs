@@ -39,8 +39,8 @@ fn vectors() -> Value {
     let plain = outputs(None);
     let open = outputs(Some(w(7)));
     let entries = entries();
-    let (e3a, e5) = (entries_step(&[0; 32], &entries[0].bytes()), entries_step(&[0; 32], &entries[2].bytes()));
-    let e3 = entries_step(&e3a, &entries[1].bytes());
+    let (e3a, e5) = (entries_step(&[0; 32], &entries[0].hash()), entries_step(&[0; 32], &entries[2].hash()));
+    let e3 = entries_step(&e3a, &entries[1].hash());
     let entries_word = entries_hash(&[(3, e3, 2), (5, e5, 1)]);
     let words: Vec<[u8; 32]> = (0..64u8).map(w).collect();
     let point = [[1u64, 2], [3, 4], [5, 6]];
@@ -59,7 +59,7 @@ fn vectors() -> Value {
         "message_word": hex(&message_word(3, 1, &w(9), &plain.bytes())),
         "tag": hex(&credential_tag(1, &HUB, 3, &w(3), &w(4))),
         "disclosed_key": hex(&disclosed_key(1, &HUB, 3, &w(3))),
-        "entry_0": hex(&entries[0].bytes()),
+        "entry_0": hex(&entries[0].hash()),
         "entries_3": hex(&e3),
         "entries_5": hex(&e5),
         "entries_hash": hex(&entries_word),

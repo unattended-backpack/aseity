@@ -127,7 +127,7 @@ contract PostedMessagesTest is Test {
     bytes32 _e = 0;
     for (uint256 k = 0; k < 5; k += 2) {
       E memory _x = entry(a, k);
-      _e = Posted.entriesStep(_e, keccak256(Posted.entry(_x.machine, _x.kind, _x.pid, _x.outputs, _x.payload)));
+      _e = Posted.entriesStep(_e, Posted.entryHash(_x.machine, _x.kind, _x.pid, _x.outputs, _x.payload));
     }
     (bytes32 _marker, ) = hub.queue(a, _messagesA);
     assertEq(_marker, Posted.marker(_batch, _e, block.timestamp));

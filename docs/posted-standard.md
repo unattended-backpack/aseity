@@ -32,11 +32,14 @@ here is a change of the standard: new vectors, a new join bytecode, a new hub.
 
 An entry of a batch is one message for one machine:
 
-    entry = machine | kind | pid | len(outputs) | outputs | len(payload) | payload
+    entry = (machine, kind, pid, outputs, payload)
+    H(entry) = H(machine | kind | pid | flat(outputs) | flat(payload))                (160 bytes)
 
-`machine`, `kind` and the two lengths are words; `pid` is the id of the program that made the credential. `outputs` and
-`payload` are byte strings of at most `Codec.MAX_BYTES` each. The hub hashes the whole entry into its machine's
-running hash and refuses it at append unless:
+`machine` and `kind` are words; `pid` is the id of the program that made the credential. `outputs` and `payload` are
+byte strings of at most `Codec.MAX_BYTES` (32,767) each, and `flat` is the standard's stream hash (`Codec.flat`: the
+bytes zero-padded to whole 272-byte chunks, then a word starting with the length), so a leaf reads both as it reads
+any stream, a chunk at a time, with no byte-ragged tail. The hub hashes the entry into its machine's running hash and
+refuses it at append unless:
 
 - the machine exists, and `pid` is the program the machine fixed for `kind` at its creation (one program per kind,
   forever: a bad program means a new machine);

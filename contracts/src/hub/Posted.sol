@@ -87,18 +87,39 @@ library Posted {
     );
   }
 
-  /// `machine | kind | pid | len(outputs) | outputs | len(payload) | payload`.
-  function entry (
+  /**
+    An entry's hash: `H(machine | kind | pid | flat(outputs) | flat(payload))`,
+    160 bytes, `flat` the standard's stream hash, so that a leaf reads the
+    outputs and the payload as it reads any stream.
+  */
+  function entryHash (
     uint256 _machine,
     uint256 _kind,
     bytes32 _pid,
     bytes memory _outputs,
     bytes memory _payload
-  ) internal pure returns (bytes memory) {
-    return abi.encodePacked(
-      _machine, _kind, _pid, _outputs.length, _outputs, _payload.length,
-      _payload
+  ) internal pure returns (bytes32) {
+    return keccak256(
+      abi.encodePacked(_machine, _kind, _pid, flat(_outputs), flat(_payload))
     );
+  }
+
+  /**
+    `Codec.flat` of bytes in memory: the bytes zero-padded to whole chunks of
+    272, then a word whose first two bytes are the length, the low one first.
+  */
+  function flat (
+    bytes memory _stream
+  ) internal pure returns (bytes32) {
+    uint256 n = _stream.length;
+    uint256 _padded = (n + 271) / 272 * 272;
+    bytes memory _buf = new bytes(_padded + 32);
+    for (uint256 i = 0; i < n; ++i) {
+      _buf[i] = _stream[i];
+    }
+    _buf[_padded] = bytes1(uint8(n & 0xff));
+    _buf[_padded + 1] = bytes1(uint8(n >> 8));
+    return keccak256(_buf);
   }
 
   /// A machine's running entries hash, one entry further: `H(e | H(entry))`.
