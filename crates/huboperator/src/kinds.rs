@@ -260,15 +260,15 @@ fn take_shielded(ledger: &mut shielded::Ledger, domain: &Word, taken: &Taken) {
         if let Some(published) = shielded::Published::from_message(&posting.first) {
             let _ = ledger.open(&c, index, &published, &mut aseity::Hints::default());
         }
-    } else if posting.is_witnessed() || matches!(posting.entry, aseity::Entry::Fact { .. }) {
+    } else if posting.is_witnessed() {
     } else {
         ledger.take(domain, posting.entry, &posting.first, &posting.second);
     }
 }
 
 /// The message a shielded leaf consumes, and the proof the claim lift verifies beside it: none, for any message but a
-/// reveal, which is proven where it is handed over. A witnessed message or a fact entry is no shielded machine's
-/// since step 6b of `docs/posted-batches.md`.
+/// reveal, which is proven where it is handed over. A witnessed message is no shielded machine's: spends are posted
+/// entries.
 fn shielded_message(_domain: &Word, posting: &Posting) -> Result<(shieldedapp::Message, Option<shieldedapp::TxProof>), String> {
     if posting.is_witnessed() {
         return Err("a shielded payment is a posted entry: no witnessed message is the machine's".to_string());
@@ -276,7 +276,6 @@ fn shielded_message(_domain: &Word, posting: &Posting) -> Result<(shieldedapp::M
     let (first, second) = (posting.first.clone(), posting.second.clone());
     let message = match posting.entry {
         aseity::Entry::Queued { origin, value } => shieldedapp::Message::Queued { first, second, origin, value },
-        aseity::Entry::Fact { .. } => return Err("a shielded machine takes no fact entries".to_string()),
         _ => shieldedapp::Message::Whole { first, second },
     };
     Ok((message, None))

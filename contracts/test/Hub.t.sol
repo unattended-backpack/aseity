@@ -4,7 +4,7 @@ pragma solidity ^0.8.31;
 import { Planner } from "../script/Planner.sol";
 import {
   Fact, Hub, Step as Move, Entry, UnknownMachine, UnknownRun, EmptyQueue, BadEntry,
-  NothingSettled, NotVerified, StepCount, Route } from "../src/hub/Hub.sol";
+  NothingSettled, NotVerified, StepCount } from "../src/hub/Hub.sol";
 import {
   MachineVault, Envelope, Paid
 } from "../src/hub/MachineVault.sol";
@@ -126,7 +126,7 @@ contract HubTest is
     bytes32[] memory _geneses = vm.parseJsonBytes32Array(session, ".geneses");
     bytes32[] memory _words = vm.parseJsonBytes32Array(session, ".app_words");
     for (uint256 k = 0; k < _domains.length; ++k) {
-      MachineVault _vault = new MachineVault(hub, _kinds[k], _words[k], "machine", bytes32(0), new bytes32[](0));
+      MachineVault _vault = new MachineVault(hub, _kinds[k], _words[k], "machine", new bytes32[](0));
       vaults.push(_vault);
       assertEq(_vault.machine(), k);
       assertEq(hub.creators(k), address(_vault));
@@ -325,7 +325,7 @@ contract HubTest is
     bytes32 _link
   ) private {
     hub.settleTree(
-      _steps, new Fact[](0), Shapes.canonical(_steps.length), _claim, _link, new Route[](0), new bytes32[][](0)
+      _steps, new Fact[](0), Shapes.canonical(_steps.length), _claim, _link
     );
   }
 
@@ -475,12 +475,12 @@ contract HubTest is
       flag cleared, names no run staged.
     */
     Move memory _lied = _fourth.steps[0];
-    assertEq(hub.hindrance(_lied, new bytes32[](0)), 0);
+    assertEq(hub.hindrance(_lied), 0);
     _lied.queue += 1;
-    assertEq(hub.hindrance(_lied, new bytes32[](0)), 2);
+    assertEq(hub.hindrance(_lied), 2);
     _lied.queue -= 1;
     _lied.batched = false;
-    assertEq(hub.hindrance(_lied, new bytes32[](0)), 2);
+    assertEq(hub.hindrance(_lied), 2);
     _lied.batched = true;
     console.log(
       "fourth: staging 6 off-chain messages, %d gas of execution, %d bytes",
@@ -518,7 +518,7 @@ contract HubTest is
     bytes32 _before = configuration(2);
     assertEq(_midrun.steps[0].before, _before);
     stage("midrun");
-    assertEq(hub.hindrance(_midrun.steps[0], new bytes32[](0)), 2);
+    assertEq(hub.hindrance(_midrun.steps[0]), 2);
     bytes32 _link = verify(_midrun);
     refused(_midrun.steps, _midrun.claim, _link, NothingSettled.selector);
     assertEq(configuration(2), _before);
@@ -593,7 +593,7 @@ contract HubTest is
       machine: 1, before: _settled, afterwards: bytes32(0),
       consumed: _reached, queue: _queue, batched: false
     });
-    assertEq(hub.hindrance(_clearing, new bytes32[](0)), 0);
+    assertEq(hub.hindrance(_clearing), 0);
   }
 
   /// Roots that prove and settle nothing as they are.
@@ -638,7 +638,7 @@ contract HubTest is
     uint256 _other =
       hub.create(
         vm.parseJsonBytes32Array(session, ".apps")[1],
-        vm.parseJsonBytes32Array(session, ".geneses")[0], "other", bytes32(0)
+        vm.parseJsonBytes32Array(session, ".geneses")[0], "other"
       );
     uint256[] memory _machines =
       vm.parseJsonUintArray(session, ".post_machine");
@@ -919,7 +919,7 @@ contract HubTest is
     _stated[0] = Fact({ program: _programs[0], fact: _facts[0] });
     bytes32 _link = verify(_r);
     hub.settleTree(
-      _r.steps, _stated, vm.parseJsonBytes(_land, ".shape"), _r.claim, _link, new Route[](0), new bytes32[][](0)
+      _r.steps, _stated, vm.parseJsonBytes(_land, ".shape"), _r.claim, _link
     );
     bytes32[] memory _words = new bytes32[](1);
     _words[0] = hub.factWord(_program, _facts[0]);
@@ -965,7 +965,7 @@ contract HubTest is
 
     // A coins machine whose creator wrote the coin into its genesis: the fact
     // reads true of it. Only the reader's own choice of machine refuses it.
-    uint256 _forged = hub.create(_coins, _configuration, "forged", bytes32(0));
+    uint256 _forged = hub.create(_coins, _configuration, "forged");
     hub.pin(_forged);
     assertTrue(MachineFact.heldAt(
       hub, _forged, _coins, _program, _configuration, _statement, _set, 0, _path

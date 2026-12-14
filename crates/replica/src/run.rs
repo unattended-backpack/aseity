@@ -30,8 +30,6 @@ pub enum Kind {
     Whole,
     Witnessed,
     Reveal,
-    /// A fact entry (`Hub.FACT`): its first stream, and the fact's word as its second.
-    Fact,
 }
 
 impl Kind {
@@ -41,7 +39,6 @@ impl Kind {
             Kind::Whole => 1,
             Kind::Witnessed => 2,
             Kind::Reveal => 3,
-            Kind::Fact => 4,
         }
     }
 
@@ -51,7 +48,6 @@ impl Kind {
             1 => Some(Kind::Whole),
             2 => Some(Kind::Witnessed),
             3 => Some(Kind::Reveal),
-            4 => Some(Kind::Fact),
             _ => None,
         }
     }
@@ -62,7 +58,6 @@ impl Kind {
             Kind::Whole => "whole",
             Kind::Witnessed => "witnessed",
             Kind::Reveal => "reveal",
-            Kind::Fact => "fact",
         }
     }
 }
@@ -303,7 +298,6 @@ pub fn entries_of(staged: &Staged, calls: &[Vec<u8>], queued: impl Fn(u64) -> Op
                     let (c, index) = aseity::reveal_of(&entry.second)?;
                     aseity::Entry::Reveal { c, index }.commitment(&aseity::flat(&entry.first), &aseity::ZERO)
                 }
-                Kind::Fact => aseity::fact_commitment(&aseity::flat(&entry.first), &Word::try_from(entry.second.as_slice()).ok()?),
             };
             reached = reached.after(entry.kind, &commitment);
         }

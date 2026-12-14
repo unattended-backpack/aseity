@@ -31,7 +31,7 @@ contract VaultTest is Test {
       Verifier(address(0)),
       Program({ iv: 0, logBytecode: 0, root: 0, logInvRate: 0 })
     );
-    vault = new MachineVault(hub, KIND, APP, "vault", bytes32(0), new bytes32[](0));
+    vault = new MachineVault(hub, KIND, APP, "vault", new bytes32[](0));
   }
 
   /// A vault given programs creates its machine fixing one for each kind of
@@ -40,7 +40,7 @@ contract VaultTest is Test {
     bytes32[] memory _programs = new bytes32[](2);
     _programs[0] = keccak256("credential");
     _programs[1] = keccak256("reveal");
-    MachineVault _fixed = new MachineVault(hub, KIND, APP, "fixed", bytes32(0), _programs);
+    MachineVault _fixed = new MachineVault(hub, KIND, APP, "fixed", _programs);
     assertEq(hub.programOf(_fixed.machine(), 1), _programs[0]);
     assertEq(hub.programOf(_fixed.machine(), 2), _programs[1]);
     assertEq(hub.programOf(_fixed.machine(), 3), bytes32(0));

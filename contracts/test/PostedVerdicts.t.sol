@@ -2,7 +2,7 @@
 pragma solidity ^0.8.31;
 
 import {
-  Hub, Fact, Route, Level, Step as Move, Entry, UnknownBatch, Contrary
+  Hub, Fact, Level, Step as Move, Entry, UnknownBatch, Contrary
 } from "../src/hub/Hub.sol";
 import { Uploads } from "../src/hub/Uploads.sol";
 import { Posted } from "../src/hub/Posted.sol";
@@ -43,7 +43,7 @@ contract PostedVerdictsTest is Test {
     batchFact = hub.BATCH_FACT();
     bytes32[] memory _programs = new bytes32[](1);
     _programs[0] = SPEND;
-    a = hub.createWithPrograms(KIND, 0, "a", 0, _programs);
+    a = hub.createWithPrograms(KIND, 0, "a", _programs);
   }
 
   /// Post a batch of `n` entries for machine `a` under `nonce`, over the aggregate bytes `agg`.
@@ -87,7 +87,7 @@ contract PostedVerdictsTest is Test {
     if (_batches.length > 1) {
       _shape[_batches.length] = bytes1(uint8(2 + _batches.length - 1));
     }
-    hub.settleTree(new Move[](0), _facts, _shape, new uint256[](0), 0, new Route[](0), new bytes32[][](0));
+    hub.settleTree(new Move[](0), _facts, _shape, new uint256[](0), 0);
   }
 
   function list1 (bytes32 _x) internal pure returns (bytes32[] memory _l) {
@@ -116,7 +116,7 @@ contract PostedVerdictsTest is Test {
   function settle (Move memory _step) internal {
     Move[] memory _steps = new Move[](1);
     _steps[0] = _step;
-    hub.settleTree(_steps, new Fact[](0), one(0x00), new uint256[](0), 0, new Route[](0), new bytes32[][](0));
+    hub.settleTree(_steps, new Fact[](0), one(0x00), new uint256[](0), 0);
   }
 
   function verdicts1 (uint8 _v) internal pure returns (uint8[] memory _l) {
@@ -128,13 +128,13 @@ contract PostedVerdictsTest is Test {
     bytes32 _batch = post(1, 2, "an aggregate");
     Move memory _step = fold(1, list1(_batch), verdicts1(1));
     // No verdict yet: the step waits, never reverts.
-    assertEq(hub.hindrance(_step, new bytes32[](0)), 6);
+    assertEq(hub.hindrance(_step), 6);
     vm.expectEmit(address(hub));
     emit Hub.Verdict(_batch, 1);
     accept(list1(_batch));
     assertEq(hub.verdicts(_batch), hub.ACCEPTED());
     // A step whose inbox word says rejected does not match; the accepted one applies.
-    assertEq(hub.hindrance(fold(1, list1(_batch), verdicts1(2)), new bytes32[](0)), 2);
+    assertEq(hub.hindrance(fold(1, list1(_batch), verdicts1(2))), 2);
     settle(_step);
     (bytes32 _commitment, ) = hub.queue(a, 0);
     (, , bytes32 _inbox, , uint256 _taken) = hub.machines(a);
@@ -145,7 +145,7 @@ contract PostedVerdictsTest is Test {
   function test_a_rejected_batch_is_folded_as_rejected_and_never_accepted () public {
     bytes32 _batch = post(1, 1, "an aggregate");
     hub.judge(_batch, 2);
-    assertEq(hub.hindrance(fold(1, list1(_batch), verdicts1(1)), new bytes32[](0)), 2);
+    assertEq(hub.hindrance(fold(1, list1(_batch), verdicts1(1))), 2);
     vm.expectRevert(Contrary.selector);
     accept(list1(_batch));
     settle(fold(1, list1(_batch), verdicts1(2)));
@@ -185,13 +185,13 @@ contract PostedVerdictsTest is Test {
     for (uint256 k = 0; k <= _cap; ++k) {
       accept(list1(_batches[k]));
     }
-    assertEq(hub.hindrance(fold(_cap + 1, _batches, _verdicts), new bytes32[](0)), 7, "past the cap");
+    assertEq(hub.hindrance(fold(_cap + 1, _batches, _verdicts)), 7, "past the cap");
     // Two batches' verdicts swapped in the chain do not match.
     bytes32[] memory _swapped = new bytes32[](2);
     (_swapped[0], _swapped[1]) = (_batches[1], _batches[0]);
     uint8[] memory _two = new uint8[](2);
     (_two[0], _two[1]) = (1, 1);
-    assertEq(hub.hindrance(fold(2, _swapped, _two), new bytes32[](0)), 2);
+    assertEq(hub.hindrance(fold(2, _swapped, _two)), 2);
     bytes32[] memory _upTo = new bytes32[](_cap);
     uint8[] memory _upToV = new uint8[](_cap);
     for (uint256 k = 0; k < _cap; ++k) {
@@ -219,7 +219,7 @@ contract PostedVerdictsTest is Test {
     bytes32[] memory _words = new bytes32[](2);
     _words[0] = hub.batchFacts(_first);
     _levels[0] = Level({ words: _words, place: 1 });
-    hub.applyPart(_top, new Move[](0), _part, one(0x01), _levels, new Route[](0), new bytes32[][](0));
+    hub.applyPart(_top, new Move[](0), _part, one(0x01), _levels);
     assertEq(hub.verdicts(_second), 1);
     assertEq(hub.verdicts(_first), 0, "only the part's batch");
   }
@@ -241,7 +241,7 @@ contract PostedVerdictsTest is Test {
       machine: a, before: keccak256(abi.encode("after", uint256(1))), afterwards: keccak256("two"),
       consumed: Posted.inbox(_acc, Posted.verdictStep(0, _second, 1)), queue: 2, batched: false
     });
-    assertEq(hub.hindrance(_fresh, new bytes32[](0)), 2, "a chain restarted at the step does not match");
+    assertEq(hub.hindrance(_fresh), 2, "a chain restarted at the step does not match");
     _fresh.consumed = Posted.inbox(_acc, _vacc);
     settle(_fresh);
     assertEq(hub.vaccs(a), _vacc);
@@ -263,9 +263,9 @@ contract PostedVerdictsTest is Test {
       machine: a, before: keccak256(abi.encode("after", uint256(1))), afterwards: keccak256("staged"),
       consumed: _reached, queue: _q, batched: true
     });
-    assertEq(hub.hindrance(_step, new bytes32[](0)), 2, "past a batch, the accumulator alone names no staged run");
+    assertEq(hub.hindrance(_step), 2, "past a batch, the accumulator alone names no staged run");
     _step.consumed = Posted.inbox(_reached, _vacc);
-    assertEq(hub.hindrance(_step, new bytes32[](0)), 0);
+    assertEq(hub.hindrance(_step), 0);
     settle(_step);
     (, bytes32 _configuration, bytes32 _now, , ) = hub.machines(a);
     assertEq(_configuration, keccak256("staged"));

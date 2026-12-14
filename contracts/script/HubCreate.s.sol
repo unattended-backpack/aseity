@@ -36,8 +36,6 @@ contract HubCreate is
     bytes32 _app = vm.envBytes32("APP");
     bytes32 _genesis = vm.envBytes32("GENESIS");
     string memory _name = vm.envString("NAME");
-    // The fact program whose facts may be routed to the machine, if any.
-    bytes32 _facts = vm.envOr("FACTS", bytes32(0));
     // The program the machine fixes for each kind of posted message, kind 1 first, if any.
     bytes32[] memory _programs = vm.envOr("PROGRAMS", ",", new bytes32[](0));
 
@@ -52,7 +50,7 @@ contract HubCreate is
     } else {
       vm.startBroadcast();
     }
-    MachineVault _vault = new MachineVault(_hub, _kind, _app, _name, _facts, _programs);
+    MachineVault _vault = new MachineVault(_hub, _kind, _app, _name, _programs);
     vm.stopBroadcast();
     require(_vault.genesis(_app) == _genesis, "the vault starts the machine elsewhere than its kind's genesis");
     console.log("machine", _vault.machine());

@@ -53,7 +53,6 @@ fn the_shielded_state_is_rebuilt_from_the_chain_alone() {
                         ledger.take(&domain, aseity::Entry::Whole, &entry.first, &entry.second);
                     }
                     // No leaf consumes a fact entry on a shielded machine since step 6b.
-                    Kind::Fact => panic!("a shielded machine consumes no fact entry"),
                     // A shielded payment is a posted entry since step 6b of `docs/posted-batches.md`: no run stages a
                     // witnessed message for the machine.
                     Kind::Witnessed => panic!("a shielded machine consumes no witnessed message"),

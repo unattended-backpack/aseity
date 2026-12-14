@@ -143,7 +143,6 @@ fn plan(shared: &Shared, record: &Record) -> Result<String, String> {
         return Err("stale: other settlements moved every machine first".to_string());
     }
     let root = settings.data.join("roots").join(&record.name);
-    drop_routed(shared, &root.with_extension("land.json"))?;
     // What the script would have sent is written under this operator's own folder: the contracts' own is shared
     // by every operator and sender that runs from this tree.
     let broadcast = settings.data.join("broadcast");
@@ -267,43 +266,6 @@ fn replan(shared: &Shared, id: &str) -> Result<Arc<String>, String> {
         prepared.frame = frame.clone();
     }
     Ok(frame)
-}
-
-/// Take out of a root's landing the routes whose entries a queue holds already: another settlement routed the same
-/// payment first. Routes are no part of the proof, so the root lands the same without them; routed twice, the copy
-/// would be folded as a payment refused for its spent nullifiers.
-fn drop_routed(shared: &Shared, land: &std::path::Path) -> Result<(), String> {
-    let text = std::fs::read_to_string(land).map_err(|error| format!("{}: {error}", land.display()))?;
-    let mut json: Value = serde_json::from_str(&text).map_err(|error| format!("{}: {error}", land.display()))?;
-    let Some(routes) = json["routes"].as_array().cloned() else { return Ok(()) };
-    let words = |key: &str| -> Vec<Option<Word>> {
-        json[key].as_array().into_iter().flatten().map(|w| w.as_str().and_then(crate::facts::word_of)).collect()
-    };
-    let (programs, facts) = (words("fact_programs"), words("facts"));
-    let state = lock(shared);
-    let kept: Vec<Value> = routes
-        .into_iter()
-        .filter(|route| {
-            let held = (|| {
-                let k = route["fact"].as_u64()? as usize;
-                let word = hub::word_fact(&(*programs.get(k)?)?, &(*facts.get(k)?)?);
-                let first = unhex(route["first"].as_str()?).ok()?;
-                let commitment = aseity::fact_commitment(&aseity::flat(&first), &word);
-                let followed = state.replica.machines.get(route["machine"].as_u64()? as usize)?;
-                Some(followed.queue.iter().any(|q| q.commitment == commitment))
-            })();
-            held != Some(true)
-        })
-        .collect();
-    drop(state);
-    if kept.len() == json["route_count"].as_u64().unwrap_or(0) as usize {
-        return Ok(());
-    }
-    let dropped = json["route_count"].as_u64().unwrap_or(0) as usize - kept.len();
-    say(&format!("{dropped} routes of {} dropped: another settlement routed them first", land.display()));
-    json["route_count"] = json!(kept.len());
-    json["routes"] = Value::Array(kept);
-    std::fs::write(land, serde_json::to_string_pretty(&json).unwrap()).map_err(|error| format!("{}: {error}", land.display()))
 }
 
 /// The watcher has read the chain: a root a page was given is settled once the hub holds its ends or states its
@@ -501,15 +463,6 @@ fn client(shared: &Arc<Shared>, stream: TcpStream) {
                     Some("state") => {
                         out.push(Frame::Text(json!({ "type": "state", "state": crate::state_json(shared) }).to_string()))
                     }
-                    // Post the pooled payments as one batch (`batches::post`): the aggregate is proven here, and
-                    // the transactions that upload it and post the batch come back for the page to send.
-                    Some("post") => match crate::batches::post(
-                        shared,
-                        body["only"].as_array().map(|words| words.iter().filter_map(|w| w.as_str().and_then(crate::facts::word_of)).collect::<Vec<_>>()).as_deref(),
-                    ) {
-                        Ok(frame) => out.push(Frame::Text(frame.to_string())),
-                        Err(message) => out.push(error("post", &message)),
-                    },
                     // A posted entry with its credential's proof: `{entry: {machine, kind, pid, outputs, payload},
                     // proof}`, the streams and the proof in hex (`entries::take`).
                     Some("entry") => {
@@ -547,28 +500,6 @@ fn client(shared: &Arc<Shared>, stream: TcpStream) {
                         Err(message) if message.contains("under way") => wants_root = true,
                         Err(message) => out.push(error("settle", &message)),
                     },
-                    // A shielded payment as a fact: `{machine, first, proof, staged}`, the fact entry's first stream
-                    // and the payment fact program's proof in hex (`pay`).
-                    Some("payment") => {
-                        let stream = |name: &str| body[name].as_str().map(unhex).transpose().ok().flatten();
-                        match (body["machine"].as_u64(), stream("first"), stream("proof")) {
-                            _ if submitted >= MAX_WAITING => out.push(error("payment", "this page has handed over enough")),
-                            (Some(machine), Some(first), Some(proof)) => {
-                                let staged = body["staged"].as_bool().unwrap_or(false);
-                                match crate::pay(shared, machine, &first, proof, staged) {
-                                    Ok((word, commitment)) => {
-                                        submitted += 1;
-                                        out.push(Frame::Text(
-                                            json!({ "type": "payment", "machine": machine, "word": hex(&word), "commitment": hex(&commitment), "staged": staged })
-                                                .to_string(),
-                                        ));
-                                    }
-                                    Err(message) => out.push(error("payment", &message)),
-                                }
-                            }
-                            _ => out.push(error("payment", "a payment is its machine, its entry's first stream and its proof, in hex")),
-                        }
-                    }
                     Some("fact") => {
                         let node = body["node"].as_str().map(unhex).transpose().ok().flatten();
                         match node {

@@ -595,29 +595,15 @@ pub fn canonical_tree(leaves: Vec<Tree>) -> Tree {
     build(leaves, span, fanout)
 }
 
-/// A posted batch's aggregate as a subtree of a settlement (`docs/posted-batches.md`, step 2): the canonical tree over
-/// its facts, whose proof is the aggregate. Its word is the batch's (`Hub.batchWord`), and a root that takes it states
-/// every one of its facts, which is what a fold past the batch's entries needs (`Hub.pending`).
-pub fn posted_tree(aggregate: NodeProof, facts: &[(Word, Word)]) -> Tree {
-    let leaves = facts
-        .iter()
-        .map(|(program, fact)| Tree::Fact(NodeProof::claim_only(Claim::Fact { program: *program, fact: *fact })))
-        .collect();
-    match canonical_tree(leaves) {
-        Tree::List(children, _) => Tree::List(children, Some(aggregate)),
-        _ => unreachable!("a canonical tree is a list"),
-    }
-}
-
-/// A batch's aggregate over `facts`, fact nodes in the batch's order: the canonical tree, its inner lists at the
+/// A batch's aggregate over `messages`, message nodes in the batch's order: the canonical tree, its inner lists at the
 /// plan's inner rate and its top at the posted rate (`hub::caps::LOG_INV_RATE`), whose shape every judge verifies.
-pub fn prove_aggregate(facts: &[NodeProof], plan: &Plan, report: &mut Report) -> NodeProof {
-    let leaves: Vec<Tree> = facts.iter().cloned().map(Tree::Fact).collect();
+pub fn prove_aggregate(messages: &[NodeProof], plan: &Plan, report: &mut Report) -> NodeProof {
+    let leaves: Vec<Tree> = messages.iter().cloned().map(Tree::Fact).collect();
     let Tree::List(children, _) = canonical_tree(leaves) else { unreachable!("a canonical tree is a list") };
     let nodes: Vec<NodeProof> = children.iter().map(|child| child.prove(plan, report)).collect();
     let at = Instant::now();
     let (top, stats) =
-        hub::prove_bundle::<StableProver>(&nodes, hub::caps::LOG_INV_RATE).expect("the batch's facts bundle");
+        hub::prove_bundle::<StableProver>(&nodes, hub::caps::LOG_INV_RATE).expect("the batch's messages bundle");
     report.add("aggregate", stats.cycles, top.proof.len(), at);
     top
 }
@@ -703,37 +689,23 @@ pub fn shielded_span(
 pub const STAGE_BYTES: usize = 96_000;
 
 /// One machine's step in a settlement: its index in the hub, the span the root proves for it, and the run it
-/// consumes: where the run ends, the `Hub.stage` calls that record it (none for a run of queued entries alone, which
-/// the hub walks in the queue), and the words of the facts its staged fact entries need (`Hub.needs`).
+/// consumes: where the run ends, and the `Hub.stage` calls that record it (none for a run of queued entries alone,
+/// which the hub walks in the queue).
 #[derive(Clone, Debug)]
 pub struct Step {
     pub machine: u64,
     pub ends: Ends,
     pub reached: replica::run::Point,
     pub stages: Vec<replica::run::Staging>,
-    pub needs: Vec<Word>,
 }
 
 /// The step a node of one machine proves, over the run of `entries` (each with its commitment) from `from`. A run of
-/// queued entries alone is not staged: the hub walks the queue to it, so a queued entry that is not there yet (a fact
-/// the same settlement routes) can be in it.
+/// queued entries alone is not staged: the hub walks the queue to it.
 pub fn step(machine: u64, node: &NodeProof, from: replica::run::Point, entries: &[(replica::run::Entry, Word)]) -> Step {
-    step_pending(machine, node, from, entries, &[])
+    step_crossing(machine, node, from, entries, &[0; 32], &[]).0
 }
 
-/// [`step`], where `pending` names the queue places a posted batch's entries took and the fact each needs
-/// (`Hub.pending`): a staged run that consumes one needs its fact, in the run's order among its fact entries'.
-pub fn step_pending(
-    machine: u64,
-    node: &NodeProof,
-    from: replica::run::Point,
-    entries: &[(replica::run::Entry, Word)],
-    pending: &[(u64, Word)],
-) -> Step {
-    step_crossing(machine, node, from, entries, pending, &[0; 32], &[]).0
-}
-
-/// [`step_pending`] for a run that crosses posted batches' markers: `vacc` is the verdict chain the hub holds where
+/// [`step`] for a run that crosses posted batches' markers: `vacc` is the verdict chain the hub holds where
 /// the run starts, and `crossed` the batches whose markers the run walks past, in order, each with its verdict. The
 /// node's inbox is `H(acc | vacc)` once a batch is crossed (`Hub.inboxWord`). Returns the step and the verdict chain
 /// after it. A run that crosses a batch is a walk of the queue: it is never staged.
@@ -742,7 +714,6 @@ pub fn step_crossing(
     node: &NodeProof,
     from: replica::run::Point,
     entries: &[(replica::run::Entry, Word)],
-    pending: &[(u64, Word)],
     vacc: &Word,
     crossed: &[(Word, aseity::posted::Verdict)],
 ) -> (Step, Word) {
@@ -759,48 +730,7 @@ pub fn step_crossing(
     };
     let vacc_after = crossed.iter().fold(*vacc, |v, (batch, verdict)| aseity::posted::verdict_step(&v, batch, *verdict));
     assert_eq!(aseity::inbox_word(&reached.accumulator, &vacc_after), ends.inbox, "the run chains to the inbox the node consumes");
-    let mut queue = from.queue;
-    let needs = entries
-        .iter()
-        .filter_map(|(entry, _)| match entry.kind {
-            Kind::Fact => Some(entry.second.as_slice().try_into().expect("a fact entry's second stream is its word")),
-            Kind::Queued => {
-                queue += 1;
-                pending.iter().find(|(index, _)| *index == queue - 1).map(|(_, word)| *word)
-            }
-            _ => None,
-        })
-        .collect();
-    (Step { machine, ends, reached, stages, needs }, vacc_after)
-}
-
-/// A fact a settlement routes to a machine's queue (`Hub.Route`): the machine, the fact's place among the
-/// settlement's facts, and the entry's first stream.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct Route {
-    pub machine: u64,
-    pub fact: usize,
-    pub first: Vec<u8>,
-}
-
-/// [`landing_json_tree`] with the facts `routes` routes to machines' queues. The tree must list its facts before its
-/// steps when it applies in parts: a route lands in the part that states its fact, and a step that folds it must
-/// come in that part or a later one.
-pub fn landing_json_routed(root: &RootProof, steps: &[Step], tree: &Tree, routes: &[Route]) -> String {
-    let base = landing_json_tree(root, steps, tree);
-    let quoted = |word: &Word| format!("\"0x{}\"", hex(word));
-    let routes: Vec<String> = routes
-        .iter()
-        .map(|r| format!("{{\"machine\": {}, \"fact\": {}, \"first\": \"0x{}\"}}", r.machine, r.fact, hex(&r.first)))
-        .collect();
-    let mut extra = format!("\"route_count\": {},\n\"routes\": [{}],\n", routes.len(), routes.join(", "));
-    // Needs are given only when some step has them: none at all is what a settlement of no staged fact entry sends.
-    if steps.iter().any(|step| !step.needs.is_empty()) {
-        let needs: Vec<String> =
-            steps.iter().map(|step| format!("[{}]", step.needs.iter().map(quoted).collect::<Vec<_>>().join(", "))).collect();
-        extra.push_str(&format!("\"needs\": [{}],\n", needs.join(", ")));
-    }
-    base.replacen("{\n", &format!("{{\n{extra}"), 1)
+    (Step { machine, ends, reached, stages }, vacc_after)
 }
 
 fn hex(bytes: &[u8]) -> String {

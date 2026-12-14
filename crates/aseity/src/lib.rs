@@ -59,25 +59,6 @@ pub const WITNESSED: Word = {
     word
 };
 
-/// The tag "pcs/fact" as a cell, then a zero cell: what a fact entry's commitment ends with (`Codec.FACTED`).
-pub const FACTED: Word = {
-    let mut word = [0; 32];
-    let tag = *b"pcs/fact";
-    let mut i = 0;
-    while i < 8 {
-        word[i] = tag[i];
-        i += 1;
-    }
-    word
-};
-
-/// What the inbox commits to of a fact entry, routed to a machine's queue or staged (`Hub.factEntry`): the digest
-/// of its first stream beside the fact's word, then the tag. A leaf takes it as a whole entry whose first digest is
-/// `H(first, word)` and whose second is the tag ([`Entry::Whole`]).
-pub fn fact_commitment(first: &Word, word: &Word) -> Word {
-    h(&h(first, word), &FACTED)
-}
-
 /// The word the hub states a fact by (`Hub.factWord`): Keccak-256 of the program's id, the fact, and the tag
 /// "hub/fact" as a cell.
 pub fn fact_word(program: &Word, fact: &Word) -> Word {
@@ -415,21 +396,16 @@ pub enum Entry {
     /// A private run's public stream, opening the commitment `c` and claiming the escrow's entry `index`, which
     /// holds it: carried with its first stream, and `c` and the index as its second ([`reveal_stream`]).
     Reveal { c: Word, index: u64 },
-    /// A fact entry (`docs/contention.md`), routed to the queue or staged: its first stream, and the word of the fact
-    /// it carries. The guest takes it as a whole entry whose first digest is `H(first, word)` and whose second is
-    /// the tag [`FACTED`]; only a kind that reads facts consumes one.
-    Fact { word: Word },
 }
 
 impl Entry {
-    /// The entry's number in the guest: 0, 1 or 2.
+    /// The entry's number in the guest: 0 to 3.
     pub fn number(&self) -> u64 {
         match self {
             Entry::Queued { .. } => 0,
             Entry::Whole => 1,
             Entry::Witnessed => 2,
             Entry::Reveal { .. } => 3,
-            Entry::Fact { .. } => 1,
         }
     }
 
@@ -441,7 +417,6 @@ impl Entry {
             Entry::Whole => h(first, second),
             Entry::Witnessed => h(first, &WITNESSED),
             Entry::Reveal { c, index } => h(first, &h(&h(c, &REVEALED), &index_word(*index))),
-            Entry::Fact { word } => fact_commitment(first, word),
         }
     }
 }

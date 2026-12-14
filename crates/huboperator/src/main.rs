@@ -83,9 +83,6 @@ struct Settings {
     instructions: usize,
     /// The topics' scope: chain, genesis block and hub.
     scope: String,
-    /// Whether payments are posted in batches (`docs/posted-batches.md`, step 2): a pooled payment then waits for a
-    /// batch to give it its queue place, and is neither projected into a run nor routed by a settlement.
-    posted: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -316,8 +313,6 @@ struct State {
     restored: bool,
     /// Facts handed to this operator or heard from its peers, each proven by a node, for the next settlement.
     facts: Vec<facts::Held>,
-    /// Every posted batch this operator has checked, by id (`batches::watch`).
-    batches: std::collections::HashMap<Word, batches::Checked>,
     /// How many times each message's leaf was proven here, by machine and message: a count past one is a reproof.
     proven: std::collections::HashMap<(u64, String), u64>,
     /// Posted entries handed to this operator, each with its message node, for the next batch it posts.
@@ -418,11 +413,6 @@ fn sync(shared: &Shared, rpc: &Rpc) -> Result<(), String> {
             for word in &stated {
                 let _ = std::fs::remove_file(facts::path(shared, word));
             }
-        }
-        // A posted message can take the queue slot a pooled payment's route was projected into, which drops the
-        // projection: project it again, behind what is queued now, rather than wait for the next root.
-        if !logs.is_empty() && state.facts.iter().any(|f| f.route.is_some()) {
-            project_routes(shared, &mut state);
         }
         // A settlement moved these machines: what their runs carried past it, never posted, goes back to the pool,
         // to be ordered again from where each now stands, as every other operator orders it.
@@ -1031,22 +1021,12 @@ fn close(shared: &Arc<Shared>, provers: &mut [Option<Prover>]) -> bool {
     // the count of the run's leading queued entries, and the held node that ends there.
     let mut runs: Vec<(replica::run::Point, Vec<(replica::run::Entry, Word)>)> = Vec::new();
     let mut cuts: Vec<Option<(usize, usize, u64)>> = Vec::new();
-    // The routes the root makes: each pooled payment, to its machine, unless the queue holds its entry already.
-    let mut routing: Vec<(Word, u64, Vec<u8>)> = Vec::new();
     // The facts the landing states: those of its words still pooled.
     let fact_nodes: Vec<facts::Held>;
     {
         let state = lock(shared);
         let Some(landing) = state.landing.as_ref().filter(|landing| landing.stage == Stage::Leaves) else { return false };
         fact_nodes = state.facts.iter().filter(|f| landing.facts.contains(&f.word())).cloned().collect();
-        for held in &fact_nodes {
-            let Some((machine, first)) = &held.route else { continue };
-            let commitment = aseity::fact_commitment(&aseity::flat(first), &held.word());
-            let followed = state.replica.machines.get(*machine as usize);
-            if followed.is_some_and(|f| f.facts == Some(held.program) && !f.queue.iter().any(|q| q.commitment == commitment)) {
-                routing.push((held.word(), *machine, first.clone()));
-            }
-        }
         for (machine, target) in &landing.steps {
             let followed = &state.replica.machines[*machine as usize];
             if followed.position.is_some_and(|position| position >= *target) {
@@ -1075,16 +1055,17 @@ fn close(shared: &Arc<Shared>, provers: &mut [Option<Prover>]) -> bool {
                     let entries = followed.entries(followed.settled_count, to);
                     // A checkpoint after the run's leading queued entries (option 1 of `docs/contention.md`): the hub
                     // walks the queue to it with nothing staged, and a rival that lands the same prefix leaves the
-                    // rest to apply. A run whose prefix holds a route this root makes must be cut there: that entry
-                    // is not in the queue until the root applies, so no staged run can hold it.
+                    // rest to apply. A run whose prefix crosses a batch's marker must be cut there: a staged run
+                    // crosses no marker (`Hub.LateFact`), and the replica puts every marker ahead of the run's
+                    // first message that was not queued.
                     let lead = entries.iter().take_while(|(entry, _)| entry.kind == replica::run::Kind::Queued).count();
                     let cut = (lead > 0 && lead < entries.len()).then(|| {
                         let end = followed.records[followed.settled_count + lead - 1].end;
                         prover.held[..through].iter().position(|held| held.1 == end).map(|at| (lead, at, end))
                     });
-                    let projected = entries[..lead].iter().any(|(_, c)| followed.projected_routes().iter().any(|t| t.commitment == *c));
-                    if cut == Some(None) && projected {
-                        let error = format!("machine {machine}: a route this root makes is in a run that cannot be cut after it");
+                    let marked = followed.run()[followed.settled_count..followed.settled_count + lead].iter().any(|t| t.batch.is_some());
+                    if cut == Some(None) && marked {
+                        let error = format!("machine {machine}: a run that crosses a batch's marker and stages after it cannot be cut there");
                         drop(state);
                         fail(shared, error);
                         return true;
@@ -1142,12 +1123,6 @@ fn close(shared: &Arc<Shared>, provers: &mut [Option<Prover>]) -> bool {
             };
             prover.held.splice(..=*through, pieces.iter().map(|(span, end, _)| (span.clone(), *end)));
             let mut at = *from;
-            let pending: Vec<(u64, Word)> = lock(shared)
-                .replica
-                .batches
-                .iter()
-                .flat_map(|b| b.entries.iter().filter(|e| e.machine == *machine).map(|e| (e.index, replica::fact_word(&e.program, &e.fact))))
-                .collect();
             // The verdict chain where the run starts, and the batches whose markers each piece's queue walk crosses.
             let (mut vacc, queue): (Word, Vec<replica::Queued>) = {
                 let state = lock(shared);
@@ -1160,7 +1135,7 @@ fn close(shared: &Arc<Shared>, provers: &mut [Option<Prover>]) -> bool {
                 let crossed: Vec<(Word, aseity::posted::Verdict)> = (at.queue..at.queue + queued)
                     .filter_map(|k| queue.get(k as usize)?.batch.as_ref().map(|b| (b.batch, b.verdict)))
                     .collect();
-                let (step, after) = hubsettle::step_crossing(*machine, &span, at, run, &pending, &vacc, &crossed);
+                let (step, after) = hubsettle::step_crossing(*machine, &span, at, run, &vacc, &crossed);
                 vacc = after;
                 consumed.push((*machine, at.queue, step.reached.queue));
                 at = step.reached;
@@ -1172,17 +1147,14 @@ fn close(shared: &Arc<Shared>, provers: &mut [Option<Prover>]) -> bool {
         if let Some(landing) = &mut lock(shared).landing {
             landing.note = format!("the root over {} machines and {} facts", spans.len(), fact_nodes.len());
         }
-        // The facts, then the posted batches' aggregates, then the machines' spans, in the canonical tree: applied
-        // in parts, a part states its facts and makes their routes before a later part's step folds them.
-        let posted = batches::for_landing(shared, &consumed)?;
-        // The batches of posted messages whose markers the runs cross: a batch node each, stating the batch's fact,
+        // The facts, then the batch nodes, then the machines' spans, in the canonical tree: applied in parts, a part
+        // states its facts, and accepts its batches, before a later part's step crosses them. The batches of posted messages whose markers the runs cross: a batch node each, stating the batch's fact,
         // which records the batch as accepted before any step crosses it.
         let crossed = entries::for_landing(shared, &consumed, plan, &mut report)?;
         let leaves: Vec<hubsettle::Tree> = fact_nodes
             .iter()
             .map(|f| hubsettle::Tree::Fact(f.node.clone()))
             .chain(crossed.into_iter().map(hubsettle::Tree::Fact))
-            .chain(posted.into_iter().map(|(node, facts)| hubsettle::posted_tree(node, &facts)))
             .chain(spans.into_iter().map(hubsettle::Tree::Step))
             .collect();
         let tree = hubsettle::canonical_tree(leaves);
@@ -1207,19 +1179,11 @@ fn close(shared: &Arc<Shared>, provers: &mut [Option<Prover>]) -> bool {
         return true;
     }
     let name = format!("root-{}", &hex(&keccak256::hash(&root.public_input()))[2..18]);
-    let stated = tree.facts();
-    let routes: Vec<hubsettle::Route> = routing
-        .iter()
-        .filter_map(|(word, machine, first)| {
-            let fact = stated.iter().position(|(program, fact)| hub::word_fact(program, fact) == *word)?;
-            Some(hubsettle::Route { machine: *machine, fact, first: first.clone() })
-        })
-        .collect();
     let roots = settings.data.join("roots");
     let written = std::fs::create_dir_all(&roots)
         .and_then(|()| std::fs::write(roots.join(format!("{name}.proof")), &root.proof))
         .and_then(|()| {
-            std::fs::write(roots.join(format!("{name}.land.json")), hubsettle::landing_json_routed(&root, &steps, &tree, &routes))
+            std::fs::write(roots.join(format!("{name}.land.json")), hubsettle::landing_json_tree(&root, &steps, &tree))
         });
     if let Err(error) = written {
         fail(shared, format!("the root could not be written: {error}"));
@@ -1439,14 +1403,9 @@ pub(crate) fn state_json(shared: &Shared) -> Value {
         "prover": { "busy": state.busy, "halted": state.progress.iter().any(|p| p.broken.is_some()) },
         "landing": landing,
         "facts": state.facts.iter().map(|f| json!({ "word": hex(&f.word()), "program": hex(&f.program), "fact": hex(&f.fact) })).collect::<Vec<_>>(),
-        "posted": settings.posted,
-        "batches": state.replica.batches.iter().map(|b| json!({
-            "id": hex(&b.id), "entries": b.entries.len(), "length": b.length, "block": b.at.block,
-            "verdict": match state.batches.get(&b.id) {
-                Some(batches::Checked::Valid(_)) => json!("valid"),
-                Some(batches::Checked::Invalid(why)) => json!(format!("refused: {why}")),
-                None => Value::Null,
-            },
+        "batches": state.replica.messages.iter().map(|b| json!({
+            "id": hex(&b.id), "entries": b.count, "length": b.length, "block": b.at.block,
+            "verdict": if state.aggregates.contains_key(&b.fingerprint) { json!("valid") } else { Value::Null },
         })).collect::<Vec<_>>(),
         "leaves_proven": state.proven.values().sum::<u64>(),
         "reproofs": state.proven.values().map(|n| n - 1).sum::<u64>(),
@@ -1469,10 +1428,6 @@ fn ask(shared: &Arc<Shared>) -> Result<Value, String> {
     }
     // What waits in the pool is sealed into the runs now, so the batch takes it in.
     seal(&mut state, shared.gossip.as_ref());
-    // A pooled payment whose entry a machine's queue holds is routed already, by this operator or another: it is
-    // done. Each other is projected into its machine's run as the route the settlement makes, ahead of anything
-    // batched, so that the same root folds it (`docs/contention.md`).
-    project_routes(shared, &mut state);
     // The batch is fixed here: for each machine with messages not settled, the end of its run now.
     let broken = |machine: u64| state.progress.get(machine as usize).is_some_and(|p| p.broken.is_some());
     let steps: Vec<(u64, u64)> = state
@@ -1482,10 +1437,8 @@ fn ask(shared: &Arc<Shared>) -> Result<Value, String> {
         .filter(|followed| followed.unsettled() > 0 && !broken(followed.index))
         .filter_map(|followed| Some((followed.index, followed.tip()?)))
         .collect();
-    // Every fact pooled: facts depend on nothing, so each settlement states all it holds. Posting in batches, a
-    // pooled payment waits for its batch instead: the aggregate states its fact.
-    let pooled: Vec<Word> =
-        state.facts.iter().filter(|f| !(settings.posted && f.route.is_some())).map(facts::Held::word).collect();
+    // Every fact pooled: facts depend on nothing, so each settlement states all it holds.
+    let pooled: Vec<Word> = state.facts.iter().map(facts::Held::word).collect();
     // A root over the same machines, each settled no further than its run's tip: the runs grow between seals,
     // and a root proven over less of them still lands, the rest settling with the next. It must state every fact
     // pooled now.
@@ -1536,29 +1489,6 @@ fn ask(shared: &Arc<Shared>) -> Result<Value, String> {
         facts: pooled.clone(),
     });
     Ok(json!({ "machines": steps.iter().map(|s| s.0).collect::<Vec<_>>(), "messages": messages, "facts": pooled.len() }))
-}
-
-/// Pooled payments, against the machines' queues: one whose entry a queue holds is routed already and leaves the pool;
-/// one not yet projected is projected into its machine's run (`Followed::project_route`).
-fn project_routes(shared: &Shared, state: &mut State) {
-    let mut done = Vec::new();
-    for k in 0..state.facts.len() {
-        let held = &state.facts[k];
-        let Some((machine, first)) = held.route.clone() else { continue };
-        let word = held.word();
-        let commitment = aseity::fact_commitment(&aseity::flat(&first), &word);
-        let Some(followed) = state.replica.machines.get_mut(machine as usize) else { continue };
-        if followed.queue.iter().any(|q| q.commitment == commitment) {
-            done.push(word);
-        } else if !shared.settings.posted && !followed.projected_routes().iter().any(|t| t.commitment == commitment) {
-            followed.project_route(&first, &word);
-            say(&format!("machine {machine}: payment {} projected as routed in the next settlement", hex(&word)));
-        }
-    }
-    state.facts.retain(|f| !done.contains(&f.word()));
-    for word in done {
-        let _ = std::fs::remove_file(facts::path(shared, &word));
-    }
 }
 
 /// Take the pool into the runs: each machine's after the queued messages its run holds, sorted by
@@ -1909,43 +1839,6 @@ pub(crate) fn reveals_alone(shared: &Shared, machine: u64) -> Option<bool> {
     prover_of(followed).map(|kind| kind.reveals_alone())
 }
 
-/// Take a payment a wallet hands over as a fact (`docs/contention.md`): the fact entry's first stream (the
-/// transaction's message and its anchor's slot) and the payment fact program's zero-knowledge proof. The proof is
-/// checked here, and the fact node is proven once: in any history the payment then lands in, only its leaf is proven
-/// again. Pooled with its route, the next settlement states the fact, routes the entry to the machine's queue and
-/// folds it in the same root; `staged`, the entry is carried in the machine's run as a staged fact entry, which
-/// needs the fact (`Hub.needs`). Returns the fact's word and the entry's commitment.
-pub(crate) fn pay(_shared: &Shared, _machine: u64, _first: &[u8], _proof: Vec<u8>, _staged: bool) -> Result<(Word, Word), String> {
-    // A shielded payment is a posted entry since step 6b of `docs/posted-batches.md`; this operator takes batches in
-    // step 6d, and step 6e retires this route.
-    Err("a shielded payment is a posted entry: the payment fact is retired".to_string())
-}
-
-/// Take a staged fact entry into the pool: its first stream and its fact's word. The fact must be pooled here, for the
-/// settlement that carries the entry states it: a staged fact entry needs its fact stated with it, or recorded.
-pub(crate) fn take_fact(shared: &Shared, machine: u64, first: &[u8], word: &Word) -> Result<(String, bool), Refused> {
-    if !facts::holds(shared, word) {
-        return Err(Refused::Not("the fact this entry carries is not pooled here: hand over its proof first".to_string()));
-    }
-    let taken = replica::Taken::fact(first, word);
-    let id = taken.id();
-    let mut state = lock(shared);
-    let followed = state.replica.machines.get(machine as usize).ok_or(Refused::Not("no such machine".to_string()))?;
-    if followed.follow.as_ref().and_then(|f| f.shielded()).is_none() {
-        return Err(Refused::Invalid("a fact entry is for a shielded machine".to_string()));
-    }
-    if followed.holds_unsettled(&taken.commitment) || state.pool.iter().any(|p| p.machine == machine && p.taken.commitment == taken.commitment) {
-        return Ok((id, false));
-    }
-    if state.pool.len() >= MAX_POOL {
-        return Err(Refused::Not("the pool is full".to_string()));
-    }
-    say(&format!("machine {machine}: a staged fact entry joined the pool"));
-    let from = followed.settled_count;
-    state.pool.push(Pending { machine, taken, came: now(), from });
-    Ok((id, true))
-}
-
 /// Take a message a page handed over, and pass it to the operator's peers if it is new here. Returns its id.
 pub(crate) fn submit(shared: &Shared, machine: u64, first: &[u8], second: &[u8], witnessed: bool, reveal: Option<(Word, u64)>) -> Result<String, String> {
     if let Some((c, index)) = reveal {
@@ -2012,7 +1905,6 @@ fn keep_pool(shared: &Shared) {
                 "witnessed": taken.source == replica::Source::Witnessed, "came": came, "from": from,
                 "proven_from": taken.from.map(|w| replica::hex(&w)),
                 "reveal": taken.source == replica::Source::Reveal,
-                "fact": taken.source == replica::Source::Fact,
             })
         };
         let mut messages: Vec<Value> = state.pool.iter().map(|p| entry(p.machine, &p.taken, Some(p.came), p.from)).collect();
@@ -2052,18 +1944,6 @@ fn restore_pool(shared: &Shared) {
         let origin = (message["came"].as_u64().unwrap_or_else(now), message["from"].as_u64().unwrap_or(0) as usize);
         let proven = message["proven_from"].as_str().and_then(|t| replica::unhex_word(t).ok());
         let reveal = message["reveal"].as_bool().unwrap_or(false).then(|| aseity::reveal_of(&second)).flatten();
-        if message["fact"].as_bool().unwrap_or(false) {
-            match Word::try_from(second.as_slice()).ok().map(|word| take_fact(shared, machine, &first, &word)) {
-                Some(Ok((id, true))) => {
-                    back += 1;
-                    if message["came"].is_null() {
-                        carry_back(shared, machine, &id);
-                    }
-                }
-                _ => dropped += 1,
-            }
-            continue;
-        }
         match take_entry(shared, machine, &first, &second, witnessed, Some(origin), proven, reveal) {
             Ok((id, true)) => {
                 back += 1;
@@ -2298,26 +2178,6 @@ fn handle(shared: &Arc<Shared>, mut request: tiny_http::Request) {
             };
             respond(request, status, JSON, answer.to_string().into_bytes())
         }
-        // `{machine, first, proof, staged?}`, in hex: a shielded payment handed over as a fact (`pay`), as a page's
-        // `payment` frame hands one over the WebSocket.
-        (_, true, "/api/payment") => {
-            let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
-            let stream = |name: &str| body[name].as_str().and_then(|text| unhex(text).ok());
-            let (status, answer) = match (body["machine"].as_u64(), stream("first"), stream("proof")) {
-                (Some(machine), Some(first), Some(proof)) => {
-                    let staged = body["staged"].as_bool().unwrap_or(false);
-                    match pay(shared, machine, &first, proof, staged) {
-                        Ok((word, commitment)) => (
-                            200,
-                            json!({ "machine": machine, "word": hex(&word), "id": hex(&commitment), "staged": staged }),
-                        ),
-                        Err(error) => (400, json!({ "error": error })),
-                    }
-                }
-                _ => (400, json!({ "error": "a payment is its machine, its entry's first stream and its proof, in hex" })),
-            };
-            respond(request, status, JSON, answer.to_string().into_bytes())
-        }
         (_, true, "/api/rpc") => {
             let (status, body) = match relay(shared, &text) {
                 Ok(value) => (200, value.to_string()),
@@ -2420,7 +2280,6 @@ fn settings() -> Result<(Settings, replica::Settings), String> {
         plan,
         program_root: program.root,
         instructions: hub::unified_guest().code_len(),
-        posted: number("--posted", 0)? != 0,
         scope: String::new(),
     };
     let mut settings = settings;
@@ -2502,7 +2361,6 @@ fn main() {
         pool: Vec::new(),
         restored: false,
         facts: Vec::new(),
-        batches: Default::default(),
         proven: Default::default(),
         entries: Vec::new(),
         aggregates: Default::default(),
@@ -2534,10 +2392,6 @@ fn main() {
     {
         let shared = shared.clone();
         std::thread::spawn(move || sealer(shared));
-    }
-    {
-        let shared = shared.clone();
-        std::thread::spawn(move || batches::watch(shared));
     }
     {
         let shared = shared.clone();

@@ -530,6 +530,21 @@ counts epochs of `2^k` seconds.
     settlement interface (routes go), and the plan regenerates fixtures in step 9, so the session is ported to
     batches once, after 6e; until then the two fixture tests stay ignored and the old fixtures still replay in
     forge.
+29. **6e retires routes, not staging.** The plan's settlement section removes `Hub.stage`, staged runs, rule F,
+    `LateFact`, skip reasons 2 to 5, the deadline and checkpoint cuts. The private lane (witnessed private
+    messages, reveals) is still staged until step 8 moves it to batch entries, so 6e takes out routes and what
+    served them only (`route`, `accepts`, FACT entries, `needs`, `pending`, reasons 4 and 5, step 2's `postBatch`
+    and `Batch`), and leaves staging, reasons 2 and 3, the deadline, checkpoint cuts and `LateFact` for step 8.
+    `LateFact` now guards markers alone: a staged run crosses no marker.
+30. **A marker goes ahead of the unsettled tail's first message that was not queued,** in the replica's run, as a
+    routed fact did; the operator then settles the walk past it and the staged rest as two steps (its checkpoint
+    cut), and fails the landing plainly when no held node ends at the cut.
+31. **Skip reason 3 meets markers too.** A marker is queued at time zero, so a batched step that stops in front
+    of an unconsumed marker is skipped for the deadline at once. With item 30 the operator never makes such a
+    step; a sender that did would be skipped, not harmed.
+32. **`test-gossip` is dark since 6c.** `gossip_check.cjs` gossips witnessed coins transfers, which 6c retired;
+    its phases are rewritten around Brainfuck messages and posted entries in step 9 (scripts). 6e's change to the
+    gossip code is the removal of the fact flag.
 
 ### Step 6d, part 1: Brainfuck on posted batches (done)
 

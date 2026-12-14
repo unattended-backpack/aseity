@@ -36,8 +36,8 @@ contract PostedMessagesTest is Test {
     uploads = hub.uploads();
     bytes32[] memory _programs = new bytes32[](2);
     (_programs[0], _programs[1]) = (SPEND, REVEAL);
-    a = hub.createWithPrograms(KIND, 0, "a", 0, _programs);
-    b = hub.createWithPrograms(KIND, 0, "b", 0, _programs);
+    a = hub.createWithPrograms(KIND, 0, "a", _programs);
+    b = hub.createWithPrograms(KIND, 0, "b", _programs);
   }
 
   struct E {

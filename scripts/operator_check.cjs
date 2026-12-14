@@ -60,7 +60,7 @@ const text = (s) => new TextEncoder().encode(s);
     }
     // Each Marker log with its batch's entries for the machine (`batchEntries`): the appendEntry calls of the upload
     // the Messages log of the same transaction names, found by the uploads contract's Entry logs.
-    const [marker, messages] = JSON.parse(replica.topics()).slice(10, 12).map((t) => t.toLowerCase());
+    const [marker, messages] = JSON.parse(replica.topics()).slice(7, 9).map((t) => t.toLowerCase());
     const uploadOf = new Map(logs.filter((l) => (l.topics[0] || "").toLowerCase() === messages).map((l) => [l.transactionHash, "0x" + l.data.slice(2, 66)]));
     for (const log of logs) {
       if ((log.topics[0] || "").toLowerCase() !== marker) continue;

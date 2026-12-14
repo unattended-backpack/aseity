@@ -57,7 +57,7 @@ interface MachinePrograms {
   length. Its fingerprint is `H(UPLOAD | chain | length | 0)`.
 
   Closing fixes the bytes. What they mean is the hub's to judge
-  (`Hub.postBatch`), never this contract's.
+  (`Hub.postMessages`), never this contract's.
 
   @custom:date December 14th, 2026.
 */

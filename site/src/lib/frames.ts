@@ -113,9 +113,9 @@ export function readRoot(frame: Record<string, unknown>): Root {
  * transaction settles by the first; a wider one lands by the second and applies in parts by the third; the fourth stages
  * each run it consumes.
  */
-const SETTLE_TREE = '0x7f072c4c';
+const SETTLE_TREE = '0x1f6e1f9c';
 const LAND = '0x011ee053';
-const APPLY_PART = '0xafff8007';
+const APPLY_PART = '0xaae00f08';
 const STAGE = '0x85fd63cd';
 
 /**

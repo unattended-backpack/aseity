@@ -17,52 +17,12 @@ pub const MAX_FACTS: usize = 256;
 /// A fact node's bytes, at most: a node's proof is about 300 KB.
 pub const MAX_FACT_BYTES: usize = 2 * 1024 * 1024;
 
-/// A fact held for the next settlement: what it states, the node that proves it, and for a payment the machine its
-/// settlement routes it to and the fact entry's first stream (`Hub.route`, `docs/contention.md`).
+/// A fact held for the next settlement: what it states, and the node that proves it.
 #[derive(Clone)]
 pub struct Held {
     pub program: Word,
     pub fact: Word,
     pub node: NodeProof,
-    pub route: Option<(u64, Vec<u8>)>,
-}
-
-/// What a fact's bytes start with when they carry a route: these ten bytes, the machine in eight, the first stream's
-/// length in four, the first stream, then the node's bytes.
-const ROUTE: &[u8; 10] = b"pcs/route\0";
-
-/// A fact node's bytes `node` with the route to `machine` of the fact entry whose first stream is `first`: what the
-/// pool keeps and a peer is sent.
-#[allow(dead_code, reason = "the payment fact's route, which step 6e retires")]
-pub fn routed_bytes(machine: u64, first: &[u8], node: &[u8]) -> Vec<u8> {
-    let mut out = ROUTE.to_vec();
-    out.extend_from_slice(&machine.to_be_bytes());
-    out.extend_from_slice(&(first.len() as u32).to_be_bytes());
-    out.extend_from_slice(first);
-    out.extend_from_slice(node);
-    out
-}
-
-/// A fact's bytes read as their route, if they carry one, and the node's bytes.
-fn split_route(bytes: &[u8]) -> Option<(Option<(u64, Vec<u8>)>, &[u8])> {
-    let Some(rest) = bytes.strip_prefix(ROUTE.as_slice()) else { return Some((None, bytes)) };
-    let machine = u64::from_be_bytes(rest.get(..8)?.try_into().ok()?);
-    let length = u32::from_be_bytes(rest.get(8..12)?.try_into().ok()?) as usize;
-    let first = rest.get(12..12usize.checked_add(length)?)?;
-    Some((Some((machine, first.to_vec())), &rest[12 + length..]))
-}
-
-/// Whether `route` routes the fact `fact` of `program`: the machine takes that program's facts (`Accepts`), and the
-/// entry's first stream is of a payment whose fact on that machine is `fact`.
-fn routes(shared: &Shared, program: &Word, fact: &Word, (machine, first): &(u64, Vec<u8>)) -> Result<(), String> {
-    let state = lock(shared);
-    let followed = state.replica.machines.get(*machine as usize).ok_or("the route names no machine")?;
-    if followed.facts != Some(*program) {
-        return Err("the machine the route names takes no facts of this program".to_string());
-    }
-    // The one routed fact was a shielded payment's, a posted entry since step 6b of `docs/posted-batches.md`.
-    let _ = (fact, first);
-    Err("no machine takes routed facts: the payment fact is retired".to_string())
 }
 
 impl Held {
@@ -103,29 +63,14 @@ pub fn take(shared: &Shared, bytes: &[u8]) -> Result<(Word, bool), Refused> {
     if bytes.len() > MAX_FACT_BYTES {
         return Err(Refused::Invalid("a fact node is at most 2 MiB".to_string()));
     }
-    let (route, node) = split_route(bytes).ok_or_else(|| Refused::Invalid("a route that does not read".to_string()))?;
-    let node = crate::ws::node_of(node).ok_or_else(|| Refused::Invalid("these bytes are no node".to_string()))?;
+    let node = crate::ws::node_of(bytes).ok_or_else(|| Refused::Invalid("these bytes are no node".to_string()))?;
     let Claim::Fact { program, fact } = node.claim else {
         return Err(Refused::Invalid("the node claims no fact".to_string()));
     };
-    if let Some(route) = &route {
-        routes(shared, &program, &fact, route).map_err(Refused::Invalid)?;
-    }
-    let held = Held { program, fact, node, route };
+    let held = Held { program, fact, node };
     let word = held.word();
-    {
-        // A fact pooled with no route takes the route a later copy brings.
-        let mut state = lock(shared);
-        if let Some(pooled) = state.facts.iter_mut().find(|f| f.word() == word) {
-            let routed = pooled.route.is_none() && held.route.is_some();
-            if routed {
-                pooled.route = held.route.clone();
-                crate::project_routes(shared, &mut state);
-                drop(state);
-                let _ = std::fs::write(path(shared, &word), bytes);
-            }
-            return Ok((word, routed));
-        }
+    if lock(shared).facts.iter().any(|f| f.word() == word) {
+        return Ok((word, false));
     }
     // A node's own verification: the join's bytecode, and the claim it defers. A second or so, outside the lock.
     if !held.node.verify() {
@@ -139,13 +84,7 @@ pub fn take(shared: &Shared, bytes: &[u8]) -> Result<(Word, bool), Refused> {
         if state.facts.len() >= MAX_FACTS {
             return Err(Refused::Not(format!("this operator holds {MAX_FACTS} facts already")));
         }
-        let routed = held.route.is_some();
         state.facts.push(held);
-        // A payment is in its machine's run from now on, as the route the next settlement makes: a wallet sees it
-        // there at once, and may spend what it pays once it lands.
-        if routed {
-            crate::project_routes(shared, &mut state);
-        }
     }
     let _ = std::fs::create_dir_all(folder(shared));
     let _ = std::fs::write(path(shared, &word), bytes);

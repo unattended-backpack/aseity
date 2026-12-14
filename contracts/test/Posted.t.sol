@@ -1,16 +1,12 @@
 // SPDX-License-Identifier: LicenseRef-(SEPPUKU WITH VPL) WITH AGPL-3.0-only
 pragma solidity ^0.8.31;
 
-import {
-  Hub, Entry, Fact, Route, Step as Move, PostedEntry, NotAccepted,
-  UnknownMachine, UnknownUpload, BatchSize, NothingSettled
-} from "../src/hub/Hub.sol";
+import { Hub } from "../src/hub/Hub.sol";
 import {
   Uploads, UploadClosed, EmptyUpload, UploadTooLong
 } from "../src/hub/Uploads.sol";
-import { Codec } from "../src/machine/Codec.sol";
 import { Verifier, Program } from "../src/verifier/Verifier.sol";
-import { Test, Vm } from "forge-std/Test.sol";
+import { Test } from "forge-std/Test.sol";
 
 /// Finds every verification finished: the hub's own rules, with no proof.
 contract Believer {
@@ -25,21 +21,14 @@ contract Believer {
 }
 
 /**
-  Step 2 of `docs/posted-batches.md`, with every root believed: an aggregate
-  uploaded in parts under a fingerprint no cut changes, a batch posted over it
-  whose entries take their queue places at once, and a step that folds them only
-  in a call that states their facts, as a landing does by taking the posted
-  aggregate as a child of its root.
+  The uploads a batch of posted messages rides on, with every root believed: an
+  aggregate uploaded in parts under a fingerprint no cut changes, and the batch
+  word the hub computes over the message words.
 */
 contract PostedTest is Test {
 
   Hub hub;
   Uploads uploads;
-  bytes32 constant KIND = keccak256("kind");
-  bytes32 constant GENESIS = keccak256("genesis");
-  bytes32 constant PROGRAM = keccak256("the shielded fact program");
-  uint256 takes;
-  uint256 plain;
   address constant POSTER = address(0xb0b);
 
   function setUp () public {
@@ -48,8 +37,6 @@ contract PostedTest is Test {
       Program({ iv: 0, logBytecode: 0, root: 0, logInvRate: 0 })
     );
     uploads = hub.uploads();
-    takes = hub.create(KIND, GENESIS, "takes facts", PROGRAM);
-    plain = hub.create(KIND, GENESIS, "plain", bytes32(0));
   }
 
   function bytesOf (uint256 _n, uint8 _seed) internal pure returns (bytes memory _b) {
@@ -132,73 +119,6 @@ contract PostedTest is Test {
     assertEq(_theirs, bytes32(0));
   }
 
-  function entries (uint256 _n, uint256 _machine) internal pure returns (PostedEntry[] memory _e) {
-    _e = new PostedEntry[](_n);
-    for (uint256 k = 0; k < _n; ++k) {
-      _e[k] = PostedEntry({
-        machine: _machine, program: PROGRAM, fact: keccak256(abi.encode("fact", k)),
-        first: abi.encodePacked("payment ", k)
-      });
-    }
-  }
-
-  function post (uint256 _nonce, PostedEntry[] memory _e) internal returns (bytes32) {
-    upload(POSTER, _nonce, bytesOf(5000, uint8(_nonce)), new uint256[](0));
-    vm.prank(POSTER);
-    return hub.postBatch(_nonce, _e);
-  }
-
-  function messages (uint256 _machine) internal view returns (uint256 _m) {
-    (, , , _m, ) = hub.machines(_machine);
-  }
-
-  function config (uint256 _machine) internal view returns (bytes32 _c) {
-    (, _c, , , ) = hub.machines(_machine);
-  }
-
-  function test_a_batch_takes_its_queue_places_at_once () public {
-    PostedEntry[] memory _e = entries(3, takes);
-    vm.recordLogs();
-    bytes32 _batch = post(1, _e);
-    assertEq(messages(takes), 3);
-    bytes32[] memory _words = new bytes32[](3);
-    for (uint256 k = 0; k < 3; ++k) {
-      _words[k] = hub.factWord(PROGRAM, _e[k].fact);
-      (bytes32 _commitment, uint64 _time) = hub.queue(takes, k);
-      assertEq(_commitment, hub.factEntry(_e[k].first, _words[k]));
-      assertEq(_time, 0);
-      assertEq(hub.pending(takes, k), _words[k]);
-    }
-    assertEq(hub.routed(takes), 3);
-    assertEq(hub.batchWord(_words), hub.list(_words));
-    assertEq(hub.batchOf(uploads.id(POSTER, 1)), _batch);
-    Vm.Log[] memory _logs = vm.getRecordedLogs();
-    Vm.Log memory _last = _logs[_logs.length - 1];
-    assertEq(_last.topics[0], Hub.Batch.selector);
-    assertEq(_last.topics[1], _batch);
-    // One batch per upload; an upload not closed holds none.
-    vm.prank(POSTER);
-    vm.expectRevert(UnknownUpload.selector);
-    hub.postBatch(1, _e);
-    vm.prank(POSTER);
-    vm.expectRevert(UnknownUpload.selector);
-    hub.postBatch(9, _e);
-  }
-
-  function test_a_batch_is_only_for_machines_that_take_its_facts () public {
-    upload(POSTER, 1, bytesOf(10, 1), new uint256[](0));
-    vm.startPrank(POSTER);
-    vm.expectRevert(NotAccepted.selector);
-    hub.postBatch(1, entries(1, plain));
-    vm.expectRevert(UnknownMachine.selector);
-    hub.postBatch(1, entries(1, 7));
-    vm.expectRevert(BatchSize.selector);
-    hub.postBatch(1, entries(0, takes));
-    vm.expectRevert(BatchSize.selector);
-    hub.postBatch(1, entries(257, takes));
-    vm.stopPrank();
-  }
-
   function test_the_batch_word_is_the_canonical_list_tree () public view {
     bytes32[] memory _words = new bytes32[](17);
     for (uint256 k = 0; k < 17; ++k) {
@@ -213,77 +133,5 @@ contract PostedTest is Test {
     bytes32[] memory _top = new bytes32[](2);
     (_top[0], _top[1]) = (hub.list(_first), hub.list(_second));
     assertEq(hub.batchWord(_words), hub.list(_top));
-  }
-
-  function fold (uint256 _n) internal view returns (Move memory) {
-    bytes32 _at = 0;
-    for (uint256 k = 0; k < _n; ++k) {
-      (bytes32 _c, ) = hub.queue(takes, k);
-      _at = Codec.hash(_at, _c);
-    }
-    return Move({
-      machine: takes, before: GENESIS, afterwards: keccak256("after"),
-      consumed: _at, queue: _n, batched: false
-    });
-  }
-
-  function facts (PostedEntry[] memory _e) internal pure returns (Fact[] memory _f) {
-    _f = new Fact[](_e.length);
-    for (uint256 k = 0; k < _e.length; ++k) {
-      _f[k] = Fact({ program: _e[k].program, fact: _e[k].fact });
-    }
-  }
-
-  /// A root over the posted aggregate and one step: the batch's facts in a list, then the step, in a list of two.
-  function rootShape (uint256 _facts) internal pure returns (bytes memory _s) {
-    _s = new bytes(_facts + 3);
-    for (uint256 k = 0; k < _facts; ++k) {
-      _s[k] = bytes1(uint8(1));
-    }
-    _s[_facts] = bytes1(uint8(2 + _facts - 1));
-    _s[_facts + 1] = bytes1(uint8(0));
-    _s[_facts + 2] = bytes1(uint8(3));
-  }
-
-  function test_a_fold_of_posted_entries_needs_their_facts_stated () public {
-    PostedEntry[] memory _e = entries(3, takes);
-    post(1, _e);
-    Move[] memory _steps = new Move[](1);
-    _steps[0] = fold(3);
-    // Alone, the fold is skipped: its facts are not stated, so nothing settles.
-    bytes memory _alone = new bytes(1);
-    vm.expectRevert(NothingSettled.selector);
-    hub.settleTree(_steps, new Fact[](0), _alone, new uint256[](0), 0, new Route[](0), new bytes32[][](0));
-    assertEq(hub.hindrance(_steps[0], new bytes32[](0)), 5);
-    // With the posted aggregate as a child of the root, its facts are stated first and the fold applies.
-    hub.settleTree(_steps, facts(_e), rootShape(3), new uint256[](0), 0, new Route[](0), new bytes32[][](0));
-    assertEq(config(takes), keccak256("after"));
-  }
-
-  function test_a_fold_short_of_the_batch_needs_only_its_own_facts () public {
-    PostedEntry[] memory _e = entries(3, takes);
-    post(1, _e);
-    // Two of the facts stated by earlier settlements, each a set of its own, and recorded.
-    bytes memory _one = new bytes(1);
-    _one[0] = bytes1(uint8(1));
-    for (uint256 k = 0; k < 2; ++k) {
-      Fact[] memory _f = new Fact[](1);
-      _f[0] = Fact({ program: _e[k].program, fact: _e[k].fact });
-      hub.settleTree(new Move[](0), _f, _one, new uint256[](0), 0, new Route[](0), new bytes32[][](0));
-      hub.record(_e[k].program, _e[k].fact, hub.factWord(PROGRAM, _e[k].fact), 0, new bytes32[](0));
-    }
-    assertEq(hub.hindrance(fold(2), new bytes32[](0)), 0);
-    assertEq(hub.hindrance(fold(3), new bytes32[](0)), 5);
-  }
-
-  function test_a_staged_run_over_a_posted_entry_needs_its_fact () public {
-    PostedEntry[] memory _e = entries(1, takes);
-    post(1, _e);
-    Entry[] memory _run = new Entry[](2);
-    _run[0] = Entry({ kind: hub.QUEUED(), first: "", second: "" });
-    _run[1] = Entry({ kind: hub.WHOLE(), first: "a", second: "b" });
-    (bytes32 _reached, uint256 _q, bool _batched) = hub.stage(takes, 0, 0, 0, 0, false, _run);
-    bytes32 _key = hub.runKey(takes, 0, 0, _reached, _q, _batched);
-    assertEq(hub.needs(_key), Codec.hash(bytes32(0), hub.factWord(PROGRAM, _e[0].fact)));
   }
 }
