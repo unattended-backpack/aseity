@@ -304,8 +304,21 @@ library Hd {
   */
   uint256 internal constant OPENING = 24;
 
+  /**
+    1 for a session that opens the program's commitment alone, in a transcript
+    of its own (`Init.opening`, session 2 of a posted batch): the bus's claim
+    and the deferred one travel in the opening, values and all.
+  */
+  uint256 internal constant FRESH = 25;
+
+  /// In such a session, the value the opening sent for the bus's claim.
+  uint256 internal constant SENT_BUS = 26;
+
+  /// In such a session, the value the opening sent for the deferred claim.
+  uint256 internal constant SENT_DEFER = 27;
+
   /// The length of `State.head`.
-  uint256 internal constant WORDS = 25;
+  uint256 internal constant WORDS = 28;
 }
 
 /**

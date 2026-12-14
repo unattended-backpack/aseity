@@ -79,6 +79,57 @@ library Init {
     s.defer = _claim;
     return abi.encode(s);
   }
+
+  /**
+    The state session 2 of a posted batch starts from (`docs/posted-batches.md`,
+    "Verdicts"): an opening of the commitment to the program's stacked bytecode
+    at two points, in a transcript of its own seeded with the program's IV and
+    the node's public input. `bus` is the point the node's own bus leaves its
+    claim at (session 1's `zeta`, low coordinates first, then its slot point);
+    `claim` is the deferred claim, its point then its value. The opening sends
+    both claims' values; the session holds the points to these.
+
+    @param _iv The program's Fiat-Shamir IV.
+    @param _logBytecode The program's log size in instructions.
+    @param _root The root of the commitment to the program's stacked bytecode.
+    @param _logInvRate The commitment's log inverse rate.
+    @param _publicInput The node's public input.
+    @param _bus The bus's point: `logBytecode` coordinates, then the slot's.
+    @param _claim The deferred claim: its point, then its value.
+
+    @return _ The encoded `State`, at `Ph.PROGRAM`.
+  */
+  function opening (
+    bytes32 _iv,
+    uint256 _logBytecode,
+    bytes32 _root,
+    uint256 _logInvRate,
+    bytes32 _publicInput,
+    uint256[] memory _bus,
+    uint256[] memory _claim
+  ) internal pure returns (bytes memory) {
+    State memory s;
+    s.phase = Ph.PROGRAM;
+    s.sponge = new uint256[](T.SPONGE_WORDS);
+    s.head = new uint256[](Hd.WORDS);
+    s.head[Hd.IV] = uint256(_iv);
+    s.head[Hd.PUBLIC_INPUT] = uint256(_publicInput);
+    s.head[Hd.LOG_BYTECODE] = _logBytecode;
+    s.head[Hd.PROGRAM_ROOT] = uint256(_root);
+    s.head[Hd.PROGRAM_RATE] = _logInvRate;
+    s.head[Hd.FRESH] = 1;
+    s.zeta = new uint256[](_logBytecode);
+    s.bslot = new uint256[](_bus.length - _logBytecode);
+    for (uint256 k = 0; k < _bus.length; ++k) {
+      if (k < _logBytecode) {
+        s.zeta[k] = _bus[k];
+      } else {
+        s.bslot[k - _logBytecode] = _bus[k];
+      }
+    }
+    s.defer = _claim;
+    return abi.encode(s);
+  }
 }
 
 /**

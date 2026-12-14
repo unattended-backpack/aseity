@@ -344,7 +344,9 @@ contract StageEnd is
       if (_s.defer.length != _vars + 1) {
         revert ProgramClaim();
       }
-      {
+      if (_s.head[Hd.FRESH] == 1) {
+        fresh(_s, _t, _vars);
+      } else {
         uint256[] memory _sent = T.scalars(_t, _vars + 1);
         for (uint256 k = 0; k <= _vars; ++k) {
           if (_sent[k] != _s.defer[k]) {
@@ -358,6 +360,46 @@ contract StageEnd is
       T.grind(_t, Tables.OOD_GRINDING_BITS);
       _s.oodz = T.samples(_t, _vars);
       _s.phase = Ph.PROGRAM_BATCH;
+    }
+  }
+
+  /**
+    Session 2's claims (`Init.opening`): the transcript is the opening's own,
+    seeded as a verification's is with the program's IV and the node's public
+    input. The bus's claim travels first, then the deferred one, each its point
+    then its value; the points must be the session's. The values sent take the
+    place of the bus's derived value and the deferred claim's, so the batch and
+    the opening run as a root's do; the session's opener compares them, at
+    the end, with the ones the node claimed.
+
+    @param _s The state, advanced in place.
+    @param _t The transcript, over the chunk's slices.
+    @param _vars The program stack's variables.
+  */
+  function fresh (
+    State memory _s,
+    T.Tr memory _t,
+    uint256 _vars
+  ) private pure {
+    unchecked {
+      T.init(_t, bytes32(_s.head[Hd.IV]), bytes32(_s.head[Hd.PUBLIC_INPUT]));
+      uint256 _lb = _s.head[Hd.LOG_BYTECODE];
+      uint256[] memory _bus = T.scalars(_t, _vars + 1);
+      for (uint256 k = 0; k < _vars; ++k) {
+        if (_bus[k] != (k < _lb ? _s.zeta[k] : _s.bslot[k - _lb])) {
+          revert ProgramClaim();
+        }
+      }
+      uint256[] memory _deferred = T.scalars(_t, _vars + 1);
+      for (uint256 k = 0; k < _vars; ++k) {
+        if (_deferred[k] != _s.defer[k]) {
+          revert ProgramClaim();
+        }
+      }
+      _s.head[Hd.SENT_BUS] = _bus[_vars];
+      _s.head[Hd.BYTECODE_VALUE] = _bus[_vars];
+      _s.head[Hd.SENT_DEFER] = _deferred[_vars];
+      _s.defer[_vars] = _deferred[_vars];
     }
   }
 

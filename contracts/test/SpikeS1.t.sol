@@ -866,4 +866,38 @@ contract SpikeS1Test is
       );
     }
   }
+
+  /**
+    Session 2 on each real aggregate: session 1's state at `Ph.PROGRAM` holds
+    the bus's point and value the native opening was made at; the opening,
+    walked from `Init.opening` to DONE, sends the bus's value and the header's,
+    and the cursors meet. Every unit is under the cap.
+  */
+  function test_s7_session_two () public view {
+    uint256[3] memory sizes = [uint256(1), 16, 17];
+    for (uint256 i = 0; i < 3; ++i) {
+      (Fx memory f, bytes memory proof) = loadAggregate(sizes[i]);
+      (bytes memory st1, , , ) = this.walk(proof, initial(f), Ph.PROGRAM);
+      State memory s1 = abi.decode(st1, (State));
+      string memory json = vm.readFile(string.concat("../artifacts/posted/aggregates/opening-", vm.toString(sizes[i]), ".json"));
+      uint256[] memory bus = vm.parseJsonUintArray(json, ".bus_point");
+      uint256 busValue = vm.parseJsonUint(json, ".bus_value");
+      uint256 lb = s1.head[Hd.LOG_BYTECODE];
+      for (uint256 k = 0; k < bus.length; ++k) {
+        assertEq(k < lb ? s1.zeta[k] : s1.bslot[k - lb], bus[k], "session 1 leaves the bus's point");
+      }
+      assertEq(s1.head[Hd.BYTECODE_VALUE], busValue, "and its value");
+      bytes memory opening = vm.readFileBinary(string.concat("../artifacts/posted/aggregates/opening-", vm.toString(sizes[i]), ".proof"));
+      bytes memory st2 = Init.opening(f.iv, f.logBytecode, f.root, f.programRate, f.publicInput, bus, f.claim);
+      (bytes memory end, uint256 fpos, uint256 bpos, Profile memory p) = this.walk(opening, st2, Ph.DONE);
+      show(string.concat("session 2 of the aggregate of ", vm.toString(sizes[i])), p, opening.length);
+      assertEq(fpos, bpos, "the opening's cursors meet");
+      State memory s2 = abi.decode(end, (State));
+      assertEq(s2.head[Hd.SENT_BUS], busValue, "the opening sends the bus's value");
+      assertEq(s2.head[Hd.SENT_DEFER], f.claim[f.claim.length - 1], "and the header's");
+      for (uint256 ph = 0; ph < 29; ++ph) {
+        assertLt(p.gas[ph], TX_GAS_CAP, "every unit of session 2 is under the cap");
+      }
+    }
+  }
 }
