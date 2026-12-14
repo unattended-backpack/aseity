@@ -256,9 +256,12 @@ class Operator {
     const stepC3 = spanOf(rootC3, bf);
     const rest = await rootA3;
     const stepA3 = spanOf(rest, bf);
-    check(stepA3 && stepA3.before === stepC3.after,
-      `a settlement that lands while A is proving leaves A's run and landing in place: A's root starts where C's ended`);
+    // A Brainfuck leaf proves in a second or two, so A's root may start where C's ended (C landed before A proved)
+    // or where C's started (A proved first): either way A's landing takes in what C's did not.
+    check(stepA3 && (stepA3.before === stepC3.after || stepA3.before === stepC3.before),
+      `a settlement that lands while A is proving leaves A's run and landing in place: A's root starts ${stepA3?.before === stepC3.after ? "where C's ended" : "where C's started"}`);
     for (const tx of rest.transactions) await sendTx(tx);
+    check((await held(bf)) === stepA3.after, "A's landing takes in the rest: the hub holds what A's root proved");
     await settledAll("the settlement after the second race");
     check(true, "every operator follows it, its pool empty, no alarm");
 

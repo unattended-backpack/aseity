@@ -21,8 +21,10 @@ questions are under item 38.
 - The L1 judge (`Judge.sol`) decides a batch no landing accepts: session 1 over the uploaded bytes, session 2 over
   an opening of the program commitment. A junk batch was rejected on a chain by real transactions.
 - The shielded wallet and the page work on entries; the coins page proves transfers in the browser.
-- Checks: forge 123; `test-operator` 52; `test-shielded-operator` 65; `test-posted` 30 (the race, a judged junk
-  batch, a refused spend reposted); `test-facts` 28; the corpus (332 cases, three verifiers agreeing).
+- Checks, the final sequential pass on `posted`: the Rust workspace 183 (12 ignored: fixture writers that prove for
+  minutes); forge 123; `test-operator` 52; `test-facts` 28; `test-shielded-operator` 65; `test-posted` 50 (the
+  race, a judged junk batch, a refused spend reposted, the escape hatch); `test-gossip` 87; the corpus (332 cases,
+  three verifiers agreeing).
 
 **Decisions for Tim's review:** items 1 to 42 below, under each step's "decisions made while Tim was away". The ones
 that change contracts or the standard: 21 (the header's cells are posted and logged), 26, 39 and 42 (`stagedAt`,
@@ -885,3 +887,15 @@ REJECTED by session 2's comparison. A batch must never sit at reason 6 for good.
   calls an older hub; it is Tim's local file and is left alone. Type-check errors that remain are older than this
   step (Ark's modules in the page, `EmbeddedWallets.svelte`, `held.ts`, a line of `shielded/Wallet.svelte`).
 - Ark needs no change: it hands the prover's bodies to the page as they come.
+
+### Step 9: the end of the build
+
+- The session's fixtures proven again as the session stands (item 43); `replica/tests/session.rs` and
+  `shielded_replay` run again.
+- `gossip_check` ported to Brainfuck messages (item 32). Its landing race now allows A's root to start where C's
+  started: a Brainfuck leaf proves in a second or two, so A may prove before it reads C's landing; the landing then
+  drops the leaf C settled, and the check confirms the hub ends where A's root proved.
+- The escape hatch (item 44); optimistic anchoring as built (item 45); the browser wallet primes a machine.
+- `docs/posted-standard.md` brought to what was built; `TODO.md` gains the session on batches and the corpus's guest leg.
+- The final pass, run one at a time: workspace 183, forge 123, `test-operator` 52, `test-facts` 28,
+  `test-shielded-operator` 65, `test-posted` 50, `test-gossip` 87. None failed.
