@@ -13,6 +13,8 @@ use serde_json::Value;
 /// `Hub.stage`.
 pub const STAGE: &str = "stage(uint256,bytes32,uint256,bytes32,uint256,bool,(uint8,bytes,bytes)[])";
 /// `Hub.Staged`.
+/// `Hub.stageUnder`: a staged run keyed again by the inbox word it reaches under a verdict chain.
+pub const STAGE_UNDER: &str = "stageUnder(uint256,bytes32,uint256,bytes32,uint256,bool,bytes32)";
 pub const STAGED: &str = "Staged(uint256,bytes32,uint256,bytes32,uint256,bool,bytes32,uint256,bool)";
 
 /// The selector of `Hub.stage`.
@@ -182,6 +184,21 @@ pub fn stage_calldata(machine: u64, from: &Point, at: &Point, entries: &[Entry])
     out.extend(number(u64::from(at.batched)));
     out.extend(number(7 * 32));
     out.extend(entries_abi(entries));
+    out
+}
+
+/// The calldata of `Hub.stageUnder(machine, from, reached, vacc)`: the run from `from` to `reached`, staged, keyed
+/// again by its inbox word under the verdict chain `vacc` (a step after a walk that crossed batches in the same
+/// settlement is settled under the chain that walk leaves).
+pub fn stage_under_calldata(machine: u64, from: &Point, reached: &Point, vacc: &Word) -> Vec<u8> {
+    let mut out = crate::topic(STAGE_UNDER)[..4].to_vec();
+    out.extend(number(machine));
+    out.extend(from.accumulator);
+    out.extend(number(from.queue));
+    out.extend(reached.accumulator);
+    out.extend(number(reached.queue));
+    out.extend(number(u64::from(reached.batched)));
+    out.extend(vacc);
     out
 }
 

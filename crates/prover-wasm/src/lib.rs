@@ -135,21 +135,24 @@ fn identity() -> String {
     .to_string()
 }
 
-/// One fixed transaction proven under fresh randomness: two dummy spends and two outputs of no value, the full
-/// two-in, two-out statement a payment proves (the shielded machine mints nothing; wei comes in through its vault).
+/// One fixed spend proven under fresh randomness: two dummy spends and two outputs of no value, the full two-in,
+/// two-out credential a payment proves (the shielded machine mints nothing; wei comes in through its vault).
 /// `input` is ignored.
 fn selftest(_input: &[u8]) -> Result<Vec<u8>, String> {
-    use shielded::{Ledger, Spend, Transaction};
+    use shielded::{Place, Spend, Transaction};
     let word = |n: u8| [n; 32];
     let key = word(1);
+    let place = Place { chain: 1, hub: [7; 20], machine: 0 };
     let tx = Transaction::new(
-        Ledger::default().root(),
+        place,
+        (word(9), 0, 0),
         [Spend::dummy(key, word(11)), Spend::dummy(key, word(12))],
         [shieldedapp::output_for(&key, 0, word(10)), shieldedapp::output_for(&key, 0, word(13))],
+        &[0; 20],
+        0,
         shielded::Sealed { note: [10; shielded::NOTE_CIPHERTEXT], change: [10; shielded::CHANGE_CIPHERTEXT] },
     );
-    let proof =
-        shieldedapp::prove_transaction(&tx, &[7; 32], &mut rand::rng()).map_err(|e| format!("not provable: {e:?}"))?;
+    let proof = shieldedapp::prove_spend(&tx, &mut rand::rng()).map_err(|e| format!("not provable: {e:?}"))?;
     if !proof.verify() {
         return Err("the proof made does not verify".into());
     }

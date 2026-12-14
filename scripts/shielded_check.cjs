@@ -1,16 +1,18 @@
 // A shielded coins machine driven end to end, as its users would, across two operators of one hub joined over the
-// gossip network. The wallet (crates/shieldedwallet) proves each transaction on this computer and hands it over;
-// this script, standing in for a page and its account, asks for each settlement and sends it.
+// gossip network. The wallet (crates/shieldedwallet) proves each spend on this computer, as a posted entry with its
+// credential's proof, and hands it to both operators; this script, standing in for a page and its account, asks an
+// operator to post the pooled entries as a batch (`docs/posted-batches.md`), sends the batch's transactions, asks
+// for each settlement and sends it.
 //
 // Alice and Bob keep their wallets apart, as two computers would: Alice reads operator A and Bob operator B, and
 // each knows the other by an address alone. A deposit is posted through the machine's vault, holding its wei, and
-// both runs take it from the chain; the operators seal what they are handed into the run every few seconds, so no
-// one waits for a settlement to spend: Alice deposits, pays Bob's address, and Bob pays her back out of that
-// unsettled note, before any settlement. One settlement then lands the three, the other operator keeps its run,
-// and her payment handed over again is refused at the door: its note is spent. Bob deposits and pays Alice out of
-// two notes, one not settled; A restarts with that payment sealed into its run and no settlement taken it in, and
-// its run comes back as it was. At the end both operators' machines are what the wallets rebuild, and the hub
-// holds it.
+// both runs take it from the chain. A fresh machine's first batch refuses every spend, so a primer goes first: its
+// batch's close records the batch end spends anchor to. Alice pays Bob's address, posted in a batch; Bob pays her
+// back out of that unsettled note, in the next batch, before any settlement. One settlement then lands them all,
+// crossing both batches' markers, and her payment handed over again is refused at the door: its tags are spent. Bob
+// deposits and pays Alice out of two notes; A restarts before posting, losing its pool of entries, and his wallet's
+// resubmission hands the spend over again. At the end both operators' machines are what the wallets rebuild, and
+// the hub holds it.
 //
 //   node scripts/shielded_check.cjs http://127.0.0.1:<A> http://127.0.0.1:<B>      (make test-shielded-operator)
 //
@@ -146,23 +148,44 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
     return made.ok && calldata;
   };
 
+  // The pooled entries posted as one batch, asked of the operator at `base`; its transactions sent by this account.
+  const postBatch = async (label, base) => {
+    const r = await fetch(base + "/api/post-entries", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
+    const batch = await r.json();
+    if (!r.ok) throw new Error(`post-entries (${label}): ${batch.error}`);
+    let gas = 0;
+    for (const tx of batch.transactions) gas += await sendTx(tx);
+    console.log(`    ${label}: a batch of ${batch.entries}, an aggregate of ${batch.bytes} bytes proven in ${batch.seconds.toFixed(1)} s; ${batch.transactions.length} transactions, ${gas} gas`);
+    return batch;
+  };
+  // Whether both operators' runs hold a batch end to anchor to.
+  const anchored = async () => (await tip(A)).anchor && (await tip(B)).anchor;
+
   const only = process.env.REVEALS_ONLY === "1";
   if (!only) {
   // Alice's deposit, posted through the vault, is in both operators' runs: each reads it from the chain.
   check(await deposit("alice", A, 100), "Alice deposits 100 through the machine's vault");
   check(await until(() => runs(0, 2), 60), "her deposit's note is in A's run and in B's, which are one run, read from the chain");
   check((await pool(A, m)).length === 0 && (await pool(B, m)).length === 0, "no pool holds it: it is queued on the hub");
-  check(spendable(wallet("alice", A, "balance", "alice").out) === 100, "Alice can spend her 100 at once, with nothing settled");
+  check(spendable(wallet("alice", A, "balance", "alice").out) === 100, "Alice can count her 100 at once, with nothing settled");
+  // No batch has ended on the fresh machine: a primer's batch, which refuses it, records the first batch end.
+  check(/no batch has ended/.test(wallet("alice", A, "send", "alice", addresses.bob, "30").out), "a spend on a fresh machine waits for a batch end to anchor to");
+  check(wallet("alice", `${A},${B}`, "prime", "alice").ok, "Alice's wallet hands both operators a primer");
+  await postBatch("the primer", A);
+  check(await until(anchored, 60), "its batch refuses it, and its close records the batch end both runs anchor to");
 
-  // Alice pays Bob's address, handed to both; Bob pays her back out of that note; nothing is settled yet.
+  // Alice pays Bob's address, handed to both and posted in a batch; Bob pays her back out of that note, in the
+  // next batch; nothing is settled yet.
   const kept = path.join(dirs.alice, "alice.json");
   const pay = wallet("alice", `${A},${B}`, "send", "alice", addresses.bob, "30");
   const payment = JSON.parse(fs.readFileSync(kept, "utf8")).pending.find((p) => /payment of 30/.test(p.what));
   check(pay.ok && pay.out.includes(`handed to ${A}, ${B}`), "Alice pays Bob's address 30, handed to both operators");
-  check(await until(() => runs(1, 4), 30), "the payment is in both runs");
+  await postBatch("Alice's payment", A);
+  check(await until(() => runs(1, 4), 60), "the payment is in both runs, from the chain");
   check(spendable(wallet("bob", B, "balance", "bob").out) === 30, "Bob finds his 30 in the run, sealed to his key, on his own computer, before any settlement");
   check(wallet("bob", `${B},${A}`, "send", "bob", addresses.alice, "10").ok, "Bob pays Alice 10 out of that unsettled note");
-  check(await until(() => runs(2, 6), 30), "his payment is in both runs");
+  await postBatch("Bob's payment", B);
+  check(await until(() => runs(2, 6), 60), "his payment is in both runs");
   const alice = wallet("alice", A, "balance", "alice").out;
   check(spendable(alice) === 80 && /not yet settled/.test(alice), "Alice holds 80 (her change and Bob's 10), in the run and not yet settled");
   check((await held(m)) !== (await tip(A)).configuration, "the hub holds none of it yet");
@@ -173,32 +196,32 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   check(landed.transactions === 2 && landed.spent === 4 && (await held(m)) === landed.configuration, "the hub holds the deposit and the two transactions, landed at once");
   check(await until(async () => (await tip(A)).configuration === landed.configuration, 30), "A's run is the one B settled");
   check(spendable(wallet("alice", A, "balance", "alice").out) === 80 && spendable(wallet("bob", B, "balance", "bob").out) === 20, "Alice holds 80, Bob 20, settled");
-  const replay = await fetch(A + "/api/submit", {
-    method: "POST", headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ machine: m, first: payment.first, second: payment.second, witnessed: true }),
+  const replay = await fetch(A + "/api/entry", {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(payment.body),
   });
   const refusal = await replay.json();
-  check(replay.status === 400 && /does not apply/.test(refusal.error ?? ""), `her settled payment handed over again is refused at the door: ${refusal.error}`);
+  check(replay.status === 400 && /spent/.test(refusal.error ?? ""), `her settled payment handed over again is refused at the door: ${refusal.error}`);
 
-  // Bob deposits 100 and pays Alice 110 out of two notes, one not settled. A restarts with the payment sealed into
-  // its run and not settled: the run comes back as it was.
+  // Bob deposits 100; a batch ends after it (a primer's, refused), so his deposit can be spent; he pays Alice 110 out
+  // of two notes. A restarts before it posts, losing its pool of entries; his wallet's resubmission hands the spend
+  // over again, and A posts it.
   check(await deposit("bob", B, 100), "Bob deposits 100 through the machine's vault");
   check(await until(() => runs(2, 8), 60), "his deposit is in both runs");
-  check(spendable(wallet("bob", B, "balance", "bob").out) === 120, "Bob can spend 120 at once");
+  const endBefore = JSON.stringify((await tip(B)).anchor);
+  check(wallet("bob", `${B},${A}`, "prime", "bob").ok, "his wallet hands over a primer, whose batch ends after his deposit");
+  await postBatch("Bob's primer", B);
+  check(await until(async () => JSON.stringify((await tip(A)).anchor) !== endBefore && JSON.stringify((await tip(B)).anchor) !== endBefore, 60), "its batch end is in both runs");
+  check(await until(async () => spendable(wallet("bob", B, "balance", "bob").out) === 120, 60), "Bob can spend 120");
   check(wallet("bob", `${B},${A}`, "send", "bob", addresses.alice, "110").ok, "Bob pays Alice's address 110, from two notes, one of them not settled");
-  check(await until(() => runs(3, 10), 30), "his payment is in both runs");
-  const sealed = (await tip(A)).configuration;
   if (process.env.RESTART) {
     execSync(process.env.RESTART, { stdio: "inherit" });
-    const back = await until(async () => (await tip(A)).configuration === sealed, 60);
-    check(back, "after a restart A's run holds his payment again, in its place: the roots past the settlement are as they were");
-    if (!back) {
-      console.log(JSON.stringify({ tip: await tip(A), pool: await pool(A, m) }));
-      if (process.env.A_LOG) console.log(execSync(`tail -40 ${process.env.A_LOG}`, { encoding: "utf8" }));
-    }
+    check(await until(async () => (await state(A)).hub.machines[m].tip.configuration === (await tip(B)).configuration, 60), "A restarts, its run read from the chain again");
   }
-  const resent = wallet("bob", B, "resubmit", "bob");
-  check(resent.ok && /held by/.test(resent.out), "Bob's wallet still keeps his sealed payment, and a resubmission finds it held");
+  const resent = wallet("bob", `${A},${B}`, "resubmit", "bob");
+  check(resent.ok, "Bob's wallet still keeps his payment, and hands it over again");
+  check(/waiting to enter the run/.test(wallet("bob", B, "balance", "bob").out), "until a batch carries it, his wallet says the payment waits to enter the run");
+  await postBatch("Bob's payment of 110", A);
+  check(await until(() => runs(3, 10), 60), "his payment is in both runs");
   check(/kept here until a settlement/.test(wallet("bob", B, "balance", "bob").out), "his wallet says it keeps the payment until a settlement takes it in");
   await settle("Bob's deposit and payment, settled by A", A);
   const bobKept = JSON.parse(fs.readFileSync(path.join(dirs.bob, "bob.json"), "utf8")).pending;
@@ -268,8 +291,10 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   };
   const handOver = async (body) => {
     const took = [];
+    // A spend is a posted entry; a reveal is a message for the pool.
+    const route = body.entry && typeof body.entry === "object" ? "entry" : "submit";
     for (const base of [A, B]) {
-      const r = await fetch(base + "/api/submit", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const r = await fetch(base + `/api/${route}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       if (r.ok) took.push(base);
       else console.log(`    ${base} refused it: ${(await r.json()).error}`);
     }
@@ -288,16 +313,23 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   const posted = await as("deposit", { amount: "50" });
   await sendTx({ to: (await state(A)).hub.machines[m].creator, data: posted.calldata, value: "0x32" });
   check(await until(async () => (await carolHolds()) === 50, 60), "Carol deposits 50 through the vault, and her wallet finds the note");
+  // A batch ends after her deposit (a primer's), so her note can be spent.
+  const carolEnd = JSON.stringify((await tip(A)).anchor);
+  check(wallet("alice", `${A},${B}`, "prime", "alice").ok, "a primer is handed over, whose batch ends after her deposit");
+  await postBatch("a primer after Carol's deposit", A);
+  check(await until(async () => JSON.stringify((await tip(A)).anchor) !== carolEnd, 60), "its batch end is in the run");
 
   const bobBefore = spendable(wallet("bob", B, "balance", "bob").out);
   const [sent, sendS] = await timedAs("send", { to: fs.readFileSync(addresses.bob, "utf8").trim(), amount: "20" });
   const sentTook = await handOver(sent.handover.body);
   check(sentTook.length === 2, `her wallet proves a payment of 20 to Bob's address in the module (${sendS} s), and both operators take it`);
+  await postBatch("Carol's payment", A);
   check(await until(() => spendable(wallet("bob", B, "balance", "bob").out) === bobBefore + 20, 60), "Bob finds the 20");
   check(await until(async () => (await carolHolds()) === 30, 60), "her change, 30, is spendable once the payment is in the run");
 
   const [paid, payS] = await timedAs("withdraw", { to: account, amount: "10" });
   check((await handOver(paid.handover.body)).length === 2, `she withdraws 10 to an L1 account, proven in the module (${payS} s)`);
+  await postBatch("Carol's withdrawal", A);
   check(await until(async () => (await carolHolds()) === 20, 60), "her change, 20, is spendable once the withdrawal is in the run");
   }
 

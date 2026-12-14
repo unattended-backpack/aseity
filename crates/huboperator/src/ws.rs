@@ -466,27 +466,16 @@ fn client(shared: &Arc<Shared>, stream: TcpStream) {
                     // A posted entry with its credential's proof: `{entry: {machine, kind, pid, outputs, payload},
                     // proof}`, the streams and the proof in hex (`entries::take`).
                     Some("entry") => {
-                        let e = &body["entry"];
-                        let stream = |v: &Value| v.as_str().map(unhex).transpose().ok().flatten();
-                        let entry = (|| {
-                            Some(aseity::posted::Entry {
-                                machine: e["machine"].as_u64()?,
-                                kind: e["kind"].as_u64()?,
-                                pid: stream(&e["pid"])?.try_into().ok()?,
-                                outputs: stream(&e["outputs"])?,
-                                payload: stream(&e["payload"])?,
-                            })
-                        })();
-                        match (entry, stream(&body["proof"])) {
+                        match crate::entries::parse(&body) {
                             _ if submitted >= MAX_WAITING => out.push(error("entry", "this page has handed over enough")),
-                            (Some(entry), Some(proof)) => match crate::entries::take(shared, entry, proof) {
+                            Some((entry, proof)) => match crate::entries::take(shared, entry, proof) {
                                 Ok(word) => {
                                     submitted += 1;
                                     out.push(Frame::Text(json!({ "type": "entry", "word": hex(&word) }).to_string()));
                                 }
                                 Err(message) => out.push(error("entry", &message)),
                             },
-                            _ => out.push(error("entry", "an entry is its machine, kind, program, outputs and payload, with its credential's proof, in hex")),
+                            None => out.push(error("entry", "an entry is its machine, kind, program, outputs and payload, with its credential's proof, in hex")),
                         }
                     }
                     // Post the pooled entries as one batch of posted messages (`entries::post`).

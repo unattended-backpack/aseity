@@ -2179,6 +2179,26 @@ fn handle(shared: &Arc<Shared>, mut request: tiny_http::Request) {
             };
             respond(request, status, JSON, answer.to_string().into_bytes())
         }
+        // `{entry, proof}`: a posted entry with its credential's proof, as the WebSocket's `entry` frame hands one over.
+        (_, true, "/api/entry") => {
+            let body: Value = serde_json::from_str(&text).unwrap_or(Value::Null);
+            let (status, answer) = match entries::parse(&body) {
+                Some((entry, proof)) => match entries::take(shared, entry, proof) {
+                    Ok(word) => (200, json!({ "word": hex(&word) })),
+                    Err(error) => (400, json!({ "error": error })),
+                },
+                None => (400, json!({ "error": "an entry is its machine, kind, program, outputs and payload, with its credential's proof, in hex" })),
+            };
+            respond(request, status, JSON, answer.to_string().into_bytes())
+        }
+        // Post the pooled entries as one batch: the frame `post-entries` answers, its transactions for the asker to send.
+        (_, true, "/api/post-entries") => {
+            let (status, answer) = match entries::post(shared) {
+                Ok(frame) => (200, frame),
+                Err(error) => (400, json!({ "error": error })),
+            };
+            respond(request, status, JSON, answer.to_string().into_bytes())
+        }
         (_, true, "/api/rpc") => {
             let (status, body) = match relay(shared, &text) {
                 Ok(value) => (200, value.to_string()),

@@ -1010,6 +1010,40 @@ contract Hub {
   }
 
   /**
+    Key a staged run again by the inbox word it reaches under the verdict
+    chain `vacc` (`stagedAt`): a step settled after a walk that crossed
+    batches, in the same settlement, names its inbox under the chain that walk
+    leaves, which `stage` could not know. Anyone calls it; a chain no step is
+    settled under keys a word no step names.
+
+    @param _machine The machine's index.
+    @param _from The accumulator the run starts from.
+    @param _fromQueue The queue position it starts from.
+    @param _reached The accumulator it reaches; reverts with `UnknownRun`
+      unless the run was staged.
+    @param _reachedQueue The queue position it reaches.
+    @param _batched Whether it holds a message that was not queued.
+    @param _vacc The verdict chain.
+  */
+  function stageUnder (
+    uint256 _machine,
+    bytes32 _from,
+    uint256 _fromQueue,
+    bytes32 _reached,
+    uint256 _reachedQueue,
+    bool _batched,
+    bytes32 _vacc
+  ) external {
+    if (!staged[runKey(_machine, _from, _fromQueue, _reached, _reachedQueue, _batched)]) {
+      revert UnknownRun();
+    }
+    stagedAt[runKey(
+      _machine, _from, _fromQueue, inboxWord(_reached, _vacc), _reachedQueue,
+      _batched
+    )] = _reached;
+  }
+
+  /**
     Where `machine` settles: this chain, this contract, its index. A proof made
     for another settles nothing of it.
 

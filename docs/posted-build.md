@@ -581,6 +581,20 @@ transcript (`prove_root`). Same `pcs::commit` and `pcs::open`, no vendor change.
 37. **The judge is driven by tests only.** No planner, page or operator drives its sessions yet, so the junk batch
     rejected on a local chain end to end, and the operator planning the judge's transactions for a refused
     aggregate, wait for step 9 (scripts and planners). Amplification is computed from the forge figures below.
+38. **Reveals stay staged; their move to batch entries waits for Tim.** The plan says "reveal as a batch entry" and
+    names, for Shielded, a second message kind (the opened transaction, a zero-value second input). It does not say
+    how a Brainfuck private message in segments, proven by its poster in place of the machine's leaf, or a Coins
+    hollow reveal, becomes an entry, and removing `Hub.stage` needs all three. The private lane's present shape is
+    Tim's own (D27, D28). So step 8 keeps the private lane as it runs (commit and cancel through the vault, reveal
+    staged), and builds the rest: wallets on entries, the clients, the race with a judged batch.
+39. **A staged step after a walk in the same settlement is keyed again (`Hub.stageUnder`).** Item 26's edge came up
+    in practice: the landing's stage calls run before `settleTree`, under the verdict chain before the walk, so a
+    reveal staged after a walk that crossed batches was skipped. `hubsettle` now appends, to a staged step past a
+    batch, a `stageUnder` call that keys the staged run again by its inbox word under the chain the step is settled
+    under. Anyone calls it; a chain no step is settled under keys a word no step names.
+40. **A fresh or idle shielded machine is primed by the wallet (`shieldedwallet prime`):** a spend of two dummies
+    under an anchor never recorded, which its batch refuses; the batch's close records the batch end later spends
+    anchor to. A deposit becomes spendable once a batch ends after it.
 
 ### Step 6d, part 1: Brainfuck on posted batches (done)
 
@@ -740,3 +754,18 @@ REJECTED by session 2's comparison. A batch must never sit at reason 6 for good.
     bytes. (Doubling both windows at once, as a careless planner would, reached 149,604 bytes: windows must be
     sized per side.)
 - **Step 7's gate did not fire.**
+
+### Step 8, part 1: the shielded wallet on entries (done)
+
+- `shieldedwallet`: spends are posted entries with their credential's proof, handed to every operator
+  (`/api/entry`); the machine is rebuilt from markers and their entries (the replica's timeline carries each
+  marker's batch, entries hash, time, verdict and entries); notes are spent by tags; a spend anchors to the newest
+  batch end whose tree holds its notes (the wallet keeps the tree at each batch end); a pending spend is stale once
+  its batch end leaves the run or its expiry is behind the latest end; `prime` (item 40); `send-fact` is gone.
+- The operator: `/api/entry` and `/api/post-entries` over HTTP, beside the WebSocket frames; an entry whose tags the
+  run has spent is refused at the door; an entry a batch already carried is not posted again.
+- `prover-wasm` builds against the wallet again (its selftest proves a spend's credential).
+- `test-shielded-operator` 65 of 65: deposits, primers, spends from the command-line wallet and from the
+  WebAssembly module posted by either operator, five settlements across batches' markers (113.3M to 113.4M gas
+  each), a private payment revealed and one cancelled, an operator restart. The operator's shielded batch path has
+  now run.

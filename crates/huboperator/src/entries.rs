@@ -45,11 +45,19 @@ fn word_of(n: u64) -> Word {
 /// checks at append (the machine fixed the program for the kind; the outputs read, name this chain, hub and machine,
 /// and sign the payload), the credential's proof, then its message node. Returns the message word.
 pub fn take(shared: &Shared, entry: Entry, proof: Vec<u8>) -> Result<Word, String> {
-    let kind = {
+    let (kind, spent) = {
         let state = lock(shared);
         let followed = state.replica.machines.get(entry.machine as usize).ok_or("no such machine")?;
-        followed.kind().ok_or("this operator does not follow the machine")?
+        let kind = followed.kind().ok_or("this operator does not follow the machine")?;
+        // A tag the machine's run has spent: the entry can never apply (a repeatable machine records none).
+        let spent = Outputs::read(&entry.outputs).is_some_and(|o| {
+            followed.follow.as_ref().is_some_and(|f| o.tags.iter().any(|t| f.standard().tags.contains(t)))
+        });
+        (kind, spent)
     };
+    if spent {
+        return Err("a tag of this entry is spent in the machine's run: it does not apply".to_string());
+    }
     let app = credential(kind, entry.kind).ok_or("the machine takes no message of this kind")?;
     if entry.pid != app.id() {
         return Err("the machine fixed another program for this kind".to_string());
@@ -80,6 +88,21 @@ pub fn take(shared: &Shared, entry: Entry, proof: Vec<u8>) -> Result<Word, Strin
     }
     state.entries.push(Pooled { entry, node, word });
     Ok(word)
+}
+
+/// An entry and its credential's proof as a page or a wallet hands them over: `{entry: {machine, kind, pid, outputs,
+/// payload}, proof}`, the streams and the proof in hex.
+pub fn parse(body: &Value) -> Option<(Entry, Vec<u8>)> {
+    let e = &body["entry"];
+    let stream = |v: &Value| v.as_str().map(crate::unhex).transpose().ok().flatten();
+    let entry = Entry {
+        machine: e["machine"].as_u64()?,
+        kind: e["kind"].as_u64()?,
+        pid: stream(&e["pid"])?.try_into().ok()?,
+        outputs: stream(&e["outputs"])?,
+        payload: stream(&e["payload"])?,
+    };
+    Some((entry, stream(&body["proof"])?))
 }
 
 /// The cells of `aggregate`'s deferred claim (`docs/posted-standard.md`, "Header"): each coordinate of its point,
@@ -145,7 +168,15 @@ fn append_call(nonce: u64, chunk: &[u8]) -> Vec<u8> {
 /// kept, by its upload's fingerprint, for the landing that states the batch's fact.
 pub fn post(shared: &Shared) -> Result<Value, String> {
     let pooled: Vec<Pooled> = {
-        let state = lock(shared);
+        let mut state = lock(shared);
+        // An entry a batch carried already (posted by another operator that held it too) is not posted again.
+        let carried: Vec<Entry> = state
+            .replica
+            .machines
+            .iter()
+            .flat_map(|m| m.queue.iter().filter_map(|q| q.batch.as_ref()).flat_map(|b| b.entries.clone()))
+            .collect();
+        state.entries.retain(|p| !carried.contains(&p.entry));
         state.entries.iter().take(MAX_ENTRIES).cloned().collect()
     };
     if pooled.is_empty() {

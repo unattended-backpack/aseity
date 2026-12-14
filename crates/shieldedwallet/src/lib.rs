@@ -2,13 +2,13 @@
 //! client's WebAssembly prover (`crates/prover-wasm`, which Ark runs) both do, and nothing that touches a file or the
 //! network. The caller reads an operator's state, keeps the wallet's state, and hands what this makes to operators.
 //!
-//! [`Machine::rebuild`] rebuilds a machine from an operator's state (`/api/state`): each message of its run, a
-//! transaction's published data applied and anything else taken as the machine takes it (a deposit's note made, wei
-//! paid back, or nothing but the inbox moved), checked against the configuration the operator says the run reaches.
-//! [`Wallet::scan`] finds the wallet's notes in it: every note made travels sealed to its owner with ML-KEM-768
-//! ([`seal`]), and a note that opens under the wallet's key, and commits to what the run holds, is the wallet's. A
-//! transaction is proven here, in zero knowledge, and comes back as the body an operator's `/api/submit` takes: its
-//! published data and note ciphertexts for the chain, its proof for the operators alone.
+//! [`Machine::rebuild`] rebuilds a machine from an operator's state (`/api/state`): each message of its run taken as
+//! the machine takes it (a posted batch's marker and its entries, each spend applied or refused; a deposit's note
+//! made, wei paid back, or nothing but the inbox moved), checked against the configuration the operator says the run
+//! reaches. [`Wallet::scan`] finds the wallet's notes in it: every note made travels sealed to its owner with
+//! ML-KEM-768 ([`seal`]), and a note that opens under the wallet's key, and commits to what the run holds, is the
+//! wallet's. A spend is proven here, in zero knowledge, and comes back as a posted entry with its credential's proof,
+//! the body an operator's `/api/entry` takes: the operators pool it and post it in a batch (`docs/posted-batches.md`).
 //!
 //! A wallet's state ([`Wallet::state`]) is how many deposits it made (a deposit's note is found by its commitment,
 //! which no ciphertext carries, and its `rcm` is derived from the key and the deposit's number), the transactions it
@@ -23,8 +23,8 @@ use rand::{CryptoRng, Rng};
 use seal::{Opener, Recipient, seal_change};
 use serde_json::{Value, json};
 use shielded::{
-    Ledger, Note, Output, Published, Spend, SpendingKey, Taken, Transaction, Word, deposit_rho, inner, note_commitment,
-    output_rho,
+    Ledger, Note, Output, Place, Published, Spend, SpendingKey, Taken, Transaction, Tree, Word, deposit_rho, inner,
+    note_commitment, output_rho,
 };
 
 pub fn hex(bytes: &[u8]) -> String {
@@ -114,17 +114,16 @@ pub struct Made {
 pub struct Machine {
     pub index: u64,
     pub domain: Word,
+    /// Its place: the chain, the hub, its index. A spend's tags and outputs name it.
+    pub place: Place,
     pub ledger: Ledger,
     /// The deposits in the run: each note's commitment, slot, value and `rho`.
     pub deposits: Vec<(Word, u32, u128, Word)>,
     /// The machine as its last settlement left it: a root every operator has.
     pub settled_ledger: Ledger,
-    /// The machine past its settled messages and then every queued message through the last routed fact that has
-    /// landed: the hub takes the queue in order and a routed fact before anything batched (`LateFact`, reason 4), so
-    /// whatever operator settles next, the roots those messages make are at the same places in the history, and a
-    /// payment anchored there names a slot that holds (`docs/contention.md`). A posted message alone forces nothing:
-    /// a batched step may go before it for half an hour.
-    pub landed_ledger: Ledger,
+    /// The commitment tree at each batch end the history records, by its slot: a spend anchored there opens its
+    /// notes against the tree as it stood, whatever came after.
+    pub snapshots: Vec<(u64, Tree)>,
     pub transactions: Vec<Made>,
     /// The commitments of the messages in the run.
     pub run: Vec<Word>,
@@ -152,14 +151,18 @@ impl Machine {
         }
         let index = machine["index"].as_u64().ok_or("a machine has no number")?;
         let domain = word(&machine["domain"])?;
+        let place = Place {
+            chain: hub["chain_id"].as_u64().ok_or("the state names no chain")?,
+            hub: unhex(hub["hub"].as_str().unwrap_or_default())?.try_into().map_err(|_| "the state names no hub")?,
+            machine: index,
+        };
         let mut entries: Vec<&Value> =
             hub["timeline"].as_array().into_iter().flatten().filter(|e| e["machine"].as_u64() == Some(index)).collect();
         entries.sort_by_key(|e| e["index"].as_u64());
         let mut ledger = Ledger::default();
         let (mut transactions, mut run, mut settled, mut deposits) = (Vec::new(), Vec::new(), 0, Vec::new());
         let mut settled_ledger = None;
-        let mut landed_ledger = Ledger::default();
-        let mut forced = true;
+        let mut snapshots: Vec<(u64, Tree)> = Vec::new();
         let mut revealed = Vec::new();
         for entry in &entries {
             let at = &entry["index"];
@@ -167,19 +170,37 @@ impl Machine {
             if entry["settled"] != true && settled_ledger.is_none() {
                 settled_ledger = Some(ledger.clone());
             }
-            let queued_landed = !entry["queued"].is_null() && entry["at"]["tx"].as_str().is_some_and(|tx| !tx.is_empty());
-            forced &= entry["settled"] == true || queued_landed;
-            let fixes = forced && (entry["settled"] == true || entry["fact"] == true);
             let commitment = word(&entry["commitment"])?;
             run.push(commitment);
             let transaction = &entry["transaction"];
-            if entry["fact"] == true {
-                // A fact entry: the payment it applied, or nothing but the inbox.
-                let published = if transaction.is_null() { None } else { Some(published_of(transaction).map_err(|e| format!("message {at}: {e}"))?) };
-                let slot = ledger.count as u32;
-                ledger.replay_fact(&commitment, published.as_ref());
-                if let Some(published) = published {
-                    transactions.push(Made { published, slot });
+            let marker = &entry["marker"];
+            if !marker.is_null() {
+                // A posted batch's marker, then its entries, each applied or refused as the leaf decides.
+                let verdict = match marker["verdict"].as_u64() {
+                    Some(2) => aseity::posted::Verdict::Rejected,
+                    _ => aseity::posted::Verdict::Accepted,
+                };
+                let time = marker["time"].as_u64().ok_or_else(|| format!("message {at}: a marker has no time"))?;
+                ledger.take_marker(&word(&marker["batch"])?, &word(&marker["e_m"])?, time, verdict, &mut aseity::Hints::default());
+                for e in marker["entries"].as_array().into_iter().flatten().filter(|_| verdict == aseity::posted::Verdict::Accepted) {
+                    let stream = |name: &str| unhex(e[name].as_str().unwrap_or_default());
+                    let posted = aseity::posted::Entry {
+                        machine: e["machine"].as_u64().ok_or("an entry names no machine")?,
+                        kind: e["kind"].as_u64().ok_or("an entry names no kind")?,
+                        pid: word(&e["pid"])?,
+                        outputs: stream("outputs")?,
+                        payload: stream("payload")?,
+                    };
+                    let slot = ledger.count as u32;
+                    if let Some(published) = ledger.take_entry(&posted, &mut aseity::Hints::default()).applied {
+                        transactions.push(Made { published, slot });
+                    }
+                    while snapshots.len() < ledger.records.len() {
+                        snapshots.push((ledger.count, ledger.commitments.clone()));
+                    }
+                }
+                while snapshots.len() < ledger.records.len() {
+                    snapshots.push((ledger.count, ledger.commitments.clone()));
                 }
             } else if entry["source"] == "reveal" {
                 let c = word(&entry["reveals"]).map_err(|_| format!("message {at} reveals no commitment"))?;
@@ -238,16 +259,10 @@ impl Machine {
                     deposits.push((commitment, slot, value, deposit_rho(&domain, &before)));
                 }
             } else {
-                let published = published_of(transaction).map_err(|e| format!("message {at}: {e}"))?;
-                let slot = ledger.count as u32;
-                ledger.apply(&published).map_err(|why| format!("message {at} of the run does not apply: {why:?}"))?;
-                transactions.push(Made { published, slot });
+                return Err(format!("message {at} is a witnessed message, which no shielded machine takes"));
             }
             if entry["settled"] == true {
                 settled += 1;
-            }
-            if fixes {
-                landed_ledger = ledger.clone();
             }
         }
         let said = word(&machine["tip"]["configuration"])?;
@@ -260,12 +275,17 @@ impl Machine {
         }
         let pool = hub["pool"].as_array().into_iter().flatten().filter(|p| p["machine"].as_u64() == Some(index)).count();
         let settled_ledger = settled_ledger.unwrap_or_else(|| ledger.clone());
-        Ok(Machine { index, domain, ledger, deposits, settled_ledger, landed_ledger, transactions, run, settled, pool, revealed })
+        Ok(Machine { index, domain, place, ledger, deposits, settled_ledger, snapshots, transactions, run, settled, pool, revealed })
     }
 
     /// Whether the run holds message `id`, settled or not.
     pub fn holds(&self, id: &str) -> bool {
         self.run.iter().any(|c| message_id(c) == id)
+    }
+
+    /// The slot of the first note a spend made, by that note's commitment, if the run applied it.
+    pub fn made(&self, commitment: &Word) -> Option<u32> {
+        self.transactions.iter().find(|m| m.published.commitments[0] == *commitment).map(|m| m.slot)
     }
 
     /// Whether a settlement took message `id` in: the settled messages come first in the run.
@@ -278,9 +298,9 @@ impl Machine {
         let ledger = &self.ledger;
         json!({
             "machine": self.index, "run": self.run.len(), "settled": self.settled, "pool": self.pool,
-            "slots": ledger.count, "spent": ledger.nullifiers.spent(),
+            "slots": ledger.count, "spent": ledger.standard.tags.slots() - 1,
             "held": u128::from_be_bytes(ledger.held()[16..].try_into().unwrap()).to_string(),
-            "exits": ledger.standard.outbox.exits(), "roots": ledger.anchors.len(),
+            "exits": ledger.standard.outbox.exits(), "batch_ends": ledger.records.len(),
             "configuration": format!("0x{}", hex(&ledger.config())), "anchor": format!("0x{}", hex(&ledger.root())),
         })
     }
@@ -296,7 +316,8 @@ fn published_of(transaction: &Value) -> Result<Published, String> {
     let length = |_| "a ciphertext of another length: the operator is of another version than this wallet".to_string();
     Ok(Published {
         anchor: word(&transaction["anchor"])?,
-        nullifiers: pair("nullifiers")?,
+        slot: transaction["slot"].as_u64().and_then(|s| u32::try_from(s).ok()).ok_or("a transaction names no anchor slot")?,
+        tags: pair("tags")?,
         commitments: pair("commitments")?,
         // The whole word the transaction published, whatever it pays: its commitment covers every byte.
         to: word(&transaction["to"])?,
@@ -310,16 +331,19 @@ fn published_of(transaction: &Value) -> Result<Published, String> {
 
 // ---------------------------------------------------------------- wallets
 
-/// A transaction this wallet made that no settlement has taken in when it last looked. It is kept, its proof with
-/// it, until one has: an operator that loses its unsettled run cannot lose it.
+/// A spend this wallet made that no settlement has taken in when it last looked. It is kept, its proof with it, until
+/// one has: an operator that loses its pool cannot lose it.
 #[derive(Clone)]
 pub struct Pending {
+    /// Its first note's commitment, in hex: what names it in the run.
     pub id: String,
-    pub nullifiers: [Word; 2],
-    pub first: String,
-    pub second: String,
+    pub tags: [Word; 2],
+    /// The batch end it anchors to: the record's root, its slot and the expiry it carries.
+    pub anchor: (Word, u32, u64),
+    /// What an operator's `/api/entry` takes: `{entry, proof}`.
+    pub body: Value,
     pub what: String,
-    /// How to make it again, if the root it is anchored to leaves the run: `{kind: "send", to, amount}` with the
+    /// How to make it again, if its anchor leaves the run or its expiry passes: `{kind: "send", to, amount}` with the
     /// payee's address, or `{kind: "withdraw", to, amount}` with the account paid.
     pub remake: Value,
 }
@@ -419,9 +443,13 @@ impl Wallet {
             .map(|p| {
                 Ok(Pending {
                     id: p["id"].as_str().unwrap_or_default().to_string(),
-                    nullifiers: [word(&p["nullifiers"][0])?, word(&p["nullifiers"][1])?],
-                    first: p["first"].as_str().unwrap_or_default().to_string(),
-                    second: p["second"].as_str().unwrap_or_default().to_string(),
+                    tags: [word(&p["tags"][0])?, word(&p["tags"][1])?],
+                    anchor: (
+                        word(&p["anchor"])?,
+                        p["slot"].as_u64().unwrap_or(0) as u32,
+                        p["expiry"].as_u64().unwrap_or(0),
+                    ),
+                    body: p["body"].clone(),
                     what: p["what"].as_str().unwrap_or_default().to_string(),
                     remake: p["remake"].clone(),
                 })
@@ -440,8 +468,9 @@ impl Wallet {
             .iter()
             .map(|p| {
                 json!({
-                    "id": p.id, "nullifiers": [hex(&p.nullifiers[0]), hex(&p.nullifiers[1])],
-                    "first": p.first, "second": p.second, "what": p.what, "remake": p.remake,
+                    "id": p.id, "tags": [hex(&p.tags[0]), hex(&p.tags[1])],
+                    "anchor": hex(&p.anchor.0), "slot": p.anchor.1, "expiry": p.anchor.2,
+                    "body": p.body, "what": p.what, "remake": p.remake,
                 })
             })
             .collect();
@@ -471,7 +500,7 @@ impl Wallet {
         for made in &machine.transactions {
             let p = &made.published;
             for k in 0..2 {
-                let rho = output_rho(&p.nullifiers, k as u64);
+                let rho = output_rho(&p.tags, k as u64);
                 let opened = if k == 0 { opener.open(&p.sealed.note) } else { opener.open_change(&p.sealed.change, &p.commitments[1]) };
                 let Some((value, rcm)) = opened else { continue };
                 let note = Note { owner, value, rho, rcm };
@@ -485,10 +514,10 @@ impl Wallet {
     }
 
     pub fn standing(&self, machine: &Machine, note: &Note) -> Standing {
-        let nullifier = note.nullifier(&self.key);
-        if machine.ledger.nullifiers.contains(&nullifier) {
+        let tag = note.tag(&self.key, &machine.place);
+        if machine.ledger.standard.tags.contains(&tag) {
             Standing::Spent
-        } else if self.pending.iter().any(|p| p.nullifiers.contains(&nullifier)) {
+        } else if self.pending.iter().any(|p| p.tags.contains(&tag)) {
             Standing::Spending
         } else {
             Standing::Spendable
@@ -510,18 +539,17 @@ impl Wallet {
             !done
         });
         self.pending.retain(|p| {
-            if machine.settles(&p.id) {
-                return false;
+            let made = word(&serde_json::Value::String(p.id.clone())).ok().and_then(|c| machine.made(&c));
+            if let Some(slot) = made {
+                // In the run: done once a settlement took it in.
+                return u64::from(slot) >= machine.settled_ledger.count;
             }
-            if machine.holds(&p.id) {
-                return true;
-            }
-            if p.nullifiers.iter().any(|nf| machine.ledger.nullifiers.contains(nf)) {
-                said.push(format!("{} was dropped: another transaction spent a note of it first", p.what));
+            if p.tags.iter().any(|tag| machine.ledger.standard.tags.contains(tag)) {
+                said.push(format!("{} was dropped: another spend spent a note of it first", p.what));
                 return false;
             }
             if stale(machine, p) {
-                said.push(format!("{} is anchored to a root the run no longer has: resubmit makes it again", p.what));
+                said.push(format!("{} can no longer apply (its batch end left the run, or it expired): resubmit makes it again", p.what));
             }
             true
         });
@@ -555,7 +583,10 @@ impl Wallet {
         let pending: Vec<Value> = self
             .pending
             .iter()
-            .map(|p| json!({ "id": p.id, "what": p.what, "in_run": machine.holds(&p.id), "stale": stale(machine, p) }))
+            .map(|p| {
+                let in_run = word(&serde_json::Value::String(p.id.clone())).ok().and_then(|c| machine.made(&c)).is_some();
+                json!({ "id": p.id, "what": p.what, "in_run": in_run, "stale": stale(machine, p) })
+            })
             .collect();
         let private: Vec<Value> = self
             .private
@@ -610,87 +641,88 @@ impl Wallet {
 
     /// Whether a transaction this wallet made waits to enter the run, and may yet bring notes to spend.
     pub fn entering(&self, machine: &Machine) -> bool {
-        self.pending.iter().any(|p| !machine.holds(&p.id) && !stale(machine, p))
+        self.pending.iter().any(|p| {
+            let made = word(&serde_json::Value::String(p.id.clone())).ok().and_then(|c| machine.made(&c));
+            made.is_none() && !stale(machine, p)
+        })
     }
 
-    /// The spends of `spendable`, anchored to the settled root if the notes are under it (every operator has that
-    /// root, whatever order its run took since), otherwise to the run's tip: the anchor and the two spends.
-    fn spends(&self, machine: &Machine, spendable: &[Found], rng: &mut impl CryptoRng) -> (Word, [Spend; 2]) {
-        let settled = &machine.settled_ledger;
-        let base = if spendable.iter().all(|f| u64::from(f.slot) < settled.count) { settled } else { &machine.ledger };
+    /// The spends of `spendable`, anchored to the newest batch end whose tree holds every note (a spend opens its
+    /// notes against the tree as that batch end left it): the anchor and the two spends. Refuses if no batch has ended
+    /// since the notes were made.
+    fn spends(
+        &self,
+        machine: &Machine,
+        spendable: &[Found],
+        rng: &mut impl CryptoRng,
+    ) -> Result<(shielded::Anchor, [Spend; 2]), String> {
+        let needed = spendable.iter().map(|f| u64::from(f.slot) + 1).max().unwrap_or(0);
+        let at = (0..machine.snapshots.len())
+            .rev()
+            .find(|&k| machine.snapshots[k].0 >= needed)
+            .ok_or("no batch has ended on the machine since these notes were made: a spend anchors to a batch end")?;
+        let tree = &machine.snapshots[at].1;
+        let (root, expiry) = machine.ledger.records[at];
         let mut spend = |k: usize| match spendable.get(k) {
-            Some(f) => Spend::at(f.note, self.key, f.slot, &base.commitments),
+            Some(f) => Spend::at(f.note, self.key, f.slot, tree),
             None => Spend::dummy(self.key, rng.random()),
         };
         let spends = [spend(0), spend(1)];
-        (base.root(), spends)
+        Ok(((root, at as u32, expiry), spends))
     }
 
-    /// Prove `tx` here and keep it until a run holds it: the body to hand to the operators.
-    fn prove(
-        &mut self,
-        machine: &Machine,
-        tx: &Transaction,
-        what: String,
-        remake: Value,
-        rng: &mut impl CryptoRng,
-    ) -> Result<Handover, String> {
-        let proof = shieldedapp::prove_transaction(tx, &machine.domain, rng)
-            .map_err(|why| format!("the transaction is not valid: {why:?}"))?;
-        let (first, second) = (hex(&proof.message()), hex(&proof.proof.proof));
-        let id = message_id(&proof.published.commitment());
-        let body = json!({ "machine": machine.index, "first": first, "second": second, "witnessed": true });
-        let proof_bytes = proof.proof.proof.len();
-        self.pending.push(Pending { id: id.clone(), nullifiers: proof.published.nullifiers, first, second, what: what.clone(), remake });
+    /// Prove `tx` here as a spend's credential and keep it until a settlement takes it in: the entry and its proof,
+    /// the body to hand to the operators.
+    fn prove(&mut self, tx: &Transaction, what: String, remake: Value, rng: &mut impl CryptoRng) -> Result<Handover, String> {
+        let spend = shieldedapp::prove_spend(tx, rng).map_err(|why| format!("the transaction is not valid: {why:?}"))?;
+        let entry = spend.entry();
+        let body = json!({
+            "entry": {
+                "machine": entry.machine, "kind": entry.kind, "pid": format!("0x{}", hex(&entry.pid)),
+                "outputs": format!("0x{}", hex(&entry.outputs)), "payload": format!("0x{}", hex(&entry.payload)),
+            },
+            "proof": format!("0x{}", hex(&spend.proof.proof)),
+        });
+        let id = message_id(&tx.outputs[0].commitment());
+        let proof_bytes = spend.proof.proof.len();
+        self.pending.push(Pending {
+            id: id.clone(),
+            tags: tx.tags(),
+            anchor: (tx.anchor, tx.slot, tx.expiry),
+            body: body.clone(),
+            what: what.clone(),
+            remake,
+        });
         Ok(Handover { body, id, what, proof_bytes })
     }
 
-    /// A payment of `amount` to `payee` as a fact (`docs/contention.md`): anchored to the root past every landed
-    /// message, at the history slot that root is sure to have, proven here once in zero knowledge, and handed over as
-    /// a `payment` frame. An operator proves its fact node once; any history it lands in proves only its leaf. Every
-    /// note it spends must be under that root.
-    pub fn send_fact(
-        &mut self,
-        machine: &Machine,
-        payee: &Recipient,
-        named: &str,
-        amount: u128,
-        rng: &mut impl CryptoRng,
-    ) -> Result<Handover, String> {
-        let base = &machine.landed_ledger;
-        let (spendable, held) = self.gather(machine, amount)?;
-        if spendable.iter().any(|f| u64::from(f.slot) >= base.count) {
-            return Err("a note this payment spends has not landed yet: wait for it, or pay as a transaction".to_string());
-        }
-        let mut spend = |k: usize| match spendable.get(k) {
-            Some(f) => Spend::at(f.note, self.key, f.slot, &base.commitments),
-            None => Spend::dummy(self.key, rng.random()),
-        };
-        let spends = [spend(0), spend(1)];
-        let anchor = base.root();
-        let slot = *base.anchors.get(&anchor).ok_or("the landed root is in no history")?;
+
+    /// A spend that primes a fresh or idle machine (decision 10 of `docs/posted-build.md`): two dummies under an
+    /// anchor the machine never recorded. The batch that carries it refuses it, and the batch's close records the
+    /// batch end every later spend anchors to. Nothing of the wallet's is spent, and nothing is kept.
+    pub fn primer(&self, machine: &Machine, rng: &mut impl CryptoRng) -> Result<Handover, String> {
         let me = Recipient::of(&self.key);
-        let change = held - amount;
-        let rcm: [Word; 2] = [rng.random(), rng.random()];
+        let (key, rcm): (Word, [Word; 2]) = (rng.random(), [rng.random(), rng.random()]);
         let mut tx = Transaction::new(
-            anchor,
-            spends,
-            [Output { owner: payee.owner, value: amount, rcm: rcm[0] }, Output { owner: me.owner, value: change, rcm: rcm[1] }],
-            shielded::Sealed { note: seal_to(payee, amount, &rcm[0], rng), change: [0; shielded::CHANGE_CIPHERTEXT] },
+            machine.place,
+            ([0; 32], 0, 0),
+            [Spend::dummy(key, rng.random()), Spend::dummy(key, rng.random())],
+            [Output { owner: me.owner, value: 0, rcm: rcm[0] }, Output { owner: me.owner, value: 0, rcm: rcm[1] }],
+            &[0; 20],
+            0,
+            shielded::Sealed { note: seal_to(&me, 0, &rcm[0], rng), change: [0; shielded::CHANGE_CIPHERTEXT] },
         );
-        tx.sealed.change = seal_change(&self.key, change, &rcm[1], &tx.outputs[1].commitment());
-        let payment = shieldedapp::prove_payment(&tx, &machine.domain, slot, rng)
-            .map_err(|why| format!("the transaction is not valid: {why:?}"))?;
-        let first = hex(&payment.entry());
-        let id = message_id(&aseity::fact_commitment(&aseity::flat(&payment.entry()), &payment.word()));
-        let body = json!({ "type": "payment", "machine": machine.index, "first": first, "proof": hex(&payment.proof.proof) });
-        let what = format!("payment of {amount} to {named}, as a fact");
-        let remake = json!({ "kind": "send", "to": payee.text(), "amount": amount.to_string() });
-        let proof_bytes = payment.proof.proof.len();
-        // Kept as a transaction is: the entry's first stream, and the proof where a transaction's second stream goes.
-        let second = hex(&payment.proof.proof);
-        self.pending.push(Pending { id: id.clone(), nullifiers: payment.published.nullifiers, first, second, what: what.clone(), remake });
-        Ok(Handover { body, id, what, proof_bytes })
+        tx.sealed.change = seal_change(&self.key, 0, &rcm[1], &tx.outputs[1].commitment());
+        let spend = shieldedapp::prove_spend(&tx, rng).map_err(|why| format!("the primer is not valid: {why:?}"))?;
+        let entry = spend.entry();
+        let body = json!({
+            "entry": {
+                "machine": entry.machine, "kind": entry.kind, "pid": format!("0x{}", hex(&entry.pid)),
+                "outputs": format!("0x{}", hex(&entry.outputs)), "payload": format!("0x{}", hex(&entry.payload)),
+            },
+            "proof": format!("0x{}", hex(&spend.proof.proof)),
+        });
+        Ok(Handover { body, id: message_id(&tx.outputs[0].commitment()), what: "a primer".to_string(), proof_bytes: spend.proof.proof.len() })
     }
 
     /// A payment of `amount` to `payee` (named `named` in what is kept), proven here.
@@ -703,20 +735,23 @@ impl Wallet {
         rng: &mut impl CryptoRng,
     ) -> Result<Handover, String> {
         let (spendable, held) = self.gather(machine, amount)?;
-        let (anchor, spends) = self.spends(machine, &spendable, rng);
+        let (anchor, spends) = self.spends(machine, &spendable, rng)?;
         let me = Recipient::of(&self.key);
         let change = held - amount;
         let rcm: [Word; 2] = [rng.random(), rng.random()];
         let mut tx = Transaction::new(
+            machine.place,
             anchor,
             spends,
             [Output { owner: payee.owner, value: amount, rcm: rcm[0] }, Output { owner: me.owner, value: change, rcm: rcm[1] }],
+            &[0; 20],
+            0,
             shielded::Sealed { note: seal_to(payee, amount, &rcm[0], rng), change: [0; shielded::CHANGE_CIPHERTEXT] },
         );
         // The change is sealed under its `rho`, which the transaction derives.
         tx.sealed.change = seal_change(&self.key, change, &rcm[1], &tx.outputs[1].commitment());
         let remake = json!({ "kind": "send", "to": payee.text(), "amount": amount.to_string() });
-        self.prove(machine, &tx, format!("payment of {amount} to {named}"), remake, rng)
+        self.prove(&tx, format!("payment of {amount} to {named}"), remake, rng)
     }
 
     /// A payment of `amount` wei out of the machine to the L1 account `account`, proven here.
@@ -728,11 +763,12 @@ impl Wallet {
         rng: &mut impl CryptoRng,
     ) -> Result<Handover, String> {
         let (spendable, held) = self.gather(machine, amount)?;
-        let (anchor, spends) = self.spends(machine, &spendable, rng);
+        let (anchor, spends) = self.spends(machine, &spendable, rng)?;
         let me = Recipient::of(&self.key);
         let change = held - amount;
         let rcm: [Word; 2] = [rng.random(), rng.random()];
-        let mut tx = Transaction::paying(
+        let mut tx = Transaction::new(
+            machine.place,
             anchor,
             spends,
             [Output { owner: me.owner, value: change, rcm: rcm[0] }, Output { owner: me.owner, value: 0, rcm: rcm[1] }],
@@ -742,7 +778,7 @@ impl Wallet {
         );
         tx.sealed.change = seal_change(&self.key, 0, &rcm[1], &tx.outputs[1].commitment());
         let remake = json!({ "kind": "withdraw", "to": hex(account), "amount": amount.to_string() });
-        self.prove(machine, &tx, format!("withdrawal of {amount} to 0x{}", hex(account)), remake, rng)
+        self.prove(&tx, format!("withdrawal of {amount} to 0x{}", hex(account)), remake, rng)
     }
 
     /// A payment of `amount` new wei to `payee` through the machine's vault: a transaction spending nothing, bringing
@@ -759,18 +795,23 @@ impl Wallet {
     ) -> Result<Post, String> {
         let me = Recipient::of(&self.key);
         let rcm: [Word; 2] = [rng.random(), rng.random()];
+        // A reveal names a batch end it anchors to, as a spend does: the newest.
+        let anchor = machine.ledger.anchor().ok_or("no batch has ended on the machine yet: a reveal anchors to a batch end")?;
         let mut tx = Transaction::new(
-            machine.ledger.root(),
+            machine.place,
+            anchor,
             [Spend::dummy(self.key, rng.random()), Spend::dummy(self.key, rng.random())],
             [Output { owner: payee.owner, value: amount, rcm: rcm[0] }, Output { owner: me.owner, value: 0, rcm: rcm[1] }],
+            &[0; 20],
+            0,
             shielded::Sealed { note: seal_to(payee, amount, &rcm[0], rng), change: [0; shielded::CHANGE_CIPHERTEXT] },
         );
         tx.sealed.change = seal_change(&self.key, 0, &rcm[1], &tx.outputs[1].commitment());
         tx.deposit = amount;
         let blind: Word = rng.random();
-        let proof = shieldedapp::prove_opened(&tx, &machine.domain, &blind, rng)
+        let proof = shieldedapp::prove_opened(&tx, &blind, rng)
             .map_err(|why| format!("the transaction is not valid: {why:?}"))?;
-        let (c, _) = proof.opens.ok_or("an opened proof opens nothing")?;
+        let (c, _) = proof.opens;
         self.private.push(json!({
             "first": hex(&proof.message()), "proof": hex(&proof.proof.proof), "c": hex(&c), "deposit": amount.to_string(),
             "what": format!("private payment of {amount} to {named}"),
@@ -888,32 +929,16 @@ impl Wallet {
         self.pending
             .iter()
             .filter(|p| !stale(machine, p))
-            .map(|p| {
-                let body = if fact_entry(p).is_some() {
-                    json!({ "type": "payment", "machine": machine.index, "first": p.first, "proof": p.second })
-                } else {
-                    json!({ "machine": machine.index, "first": p.first, "second": p.second, "witnessed": true })
-                };
-                (p.what.clone(), body)
-            })
+            .map(|p| (p.what.clone(), p.body.clone()))
             .collect()
     }
 }
 
-/// Whether pending transaction `p` is anchored to a root the machine never had: it can never land.
+/// Whether pending spend `p` can no longer apply: the batch end it anchors to is not in the run's history (a run
+/// taken again), or its expiry is behind the latest batch end, so every batch to come refuses it.
 fn stale(machine: &Machine, p: &Pending) -> bool {
-    // A payment as a fact names the slot its anchor stands at: stale once the history holds another root there.
-    if let Some((published, slot)) = fact_entry(p) {
-        let slot = u32::from_le_bytes(slot[..4].try_into().unwrap());
-        return u64::from(slot) <= machine.ledger.count / 2 && machine.ledger.history.leaf(slot) != published.anchor;
-    }
-    let anchor = unhex(&p.first).ok().and_then(|bytes| Published::from_message(&bytes)).map(|published| published.anchor);
-    anchor.is_some_and(|anchor| !machine.ledger.anchors.contains_key(&anchor))
-}
-
-/// The payment and slot of a pending payment handed over as a fact, or `None` for a transaction.
-fn fact_entry(p: &Pending) -> Option<(Published, Word)> {
-    unhex(&p.first).ok().and_then(|bytes| shielded::read_fact_entry(&bytes))
+    let (anchor, slot, expiry) = p.anchor;
+    machine.ledger.records.get(slot as usize).map(|r| r.0) != Some(anchor) || expiry < machine.ledger.standard.end
 }
 
 fn seal_to(recipient: &Recipient, value: u128, rcm: &Word, rng: &mut impl CryptoRng) -> shielded::Ciphertext {

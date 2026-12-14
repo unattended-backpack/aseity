@@ -1556,6 +1556,14 @@ impl Replica {
             // A reveal names the commitment `c` whose escrowed entry it claims, and that entry's number.
             "reveals": (taken.source == Source::Reveal).then(|| aseity::reveal_of(&taken.second).map(|(c, _)| hex(&c))).flatten(),
             "claims": (taken.source == Source::Reveal).then(|| aseity::reveal_of(&taken.second).map(|(_, i)| i)).flatten(),
+            // A batch's marker: what a wallet takes it with, as the machine does, its entries' bytes whole.
+            "marker": taken.batch.as_ref().map(|b| json!({
+                "batch": hex(&b.batch), "e_m": hex(&b.e_m), "time": b.time, "verdict": b.verdict as u64,
+                "entries": b.entries.iter().map(|e| json!({
+                    "machine": e.machine, "kind": e.kind, "pid": hex(&e.pid),
+                    "outputs": hex(&e.outputs), "payload": hex(&e.payload),
+                })).collect::<Vec<_>>(),
+            })),
         })
     }
 

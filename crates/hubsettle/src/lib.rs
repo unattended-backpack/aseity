@@ -726,7 +726,18 @@ pub fn step_crossing(
         (Vec::new(), entries.iter().fold(from, |at, (entry, commitment)| at.after(entry.kind, commitment)))
     } else {
         assert!(crossed.is_empty(), "a run that crosses a posted batch is a walk of the queue, never staged");
-        replica::run::stages(machine, from, entries, STAGE_BYTES)
+        let (mut stages, reached) = replica::run::stages(machine, from, entries, STAGE_BYTES);
+        // Past a batch, the run is keyed again under the verdict chain its step is settled under (`Hub.stageUnder`):
+        // a walk earlier in the same settlement may move the chain after these calls stage it.
+        if *vacc != [0; 32] {
+            let word = replica::run::Point { accumulator: aseity::inbox_word(&reached.accumulator, vacc), ..reached };
+            stages.push(replica::run::Staging {
+                data: replica::run::stage_under_calldata(machine, &from, &reached, vacc),
+                key: replica::run::run_key(machine, &from, &word),
+                reached,
+            });
+        }
+        (stages, reached)
     };
     let vacc_after = crossed.iter().fold(*vacc, |v, (batch, verdict)| aseity::posted::verdict_step(&v, batch, *verdict));
     assert_eq!(aseity::inbox_word(&reached.accumulator, &vacc_after), ends.inbox, "the run chains to the inbox the node consumes");

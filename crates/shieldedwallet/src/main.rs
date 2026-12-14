@@ -1,12 +1,13 @@
 //! A wallet for a shielded coins machine of a hub.
 //!
-//! Every command first rebuilds the machine from an operator's state (`/api/state`): each message of its run, a
-//! transaction's published data applied and anything else taken as the machine takes it (a deposit's note made, wei
-//! paid back, or nothing but the inbox moved), checked against the configuration the operator says the run reaches. The wallet then scans the run for its notes: every note made travels sealed to its owner
-//! with ML-KEM-768 (`seal.rs`), and a note that opens under this wallet's key, and commits to what the run holds, is
-//! this wallet's. A transaction is proven on this computer, in zero knowledge, and handed to every operator named
-//! (`/api/submit`) as a witnessed message: its published data and note ciphertexts for the chain, its proof for the
-//! operators alone. Nothing secret leaves the computer, and no operator learns which note is spent.
+//! Every command first rebuilds the machine from an operator's state (`/api/state`): each message of its run taken
+//! as the machine takes it (a posted batch's marker and its spends, a deposit's note made, wei paid back, or nothing
+//! but the inbox moved), checked against the configuration the operator says the run reaches. The wallet then scans
+//! the run for its notes: every note made travels sealed to its owner with ML-KEM-768 (`seal.rs`), and a note that
+//! opens under this wallet's key, and commits to what the run holds, is this wallet's. A spend is proven on this
+//! computer, in zero knowledge, and handed to every operator named (`/api/entry`) as a posted entry with its
+//! credential's proof; an operator pools it and posts it in a batch. Nothing secret leaves the computer, and no
+//! operator learns which note is spent.
 //!
 //! A wallet is a file in `SHIELDED_WALLETS` (default `artifacts/shielded-wallets`): its spending key, from which
 //! its address and its encryption keys follow, the `rcm` of each deposit it made (a deposit's note is found by its
@@ -18,9 +19,9 @@
 //!     shieldedwallet address <name>              print the wallet's address
 //!     shieldedwallet deposit <name> <wei>        the calldata of a deposit to the wallet, for the machine's vault
 //!     shieldedwallet send <from> <to> <wei>      pay `to` (a wallet here, an address, or an address file)
-//!     shieldedwallet send-fact <from> <to> <wei> pay `to` as a fact: anchored at a slot that holds, proven once,
-//!                                                routed to the machine's queue (`docs/contention.md`)
 //!     shieldedwallet withdraw <name> <wei> <to>  pay wei out to the L1 account `to` (20 bytes, hex)
+//!     shieldedwallet prime <name>                a spend of two dummies the next batch refuses: its close records
+//!                                                the batch end a fresh or idle machine's first spends anchor to
 //!     shieldedwallet balance <name>              the wallet's notes, and its transactions not yet taken in
 //!     shieldedwallet resubmit <name>             hand the transactions not yet taken in to the operators again
 //!     shieldedwallet status                      the machine as rebuilt, against the operator's word
@@ -101,8 +102,8 @@ fn rebuild() -> Machine {
 /// Hand a message to every operator named, as `body` gives it. Returns the operators that took it.
 fn hand_over(body: &Value) -> Vec<String> {
     let mut took = Vec::new();
-    // A payment as a fact goes to `/api/payment`; anything else is a message for the pool.
-    let route = if body["type"] == "payment" { "payment" } else { "submit" };
+    // A spend is a posted entry for the operator's pool of entries; a reveal is a message for its pool.
+    let route = if body["entry"].is_object() { "entry" } else { "submit" };
     for operator in operators() {
         match ureq::post(&format!("{operator}/api/{route}")).timeout(std::time::Duration::from_secs(60)).send_json(body.clone()) {
             Ok(_) => took.push(operator),
@@ -247,13 +248,15 @@ fn send(from: &str, to: &str, wei: u128) {
     hand_over_proven(from, &wallet, &handover, at.elapsed().as_secs_f64());
 }
 
-fn send_fact(from: &str, to: &str, wei: u128) {
-    let (payee, named) = recipient(to);
-    let (mut wallet, machine) = gather(from, wei);
-    println!("{from} pays {wei} to {named} on machine {}, as a fact", machine.index);
-    let at = Instant::now();
-    let handover = wallet.send_fact(&machine, &payee, &named, wei, &mut rand::rng()).unwrap_or_else(|why| fail(why));
-    hand_over_proven(from, &wallet, &handover, at.elapsed().as_secs_f64());
+fn prime(name: &str) {
+    let wallet = load(name);
+    let machine = rebuild();
+    let handover = wallet.primer(&machine, &mut rand::rng()).unwrap_or_else(|why| fail(why));
+    let took = hand_over(&handover.body);
+    if took.is_empty() {
+        fail("no operator took the primer");
+    }
+    println!("a primer for machine {} handed to {}", machine.index, took.join(", "));
 }
 
 /// A payment of `wei` new wei to `to` through the machine's vault, its payee hidden until `reveal`: the calldata of
@@ -397,7 +400,7 @@ fn main() {
         ["address", name] => address(name),
         ["deposit", name, wei] => deposit(name, amount(wei)),
         ["send", from, to, wei] => send(from, to, amount(wei)),
-        ["send-fact", from, to, wei] => send_fact(from, to, amount(wei)),
+        ["prime", name] => prime(name),
         ["withdraw", name, wei, to] => withdraw(name, amount(wei), to),
         ["balance", name] => balance(name),
         ["resubmit", name] => resubmit(name),
