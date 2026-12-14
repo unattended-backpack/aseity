@@ -274,12 +274,14 @@ impl Cursor {
 
 /// A machine's rules for posted batches, fixed in its program: its epoch is `2^epoch_log` seconds of block time; an
 /// entry's expiry is at most `life` epochs past the latest batch end on a machine without anchors; with `anchored`
-/// the kind holds the expiry to its anchor's instead.
+/// the kind holds the expiry to its anchor's instead. A `repeatable` machine (plan v4) keeps no spent tags: anyone
+/// may replay an entry until it expires, and the machine tolerates it; its tags are read and never looked up.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Rules {
     pub epoch_log: u32,
     pub life: u64,
     pub anchored: bool,
+    pub repeatable: bool,
 }
 
 /// Why the standard refuses an entry of an accepted batch.
@@ -1043,7 +1045,7 @@ impl Ledger {
             Some(_) => None,
         };
         let mut spent = None;
-        for tag in &list {
+        for tag in list.iter().filter(|_| !rules.repeatable) {
             if tags.slots() >= MAX_SLOTS {
                 spent = Some(Refusal::Full);
                 break;

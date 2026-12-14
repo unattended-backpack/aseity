@@ -290,7 +290,7 @@ def cs_transfer(r0, r1, body, pk0, pk1, dom_0, dom_1):
 # outputs carry one tag and a key; a withdrawal's exit is asked for when every check passes, and a full outbox
 # refuses it.
 def cs_entry(r0, r1, cur, mid, nxt, dom_0, dom_1):
-    rec = as_entry_read(cur, CS_LIFE, 0)
+    rec = as_entry_read(cur, CS_LIFE, 0, 0)
     ok = hint_witness("cs_outcome")
     assert ok * ok == ok
     as_entry_take(cur, mid, rec, ok)

@@ -127,7 +127,7 @@ pub fn leaf_cut(machine: &mut Machine, n: u64, weight: u64, per_message: bool) -
     let mut standard = aseity::Hints::default();
     let mut weighed = 0u64;
     let (mut ops, mut paths, mut cell_leaves, mut bytes) = (vec![], vec![], vec![], vec![]);
-    let (mut lens, mut chunks, mut blocks) = (vec![], vec![], vec![]);
+    let (mut lens, mut chunks, mut blocks, mut whats) = (vec![], vec![], vec![], vec![]);
     let mut steps = 0;
     while steps < n {
         let next = match machine.next_load() {
@@ -140,12 +140,18 @@ pub fn leaf_cut(machine: &mut Machine, n: u64, weight: u64, per_message: bool) -
         weighed += next;
         let Some(step) = machine.step() else { break };
         steps += 1;
+        if let Some(what) = step.what {
+            whats.push(vec![E::new(what, 0)]);
+            if let Some((program, input)) = &step.message {
+                stream_hints(program, &mut lens, &mut chunks, &mut blocks);
+                stream_hints(input, &mut lens, &mut chunks, &mut blocks);
+            }
+            standard.extend(step.standard.expect("an idle micro-step on the standard tells the standard's functions"));
+            continue;
+        }
         if let Some((program, input)) = &step.message {
             stream_hints(program, &mut lens, &mut chunks, &mut blocks);
             stream_hints(input, &mut lens, &mut chunks, &mut blocks);
-            if let Some(hints) = step.standard {
-                standard.extend(hints);
-            }
             continue;
         }
         let fetch = step.fetch.expect("a micro-step that consumes no message fetches an opcode");
@@ -164,6 +170,7 @@ pub fn leaf_cut(machine: &mut Machine, n: u64, weight: u64, per_message: bool) -
         ("bf_leaf".to_string(), vec![vec![E::from(crate::gpow(0))]]),
         ("bf_steps".to_string(), vec![vec![E::from(crate::gpow(steps))]]),
         ("bf_config".to_string(), vec![cells(&before.words())]),
+        ("bf_what".to_string(), whats),
         ("bf_len".to_string(), lens),
         ("bf_chunks".to_string(), chunks),
         ("bf_block".to_string(), blocks),

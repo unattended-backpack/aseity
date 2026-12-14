@@ -151,7 +151,7 @@ impl Machine {
             output: Vec::new(),
             ..Machine::default()
         };
-        scratch.pending.push_back(message);
+        scratch.pending.push_back(crate::Item::Message(message));
         // The run, cut by weight: the first segment's consume weighs its loads, as a leaf's does.
         let mut leaves: Vec<Leaf> = vec![leaf_cut(&mut scratch, MOST_STEPS, weight, false)];
         while scratch.config.mode != Mode::Idle {
@@ -271,9 +271,9 @@ impl Machine {
         match (opens, opening) {
             (Some((c, index)), Some(_)) => {
                 let second = aseity::reveal_stream(&c, index);
-                self.pending.push_front(Message { entry: aseity::Entry::Reveal { c, index }, ..Message::new(&residue, &second)? });
+                self.pending.push_front(crate::Item::Message(Message { entry: aseity::Entry::Reveal { c, index }, ..Message::new(&residue, &second)? }));
             }
-            _ => self.pending.push_front(Message { entry: aseity::Entry::Witnessed, ..Message::new(&residue, b"")? }),
+            _ => self.pending.push_front(crate::Item::Message(Message { entry: aseity::Entry::Witnessed, ..Message::new(&residue, b"")? })),
         }
         self.step();
         assert_eq!((&self.config, self.standard.as_ref()), (&after, Some(&ledger)), "the residue stands for the run");

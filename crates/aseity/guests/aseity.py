@@ -960,7 +960,8 @@ def as_marker(cur, nxt, k: Const):
 
 
 # Read the open batch's next entry against the ledger at `cur`, for a machine whose lifetime is `E` epochs, with
-# anchors if `anchored` (its kind then holds the expiry to the anchor's). The prover gives the entry's machine, kind
+# anchors if `anchored` (its kind then holds the expiry to the anchor's). A `repeatable` machine keeps no spent tags:
+# its entries' tags are read for their shape and never looked up, and a replay is taken until it expires. The prover gives the entry's machine, kind
 # and program, then its outputs and its payload as streams, and for each tag whether it is spent. Returns a record:
 #
 #   0 whether the standard takes it          1, 2 the running `e` after it        3 whether it ends the batch
@@ -970,7 +971,7 @@ def as_marker(cur, nxt, k: Const):
 #   14 the outputs' length (a number)
 #
 # Nothing is written: `as_entry_take` moves the ledger once the kind has decided.
-def as_entry_read(cur, life: Const, anchored: Const):
+def as_entry_read(cur, life: Const, anchored: Const, repeatable: Const):
     rec = HeapBuf(GEN ** 15)
     state = HeapBuf(GEN ** (4 * 258))
     assert cur[GEN ** 19] == AS_ACCEPTED
@@ -1012,51 +1013,58 @@ def as_entry_read(cur, life: Const, anchored: Const):
     state[GEN ** 1] = cur[GEN ** 13]
     state[GEN ** 2] = cur[GEN ** 14]
     state[GEN ** 3] = reads
-    if reads == 1:
-        rec[GEN ** 10] = gn
-        for xi in mul_range(1, gn):
-            at = state * xi ** 4
-            nx = at * GEN ** 4
-            t0 = out_data[xi ** 2 * GEN ** 12]
-            t1 = out_data[xi ** 2 * GEN ** 13]
-            gs = at[GEN ** 2]
-            if at[GEN ** 3] == 1:
-                if gs == GEN ** AS_MAX_SLOTS:
-                    nx[GEN ** 0] = at[GEN ** 0]
-                    nx[GEN ** 1] = at[GEN ** 1]
-                    nx[GEN ** 2] = gs
-                    nx[GEN ** 3] = 0
-                else:
-                    spent = hint_witness("as_tspent")
-                    assert spent * spent == spent
-                    if spent == 1:
-                        as_tag_spent(at[GEN ** 0], at[GEN ** 1], t0, t1)
+    if const(repeatable == 1):
+        rec[GEN ** 10] = gn * reads + (1 + reads)
+        rec[GEN ** 4] = cur[GEN ** 12]
+        rec[GEN ** 5] = cur[GEN ** 13]
+        rec[GEN ** 6] = cur[GEN ** 14]
+        rec[GEN ** 0] = reads * timely[0]
+    else:
+        if reads == 1:
+            rec[GEN ** 10] = gn
+            for xi in mul_range(1, gn):
+                at = state * xi ** 4
+                nx = at * GEN ** 4
+                t0 = out_data[xi ** 2 * GEN ** 12]
+                t1 = out_data[xi ** 2 * GEN ** 13]
+                gs = at[GEN ** 2]
+                if at[GEN ** 3] == 1:
+                    if gs == GEN ** AS_MAX_SLOTS:
                         nx[GEN ** 0] = at[GEN ** 0]
                         nx[GEN ** 1] = at[GEN ** 1]
                         nx[GEN ** 2] = gs
                         nx[GEN ** 3] = 0
                     else:
-                        d0, d1 = as_tag_insert(at[GEN ** 0], at[GEN ** 1], gs, t0, t1)
-                        nx[GEN ** 0] = d0
-                        nx[GEN ** 1] = d1
-                        nx[GEN ** 2] = gs * GEN
-                        nx[GEN ** 3] = 1
-            else:
-                nx[GEN ** 0] = at[GEN ** 0]
-                nx[GEN ** 1] = at[GEN ** 1]
-                nx[GEN ** 2] = gs
-                nx[GEN ** 3] = 0
-        last = state * gn ** 4
-        rec[GEN ** 4] = last[GEN ** 0]
-        rec[GEN ** 5] = last[GEN ** 1]
-        rec[GEN ** 6] = last[GEN ** 2]
-        rec[GEN ** 0] = last[GEN ** 3] * timely[0]
-    else:
-        rec[GEN ** 10] = 1
-        rec[GEN ** 4] = cur[GEN ** 12]
-        rec[GEN ** 5] = cur[GEN ** 13]
-        rec[GEN ** 6] = cur[GEN ** 14]
-        rec[GEN ** 0] = 0
+                        spent = hint_witness("as_tspent")
+                        assert spent * spent == spent
+                        if spent == 1:
+                            as_tag_spent(at[GEN ** 0], at[GEN ** 1], t0, t1)
+                            nx[GEN ** 0] = at[GEN ** 0]
+                            nx[GEN ** 1] = at[GEN ** 1]
+                            nx[GEN ** 2] = gs
+                            nx[GEN ** 3] = 0
+                        else:
+                            d0, d1 = as_tag_insert(at[GEN ** 0], at[GEN ** 1], gs, t0, t1)
+                            nx[GEN ** 0] = d0
+                            nx[GEN ** 1] = d1
+                            nx[GEN ** 2] = gs * GEN
+                            nx[GEN ** 3] = 1
+                else:
+                    nx[GEN ** 0] = at[GEN ** 0]
+                    nx[GEN ** 1] = at[GEN ** 1]
+                    nx[GEN ** 2] = gs
+                    nx[GEN ** 3] = 0
+            last = state * gn ** 4
+            rec[GEN ** 4] = last[GEN ** 0]
+            rec[GEN ** 5] = last[GEN ** 1]
+            rec[GEN ** 6] = last[GEN ** 2]
+            rec[GEN ** 0] = last[GEN ** 3] * timely[0]
+        else:
+            rec[GEN ** 10] = 1
+            rec[GEN ** 4] = cur[GEN ** 12]
+            rec[GEN ** 5] = cur[GEN ** 13]
+            rec[GEN ** 6] = cur[GEN ** 14]
+            rec[GEN ** 0] = 0
     return rec
 
 

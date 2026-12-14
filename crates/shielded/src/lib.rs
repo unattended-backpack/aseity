@@ -96,7 +96,7 @@ pub const DEPOSIT_BYTES: usize = 32;
 /// The kind of a spend's entry.
 pub const SPEND: u64 = 1;
 /// The machine's rules for posted batches: epochs of 2^10 seconds, a lifetime of eight, anchors.
-pub const RULES: Rules = Rules { epoch_log: 10, life: 8, anchored: true };
+pub const RULES: Rules = Rules { epoch_log: 10, life: 8, anchored: true, repeatable: false };
 
 /// The bytes of a note's ciphertext: an ML-KEM-768 encapsulation (1088 bytes), then the note's value as a cell and
 /// its `rcm`, encrypted (48 bytes), then a tag (16 bytes).

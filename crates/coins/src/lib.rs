@@ -91,7 +91,7 @@ pub const KIND_WITHDRAW: u64 = 2;
 /// The kind of entry a transfer or a withdrawal travels as.
 pub const SPEND: u64 = 1;
 /// The machine's rules: no anchors, epochs of 2^10 seconds, an entry good for eight past the latest batch end.
-pub const RULES: Rules = Rules { epoch_log: 10, life: 8, anchored: false };
+pub const RULES: Rules = Rules { epoch_log: 10, life: 8, anchored: false, repeatable: false };
 /// The leaf of a spent coin: the cell 1, then a zero cell. No coin's hash is it.
 pub const SPENT: Word = {
     let mut out = [0u8; 32];

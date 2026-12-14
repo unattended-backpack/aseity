@@ -32,7 +32,7 @@ def app_leaf(out, led, dom_0, dom_1):
             if what == 3:
                 # An entry, for a machine without anchors whose lifetime is STUB_LIFE epochs: whether it applies is
                 # the prover's word, which the standard holds to what it takes.
-                rec = as_entry_read(cur, STUB_LIFE, 0)
+                rec = as_entry_read(cur, STUB_LIFE, 0, 0)
                 applied = hint_witness("stub_apply")
                 as_entry_take(cur, mid, rec, applied)
                 as_keep(mid, nxt)

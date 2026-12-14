@@ -187,7 +187,7 @@ def sh_spend_refuse(cfg, rec, mid, nxt):
 # the leaf holds that to the standard and the kind. Into `fin` the configuration after (the batch's end recorded if
 # it is its last entry), into `nxt` the ledger after.
 def sh_entry(cfg, fin, cur, mid, nxt):
-    rec = as_entry_read(cur, SH_LIFE, 1)
+    rec = as_entry_read(cur, SH_LIFE, 1, 0)
     res = HeapBuf(SH_CFG)
     ok = hint_witness("sh_outcome")
     assert ok * ok == ok

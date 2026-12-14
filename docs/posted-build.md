@@ -476,3 +476,32 @@ compare inbox words once a machine takes batches.
   `batches.rs`, replica (lib with its selftest ported to entries), replica-wasm, hubsettle `machine_fact.rs` (the
   holding fact), huboperator's unit tests. The workspace builds, `shieldedwallet` and `prover-wasm` aside.
 - Not yet: the coins wallet and Ark (step 8); the operator's and the replica's coins batches (6d).
+
+### Step 6d: decisions made while Tim was away (for review)
+
+18. **Repeatable is a rule of the machine's program:** `Rules.repeatable`, and a fourth constant of `as_entry_read`.
+    A repeatable machine reads its entries' tags for their shape and never looks them up or records them, so the
+    spent list stays empty, a full list refuses nothing and two equal tags within an entry are not refused. Expiry
+    and the lifetime still hold. Brainfuck is the one repeatable machine.
+19. **Brainfuck's payload:** a 16-byte head holding the program's length and the input's (eight bytes each, the
+    low one first), the program zero-padded to a multiple of 16 bytes, then the input, the payload exactly as long
+    as the head says. The padding is not read. A payload that does not parse is refused by the kind. The two streams
+    of a vault message become one payload because an entry carries one; program and input together fit the hub's
+    cap of 32,767 bytes, so a maximal program leaves no room for input (each was 32,767 before).
+20. **No outcome hint for Brainfuck:** the guest reads the head cell's bits, so whether an entry applies follows
+    from the entry alone (`bf_entry`). The kind's message number is 1, the credential is any credential with one tag
+    or more, and Brainfuck reads its expiry only.
+
+### Step 6d, part 1: Brainfuck on posted batches (done)
+
+- `machine`: `RULES` (repeatable, 2^10-second epochs, E = 8), `KIND_MESSAGE`, `payload` and `parse`, an inbox of
+  `Item`s (messages through the vault, markers, entries), `post_marker` and `post_entry`; the witness tells
+  `bf_what` for each idle micro-step.
+- Guest: `bf_std_step` dispatches on `bf_what`; `bf_entry` loads program and input from the payload's own cells.
+- `hubsettle/tests/brainfuck_posted.rs` (5): the payload's parse; messages run from accepted batches, the same entry
+  twice in a batch and again in a later one, five refused (another kind, an unparsed payload, expired, past the
+  lifetime) and a rejected batch running nothing, all in leaves of three micro-steps that end inside open batches
+  (10 leaves, 137,511 cycles); `bf_what` bound (8 flips); 117 cells of a marker and an entry each refused by a
+  check; weights (a marker 3,933 cycles against 13,500; the longest entry 1,328,163 against 1,428,000).
+- Green after the change: machine, `brainfuck_standard.rs`, `private_brainfuck.rs`, hub `batches.rs`, coinsapp
+  `leaf.rs`, shieldedapp `spend.rs`.

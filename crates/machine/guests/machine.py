@@ -101,6 +101,11 @@ BF_TABLES = 3 * BF_BYTES
 # residue's root, a blind, then this tag, "bf/hiddn".
 BF_TAG_HIDDEN = 7954593245725419106
 BF_HIDDEN = 23
+# On the standard (guests/standard.py): the kind cell of a message posted as an entry, kind 1, and the machine's rules,
+# epochs of 2^10 seconds and an expiry at most 8 epochs past the latest batch end. Brainfuck is repeatable.
+BF_KIND_MESSAGE = 1329227995784915872903807060280344576
+BF_EPOCH_LOG = 10
+BF_LIFE = 8
 
 
 # The root a leaf climbs to. `index` is the leaf's place as a power of GEN, and `sib` holds its siblings, the

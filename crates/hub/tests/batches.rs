@@ -14,7 +14,7 @@ const DOMAIN: Word = [0x5a; 32];
 const APP: Word = [0x33; 32];
 const HUB: [u8; 20] = [0x11; 20];
 /// The stand-in's rules (`stub_standard.py`): epochs of 2^10 seconds, a lifetime of four.
-const RULES: Rules = Rules { epoch_log: 10, life: 4, anchored: false };
+const RULES: Rules = Rules { epoch_log: 10, life: 4, anchored: false, repeatable: false };
 
 static KIND: LazyLock<App> = LazyLock::new(|| App::new(STUB_STANDARD).expect("the stand-in kind compiles"));
 
