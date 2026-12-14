@@ -23,13 +23,13 @@ lane is now built as the plan says (item 46): reveals are batch entries, and `Hu
 - The escape hatch: a user posts a batch with no operator (`hubsettle batch`), and any operator lands it.
 - Checks after item 46: see "Closing the plan" at the end of this log.
 
-**Calls for Tim.** Item 45 (optimistic anchoring is on by default, against decision 17's opt-in), item 43 (the
-session posts no batch), item 46 (the shape of the cut, Brainfuck and Coins included).
+**Calls for Tim.** Item 46 (the shape of the cut, Brainfuck and Coins included), item 47 (decision 17 as built,
+and the page's checkbox), item 43 (the session posts no batch).
 
-**Decisions for Tim's review:** items 1 to 46 below. Items 26, 29 to 31, 38, 39 and 42 are superseded by 46; their
+**Decisions for Tim's review:** items 1 to 48 below. Items 26, 29 to 31, 38, 39 and 42 are superseded by 46; their
 text stays as the record.
 
-**Not done yet.** Decision 17 (item 45); the session on batches (item 43, in `TODO.md`). The colleague doc and
+**Not done yet.** The session on batches (item 43, in `TODO.md`). The colleague doc and
 the deviations doc cannot be reached from this account (their edits are queued below). The page is built, not
 published. Nothing is deployed.
 
@@ -692,6 +692,8 @@ transcript (`prove_root`). Same `pcs::commit` and `pcs::open`, no vendor change.
     branch). **For Tim:** should a wallet anchor by default only to the end of a batch with a verdict (a landing's
     batch fact or the judge's), with optimistic anchoring the opt-in the plan names? It costs a spend the time to the
     next landing after the batch that made its note.
+    **Built as decision 17 says (item 47).** The replica still takes a batch as accepted until its verdict; the
+    wallet anchors only to decided batch ends unless it opts in.
 46. **The staged lane is gone; reveals are entries (Tim, 2026-12-14).** Tim's call on item 38: move all three
     together; Brainfuck and Coins are toy machines, theirs to shape. What was built:
     - *Shielded.* A reveal is a posted entry of kind 2 (`REVEAL`), proven by the payer's wallet with the reveal
@@ -709,6 +711,18 @@ transcript (`prove_root`). Same `pcs::commit` and `pcs::open`, no vendor change.
       carries announcements and proofs, never messages; one span per machine per settlement.
     - *The session.* `fourth`, `fourth3` and `midrun` (staged runs, the deadline) are gone; the session is first,
       second, third, forged, otherhub and holding, proven again and landed on a chain.
+47. **Optimistic anchoring is opt-in (decision 17, closing item 45).** The replica's timeline marks each marker
+    `decided` once the hub has recorded its batch's verdict (a landing's batch fact, or the judge's). A wallet
+    anchors a spend or a reveal to the newest batch end that holds its notes and is decided; with the opt-in it
+    anchors to the newest batch end at once. The opt-in is `SHIELDED_OPTIMISTIC=1` for the command-line wallet,
+    `optimistic: true` in the prover module's calls, which Ark forwards, and a checkbox on the page, off by default.
+    The chain checks spend before any landing, so they opt in; `test-posted` checks that the default refuses the
+    payment it then makes opted in. The cost is the plan's: without the opt-in, a new note waits for the next
+    landing after its batch.
+48. **`test-gossip`'s span fold moves to the operator that comes late.** With every side's work posted on the
+    chain, every operator proves it as it reads it, so A no longer takes E's span: F, started after both sides'
+    work, takes a peer's span of each machine's run. The `SPOIL_SPAN` variant, which aimed a spoiled span at A, is
+    gone; a spoiled proof from a peer is still refused in the `late` phase.
 
 ### Step 6d, part 1: Brainfuck on posted batches (done)
 

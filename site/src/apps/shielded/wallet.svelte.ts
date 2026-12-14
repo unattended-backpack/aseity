@@ -74,6 +74,8 @@ export class ShieldedWallet {
   busy = $state(false);
   /** What is under way, and since when: the wallet proving, or a transaction on its way. */
   doing = $state('');
+  /** Whether a spend may anchor to a batch end before the hub decides its batch (decision 17: opt-in). */
+  optimistic = $state(false);
   since = $state(0);
   text = $state('');
   kind = $state<'' | 'good' | 'bad'>('');
@@ -90,7 +92,7 @@ export class ShieldedWallet {
 
   async #ask<T>(method: string, more: object = {}): Promise<T> {
     const chain = await chainState();
-    return (await account.call(method, [{ chain, machine: this.machine, ...more }])) as T;
+    return (await account.call(method, [{ chain, machine: this.machine, optimistic: this.optimistic, ...more }])) as T;
   }
 
   /** Runs `work` as the one thing under way, saying what it does. */

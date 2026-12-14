@@ -28,10 +28,13 @@ const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failed = 0;
 const check = (ok, what) => { console.log(`${ok ? "ok  " : "FAIL"} ${what}`); if (!ok) failed += 1; };
 
-const wallet = (who, operators, ...args) => {
+// The race spends before any landing decides a batch: its wallets opt in to optimistic anchoring (decision 17),
+// but where a check says otherwise.
+const walletWith = (optimistic, who, operators, ...args) => {
   try {
     const out = execFileSync("target/release/shieldedwallet", args, {
-      env: { ...process.env, SHIELDED_OPERATOR: operators, SHIELDED_WALLETS: dirs[who] }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, SHIELDED_OPERATOR: operators, SHIELDED_WALLETS: dirs[who], SHIELDED_OPTIMISTIC: optimistic ? "1" : "0" },
+      encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
     });
     process.stdout.write(out.replace(/^/gm, "    "));
     return { ok: true, out };
@@ -41,6 +44,7 @@ const wallet = (who, operators, ...args) => {
     return { ok: false, out };
   }
 };
+const wallet = (who, operators, ...args) => walletWith(true, who, operators, ...args);
 // The notes a wallet's balance lists, summed, whether free or held by a payment it keeps.
 const notes = (out) => [...out.matchAll(/^ +(\d+)  /gm)].reduce((sum, m) => sum + Number(m[1]), 0);
 const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? NaN);
@@ -237,8 +241,10 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   // spend and records its end. Bob, reading A, holds 35; a payment of 33 to Carol needs both his notes, the junk
   // batch's among them, and anchors to the junk batch's end. It is kept, handed to no one.
   check(await until(async () => spendable(wallet("bob", A, "balance", "bob").out) === 35, 60), "before any verdict A's run takes the junk batch as accepted: Bob holds 35, read from A");
+  const cautious = walletWith(false, "bob", A, "send-entry", "bob", carolAddress, "33");
+  check(!cautious.ok && /decided yet/.test(cautious.out), "by default Bob's wallet will not anchor there: no batch end that holds both his notes is decided yet");
   const optimistic = wallet("bob", A, "send-entry", "bob", carolAddress, "33");
-  check(optimistic.ok, "Bob pays Carol 33 from both his notes, anchored to the junk batch's end before its verdict: kept, handed to no one");
+  check(optimistic.ok, "opted in, Bob pays Carol 33 from both his notes, anchored to the junk batch's end before its verdict: kept, handed to no one");
   const t1 = Date.now();
   const judged = await require("./judge_driver.cjs").judgeBatch({ rpc, sendTx, hub: cfg.hub, batch: junkBatch, from: account, log: console.log });
   check(judged.verdict === 2, `the L1 judge, driven by this account's transactions, rejects it (${judged.gas} gas, ${((Date.now() - t1) / 1000).toFixed(0)} s): amplification ${(judged.gas / junkGas).toFixed(1)} times its posting`);

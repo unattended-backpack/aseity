@@ -96,6 +96,8 @@ interface Asked {
   machine: number
   to?: string
   amount?: string
+  /** Anchor to a batch end before the hub decides its batch (decision 17: opt-in). */
+  optimistic?: boolean
 }
 
 /** One shielded request at a time: each reads the wallet's state, proves, and writes it. */
@@ -118,6 +120,7 @@ function asked(raw: unknown): Asked {
   if (a.amount !== undefined && (typeof a.amount !== 'string' || !/^[1-9][0-9]{0,37}$/.test(a.amount))) {
     throw new RpcError(-32602, 'amount is wei, a decimal string from 1')
   }
+  if (a.optimistic !== undefined && typeof a.optimistic !== 'boolean') throw new RpcError(-32602, 'optimistic is true or false')
   return a as unknown as Asked
 }
 
@@ -154,7 +157,7 @@ async function wallet(a: Asked): Promise<Wallet & { domain: string; vault: strin
 
 /** Calls the prover for `w`, and keeps the state it answers before anything else is done with the answer. */
 async function walletCall<T>(w: Wallet, name: string, a: Asked, more: object = {}): Promise<T> {
-  const answer = await prove<T & { state?: unknown }>(`shielded.${name}`, { key: w.key, state: w.state, chain: a.chain, machine: a.machine, ...more })
+  const answer = await prove<T & { state?: unknown }>(`shielded.${name}`, { key: w.key, state: w.state, chain: a.chain, machine: a.machine, optimistic: a.optimistic === true, ...more })
   if (answer.state !== undefined) {
     await writeLocal(w.where, answer.state)
     w.state = answer.state

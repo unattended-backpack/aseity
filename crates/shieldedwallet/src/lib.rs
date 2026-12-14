@@ -123,13 +123,13 @@ pub struct Machine {
     /// The machine as its last settlement left it: a root every operator has.
     pub settled_ledger: Ledger,
     /// The commitment tree at each batch end the history records, by its slot: a spend anchored there opens its
-    /// notes against the tree as it stood, whatever came after.
-    pub snapshots: Vec<(u64, Tree)>,
+    /// notes against the tree as it stood, whatever came after. With it, whether the hub has recorded the batch's
+    /// verdict: a spend anchors to a batch end not yet decided only if its wallet opts in (decision 17).
+    pub snapshots: Vec<(u64, Tree, bool)>,
     pub transactions: Vec<Made>,
     /// The commitments of the messages in the run.
     pub run: Vec<Word>,
     pub settled: usize,
-    pub pool: usize,
     /// The commitments a reveal in the run claimed the escrow's entry of, and whether a settlement took each in.
     pub revealed: Vec<(Word, bool)>,
 }
@@ -163,7 +163,7 @@ impl Machine {
         let mut ledger = Ledger::default();
         let (mut transactions, mut run, mut settled, mut deposits) = (Vec::new(), Vec::new(), 0, Vec::new());
         let mut settled_ledger = None;
-        let mut snapshots: Vec<(u64, Tree)> = Vec::new();
+        let mut snapshots: Vec<(u64, Tree, bool)> = Vec::new();
         let mut revealed = Vec::new();
         for entry in &entries {
             let at = &entry["index"];
@@ -181,6 +181,7 @@ impl Machine {
                     _ => aseity::posted::Verdict::Accepted,
                 };
                 let time = marker["time"].as_u64().ok_or_else(|| format!("message {at}: a marker has no time"))?;
+                let decided = marker["decided"] == true;
                 ledger.take_marker(&word(&marker["batch"])?, &word(&marker["e_m"])?, time, verdict, &mut aseity::Hints::default());
                 for e in marker["entries"].as_array().into_iter().flatten().filter(|_| verdict == aseity::posted::Verdict::Accepted) {
                     let stream = |name: &str| unhex(e[name].as_str().unwrap_or_default());
@@ -199,11 +200,11 @@ impl Machine {
                         }
                     }
                     while snapshots.len() < ledger.records.len() {
-                        snapshots.push((ledger.count, ledger.commitments.clone()));
+                        snapshots.push((ledger.count, ledger.commitments.clone(), decided));
                     }
                 }
                 while snapshots.len() < ledger.records.len() {
-                    snapshots.push((ledger.count, ledger.commitments.clone()));
+                    snapshots.push((ledger.count, ledger.commitments.clone(), decided));
                 }
             } else {
                 // A message through the vault: its first stream matters only if it is 32 bytes, a deposit's inner
@@ -259,9 +260,8 @@ impl Machine {
                 short(&said)
             ));
         }
-        let pool = hub["pool"].as_array().into_iter().flatten().filter(|p| p["machine"].as_u64() == Some(index)).count();
         let settled_ledger = settled_ledger.unwrap_or_else(|| ledger.clone());
-        Ok(Machine { index, domain, place, ledger, deposits, settled_ledger, snapshots, transactions, run, settled, pool, revealed })
+        Ok(Machine { index, domain, place, ledger, deposits, settled_ledger, snapshots, transactions, run, settled, revealed })
     }
 
     /// Whether the run holds message `id`, settled or not.
@@ -283,7 +283,7 @@ impl Machine {
     pub fn status(&self) -> Value {
         let ledger = &self.ledger;
         json!({
-            "machine": self.index, "run": self.run.len(), "settled": self.settled, "pool": self.pool,
+            "machine": self.index, "run": self.run.len(), "settled": self.settled,
             "slots": ledger.count, "spent": ledger.standard.tags.slots() - 1,
             "held": u128::from_be_bytes(ledger.held()[16..].try_into().unwrap()).to_string(),
             "exits": ledger.standard.outbox.exits(), "batch_ends": ledger.records.len(),
@@ -344,6 +344,10 @@ pub struct Wallet {
     /// makes its transaction again ([`Self::reveal_of`]), the blind of its commitment, the commitment, and the wei it
     /// brings in.
     pub private: Vec<Value>,
+    /// Whether a spend or a reveal may anchor to the end of a batch whose verdict the hub has not recorded yet
+    /// (decision 17: optimistic anchoring is opt-in). A batch the judge rejects takes its end out of the run, and such
+    /// a spend no longer applies; [`Self::remake`] makes it again. Not kept in the state: the caller says it each time.
+    pub optimistic: bool,
 }
 
 /// A note of this wallet's, found in the run.
@@ -396,7 +400,7 @@ pub enum Reveal {
 impl Wallet {
     /// A new wallet under `key`.
     pub fn new(key: SpendingKey) -> Self {
-        Self { key, deposit_count: 0, deposits: Vec::new(), pending: Vec::new(), private: Vec::new() }
+        Self { key, deposit_count: 0, deposits: Vec::new(), pending: Vec::new(), private: Vec::new(), optimistic: false }
     }
 
     /// The wallet under `key` whose state is `state` ([`Self::state`]'s form; `null` for a new one).
@@ -423,7 +427,7 @@ impl Wallet {
         let deposits = state["deposits"].as_array().into_iter().flatten().map(word).collect::<Result<_, _>>()?;
         let private = state["private"].as_array().cloned().unwrap_or_default();
         let deposit_count = state["deposit_count"].as_u64().unwrap_or(0);
-        Ok(Self { key, deposit_count, deposits, pending, private })
+        Ok(Self { key, deposit_count, deposits, pending, private, optimistic: false })
     }
 
     /// The wallet's state, without its key.
@@ -612,9 +616,25 @@ impl Wallet {
         })
     }
 
-    /// The spends of `spendable`, anchored to the newest batch end whose tree holds every note (a spend opens its
-    /// notes against the tree as that batch end left it): the anchor and the two spends. Refuses if no batch has ended
-    /// since the notes were made.
+    /// The batch end a spend or a reveal anchors to: the newest whose tree holds the first `needed` slots and whose
+    /// batch the hub has decided, or, for a wallet that opts in to optimistic anchoring, the newest at all.
+    fn anchor_at(&self, machine: &Machine, needed: u64) -> Result<usize, String> {
+        let holds = |k: &usize| machine.snapshots[*k].0 >= needed;
+        let mut ends = (0..machine.snapshots.len()).rev().filter(holds);
+        if let Some(at) = ends.clone().find(|&k| self.optimistic || machine.snapshots[k].2) {
+            return Ok(at);
+        }
+        Err(if ends.next().is_some() {
+            "no batch end that holds these notes is decided yet: wait for a landing to accept its batch, or opt in to \
+             optimistic anchoring"
+                .to_string()
+        } else {
+            "no batch has ended on the machine since these notes were made: a spend anchors to a batch end".to_string()
+        })
+    }
+
+    /// The spends of `spendable`, anchored to a batch end whose tree holds every note ([`Self::anchor_at`]; a spend
+    /// opens its notes against the tree as that batch end left it): the anchor and the two spends.
     fn spends(
         &self,
         machine: &Machine,
@@ -622,10 +642,7 @@ impl Wallet {
         rng: &mut impl CryptoRng,
     ) -> Result<(shielded::Anchor, [Spend; 2]), String> {
         let needed = spendable.iter().map(|f| u64::from(f.slot) + 1).max().unwrap_or(0);
-        let at = (0..machine.snapshots.len())
-            .rev()
-            .find(|&k| machine.snapshots[k].0 >= needed)
-            .ok_or("no batch has ended on the machine since these notes were made: a spend anchors to a batch end")?;
+        let at = self.anchor_at(machine, needed)?;
         let tree = &machine.snapshots[at].1;
         let (root, expiry) = machine.ledger.records[at];
         let mut spend = |k: usize| match spendable.get(k) {
@@ -761,8 +778,10 @@ impl Wallet {
     ) -> Result<Post, String> {
         let rcm: [Word; 2] = [rng.random(), rng.random()];
         let rho: [Word; 2] = [rng.random(), rng.random()];
-        // A reveal names a batch end it anchors to, as a spend does: the newest.
-        let anchor = machine.ledger.anchor().ok_or("no batch has ended on the machine yet: a reveal anchors to a batch end")?;
+        // A reveal names a batch end it anchors to, as a spend does ([`Self::anchor_at`]).
+        let at = self.anchor_at(machine, 0)?;
+        let (root, expiry) = machine.ledger.records[at];
+        let anchor = (root, at as u32, expiry);
         let note = seal_to(payee, amount, &rcm[0], rng);
         let recipe = json!({
             "anchor": hex(&anchor.0), "slot": anchor.1, "expiry": anchor.2, "rho": [hex(&rho[0]), hex(&rho[1])],

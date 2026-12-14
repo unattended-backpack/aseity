@@ -34,7 +34,8 @@ const check = (ok, what) => { console.log(`${ok ? "ok  " : "FAIL"} ${what}`); if
 const wallet = (who, operators, ...args) => {
   try {
     const out = execFileSync("target/release/shieldedwallet", args, {
-      env: { ...process.env, SHIELDED_OPERATOR: operators, SHIELDED_WALLETS: dirs[who] }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
+      // The check spends before any landing decides a batch: its wallets opt in to optimistic anchoring (decision 17).
+      env: { ...process.env, SHIELDED_OPERATOR: operators, SHIELDED_WALLETS: dirs[who], SHIELDED_OPTIMISTIC: "1" }, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
     });
     process.stdout.write(out.replace(/^/gm, "    "));
     return { ok: true, out };
@@ -284,7 +285,7 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   check(key === await rpc("web3_sha3", ["0x" + Buffer.from("ark/shielded/v1").toString("hex") + "c0".repeat(32) + domain]), "Carol's spending key is keccak256(\"ark/shielded/v1\", her first secret, the machine's domain)");
   let carol = null;
   const as = async (name, extra = {}, base = A) => {
-    const answer = prover.call(`shielded.${name}`, { key, state: carol, chain: await state(base), machine: m, ...extra });
+    const answer = prover.call(`shielded.${name}`, { key, state: carol, chain: await state(base), machine: m, optimistic: true, ...extra });
     if (answer.state !== undefined) carol = answer.state;
     return answer;
   };

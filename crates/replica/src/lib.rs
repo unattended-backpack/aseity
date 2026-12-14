@@ -1269,7 +1269,12 @@ impl Replica {
         for followed in &self.machines {
             let run = followed.run();
             for (k, taken) in run.iter().enumerate() {
-                if let Some(entry) = Self::entry_json(followed, k) {
+                if let Some(mut entry) = Self::entry_json(followed, k) {
+                    // Whether the hub has recorded the batch's verdict: a wallet anchors a spend to the end of a batch
+                    // not yet decided only if it opts in (decision 17 of `docs/posted-batches.md`).
+                    if let Some(b) = &taken.batch {
+                        entry["marker"]["decided"] = json!(self.verdicts.contains_key(&b.batch));
+                    }
                     let unseen = taken.at.tx.is_empty();
                     let block = if unseen { u64::MAX } else { taken.at.block };
                     entries.push((block, taken.at.log, followed.index, entry));
@@ -1558,6 +1563,14 @@ mod tests {
         let followed = &replica.machines[0];
         assert_eq!(followed.alarm, None);
         assert_eq!(followed.follow.as_ref().unwrap().query("output", &Value::Null), Value::String(hex(b"x")));
+        // Taken as accepted, and not decided until the hub records the verdict (a wallet anchors past it only if it
+        // opts in); an ACCEPTED verdict changes nothing the run did.
+        let decided = |replica: &Replica| replica.timeline_json()[0]["marker"]["decided"].clone();
+        assert_eq!(decided(&replica), Value::Bool(false));
+        replica.take_rpc_log(&logs::verdict(&hub, &[1; 32], 1, 3, 1)).unwrap();
+        assert_eq!(decided(&replica), Value::Bool(true));
+        let followed = &replica.machines[0];
+        assert_eq!(followed.alarm, None);
         // The settlement of the marker, by a walk of the queue.
         let records: Vec<Word> = followed.queue.iter().map(|q| q.commitment).collect();
         let acc = records.iter().fold([0; 32], |acc, c| aseity::h(&acc, c));

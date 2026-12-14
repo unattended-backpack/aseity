@@ -6,7 +6,10 @@ use shieldedwallet::{Handover, Machine, Reveal, Wallet, hex, unhex, word};
 
 fn wallet(input: &Value) -> Result<Wallet, String> {
     let key = word(&input["key"]).map_err(|_| "no spending key")?;
-    Wallet::from_state(key, &input["state"])
+    let mut wallet = Wallet::from_state(key, &input["state"])?;
+    // Optimistic anchoring is the caller's to ask for, each time (decision 17).
+    wallet.optimistic = input["optimistic"] == true;
+    Ok(wallet)
 }
 
 fn machine(input: &Value) -> Result<Machine, String> {

@@ -27,6 +27,8 @@
 //! its `state` (`null` for a new wallet) and answer the new `state`, which the host keeps before it sends anything the
 //! call made. Those that read the machine take `chain`, an operator's `/api/state`, and `machine`, the machine's number;
 //! the machine is rebuilt from it and checked against the configuration it claims. Amounts are wei as decimal strings.
+//! A spend or a reveal anchors to the end of a batch the hub has decided; with `optimistic: true` it anchors to the
+//! newest batch end before any verdict, which a rejection can take back (decision 17 of `docs/posted-batches.md`).
 //!
 //! - `shielded.key` `{seed, domain}`: `{key}`, the spending key Ark derives for a machine from its first secret.
 //! - `shielded.address` `{key}`: `{address}`, to give a payer.

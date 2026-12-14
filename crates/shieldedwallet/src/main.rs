@@ -30,14 +30,17 @@
 //!     shieldedwallet status                      the machine as rebuilt, against the operator's word
 //!     shieldedwallet private <name> <to> <wei>   a payment of new wei through the vault, its payee hidden: proves
 //!                                                the transaction, and prints the calldata of its commitment
-//!     shieldedwallet reveal <name>               once the commitment is in the escrow, prove the leaf that
-//!                                                claims it at the run's tip and bring the reveal with that node
+//!     shieldedwallet reveal <name>               once the commitment is in the escrow, prove the reveal, an entry
+//!                                                that claims its escrow entry, and hand it to the operators
 //!     shieldedwallet cancel <name>               the calldata that cancels the wallet's escrowed payments and
 //!                                                pays their wei back
 //!
 //! `SHIELDED_OPERATOR` names the operators, comma-separated (default `http://127.0.0.1:18550`): the machine is read
 //! from the first that answers, and a transaction is handed to all of them, so no one operator can sit on it.
-//! `SHIELDED_MACHINE` picks the machine (default: the hub's first shielded machine).
+//! `SHIELDED_MACHINE` picks the machine (default: the hub's first shielded machine). A spend or a reveal anchors
+//! to the end of a batch the hub has decided (a landing accepted it, or the judge did); `SHIELDED_OPTIMISTIC=1`
+//! anchors to the newest batch end before any verdict, which a rejection can take back (decision 17 of
+//! `docs/posted-batches.md`).
 
 use serde_json::{Value, json};
 use shieldedwallet::seal::Recipient;
@@ -136,7 +139,9 @@ fn load(name: &str) -> Wallet {
         .unwrap_or_else(|_| fail(format!("there is no wallet {name}: make it with `shieldedwallet key {name}`")));
     let value: Value = serde_json::from_str(&text).unwrap_or_else(|e| fail(format!("wallet {name} is no JSON: {e}")));
     let key = word(&value["key"]).unwrap_or_else(|e| fail(e));
-    Wallet::from_state(key, &value).unwrap_or_else(|e| fail(format!("wallet {name}: {e}")))
+    let mut wallet = Wallet::from_state(key, &value).unwrap_or_else(|e| fail(format!("wallet {name}: {e}")));
+    wallet.optimistic = std::env::var("SHIELDED_OPTIMISTIC").is_ok_and(|v| v == "1");
+    wallet
 }
 
 fn save(name: &str, wallet: &Wallet) {
