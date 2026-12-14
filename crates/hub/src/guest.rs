@@ -249,7 +249,8 @@ pub(super) fn source() -> String {
         "the zero-knowledge verifier still reaches the plain opening: {stray:?}"
     );
 
-    let mut functions = upstream_functions;
+    // The batch node's hooks go into the plain verifier only, after the zero-knowledge side took its copies.
+    let mut functions = super::bind_patch::apply(&upstream_functions);
     for (index, piece) in [zk_constants, &BINDING[..first_function(BINDING)], &NODE[..first_function(NODE)]]
         .into_iter()
         .enumerate()

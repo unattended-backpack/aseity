@@ -17,6 +17,26 @@
 # lanes are held to what the walk verified (a row hashed to its leaf digest, a sibling equal to the one hashed), so
 # the hinted back is the proof's. Then the front's cells and the back's lanes, packed two a cell, are chained in
 # blocks of 4,096 bytes into the upload's fingerprint U (docs/posted-standard.md, "Upload").
+# What `verify_sub` records, at `bind`, of the proof it verified when `bind` is not 0 (the edits in
+# crates/hub/src/bind_patch.rs, applied to upstream's verifier as the join is assembled). Cell BIND_END holds g^n, n
+# the front's scalars; BIND_LEVELS g^ the openings; BIND_STREAM the front's cells; each opening's record of BIND_REC
+# cells from BIND_HEAD, its fields at the REC_* offsets.
+BIND_END = 0
+BIND_LEVELS = 1
+BIND_STREAM = 2
+BIND_HEAD = 3
+BIND_REC = 12
+REC_LINKS = 0
+REC_DISTINCT = 1
+REC_PATH = 2
+REC_TIE = 3
+REC_CAP = 4
+REC_FLAGS = 5
+REC_CAP_DEPTH = 6
+REC_BASE = 7
+REC_FOLDS = 8
+REC_LEAF = 9
+REC_ZEROS = 10
 BIND_BLOCK_LANES = 512
 BIND_BLOCK_CELLS = 256
 BIND_MAX_BLOCKS = 128
@@ -294,6 +314,9 @@ def bind_check(bind, g_squares):
     cells = HeapBuf(g_n * g_half * GEN ** (BIND_BLOCK_CELLS + 1))
     chain = HeapBuf(g_blocks ** 2 * GEN ** 2)
     assert log(g_nb) < BIND_MAX_BLOCKS + 1
+    assert log(g_half) < BIND_MAX_BLOCKS * BIND_BLOCK_CELLS + 1
+    assert log(g_blocks) < 2 * BIND_MAX_BLOCKS + 1
+    assert log(g_q) < 16
     assert g_nb != 1
     room = g_T * GEN ** BIND_BLOCK_LANES / g_nb ** BIND_BLOCK_LANES
     assert log(room) < BIND_BLOCK_LANES + 1

@@ -32,6 +32,7 @@ mod child;
 mod claim_pool;
 mod deferred;
 mod error;
+mod bind_patch;
 mod guest;
 mod hints;
 mod node;

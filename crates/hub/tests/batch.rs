@@ -84,3 +84,45 @@ fn a_batch_node_binds_nothing_else() {
         *count *= F128::from(primitives::field::g_pow(1));
     });
 }
+
+/// A batch node over `agg`: proved, verified, its fingerprint the bytes', with its cycles and shape printed.
+fn bound(name: &str, agg: &NodeProof) -> NodeProof {
+    let at = std::time::Instant::now();
+    let (node, stats) = prove_batch::<StableProver>(agg, BATCH, 1).expect("the batch node proves");
+    let shape = shape_of(&agg.proof).expect("the aggregate has a shape");
+    println!(
+        "{name}: aggregate {} bytes (stack log {}, rows {:?}); batch node {} cycles, {} bytes, {:.2} s",
+        agg.proof.len(),
+        shape.stack_log,
+        shape.table_rows,
+        stats.cycles,
+        node.proof.len(),
+        at.elapsed().as_secs_f64()
+    );
+    assert!(node.verify());
+    let Claim::Batch { upload, .. } = &node.claim else { panic!("a batch claim") };
+    assert_eq!(*upload, fingerprint(&agg.proof), "{name}: U is the bytes' fingerprint");
+    node
+}
+
+#[test]
+fn a_batch_node_binds_wider_aggregates_and_stands_in_a_root() {
+    let nodes: Vec<NodeProof> = (0..17u8)
+        .map(|k| {
+            let proof = credential(&[k + 1; 32], u64::from(k));
+            prove_message::<StableProver>(&CRED, &proof, 3, 1, 1).expect("the message node proves").0
+        })
+        .collect();
+    let rate = caps::LOG_INV_RATE;
+    let (sixteen, _) = prove_bundle::<StableProver>(&nodes[..16], rate).expect("sixteen bundle");
+    let (last, _) = prove_bundle::<StableProver>(&nodes[16..], rate).expect("one more bundles");
+    let (top, _) = prove_bundle::<StableProver>(&[sixteen.clone(), last], rate).expect("the lists bundle");
+    check_node(&top).expect("the two-level aggregate is inside the caps");
+    bound("sixteen messages", &sixteen);
+    let node = bound("seventeen messages, two levels", &top);
+    // The batch node as a child: a bundle of it verifies, and its word is the batch fact the hub reads for the leaf.
+    let (root, _) = prove_bundle::<StableProver>(std::slice::from_ref(&node), 1).expect("a bundle of the batch node");
+    assert!(root.verify());
+    assert_eq!(root.claim, Claim::List(vec![node.claim.word()]));
+}
+

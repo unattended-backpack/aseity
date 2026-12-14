@@ -159,11 +159,27 @@ the message word, the marker, the batch fact and a verdict step equal to Rust's 
   match; a step past the cap waits, and a step crossing 32 batches costs 189,406 gas. All 110 forge tests pass
   (capacity left out: its fixtures are stale until step 9).
 - In Rust, a batch node stands in a settlement as `Tree::Fact`, its fact `(posted::BATCH_FACT, batch id)`.
-- `FAKE_PROOFS=1 make test-posted`: every check passes on the new hub.
-- `make test-posted` with real proofs: every check passes on the new hub and join.
+- `FAKE_PROOFS=1 make test-posted` passes on the new hub (the same regression check).
+- `make test-posted` with real proofs passes on the new hub and join: a regression check of the step 2 lane, which
+  never posts messages, proves a batch node or records a verdict.
 - **Deviation from the plan, for Tim's review:** the plan chains `vacc` over the batches of a step's range. That
   cannot compose: a step is a chain of leaves, each leaf's inbox word comes from its own ledger, and no leaf knows
   where the hub's step began. So `vacc` runs from the machine's creation, the ledger carries it, the configuration
   commits to `H(acc | vacc)`, and the hub keeps `vaccs[machine]` beside the accumulator and continues both. The
   inbox word and the step statement are unchanged. `test_the_verdict_chain_runs_on_across_steps`: a chain
   restarted at the step does not match; the running one settles.
+
+### Step 5, closing the review's gaps
+
+- **The hooks moved out of the vendored file.** Upstream's own aggregation guest compiles from
+  `lean_ethereum.py`, so patching it moved that guest's IV and failed `protocol_version_pins_the_guest`. The file
+  and `zk.py` are back as vendored; `crates/hub/src/bind_patch.rs` applies the same ten edits to the plain verifier
+  as the join is assembled, each asserted to stand exactly once, after the zero-knowledge side took its copies.
+  The pin passes again. The join is 449,080 instructions, 75,208 spare.
+- **Wider aggregates bind.** Sixteen messages (a 168,568-byte aggregate, stack log 27): 752,928 cycles, 1.1 s.
+  Seventeen in two levels (140,432 bytes, stack log 23): 636,949 cycles, 0.85 s. The single-message node is 692,564.
+  The plan estimated 260k to 290k cycles for the binding alone; the node also verifies the aggregate, about 230k,
+  and the rest is the binding as built.
+- **A batch node stands in a root:** a bundle over it verifies, its list word the batch fact the hub reads.
+- **Swapped entries** make another batch with another word and another fact (`PostedVerdicts`, 9 of 9).
+- `bind_check` bounds every hinted shape value's log.

@@ -48,16 +48,22 @@ contract PostedVerdictsTest is Test {
 
   /// Post a batch of `n` entries for machine `a` under `nonce`, over the aggregate bytes `agg`.
   function post (uint256 _nonce, uint256 n, bytes memory _agg) internal returns (bytes32 _batch) {
+    return postOrdered(_nonce, n, _agg, _nonce, false);
+  }
+
+  /// `post`, the entries those of upload `seed`, in reverse order if `reversed`.
+  function postOrdered (uint256 _nonce, uint256 n, bytes memory _agg, uint256 _seed, bool _reversed) internal returns (bytes32 _batch) {
     bytes32[] memory _words = new bytes32[](n);
     vm.startPrank(POSTER);
-    for (uint256 k = 0; k < n; ++k) {
-      bytes memory _payload = abi.encode("payload", _nonce, k);
+    for (uint256 i = 0; i < n; ++i) {
+      uint256 k = _reversed ? n - 1 - i : i;
+      bytes memory _payload = abi.encode("payload", _seed, k);
       bytes memory _outputs = abi.encodePacked(
         keccak256(_payload), block.chainid, uint256(uint160(address(hub))), a, uint256(1000), uint256(1),
-        keccak256(abi.encode("tag", _nonce, k))
+        keccak256(abi.encode("tag", _seed, k))
       );
       uploads.appendEntry(_nonce, a, 1, SPEND, _outputs, _payload);
-      _words[k] = Posted.messageWord(a, 1, SPEND, keccak256(_outputs));
+      _words[i] = Posted.messageWord(a, 1, SPEND, keccak256(_outputs));
     }
     uploads.append(_nonce, _agg);
     uploads.close(_nonce);
@@ -239,5 +245,29 @@ contract PostedVerdictsTest is Test {
     _fresh.consumed = Posted.inbox(_acc, _vacc);
     settle(_fresh);
     assertEq(hub.vaccs(a), _vacc);
+  }
+
+  function test_swapped_entries_make_another_batch_with_another_word () public {
+    bytes32 _first = postOrdered(1, 2, "the aggregate", 1, false);
+    bytes32 _swapped = postOrdered(2, 2, "the aggregate", 1, true);
+    assertTrue(_first != _swapped);
+    assertTrue(hub.batchFacts(_first) != hub.batchFacts(_swapped));
+    // The aggregate word is over the entries in posted order, so a batch node over the first aggregate states a word
+    // the swapped batch's fact does not hold.
+    (bytes32 _w0, bytes32 _w1) = (wordOf(1, 0), wordOf(1, 1));
+    bytes32[] memory _in = new bytes32[](2);
+    (_in[0], _in[1]) = (_w0, _w1);
+    bytes32[] memory _out = new bytes32[](2);
+    (_out[0], _out[1]) = (_w1, _w0);
+    assertTrue(hub.batchWord(_in) != hub.batchWord(_out));
+  }
+
+  function wordOf (uint256 _seed, uint256 k) internal view returns (bytes32) {
+    bytes memory _payload = abi.encode("payload", _seed, k);
+    bytes memory _outputs = abi.encodePacked(
+      keccak256(_payload), block.chainid, uint256(uint160(address(hub))), a, uint256(1000), uint256(1),
+      keccak256(abi.encode("tag", _seed, k))
+    );
+    return Posted.messageWord(a, 1, SPEND, keccak256(_outputs));
   }
 }
