@@ -769,3 +769,16 @@ REJECTED by session 2's comparison. A batch must never sit at reason 6 for good.
   WebAssembly module posted by either operator, five settlements across batches' markers (113.3M to 113.4M gas
   each), a private payment revealed and one cancelled, an operator restart. The operator's shielded batch path has
   now run.
+
+### Step 8, part 2: the race, and a batch rejected by the judge on a chain (done)
+
+- `make test-posted` (`scripts/posted_check.cjs`) is back, on posted entries: three operators, A and B over gossip
+  and C told of no one; Alice's wallet copied to a second computer double-spends one note, each spend posted in a
+  batch by another operator, so the double spend straddles two batches; C rebuilds every aggregate from the chain
+  and lands the fold, the first spend applied and the second refused; no leaf proven twice.
+- **A junk batch rejected by the L1 judge with real transactions** (item 37's local chain run): a real entry over
+  an aggregate of noise behind a real shape, posted for 5.98M gas; every operator refuses its aggregate; a driver
+  (`scripts/judge_driver.cjs`) plans each advance by asking the deployed stage what a unit reads (`trial`, by
+  `eth_call`) and runs session 1; the judge records REJECTED for 1.26M gas (this junk fails early: the costliest
+  junk is the 131M to 160M of step 7); every operator takes the batch again, rejected, and C's next settlement
+  crosses its marker. 26 checks.

@@ -1039,6 +1039,35 @@ test-shielded-operator: wasm
 	$(MAKE) --no-print-directory clean $(TEST_INSTANCE); \
 	exit $$code
 
+# Posted batches, the race (docs/posted-batches.md, step 8): a shielded
+# machine, two operators joined over the gossip network that post spends in
+# batches of entries with their aggregates uploaded in parts, and a third told
+# of no one. A double spend straddles two batches; the third rebuilds every
+# aggregate from the chain and lands the fold; every operator and wallet agrees
+# and no leaf is proven twice.
+.PHONY: test-posted
+test-posted: export SEAL_MS := 0
+test-posted: wasm
+	@$(TEST_FREE)
+	@cargo build --release -q -p shieldedwallet
+	@$(MAKE) --no-print-directory up $(TEST_INSTANCE) HUB_P2P=/ip4/127.0.0.1/tcp/$(call GOSSIP_PORT,4)
+	@$(MAKE) --no-print-directory machine $(TEST_INSTANCE) KIND=shielded NAME=Shielded
+	@code=0; hub=$$(cut -d' ' -f1 $(TEST_DATA)/deployment); first=""; \
+	for _ in $$(seq 30); do \
+		first=$$(curl -s -m 2 http://127.0.0.1:$(TEST_PAGE_PORT)/api/state | jq -r '.gossip.listening[0] // empty'); \
+		[ -z "$$first" ] || break; sleep 1; \
+	done; \
+	{ [ -n "$$first" ] || { echo "FAIL the first operator names no gossip address"; false; }; } && \
+	$(MAKE) --no-print-directory peer $(call GOSSIP_PEER,b,6,8) && \
+	$(MAKE) --no-print-directory peer $(call GOSSIP_LONE,c,10,12) && \
+	EXPECT_HUB=$$hub SHIELDED_WALLETS=$(TEST_DATA)/wallets \
+	node scripts/posted_check.cjs http://127.0.0.1:$(TEST_PAGE_PORT) http://127.0.0.1:$(call GOSSIP_PORT,6) http://127.0.0.1:$(call GOSSIP_PORT,10) || code=1; \
+	cp -f $(TEST_DATA)/operator.log artifacts/test-posted.log 2>/dev/null; \
+	for peer in b c; do cp -f $(TEST_DATA)/peer-$$peer/operator.log artifacts/test-posted-$$peer.log 2>/dev/null; \
+		$(MAKE) --no-print-directory stop HUB_CHAIN=$(TEST_CHAIN) HUB_CHAIN_PORT=$(TEST_CHAIN_PORT) HUB_DATA=$(TEST_DATA)/peer-$$peer >/dev/null; done; \
+	$(MAKE) --no-print-directory clean $(TEST_INSTANCE); \
+	exit $$code
+
 # Four operators of one hub on the test chain, over the gossip network: a
 # message handed to one reaches the others, one settles what all hold, the
 # others follow; a fourth that comes late takes its peers' proofs, and

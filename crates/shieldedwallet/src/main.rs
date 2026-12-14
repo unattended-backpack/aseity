@@ -22,6 +22,7 @@
 //!     shieldedwallet withdraw <name> <wei> <to>  pay wei out to the L1 account `to` (20 bytes, hex)
 //!     shieldedwallet prime <name>                a spend of two dummies the next batch refuses: its close records
 //!                                                the batch end a fresh or idle machine's first spends anchor to
+//!     shieldedwallet primer-entry <name>         a primer's entry and proof, printed as JSON, handed to no one
 //!     shieldedwallet balance <name>              the wallet's notes, and its transactions not yet taken in
 //!     shieldedwallet resubmit <name>             hand the transactions not yet taken in to the operators again
 //!     shieldedwallet status                      the machine as rebuilt, against the operator's word
@@ -401,6 +402,10 @@ fn main() {
         ["deposit", name, wei] => deposit(name, amount(wei)),
         ["send", from, to, wei] => send(from, to, amount(wei)),
         ["prime", name] => prime(name),
+        ["primer-entry", name] => {
+            let handover = load(name).primer(&rebuild(), &mut rand::rng()).unwrap_or_else(|why| fail(why));
+            println!("{}", handover.body);
+        }
         ["withdraw", name, wei, to] => withdraw(name, amount(wei), to),
         ["balance", name] => balance(name),
         ["resubmit", name] => resubmit(name),
