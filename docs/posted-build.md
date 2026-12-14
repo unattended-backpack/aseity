@@ -609,3 +609,29 @@ header cells `postMessages` logged and hashed), never from the opener.
 **Every batch reaches a verdict.** `postMessages` refuses a header whose length is not the join's point length plus
 one value (in 16-byte cells), so no batch is posted that a session cannot judge; any other header value ends
 REJECTED by session 2's comparison. A batch must never sit at reason 6 for good.
+
+### Step 7.1 and 7.2: aggregate fixtures and S1c (done)
+
+- `crates/hub/tests/aggregates.rs` (ignored; `--ignored` writes them): real aggregates of 1, 16 and 17 messages at
+  the current join (iv `17cf68fc...`, log bytecode 19, root `ea466fe9...`, program rate 4), in
+  `artifacts/posted/aggregates/`: the uploaded proof bytes, the node's bytes, and the hub's record (message words,
+  header cells, header hash, word, fingerprint, length, public input). 139,416, 172,072 and 152,440 bytes; the
+  largest proved in 61 s.
+- A session's claim is the header cells as they stand: each 16-byte cell, read little-endian, is one claim word of
+  `Init.committed`. So the hub can pin session 1's statement from the header it logged.
+- **Session 1 of an aggregate ends at `Ph.PROGRAM`**, the program opening at the deferred claim, where the cursors
+  meet (38,160, 43,808 and 38,928 bytes in). A settlement root carries that opening; an aggregate leaves it to
+  session 2.
+- `contracts/test/SpikeS1.t.sol` is the spike's prototype, ported unchanged (the verifier is unchanged since the
+  spike's base) with S1c's tests beside it; the spike's six tests pass here as there.
+- Honest units on the aggregates: BUS_TAIL 6.68M to 6.95M, K_ROW 4.68M to 4.75M, T_RING 3.66M to 4.31M, T_CLAIMS
+  3.63M to 3.80M, T_GLUE up to 3.38M, W_CLIMB up to 1.09M; largest state 21,632 bytes, widest back read 32,096 bytes.
+- Fabricated worst cases from the 16-message aggregate's state, at the join's log bytecode of 19: **BUS_TAIL 11.18M
+  at PUSH depth 29**, the deepest admitted (10.31M at depth 26), as S1 found at log bytecode 4; **T_CLAIMS 7.50M**;
+  **T_RING 4.29M** (98 admitted shapes left a fabricated state the unit refused, so T_RING's figure is a lower
+  bound over the shapes it ran). W_CLIMB stays bounded by the rate: at rate 4, at most 1,327 hashes and 42,464
+  sibling bytes at stack 2^30.
+- **Gas, gate condition A: no unit is over the cap.** The worst unit (11.18M) plus a transaction's overhead (about
+  0.35M of state calldata, under 0.9M of block and window authentication, up to 42 KB of window) comes to about
+  13M, against 16,777,216. The margin is about 3.7M; the shape header (rate pinned to 4, PUSH depth at most 26)
+  widens it to about 4.5M.
