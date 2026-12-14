@@ -1068,8 +1068,8 @@ test-posted: wasm
 # rest. A fourth that comes late takes its peers' proofs, and survives peers
 # that send a bad one. Then a fifth, told of no one, works alone as a network
 # of its own (restarted midway), and a sixth, told of the first and the fifth,
-# joins the two: the first takes the fifth's span of its side's work and lands
-# one root over both sides (SPOIL_SPAN=1 spoils that span, to be refused). Peers
+# joins the two: it takes a peer's span of each machine's run in the place of
+# proving it, and the first lands one root over both sides. Peers
 # find each other through the first alone (Kademlia), on 127.0.0.1, never by
 # mDNS. Each peer keeps its data inside the test instance's, so the instance's
 # clean takes it too.
@@ -1110,7 +1110,7 @@ test-gossip: wasm
 	$(MAKE) --no-print-directory peer $(call GOSSIP_LONE,e,18,20) && \
 	EXPECT_HUB=$$hub SPAN_DIR=$(TEST_DATA)/peer-e/$$hub E_LOG=$(TEST_DATA)/peer-e/operator.log node scripts/gossip_check.cjs restart $(TEST_DATA)/gossip.json $$pages http://127.0.0.1:$(call GOSSIP_PORT,14) http://127.0.0.1:$(call GOSSIP_PORT,18) && \
 	$(MAKE) --no-print-directory peer $(call GOSSIP_LONE,f,22,24) HUB_BOOTSTRAP=$$first,$$lone && \
-	EXPECT_HUB=$$hub FOLD_LOG=$(TEST_DATA)/operator.log SPAN_DIR=$(TEST_DATA)/peer-e/$$hub E_LOG=$(TEST_DATA)/peer-e/operator.log node scripts/gossip_check.cjs fold2 $(TEST_DATA)/gossip.json $$pages http://127.0.0.1:$(call GOSSIP_PORT,14) http://127.0.0.1:$(call GOSSIP_PORT,18) http://127.0.0.1:$(call GOSSIP_PORT,22) || code=1; \
+	EXPECT_HUB=$$hub F_LOG=$(TEST_DATA)/peer-f/operator.log SPAN_DIR=$(TEST_DATA)/peer-e/$$hub E_LOG=$(TEST_DATA)/peer-e/operator.log node scripts/gossip_check.cjs fold2 $(TEST_DATA)/gossip.json $$pages http://127.0.0.1:$(call GOSSIP_PORT,14) http://127.0.0.1:$(call GOSSIP_PORT,18) http://127.0.0.1:$(call GOSSIP_PORT,22) || code=1; \
 	for peer in b c d e f; do \
 		$(MAKE) --no-print-directory stop HUB_CHAIN=$(TEST_CHAIN) HUB_CHAIN_PORT=$(TEST_CHAIN_PORT) HUB_DATA=$(TEST_DATA)/peer-$$peer >/dev/null; \
 	done; \

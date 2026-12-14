@@ -202,6 +202,9 @@ class Operator {
     const primer = await A.hand(bf, text(",[.,]"), text("primer"));
     check(primer.type === "entry", `A makes a Brainfuck program handed over whole an entry: ${primer.message ?? primer.word}`);
     await postEntries(A, "a priming batch");
+    // A expires an entry it makes at the latest batch end it has read plus the machine's life: it reads the
+    // priming batch first, or its expiry is already past.
+    await until("A to read the priming batch", async () => (await A.state()).hub.timeline.some((e) => e.machine === bf && e.source === "marker"), 60);
     const handed = await A.hand(bf, text(",[.,]"), text("alice"));
     check(handed.type === "entry" && handed.timely, "A takes a second program, inside the machine's window now");
     const offChain = await C.hand(cs, W.mintMessage(alice, crypto.getRandomValues(new Uint8Array(16))), new Uint8Array(0));
@@ -327,8 +330,9 @@ class Operator {
     // On the other side, a program on the second Brainfuck machine, East, handed to A: East's first batch primes it.
     await A.hand(east, text(",[.,]"), text("primer"));
     await postEntries(A, "East's priming batch");
+    await until("A to read East's priming batch", async () => (await A.state()).hub.timeline.some((e) => e.machine === east && e.source === "marker"), 60);
     const mint = await A.hand(east, text(",[.,]"), text("east"));
-    check(mint.type === "entry", "A takes a program for East");
+    check(mint.type === "entry" && mint.timely, "A takes a program for East, inside the machine's window");
     await postEntries(A, "East's program");
     for (const op of [A, E]) await until(`${op.name} to read every batch`, async () => (await op.state()).hub.timeline.filter((e) => e.source === "marker" && (e.machine === bf || e.machine === east)).length >= 5, 60);
     check(true, "both sides read every batch off the chain");
@@ -343,18 +347,6 @@ class Operator {
     // E settles its side's work as far as a root, and keeps the span it joined. It is not landed.
     const rootE = await E.settle();
     check(rootE.steps.some((st) => st.machine === bf), `E's root covers its side's machine: ${rootE.id}`);
-    // SPOIL_SPAN: E's span is spoiled in its files, for A to refuse once the networks are joined.
-    if (process.env.SPOIL_SPAN) {
-      const dir = path.join(process.env.SPAN_DIR, "spans");
-      const files = fs.readdirSync(dir).filter((f) => f.startsWith(`${bf}-`) && f.endsWith(".json"));
-      for (const f of files) {
-        const frame = JSON.parse(fs.readFileSync(path.join(dir, f), "utf8"));
-        const at = Math.floor(frame.node.length * 0.6);
-        frame.node = frame.node.slice(0, at) + (frame.node[at] === "0" ? "1" : "0") + frame.node.slice(at + 1);
-        fs.writeFileSync(path.join(dir, f), JSON.stringify(frame));
-      }
-      check(files.length >= 1, `E's span is spoiled in its files (${files.length})`);
-    }
     fs.writeFileSync(statePath, JSON.stringify({ ...saved, rootE: rootE.id }));
   } else if (phase === "fold2") {
     // F was started told of A and E: the two networks are one.
@@ -362,24 +354,19 @@ class Operator {
     const saved = JSON.parse(fs.readFileSync(statePath, "utf8"));
     await until("A to find E", async () => (await A.state()).gossip.peers.includes(peerOf.E), 120);
     check(true, `A found E through F (${String(peerOf.F).slice(-8)}), told of both`);
-    // A is asked: one root over both sides' work. E's side's machine is E's span, not proven again.
-    const leavesOf = async () => (await A.state()).hub.machines[saved.bf].prover?.leaves ?? 0;
-    const leavesBefore = await leavesOf();
+    // F was started after both sides' work was posted and proven: it takes a peer's span of each machine's run in
+    // the place of the leaves and joins it would prove. (Every operator reads every batch off the chain, so A has
+    // proven E's side itself; the operator that comes late is the one a span spares.)
+    const fLog = () => fs.readFileSync(process.env.F_LOG, "utf8");
+    await until("F to take a span", async () => new RegExp(`machine ${saved.bf}: \\d+ messages were proven by peer \\S+ as one span`).test(fLog()), 120);
+    check(true, "F took a peer's span of E's side's machine in the place of its leaves and the join over them");
+    const netF = (await F.state()).network;
+    const served = (await Promise.all([A, E].map(async (op) => (await op.state()).network.spans_served))).reduce((x, y) => x + y, 0);
+    check(netF.spans >= 1 && served >= 1, `the status counts it: F has taken ${netF.spans} spans from peers, A and E have served ${served}`);
+    // A is asked: one root over both sides' work.
     const root = await A.settle();
     check(root.steps.some((s) => s.machine === saved.bf) && root.steps.some((s) => s.machine === saved.cs),
       `A's root covers both machines, both sides' work: ${root.id}`);
-    const log = fs.readFileSync(process.env.FOLD_LOG, "utf8");
-    const leavesAfter = await leavesOf();
-    if (process.env.SPOIL_SPAN) {
-      check(new RegExp(`machine ${saved.bf}: the span peer ${peerOf.E} sent does not verify`).test(log) && /sent a proof that failed the checks|its offers are ignored/.test(log),
-        "A refused E's spoiled span and set E aside");
-      check(leavesAfter > leavesBefore, `A proved that machine's run itself (${leavesBefore} leaves of that machine before, ${leavesAfter} after)`);
-    } else {
-      check(new RegExp(`machine ${saved.bf}: \\d+ messages were proven by peer ${peerOf.E} as one span`).test(log),
-        "A took E's span of that machine's run in the place of its leaves and the join over them");
-      const [netA, netE] = [(await A.state()).network, (await E.state()).network];
-      check(netA.spans >= 1 && netE.spans_served >= 1, `the status counts it: A has taken ${netA.spans} spans from peers, E has served ${netE.spans_served}`);
-    }
     for (const tx of root.transactions) await sendTx(tx);
     for (const s of lastSteps(root)) check((await held(s.machine)) === s.after, `machine ${s.machine}: the hub holds what A's root proved`);
     await settledAll("A's root over both sides");
@@ -395,7 +382,6 @@ class Operator {
     const spans = path.join(process.env.SPAN_DIR, "spans");
     await until("E to delete its spent span", async () => !fs.readdirSync(spans).some((f) => f.startsWith(`${saved.bf}-`)), 60);
     check(/spans of runs the hub has moved past were deleted/.test(fs.readFileSync(process.env.E_LOG, "utf8")), "E deleted its span once the hub moved past where it starts");
-    void F;
   } else {
     throw new Error(`no phase ${phase}`);
   }
