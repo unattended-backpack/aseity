@@ -69,6 +69,8 @@ AS_TAG_BITS = 9
 AS_MAX_SLOTS = 4294967295
 # The tag "hub/tag" as a cell: what a credential's tag is hashed under (`aseity::posted::credential_tag`).
 AS_TAG_HUB_TAG = 29099074240279912
+# The tag "hub/dkey" as a cell: what a disclosed key is hashed under (`aseity::posted::disclosed_key`).
+AS_TAG_HUB_DKEY = 8747515929272939880
 
 
 # The 128 bits of a cell, lowest first: every cell has exactly one such run, so this stops no proof.
@@ -860,6 +862,14 @@ def as_cred_tag(pl, s0, s1, x0, x1):
     return t[0], t[1]
 
 
+# The key the secret `(s0, s1)` discloses on the machine at the place `pl`: `H("hub/dkey" | chain | hub | machine |
+# secret)`.
+def as_cred_key(pl, s0, s1):
+    k = StackBuf(2)
+    keccak_cells([AS_TAG_HUB_DKEY, pl[GEN ** 0], pl[GEN ** 1], pl[GEN ** 2], pl[GEN ** 3], pl[GEN ** 4], pl[GEN ** 5], s0, s1], k)
+    return k[0], k[1]
+
+
 # The tag `(t0, t1)` is not in the list of root `(r0, r1)`: the low leaf is hinted with its slot and path; it is in
 # the tree, its value is below the tag and its next above it (or zero, the list's end).
 def as_tag_fresh(r0, r1, t0, t1):
@@ -957,10 +967,11 @@ def as_marker(cur, nxt, k: Const):
 #   4, 5 the spent list's root were it taken 6 its slots then (`g^s`)            7 the payload's cells
 #   8 the payload's length                   9 the outputs' cells                10 `g^n`, n its tags (if it reads)
 #   11 its expiry                            12 whether it reads                  13 its kind
+#   14 the outputs' length (a number)
 #
 # Nothing is written: `as_entry_take` moves the ledger once the kind has decided.
 def as_entry_read(cur, life: Const, anchored: Const):
-    rec = HeapBuf(GEN ** 14)
+    rec = HeapBuf(GEN ** 15)
     state = HeapBuf(GEN ** (4 * 258))
     assert cur[GEN ** 19] == AS_ACCEPTED
     head = StackBuf(6)
@@ -975,6 +986,7 @@ def as_entry_read(cur, life: Const, anchored: Const):
     rec[GEN ** 8] = pay_len
     rec[GEN ** 9] = out_data
     rec[GEN ** 13] = head[3]
+    rec[GEN ** 14] = out_len
     # It reads: n below 2^9, and the outputs 192 + 32 n bytes, or 32 more for a key.
     nok, n, gn = as_word_small(out_data[GEN ** 10], out_data[GEN ** 11], AS_TAG_BITS)
     plain = as_add64(n * 32, 192)

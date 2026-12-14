@@ -129,26 +129,8 @@ fn hash_cells(parts: &[&[u8]]) -> Word {
     keccak256::hash(&parts.concat())
 }
 
-/// Where a machine is: the chain, the hub and the machine's index, which every tag and the machine's domain name.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Place {
-    pub chain: u64,
-    pub hub: [u8; 20],
-    pub machine: u64,
-}
-
-impl Place {
-    /// The machine's domain, as the hub derives it: `H(H(chain, hub), machine)`.
-    pub fn domain(&self) -> Word {
-        let (posted_number, posted_address) = (aseity::posted::number, aseity::posted::address);
-        hash(&hash(&posted_number(self.chain), &posted_address(&self.hub)), &posted_number(self.machine))
-    }
-
-    /// The tag of `key` and `x`: the standard's, of this machine.
-    pub fn tag(&self, key: &SpendingKey, x: &Word) -> Word {
-        aseity::posted::credential_tag(self.chain, &self.hub, self.machine, key, x)
-    }
-}
+/// Where a machine is: the standard's (`aseity::posted::Place`).
+pub use aseity::posted::Place;
 
 /// The address of a spending key.
 pub fn address(key: &SpendingKey) -> Address {

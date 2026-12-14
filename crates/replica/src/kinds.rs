@@ -343,7 +343,7 @@ fn why(why: Why) -> &'static str {
         Why::Absent => "a coin it spends is not there: never made, or spent",
         Why::Owner => "a coin it spends is another key's",
         Why::Amount => "the amount is more than its coins hold",
-        Why::Signature => "the signature is not the owner's of this transfer on this machine",
+        Why::Credential => "its credential's outputs carry no key, or not one tag",
         Why::Used => "the id of a coin it would make has been used",
         Why::Unpaid => "a deposit that sent no wei",
         Why::Full => "the outbox is full: the wei it sent stays held",
@@ -374,31 +374,21 @@ impl Follow for CoinsMachine {
                     }
                 }
             }
-            Source::Witnessed if taken.second.is_empty() => ledger.replay_witnessed(domain, &taken.first),
-            Source::Witnessed => ledger.consume_witnessed(domain, &taken.first, &taken.second).ok(),
-            _ => Some(ledger.consume(domain, &taken.first, &taken.second, taken.entry)),
+            // A transfer is a posted entry (step 6c): no coins leaf consumes a witnessed message. The replica follows a
+            // coins machine's vault lane only until 6d ports its batches.
+            Source::Witnessed => {
+                return Pushed::Refused(format!("message {} is witnessed, and no coins machine consumes one", taken.id()));
+            }
+            _ => Some(ledger.consume(&taken.first, &taken.second, taken.entry)),
         };
-        let outcome = outcome.unwrap_or_else(|| {
-            alarm = Some(format!("message {} is no witnessed transfer", taken.id()));
-            let flat = aseity::flat(&taken.first);
-            ledger.standard.take(&aseity::Entry::Witnessed, &flat, &[0; 32], &mut aseity::Hints::default());
-            Outcome::Nothing(Why::Shape)
-        });
+        let _ = (domain, &mut alarm);
+        let outcome = outcome.expect("a vault message has an outcome");
         let first = &taken.first;
         // What the message asks for, read as each kind reads it, whatever came of it.
         let asks = if first.len() == coins::MINT_BYTES {
             json!({
                 "what": "deposit", "owner": hex(&first[16..48]), "salt": hex(&first[48..64]),
                 "id": hex(&coins::mint_id(first[16..48].try_into().unwrap(), first[48..64].try_into().unwrap())),
-            })
-        } else if first.len() == coins::BODY_BYTES {
-            let withdraw = first[..16] == coins::cell(coins::KIND_WITHDRAW);
-            json!({
-                "what": if withdraw { "withdrawal" } else { "transfer" },
-                "coins": [hex(&first[16..48]), hex(&first[48..80])],
-                "owner": hex(&first[80..112]),
-                "to": if withdraw { hex(&first[124..144]) } else { hex(&first[112..144]) },
-                "amount": wei(first[144..176].try_into().unwrap()),
             })
         } else {
             json!({ "what": "neither" })
@@ -422,6 +412,7 @@ impl Follow for CoinsMachine {
                 "paid": paid.map(|id| hex(&id)), "change": change.map(|id| hex(&id)),
             }),
             Outcome::Escrow(ruled) => escrow_view(ruled),
+            Outcome::Refused(refusal) => json!({ "did": "nothing", "why": format!("the standard refuses it: {refusal:?}") }),
             Outcome::Nothing(reason) => json!({ "did": "nothing", "why": why(*reason) }),
         };
         Pushed::Took(Took {

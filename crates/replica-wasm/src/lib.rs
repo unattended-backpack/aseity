@@ -132,10 +132,16 @@ impl Replica {
     }
 }
 
-/// The public key of a secret: 32 bytes each.
+/// A machine's place: its chain, its hub (20 bytes) and its index.
+fn place(chain: u32, hub: &[u8], machine: u32) -> Result<coins::Place, JsError> {
+    let hub: [u8; 20] = hub.try_into().map_err(|_| JsError::new("a hub is 20 bytes"))?;
+    Ok(coins::Place { chain: chain.into(), hub, machine: machine.into() })
+}
+
+/// The key a secret discloses on the machine at its place (`chain`, `hub`, `machine`): 32 bytes each.
 #[wasm_bindgen(js_name = publicKey)]
-pub fn public_key(secret: &[u8]) -> Result<Vec<u8>, JsError> {
-    Ok(coins::public_key(&key(secret, "a secret")?).to_vec())
+pub fn public_key(chain: u32, hub: &[u8], machine: u32, secret: &[u8]) -> Result<Vec<u8>, JsError> {
+    Ok(coins::public_key(&place(chain, hub, machine)?, &key(secret, "a secret")?).to_vec())
 }
 
 /// A deposit's first stream: posted through the vault with wei, it makes a coin of that many wei to `owner`, under
@@ -154,59 +160,36 @@ pub fn mint_id(owner: &[u8], salt: &[u8]) -> Result<String, JsError> {
     Ok(replica::hex(&coins::mint_id(&key(owner, "a key")?, &salt)))
 }
 
-/// A transfer's two streams.
-#[wasm_bindgen]
-pub struct Signed {
-    first: Vec<u8>,
-    second: Vec<u8>,
-}
-
-#[wasm_bindgen]
-impl Signed {
-    #[wasm_bindgen(getter)]
-    pub fn first(&self) -> Vec<u8> {
-        self.first.clone()
-    }
-
-    #[wasm_bindgen(getter)]
-    pub fn second(&self) -> Vec<u8> {
-        self.second.clone()
-    }
-}
-
-/// A transfer of `amount` wei (a decimal number) from the coins with ids `coin_a` and `coin_b` (hex; the same id twice for one coin) to
-/// the key `to`, signed by `secret` for the machine whose domain is `domain` (hex, from `Replica.domain`). The
-/// ids of the coins it makes follow from it alone (`transferOutputs`), so a page can sign a transfer of change
-/// that is not yet settled.
-#[wasm_bindgen(js_name = transferMessage)]
-pub fn transfer_message(domain: &str, secret: &[u8], coin_a: &str, coin_b: &str, to: &[u8], amount: &str) -> Result<Signed, JsError> {
-    let secret = key(secret, "a secret")?;
+/// A transfer's payload: `amount` wei (a decimal number) from the coins with ids `coin_a` and `coin_b` (hex; the same id
+/// twice for one coin) to the key `to`. It travels as an entry of a posted batch beside its credential's proof, which
+/// the coins wallet makes from the owner's secret (step 8). The ids of the coins it makes follow from it and the
+/// owner's key alone (`transferOutputs`), so a page can spend change that is not yet settled.
+#[wasm_bindgen(js_name = transferPayload)]
+pub fn transfer_payload(coin_a: &str, coin_b: &str, to: &[u8], amount: &str) -> Result<Vec<u8>, JsError> {
     let coins = [replica::unhex_word(coin_a).map_err(fail)?, replica::unhex_word(coin_b).map_err(fail)?];
     let amount = replica::unwei(amount).map_err(fail)?;
-    let transfer = coins::Transfer::send(coins, coins::public_key(&secret), key(to, "a key")?, amount);
-    let domain = replica::unhex_word(domain).map_err(fail)?;
-    Ok(Signed { first: transfer.body().to_vec(), second: transfer.sign(&domain, &secret) })
+    Ok(coins::Transfer::send(coins, key(to, "a key")?, amount).payload().to_vec())
 }
 
-/// A withdrawal of `amount` wei (a decimal number) from the coins with ids `coin_a` and `coin_b` to the L1 account
-/// `to` (20 bytes), signed as [`transfer_message`] signs: the machine pays it out of its vault, and keeps the change.
-#[wasm_bindgen(js_name = withdrawMessage)]
-pub fn withdraw_message(domain: &str, secret: &[u8], coin_a: &str, coin_b: &str, to: &[u8], amount: &str) -> Result<Signed, JsError> {
-    let secret = key(secret, "a secret")?;
+/// A withdrawal's payload: `amount` wei (a decimal number) from the coins with ids `coin_a` and `coin_b` to the L1
+/// account `to` (20 bytes), as [`transfer_payload`]: the machine pays it out of its vault, and keeps the change.
+#[wasm_bindgen(js_name = withdrawPayload)]
+pub fn withdraw_payload(coin_a: &str, coin_b: &str, to: &[u8], amount: &str) -> Result<Vec<u8>, JsError> {
     let coins = [replica::unhex_word(coin_a).map_err(fail)?, replica::unhex_word(coin_b).map_err(fail)?];
     let amount = replica::unwei(amount).map_err(fail)?;
     let to: [u8; 20] = to.try_into().map_err(|_| JsError::new("an account is 20 bytes"))?;
-    let withdrawal = coins::Transfer::withdraw(coins, coins::public_key(&secret), &to, amount);
-    let domain = replica::unhex_word(domain).map_err(fail)?;
-    Ok(Signed { first: withdrawal.body().to_vec(), second: withdrawal.sign(&domain, &secret) })
+    Ok(coins::Transfer::withdraw(coins, &to, amount).payload().to_vec())
 }
 
-/// The ids (hex) of the coins a transfer's first stream makes on the machine whose domain is `domain`, if it does:
-/// the recipient's, then the change, as a JSON array.
+/// The ids (hex) of the coins a transfer's payload makes on the machine whose domain is `domain`, spending the coins
+/// of the key `owner`, if it does: the recipient's, then the change, as a JSON array.
 #[wasm_bindgen(js_name = transferOutputs)]
-pub fn transfer_outputs(domain: &str, first: &[u8]) -> Result<String, JsError> {
+pub fn transfer_outputs(domain: &str, owner: &[u8], payload: &[u8]) -> Result<String, JsError> {
     let domain = replica::unhex_word(domain).map_err(fail)?;
-    let digest = coins::digest(&domain, first);
+    if payload.len() != coins::PAYLOAD_BYTES {
+        return Err(JsError::new("a transfer's payload is 144 bytes"));
+    }
+    let digest = coins::digest(&domain, payload, &key(owner, "a key")?);
     let ids = [replica::hex(&coins::out_id(&digest, 0)), replica::hex(&coins::out_id(&digest, 1))];
     Ok(serde_json::to_string(&ids).unwrap())
 }

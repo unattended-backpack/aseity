@@ -369,3 +369,108 @@ compare inbox words once a machine takes batches.
   message where Carol's payment was (its interim asserts unrun, as the session binary is not run until 6d), and
   `shielded_replay` and `replica/tests/session.rs` are ignored until the fixtures are regenerated;
   `replica/tests/facts.rs` is compiled out until 6e deletes it with the facts lane.
+
+### Step 6c design: Coins on posted entries
+
+- **Lanes after 6c.** Deposits, the private lane's commit, cancel and hollow reveal, and refunds stay on the vault.
+  Transfers and withdrawals are posted entries of kind 1. Signed transfers staged whole and witnessed transfers
+  retire: a 176-byte message through the vault is now a message of no kind, and a witnessed one is refused by the
+  leaf, the reference and every client. Until 6d and 6e port them, the operator's coins flows, the replica's coins
+  kind, replica-wasm and hubsettle's session compile against stubs and are dark; the coins wallet (Ark) is dark until
+  step 8.
+- **Owner = disclosed key.** A coin's owner is a disclosed key `H("hub/dkey" | chain | hub | machine | secret)`, of
+  one machine. The entry's credential outputs it beside one tag `H("hub/tag" | place | secret | x)`, `x` a random
+  nonce: the tag is the entry's replay guard. A replay is refused by the standard as spent; a transfer the kind
+  refuses (its coins absent, say) spends no tag, so the same entry applies when posted again. leanSPHINCS leaves the
+  machine and the leaf: the credential is the owner's proof of the secret.
+- **Payload.** 144 bytes: the cell 1 (transfer) or 2 (withdrawal), two coin ids, the recipient's key or L1 account,
+  the amount. What a transfer's ids hang on is the old body with the owner's key in its place,
+  `H(domain | kind | a | b | key | to | amount | "coins/tx")`, so ids still depend on nothing but the message.
+- **Credential** (`guests/coins_spend.py`): hints the place, the secret, the nonce, the expiry and the message hash,
+  and outputs `msgHash, place, expiry, n = 1, tag, key`, sixteen cells. It never reads the payload: the hub checks
+  `msgHash = H(payload)` at append.
+- **Rules.** Anchorless: epochs of 2^10 seconds, E = 8.
+- **Leaf.** Rows gain a marker and an entry (`cs_what`, as Shielded's `sh_what`). An entry's outcome is computed,
+  as every coins outcome is; the one hint is `cs_outcome`, held to `good` and to whether a withdrawal's exit was made,
+  which is how a full outbox refuses. The key is read only once the standard takes the entry, its kind is 1, its
+  payload is 144 bytes and its outputs are keyed with one tag (`as_entry_read` now records the outputs' length,
+  record cell 14).
+- `Place` moved down to `aseity::posted` (Coins needs it, and Shielded depends on Coins); Shielded re-exports it.
+
+### Step 6c: the old Coins suite, test by test
+
+| Test | Fate |
+|---|---|
+| `coins` `a_signature_pads_and_unpads` | retired: no signature in the machine |
+| `coins` `the_tree_proves_its_leaves` | kept |
+| `coins` `coins_are_deposited_sent_withdrawn_and_spent_once` | ported: transfers and withdrawals as entries; theft is another key's credential |
+| `coins` `witnessed_transfers_are_signed_or_nothing` | replaced: a witnessed message is refused by the reference |
+| `coins` `a_transfer_ahead_of_its_coins_waits_for_them` | ported: refused as absent, its tag unspent, it applies when posted again |
+| `leaf` `deposits_and_a_transfer_prove` | ported |
+| `leaf` `a_transfer_ahead_of_its_coins_proves_and_waits` | ported, in proof |
+| `leaf` `used_ids_make_no_coins` | ported |
+| `leaf` `streams_of_no_kind_do_nothing` | ported: vault messages of no kind, and a 176-byte old transfer through the vault, pass |
+| `leaf` `transfers_that_fail_one_check_do_nothing` | ported: kind, shape, absent, owner, amount, keyless outputs, two tags |
+| `leaf` `transfers_at_the_edges_pass` | ported |
+| `leaf` `withdrawals_pay_exits_or_do_nothing` | ported, the full outbox in proof |
+| `leaf` `a_signature_is_upstreams_to_judge` | replaced: credential negatives (outputs the hints do not give have no proof) and a wrong key refused in proof |
+| `leaf` `the_prover_has_no_say` | ported: `cs_outcome` flips, every cell, row kinds |
+| `leaf` `spent_ids_stay_spent` | ported |
+| `leaf` `witnessed_transfers_prove` | replaced: a replay refused as spent |
+| `leaf` `witnessing_is_not_the_provers_to_choose` | replaced: the leaf refuses a witnessed vault message |
+| `standard` `wei_comes_in_moves_and_leaves` | ported, with the standard's conformance harness |
+| `standard` `a_private_message_through_the_vault_is_a_hollow_demonstration` | kept |
+| `vectors.rs` (Ark's leanSPHINCS vectors through `cs_verify`) | retired with `cs_verify` |
+| `spike143.rs` (a measurement of a leanSPHINCS chain step) | kept: it uses only the VM |
+
+### Step 6c: decisions made while Tim was away (for review)
+
+11. **One entry kind for both moves.** A transfer and a withdrawal are both entries of kind 1; the payload's first
+    cell (1 or 2) says which, as the old body's did. One credential program per machine, and the ids hang on the
+    same bytes as before with the owner's key where the body held it.
+12. **The credential hints the payload's hash** rather than hashing the payload: the hub checks `msgHash =
+    H(payload)` at append, and the proof binds the hash to the tag and the key, which is all the owner's consent
+    needs. The credential is the same program for any payload length.
+13. **A withdrawal the purse cannot pay is refused as a full outbox** (`Why::Full`), the one case where the leaf's
+    outcome hint is held to whether the exit was made.
+14. **`crates/coins/tests/sphincs143.rs` stays,** with leanSPHINCS as a dev-dependency only: it holds the vendored
+    scheme to Ark's vectors, and Ark still signs with it. `coinsapp/tests/vectors.rs` (the vectors through the
+    in-guest verifier) is gone with that verifier.
+15. **The page's coins API changed** (replica-wasm): `publicKey` takes the machine's place, `transferPayload` and
+    `withdrawPayload` replace the signed messages, and `transferOutputs` takes the owner's key. The coins page is
+    dark until step 8 makes the credential in the browser.
+16. **Dark until 6d:** the operator admits no coins transfer and skips witnessed coins messages; the replica's coins
+    kind follows the vault lane only and refuses a witnessed message; hubsettle's session carries the coins
+    transfers' payloads through the vault, where they pass, with its asserts set to that and still unrun.
+
+### Step 6c: Coins on posted entries (done)
+
+- Spec (`crates/coins`): owners are disclosed keys of one machine, transfers and withdrawals are entries of kind 1
+  with a 144-byte payload, the kind's refusals (`Why`: kind, shape, credential, absent, owner, amount, used, full),
+  anchorless rules (2^10-second epochs, E = 8), `Transfer::credential` and `Transfer::entry`, a witnessed message
+  refused. leanSPHINCS is gone from the machine. 6 tests.
+- `Place` lives in `aseity::posted` with `Place::key`; the guest has `as_cred_key`; `as_entry_read` records the
+  outputs' length (cell 14).
+- Guests: `coins.py` (markers, entries applied or refused with the outcome computed, deposits, refunds, the hollow
+  reveal; no signature verifier) is 51 pages, from 173; `coins_spend.py` (the credential) is 34 pages.
+- `crates/coinsapp` tests, all green:
+  - `leaf.rs` (9): deposits and a transfer, its replay refused as spent; a transfer ahead of its coins refused as
+    absent with its tag unspent, applied when posted again (two batches, 138,629 cycles); used ids; vault messages
+    of no kind, an old transfer's bytes among them; thirteen transfers that fail one check each in one batch,
+    including another secret's credential and another machine's key (462,357 cycles); the edges (no change, no
+    payment, values past 2^128, a sum that wraps); six withdrawals, the unpayable one refused as full; a leaf that
+    ends inside an open batch states the unsettled inbox; a rejected batch moves no coins.
+  - `forged.rs` (4): forged outcomes refused (a passing transfer or withdrawal proven as nothing, another key's
+    coins proven as spent, an entry of another kind or a replay proven as applied, an unpayable withdrawal proven
+    as paid, the deposit branches); 150 cells changed one at a time, each refused by a check; what a message is
+    (`cs_what`) bound for a deposit, a marker and an entry (6 runs); a witnessed message refused by `cs_message`;
+    spent ids stay spent.
+  - `credential.rs` (2): the credential publishes the reference's outputs and its message node proves (3,055,593
+    cycles, 291,008 bytes); seven lying outputs (another secret, place, nonce, expiry or payload, no key, another
+    key) have no proof.
+  - `standard.rs` (3): wei in, moved by a batch of a transfer and a withdrawal (92,425 cycles), out; the coins
+    ledger passes the standard's conformance harness; the hollow private message unchanged.
+- Unchanged and green after the change: aseity, shielded, shieldedapp (lib, spend, vault, standard), hub
+  `batches.rs`, replica (lib with its selftest ported to entries), replica-wasm, hubsettle `machine_fact.rs` (the
+  holding fact), huboperator's unit tests. The workspace builds, `shieldedwallet` and `prover-wasm` aside.
+- Not yet: the coins wallet and Ark (step 8); the operator's and the replica's coins batches (6d).

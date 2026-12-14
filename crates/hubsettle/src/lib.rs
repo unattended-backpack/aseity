@@ -605,19 +605,20 @@ pub fn coins_span(
     plan: &Plan,
     report: &mut Report,
 ) -> NodeProof {
-    let postings: Vec<coins::Posting> = messages.iter().map(|(first, second)| coins::Posting::whole(first, second)).collect();
+    let postings: Vec<coinsapp::witness::Message> =
+        messages.iter().map(|(first, second)| coins::Posting::whole(first, second).into()).collect();
     coins_span_of(ledger, domain, &postings, plan, report)
 }
 
-/// [`coins_span`] over postings, whole or witnessed.
+/// [`coins_span`] over messages of any kind: through the vault, markers and entries.
 pub fn coins_span_of(
     ledger: &mut coins::Ledger,
     domain: &Word,
-    messages: &[coins::Posting],
+    messages: &[coinsapp::witness::Message],
     plan: &Plan,
     report: &mut Report,
 ) -> NodeProof {
-    let leaves: Vec<&[coins::Posting]> =
+    let leaves: Vec<&[coinsapp::witness::Message]> =
         if messages.is_empty() { vec![messages] } else { messages.chunks(plan.coins_leaf).collect() };
     let mut level = Vec::new();
     for leaf_messages in leaves {

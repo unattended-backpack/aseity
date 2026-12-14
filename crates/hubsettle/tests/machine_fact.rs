@@ -59,7 +59,7 @@ fn what_the_configuration_does_not_hold_is_proven_by_no_witness() {
             let mut changed = own.clone();
             let slot = &mut changed[stream].1[0][cell];
             let was = *slot;
-            *slot = was * verifier::E::from(aseity::gpow(1));
+            *slot = was * aseity::gpow(1);
             // A zero cell times anything is zero: it is moved one up instead.
             if *slot == was {
                 *slot = was + verifier::E::new(1, 0);
@@ -173,7 +173,7 @@ fn a_shielded_reserve_is_a_fact_that_names_no_note() {
     let tx = Transaction::new(
         place,
         ledger.anchor().unwrap(),
-        [spend.clone(), Spend::dummy(alice, [6; 32])],
+        [spend, Spend::dummy(alice, [6; 32])],
         [shieldedapp::output_for(&bob, ether / 4, [7; 32]), shieldedapp::output_for(&alice, ether * 3 / 4, [8; 32])],
         &[0; 20],
         0,

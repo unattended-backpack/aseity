@@ -136,17 +136,14 @@ struct CoinsProver {
     run: Fed,
 }
 
-/// A coins machine takes a message as the chain has it: a witnessed one read from the chain has no signature,
-/// and was judged by the proof that settled it.
-fn take_coins(ledger: &mut Ledger, domain: &Word, posting: &Posting) {
+/// A coins machine takes a message through its vault as the chain has it. A transfer is a posted entry (step 6c), and
+/// no coins leaf consumes a witnessed message: the operator skips one, and follows a coins machine's batches once
+/// 6d ports them.
+fn take_coins(ledger: &mut Ledger, posting: &Posting) {
     if let aseity::Entry::Reveal { c, index } = posting.entry {
         let _ = ledger.reveal(&c, index, &posting.first);
     } else if !posting.is_witnessed() {
-        ledger.consume(domain, &posting.first, &posting.second, posting.entry);
-    } else if posting.second.is_empty() {
-        ledger.replay_witnessed(domain, &posting.first);
-    } else {
-        let _ = ledger.consume_witnessed(domain, &posting.first, &posting.second);
+        ledger.consume(&posting.first, &posting.second, posting.entry);
     }
 }
 
@@ -157,15 +154,12 @@ impl ProverKind for Coins {
     fn engine(&self, domain: &Word) -> Box<dyn Prove> {
         Box::new(CoinsProver { ledger: Ledger::default(), run: Fed::new(domain) })
     }
-    fn admit(&self, domain: &Word, first: &[u8], second: &[u8], _witnessed: bool) -> Result<(), String> {
+    fn admit(&self, _domain: &Word, first: &[u8], _second: &[u8], _witnessed: bool) -> Result<(), String> {
         // A deposit holds the wei it mints, which only a post through the machine's vault brings.
         if first.len() == coins::MINT_BYTES && first[..16] == coins::cell(coins::KIND_DEPOSIT) {
             return Err("a deposit is posted through the machine's vault, holding its wei".to_string());
         }
-        Ledger::witnessable(domain, first, second).map_err(|why| match why {
-            coins::Unwitnessed::Shape => "a coins message is a mint or a transfer".to_string(),
-            coins::Unwitnessed::Signature => "the transfer is not signed by its owner for this machine".to_string(),
-        })
+        Err("a coins transfer is an entry of a posted batch, which the operator takes once step 6d ports it".to_string())
     }
     /// A coins machine's private run hides nothing: its leaf checks the commitment, and any operator proves it.
     fn reveals_alone(&self) -> bool {
@@ -184,17 +178,17 @@ impl Prove for CoinsProver {
     fn run_to(&mut self, end: u64) -> bool {
         while self.run.taken < end {
             let Some(posting) = self.run.next() else { return false };
-            take_coins(&mut self.ledger, &self.run.domain, &posting);
+            take_coins(&mut self.ledger, &posting);
         }
         true
     }
     fn prove_leaf(&mut self, domain: &Word, plan: &Plan, report: &mut Report) -> Option<Result<(NodeProof, u64), String>> {
         let posting = self.run.next()?;
-        if posting.is_witnessed() && Ledger::witnessable(domain, &posting.first, &posting.second).is_err() {
-            return Some(Err("the message is witnessed and no proof can include it".to_string()));
+        if posting.is_witnessed() {
+            return Some(Err("the message is witnessed and no coins leaf consumes one".to_string()));
         }
         // A reveal is proven here like any message: a coins machine's private run keeps no secret.
-        let leaf = coinsapp::witness::leaf_of(&mut self.ledger, domain, std::slice::from_ref(&posting));
+        let leaf = coinsapp::witness::leaf(&mut self.ledger, domain, std::slice::from_ref(&posting));
         let ends = hubsettle::Ends { before: leaf.before, after: leaf.after, inbox: leaf.inbox };
         Some(hubsettle::lifted(coinsapp::app(), domain, ends, leaf.streams, plan, report).map(|node| (node, 1)))
     }

@@ -40,6 +40,32 @@ pub fn disclosed_key(chain: u64, hub: &[u8; 20], machine: u64, secret: &Word) ->
     hash(&[&tag(b"hub/dkey"), &number(chain), &address(hub), &number(machine), secret])
 }
 
+/// Where a machine is: the chain, the hub and the machine's index, which every tag, every disclosed key and the
+/// machine's domain name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Place {
+    pub chain: u64,
+    pub hub: [u8; 20],
+    pub machine: u64,
+}
+
+impl Place {
+    /// The machine's domain, as the hub derives it: `H(H(chain, hub), machine)`.
+    pub fn domain(&self) -> Word {
+        hash(&[&hash(&[&number(self.chain), &address(&self.hub)]), &number(self.machine)])
+    }
+
+    /// The tag of `secret` and `x`: the standard's, of this machine.
+    pub fn tag(&self, secret: &Word, x: &Word) -> Word {
+        credential_tag(self.chain, &self.hub, self.machine, secret, x)
+    }
+
+    /// The key `secret` discloses on this machine.
+    pub fn key(&self, secret: &Word) -> Word {
+        disclosed_key(self.chain, &self.hub, self.machine, secret)
+    }
+}
+
 /// The fields at the head of every credential's outputs.
 pub const OUTPUT_HEAD: usize = 192;
 

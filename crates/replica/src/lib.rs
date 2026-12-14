@@ -1582,7 +1582,7 @@ impl Replica {
             "apps": self.settings.kinds.iter().map(|kind| (kind.name().to_string(), json!(hex(&kind.app())))).collect::<serde_json::Map<_, _>>(),
             "limits": {
                 "bytes": machine::MAX_BYTES, "budget": machine::BUDGET,
-                "signature_bytes": coins::SIGNATURE_BYTES,
+                "payload_bytes": coins::PAYLOAD_BYTES,
             },
             "next_block": self.next_block, "strays": self.strays,
             "machines": self.machines.iter().map(|followed| self.machine_json(followed)).collect::<Vec<_>>(),
@@ -1713,50 +1713,49 @@ pub mod logs {
 /// Checks that are the same wherever this is compiled: a page runs them in the browser, a test natively, and
 /// the two must say the same. Returns what it computed, to compare, or what failed.
 pub fn selftest() -> Result<String, String> {
-    use coins::{Coin, Ledger, Outcome, Transfer, Why};
+    use coins::{Coin, Ledger, Outcome, Place, Transfer, Why};
     use machine::{Machine, Message};
     let ensure = |ok: bool, what: &str| if ok { Ok(()) } else { Err(what.to_string()) };
+    let place = Place { chain: 1337, hub: [0x11; 20], machine: 3 };
     let domain = domain(1337, &[0x11; 20], 3);
+    ensure(place.domain() == domain, "a place's domain is the hub's")?;
     let (alice, bob) = ([0xa1u8; 32], [0xb0u8; 32]);
-    let (a, b) = (coins::public_key(&alice), coins::public_key(&bob));
+    let (a, b) = (coins::public_key(&place, &alice), coins::public_key(&place, &bob));
     let mut said = vec![hex(&domain), hex(&a), hex(&b)];
 
-    // Coins by id: a mint, a transfer of it, and one that spends the transfer's change ahead of it.
+    // Coins by id: a mint, a transfer of it, and one that spends the transfer's change ahead of it, each a posted
+    // entry; and the first posted again, verbatim.
     let salt = [7u8; 16];
     let minted = coins::mint_id(&a, &salt);
-    let pay = Transfer::send([minted; 2], a, b, aseity::number(40));
-    let signature = pay.sign(&domain, &alice);
-    said.push(hex(&keccak256::hash(&signature)));
-    ensure(coins::signed(&a, &pay.digest(&domain), &signature), "a signature made here is accepted here")?;
-    let mut flipped = signature.clone();
-    flipped[4000] ^= 1;
-    ensure(!coins::signed(&a, &pay.digest(&domain), &flipped), "a changed signature is refused")?;
-    let [paid, change] = pay.outputs(&domain);
-    let next = Transfer::send([change; 2], a, b, aseity::number(60));
-    let next_signature = next.sign(&domain, &alice);
+    let pay = Transfer::send([minted; 2], b, aseity::number(40));
+    let [paid, change] = pay.outputs(&domain, &a);
+    let next = Transfer::send([change; 2], b, aseity::number(60));
+    let pid = [0x77; 32];
+    let (t_pay, t_next) = (pay.entry(&place, &alice, &[1; 32], 2, &pid), next.entry(&place, &alice, &[2; 32], 2, &pid));
+    said.push(hex(&t_pay.hash()));
     let mut ledger = Ledger::default();
     let wallet = aseity::address(&[0xa1; 20]);
     let deposit = Entry::Queued { origin: wallet, value: aseity::number(100) };
     let whole = Entry::Whole;
-    ensure(ledger.consume(&domain, &coins::mint(&a, &salt), &[], deposit) == Outcome::Deposited { id: minted }, "a deposit")?;
+    ensure(ledger.consume(&coins::mint(&a, &salt), &[], deposit) == Outcome::Deposited { id: minted }, "a deposit")?;
     ensure(
-        ledger.consume(&domain, &coins::mint(&a, &salt), &[], deposit) == Outcome::Refunded { why: Why::Used, exit: 0 },
+        ledger.consume(&coins::mint(&a, &salt), &[], deposit) == Outcome::Refunded { why: Why::Used, exit: 0 },
         "a deposit again, refunded",
     )?;
-    ensure(ledger.consume(&domain, &coins::mint(&a, &[8; 16]), &[], whole) == Outcome::Nothing(Why::Unpaid), "a deposit of nothing")?;
-    ensure(
-        ledger.consume(&domain, &next.body(), &next_signature, whole) == Outcome::Nothing(Why::Absent),
-        "a transfer ahead of its coin",
-    )?;
-    ensure(
-        ledger.consume(&domain, &pay.body(), &signature, whole)
-            == Outcome::Sent { spent: vec![minted], paid: Some(paid), change: Some(change) },
-        "a transfer",
-    )?;
-    ensure(
-        matches!(ledger.consume(&domain, &next.body(), &next_signature, whole), Outcome::Sent { change: None, .. }),
-        "the transfer ahead of its coin, posted again",
-    )?;
+    ensure(ledger.consume(&coins::mint(&a, &[8; 16]), &[], whole) == Outcome::Nothing(Why::Unpaid), "a deposit of nothing")?;
+    let mut hints = aseity::Hints::default();
+    ledger.take_marker(&[0xee; 32], &[0xee; 32], 2_500 - 1_024, aseity::posted::Verdict::Rejected, &mut hints);
+    let mut batch = |ledger: &mut Ledger, id: u8, entries: &[&aseity::posted::Entry]| -> Vec<Outcome> {
+        let e_m = entries.iter().fold([0; 32], |e, x| aseity::posted::entries_step(&e, &x.hash()));
+        ledger.take_marker(&[id; 32], &e_m, 2_500, aseity::posted::Verdict::Accepted, &mut hints);
+        entries.iter().map(|entry| ledger.take_entry(&domain, entry, &mut hints).outcome).collect()
+    };
+    let first = batch(&mut ledger, 1, &[&t_next, &t_pay]);
+    ensure(first[0] == Outcome::Nothing(Why::Absent), "a transfer ahead of its coin")?;
+    ensure(first[1] == Outcome::Sent { spent: vec![minted], paid: Some(paid), change: Some(change) }, "a transfer")?;
+    let again = batch(&mut ledger, 2, &[&t_next, &t_pay]);
+    ensure(matches!(again[0], Outcome::Sent { change: None, .. }), "the transfer ahead of its coin, posted again")?;
+    ensure(again[1] == Outcome::Refused(aseity::Refusal::Spent), "a transfer posted again, its tag spent")?;
     ensure(ledger.owned(&a).is_empty(), "the change is spent")?;
     let held = ledger.owned(&b).iter().fold([0; 32], |sum, (_, value)| aseity::add(&sum, value));
     ensure(held == aseity::number(100), "Bob holds it all")?;
