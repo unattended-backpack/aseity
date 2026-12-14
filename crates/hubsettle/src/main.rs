@@ -311,6 +311,14 @@ fn private_brainfuck(
         None => None,
     };
     for taken in run {
+        // A batch's marker: the marker, then its entries for this machine, as the operator posts them.
+        if let Some(b) = &taken.batch {
+            machine.post_marker(b.batch, b.e_m, b.time, b.verdict);
+            for entry in &b.entries {
+                machine.post_entry(entry.clone());
+            }
+            continue;
+        }
         let mut posted = machine::Message::new(&taken.first, &taken.second).map_err(|_| "a message of the run is too long")?;
         posted.entry = taken.entry;
         machine.post(posted);
@@ -458,6 +466,73 @@ fn main() {
     // first stream and `c` as the second, then prove with `private ... <blind> [entry]`.
     // `hubsettle hollow-commit <first hex>`: the commitment a coins machine's private message is posted under, the
     // reveal's digest under the zero blind (`coins::hollow_commitment`).
+    // A posted entry and its credential's proof, as a page hands them to an operator (its `entry` frame):
+    // `hubsettle entry brainfuck <chain> <hub> <machine> <expiry> <program file> <input file>` or
+    // `hubsettle entry coins <chain> <hub> <machine> <expiry> <secret hex> <payload hex>`. A Brainfuck entry's
+    // secret and nonce are fresh; a coins entry's nonce is.
+    if args.get(1).map(String::as_str) == Some("entry") {
+        let usage = "hubsettle entry brainfuck|coins <chain> <hub> <machine> <expiry> ...";
+        let arg = |k: usize| args.get(k).expect(usage).as_str();
+        let hub: [u8; 20] = replica::unhex(arg(4)).expect("the hub in hex").try_into().expect("an address");
+        let place = aseity::posted::Place { chain: arg(3).parse().expect("chain"), hub, machine: arg(5).parse().expect("machine") };
+        let expiry: u64 = arg(6).parse().expect("expiry");
+        let x: Word = rand::random();
+        let mut rng = rand::rng();
+        let (entry, proof) = match arg(2) {
+            "brainfuck" => {
+                let read = |k: usize| std::fs::read(arg(k)).expect("a file");
+                let payload = machine::payload(&read(7), &read(8));
+                let secret: Word = rand::random();
+                let outputs = machine::credential(&place, &secret, &x, expiry, &payload);
+                let entry = aseity::posted::Entry {
+                    machine: place.machine,
+                    kind: machine::KIND_MESSAGE,
+                    pid: hubsettle::bf_credential().id(),
+                    outputs: outputs.bytes(),
+                    payload,
+                };
+                let streams = hubsettle::bf_credential_streams(&place, &secret, &x, expiry, &outputs.msg_hash);
+                let proof = hubsettle::prove_credential(hubsettle::bf_credential(), &keccak256::hash(&entry.outputs), streams, &mut rng)
+                    .expect("the credential proves");
+                (entry, proof)
+            }
+            "coins" => {
+                let secret: Word = replica::unhex(arg(7)).expect("the secret in hex").try_into().expect("a word");
+                let payload = replica::unhex(arg(8)).expect("the payload in hex");
+                let outputs = aseity::posted::Outputs {
+                    msg_hash: keccak256::hash(&payload),
+                    chain: place.chain,
+                    hub: place.hub,
+                    machine: place.machine,
+                    expiry,
+                    tags: vec![place.tag(&secret, &x)],
+                    key: Some(place.key(&secret)),
+                };
+                let entry = aseity::posted::Entry {
+                    machine: place.machine,
+                    kind: coins::SPEND,
+                    pid: coinsapp::spend_program().id(),
+                    outputs: outputs.bytes(),
+                    payload: payload.clone(),
+                };
+                let streams = coinsapp::spend_streams(&place, &secret, &x, expiry, &outputs.msg_hash);
+                let proof = coinsapp::prove_credential(&keccak256::hash(&entry.outputs), streams, &mut rng).expect("the credential proves");
+                (entry, proof)
+            }
+            other => panic!("no entries for the kind {other}: {usage}"),
+        };
+        println!(
+            "{}",
+            serde_json::json!({
+                "entry": {
+                    "machine": entry.machine, "kind": entry.kind, "pid": replica::hex(&entry.pid),
+                    "outputs": replica::hex(&entry.outputs), "payload": replica::hex(&entry.payload),
+                },
+                "proof": replica::hex(&proof.proof),
+            })
+        );
+        return;
+    }
     if args.get(1).map(String::as_str) == Some("hollow-commit") {
         let first = replica::unhex(args.get(2).expect("hubsettle hollow-commit <first hex>")).expect("hex");
         println!("{}", replica::hex(&coins::hollow_commitment(&first)));

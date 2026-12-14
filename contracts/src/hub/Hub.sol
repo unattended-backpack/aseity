@@ -683,6 +683,16 @@ contract Hub {
   ) public staged;
 
   /**
+    The accumulator a staged run reaches, by the `runKey` of the inbox word
+    `inboxWord(acc, vacc)` a step names, for a machine whose verdict chain
+    `vacc` was running when the run was staged. A staged run crosses no
+    batch's marker, so the chain is the same at its end.
+  */
+  mapping (
+    bytes32 _key => bytes32 _reached
+  ) public stagedAt;
+
+  /**
     The facts a staged run needs, by `runKey`: the chain `H(...H(0, w1)..., wn)`
     of the words of its fact entries, in order, or zero for a run of none.
   */
@@ -1147,6 +1157,13 @@ contract Hub {
     if (_needs != 0) {
       needs[_key] = _needs;
     }
+    bytes32 _vacc = vaccs[_machine];
+    if (_vacc != 0) {
+      stagedAt[runKey(
+        _machine, _from, _fromQueue, inboxWord(_reached, _vacc), _reachedQueue,
+        _batched
+      )] = _reached;
+    }
     emit Staged(
       _machine, _from, _fromQueue, _at, _atQueue, _atBatched, _reached,
       _reachedQueue, _batched
@@ -1539,6 +1556,18 @@ contract Hub {
         _step.machine, m.inbox, m.taken, _step.consumed, _step.queue,
         _step.batched
       );
+      // Past a batch, a step names the inbox word: the run staged is keyed by
+      // the accumulator it reached, which becomes the machine's inbox.
+      if (_vacc != 0) {
+        bytes32 _reached = stagedAt[_key];
+        if (_reached != 0) {
+          _inbox = _reached;
+          _key = runKey(
+            _step.machine, m.inbox, m.taken, _reached, _step.queue,
+            _step.batched
+          );
+        }
+      }
       if (staged[_key]) {
         bytes32 _want = needs[_key];
         if (_want != 0) {

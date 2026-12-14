@@ -1498,7 +1498,16 @@ impl Replica {
             followed.alarm = Some("a settlement starts elsewhere than the last one ended".to_string());
         }
         let from = followed.start();
-        let reached = run::Point { accumulator: inbox, queue, batched };
+        let mut reached = run::Point { accumulator: inbox, queue, batched };
+        // Past a batch the step names the inbox word: a staged run ends at the accumulator that gives it
+        // (`Hub.stagedAt`).
+        if followed.settled_vacc != [0; 32]
+            && let Some(end) = followed.pieces.keys().map(|key| key.2).find(|end| {
+                end.queue == queue && end.batched == batched && aseity::inbox_word(&end.accumulator, &followed.settled_vacc) == inbox
+            })
+        {
+            reached = end;
+        }
 
         // The run the settlement consumed, from the staging calls back to where it starts.
         let mut chunks = Vec::new();
@@ -1518,7 +1527,7 @@ impl Replica {
         let mut next_queued = from.queue;
         // The accumulator and the verdict chain the hub keeps after the step: the inbox the step states is the
         // accumulator alone until a batch is crossed, then `H(acc | vacc)` (`Hub.inboxWord`).
-        let (mut acc_after, mut vacc_after) = (inbox, followed.settled_vacc);
+        let (mut acc_after, mut vacc_after) = (reached.accumulator, followed.settled_vacc);
         // A run of queued messages alone may settle unstaged: the hub walked the queue to it, chaining the verdict of
         // each batch whose marker it crossed. So does the replica.
         if !found && !batched && queue >= from.queue {

@@ -2,7 +2,7 @@
 pragma solidity ^0.8.31;
 
 import {
-  Hub, Fact, Route, Level, Step as Move, UnknownBatch, Contrary
+  Hub, Fact, Route, Level, Step as Move, Entry, UnknownBatch, Contrary
 } from "../src/hub/Hub.sol";
 import { Uploads } from "../src/hub/Uploads.sol";
 import { Posted } from "../src/hub/Posted.sol";
@@ -244,6 +244,30 @@ contract PostedVerdictsTest is Test {
     assertEq(hub.hindrance(_fresh, new bytes32[](0)), 2, "a chain restarted at the step does not match");
     _fresh.consumed = Posted.inbox(_acc, _vacc);
     settle(_fresh);
+    assertEq(hub.vaccs(a), _vacc);
+  }
+
+  function test_a_run_staged_past_a_batch_settles_under_its_inbox_word () public {
+    bytes32 _first = post(1, 1, "one aggregate");
+    accept(list1(_first));
+    settle(fold(1, list1(_first), verdicts1(1)));
+    bytes32 _vacc = hub.vaccs(a);
+    (, , bytes32 _inbox, , uint256 _taken) = hub.machines(a);
+    // A witnessed message staged from where the machine stands: the run reaches a raw accumulator, and the step names
+    // its inbox word, as the node's claim does.
+    Entry[] memory _run = new Entry[](1);
+    _run[0] = Entry({ kind: hub.WITNESSED(), first: "a private message", second: "" });
+    (bytes32 _reached, uint256 _q, bool _batched) = hub.stage(a, _inbox, _taken, _inbox, _taken, false, _run);
+    assertTrue(_batched);
+    Move memory _step = Move({
+      machine: a, before: keccak256(abi.encode("after", uint256(1))), afterwards: keccak256("staged"),
+      consumed: Posted.inbox(_reached, _vacc), queue: _q, batched: true
+    });
+    assertEq(hub.hindrance(_step, new bytes32[](0)), 0);
+    settle(_step);
+    (, bytes32 _configuration, bytes32 _now, , ) = hub.machines(a);
+    assertEq(_configuration, keccak256("staged"));
+    assertEq(_now, _reached, "the machine's inbox is the accumulator, the verdict chain kept beside it");
     assertEq(hub.vaccs(a), _vacc);
   }
 

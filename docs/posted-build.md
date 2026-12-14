@@ -491,6 +491,32 @@ compare inbox words once a machine takes batches.
 20. **No outcome hint for Brainfuck:** the guest reads the head cell's bits, so whether an entry applies follows
     from the entry alone (`bf_entry`). The kind's message number is 1, the credential is any credential with one tag
     or more, and Brainfuck reads its expiry only.
+21. **`postMessages` takes the header's cells, not their hash,** and logs them in `Messages` (`headerCells`). The
+    aggregate's proof commits to its deferred claim through its public input, so the upload alone does not rebuild
+    the aggregate, and without the cells only its poster could land the batch. The hub hashes them as before; the
+    batch id and the batch fact are unchanged. Cost: a header is some 400 bytes of calldata and log per batch.
+22. **The verdict is taken as Accepted until step 7.** The replica's marker decoder and the operator's walk assume
+    the batch is accepted (the only verdict that exists yet); the replica alarms if the logged marker commits
+    otherwise.
+23. **A run that crosses a marker is a walk of the queue, never staged.** `hubsettle::step_crossing` asserts it. A
+    machine's run that mixes vault messages, reveals or facts with markers in one step is not supported; each step
+    either walks the queue or stages.
+24. **Entries are read from `FROM_BLOCK` on,** for every marker the sync meets (`Rpc::with_batch_entries`), the
+    `Entry` logs by upload and machine, then the transaction inputs. Only direct calls to `appendEntry` are read;
+    an entry appended through another contract leaves the replica alarmed.
+25. **The shielded end-to-end checks wait for step 8.** `test-shielded-operator` and `test-posted` drive
+    `shieldedwallet`, dark since 6b; they are ported with the wallet. In 6d the operator suite is `test-operator`
+    (Brainfuck and coins, entries made by `hubsettle entry`), with the operator's shielded batch path covered by
+    its unit build and the replica's tests.
+26. **A run staged past a batch settles under its inbox word.** `Hub.stage` keys runs by the raw accumulator; a
+    step past a batch names `H(acc | vacc)`, as the node claims. `stage` now also records, when the machine's
+    verdict chain runs, the accumulator reached under the key of its inbox word (`stagedAt`), and `_hindrance`
+    looks it up, keeping the raw accumulator as the machine's inbox. The vacc is the one at staging: a root that
+    walks markers and stages in one machine's two pieces would stage under the old chain and be skipped (safe,
+    not supported; see 23). The hub still also takes a step naming the raw accumulator of a staged run; no valid
+    proof claims it, since the guest states the inbox word. The replica matches staged pieces the same way.
+27. **Batch facts in a landing's record** are checked against the hub's leaf word (`batchFacts`), not
+    `factWord`, when the operator decides a root landed (`facts::stated_on_chain`).
 
 ### Step 6d, part 1: Brainfuck on posted batches (done)
 

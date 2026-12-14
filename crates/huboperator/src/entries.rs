@@ -94,7 +94,7 @@ pub fn header_cells(aggregate: &NodeProof) -> Vec<u8> {
 /// An aggregate from its upload (the VM proof's bytes), its header's cells and its message words in posted order:
 /// what a lander rebuilds from the chain. `None` if the header does not read.
 pub fn aggregate_of(proof: Vec<u8>, header: &[u8], words: &[Word]) -> Option<NodeProof> {
-    if header.len() < 16 || header.len() % 16 != 0 {
+    if header.len() < 16 || !header.len().is_multiple_of(16) {
         return None;
     }
     let limbs: Vec<[u64; 2]> = header
@@ -134,7 +134,7 @@ fn append_call(nonce: u64, chunk: &[u8]) -> Vec<u8> {
     data.extend(word_of(64));
     data.extend(word_of(chunk.len() as u64));
     data.extend(chunk);
-    while (data.len() - 4) % 32 != 0 {
+    while !(data.len() - 4).is_multiple_of(32) {
         data.push(0);
     }
     data
