@@ -261,8 +261,10 @@ contract PostedVerdictsTest is Test {
     assertTrue(_batched);
     Move memory _step = Move({
       machine: a, before: keccak256(abi.encode("after", uint256(1))), afterwards: keccak256("staged"),
-      consumed: Posted.inbox(_reached, _vacc), queue: _q, batched: true
+      consumed: _reached, queue: _q, batched: true
     });
+    assertEq(hub.hindrance(_step, new bytes32[](0)), 2, "past a batch, the accumulator alone names no staged run");
+    _step.consumed = Posted.inbox(_reached, _vacc);
     assertEq(hub.hindrance(_step, new bytes32[](0)), 0);
     settle(_step);
     (, bytes32 _configuration, bytes32 _now, , ) = hub.machines(a);

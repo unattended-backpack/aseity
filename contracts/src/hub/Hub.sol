@@ -1557,7 +1557,9 @@ contract Hub {
         _step.batched
       );
       // Past a batch, a step names the inbox word: the run staged is keyed by
-      // the accumulator it reached, which becomes the machine's inbox.
+      // the accumulator it reached, which becomes the machine's inbox. A step
+      // naming the accumulator itself names no staged run.
+      bool _staged;
       if (_vacc != 0) {
         bytes32 _reached = stagedAt[_key];
         if (_reached != 0) {
@@ -1566,9 +1568,12 @@ contract Hub {
             _step.machine, m.inbox, m.taken, _reached, _step.queue,
             _step.batched
           );
+          _staged = staged[_key];
         }
+      } else {
+        _staged = staged[_key];
       }
-      if (staged[_key]) {
+      if (_staged) {
         bytes32 _want = needs[_key];
         if (_want != 0) {
           bytes32 _chain = 0;
