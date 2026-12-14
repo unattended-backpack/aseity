@@ -477,6 +477,13 @@ compare inbox words once a machine takes batches.
   holding fact), huboperator's unit tests. The workspace builds, `shieldedwallet` and `prover-wasm` aside.
 - Not yet: the coins wallet and Ark (step 8); the operator's and the replica's coins batches (6d).
 
+### Colleague doc edits waiting for access (2026-12-14)
+
+After the account switch this session cannot reach the colleague doc (3jHrFHjGezt98FFdW4i4ky). To apply when it
+can: `postMessages(nonce, header cells, words)` logs the header's cells (item 21); a third operator lands a batch
+from the chain alone; past a batch a staged run is keyed by its inbox word (`Hub.stagedAt`, item 26); an expiry
+counts epochs of `2^k` seconds.
+
 ### Step 6d: decisions made while Tim was away (for review)
 
 18. **Repeatable is a rule of the machine's program:** `Rules.repeatable`, and a fourth constant of `as_entry_read`.
@@ -518,6 +525,11 @@ compare inbox words once a machine takes batches.
     step.
 27. **Batch facts in a landing's record** are checked against the hub's leaf word (`batchFacts`), not
     `factWord`, when the operator decides a root landed (`facts::stated_on_chain`).
+28. **The session and its fixtures move past 6e.** hubsettle's five-machine session writes the fixtures that forge
+    (`Hub.t.sol`, `EndToEnd.t.sol`), the replica (`session.rs`) and `shielded_replay` replay. 6e changes the
+    settlement interface (routes go), and the plan regenerates fixtures in step 9, so the session is ported to
+    batches once, after 6e; until then the two fixture tests stay ignored and the old fixtures still replay in
+    forge.
 
 ### Step 6d, part 1: Brainfuck on posted batches (done)
 
