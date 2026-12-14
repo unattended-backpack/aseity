@@ -9,7 +9,8 @@
 // so the double spend straddles two batches, in L1's order. C, which never saw either spend's proof, rebuilds every
 // aggregate from the chain, and lands the fold of them all: the first spend applies, the second is refused. At the end
 // every operator, every wallet and the hub agree, and no operator proved any message's leaf twice. Then a junk
-// batch, which the L1 judge rejects, and the escape hatch: Bob pays Carol in a batch no operator made, posted by an
+// batch, which the L1 judge rejects (a payment Bob anchored to its end before the verdict goes stale, and is made
+// again), and the escape hatch: Bob pays Carol in a batch no operator made, posted by an
 // account no operator knows (`hubsettle batch`), and a settlement applies it.
 //
 //   node scripts/posted_check.cjs http://127.0.0.1:<A> http://127.0.0.1:<B> http://127.0.0.1:<C>   (make test-posted)
@@ -40,6 +41,8 @@ const wallet = (who, operators, ...args) => {
     return { ok: false, out };
   }
 };
+// The notes a wallet's balance lists, summed, whether free or held by a payment it keeps.
+const notes = (out) => [...out.matchAll(/^ +(\d+)  /gm)].reduce((sum, m) => sum + Number(m[1]), 0);
 const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? NaN);
 
 (async () => {
@@ -230,6 +233,12 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   for (const [name, base] of [["A", A], ["B", B], ["C", C]]) {
     check(await until(async () => (await state(base)).batches.some((b) => b.id.replace(/^0x/, "") === junkBatch.replace(/^0x/, "") && b.verdict === null), 60), `${name} has not found the junk aggregate valid`);
   }
+  // Optimistic anchoring: a marker is taken as accepted until a verdict comes, so every run applies the junk batch's
+  // spend and records its end. Bob, reading A, holds 35; a payment of 33 to Carol needs both his notes, the junk
+  // batch's among them, and anchors to the junk batch's end. It is kept, handed to no one.
+  check(await until(async () => spendable(wallet("bob", A, "balance", "bob").out) === 35, 60), "before any verdict A's run takes the junk batch as accepted: Bob holds 35, read from A");
+  const optimistic = wallet("bob", A, "send-entry", "bob", carolAddress, "33");
+  check(optimistic.ok, "Bob pays Carol 33 from both his notes, anchored to the junk batch's end before its verdict: kept, handed to no one");
   const t1 = Date.now();
   const judged = await require("./judge_driver.cjs").judgeBatch({ rpc, sendTx, hub: cfg.hub, batch: junkBatch, from: account, log: console.log });
   check(judged.verdict === 2, `the L1 judge, driven by this account's transactions, rejects it (${judged.gas} gas, ${((Date.now() - t1) / 1000).toFixed(0)} s): amplification ${(judged.gas / junkGas).toFixed(1)} times its posting`);
@@ -237,10 +246,22 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   for (const [name, base] of [["A", A], ["B", B], ["C", C]]) {
     check(await until(async () => (await verdictOf(base)) === 2, 60), `${name} takes the junk batch again, rejected`);
   }
+  // The rejection took the junk batch's end out of every run: Bob's payment to Carol, anchored there, is stale.
+  check(await until(async () => /can no longer apply/.test(wallet("bob", A, "balance", "bob").out), 60), "the rejection leaves Bob's payment to Carol anchored to a root no run has: stale");
   const reposted = await post("A's batch, reposting the refused spend", A);
   check(reposted.entries === 1, "A's pool still holds the spend the rejected batch carried, and posts it again verbatim");
   await sendAll("A's batch, reposted", reposted.transactions);
-  check(await until(async () => spendable(wallet("bob", C, "balance", "bob").out) === 35, 120), "the reposted spend applies: Bob holds 35, read from C");
+  check(await until(async () => notes(wallet("bob", C, "balance", "bob").out) === 35, 120), "the reposted spend applies: Bob's notes hold 35 again, read from C");
+  // The repost is verbatim, the first entry after the same root: the batch end it closes is the junk batch's, the same
+  // root at the same slot. Bob's payment applies as made; resubmit hands it to A, which posts it.
+  check(await until(async () => { const out = wallet("bob", A, "balance", "bob").out; return notes(out) === 35 && !/can no longer apply/.test(out); }, 120),
+    "the verbatim repost puts the junk batch's end back, the same root at the same slot: Bob's payment is no longer stale");
+  const remade = wallet("bob", A, "resubmit", "bob");
+  check(remade.ok && /held by http/.test(remade.out), "resubmit hands Bob's payment, as made before the verdict, to A");
+  const remadeBatch = await post("A's batch of Bob's remade payment", A);
+  check(remadeBatch.entries === 1, "A posts the remade payment");
+  await sendAll("A's batch of Bob's remade payment", remadeBatch.transactions);
+  check(await until(async () => spendable(wallet("carol", C, "balance", "carol").out) === 33, 180), "the remade payment applies: Carol holds 33, read from C");
   const afterJunk = await ask("C's settlement across the rejected batch", C);
   const crossed = await sendAll("C's settlement across the rejected batch", afterJunk.root.transactions);
   afterJunk.ws.close();
@@ -250,12 +271,12 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
     check(await until(async () => (await settledAt(base)) === finalHeld, 60), `${name}'s run ends where the hub stands`);
   }
 
-  // The escape hatch: a batch with no operator. Bob's wallet makes a payment of 4 to Carol and hands it to no one;
+  // The escape hatch: a batch with no operator. Bob's wallet makes a payment of 2 to Carol and hands it to no one;
   // `hubsettle batch` proves its message node and the aggregate, and an account no operator knows sends the upload
   // and the post. Every operator rebuilds the aggregate from the chain, and C's settlement applies the payment.
   const batchesBefore = (await state(A)).batches.length;
-  const handedNone = wallet("bob", C, "send-entry", "bob", carolAddress, "4");
-  check(handedNone.ok, "Bob's wallet makes a payment of 4 to Carol, handed to no operator");
+  const handedNone = wallet("bob", C, "send-entry", "bob", carolAddress, "2");
+  check(handedNone.ok, "Bob's wallet makes a payment of 2 to Carol, handed to no operator");
   const bodyFile = path.join(root, "escape-body.json");
   fs.writeFileSync(bodyFile, handedNone.out.trim().split("\n").at(-1));
   const t2 = Date.now();
@@ -268,7 +289,7 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
     check(await until(async () => { const b = (await state(base)).batches; return b.length === batchesBefore + 1 && b.at(-1).verdict === "valid"; }, 120),
       `${name} reads the stranger's batch and finds its aggregate valid, rebuilt from the chain`);
   }
-  check(await until(async () => spendable(wallet("carol", C, "balance", "carol").out) === 4, 180), "the stranger's batch is found valid, its payment in C's run: Carol holds 4");
+  check(await until(async () => spendable(wallet("carol", C, "balance", "carol").out) === 35, 180), "the stranger's batch is found valid, its payment in C's run: Carol holds 35");
   const escaped = await ask("C's settlement of the stranger's batch", C);
   const escapedLanded = await sendAll("C's settlement of the stranger's batch", escaped.root.transactions);
   escaped.ws.close();

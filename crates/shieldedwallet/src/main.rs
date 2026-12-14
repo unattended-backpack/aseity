@@ -340,7 +340,9 @@ fn balance(name: &str) {
     }
     for pending in said["pending"].as_array().into_iter().flatten() {
         let what = pending["what"].as_str().unwrap_or_default();
-        if pending["in_run"] == true {
+        if pending["stale"] == true {
+            println!("  anchored to a root the run no longer has, or expired: resubmit makes it again: {what}");
+        } else if pending["in_run"] == true {
             println!("  in the run, kept here until a settlement takes it in: {what}");
         } else {
             println!("  waiting to enter the run: {what}");

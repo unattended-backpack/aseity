@@ -4,9 +4,8 @@ What each step of `docs/posted-batches.md` measured and decided while it was bui
 
 ## The state of the build (for review, 2026-12-14)
 
-**Where it stands.** Steps 0 to 8 are built on `posted`, committed locally, never pushed. Neither gate fired: step 5's
-(the rebuild fits the bytecode) and step 7's (no disagreement over the corpus, no unit over the gas cap). Step 9 is
-under way.
+**Where it stands.** Steps 0 to 9 are built on `posted`, committed locally, never pushed. Neither gate fired: step 5's
+(the rebuild fits the bytecode) and step 7's (no disagreement over the corpus, no unit over the gas cap).
 
 **Against the plan, read first.** Reveals were not moved to batch entries (item 38): the private lane is still
 staged, so `Hub.stage`, staged runs, skip reasons 2 and 3, the deadline and checkpoint cuts all remain. The plan's
@@ -21,20 +20,24 @@ questions are under item 38.
 - The L1 judge (`Judge.sol`) decides a batch no landing accepts: session 1 over the uploaded bytes, session 2 over
   an opening of the program commitment. A junk batch was rejected on a chain by real transactions.
 - The shielded wallet and the page work on entries; the coins page proves transfers in the browser.
+- The escape hatch: a user posts a batch with no operator (`hubsettle batch`), and any operator lands it.
 - Checks, the final sequential pass on `posted`: the Rust workspace 183 (12 ignored: fixture writers that prove for
-  minutes); forge 123; `test-operator` 52; `test-facts` 28; `test-shielded-operator` 65; `test-posted` 50 (the
-  race, a judged junk batch, a refused spend reposted, the escape hatch); `test-gossip` 87; the corpus (332 cases,
+  minutes); forge 123; `test-operator` 52; `test-facts` 28; `test-shielded-operator` 65; `test-posted` 57 (the
+  race, a judged junk batch, a refused spend reposted, a payment anchored before the verdict, the escape hatch); `test-gossip` 87; the corpus (332 cases,
   three verifiers agreeing).
 
-**Decisions for Tim's review:** items 1 to 42 below, under each step's "decisions made while Tim was away". The ones
+**Calls for Tim.** Item 38 (reveals as entries: three questions), item 42 (a soundness hole in `stageUnder`, found
+in review and closed: read it first among the contract changes), item 43 (the session posts no batch), item 45
+(optimistic anchoring is on by default, against decision 17's opt-in).
+
+**Decisions for Tim's review:** items 1 to 45 below, under each step's "decisions made while Tim was away". The ones
 that change contracts or the standard: 21 (the header's cells are posted and logged), 26, 39 and 42 (`stagedAt`,
 `stageUnder`, and the soundness fix that a staged run takes no marker), 33 (the guest leg of the corpus covers 68
 cases), 35 (windows, not a `left` count in the transcript), and the caps at upload (step 7's checks).
 
-**Not done yet.** The session does not post batches (item 43; its fixtures were regenerated as it stands, and the
-two fixture tests run again); `test-gossip` runs again
-(item 32, 86 checks); the colleague doc and the deviations doc cannot be reached from this session (their edits
-are queued below); nothing is deployed.
+**Not done yet.** Reveals as entries (item 38); the session on batches (item 43, in `TODO.md`). The colleague doc
+and the deviations doc cannot be reached from this account (their edits are queued below). The page is built, not
+published. Nothing is deployed.
 
 ## Step 0: baseline (2026-12-14)
 
@@ -673,16 +676,18 @@ transcript (`prove_root`). Same `pcs::commit` and `pcs::open`, no vendor change.
     one. The batch's calldata moved from the operator into `hubsettle::posting`, which both use. In `test-posted`,
     an account no operator knows posts Bob's payment to Carol; A, B and C rebuild its aggregate from the chain and
     find it valid, and C's settlement applies it (38 checks, none failed).
-45. **Optimistic anchoring is always on, not opt-in (decision 17), and a rejection cannot make an anchor stale.** A
-    run takes a batch before its L1 verdict only once its operator has rebuilt the aggregate and found it valid; the
-    timeline a wallet replays holds only what the run took. So a wallet may anchor to the end of a batch no landing
-    or judge has decided yet, but only of one whose aggregate verifies, which the judge cannot reject. A junk batch
-    never enters a run before its verdict (the race checks that no operator finds its aggregate valid), so no spend
-    anchors to its end. The one exposure left is an L1 reorganization that drops the batch's post; the wallet then
-    finds the anchor gone and remakes the spend (`stale`). Step 8's named check, "a spend anchored before a
-    rejection goes stale", has no reachable case in this design. **For Tim:** should a wallet wait for a verdict (a
-    landing's batch fact or the judge) before anchoring, by default, with optimistic anchoring as the opt-in the
-    plan names? It costs a spend the time to the next landing after a deposit.
+45. **Optimistic anchoring is always on, not opt-in (decision 17).** The replica takes every marker as accepted until
+    a `Verdict` log says otherwise, so every run (and every wallet replaying a timeline) applies a batch's entries and
+    records its end before any landing or judge decides it, junk included. A wallet may therefore anchor a spend to a
+    batch end that a rejection later removes. The race checks it: before the junk batch's verdict, Bob reads 35 from
+    A (the junk batch's spend of 5 applied) and makes a payment of 33 to Carol from both notes, anchored to the junk
+    batch's end; the judge rejects the batch, and Bob's wallet shows the payment can no longer apply. The repost of
+    the refused spend is verbatim and the first entry after the same root, so the batch end it closes is the junk
+    batch's own root at the same slot: the payment applies again as made, `resubmit` hands it to A, and Carol holds
+    33. Had anything else come between, the wallet would have made it again under a new anchor (`resubmit`'s stale
+    branch). **For Tim:** should a wallet anchor by default only to the end of a batch with a verdict (a landing's
+    batch fact or the judge's), with optimistic anchoring the opt-in the plan names? It costs a spend the time to the
+    next landing after the batch that made its note.
 
 ### Step 6d, part 1: Brainfuck on posted batches (done)
 
@@ -893,9 +898,11 @@ REJECTED by session 2's comparison. A batch must never sit at reason 6 for good.
 - The session's fixtures proven again as the session stands (item 43); `replica/tests/session.rs` and
   `shielded_replay` run again.
 - `gossip_check` ported to Brainfuck messages (item 32). Its landing race now allows A's root to start where C's
-  started: a Brainfuck leaf proves in a second or two, so A may prove before it reads C's landing; the landing then
-  drops the leaf C settled, and the check confirms the hub ends where A's root proved.
-- The escape hatch (item 44); optimistic anchoring as built (item 45); the browser wallet primes a machine.
+  started: a Brainfuck leaf proves in a second or two, so A may prove before it reads C's landing. One run of the
+  pass took that path under the old check, which failed it; A's log shows its root landed (one machine settled) and
+  every operator followed. The rerun with the new check took the other path, so the new branch's own assertion (the
+  hub ends where A's root proved) has not yet run on the fast path.
+- The escape hatch (item 44); optimistic anchoring as built and checked (item 45); the browser wallet primes a machine.
 - `docs/posted-standard.md` brought to what was built; `TODO.md` gains the session on batches and the corpus's guest leg.
 - The final pass, run one at a time: workspace 183, forge 123, `test-operator` 52, `test-facts` 28,
-  `test-shielded-operator` 65, `test-posted` 50, `test-gossip` 87. None failed.
+  `test-shielded-operator` 65, `test-posted` 57 (rerun after item 45's check), `test-gossip` 87. None failed.
