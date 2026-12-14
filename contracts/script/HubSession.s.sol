@@ -26,7 +26,7 @@ import { console } from "forge-std/Script.sol";
   The roots (`cargo run --release -p hubsettle`) were made for one chain and one
   address, the one the hub gets from a fresh deployer: this stops if the hub
   lands elsewhere. DIR is the session's directory (default `../artifacts/hub/`),
-  ROOTS the roots to land in order (default `first,second,third,fourth`), and BUDGET
+  ROOTS the roots to land in order (default `first,second,third`), and BUDGET
   the gas a transaction's units may use by the planner's measure (default
   12,000,000).
 
@@ -46,9 +46,8 @@ contract HubSession is
     string memory _dir = vm.envOr("DIR", string("../artifacts/hub/"));
     string[] memory _roots = vm.envOr("ROOTS", ",", new string[](0));
     if (_roots.length == 0) {
-      _roots = new string[](4);
-      (_roots[0], _roots[1], _roots[2], _roots[3]) =
-        ("first", "second", "third", "fourth");
+      _roots = new string[](3);
+      (_roots[0], _roots[1], _roots[2]) = ("first", "second", "third");
     }
     string memory _session = vm.readFile(string.concat(_dir, "session.json"));
     string memory _first =

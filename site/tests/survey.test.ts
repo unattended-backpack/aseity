@@ -88,8 +88,8 @@ test('a private commitment and the reveal that claims its escrowed wei name each
   const c = '0x' + 'cd'.repeat(32);
   s.state.timeline = [
     { ...message(0, 'coins', 0, 10, false), first_len: 0, second_len: 32, escrow: { did: 'escrowed', index: 0, c } },
-    { ...message(0, 'coins', 1, 11, false), source: 'reveal' as const, id: '0xr', queued: null, reveals: c, escrow: { did: 'claimed', index: 0 } },
+    { ...message(0, 'coins', 1, 11, false), source: 'marker' as const, id: '0xr', queued: null, escrow: { did: 'claimed', index: 0, indices: [0] } },
   ] as never;
   const { all } = survey(s);
-  assert.deepEqual(all.map((e) => e.part), [{ role: 'commitment', state: 'claimed', entry: 0, by: 1 }, { role: 'reveal', of: 0, c }]);
+  assert.deepEqual(all.map((e) => e.part), [{ role: 'commitment', state: 'claimed', entry: 0, by: 1 }, { role: 'reveal', of: 0 }]);
 });

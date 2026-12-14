@@ -8,7 +8,9 @@
 // message and a coins transfer, each signed by a credential and never through a vault), has it post them as
 // batches (the first a machine sees refuses every entry, so a priming batch goes first), and checks that the
 // settlement that crosses the batches' markers carries the transfer and that a reader of the chain alone, reading
-// the entries from the uploads' calldata, rebuilds the same coins. The operator sends nothing in any of this.
+// the entries from the uploads' calldata, rebuilds the same coins. A Brainfuck program handed over whole is made an
+// entry under the operator's credential; a commitment through the vault waits in the escrow until its poster
+// cancels it. The operator sends nothing in any of this.
 // Run it on an instance of your own: it posts and settles.
 //
 // `node scripts/operator_check.cjs <page url> post <file>` stops once the two vault messages' proofs are received
@@ -43,24 +45,12 @@ const text = (s) => new TextEncoder().encode(s);
     if (j.error) throw new Error(`${method}: ${JSON.stringify(j.error)}`);
     return j.result;
   };
-  // A reader of the chain alone: the hub's logs, each Staged log with the Hub.stage calls of its transaction, which
-  // hold the entries the log does not (the transaction's input, or a trace when a contract made the call).
+  // A reader of the chain alone: the hub's logs, each Marker log with its batch's entries for the machine
+  // (`batchEntries`): the appendEntry calls of the upload the Messages log of the same transaction names, found by
+  // the uploads contract's Entry logs.
   const chainLogs = async (replica) => {
     const logs = await rpc("eth_getLogs", [{ address: cfg.hub, fromBlock: "0x" + cfg.from.toString(16), toBlock: "latest" }]);
-    const staged = JSON.parse(replica.topics())[3].toLowerCase();
-    const seen = new Map();
-    for (const log of logs) {
-      if ((log.topics[0] || "").toLowerCase() !== staged) continue;
-      if (!seen.has(log.transactionHash)) {
-        const tx = JSON.stringify(await rpc("eth_getTransactionByHash", [log.transactionHash]));
-        const trace = replica.stagesDirectly(tx) ? undefined : JSON.stringify(await rpc("debug_traceTransaction", [log.transactionHash, { tracer: "callTracer" }]));
-        seen.set(log.transactionHash, JSON.parse(replica.stageCalls(tx, trace)));
-      }
-      log.stageCalls = seen.get(log.transactionHash);
-    }
-    // Each Marker log with its batch's entries for the machine (`batchEntries`): the appendEntry calls of the upload
-    // the Messages log of the same transaction names, found by the uploads contract's Entry logs.
-    const [marker, messages] = JSON.parse(replica.topics()).slice(7, 9).map((t) => t.toLowerCase());
+    const [marker, messages] = JSON.parse(replica.topics()).slice(6, 8).map((t) => t.toLowerCase());
     const uploadOf = new Map(logs.filter((l) => (l.topics[0] || "").toLowerCase() === messages).map((l) => [l.transactionHash, "0x" + l.data.slice(2, 66)]));
     for (const log of logs) {
       if ((log.topics[0] || "").toLowerCase() !== marker) continue;
@@ -214,7 +204,7 @@ const text = (s) => new TextEncoder().encode(s);
   // it as the hub does at append and proves its message node; then posted as a batch, the operator proving the
   // aggregate and the wallet sending the upload, the entries, the close and the post.
   const hubsettle = path.join(__dirname, "../target/release/hubsettle");
-  const scratch = fs.mkdtempSync(path.join(require("os").tmpdir(), "private-"));
+  const scratch = fs.mkdtempSync(path.join(require("os").tmpdir(), "entries-"));
   const now = async () => Number((await rpc("eth_getBlockByNumber", ["latest", false])).timestamp);
   // An expiry counts epochs (2^10 seconds of block time on both machines): from the batch's epoch to the latest batch
   // end's plus the lifetime of 8. Four epochs past now sits inside the window once a batch has ended.
@@ -321,12 +311,13 @@ const text = (s) => new TextEncoder().encode(s);
   try { await sendTx({ to: withdraw.to, data: withdraw.data }); } catch (e) { refusedAgain = e.message; }
   check(refusedAgain !== null, "and not twice");
 
-  // A third batch: Bob pays Alice 10 of his 30, an entry his own credential signs; and Alice's mint handed over off
-  // the chain is refused, since a deposit off the chain holds no wei.
-  const hand = async (machine, first, second, witnessed) => {
+  // A third batch: Bob pays Alice 10 of his 30, an entry his own credential signs, and a Brainfuck program handed
+  // over whole, which the operator makes an entry under a credential of its own. Alice's mint handed over off the
+  // chain is refused: a coins machine takes a message through its vault, or as an entry.
+  const hand = async (machine, first, second) => {
     const mark = frames.length;
-    say({ type: "submit", machine, first: W.toHex(first), second: W.toHex(second), witnessed });
-    return next("an answer to submit", (f) => frames.indexOf(f) >= mark && (f.type === "submitted" || (f.type === "error" && f.about === "submit")), 30);
+    say({ type: "submit", machine, first: W.toHex(first), second: W.toHex(second) });
+    return next("an answer to submit", (f) => frames.indexOf(f) >= mark && (f.type === "entry" || (f.type === "error" && f.about === "submit")), 120);
   };
   const reader = new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps));
   const logs2 = await chainLogs(reader);
@@ -334,8 +325,10 @@ const text = (s) => new TextEncoder().encode(s);
   const bobs = JSON.parse(reader.owned(cs, bob));
   check(bobs.length === 1 && bobs[0][1] === "30", "a reader of the chain alone finds Bob holding the 30 the posted entry paid him");
   check(JSON.parse(reader.state()).machines[cs].alarm === null, "with no alarm, the entries read from the uploads' calldata");
-  const offMint = await hand(cs, W.mintMessage(alice, crypto.getRandomValues(new Uint8Array(16))), new Uint8Array(0), false);
-  check(offMint.type === "error" && /vault/.test(offMint.message), `a mint off the chain is refused, holding no wei: ${offMint.message}`);
+  const offMint = await hand(cs, W.mintMessage(alice, crypto.getRandomValues(new Uint8Array(16))), new Uint8Array(0));
+  check(offMint.type === "error" && /vault/.test(offMint.message), `a mint off the chain is refused: ${offMint.message}`);
+  const whole = await hand(bf, text(",[.,]"), text("whole"));
+  check(whole.type === "entry" && whole.timely, `a Brainfuck program handed over whole is made an entry: ${whole.message ?? whole.word}`);
   const gift = csEntry(BOB, W.transferPayload(bobs[0][0], bobs[0][0], alice, "10"), await expiryEpoch());
   const handed = await handEntry(gift);
   check(handed.type === "entry", `Bob's transfer is taken into the pool: ${handed.message ?? handed.word}`);
@@ -365,142 +358,34 @@ const text = (s) => new TextEncoder().encode(s);
   const none = await next("a settle with nothing to do", (f) => frames.indexOf(f) > frames.indexOf(late) && f.type === "error" && f.about === "settle", 30);
   check(/nothing to settle/.test(none.message), `with nothing unsettled a settle is refused: ${none.message}`);
 
-  // A private message, brought proven: its poster runs a program and an input no one else sees on the Brainfuck
-  // machine where its run stands, proves it in segments, lifts and chains them to one node (`hubsettle private`),
-  // and hands the operator the residue and the node. The operator checks the node and settles it in the place of a
-  // leaf; a copy proven from where the machine stood before is refused, and so is a node of another message.
-  const proveHere = (program, input, blind) => {
-    fs.writeFileSync(path.join(scratch, "config.json"), JSON.stringify(cfg));
-    fs.writeFileSync(path.join(scratch, "program"), program);
-    fs.writeFileSync(path.join(scratch, "input"), input);
-    return chainLogs(new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps))).then((logs) => {
-      fs.writeFileSync(path.join(scratch, "logs.json"), JSON.stringify(logs));
-      const out = require("child_process").execFileSync(path.join(__dirname, "../target/release/hubsettle"),
-        ["private", ...["config.json", "logs.json"].map((f) => path.join(scratch, f)), String(bf), ...["program", "input"].map((f) => path.join(scratch, f)), ...(blind ? [blind] : [])],
-        { stdio: ["ignore", "pipe", "inherit"] });
-      return JSON.parse(out.toString());
-    });
-  };
-  const bfAt = await held(bf);
-  const t0p = Date.now();
-  const secret = await proveHere(",>++++++++++[<+>-]<.", "A");
-  check(secret.before === bfAt, `the poster proves from where the hub holds the machine (${((Date.now() - t0p) / 1000).toFixed(1)} s, a node of ${(secret.node.length - 2) / 2} bytes)`);
-  const bring = async (first, node) => {
-    const mark = frames.length;
-    say({ type: "submit", machine: bf, first, second: "0x", witnessed: true, node });
-    return next("an answer to submit", (f) => frames.indexOf(f) >= mark && (f.type === "submitted" || (f.type === "error" && f.about === "submit")), 60);
-  };
-  const wrong = await bring("0x" + "07".repeat(3), secret.node);
-  check(wrong.type === "error" && /consume this message/.test(wrong.message), `a node of another message is refused: ${wrong.message}`);
-  const brought = await bring(secret.first, secret.node);
-  check(brought.type === "submitted", `the private message is taken, brought proven: ${brought.message ?? brought.id}`);
-  if (process.env.RESTART) {
-    // Restarted before it settles: the message comes back from what the operator kept, still brought proven.
-    ws.close();
-    const restartMark = frames.length;
-    require("child_process").execFileSync("bash", ["-c", process.env.RESTART], { stdio: "inherit" });
-    for (let tries = 0; ; tries++) {
-      try { await connect(); break; } catch (e) { if (tries > 120) throw e; await sleep(1000); }
-    }
-    const back = await next("the private message back in the pool", (f) => frames.indexOf(f) >= restartMark && f.type === "status" && f.synced && f.messages.some((m) => m.id === brought.id), 120);
-    check(!!back, "restarted, the operator holds the private message from its disk");
-  }
-  const third = await settle("asked for the private message");
-  for (const tx of third.transactions) await sendTx(tx);
-  const bfStep = spanOf(third, bf);
-  check(bfStep && (await held(bf)) === bfStep.after && bfStep.before === bfAt, "the hub holds the Brainfuck machine where the private message left it");
-  const stale = await bring(secret.first, secret.node);
-  check(stale.type === "error" && /proven from/.test(stale.message), `the same node, once the machine has moved on, is refused: prove it again (${stale.message})`);
+  const bfOutput = JSON.parse(later.state()).machines[bf].tip.output_tail;
+  check(Buffer.from(bfOutput.slice(2), "hex").toString().endsWith("whole"), `the program handed over whole ran on the machine: ${Buffer.from(bfOutput.slice(2), "hex").toString()}`);
 
-
-  const afterPrivate = new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps));
-  afterPrivate.takeLogs(JSON.stringify(await chainLogs(afterPrivate)));
-  const bfState = JSON.parse(afterPrivate.state()).machines[bf];
-  check(bfState.settled.configuration === bfStep.after && bfState.alarm === null, "a reader of the chain follows the machine past the private message, from its residue alone");
-
-  // Through the vault: the poster commits to a program and an input and posts the commitment holding 9 wei, which the
-  // standard's escrow holds. Another message is posted after it; then the poster proves the run at the tip and brings
-  // the reveal, which claims the entry, and Brainfuck pays the 9 wei back, as it pays back every deposit. A second
-  // commitment, holding 5 wei, is never revealed: it waits in the escrow until its poster cancels it through the vault.
-  fs.writeFileSync(path.join(scratch, "program"), ",[.,]");
-  fs.writeFileSync(path.join(scratch, "input"), "vault");
-  const commit = JSON.parse(require("child_process").execFileSync(hubsettle, ["private-commit", path.join(scratch, "program"), path.join(scratch, "input")]).toString());
-  await post(bf, new Uint8Array(0), Buffer.from(commit.c.slice(2), "hex"), "0x9");
-  await post(bf, new TextEncoder().encode(",[.,]"), new TextEncoder().encode("between"));
-  for (let tries = 0; tries < 120; tries++) {
-    const open = (await (await fetch(base + "/api/state")).json()).hub.timeline.filter((e) => e.machine === bf && e.status !== "settled");
-    if (open.length >= 2) break;
-    await sleep(500);
-  }
-  const opened = await proveHere(",[.,]", "vault", commit.blind);
-  check(opened.opens === commit.c, `the poster proves the run that claims its commitment at the tip (a node of ${(opened.node.length - 2) / 2} bytes)`);
-  let revealed;
-  for (let tries = 0; tries < 60; tries++) {
-    const mark = frames.length;
-    say({ type: "submit", machine: bf, first: opened.first, second: "0x", witnessed: false, node: opened.node, reveal: commit.c, entry: opened.entry });
-    revealed = await next("an answer to submit", (f) => frames.indexOf(f) >= mark && (f.type === "submitted" || (f.type === "error" && f.about === "submit")), 60);
-    if (revealed.type === "submitted" || !/commitment/.test(revealed.message)) break;
-    await sleep(1000);
-  }
-  check(revealed.type === "submitted", `the reveal is taken at the tip, brought proven: ${revealed.message ?? revealed.id}`);
-  const fourth = await settle("asked for the reveal");
-  for (const tx of fourth.transactions) await sendTx(tx);
-  const bfOpened = spanOf(fourth, bf);
-  check(bfOpened && (await held(bf)) === bfOpened.after, "the hub holds the Brainfuck machine where the reveal left it, after the message posted between");
+  // Through the vault, a commitment: an empty first stream and a 32-byte second, holding 5 wei, which the standard's
+  // escrow holds. A Brainfuck machine takes no reveal: it waits, settled, until its poster cancels it through the
+  // vault, which pays the 5 wei back.
   const readBf = async () => {
     const reader = new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps));
     reader.takeLogs(JSON.stringify(await chainLogs(reader)));
     return JSON.parse(reader.state()).machines[bf];
   };
-  {
-    const msgs = await readBf();
-    check(msgs.alarm === null && msgs.settled.configuration === bfOpened.after, "a reader of the chain alone follows the reveal taken after a later message");
-    check(msgs.escrow.length === 0 && msgs.exits.some((e) => e.value === "9"), `the reveal claimed the escrow's entry, and its 9 wei are owed back: escrow ${JSON.stringify(msgs.escrow)}`);
-  }
-  await post(bf, new Uint8Array(0), Buffer.from(commit.c.slice(2), "hex").map((b) => b ^ 1), "0x5");
-  const fifth = await settleOnce("asked for the commitment no one reveals");
-  for (const tx of fifth.transactions) await sendTx(tx);
+  await post(bf, new Uint8Array(0), crypto.getRandomValues(new Uint8Array(32)), "0x5");
+  const fourth = await settleOnce("asked for the commitment");
+  for (const tx of fourth.transactions) await sendTx(tx);
   const waiting = await readBf();
   const entry = waiting.escrow.find((e) => e.value === "5");
-  check(entry && !waiting.exits.some((e) => e.value === "5"), `the unrevealed commitment waits in the escrow, settled, its wei not paid back: escrow ${JSON.stringify(waiting.escrow)}`);
+  check(entry && !waiting.exits.some((e) => e.value === "5"), `the commitment waits in the escrow, settled, its wei not paid back: escrow ${JSON.stringify(waiting.escrow)}`);
   const index = BigInt(entry ? entry.index : 0).toString(16).padStart(64, "0");
   const cancelled = await sendTx({ to: vaults[bf], data: "0x40e58ee5" + index });
   say({ type: "posted", tx: cancelled.hash });
-  const sixthBf = await settleOnce("asked for the cancel");
-  for (const tx of sixthBf.transactions) await sendTx(tx);
+  const fifth = await settleOnce("asked for the cancel");
+  for (const tx of fifth.transactions) await sendTx(tx);
   const afterVault = await readBf();
   check(afterVault.escrow.length === 0 && afterVault.exits.some((e) => e.value === "5"), `the poster's cancel pays the 5 wei back: exits ${afterVault.exits.map((e) => e.value).join(", ")}`);
   check(afterVault.alarm === null, "and a reader of the chain alone agrees, with no alarm");
 
   const r = await fetch(base + "/api/settle", { method: "POST", headers: { "Content-Type": "application/json" }, body: "{}" });
   check(r.status === 404, "the operator offers no settle of its own");
-  // Coins' demonstration: a coins machine hides nothing, so its commitment is the reveal's digest under the zero
-  // blind, which the leaf checks; the reveal goes to the operator with no node. The commitment's 6 wei wait in the
-  // escrow, and the reveal claims them as Alice's deposit.
-  const body = W.mintMessage(alice, crypto.getRandomValues(new Uint8Array(16)));
-  const bodyHex = "0x" + Buffer.from(body).toString("hex");
-  const hollow = require("child_process").execFileSync(hubsettle, ["hollow-commit", bodyHex]).toString().trim();
-  await post(cs, new Uint8Array(0), Buffer.from(hollow.slice(2), "hex"), "0x6");
-  // The reveal names the escrow's entry its commitment went into: the open one holding its 6 wei, once read.
-  let coinsShown;
-  for (let tries = 0; tries < 60; tries++) {
-    const mine = ((await (await fetch(base + "/api/state")).json()).hub.machines[cs].escrow || []).find((e) => e.value === "6");
-    if (!mine) { await sleep(1000); continue; }
-    const mark = frames.length;
-    say({ type: "submit", machine: cs, first: bodyHex, second: "0x", witnessed: false, reveal: hollow, entry: mine.index });
-    coinsShown = await next("an answer to submit", (f) => frames.indexOf(f) >= mark && (f.type === "submitted" || (f.type === "error" && f.about === "submit")), 60);
-    if (coinsShown.type === "submitted" || !/commitment/.test(coinsShown.message)) break;
-    await sleep(1000);
-  }
-  check(coinsShown.type === "submitted", `the coins reveal is taken with no node: ${coinsShown.message ?? coinsShown.id}`);
-  const sixth = await settleOnce("asked for the coins reveal");
-  for (const tx of sixth.transactions) await sendTx(tx);
-  const afterCoins = new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps));
-  afterCoins.takeLogs(JSON.stringify(await chainLogs(afterCoins)));
-  const csState = JSON.parse(afterCoins.state()).machines[cs];
-  check(csState.alarm === null && (await held(cs)) === csState.settled.configuration, "the hub holds the coins machine past the commitment and its reveal, and a reader agrees");
-  const aliceCoins = JSON.parse(afterCoins.owned(cs, alice)).map(([, v]) => Number(v));
-  check(aliceCoins.includes(6), `the reveal's deposit is made of the escrowed 6 wei: Alice holds ${aliceCoins}`);
   ws.close();
   process.exit(failed ? 1 : 0);
 })().catch((e) => { console.error("FAIL " + e.message); process.exit(1); });

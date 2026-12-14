@@ -149,7 +149,6 @@ contract ParityTest is
     bytes32[] memory _afterwards = vm.parseJsonBytes32Array(_land, ".after");
     bytes32[] memory _inbox = vm.parseJsonBytes32Array(_land, ".inbox");
     uint256[] memory _queue = vm.parseJsonUintArray(_land, ".queue");
-    bool[] memory _batched = vm.parseJsonBoolArray(_land, ".batched");
     _rOutput.steps = new Move[](_machines.length);
     for (uint256 k = 0; k < _machines.length; ++k) {
       _rOutput.steps[k] = Move({
@@ -157,8 +156,7 @@ contract ParityTest is
         before: _before[k],
         afterwards: _afterwards[k],
         consumed: _inbox[k],
-        queue: _queue[k],
-        batched: _batched[k]
+        queue: _queue[k]
       });
     }
     bytes32[] memory _programs =
@@ -181,31 +179,6 @@ contract ParityTest is
       "the hub builds the root's public input from its tree"
     );
     return _rOutput;
-  }
-
-  /**
-    Stages the runs of the root `_name`, as `<_name>.land.json` lists their
-    calls; a call whose run is recorded already is not sent again.
-
-    @param _name The root's name.
-  */
-  function stage (
-    string memory _name
-  ) private {
-    string memory _land = vm.readFile(string.concat(DIR, _name, ".land.json"));
-    bytes[] memory _data = vm.parseJsonBytesArray(_land, ".stage_data");
-    bytes32[] memory _keys = vm.parseJsonBytes32Array(_land, ".stage_keys");
-    uint256 _gas;
-    for (uint256 k = 0; k < _data.length; ++k) {
-      if (hub.staged(_keys[k])) {
-        continue;
-      }
-      uint256 _left = gasleft();
-      (bool _ok, ) = address(hub).call(_data[k]);
-      _gas += _left - gasleft();
-      assertTrue(_ok, "a run stages");
-    }
-    console.log("  staging: %d calls, %d gas", _data.length, _gas);
   }
 
   /**
@@ -312,7 +285,6 @@ contract ParityTest is
     assertEq(_r.steps.length, 20);
     assertEq(_r.facts.length, 2);
     console.log("wide");
-    stage("wide");
     bytes32 _link = verify(_r);
     settleTree(_r, _link);
     bytes32[] memory _configurations =
@@ -367,7 +339,6 @@ contract ParityTest is
     assertEq(_r.steps.length, 17);
     assertEq(_r.shape, Shapes.canonical(17));
     console.log("canonical");
-    stage("canonical");
     bytes32 _link = verify(_r);
     settleTree(_r, _link);
     bytes32[] memory _configurations =
@@ -518,7 +489,6 @@ contract ParityTest is
   */
   function test_a_tree_lands_and_applies_in_parts () public {
     Root memory _r = root("wide");
-    stage("wide");
     bytes32 _link = verify(_r);
     bytes32 _top = hub.tree(_r.steps, _r.facts, _r.shape);
 
@@ -589,7 +559,6 @@ contract ParityTest is
   */
   function test_a_part_of_neighbouring_subtrees () public {
     Root memory _r = root("canonical");
-    stage("canonical");
     bytes32 _link = verify(_r);
     bytes32 _top = hub.tree(_r.steps, _r.facts, _r.shape);
     hub.land(_top, _r.claim, _link);

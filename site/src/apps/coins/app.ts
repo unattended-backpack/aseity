@@ -40,13 +40,10 @@ export interface CoinsTip extends Tip {
   coins: Coin[];
 }
 
-// A message a run carried, not posted, says how: witnessed (its signature never on the chain) or whole.
-const via = (e: Payment) => (e.source === 'witnessed' ? ', witnessed' : e.source === 'whole' ? ', carried whole' : '');
-
 const asks: App<Payment>['asks'] = (e, who) => {
   const part = partOf(e);
   if (part && part.role !== 'reveal') return asked(part);
-  return what(e, who) + (part ? ', ' + asked(part) : via(e));
+  return what(e, who) + (part ? ', ' + asked(part) : '');
 };
 
 const what: App<Payment>['asks'] = ({ asks: a }, who) =>

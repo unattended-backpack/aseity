@@ -26,7 +26,7 @@ export interface BrainfuckTip extends Tip {
 }
 
 // A private commitment's streams are an empty program and its 32 bytes, and a cancel's are the cancel tag and an
-// index: each is said as what it is. A reveal's program is the public stream of a run proven in private.
+// index: each is said as what it is. A Brainfuck machine takes no reveal: a commitment waits for its cancel.
 const program = (e: Program) => {
   const part = partOf(e);
   return part && part.role !== 'reveal' ? asked(part) : part ? asked(part) + ': ' + clipped(e.program, e.program_len) : clipped(e.program, e.program_len);

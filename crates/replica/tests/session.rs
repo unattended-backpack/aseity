@@ -138,11 +138,9 @@ fn the_session_is_rebuilt_from_its_logs() {
     assert_eq!(read["root"], hex(&set));
     assert_eq!(read["index"], 1);
     assert_eq!(read["path"], json!([hex(&leaves[0])]));
-    assert_eq!(read["machines"], json!([{ "machine": 1, "kind": hex(&replica.machines[1].app), "pinned": false, "now": false }]));
-    let pin = logs::pinned(&hub, 1, &configuration, 82, 12);
-    replica.take_rpc_log(&pin).unwrap();
-    written.push(pin);
-    assert_eq!(replica.machine_fact(&program, &configuration, &statement).unwrap()["machines"][0]["pinned"], true);
+    // The holding root is the session's last settlement of machine 1, so the configuration the fact was read at is
+    // pinned and is where the machine stands now. (With the staged lane gone, no later settlement moves it on.)
+    assert_eq!(read["machines"], json!([{ "machine": 1, "kind": hex(&replica.machines[1].app), "pinned": true, "now": true }]));
     assert!(replica.machine_fact(&program, &configuration, &other).is_none(), "a statement never stated");
     assert!(replica.machines[1].exit_proof(&replica.machines[1].genesis, 0).is_none(), "an exit under a configuration never pinned");
 
@@ -193,7 +191,7 @@ fn the_session_is_rebuilt_from_its_logs() {
     assert_eq!(replica.machines[5].kind(), None);
     assert_eq!(replica.machines[6].kind(), None);
     assert_eq!(replica.machines[5].posted, 1);
-    assert_eq!(replica.timeline.len(), 15);
+    assert_eq!(replica.timeline.len(), 14);
     assert_eq!(replica.settlements.len(), 8, "seven of the followed machines, one of the shielded one");
     assert_eq!(replica.strays, 0);
     let timeline = state["timeline"].as_array().unwrap();

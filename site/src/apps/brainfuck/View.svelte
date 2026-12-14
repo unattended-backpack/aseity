@@ -3,7 +3,6 @@
   import Settle from '../../components/Settle.svelte';
   import type { Machine, Model } from '../../lib/survey';
   import type { BrainfuckTip } from './app';
-  import Private from './Private.svelte';
   import { EXAMPLES } from './tape';
   import Tape from './Tape.svelte';
 
@@ -16,7 +15,4 @@
 <div class="actions">
   <PostForm machine={machine.index} first="Program" firstHint="+[>+<-]>." second="Program Input" secondHint="bytes the program reads" secondText examples={EXAMPLES} />
   <Settle {model} />
-</div>
-<div class="actions">
-  <Private machine={machine.index} />
 </div>

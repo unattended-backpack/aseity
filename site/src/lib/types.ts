@@ -29,9 +29,8 @@ export interface Settlement {
   before: Hex;
   after: Hex;
   inbox: Hex;
-  /** The first queued message it left unconsumed, and whether its run carried messages nobody posted. */
+  /** The first queued message it left unconsumed. */
   queue: number;
-  batched: boolean;
   /** The messages its run consumed. */
   messages: number;
   /** How far it took the machine, in the machine's own steps; null if the replica never stood there. */
@@ -45,15 +44,12 @@ export interface Entry {
   kind: string | null;
   /** Its place in the machine's run. */
   index: number;
-  /** What names it: `q<index>` for a message posted to the queue, its commitment for one a run carried. */
+  /** What names it: `q<index>`, its index in the machine's queue. */
   id: string;
-  /** Its index in the machine's queue, or null for one a run carried. */
+  /** Its index in the machine's queue. */
   queued: number | null;
-  /**
-   * Posted to the queue, or carried by a run whole or witnessed (its signature never on the chain), or a reveal: the
-   * public stream that claims the escrow's entry of a private commitment posted through the vault.
-   */
-  source: 'queued' | 'whole' | 'witnessed' | 'reveal';
+  /** Posted through the machine's vault, or a posted batch's marker, which carries the batch's entries. */
+  source: 'queued' | 'marker';
   at: At;
   accumulator: Hex;
   settled: boolean;
@@ -62,18 +58,15 @@ export interface Entry {
   /** For a queued message, the account that posted it through the vault and the wei it holds, a decimal string. */
   origin?: Hex | null;
   value?: string | null;
-  /** For a reveal, the commitment `c` whose entry it claims, and the number of the entry it names. */
-  reveals?: Hex | null;
-  claims?: number | null;
   /** What it did to the standard's escrow, whatever the kind: null for a message that did nothing to it. */
   escrow?: EscrowDid | null;
 }
 
 /** What a message did to the escrow: a commitment's wei went in as entry `index` (its `c` given when 32 bytes), a
- *  reveal claimed one, a cancel paid one back, or a cancel found no open entry of its poster's. */
+ *  batch's reveals claimed some, a cancel paid one back, or a cancel found no open entry of its poster's. */
 export type EscrowDid =
   | { did: 'escrowed'; index: number; c?: Hex }
-  | { did: 'claimed'; index: number }
+  | { did: 'claimed'; index: number; indices?: number[] }
   | { did: 'cancelled'; index: number }
   | { did: 'idle'; index: null };
 
@@ -216,19 +209,16 @@ export interface Operator {
   hub: {
     machines: { index: number; prover: Prover | null }[];
     timeline: { machine: number; id: string; status: Status }[];
-    /** Messages handed to the operator and waiting for a settlement to carry them. */
-    pool?: { machine: number; id: string; source: string }[];
     landings: { moves: { machine: number; after: Hex }[]; stats: Stats }[];
   };
 }
 
-/** A log as eth_getLogs gives it; a `Staged` log with the `Hub.stage` calls of its transaction, which hold its entries. */
+/** A log as eth_getLogs gives it. */
 export interface Log {
   topics: Hex[];
   data: Hex;
   blockNumber: Hex;
   transactionHash: Hex;
-  stageCalls?: Hex[];
   /** For a batch's `Marker`, the `appendEntry` calls of the machine's entries, which the log does not hold. */
   batchEntries?: Hex[];
 }

@@ -34,14 +34,14 @@
 //!   whether the run holds them, the private payments and whether the escrow holds them, `spendable`, and `state`.
 //! - `shielded.deposit` `{key, state, amount}`: `{state, to: "vault", calldata, value}`, a post to the machine's vault.
 //! - `shielded.send` `{key, state, chain, machine, to, amount}`: `{state, handover}`, the proof made here and the body an
-//!   operator's `/api/submit` takes.
+//!   operator's `/api/entry` takes.
 //! - `shielded.withdraw` `{key, state, chain, machine, to, amount}`: the same, paying `to`, an L1 account.
 //! - `shielded.private` `{key, state, chain, machine, to, amount}`: `{state, calldata, value, c}`, the commitment's post.
 //! - `shielded.cancels` `{key, state, chain, machine, origin?}`: `{cancels}`, each `{what, index, origin, value,
 //!   calldata}`: the escrow's entries under the wallet's private payments, and with `origin` every entry that L1
 //!   account posted.
-//! - `shielded.reveals` `{key, state, chain, machine}`: `{reveals}`, each `{c, what, body}` (the transaction and its
-//!   opened proof; the operator proves the leaf and the lift, which no browser can) or `{what, why}`.
+//! - `shielded.reveals` `{key, state, chain, machine}`: `{reveals}`, each `{c, what, body, proof_bytes}` (a reveal,
+//!   proven here: the posted entry and its credential's proof, for an operator's pool of entries) or `{what, why}`.
 //! - `shielded.revealed` `{key, state, c}`: `{state}`, the payment an operator took the reveal of forgotten. A host
 //!   that cannot tell for itself that an operator took it leaves this alone: `shielded.balance` forgets a payment once
 //!   a settled message reveals it.

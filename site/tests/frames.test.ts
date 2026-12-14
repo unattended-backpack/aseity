@@ -7,12 +7,11 @@ const HUB = '0x' + 'aB'.repeat(20);
 const VERIFIER = '0x' + 'Cd'.repeat(20);
 const OTHER = '0x' + '11'.repeat(20);
 const advance = { to: VERIFIER, data: '0x7b67a6d7' + '00'.repeat(64), gas: '0x9d8c3f' };
-const settle = { to: HUB, data: '0x1f6e1f9c' + '00'.repeat(64), gas: '0x17135' };
-const stage = { to: HUB, data: '0x85fd63cd' + '00'.repeat(64), gas: '0x10000' };
+const settle = { to: HUB, data: '0x0d534205' + '00'.repeat(64), gas: '0x17135' };
 const root = (transactions: unknown[], more = {}) => readRoot({ id: 'root-1', steps: [{ machine: 0, before: '0x01', after: '0x02' }], transactions, ...more });
 
 test('a real settlement may be sent', () => {
-  assert.equal(refusal(root([stage, advance, advance, settle]), HUB, VERIFIER), null);
+  assert.equal(refusal(root([advance, advance, settle]), HUB, VERIFIER), null);
 });
 
 test('nothing else may be', () => {
@@ -20,10 +19,11 @@ test('nothing else may be', () => {
   // To someone else: a token's transfer, say, hidden among the rest.
   no([advance, { to: OTHER, data: '0xa9059cbb' + '00'.repeat(64), gas: '0x10000' }, settle], /a transaction to 0x1111/);
   // To the hub, to post.
-  no([{ ...settle, data: '0x12345678' }], /neither stages nor settles/);
-  no([{ ...settle, data: '0x' }], /neither stages nor settles/);
-  // The settle of the hub before runs and queues.
-  no([{ ...settle, data: '0xfb27c8de' + '00'.repeat(64) }], /neither stages nor settles/);
+  no([{ ...settle, data: '0x12345678' }], /does not settle/);
+  no([{ ...settle, data: '0x' }], /does not settle/);
+  // The settle of the hub before runs and queues, and a staging call of the hub before posted batches.
+  no([{ ...settle, data: '0xfb27c8de' + '00'.repeat(64) }], /does not settle/);
+  no([{ ...settle, data: '0x85fd63cd' + '00'.repeat(64) }], /does not settle/);
   // No address: a contract made.
   no([{ data: '0x6000' }], /a transaction to 0x/);
   no([{ ...advance, data: 'nonsense' }], /no|none/);
@@ -53,12 +53,11 @@ test('what is not in shape is left out', () => {
 });
 
 test('a settlement asked for, as the page shows one', () => {
-  const r = readStatus({ machines: [], messages: [{ machine: 1, id: 'q4', status: 'proven' }, { machine: 2, id: 'q0', status: 'posted' }, { machine: 1, id: '0x' + 'ab'.repeat(32), status: 'pending', source: 'witnessed' }], request: { stage: 'closing', id: null, note: 'joining', error: null, machines: [1] } });
+  const r = readStatus({ machines: [], messages: [{ machine: 1, id: 'q4', status: 'proven' }, { machine: 2, id: 'q0', status: 'posted' }], request: { stage: 'closing', id: null, note: 'joining', error: null, machines: [1] } });
   const op = seen(readHello({ protocol: 1, chain: 1337, hub: HUB, limits: { machines: 16 } }), r);
   assert.equal(op.landing?.stage, 'closing');
   assert.equal(op.landing?.stats.messages, 1);
   assert.equal(op.chain.hub, HUB.toLowerCase());
-  assert.deepEqual(op.hub.pool, [{ machine: 1, id: '0x' + 'ab'.repeat(32), source: 'witnessed' }]);
 });
 
 // The last landing forge recorded on this machine, if there is one: what a real operator asks to be sent.

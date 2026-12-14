@@ -50,12 +50,11 @@ contract ContentionTest is Test {
     bytes32 _before,
     bytes32 _after,
     bytes32 _consumed,
-    uint256 _queue,
-    bool _batched
+    uint256 _queue
   ) internal pure returns (Move memory) {
     return Move({
       machine: _machine, before: _before, afterwards: _after,
-      consumed: _consumed, queue: _queue, batched: _batched
+      consumed: _consumed, queue: _queue
     });
   }
 
@@ -97,17 +96,17 @@ contract ContentionTest is Test {
     bytes32 _i2 = Codec.hash(_i1, _c1);
     // The rival lands the first message alone.
     settle(
-      steps1(step(plain, GENESIS, "x1", _i1, 1, false)), new Fact[](0)
+      steps1(step(plain, GENESIS, "x1", _i1, 1)), new Fact[](0)
     );
     // One chained step over both: lost whole.
     vm.expectRevert(NothingSettled.selector);
     settle(
-      steps1(step(plain, GENESIS, "x2", _i2, 2, false)), new Fact[](0)
+      steps1(step(plain, GENESIS, "x2", _i2, 2)), new Fact[](0)
     );
     // The same run as two steps: the second still applies.
     Move[] memory _two = new Move[](2);
-    _two[0] = step(plain, GENESIS, "x1", _i1, 1, false);
-    _two[1] = step(plain, "x1", "x2", _i2, 2, false);
+    _two[0] = step(plain, GENESIS, "x1", _i1, 1);
+    _two[1] = step(plain, "x1", "x2", _i2, 2);
     settle(_two, new Fact[](0));
     assertEq(config(plain), "x2");
     assertEq(inboxOf(plain), _i2);

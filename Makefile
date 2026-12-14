@@ -130,7 +130,6 @@ OPERATOR_DOWN = if [ -f $(HUB_DATA)/operator.pid ] && kill -0 "$$(cat $(HUB_DATA
 OPERATOR_LOCAL = read -r hub block _ < $(HUB_DEPLOYMENT); \
 	set -- ./target/release/huboperator --rpc $(LOCAL_RPC) --hub "$$hub" --from-block "$$block" \
 		--listen 127.0.0.1:$(HUB_PAGE_PORT) --data "$(HUB_DATA)/$$hub" --contracts contracts --web "$(HUB_WEB)" \
-		--seal-ms $(SEAL_MS) \
 		$(if $(HUB_P2P),--p2p "$(HUB_P2P)") $(if $(HUB_BOOTSTRAP),--bootstrap "$(HUB_BOOTSTRAP)") $(if $(HUB_MDNS),--mdns)
 
 .PHONY: init
@@ -323,7 +322,7 @@ hub-session: deps
 		echo "Proving the session's roots ..."; \
 		out=$$(./target/release/hubsettle artifacts/hub $(LOCAL_CHAIN_ID) $(SESSION_HUB) 2>&1) || { echo "$$out" | tail -20 >&2; exit 1; }; \
 		echo "$$out" | grep -E '^[a-z]+:'; \
-		for name in first second third fourth fourth3 forged otherhub holding midrun; do \
+		for name in first second third forged otherhub holding; do \
 			./target/release/portgen committed artifacts/hub $$name > /dev/null || exit 1; \
 		done; \
 	fi
@@ -508,11 +507,6 @@ endif
 CONFIRMATIONS ?= 2
 POLL_MS ?= 4000
 LOG_RANGE ?= 2000
-# How often the operator seals its pool into the machines' runs (ms): a
-# message is in its run, spendable on, and its leaf proven within that, and a
-# settlement lands whatever has gathered whenever one is asked for. 0 seals
-# only when a settlement is asked for.
-SEAL_MS ?= 2000
 # Where a public operator listens on this machine: its own page and state
 # (never exposed), and the WebSocket that pages reach.
 OPERATOR_HTTP_PORT ?= 18590
@@ -782,7 +776,7 @@ operator: l1-ready build
 	exec ./target/release/huboperator --hub "$$hub" --from-block "$$block" \
 		--listen 127.0.0.1:$(OPERATOR_HTTP_PORT) --ws 127.0.0.1:$(OPERATOR_WS_PORT) \
 		--data "artifacts/public/$$chain/$$hub" --contracts contracts --web "$(SITE_LIVE)" \
-		--confirmations $(CONFIRMATIONS) --poll-ms $(POLL_MS) --log-range $(LOG_RANGE) --seal-ms $(SEAL_MS) \
+		--confirmations $(CONFIRMATIONS) --poll-ms $(POLL_MS) --log-range $(LOG_RANGE) \
 		--public-rpc "$(PUBLIC_RPC)" --public-rpc-log-range "$(PUBLIC_RPC_LOG_RANGE)" --public-rpc-rate "$(PUBLIC_RPC_RATE)" \
 		--p2p /ip4/0.0.0.0/tcp/$(OPERATOR_P2P_PORT),/ip4/0.0.0.0/udp/$(OPERATOR_P2P_PORT)/quic-v1 \
 		$(if $(OPERATOR_BOOTSTRAP),--bootstrap "$(OPERATOR_BOOTSTRAP)")
@@ -884,7 +878,7 @@ run-image: l1-ready
 	echo "  Pages ask at ws://127.0.0.1:$(OPERATOR_WS_PORT)"; \
 	docker run --rm --name $(OPERATOR_NAME) --network host \
 		-e ETH_RPC_URL -e HUB="$$hub" -e HUB_BLOCK="$$block" \
-		-e CONFIRMATIONS=$(CONFIRMATIONS) -e POLL_MS=$(POLL_MS) -e LOG_RANGE=$(LOG_RANGE) -e SEAL_MS=$(SEAL_MS) \
+		-e CONFIRMATIONS=$(CONFIRMATIONS) -e POLL_MS=$(POLL_MS) -e LOG_RANGE=$(LOG_RANGE) \
 		-e HTTP_LISTEN=127.0.0.1:$(OPERATOR_HTTP_PORT) -e WS_LISTEN=127.0.0.1:$(OPERATOR_WS_PORT) \
 		-e P2P_PORT=$(OPERATOR_P2P_PORT) -e P2P_BOOTSTRAP="$(OPERATOR_BOOTSTRAP)" \
 		-e PUBLIC_RPC="$(PUBLIC_RPC)" -e PUBLIC_RPC_LOG_RANGE="$(PUBLIC_RPC_LOG_RANGE)" -e PUBLIC_RPC_RATE="$(PUBLIC_RPC_RATE)" \
@@ -944,7 +938,7 @@ setup-operator: l1-ready droplet-ready
 	@$(PUBLIC_HUB); \
 	echo "  Hub $$hub on chain $$chain, from block $$block."; \
 	printf '%s\n' "ETH_RPC_URL=$$ETH_RPC_URL" "HUB=$$hub" "HUB_BLOCK=$$block" \
-		"CONFIRMATIONS=$(CONFIRMATIONS)" "POLL_MS=$(POLL_MS)" "LOG_RANGE=$(LOG_RANGE)" "SEAL_MS=$(SEAL_MS)" \
+		"CONFIRMATIONS=$(CONFIRMATIONS)" "POLL_MS=$(POLL_MS)" "LOG_RANGE=$(LOG_RANGE)" \
 		"P2P_PORT=$(OPERATOR_P2P_PORT)" "P2P_EXTERNAL=/dns4/$(OPERATOR_DOMAIN)/tcp/$(OPERATOR_P2P_PORT)" \
 		"P2P_BOOTSTRAP=$(OPERATOR_BOOTSTRAP)" \
 		"PUBLIC_RPC=$(PUBLIC_RPC)" "PUBLIC_RPC_LOG_RANGE=$(PUBLIC_RPC_LOG_RANGE)" "PUBLIC_RPC_RATE=$(PUBLIC_RPC_RATE)" | \
@@ -1046,7 +1040,6 @@ test-shielded-operator: wasm
 # aggregate from the chain and lands the fold; every operator and wallet agrees
 # and no leaf is proven twice.
 .PHONY: test-posted
-test-posted: export SEAL_MS := 0
 test-posted: wasm
 	@$(TEST_FREE)
 	@cargo build --release -q -p shieldedwallet
@@ -1068,17 +1061,18 @@ test-posted: wasm
 	$(MAKE) --no-print-directory clean $(TEST_INSTANCE); \
 	exit $$code
 
-# Four operators of one hub on the test chain, over the gossip network: a
-# message handed to one reaches the others, one settles what all hold, the
-# others follow; a fourth that comes late takes its peers' proofs, and
-# survives peers that send a bad one. Then a fifth, told of no one, works
-# alone as a network of its own (restarted midway: its pool comes back from
-# its disk), and a sixth, told of the first and the
-# fifth, joins the two: the first takes the fifth's span of its side's work
-# and lands one root over both sides (SPOIL_SPAN=1 spoils that span, to be
-# refused). Peers find each other through the
-# first alone (Kademlia), on 127.0.0.1, never by mDNS. Each peer keeps its
-# data inside the test instance's, so the instance's clean takes it too.
+# Four operators of one hub on the test chain, over the gossip network. Each
+# reads every queue off the chain; a program handed to one becomes an entry of
+# its next batch, which all read once it is posted. Asked at once, two prove
+# one root; one lands while another proves, and the other's landing lands the
+# rest. A fourth that comes late takes its peers' proofs, and survives peers
+# that send a bad one. Then a fifth, told of no one, works alone as a network
+# of its own (restarted midway), and a sixth, told of the first and the fifth,
+# joins the two: the first takes the fifth's span of its side's work and lands
+# one root over both sides (SPOIL_SPAN=1 spoils that span, to be refused). Peers
+# find each other through the first alone (Kademlia), on 127.0.0.1, never by
+# mDNS. Each peer keeps its data inside the test instance's, so the instance's
+# clean takes it too.
 GOSSIP_PORT = $(shell echo $$(($(TEST_PAGE_PORT) + $(1))))
 GOSSIP_PEER = HUB_CHAIN=$(TEST_CHAIN) HUB_CHAIN_PORT=$(TEST_CHAIN_PORT) HUB_DATA=$(TEST_DATA)/peer-$(1) \
 	HUB_PAGE_PORT=$(call GOSSIP_PORT,$(2)) HUB_P2P=/ip4/127.0.0.1/tcp/$(call GOSSIP_PORT,$(3)) \
@@ -1088,10 +1082,6 @@ GOSSIP_LONE = HUB_CHAIN=$(TEST_CHAIN) HUB_CHAIN_PORT=$(TEST_CHAIN_PORT) HUB_DATA
 	HUB_PAGE_PORT=$(call GOSSIP_PORT,$(2)) HUB_P2P=/ip4/127.0.0.1/tcp/$(call GOSSIP_PORT,$(3)) \
 	HUB_DEPLOYMENT=$(TEST_DATA)/deployment
 .PHONY: test-gossip
-# Its operators seal only when a settlement is asked for: what it checks of
-# pools, races and partitions is that mode. How several operators keep their
-# unsettled runs alike while each seals on its own clock is open (docs/zk-join.md).
-test-gossip: export SEAL_MS := 0
 test-gossip: wasm
 	@$(TEST_FREE)
 	@$(MAKE) --no-print-directory up $(TEST_INSTANCE) HUB_P2P=/ip4/127.0.0.1/tcp/$(call GOSSIP_PORT,4)
@@ -1120,8 +1110,7 @@ test-gossip: wasm
 	$(MAKE) --no-print-directory peer $(call GOSSIP_LONE,e,18,20) && \
 	EXPECT_HUB=$$hub SPAN_DIR=$(TEST_DATA)/peer-e/$$hub E_LOG=$(TEST_DATA)/peer-e/operator.log node scripts/gossip_check.cjs restart $(TEST_DATA)/gossip.json $$pages http://127.0.0.1:$(call GOSSIP_PORT,14) http://127.0.0.1:$(call GOSSIP_PORT,18) && \
 	$(MAKE) --no-print-directory peer $(call GOSSIP_LONE,f,22,24) HUB_BOOTSTRAP=$$first,$$lone && \
-	EXPECT_HUB=$$hub FOLD_LOG=$(TEST_DATA)/operator.log SPAN_DIR=$(TEST_DATA)/peer-e/$$hub E_LOG=$(TEST_DATA)/peer-e/operator.log node scripts/gossip_check.cjs fold2 $(TEST_DATA)/gossip.json $$pages http://127.0.0.1:$(call GOSSIP_PORT,14) http://127.0.0.1:$(call GOSSIP_PORT,18) http://127.0.0.1:$(call GOSSIP_PORT,22) && \
-	EXPECT_HUB=$$hub REVEAL_LOGS=$(TEST_DATA)/peer-b/operator.log,$(TEST_DATA)/peer-c/operator.log,$(TEST_DATA)/peer-d/operator.log,$(TEST_DATA)/peer-e/operator.log,$(TEST_DATA)/peer-f/operator.log node scripts/gossip_check.cjs reveal $(TEST_DATA)/gossip.json $$pages http://127.0.0.1:$(call GOSSIP_PORT,14) http://127.0.0.1:$(call GOSSIP_PORT,18) http://127.0.0.1:$(call GOSSIP_PORT,22) || code=1; \
+	EXPECT_HUB=$$hub FOLD_LOG=$(TEST_DATA)/operator.log SPAN_DIR=$(TEST_DATA)/peer-e/$$hub E_LOG=$(TEST_DATA)/peer-e/operator.log node scripts/gossip_check.cjs fold2 $(TEST_DATA)/gossip.json $$pages http://127.0.0.1:$(call GOSSIP_PORT,14) http://127.0.0.1:$(call GOSSIP_PORT,18) http://127.0.0.1:$(call GOSSIP_PORT,22) || code=1; \
 	for peer in b c d e f; do \
 		$(MAKE) --no-print-directory stop HUB_CHAIN=$(TEST_CHAIN) HUB_CHAIN_PORT=$(TEST_CHAIN_PORT) HUB_DATA=$(TEST_DATA)/peer-$$peer >/dev/null; \
 	done; \

@@ -2,7 +2,7 @@
 pragma solidity ^0.8.31;
 
 import {
-  Hub, Fact, Level, Step as Move, Entry, UnknownBatch, Contrary, LateFact
+  Hub, Fact, Level, Step as Move, UnknownBatch, Contrary
 } from "../src/hub/Hub.sol";
 import { Uploads } from "../src/hub/Uploads.sol";
 import { Posted } from "../src/hub/Posted.sol";
@@ -130,7 +130,7 @@ contract PostedVerdictsTest is Test {
     bytes32 _inbox = _batches.length == 0 ? _acc : Posted.inbox(_acc, _vacc);
     return Move({
       machine: a, before: 0, afterwards: keccak256(abi.encode("after", _position)), consumed: _inbox,
-      queue: _position, batched: false
+      queue: _position
     });
   }
 
@@ -260,7 +260,7 @@ contract PostedVerdictsTest is Test {
     bytes32 _vacc = Posted.verdictStep(Posted.verdictStep(0, _first, 1), _second, 1);
     Move memory _fresh = Move({
       machine: a, before: keccak256(abi.encode("after", uint256(1))), afterwards: keccak256("two"),
-      consumed: Posted.inbox(_acc, Posted.verdictStep(0, _second, 1)), queue: 2, batched: false
+      consumed: Posted.inbox(_acc, Posted.verdictStep(0, _second, 1)), queue: 2
     });
     assertEq(hub.hindrance(_fresh), 2, "a chain restarted at the step does not match");
     _fresh.consumed = Posted.inbox(_acc, _vacc);
@@ -268,59 +268,25 @@ contract PostedVerdictsTest is Test {
     assertEq(hub.vaccs(a), _vacc);
   }
 
-  function test_a_run_staged_past_a_batch_settles_under_its_inbox_word () public {
-    bytes32 _first = post(1, 1, "one aggregate");
-    accept(list1(_first));
-    settle(fold(1, list1(_first), verdicts1(1)));
-    bytes32 _vacc = hub.vaccs(a);
-    (, , bytes32 _inbox, , uint256 _taken) = hub.machines(a);
-    // A witnessed message staged from where the machine stands: the run reaches a raw accumulator, and the step names
-    // its inbox word, as the node's claim does.
-    Entry[] memory _run = new Entry[](1);
-    _run[0] = Entry({ kind: hub.WITNESSED(), first: "a private message", second: "" });
-    (bytes32 _reached, uint256 _q, bool _batched) = hub.stage(a, _inbox, _taken, _inbox, _taken, false, _run);
-    assertTrue(_batched);
-    Move memory _step = Move({
-      machine: a, before: keccak256(abi.encode("after", uint256(1))), afterwards: keccak256("staged"),
-      consumed: _reached, queue: _q, batched: true
-    });
-    assertEq(hub.hindrance(_step), 2, "past a batch, the accumulator alone names no staged run");
-    _step.consumed = Posted.inbox(_reached, _vacc);
-    assertEq(hub.hindrance(_step), 0);
-    settle(_step);
-    (, bytes32 _configuration, bytes32 _now, , ) = hub.machines(a);
-    assertEq(_configuration, keccak256("staged"));
-    assertEq(_now, _reached, "the machine's inbox is the accumulator, the verdict chain kept beside it");
-    assertEq(hub.vaccs(a), _vacc);
-  }
-
   /**
-    A staged run crosses no marker: a batch's marker is taken only by a walk of
-    the queue, which folds the batch's verdict the hub holds. Were a marker
-    staged, a prover could claim any verdict in its leaf and key the run under
-    the chain that claim gives (`stageUnder`), and a batch no one judged would
-    apply its entries. So `stage` refuses a marker wherever it stands.
+    A batch's marker is taken only by a walk of the queue, which folds the
+    verdict the hub holds: a step that crosses a batch no one has judged is
+    skipped, whatever verdict its leaf claimed, until one is recorded.
   */
-  function test_a_staged_run_takes_no_marker () public {
+  function test_a_step_across_a_batch_no_one_judged_is_skipped () public {
     bytes32 _first = post(1, 1, "one aggregate");
     accept(list1(_first));
     settle(fold(1, list1(_first), verdicts1(1)));
-    bytes32 _vacc = hub.vaccs(a);
     // A second batch, which no one judges: its marker waits in the queue.
     bytes32 _junk = post(2, 1, "junk");
-    (, , bytes32 _inbox, , uint256 _taken) = hub.machines(a);
-    Entry[] memory _run = new Entry[](2);
-    _run[0] = Entry({ kind: hub.QUEUED(), first: "", second: "" });
-    _run[1] = Entry({ kind: hub.WITNESSED(), first: "a private message", second: "" });
-    vm.expectRevert(LateFact.selector);
-    hub.stage(a, _inbox, _taken, _inbox, _taken, false, _run);
-    // The marker alone, too.
-    Entry[] memory _marker = new Entry[](1);
-    _marker[0] = Entry({ kind: hub.QUEUED(), first: "", second: "" });
-    vm.expectRevert(LateFact.selector);
-    hub.stage(a, _inbox, _taken, _inbox, _taken, false, _marker);
+    bytes32[] memory _both = new bytes32[](2);
+    (_both[0], _both[1]) = (_first, _junk);
+    uint8[] memory _accepted = new uint8[](2);
+    (_accepted[0], _accepted[1]) = (1, 1);
+    Move memory _step = fold(2, _both, _accepted);
+    _step.before = keccak256(abi.encode("after", uint256(1)));
+    assertEq(hub.hindrance(_step), 6, "a batch with no verdict yet is crossed by no step");
     assertEq(hub.verdicts(_junk), 0);
-    assertEq(hub.vaccs(a), _vacc);
   }
 
   function test_swapped_entries_make_another_batch_with_another_word () public {

@@ -17,8 +17,8 @@
 //   node scripts/shielded_check.cjs http://127.0.0.1:<A> http://127.0.0.1:<B>      (make test-shielded-operator)
 //
 // RESTART is a command that restarts operator A. REVEALS_ONLY=1 runs the two private payments alone, Alice's from
-// the command-line wallet and Carol's from the WebAssembly module, each revealed to both operators, which prove the
-// reveal: no deposit, payment, restart, settlement or cancel.
+// the command-line wallet and Carol's from the WebAssembly module, each revealed by an entry its wallet proves and
+// both operators take, posted in a batch: no deposit, payment, restart, settlement or cancel.
 const { execFileSync, execSync } = require("node:child_process");
 const fs = require("node:fs");
 const path = require("node:path");
@@ -74,7 +74,6 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   const selector = (await rpc("web3_sha3", ["0x" + Buffer.from("machines(uint256)").toString("hex")])).slice(0, 10);
   const held = async (machine) => "0x" + (await rpc("eth_call", [{ to: cfg.hub, data: selector + machine.toString(16).padStart(64, "0") }, "latest"])).slice(66, 130);
   const state = async (base) => (await (await fetch(base + "/api/state")).json());
-  const pool = async (base, m) => (await state(base)).hub.pool.filter((p) => p.machine === m);
   const until = async (test, seconds) => {
     for (let k = 0; k < seconds * 2; k++) {
       try { if (await test()) return true; } catch { /* an operator restarting */ }
@@ -166,7 +165,6 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   // Alice's deposit, posted through the vault, is in both operators' runs: each reads it from the chain.
   check(await deposit("alice", A, 100), "Alice deposits 100 through the machine's vault");
   check(await until(() => runs(0, 2), 60), "her deposit's note is in A's run and in B's, which are one run, read from the chain");
-  check((await pool(A, m)).length === 0 && (await pool(B, m)).length === 0, "no pool holds it: it is queued on the hub");
   check(spendable(wallet("alice", A, "balance", "alice").out) === 100, "Alice can count her 100 at once, with nothing settled");
   // No batch has ended on the fresh machine: a primer's batch, which refuses it, records the first batch end.
   check(/no batch has ended/.test(wallet("alice", A, "send", "alice", addresses.bob, "30").out), "a spend on a fresh machine waits for a batch end to anchor to");
@@ -233,14 +231,14 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   check((await held(m)) === (await tip(A)).configuration && (await held(m)) === (await tip(B)).configuration, "the hub holds both operators' tip");
   }
 
-  // Through the vault: Alice pays Bob 25 new wei privately. Her wallet proves the transaction and gives the calldata
+  // Through the vault: Alice pays Bob 25 new wei privately. Her wallet makes the transaction and gives the calldata
   // of its commitment, which her account posts with the wei: the chain sees wei go into the vault, and no payee.
-  // The escrow holds the wei; once the operators have read the commitment she hands both the reveal, with the
-  // transaction's opened proof, and each proves it at the tip. The reveal claims the escrowed wei, and Bob finds 25
-  // more, sealed to his key.
+  // The escrow holds the wei; once the operators have read the commitment her wallet proves the reveal, an entry
+  // naming the escrow's entry, and hands it to both, which post it in a batch. The reveal claims the escrowed wei,
+  // and Bob finds 25 more, sealed to his key.
   const made = wallet("alice", `${A},${B}`, "private", "alice", addresses.bob, "25");
   const calldata = (/^(0x[0-9a-f]+)$/m.exec(made.out) || [])[1];
-  check(made.ok && calldata, "Alice's wallet proves a private payment to Bob and gives its commitment's calldata");
+  check(made.ok && calldata, "Alice's wallet makes a private payment to Bob and gives its commitment's calldata");
   await sendTx({ to: (await state(A)).hub.machines[m].creator, data: calldata, value: "0x19" });
   let revealed = null;
   for (let tries = 0; tries < 60 && !revealed; tries++) {
@@ -248,7 +246,8 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
     if (/revealed to/.test(out.out)) revealed = out.out;
     else await sleep(1000);
   }
-  check(revealed && revealed.includes(`revealed to ${A}, ${B}`), `once the commitment is in the run, she hands its reveal to both operators, which prove it: ${(revealed || "").trim().split("\n").pop()}`);
+  check(revealed && revealed.includes(`revealed to ${A}, ${B}`), `once the commitment is in the run, her wallet proves the reveal and both operators take it: ${(revealed || "").trim().split("\n").pop()}`);
+  await postBatch("Alice's reveal", A);
   check(await until(() => (only ? runs(1, 2) : runs(4, 12)), 60), "the reveal is one transaction in both runs, two notes made");
   check(spendable(wallet("bob", B, "balance", "bob").out) === (only ? 25 : 35), "Bob finds 25 more in the run, before any settlement");
   if (!only) {
@@ -278,7 +277,7 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   // Carol's wallet is the client's prover itself, its one-thread WebAssembly module, driven through the calls Ark
   // makes of it: her spending key derived as Ark derives it, her state kept by this script as Ark keeps it, the
   // machine rebuilt from an operator's state each call, and every transaction's proof made in the module on one
-  // thread, as Firefox makes it. Her private payment's reveal is proven by the operators, beside its proof.
+  // thread, as Firefox makes it. Her private payment's reveal is proven in the module too, an entry like a spend.
   const prover = require("./prover_node.cjs").start();
   const domain = (await state(A)).hub.machines[m].domain.replace(/^0x/, "");
   const { key } = prover.call("shielded.key", { seed: "c0".repeat(32), domain });
@@ -291,10 +290,9 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   };
   const handOver = async (body) => {
     const took = [];
-    // A spend is a posted entry; a reveal is a message for the pool.
-    const route = body.entry && typeof body.entry === "object" ? "entry" : "submit";
+    // A spend and a reveal are posted entries.
     for (const base of [A, B]) {
-      const r = await fetch(base + `/api/${route}`, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+      const r = await fetch(base + "/api/entry", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
       if (r.ok) took.push(base);
       else console.log(`    ${base} refused it: ${(await r.json()).error}`);
     }
@@ -346,10 +344,10 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
     }
     if (!ready) await sleep(2000);
   }
-  check(!!ready, `once the commitment is in the run, her wallet gives the reveal: the transaction and its opened proof (${ready ? Math.round(ready.proof_bytes / 1000) : "?"} KB)`);
-  const t0 = Date.now();
+  check(!!ready, `once the commitment is in the run, her wallet proves the reveal in the module: an entry and its credential's proof (${ready ? Math.round(ready.proof_bytes / 1000) : "?"} KB)`);
   const revealTook = ready ? await handOver(ready.body) : [];
-  check(revealTook.length === 2, `both operators take it, each proving the leaf at the tip and lifting it beside the proof (${((Date.now() - t0) / 1000).toFixed(1)} s for the two)`);
+  check(revealTook.length === 2, "both operators take it");
+  await postBatch("Carol's reveal", A);
   check(await until(() => spendable(wallet("alice", A, "balance", "alice").out) === aliceBefore + 5, 60), "Alice finds the 5");
 
   if (only) process.exit(failed ? 1 : 0);

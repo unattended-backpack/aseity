@@ -29,11 +29,7 @@ export interface Balance {
 }
 
 interface Body {
-  machine?: number;
-  first?: string;
-  second?: string;
-  witnessed?: boolean;
-  /** A spend: the posted entry and its credential's proof. */
+  /** A spend or a reveal: the posted entry and its credential's proof. */
   entry?: unknown;
   proof?: string;
   [more: string]: unknown;
@@ -55,27 +51,17 @@ function chainState(): Promise<unknown> {
 }
 
 /**
- * Hand a message to the operator: it answers with the message's id. A spend is a posted entry with its credential's
- * proof (`{entry, proof}`), which the operator pools until a batch carries it; a reveal is a message for its pool.
+ * Hand an entry to the operator: a spend or a reveal, with its credential's proof (`{entry, proof}`), which the
+ * operator pools until a batch carries it. It answers with the message's word.
  */
 function handOver(body: Body): Promise<string> {
-  if (body.entry && typeof body.entry === 'object') {
-    return new Promise((done, fail) => {
-      const stop = link.hear((f) => {
-        if (f.type === 'entry') (stop(), done(String(f.word)));
-        else if (f.type === 'error' && f.about === 'entry') (stop(), fail(new Error(String(f.message))));
-      });
-      setTimeout(() => (stop(), fail(new Error('the operator did not answer'))), 120_000);
-      if (!link.say({ type: 'entry', entry: body.entry, proof: body.proof })) (stop(), fail(new Error('no operator is connected')));
-    });
-  }
   return new Promise((done, fail) => {
     const stop = link.hear((f) => {
-      if (f.type === 'submitted' && f.machine === body.machine) (stop(), done(String(f.id)));
-      else if (f.type === 'error' && f.about === 'submit') (stop(), fail(new Error(String(f.message))));
+      if (f.type === 'entry') (stop(), done(String(f.word)));
+      else if (f.type === 'error' && f.about === 'entry') (stop(), fail(new Error(String(f.message))));
     });
-    setTimeout(() => (stop(), fail(new Error('the operator did not answer'))), 60_000);
-    if (!link.say({ ...body, type: 'submit' })) (stop(), fail(new Error('no operator is connected')));
+    setTimeout(() => (stop(), fail(new Error('the operator did not answer'))), 120_000);
+    if (!link.say({ type: 'entry', entry: body.entry, proof: body.proof })) (stop(), fail(new Error('no operator is connected')));
   });
 }
 
@@ -185,9 +171,9 @@ export class ShieldedWallet {
     });
   }
 
-  /** A private payment through the vault: the wallet proves it and posts its commitment; the page reveals it once the run holds the commitment. */
+  /** A private payment through the vault: the wallet makes it and posts its commitment; the page reveals it once the run holds the commitment. */
   private(to: string, amount: string) {
-    return this.#run(`${who()} proves the private payment`, async () => {
+    return this.#run(`${who()} makes the private payment`, async () => {
       const { hash, c } = await this.#ask<{ hash: Hex; c: string }>('pcs_shieldedPrivate', { to, amount });
       await this.#mined(hash, 'Commitment sent');
       this.doing = 'Commitment mined: waiting for the operator to read it, to reveal it';
@@ -207,7 +193,7 @@ export class ShieldedWallet {
     for (const r of ready) {
       this.doing = 'Handing the reveal to the operator';
       await handOver(r.body);
-      this.say(`Revealed: the ${r.what}. The operator proves its leaf at the run's tip, beside the proof the wallet made; it claims the escrowed wei, and settles with the next settlement.`, 'good');
+      this.say(`Revealed: the ${r.what}, an entry the wallet proved, in the operator's pool. Post the pool: the batch's reveal claims the escrowed wei.`, 'good');
     }
     if (!ready.length && !c) {
       const why = reveals.map((r) => ('why' in r ? `${r.what}: ${r.why}` : '')).filter(Boolean);
@@ -218,7 +204,7 @@ export class ShieldedWallet {
   }
 
   reveal() {
-    return this.#run('Handing the reveal to the operator, which proves it at the tip', async () => {
+    return this.#run(`${who()} proves the reveal`, async () => {
       await this.#reveal();
     });
   }

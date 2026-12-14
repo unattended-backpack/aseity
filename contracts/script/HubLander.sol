@@ -56,7 +56,6 @@ abstract contract HubLander is
     bytes32[] memory _afterwards = vm.parseJsonBytes32Array(_json, ".after");
     bytes32[] memory _inbox = vm.parseJsonBytes32Array(_json, ".inbox");
     uint256[] memory _queue = vm.parseJsonUintArray(_json, ".queue");
-    bool[] memory _batched = vm.parseJsonBoolArray(_json, ".batched");
     Move[] memory _steps = new Move[](_machines.length);
     for (uint256 k = 0; k < _machines.length; ++k) {
       _steps[k] = Move({
@@ -64,8 +63,7 @@ abstract contract HubLander is
         before: _before[k],
         afterwards: _afterwards[k],
         consumed: _inbox[k],
-        queue: _queue[k],
-        batched: _batched[k]
+        queue: _queue[k]
       });
     }
     return _steps;
@@ -392,22 +390,6 @@ abstract contract HubLander is
       return;
     }
     require(_applies, "every machine of the root has moved elsewhere");
-    /*
-      The runs its steps consume: each call that records one not recorded yet,
-      before anything else, so a sender that stops here has spent little.
-    */
-    bytes[] memory _stageData = vm.parseJsonBytesArray(_json, ".stage_data");
-    bytes32[] memory _stageKeys = vm.parseJsonBytes32Array(_json, ".stage_keys");
-    for (uint256 k = 0; k < _stageData.length; ++k) {
-      if (!hub.staged(_stageKeys[k])) {
-        vm.broadcast();
-        (bool _ok, ) = address(hub).call(_stageData[k]);
-        require(_ok, "a run did not stage");
-      }
-    }
-    if (_stageData.length != 0) {
-      console.log("%s: %d staging calls", _path, _stageData.length);
-    }
     bytes32 _publicInput = hub.publicInputTree(_steps, _facts, _shape, _claim);
     require(
       _publicInput == vm.parseJsonBytes32(_json, ".public_input"),

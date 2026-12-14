@@ -12,12 +12,8 @@
 
   let { model }: { model: Model } = $props();
 
-  // Messages handed to the operator off the chain, waiting in its pool or taken into a run not yet settled: the chain
-  // shows none of them until a settlement carries them.
-  const offChain = (machine: number) =>
-    (hub.op?.hub.pool ?? []).filter((p) => p.machine === machine).length
-    + (hub.op?.hub.timeline ?? []).filter((e) => e.machine === machine && e.id.startsWith('0x')).length;
-  const work = (m: { index: number; unsettled: number }) => m.unsettled + offChain(m.index);
+  // Every message of a machine's run is on the chain, posted through its vault or as a batch's marker.
+  const work = (m: { index: number; unsettled: number }) => m.unsettled;
   // The operator settles every machine it can prove, in the hub's order.
   const now = $derived(model.machines.filter((m) => m.kind && work(m) > 0 && !m.prover?.broken));
   const count = $derived(now.reduce((sum, m) => sum + work(m), 0));

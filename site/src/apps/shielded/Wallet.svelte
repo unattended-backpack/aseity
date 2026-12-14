@@ -135,7 +135,7 @@
       <label><span>New wei</span><input type="text" inputmode="numeric" aria-label="Wei paid privately" bind:value={privateWei} /></label>
       <button type="button" disabled={wallet.busy || !wei(privateWei) || !shielded(privateTo)} onclick={() => wallet.private(privateTo.trim(), privateWei.trim())}>Prove and post the commitment</button>
     </div>
-    <p class="note">New wei, straight from the vault to a payee: {who} proves the payment and posts only its commitment, so the chain sees wei go in and no payee. Once the operator has read it, the page reveals it: it hands the operator the transaction and Ark's proof, and the operator proves the reveal at the run's tip. Until then a cancel pays the wei back to this vault.</p>
+    <p class="note">New wei, straight from the vault to a payee: {who} makes the payment and posts only its commitment, so the chain sees wei go in and no payee. Once the operator has read it, {who} proves the reveal, an entry naming the escrow's entry, and hands it over; the next batch posted carries it. Until then a cancel pays the wei back to this vault.</p>
     {#if wallet.balance?.private.length}
       <ul class="notes">
         {#each wallet.balance.private as p}
