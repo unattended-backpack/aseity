@@ -102,7 +102,6 @@
       <button type="button" disabled={wallet.busy} onclick={() => wallet.resubmit()}>Hand these over again</button>
     {/if}
     <div class="row">
-      <button type="button" disabled={wallet.busy} onclick={() => wallet.post()}>Post the operator's pool as a batch</button>
       <button type="button" disabled={wallet.busy} onclick={() => wallet.prime()}>Prime the machine</button>
     </div>
 

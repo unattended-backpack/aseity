@@ -8,7 +8,6 @@ import { account } from '../../lib/account.svelte';
 /** The wallet in use, by name. */
 const who = () => account.using?.name ?? 'the wallet';
 import { messageOf } from '../../lib/format';
-import { postPool } from '../../lib/entries';
 import { link } from '../../lib/link.svelte';
 import type { Hex } from '../../lib/types';
 
@@ -156,20 +155,7 @@ export class ShieldedWallet {
       const seconds = ((Date.now() - this.since) / 1000).toFixed(1);
       this.doing = 'Handing it to the operator';
       await handOver(made.body);
-      this.say(`Proven in ${who()} in ${seconds} s and handed to the operator: the ${made.what}. It enters the run once a batch carries it (post the pool), and settles with the next settlement.`, 'good');
-    });
-  }
-
-  /**
-   * Post the operator's pooled entries as one batch, from this page's account: the operator proves the aggregate and
-   * gives the transactions (the upload in parts, each entry, the close, the post), which the account sends in order.
-   * Any account may post; one that posts its own spends needs no operator to (the escape hatch).
-   */
-  post() {
-    return this.#run('the operator proves the batch', async () => {
-      const carried = await postPool((text) => (this.doing = text));
-      this.say(`Posted a batch of ${carried}: its spends enter the run as the operator reads it.`, 'good');
-      await this.#until((b) => b.pending.every((p) => p.in_run));
+      this.say(`Proven in ${who()} in ${seconds} s and handed to the operator: the ${made.what}. It enters the run once a batch carries it (Post, beside Settle), and settles with the next settlement.`, 'good');
     });
   }
 
@@ -195,7 +181,7 @@ export class ShieldedWallet {
     for (const r of ready) {
       this.doing = 'Handing the reveal to the operator';
       await handOver(r.body);
-      this.say(`Revealed: the ${r.what}, an entry the wallet proved, in the operator's pool. Post the pool: the batch's reveal claims the escrowed wei.`, 'good');
+      this.say(`Revealed: the ${r.what}, an entry the wallet proved, in the operator's pool. Post the pool (beside Settle): the batch's reveal claims the escrowed wei.`, 'good');
     }
     if (!ready.length && !c) {
       const why = reveals.map((r) => ('why' in r ? `${r.what}: ${r.why}` : '')).filter(Boolean);

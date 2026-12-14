@@ -58,8 +58,8 @@ Anything else that fails is fixed and retried in place.
     `contracts/test/spikes/S2Upload.t.sol`.
   - Their worktrees are under `.claude/worktrees/agent-*`; each has a gitignored `contracts/dependencies/forge-std`
     symlink to the main checkout's.
-- **Shared doc for colleagues:** https://claude.ai/artifact/3jHrFHjGezt98FFdW4i4ky (describes v4; update it when the
-  design changes).
+- **Shared doc for colleagues:** https://claude.ai/artifact/3jHrFHjGezt98FFdW4i4ky (describes v4; no longer
+  reachable from this account). Where the build differs: `docs/posted-colleagues.md`.
 - **Memory:** `posted-batches-design.md` in the project memory holds the decision history.
 
 ## State at handover

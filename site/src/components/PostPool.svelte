@@ -1,0 +1,41 @@
+<!-- Posting the operator's pool: the hub's, not a machine's, and apart from settling. The operator proves one aggregate
+     over the entries handed to it, on every machine, and the wallet connected sends the batch. A batch orders its
+     entries on the chain; a settlement later folds them. -->
+<script lang="ts">
+  import { account } from '../lib/account.svelte';
+  import { postPool } from '../lib/entries';
+  import { listed, number, plural } from '../lib/format';
+  import { hub } from '../lib/hub.svelte';
+  import { link } from '../lib/link.svelte';
+  import { Note } from '../lib/note.svelte';
+  import NoteLine from './NoteLine.svelte';
+
+  const note = new Note();
+  // The machine of each entry the operator holds that no batch carried yet.
+  const pool = $derived(hub.op?.pool ?? []);
+  const machines = $derived([...new Set(pool)].sort((a, b) => a - b));
+  const open = $derived(link.phase === 'open');
+
+  const label = $derived(
+    !open ? 'Connect to an operator to post'
+    : !account.using ? 'Connect a wallet to post'
+    : note.busy ? 'Posting'
+    : !pool.length ? 'Nothing to post'
+    : 'Post ' + plural(pool.length, 'entry', 'entries') + ' as a batch');
+  const help = $derived(
+    !pool.length ? "Entries handed to the operator wait in its pool until a batch carries them. A batch orders them on the chain; a settlement takes them in later."
+    : 'The pool holds ' + listed(machines.map((m) => number(pool.filter((x) => x === m).length) + ' on machine ' + m)) + '. Any account may post it.');
+
+  const go = () => note.run(async () => {
+    note.say('The operator proves the batch');
+    const carried = await postPool((text) => note.say(text));
+    note.say('Posted a batch of ' + plural(carried, 'entry', 'entries') + ': the run takes it as the operator reads the chain.', 'good');
+  });
+</script>
+
+<section>
+  <h2>Post</h2>
+  <div class="row"><button type="button" class="primary" id="post-pool" disabled={!open || !account.using || note.busy || !pool.length} onclick={go}>{label}</button></div>
+  <p class="note">{help}</p>
+  <NoteLine {note} />
+</section>

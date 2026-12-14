@@ -142,3 +142,17 @@ guest every case would change the vendored verifier's walk, a leanVM deviation.
 
 **Why it waits.** A batch with no witness is never accepted, so the gap is in evidence, not in soundness; the change
 is to upstream code (`docs/posted-build.md`, item 33).
+
+## Saved uploads
+
+**What.** Operators and replicas keep every batch's upload (the aggregate's bytes and its message words) on disk, by
+its fingerprint, and read it from there before the chain. Today the operator keeps each aggregate only in memory and
+reads the upload back from calldata after a restart; the page's replica keeps nothing. The operator's side is a
+folder in its data directory beside its landings; the page's would store uploads in the browser (IndexedDB).
+
+**What it buys.** The plan's data availability rule (P6 in `docs/posted-batches.md`): calldata expires under
+EIP-4444, and a batch no landing has crossed yet still needs its upload for a batch node or the L1 judge. A restart
+also stops costing a full read of every upload in the scanned range.
+
+**Why it waits.** Calldata is served for months, far past any batch's resolution on a live chain, so nothing fails
+for want of it today.

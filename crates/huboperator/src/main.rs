@@ -1279,6 +1279,9 @@ pub(crate) fn state_json(shared: &Shared) -> Value {
             "leaves_proven": l.steps.iter().filter_map(|s| state.progress.get(s.0 as usize)).map(|p| p.held).sum::<usize>(),
         })
     });
+    // The machine of each entry in the pool that no accepted batch carried yet: what a post would carry.
+    let carried = entries::carried(&state.replica);
+    let pool: Vec<u64> = state.entries.iter().filter(|p| !carried.contains(&p.entry)).map(|p| p.entry.machine).collect();
     json!({
         "now": now(),
         "chain": {
@@ -1295,6 +1298,7 @@ pub(crate) fn state_json(shared: &Shared) -> Value {
         "alarm": state.alarm,
         "prover": { "busy": state.busy, "halted": state.progress.iter().any(|p| p.broken.is_some()) },
         "landing": landing,
+        "pool": pool,
         "facts": state.facts.iter().map(|f| json!({ "word": hex(&f.word()), "program": hex(&f.program), "fact": hex(&f.fact) })).collect::<Vec<_>>(),
         "batches": state.replica.messages.iter().map(|b| json!({
             "id": hex(&b.id), "entries": b.count, "length": b.length, "block": b.at.block,

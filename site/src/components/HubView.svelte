@@ -7,6 +7,7 @@
   import type { Model } from '../lib/survey';
   import MachineCard from './MachineCard.svelte';
   import MessageTable from './MessageTable.svelte';
+  import PostPool from './PostPool.svelte';
   import Settle from './Settle.svelte';
   import Settlements from './Settlements.svelte';
 
@@ -54,6 +55,7 @@
   {/each}
 </div>
 {#if order.length > shown}<div class="more-machines"><button type="button" onclick={() => (shown += PAGE * 2)}>Show more ({number(order.length - shown)} left)</button></div>{/if}
+<div class="stack"><PostPool /></div>
 <div class="stack across"><Settle {model} /></div>
 <div class="tables">
   <MessageTable view="hub" {columns} messages={model.all} />

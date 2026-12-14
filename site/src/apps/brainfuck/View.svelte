@@ -1,5 +1,6 @@
 <script lang="ts">
   import PostForm from '../../components/PostForm.svelte';
+  import PostPool from '../../components/PostPool.svelte';
   import Settle from '../../components/Settle.svelte';
   import type { Machine, Model } from '../../lib/survey';
   import type { BrainfuckTip } from './app';
@@ -14,5 +15,8 @@
 <Tape {tip} machine={machine.index} />
 <div class="actions">
   <PostForm machine={machine.index} first="Program" firstHint="+[>+<-]>." second="Program Input" secondHint="bytes the program reads" secondText examples={EXAMPLES} />
-  <Settle {model} />
+  <div class="side">
+    <PostPool />
+    <Settle {model} />
+  </div>
 </div>

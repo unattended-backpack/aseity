@@ -204,6 +204,8 @@ export interface Operator {
   chain: { hub: Hex; error: string | null };
   prover: { busy: string | null };
   landing: Landing | null;
+  /** The machine of each entry in the operator's pool that no batch carried yet. */
+  pool?: number[];
   /** The gossip network the operator is on, or null for one on none. */
   network?: Network | null;
   hub: {

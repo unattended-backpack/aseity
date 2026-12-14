@@ -158,6 +158,21 @@ pub fn aggregate_of(proof: Vec<u8>, header: &[u8], words: &[Word]) -> Option<Nod
     NodeProof::from_parts(claim, point, value[0], proof)
 }
 
+/// The entries an accepted batch carried already: a pooled one among them is not posted again.
+pub fn carried(replica: &replica::Replica) -> Vec<Entry> {
+    replica
+        .machines
+        .iter()
+        .flat_map(|m| {
+            m.queue
+                .iter()
+                .filter_map(|q| q.batch.as_ref())
+                .filter(|b| b.verdict == aseity::posted::Verdict::Accepted)
+                .flat_map(|b| b.entries.clone())
+        })
+        .collect()
+}
+
 /// Post the pool's entries as one batch: prove their aggregate and make the transactions, in order, that upload its
 /// proof, append each entry, close the upload and post the batch. Returns the frame a page is sent. The aggregate is
 /// kept, by its upload's fingerprint, for the landing that states the batch's fact.
@@ -166,18 +181,7 @@ pub fn post(shared: &Shared) -> Result<Value, String> {
         let mut state = lock(shared);
         // An entry a batch carried already (posted by another operator that held it too) is not posted again; one a
         // rejected batch carried did nothing, and is reposted verbatim.
-        let carried: Vec<Entry> = state
-            .replica
-            .machines
-            .iter()
-            .flat_map(|m| {
-                m.queue
-                    .iter()
-                    .filter_map(|q| q.batch.as_ref())
-                    .filter(|b| b.verdict == aseity::posted::Verdict::Accepted)
-                    .flat_map(|b| b.entries.clone())
-            })
-            .collect();
+        let carried = carried(&state.replica);
         state.entries.retain(|p| !carried.contains(&p.entry));
         state.entries.iter().take(MAX_ENTRIES).cloned().collect()
     };

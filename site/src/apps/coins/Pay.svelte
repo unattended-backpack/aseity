@@ -17,7 +17,7 @@
 
 <script lang="ts">
   import { bytes, number } from '../../lib/format';
-  import { handEntry, postPool, type EntryBody } from '../../lib/entries';
+  import { handEntry, type EntryBody } from '../../lib/entries';
   import { hub } from '../../lib/hub.svelte';
   import { kept } from '../../lib/kept';
   import { canPost } from '../../lib/posting';
@@ -57,9 +57,6 @@
   const mint = () => note.post(machine, minted);
 
   const handing = $derived(link.phase === 'open');
-  // Entries handed to the operator and not yet carried by a batch.
-  const pooled = $state({ count: 0 });
-
   // A transfer is a posted entry: the payload names the coins spent, the payee's key and the amount; its credential,
   // proven here in zero knowledge from the payer's coin secret, discloses the payer's key on this machine and spends
   // a fresh tag. The operator pools it until a batch carries it.
@@ -91,15 +88,10 @@
     });
     note.say('Handing it to the operator');
     await handEntry(body);
-    pooled.count += 1;
-    note.say(`Proven here in ${((performance.now() - at) / 1000).toFixed(1)} s and handed to the operator: it enters the run once a batch carries it.`, 'good');
+    note.say(`Proven here in ${((performance.now() - at) / 1000).toFixed(1)} s and handed to the operator: it enters the run once a batch carries it (Post, beside Settle).`, 'good');
   };
   const pay = () => note.run(transfer);
-  const post = () => note.run(async () => {
-    const carried = await postPool((text) => note.say(text));
-    pooled.count = 0;
-    note.say(`Posted a batch of ${carried}: the run takes it as the operator reads the chain.`, 'good');
-  });
+
 </script>
 
 <section>
@@ -140,7 +132,5 @@
     <label><span>Amount</span><input type="number" min="1" step="1" aria-label="Amount" disabled={none} bind:value={draft.amount} /></label>
   </div>
   <button type="button" class="primary wide-button" disabled={!handing || note.busy || none} onclick={pay}>{handing ? 'Prove the transfer and hand it to the operator' : 'Connect to an operator to transfer'}</button>
-  <button type="button" class="wide-button" disabled={!handing || !canPost() || note.busy} onclick={post}>{canPost() ? 'Post the operator\'s pool as a batch' : 'Connect a wallet to post the pool'}</button>
-  {#if pooled.count}<p class="note">{number(pooled.count)} {pooled.count === 1 ? 'transfer waits' : 'transfers wait'} in the operator's pool for a batch: any account may post it.</p>{/if}
   <NoteLine {note} />
 </section>

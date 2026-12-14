@@ -1,5 +1,6 @@
 <script lang="ts">
   import Fact from '../../components/Fact.svelte';
+  import PostPool from '../../components/PostPool.svelte';
   import Settle from '../../components/Settle.svelte';
   import { number } from '../../lib/format';
   import type { Machine, Model } from '../../lib/survey';
@@ -32,7 +33,10 @@
 </section>
 <div class="actions">
   <Wallet machine={machine.index} />
-  <Settle {model} />
+  <div class="side">
+    <PostPool />
+    <Settle {model} />
+  </div>
 </div>
 
 <style>

@@ -1,4 +1,5 @@
 <script lang="ts">
+  import PostPool from '../../components/PostPool.svelte';
   import Settle from '../../components/Settle.svelte';
   import type { Machine, Model } from '../../lib/survey';
   import type { CoinsTip } from './app';
@@ -19,5 +20,8 @@
 </div>
 <div class="actions">
   <Pay machine={machine.index} />
-  <Settle {model} />
+  <div class="side">
+    <PostPool />
+    <Settle {model} />
+  </div>
 </div>

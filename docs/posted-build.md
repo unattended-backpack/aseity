@@ -29,8 +29,8 @@ and the page's checkbox).
 **Decisions for Tim's review:** items 1 to 48 below. Items 26, 29 to 31, 38, 39 and 42 are superseded by 46; their
 text stays as the record.
 
-**Not done yet.** The colleague doc and the deviations doc cannot be reached from this account (their edits
-are queued below). The page is built, not published. Nothing is deployed.
+**Not done yet.** The page is built, not published. Nothing is deployed. The colleague doc's and the deviations
+doc's updates are local files (`docs/posted-colleagues.md`, `docs/zk-deviations.md`).
 
 ## Step 0: baseline (2026-12-14)
 
@@ -507,21 +507,11 @@ compare inbox words once a machine takes batches.
   holding fact), huboperator's unit tests. The workspace builds, `shieldedwallet` and `prover-wasm` aside.
 - Not yet: the coins wallet and Ark (step 8); the operator's and the replica's coins batches (6d).
 
-### Colleague doc edits waiting for access (2026-12-14)
+### The colleague doc and the deviations doc (2026-12-14)
 
-After the account switch this session cannot reach the colleague doc (3jHrFHjGezt98FFdW4i4ky). To apply when it
-can: `postMessages(nonce, header cells, words)` logs the header's cells (item 21); a third operator lands a batch
-from the chain alone; an expiry counts epochs of `2^k` seconds; the hub keeps no staged runs, and a shielded
-reveal is a posted entry of kind 2 that claims the escrow entry of its commitment (item 46).
-
-### ZK deviations doc entries waiting for access (2026-12-14)
-
-The deviations doc (MJ5EbukK7g39yEX167nAGx) is unreachable from this session too. To append when it can be:
-**the standalone program opening (session 2).** `hub::open_program` and `verify_program_opening` open the hub's
-program commitment at the bus's point and the deferred claim's in a transcript of their own, seeded with the IV
-and the node's public input, both claims' values sent first; upstream answers both claims inside the proof's own
-transcript (`prove_root`). Same `pcs::commit` and `pcs::open`, no vendor change. In Solidity, `Init.opening` and
-`StageEnd.fresh` run it, and a node's session 1 ends at DONE after `glue` (`Hd.NODE`).
+Neither Claude Doc can be reached from this account. Their updates are local files instead (Tim, 2026-12-14):
+`docs/posted-colleagues.md` (where the build differs from the shared doc) and `docs/zk-deviations.md` (session 2's
+program opening and the in-guest rebuild; new deviations go there).
 
 ### Step 6d: decisions made while Tim was away (for review)
 
@@ -959,3 +949,12 @@ A review before closing found two gaps, both fixed. `every_cell_the_standard_tel
 of no wei; it is back, the outbox path lent from the paying case and every stream padded, and a raised value is
 refused by `as_take` (no exit is minted). And a wallet that had not opted in took its two largest notes even when
 one was only in an undecided batch; it now spends only notes a decided batch end holds, and says which notes wait.
+
+### Posting apart from settling (2026-12-14)
+
+The page's "Post the operator's pool as a batch" buttons stood inside Shielded's wallet and Coins' transfer form,
+and Brainfuck had none, though the pool and the batch are the operator's across machines. One Post panel now stands
+beside Settle on the hub view and on every machine's view (`components/PostPool.svelte`), its count read from the
+operator's state, which gains `pool`: the machine of each pooled entry no accepted batch carried yet, the same
+filter `entries::post` applies (`entries::carried`). Checked: huboperator's unit tests, the page's build and tests
+(39 of 40, the known local-landing case). Not run on a chain since.
