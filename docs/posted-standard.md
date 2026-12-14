@@ -138,12 +138,25 @@ What a batch node states once it has verified the aggregate under the header's c
 
     bfact = H(batchId | U | H(header) | word | "hub/bfct" | zero cell)               (160 bytes)
 
+A settlement states it as a fact leaf under the program `BATCH_FACT = "hub/batch"` (the string left-aligned in
+its word) whose fact is the batch id: the hub takes the leaf's word from its own record for that batch, and the
+settlement gives the batch the verdict ACCEPTED before any step applies.
+
+### Verdicts
+
+A batch has at most one verdict: ACCEPTED (1) or REJECTED (2). The first recorded stands, and a contrary one reverts;
+a settlement stating the batch fact of a REJECTED batch reverts.
+
 ### Verdict chain
 
 Over the batches a step's range crosses, in order, `verdict` 1 for accepted and 2 for rejected:
 
     vacc_0 = 0,  vacc_(k+1) = H(vacc_k | batchId_k | verdict_k)
     inbox = H(acc | vacc)
+
+A step's range crosses at most `MAX_STEP_BATCHES = 32` batches. A step whose range holds a batch with no verdict
+yet is skipped (reason 6), as is one past the cap (reason 7); neither reverts. Until the machines move to the
+standard (step 6 of the build), a range that crosses no batch keeps the bare accumulator as its inbox word.
 
 ## Totality
 

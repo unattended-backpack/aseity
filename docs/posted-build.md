@@ -145,3 +145,18 @@ the message word, the marker, the batch fact and a verdict step equal to Rust's 
   node runs 692,564 cycles and proves in 0.6 s to 290,064 bytes, and the claim's U equals
   `posted::fingerprint` of the aggregate's bytes. Refused, each inside the binding: a sibling's lane changed, a row's
   lane changed, a length 8 bytes longer, a level's count one more.
+- **On L1** (`Hub.sol`): a settlement states a batch fact as a fact leaf under `BATCH_FACT = "hub/batch"` naming the
+  batch id; the hub reads the leaf's word from `batchFacts` (an unknown batch reverts) and records ACCEPTED before
+  any step. `verdicts` are exclusive (`Contrary`). `postMessages` records each marker's batch (`batchAt`); the
+  queue walk chains the verdicts of the batches a step crosses into `H(acc | vacc)`, skips a step over a batch
+  with no verdict (reason 6) or past `MAX_STEP_BATCHES = 32` (reason 7), and keeps `acc` alone as the machine's
+  inbox. Until step 6 a range that crosses no batch keeps the bare accumulator as its inbox word, so today's
+  machines settle unchanged. The stand-in for the L1 verdict record is `test/fakes/HubHarness.sol`, never deployed:
+  the hub itself records only ACCEPTED until step 7. Hub runtime 15,557 bytes.
+- `forge test --match-contract PostedVerdicts`, 7 of 7: accepted by a settlement and through a landed part, the step waiting for it;
+  rejected through the stand-in, folded as rejected, never accepted; the first verdict stands; a fact of no posted
+  batch refused; a reused aggregate is another batch with another fact; verdicts swapped in the chain do not
+  match; a step past the cap waits, and a step crossing 32 batches costs 189,406 gas. All 110 forge tests pass
+  (capacity left out: its fixtures are stale until step 9).
+- In Rust, a batch node stands in a settlement as `Tree::Fact`, its fact `(posted::BATCH_FACT, batch id)`.
+- `FAKE_PROOFS=1 make test-posted`: every check passes on the new hub.

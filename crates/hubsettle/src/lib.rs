@@ -357,7 +357,9 @@ impl Tree {
             Tree::Step(_) => Vec::new(),
             Tree::Fact(node) => match &node.claim {
                 Claim::Fact { program, fact } => vec![(*program, *fact)],
-                _ => panic!("a fact node claims a fact"),
+                // A batch node's fact: the hub reads its word from the batch it names (`Hub.BATCH_FACT`).
+                Claim::Batch { batch, .. } => vec![(hub::posted::BATCH_FACT, *batch)],
+                _ => panic!("a fact node claims a fact or a batch fact"),
             },
             Tree::List(children, _) => children.iter().flat_map(Tree::facts).collect(),
         }
@@ -854,6 +856,17 @@ pub fn settle_file(root: &RootProof) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A batch node stands in a settlement as a fact under the batch marker, its word the batch fact.
+    #[test]
+    fn a_batch_node_is_a_fact_leaf_under_the_batch_marker() {
+        let claim = Claim::Batch { batch: [1; 32], upload: [2; 32], header: [3; 32], word: [4; 32] };
+        let node = (1..64).find_map(|n| NodeProof::from_parts(claim.clone(), &vec![[0, 0]; n], [0, 0], Vec::new()));
+        let tree = Tree::Fact(node.expect("a point of some length"));
+        assert_eq!(tree.facts(), vec![(hub::posted::BATCH_FACT, [1; 32])]);
+        assert_eq!(tree.word(), hub::posted::batch_fact(&[1; 32], &[2; 32], &[3; 32], &[4; 32]));
+        assert_eq!(&hub::posted::BATCH_FACT[..9], b"hub/batch");
+    }
 
     /// The canonical shape is one list of the steps up to sixteen, and nests above it.
     #[test]

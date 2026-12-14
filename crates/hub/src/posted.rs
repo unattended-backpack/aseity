@@ -223,6 +223,19 @@ pub fn batch_fact(batch: &Word, u: &Word, header: &Word, word: &Word) -> Word {
     hash(&[batch, u, header, word, &tag(b"hub/bfct"), &[0u8; 16]])
 }
 
+/// The program a settlement's fact names to state a batch fact (`Hub.BATCH_FACT`, the string left-aligned): the
+/// fact is then the batch id, and its word the batch fact the hub recorded for it.
+pub const BATCH_FACT: Word = {
+    let mut word = [0u8; 32];
+    let tag = b"hub/batch";
+    let mut k = 0;
+    while k < tag.len() {
+        word[k] = tag[k];
+        k += 1;
+    }
+    word
+};
+
 /// A verdict: accepted or rejected.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Verdict {

@@ -160,6 +160,12 @@ error NotAccepted ();
 /// A run takes a routed fact after a message that was not queued.
 error LateFact ();
 
+/// A settlement states the fact of a batch nobody posted.
+error UnknownBatch ();
+
+/// A verdict contrary to the one a batch already has: the first one stands.
+error Contrary ();
+
 /**
   @custom:benediction DEVS BENEDICAT ET PROTEGAT CONTRACTVM MEVM
   @title Hub
@@ -536,6 +542,18 @@ contract Hub {
     @param entries The machine's running entries hash over the batch.
     @param block The block it was posted in.
   */
+  /**
+    Batch `batch` got its verdict: `ACCEPTED` by a settlement that stated its
+    batch fact, or `REJECTED`.
+
+    @param batch The batch's id.
+    @param verdict The verdict.
+  */
+  event Verdict (
+    bytes32 indexed batch,
+    uint8 verdict
+  );
+
   event Marker (
     uint256 indexed machine,
     uint256 index,
@@ -550,6 +568,24 @@ contract Hub {
     bundle of the proof tree takes.
   */
   uint256 public constant FANOUT = 16;
+
+  /**
+    The program a settlement's fact names to state a batch fact
+    (`docs/posted-standard.md`, "Batch fact"): the fact is then the batch id,
+    and its word the batch fact this contract recorded for it. No program's id,
+    a hash of its rows, is this.
+  */
+  bytes32 public constant BATCH_FACT = "hub/batch";
+
+  /// A batch's verdicts: its aggregate verified over its bytes, or refused.
+  uint8 public constant ACCEPTED = 1;
+  uint8 public constant REJECTED = 2;
+
+  /**
+    The most batches one step's range crosses: the walk over them stays well
+    under the gas cap.
+  */
+  uint256 public constant MAX_STEP_BATCHES = 32;
 
   /// A byte of a settlement's shape: the next step's word.
   uint8 public constant SHAPE_STEP = 0;
@@ -701,6 +737,18 @@ contract Hub {
   mapping (
     bytes32 _batch => bytes32 _fact
   ) public batchFacts;
+
+  /// Each batch's verdict, `ACCEPTED` or `REJECTED`, or zero while it has none.
+  mapping (
+    bytes32 _batch => uint8 _verdict
+  ) public verdicts;
+
+  /// The batch whose marker stands at each queue position, or zero.
+  mapping (
+    uint256 _machine => mapping (
+      uint256 _index => bytes32 _batch
+    )
+  ) public batchAt;
 
   /**
     Every set of facts a settlement stated: the Merkle root of their words
@@ -1172,6 +1220,49 @@ contract Hub {
   }
 
   /**
+    The word a tree's fact leaf stands for: a fact node's (`factWord`), or,
+    under `BATCH_FACT`, the batch fact recorded for the batch it names.
+
+    @param _fact The fact; reverts with `UnknownBatch` on a batch nobody posted.
+
+    @return _ The leaf's word.
+  */
+  function _leafWord (
+    Fact memory _fact
+  ) private view returns (bytes32) {
+    if (_fact.program != BATCH_FACT) {
+      return factWord(_fact.program, _fact.fact);
+    }
+    bytes32 _word = batchFacts[_fact.fact];
+    if (_word == 0) {
+      revert UnknownBatch();
+    }
+    return _word;
+  }
+
+  /**
+    Give batch `batch` the verdict `verdict`, unless it has it already. The
+    first verdict stands: a contrary one reverts with `Contrary`.
+
+    @param _batch The batch's id.
+    @param _verdict `ACCEPTED` or `REJECTED`.
+  */
+  function _judge (
+    bytes32 _batch,
+    uint8 _verdict
+  ) internal {
+    uint8 _had = verdicts[_batch];
+    if (_had == _verdict) {
+      return;
+    }
+    if (_had != 0) {
+      revert Contrary();
+    }
+    verdicts[_batch] = _verdict;
+    emit Verdict(_batch, _verdict);
+  }
+
+  /**
     The word of `step`, from this contract's own values: the kind and domain of
     the machine it names, and the span it states.
 
@@ -1283,7 +1374,7 @@ contract Hub {
         if (_fact == _facts.length) {
           revert BadShape();
         }
-        _stack[_top++] = factWord(_facts[_fact].program, _facts[_fact].fact);
+        _stack[_top++] = _leafWord(_facts[_fact]);
         ++_fact;
       } else {
         uint256 n = uint256(_b) - SHAPE_LIST + 1;
@@ -1394,13 +1485,13 @@ contract Hub {
     @param _step The step.
     @param _needs The words of the facts its run needs, in order (`needs`).
 
-    @return _ 0, or the `reason` of `Skipped`.
+    @return _reason 0, or the `reason` of `Skipped`.
   */
   function hindrance (
     Step calldata _step,
     bytes32[] calldata _needs
-  ) external view returns (uint256) {
-    return _hindrance(_step, _needs);
+  ) external view returns (uint256 _reason) {
+    (_reason, ) = _hindrance(_step, _needs);
   }
 
   /**
@@ -1409,15 +1500,18 @@ contract Hub {
     @param _step The step.
     @param _needs The words of the facts its run needs.
 
-    @return _ 0, or the `reason` of `Skipped`.
+    @return _reason 0, or the `reason` of `Skipped`.
+    @return _inbox The queue's accumulator once the step applies: what the
+      machine's next run starts from.
   */
   function _hindrance (
     Step memory _step,
     bytes32[] memory _needs
-  ) private view returns (uint256) {
+  ) private view returns (uint256 _reason, bytes32 _inbox) {
     Machine storage m = machines[_step.machine];
+    _inbox = _step.consumed;
     if (m.configuration != _step.before) {
-      return 1;
+      return (1, _inbox);
     }
     bool _empty =
       _step.consumed == m.inbox && _step.queue == m.taken && !_step.batched;
@@ -1432,20 +1526,22 @@ contract Hub {
           bytes32 _chain = 0;
           for (uint256 i = 0; i < _needs.length; ++i) {
             if (!_stated(_needs[i])) {
-              return 5;
+              return (5, _inbox);
             }
             _chain = Codec.hash(_chain, _needs[i]);
           }
           if (_chain != _want) {
-            return 5;
+            return (5, _inbox);
           }
         }
       } else if (_step.batched) {
-        return 2;
+        return (2, _inbox);
       } else {
-        uint256 _walk = _queueRun(_step.machine, m, _step.consumed, _step.queue);
+        uint256 _walk;
+        (_walk, _inbox) =
+          _queueRun(_step.machine, m, _step.consumed, _step.queue);
         if (_walk != 0) {
-          return _walk;
+          return (_walk, _inbox);
         }
       }
     }
@@ -1454,50 +1550,71 @@ contract Hub {
       uint256(queue[_step.machine][_step.queue].time) + DEADLINE <
         block.timestamp
     ) {
-      return 3;
+      return (3, _inbox);
     }
     if (_step.batched && _step.queue < routed[_step.machine]) {
-      return 4;
+      return (4, _inbox);
     }
-    return 0;
+    return (0, _inbox);
   }
 
   /**
     Whether the queue's own run takes `machine` from where it stands to the
-    accumulator `consumed` at queue position `position`: the queued messages
-    between, chained in their order. Such a run needs no staging, but a posted
+    inbox word `consumed` at queue position `position`: the queued messages
+    between, chained in their order into the accumulator `acc`, and the
+    verdicts of the batches whose markers stand among them chained into `vacc`
+    (`docs/posted-standard.md`, "Verdict chain"). The inbox word is
+    `H(acc | vacc)`, or `acc` alone while the range crosses no batch (until the
+    machines move to the standard). Such a run needs no staging, but a posted
     entry in it needs its fact stated (`pending`).
 
     @param _machine The machine's index.
     @param m The machine.
-    @param _consumed The accumulator the run must reach.
+    @param _consumed The inbox word the run must reach.
     @param _position The queue position it must reach.
 
-    @return _ 0 if it does, 2 if it does not, 5 if it does but a posted
-      entry's fact is not stated.
+    @return _reason 0 if it does, 2 if it does not, 5 if it does but a posted
+      entry's fact is not stated, 6 if a batch it crosses has no verdict yet, 7
+      if it crosses more than `MAX_STEP_BATCHES` batches.
+    @return _acc The accumulator at `position`.
   */
   function _queueRun (
     uint256 _machine,
     Machine storage m,
     bytes32 _consumed,
     uint256 _position
-  ) private view returns (uint256) {
+  ) private view returns (uint256 _reason, bytes32 _acc) {
     if (_position < m.taken || _position > m.messages) {
-      return 2;
+      return (2, _consumed);
     }
-    bytes32 _at = m.inbox;
+    _acc = m.inbox;
+    bytes32 _vacc;
+    uint256 _crossed;
     bool _unstated;
     for (uint256 q = m.taken; q < _position; ++q) {
-      _at = Codec.hash(_at, queue[_machine][q].commitment);
+      _acc = Codec.hash(_acc, queue[_machine][q].commitment);
+      bytes32 _batch = batchAt[_machine][q];
+      if (_batch != 0) {
+        uint8 _verdict = verdicts[_batch];
+        if (_verdict == 0) {
+          return (6, _acc);
+        }
+        if (++_crossed > MAX_STEP_BATCHES) {
+          return (7, _acc);
+        }
+        _vacc = keccak256(abi.encodePacked(_vacc, _batch, uint256(_verdict)));
+      }
       bytes32 _pending = pending[_machine][q];
       if (_pending != 0 && !_stated(_pending)) {
         _unstated = true;
       }
     }
-    if (_at != _consumed) {
-      return 2;
+    bytes32 _inbox =
+      _crossed == 0 ? _acc : keccak256(abi.encodePacked(_acc, _vacc));
+    if (_inbox != _consumed) {
+      return (2, _acc);
     }
-    return _unstated ? 5 : 0;
+    return (_unstated ? 5 : 0, _acc);
   }
 
   /**
@@ -1836,6 +1953,7 @@ contract Hub {
       );
       uint256 _index = machines[_machine].messages++;
       queue[_machine][_index] = Queued({ commitment: _marker, time: 0 });
+      batchAt[_machine][_index] = _batch;
       emit Marker(_machine, _index, _marker, _batch, _es[k], block.number);
     }
     emit Messages(
@@ -1899,7 +2017,10 @@ contract Hub {
     if (_facts.length > 0) {
       bytes32[] memory _words = new bytes32[](_facts.length);
       for (uint256 i = 0; i < _facts.length; ++i) {
-        bytes32 _word = factWord(_facts[i].program, _facts[i].fact);
+        bytes32 _word = _leafWord(_facts[i]);
+        if (_facts[i].program == BATCH_FACT) {
+          _judge(_facts[i].fact, ACCEPTED);
+        }
         _words[i] = _word;
         assembly {
           tstore(_word, 1)
@@ -1921,7 +2042,7 @@ contract Hub {
     bool _any = _facts.length > 0;
     for (uint256 i = 0; i < _steps.length; ++i) {
       Step memory _step = _steps[i];
-      uint256 _reason = _hindrance(
+      (uint256 _reason, bytes32 _inbox) = _hindrance(
         _step, _needs.length == 0 ? new bytes32[](0) : _needs[i]
       );
       if (_reason != 0) {
@@ -1930,7 +2051,7 @@ contract Hub {
       }
       Machine storage m = machines[_step.machine];
       m.configuration = _step.afterwards;
-      m.inbox = _step.consumed;
+      m.inbox = _inbox;
       m.taken = _step.queue;
       _any = true;
       emit Settled(
