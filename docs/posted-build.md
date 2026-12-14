@@ -545,6 +545,14 @@ counts epochs of `2^k` seconds.
 32. **`test-gossip` is dark since 6c.** `gossip_check.cjs` gossips witnessed coins transfers, which 6c retired;
     its phases are rewritten around Brainfuck messages and posted entries in step 9 (scripts). 6e's change to the
     gossip code is the removal of the fact flag.
+33. **The corpus's guest leg runs the guest on 68 of 332 cases.** The batch node's witness builder walks the proof
+    natively (`replay_unchecked`, which checks no content but does enforce the announced sizes and the streams'
+    lengths) before the guest runs. A changed scalar moves the Fiat-Shamir challenges and with them the number of
+    Merkle siblings, so most content mutations end the walk short or long, and the builder makes no witness: no
+    batch node exists, and the batch is never accepted. Only the back-half Merkle mutations (68) reach the guest,
+    and it refuses each. For lengths and bytes, the guest's own refusal rests on step 5's forged-hint binding tests
+    (other bytes, lengths and counts). A builder lenient enough to hand the guest every case would change the
+    vendored verifier's walk, a leanVM deviation, and is left for Tim's review.
 
 ### Step 6d, part 1: Brainfuck on posted batches (done)
 
@@ -635,3 +643,23 @@ REJECTED by session 2's comparison. A batch must never sit at reason 6 for good.
   0.35M of state calldata, under 0.9M of block and window authentication, up to 42 KB of window) comes to about
   13M, against 16,777,216. The margin is about 3.7M; the shape header (rate pinned to 4, PUSH depth at most 26)
   widens it to about 4.5M.
+
+### Step 7.3: the corpus's native and guest legs (done)
+
+- `crates/hub/tests/corpus.rs` (ignored; `--ignored` runs it, about 5 s): 332 cases over the aggregates of 1 and 17
+  messages, each a named mutation (flip, delete, insert, truncate, append, header cell, announced scalar) so the
+  Solidity leg makes the same bytes; written with both legs' outcomes to `artifacts/posted/corpus.json`.
+- Cases: deletions and insertions of 1, 16 and 32 bytes at the cursors' meeting point (38,160 and 38,928, the same
+  as the Solidity walk finds), a scalar before it and a hash past it; the front's first bytes and the back's last;
+  appends; truncations to half, to the meeting point and one short, to 4,096, 128, 127, 64, 16, 1 and 0 bytes; the
+  header's first, middle and last cells; each of the eight announced scalars at 0, 1, 31, 32, 2^30, 2^31, 2^63,
+  2^64 - 1, 2^64 and 2^128 - 1; 96 flips and masks spread over the proof.
+- **Agreement: every case is rejected natively and refused by the guest side; the honest aggregates are accepted by
+  both** (the honest batch node proves in 0.4 s). Native never panics.
+- Native verdicts reached: MerkleRootMismatch 98, GrindingNonce 61, AnnouncedTableSizes 51, AnnouncedHighLimb 34,
+  ProofExhausted 24, PcsInverseRate 16, CommittedSize 12, KeccakLayer 8, GkrLayer 6, KeccakProduct 6,
+  ProofNotConsumed 6, WhirTerminal 6, KeccakOpening 2, TableSumcheckTerminal 2. Not reached: BusCountZero,
+  BytecodeShare, WhirFinalQuery, BytecodeValue, ProgramRoot, ProgramClaim (the last three belong to session 2's
+  opening), and fabricated well-formed fronts at the caps.
+- The guest leg: 68 cases run the guest's own checks (it refuses each with a failed assertion); 264 stop in the
+  witness builder's walk (item 33).

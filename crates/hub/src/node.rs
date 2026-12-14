@@ -31,6 +31,12 @@ pub fn last_refusal() -> Option<String> {
     LAST_REFUSAL.with(|last| last.borrow().clone())
 }
 
+/// [`last_refusal`], cleared: a test that asks after each node reads only that node's refusal.
+#[doc(hidden)]
+pub fn take_refusal() -> Option<String> {
+    LAST_REFUSAL.with(|last| last.borrow_mut().take())
+}
+
 // Two proofs at once would share the pool and hold both proofs' memory.
 pub(super) static PROVING: Mutex<()> = Mutex::new(());
 

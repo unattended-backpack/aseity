@@ -50,7 +50,7 @@ pub use error::AggregateError as HubError;
 pub use guest::{JOIN_LOG, unified_guest, upstream_constants, upstream_function, upstream_replacements};
 pub use hints::Hints;
 pub use node::{
-    Witness, last_refusal, prove_bundle, prove_bundle_forged, prove_chain, prove_chain_forged, prove_fact,
+    Witness, last_refusal, take_refusal, prove_bundle, prove_bundle_forged, prove_chain, prove_chain_forged, prove_fact,
     prove_fact_as, prove_lift, prove_claim_lift, prove_claim_lift_as, prove_lift_as, prove_message, prove_batch,
     prove_batch_forged, batch_claim,
 };

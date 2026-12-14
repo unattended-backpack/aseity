@@ -1,0 +1,3630 @@
+{
+  "cases": [
+    {
+      "aggregate": 1,
+      "case": "delete 1 byte at the meeting point",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 38160,
+        "len": 1,
+        "op": "delete"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "delete 16 bytes at the meeting point",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 38160,
+        "len": 16,
+        "op": "delete"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "delete 32 bytes at the meeting point",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 38160,
+        "len": 32,
+        "op": "delete"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "insert 1 byte at the meeting point",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "at": 38160,
+        "bytes": "0x00",
+        "op": "insert"
+      },
+      "native": "ProofNotConsumed"
+    },
+    {
+      "aggregate": 1,
+      "case": "insert 16 bytes at the meeting point",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "at": 38160,
+        "bytes": "0x00000000000000000000000000000000",
+        "op": "insert"
+      },
+      "native": "ProofNotConsumed"
+    },
+    {
+      "aggregate": 1,
+      "case": "insert 32 bytes at the meeting point",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "at": 38160,
+        "bytes": "0xabababababababababababababababababababababababababababababababab",
+        "op": "insert"
+      },
+      "native": "ProofNotConsumed"
+    },
+    {
+      "aggregate": 1,
+      "case": "delete 1 byte at a scalar before the meeting point",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 38144,
+        "len": 1,
+        "op": "delete"
+      },
+      "native": "ProofExhausted"
+    },
+    {
+      "aggregate": 1,
+      "case": "delete 16 bytes at a scalar before the meeting point",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 38144,
+        "len": 16,
+        "op": "delete"
+      },
+      "native": "ProofExhausted"
+    },
+    {
+      "aggregate": 1,
+      "case": "delete 32 bytes at a scalar before the meeting point",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 38144,
+        "len": 32,
+        "op": "delete"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "insert 1 byte at a scalar before the meeting point",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "at": 38144,
+        "bytes": "0x00",
+        "op": "insert"
+      },
+      "native": "WhirTerminal"
+    },
+    {
+      "aggregate": 1,
+      "case": "insert 16 bytes at a scalar before the meeting point",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "at": 38144,
+        "bytes": "0x00000000000000000000000000000000",
+        "op": "insert"
+      },
+      "native": "WhirTerminal"
+    },
+    {
+      "aggregate": 1,
+      "case": "insert 32 bytes at a scalar before the meeting point",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "at": 38144,
+        "bytes": "0xabababababababababababababababababababababababababababababababab",
+        "op": "insert"
+      },
+      "native": "WhirTerminal"
+    },
+    {
+      "aggregate": 1,
+      "case": "delete 1 byte at a hash past it",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 38192,
+        "len": 1,
+        "op": "delete"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "delete 16 bytes at a hash past it",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 38192,
+        "len": 16,
+        "op": "delete"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "delete 32 bytes at a hash past it",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 38192,
+        "len": 32,
+        "op": "delete"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "insert 1 byte at a hash past it",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "at": 38192,
+        "bytes": "0x00",
+        "op": "insert"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "insert 16 bytes at a hash past it",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "at": 38192,
+        "bytes": "0x00000000000000000000000000000000",
+        "op": "insert"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "insert 32 bytes at a hash past it",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "at": 38192,
+        "bytes": "0xabababababababababababababababababababababababababababababababab",
+        "op": "insert"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "delete the first 16 bytes",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedHighLimb",
+      "mutation": {
+        "at": 0,
+        "len": 16,
+        "op": "delete"
+      },
+      "native": "AnnouncedHighLimb"
+    },
+    {
+      "aggregate": 1,
+      "case": "insert 16 bytes at the start",
+      "guest": "no witness (InvalidChild): the walk failed with PcsInverseRate",
+      "mutation": {
+        "at": 0,
+        "bytes": "0x00000000000000000000000000000000",
+        "op": "insert"
+      },
+      "native": "PcsInverseRate"
+    },
+    {
+      "aggregate": 1,
+      "case": "delete the last byte",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 139415,
+        "len": 1,
+        "op": "delete"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "delete the last 32 bytes",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 139384,
+        "len": 32,
+        "op": "delete"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "append 1 byte",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "bytes": "0x00",
+        "op": "append"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "append 16 bytes",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "bytes": "0x00000000000000000000000000000000",
+        "op": "append"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "append 32 bytes",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "bytes": "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+        "op": "append"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "truncate to 69708 bytes",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "len": 69708,
+        "op": "truncate"
+      },
+      "native": "ProofExhausted"
+    },
+    {
+      "aggregate": 1,
+      "case": "truncate to 38160 bytes",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "len": 38160,
+        "op": "truncate"
+      },
+      "native": "ProofExhausted"
+    },
+    {
+      "aggregate": 1,
+      "case": "truncate to 38159 bytes",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "len": 38159,
+        "op": "truncate"
+      },
+      "native": "ProofExhausted"
+    },
+    {
+      "aggregate": 1,
+      "case": "truncate to 4096 bytes",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "len": 4096,
+        "op": "truncate"
+      },
+      "native": "ProofExhausted"
+    },
+    {
+      "aggregate": 1,
+      "case": "truncate to 128 bytes",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "len": 128,
+        "op": "truncate"
+      },
+      "native": "ProofExhausted"
+    },
+    {
+      "aggregate": 1,
+      "case": "truncate to 127 bytes",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "len": 127,
+        "op": "truncate"
+      },
+      "native": "ProofExhausted"
+    },
+    {
+      "aggregate": 1,
+      "case": "truncate to 64 bytes",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "len": 64,
+        "op": "truncate"
+      },
+      "native": "ProofExhausted"
+    },
+    {
+      "aggregate": 1,
+      "case": "truncate to 16 bytes",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "len": 16,
+        "op": "truncate"
+      },
+      "native": "ProofExhausted"
+    },
+    {
+      "aggregate": 1,
+      "case": "truncate to 1 bytes",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "len": 1,
+        "op": "truncate"
+      },
+      "native": "ProofExhausted"
+    },
+    {
+      "aggregate": 1,
+      "case": "truncate to 0 bytes",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "len": 0,
+        "op": "truncate"
+      },
+      "native": "ProofExhausted"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip header cell 0",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "cell": 0,
+        "mask": 1,
+        "op": "header"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip header cell 12",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "cell": 12,
+        "mask": 1,
+        "op": "header"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip header cell 23",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "cell": 23,
+        "mask": 1,
+        "op": "header"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 0 as scalar 0",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 0,
+        "value": "0"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 1 as scalar 0",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 0,
+        "value": "1"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 31 as scalar 0",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 0,
+        "value": "31"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 32 as scalar 0",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 0,
+        "value": "32"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 1073741824 as scalar 0",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 0,
+        "value": "1073741824"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 2147483648 as scalar 0",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 0,
+        "value": "2147483648"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 9223372036854775808 as scalar 0",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 0,
+        "value": "9223372036854775808"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 18446744073709551615 as scalar 0",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 0,
+        "value": "18446744073709551615"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 18446744073709551616 as scalar 0",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedHighLimb",
+      "mutation": {
+        "op": "announce",
+        "scalar": 0,
+        "value": "18446744073709551616"
+      },
+      "native": "AnnouncedHighLimb"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 340282366920938463463374607431768211455 as scalar 0",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedHighLimb",
+      "mutation": {
+        "op": "announce",
+        "scalar": 0,
+        "value": "340282366920938463463374607431768211455"
+      },
+      "native": "AnnouncedHighLimb"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 0 as scalar 1",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 1,
+        "value": "0"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 1 as scalar 1",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 1,
+        "value": "1"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 31 as scalar 1",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 1,
+        "value": "31"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 32 as scalar 1",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 1,
+        "value": "32"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 1073741824 as scalar 1",
+      "guest": "no witness (InvalidChild): the walk failed with CommittedSize",
+      "mutation": {
+        "op": "announce",
+        "scalar": 1,
+        "value": "1073741824"
+      },
+      "native": "CommittedSize"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 2147483648 as scalar 1",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 1,
+        "value": "2147483648"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 9223372036854775808 as scalar 1",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 1,
+        "value": "9223372036854775808"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 18446744073709551615 as scalar 1",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 1,
+        "value": "18446744073709551615"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 18446744073709551616 as scalar 1",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedHighLimb",
+      "mutation": {
+        "op": "announce",
+        "scalar": 1,
+        "value": "18446744073709551616"
+      },
+      "native": "AnnouncedHighLimb"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 340282366920938463463374607431768211455 as scalar 1",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedHighLimb",
+      "mutation": {
+        "op": "announce",
+        "scalar": 1,
+        "value": "340282366920938463463374607431768211455"
+      },
+      "native": "AnnouncedHighLimb"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 0 as scalar 2",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 2,
+        "value": "0"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 1 as scalar 2",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 2,
+        "value": "1"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 31 as scalar 2",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 2,
+        "value": "31"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 32 as scalar 2",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 2,
+        "value": "32"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 1073741824 as scalar 2",
+      "guest": "no witness (InvalidChild): the walk failed with CommittedSize",
+      "mutation": {
+        "op": "announce",
+        "scalar": 2,
+        "value": "1073741824"
+      },
+      "native": "CommittedSize"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 2147483648 as scalar 2",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 2,
+        "value": "2147483648"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 9223372036854775808 as scalar 2",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 2,
+        "value": "9223372036854775808"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 18446744073709551615 as scalar 2",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 2,
+        "value": "18446744073709551615"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 18446744073709551616 as scalar 2",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedHighLimb",
+      "mutation": {
+        "op": "announce",
+        "scalar": 2,
+        "value": "18446744073709551616"
+      },
+      "native": "AnnouncedHighLimb"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 340282366920938463463374607431768211455 as scalar 2",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedHighLimb",
+      "mutation": {
+        "op": "announce",
+        "scalar": 2,
+        "value": "340282366920938463463374607431768211455"
+      },
+      "native": "AnnouncedHighLimb"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 0 as scalar 3",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 3,
+        "value": "0"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 1 as scalar 3",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 3,
+        "value": "1"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 31 as scalar 3",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 3,
+        "value": "31"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 32 as scalar 3",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 3,
+        "value": "32"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 1073741824 as scalar 3",
+      "guest": "no witness (InvalidChild): the walk failed with CommittedSize",
+      "mutation": {
+        "op": "announce",
+        "scalar": 3,
+        "value": "1073741824"
+      },
+      "native": "CommittedSize"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 2147483648 as scalar 3",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 3,
+        "value": "2147483648"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 9223372036854775808 as scalar 3",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 3,
+        "value": "9223372036854775808"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 18446744073709551615 as scalar 3",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 3,
+        "value": "18446744073709551615"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 18446744073709551616 as scalar 3",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedHighLimb",
+      "mutation": {
+        "op": "announce",
+        "scalar": 3,
+        "value": "18446744073709551616"
+      },
+      "native": "AnnouncedHighLimb"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 340282366920938463463374607431768211455 as scalar 3",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedHighLimb",
+      "mutation": {
+        "op": "announce",
+        "scalar": 3,
+        "value": "340282366920938463463374607431768211455"
+      },
+      "native": "AnnouncedHighLimb"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 0 as scalar 4",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 4,
+        "value": "0"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 1 as scalar 4",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 4,
+        "value": "1"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 31 as scalar 4",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 4,
+        "value": "31"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 32 as scalar 4",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 4,
+        "value": "32"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 1073741824 as scalar 4",
+      "guest": "no witness (InvalidChild): the walk failed with CommittedSize",
+      "mutation": {
+        "op": "announce",
+        "scalar": 4,
+        "value": "1073741824"
+      },
+      "native": "CommittedSize"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 2147483648 as scalar 4",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 4,
+        "value": "2147483648"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 9223372036854775808 as scalar 4",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 4,
+        "value": "9223372036854775808"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 18446744073709551615 as scalar 4",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 4,
+        "value": "18446744073709551615"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 18446744073709551616 as scalar 4",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedHighLimb",
+      "mutation": {
+        "op": "announce",
+        "scalar": 4,
+        "value": "18446744073709551616"
+      },
+      "native": "AnnouncedHighLimb"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 340282366920938463463374607431768211455 as scalar 4",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedHighLimb",
+      "mutation": {
+        "op": "announce",
+        "scalar": 4,
+        "value": "340282366920938463463374607431768211455"
+      },
+      "native": "AnnouncedHighLimb"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 0 as scalar 5",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 5,
+        "value": "0"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 1 as scalar 5",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 5,
+        "value": "1"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 31 as scalar 5",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 5,
+        "value": "31"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 32 as scalar 5",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 5,
+        "value": "32"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 1073741824 as scalar 5",
+      "guest": "no witness (InvalidChild): the walk failed with CommittedSize",
+      "mutation": {
+        "op": "announce",
+        "scalar": 5,
+        "value": "1073741824"
+      },
+      "native": "CommittedSize"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 2147483648 as scalar 5",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 5,
+        "value": "2147483648"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 9223372036854775808 as scalar 5",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 5,
+        "value": "9223372036854775808"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 18446744073709551615 as scalar 5",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 5,
+        "value": "18446744073709551615"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 18446744073709551616 as scalar 5",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedHighLimb",
+      "mutation": {
+        "op": "announce",
+        "scalar": 5,
+        "value": "18446744073709551616"
+      },
+      "native": "AnnouncedHighLimb"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 340282366920938463463374607431768211455 as scalar 5",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedHighLimb",
+      "mutation": {
+        "op": "announce",
+        "scalar": 5,
+        "value": "340282366920938463463374607431768211455"
+      },
+      "native": "AnnouncedHighLimb"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 0 as scalar 6",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 6,
+        "value": "0"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 1 as scalar 6",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 6,
+        "value": "1"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 31 as scalar 6",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 6,
+        "value": "31"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 32 as scalar 6",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 6,
+        "value": "32"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 1073741824 as scalar 6",
+      "guest": "no witness (InvalidChild): the walk failed with CommittedSize",
+      "mutation": {
+        "op": "announce",
+        "scalar": 6,
+        "value": "1073741824"
+      },
+      "native": "CommittedSize"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 2147483648 as scalar 6",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 6,
+        "value": "2147483648"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 9223372036854775808 as scalar 6",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 6,
+        "value": "9223372036854775808"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 18446744073709551615 as scalar 6",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 6,
+        "value": "18446744073709551615"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 18446744073709551616 as scalar 6",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedHighLimb",
+      "mutation": {
+        "op": "announce",
+        "scalar": 6,
+        "value": "18446744073709551616"
+      },
+      "native": "AnnouncedHighLimb"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 340282366920938463463374607431768211455 as scalar 6",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedHighLimb",
+      "mutation": {
+        "op": "announce",
+        "scalar": 6,
+        "value": "340282366920938463463374607431768211455"
+      },
+      "native": "AnnouncedHighLimb"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 0 as scalar 7",
+      "guest": "no witness (InvalidChild): the walk failed with PcsInverseRate",
+      "mutation": {
+        "op": "announce",
+        "scalar": 7,
+        "value": "0"
+      },
+      "native": "PcsInverseRate"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 1 as scalar 7",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "op": "announce",
+        "scalar": 7,
+        "value": "1"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 31 as scalar 7",
+      "guest": "no witness (InvalidChild): the walk failed with PcsInverseRate",
+      "mutation": {
+        "op": "announce",
+        "scalar": 7,
+        "value": "31"
+      },
+      "native": "PcsInverseRate"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 32 as scalar 7",
+      "guest": "no witness (InvalidChild): the walk failed with PcsInverseRate",
+      "mutation": {
+        "op": "announce",
+        "scalar": 7,
+        "value": "32"
+      },
+      "native": "PcsInverseRate"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 1073741824 as scalar 7",
+      "guest": "no witness (InvalidChild): the walk failed with PcsInverseRate",
+      "mutation": {
+        "op": "announce",
+        "scalar": 7,
+        "value": "1073741824"
+      },
+      "native": "PcsInverseRate"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 2147483648 as scalar 7",
+      "guest": "no witness (InvalidChild): the walk failed with PcsInverseRate",
+      "mutation": {
+        "op": "announce",
+        "scalar": 7,
+        "value": "2147483648"
+      },
+      "native": "PcsInverseRate"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 9223372036854775808 as scalar 7",
+      "guest": "no witness (InvalidChild): the walk failed with PcsInverseRate",
+      "mutation": {
+        "op": "announce",
+        "scalar": 7,
+        "value": "9223372036854775808"
+      },
+      "native": "PcsInverseRate"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 18446744073709551615 as scalar 7",
+      "guest": "no witness (InvalidChild): the walk failed with PcsInverseRate",
+      "mutation": {
+        "op": "announce",
+        "scalar": 7,
+        "value": "18446744073709551615"
+      },
+      "native": "PcsInverseRate"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 18446744073709551616 as scalar 7",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedHighLimb",
+      "mutation": {
+        "op": "announce",
+        "scalar": 7,
+        "value": "18446744073709551616"
+      },
+      "native": "AnnouncedHighLimb"
+    },
+    {
+      "aggregate": 1,
+      "case": "announce 340282366920938463463374607431768211455 as scalar 7",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedHighLimb",
+      "mutation": {
+        "op": "announce",
+        "scalar": 7,
+        "value": "340282366920938463463374607431768211455"
+      },
+      "native": "AnnouncedHighLimb"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 0",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "at": 0,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 0",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "at": 0,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 2911",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 2911,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "GkrLayer(12)"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 2911",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 2911,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "GkrLayer(12)"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 5823",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 5823,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "GkrLayer(6)"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 5823",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 5823,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "GkrLayer(6)"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 8734",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 8734,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "GkrLayer(2)"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 8734",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 8734,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "GkrLayer(2)"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 11646",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 11646,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "TableSumcheckTerminal"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 11646",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 11646,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "TableSumcheckTerminal"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 14557",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 14557,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "KeccakLayer"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 14557",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 14557,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "KeccakLayer"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 17469",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "at": 17469,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "KeccakProduct"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 17469",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 17469,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "KeccakProduct"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 20380",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 20380,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "KeccakProduct"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 20380",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 20380,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "KeccakProduct"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 23292",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 23292,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "KeccakLayer"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 23292",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 23292,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "KeccakLayer"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 26203",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 26203,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "KeccakLayer"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 26203",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "at": 26203,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "KeccakLayer"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 29115",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 29115,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "KeccakProduct"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 29115",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 29115,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "KeccakProduct"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 32026",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 32026,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "KeccakLayer"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 32026",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 32026,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "KeccakLayer"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 34938",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 34938,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "KeccakOpening"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 34938",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 34938,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "KeccakOpening"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 37849",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 37849,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 37849",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 37849,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 40761",
+      "guest": "the guest refused: write-once conflict at cell 95604: had 74ed039f7e653bb0:6800b4083299d642, new 490374112ea113b6:ad76a52c73afd45b at pc 129963 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 40761,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 40761",
+      "guest": "the guest refused: write-once conflict at cell 95604: had 6e5b687fbd786e3c:a7421160b38e9ed5, new 490374112ea113b6:ad76a52c73afd45b at pc 129963 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 40761,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 43672",
+      "guest": "the guest refused: write-once conflict at cell 95604: had 8239369f37d6663f:99e27559acee1328, new 490374112ea113b6:ad76a52c73afd45b at pc 129963 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 43672,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 43672",
+      "guest": "the guest refused: write-once conflict at cell 95604: had 9e19133395f6e03d:a119525c37218f46, new 490374112ea113b6:ad76a52c73afd45b at pc 129963 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 43672,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 46584",
+      "guest": "the guest refused: write-once conflict at cell 151941: had 2320db2d43f6da90:bd3bcb59bda95bf6, new 43d70ff964bcade2:ff0bfaa4163dc35b at pc 357774 (in __loop0_final_folds__L5_L36_L6 (line 1941))",
+      "mutation": {
+        "at": 46584,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 46584",
+      "guest": "the guest refused: write-once conflict at cell 151941: had 2320db2d43f6da90:bd3bcb59bda95bf6, new 51c1db7c671ddade:933b70945752b53f at pc 357774 (in __loop0_final_folds__L5_L36_L6 (line 1941))",
+      "mutation": {
+        "at": 46584,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 49495",
+      "guest": "the guest refused: write-once conflict at cell 151536: had b4bee5baa2486ca9:206cf7a6d4022f98, new 7366b6366fc65fef:e0d3ea78812ff8eb at pc 357774 (in __loop0_final_folds__L5_L36_L6 (line 1941))",
+      "mutation": {
+        "at": 49495,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 49495",
+      "guest": "the guest refused: write-once conflict at cell 151536: had b4bee5baa2486ca9:206cf7a6d4022f98, new 41c7af7a6323469d:af2b6dffc544a89 at pc 357774 (in __loop0_final_folds__L5_L36_L6 (line 1941))",
+      "mutation": {
+        "at": 49495,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 52407",
+      "guest": "the guest refused: write-once conflict at cell 94903: had 3cd3246441a795cf:c8655aa1e9215f67, new d73aca146b5b13b2:d9bbd82d6547fb4b at pc 129392 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 52407,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 52407",
+      "guest": "the guest refused: write-once conflict at cell 94903: had 4fd1591f47dabcc9:b0970d9529f1bff, new d73aca146b5b13b2:d9bbd82d6547fb4b at pc 129392 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 52407,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 55318",
+      "guest": "the guest refused: write-once conflict at cell 94903: had 649aad70a2eba6cf:eb103ea1007ce7d9, new d73aca146b5b13b2:d9bbd82d6547fb4b at pc 129392 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 55318,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 55318",
+      "guest": "the guest refused: write-once conflict at cell 94903: had 81a6da91676f1877:3e9d6b3754a2f3c9, new d73aca146b5b13b2:d9bbd82d6547fb4b at pc 129392 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 55318,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 58230",
+      "guest": "the guest refused: write-once conflict at cell 94903: had 67eda0f49bcaded7:3a4bdc76b17e9f54, new d73aca146b5b13b2:d9bbd82d6547fb4b at pc 129392 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 58230,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 58230",
+      "guest": "the guest refused: write-once conflict at cell 94903: had 241ff2750a5510ca:9f31b4f134613d11, new d73aca146b5b13b2:d9bbd82d6547fb4b at pc 129392 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 58230,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 61141",
+      "guest": "the guest refused: write-once conflict at cell 94903: had bf906f2cb3944791:1de4df89f1dc70d9, new d73aca146b5b13b2:d9bbd82d6547fb4b at pc 129392 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 61141,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 61141",
+      "guest": "the guest refused: write-once conflict at cell 94903: had 6abe779bd38cfddf:c018e8b65dbd3e22, new d73aca146b5b13b2:d9bbd82d6547fb4b at pc 129392 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 61141,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 64053",
+      "guest": "the guest refused: write-once conflict at cell 94903: had bea7af4ec95840d3:c10c4e458adf7d7d, new d73aca146b5b13b2:d9bbd82d6547fb4b at pc 129392 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 64053,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 64053",
+      "guest": "the guest refused: write-once conflict at cell 94903: had 210e492302162f56:a4f545978c520d63, new d73aca146b5b13b2:d9bbd82d6547fb4b at pc 129392 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 64053,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 66964",
+      "guest": "the guest refused: write-once conflict at cell 94170: had ff15f39523160fe9:45ac26c19bb614e, new 8b8b08058171b331:5b523f1387c21be2 at pc 128853 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 66964,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 66964",
+      "guest": "the guest refused: write-once conflict at cell 94170: had 1839183cdeba6035:fab0e4c4dcc1d40, new 8b8b08058171b331:5b523f1387c21be2 at pc 128853 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 66964,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 69876",
+      "guest": "the guest refused: write-once conflict at cell 94170: had fe50fc12e81e6f75:6a37e7a4ae7281b6, new 8b8b08058171b331:5b523f1387c21be2 at pc 128853 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 69876,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 69876",
+      "guest": "the guest refused: write-once conflict at cell 94170: had 23d20499495726d2:7884817662e6c82f, new 8b8b08058171b331:5b523f1387c21be2 at pc 128853 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 69876,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 72787",
+      "guest": "the guest refused: write-once conflict at cell 94170: had d72053c2f617a037:47f09976bc43f36d, new 8b8b08058171b331:5b523f1387c21be2 at pc 128853 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 72787,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 72787",
+      "guest": "the guest refused: write-once conflict at cell 94170: had 513636bf07a7ffe7:c04906d2adb884a2, new 8b8b08058171b331:5b523f1387c21be2 at pc 128853 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 72787,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 75699",
+      "guest": "the guest refused: write-once conflict at cell 94170: had c4e02f7639d4f37:2fefada73b0d5a14, new 8b8b08058171b331:5b523f1387c21be2 at pc 128853 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 75699,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 75699",
+      "guest": "the guest refused: write-once conflict at cell 94170: had 5030e6310cb43678:b708a4a8629b48a8, new 8b8b08058171b331:5b523f1387c21be2 at pc 128853 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 75699,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 78610",
+      "guest": "the guest refused: write-once conflict at cell 94170: had a08268f8f8437928:e6ed7ac8f7ed7f7, new 8b8b08058171b331:5b523f1387c21be2 at pc 128853 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 78610,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 78610",
+      "guest": "the guest refused: write-once conflict at cell 94170: had 4ccb69ae2b9067d:2e3ca71bfba38fb6, new 8b8b08058171b331:5b523f1387c21be2 at pc 128853 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 78610,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 81522",
+      "guest": "the guest refused: write-once conflict at cell 94170: had 7d392eb62030c019:c645ee06b8c46c0f, new 8b8b08058171b331:5b523f1387c21be2 at pc 128853 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 81522,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 81522",
+      "guest": "the guest refused: write-once conflict at cell 94170: had 445ad2929178cbab:dde578ecd74a94f3, new 8b8b08058171b331:5b523f1387c21be2 at pc 128853 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 81522,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 84433",
+      "guest": "the guest refused: write-once conflict at cell 94170: had 9c4d3fd27b0c0406:c6cc50a3bca541e2, new 8b8b08058171b331:5b523f1387c21be2 at pc 128853 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 84433,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 84433",
+      "guest": "the guest refused: write-once conflict at cell 94170: had a1f585639b179149:ab716bc23b0ed3df, new 8b8b08058171b331:5b523f1387c21be2 at pc 128853 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 84433,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 87345",
+      "guest": "the guest refused: write-once conflict at cell 94170: had 49e159a2e0987e94:e4a031c78cd7b17d, new 8b8b08058171b331:5b523f1387c21be2 at pc 128853 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 87345,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 87345",
+      "guest": "the guest refused: write-once conflict at cell 94170: had 97622ad97ae9448f:e976f805b8489fa2, new 8b8b08058171b331:5b523f1387c21be2 at pc 128853 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 87345,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 90256",
+      "guest": "the guest refused: write-once conflict at cell 93438: had 1defeb98bdee590c:d8ec6e7f8c4805f2, new b1c7df5a7038f27:db3fdc7ac73cfb63 at pc 128307 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 90256,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 90256",
+      "guest": "the guest refused: write-once conflict at cell 93438: had 341691a69adc5693:b7f6696ccc19fd4d, new b1c7df5a7038f27:db3fdc7ac73cfb63 at pc 128307 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 90256,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 93168",
+      "guest": "the guest refused: write-once conflict at cell 93438: had 5664fd8e1c739d9b:83dc4ca05f3e103a, new b1c7df5a7038f27:db3fdc7ac73cfb63 at pc 128307 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 93168,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 93168",
+      "guest": "the guest refused: write-once conflict at cell 93438: had 4d6a56314adb76d3:fbb270a1b87d8a7b, new b1c7df5a7038f27:db3fdc7ac73cfb63 at pc 128307 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 93168,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 96079",
+      "guest": "the guest refused: write-once conflict at cell 93438: had 7d25b0caff391dd8:e44792a73c71563d, new b1c7df5a7038f27:db3fdc7ac73cfb63 at pc 128307 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 96079,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 96079",
+      "guest": "the guest refused: write-once conflict at cell 93438: had 3fecc8e1f7481b13:d3e2a96da65bf958, new b1c7df5a7038f27:db3fdc7ac73cfb63 at pc 128307 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 96079,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 98991",
+      "guest": "the guest refused: write-once conflict at cell 93438: had bfd304e9cbc16f24:73d7fcd15b077abc, new b1c7df5a7038f27:db3fdc7ac73cfb63 at pc 128307 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 98991,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 98991",
+      "guest": "the guest refused: write-once conflict at cell 93438: had 245e522fd6b5769e:13d115be1c9b867e, new b1c7df5a7038f27:db3fdc7ac73cfb63 at pc 128307 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 98991,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 101902",
+      "guest": "the guest refused: write-once conflict at cell 93438: had ca70b16e8d44acf9:daf94d8620b45cbd, new b1c7df5a7038f27:db3fdc7ac73cfb63 at pc 128307 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 101902,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 101902",
+      "guest": "the guest refused: write-once conflict at cell 93438: had 4868cd524b424413:cbbd8ddf97c8f29f, new b1c7df5a7038f27:db3fdc7ac73cfb63 at pc 128307 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 101902,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 104814",
+      "guest": "the guest refused: write-once conflict at cell 93438: had 5d0ae20137847400:4c5422b3985179a6, new b1c7df5a7038f27:db3fdc7ac73cfb63 at pc 128307 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 104814,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 104814",
+      "guest": "the guest refused: write-once conflict at cell 93438: had b95322790ba3fc41:b2c675ffb6302eab, new b1c7df5a7038f27:db3fdc7ac73cfb63 at pc 128307 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 104814,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 107725",
+      "guest": "the guest refused: write-once conflict at cell 93438: had 7d0df23164e47177:af121624f882e372, new b1c7df5a7038f27:db3fdc7ac73cfb63 at pc 128307 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 107725,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 107725",
+      "guest": "the guest refused: write-once conflict at cell 93438: had b8b3b47718c676e5:251a8889539b2b0a, new b1c7df5a7038f27:db3fdc7ac73cfb63 at pc 128307 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 107725,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 110637",
+      "guest": "the guest refused: write-once conflict at cell 93438: had 8606dc064741427f:664dc96a5535a4b4, new b1c7df5a7038f27:db3fdc7ac73cfb63 at pc 128307 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 110637,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 110637",
+      "guest": "the guest refused: write-once conflict at cell 93438: had f3ca6f089cb74961:f2fc4d86063b7d24, new b1c7df5a7038f27:db3fdc7ac73cfb63 at pc 128307 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 110637,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 113548",
+      "guest": "the guest refused: write-once conflict at cell 93438: had b71ee9685729194:3cdfda54560e876c, new b1c7df5a7038f27:db3fdc7ac73cfb63 at pc 128307 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 113548,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 113548",
+      "guest": "the guest refused: write-once conflict at cell 93438: had 5c7176c6a1b975e2:c492dcae33b0028, new b1c7df5a7038f27:db3fdc7ac73cfb63 at pc 128307 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 113548,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 116460",
+      "guest": "the guest refused: write-once conflict at cell 93438: had 2a1604887408cc6c:4a4e4cd66677aac, new b1c7df5a7038f27:db3fdc7ac73cfb63 at pc 128307 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 116460,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 116460",
+      "guest": "the guest refused: write-once conflict at cell 93438: had d579ee83124680c9:37f56bd2f1695463, new b1c7df5a7038f27:db3fdc7ac73cfb63 at pc 128307 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 116460,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 119371",
+      "guest": "the guest refused: write-once conflict at cell 93438: had 432043b3c3cb7af8:a866b3481e827d6f, new b1c7df5a7038f27:db3fdc7ac73cfb63 at pc 128307 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 119371,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 119371",
+      "guest": "the guest refused: write-once conflict at cell 93438: had 15c8a345119fd320:5b8f3de0dae59f89, new b1c7df5a7038f27:db3fdc7ac73cfb63 at pc 128307 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 119371,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 122283",
+      "guest": "the guest refused: write-once conflict at cell 93438: had 12a29a05dd1f2aab:ab128b6e0628ddbb, new b1c7df5a7038f27:db3fdc7ac73cfb63 at pc 128307 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 122283,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 122283",
+      "guest": "the guest refused: write-once conflict at cell 93438: had 818b8691d03d5e7:262a2048c329abb7, new b1c7df5a7038f27:db3fdc7ac73cfb63 at pc 128307 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 122283,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 125194",
+      "guest": "the guest refused: write-once conflict at cell 93438: had 5e982b3a77a3fce5:4eb4d7d6effe5c94, new b1c7df5a7038f27:db3fdc7ac73cfb63 at pc 128307 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 125194,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 125194",
+      "guest": "the guest refused: write-once conflict at cell 93438: had f49121b3c98431fb:e8b45cae5e954ee5, new b1c7df5a7038f27:db3fdc7ac73cfb63 at pc 128307 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 125194,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 128106",
+      "guest": "the guest refused: write-once conflict at cell 93438: had 2785eba9cc2a7b7f:bbd9ee23a4599e9, new b1c7df5a7038f27:db3fdc7ac73cfb63 at pc 128307 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 128106,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 128106",
+      "guest": "the guest refused: write-once conflict at cell 93438: had 7defa286e8e484ab:db52621c06b40203, new b1c7df5a7038f27:db3fdc7ac73cfb63 at pc 128307 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 128106,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 131017",
+      "guest": "the guest refused: write-once conflict at cell 93438: had 95b3448bc8de84eb:e0e527bd138f2d63, new b1c7df5a7038f27:db3fdc7ac73cfb63 at pc 128307 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 131017,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 131017",
+      "guest": "the guest refused: write-once conflict at cell 93438: had 84fde0573bbb942a:5825a84e8affdc41, new b1c7df5a7038f27:db3fdc7ac73cfb63 at pc 128307 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 131017,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 133929",
+      "guest": "the guest refused: write-once conflict at cell 93438: had c28f747624768de3:831a207482fb8278, new b1c7df5a7038f27:db3fdc7ac73cfb63 at pc 128307 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 133929,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 133929",
+      "guest": "the guest refused: write-once conflict at cell 93438: had f25e4f9a1158c316:ffd8d4e2c24479f3, new b1c7df5a7038f27:db3fdc7ac73cfb63 at pc 128307 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 133929,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 136840",
+      "guest": "the guest refused: write-once conflict at cell 93438: had 7aa5835215babcfd:e0e0c8ce062bc4a5, new b1c7df5a7038f27:db3fdc7ac73cfb63 at pc 128307 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 136840,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 136840",
+      "guest": "the guest refused: write-once conflict at cell 93438: had aa5b8a3fce216d25:e69a95672e67e2a6, new b1c7df5a7038f27:db3fdc7ac73cfb63 at pc 128307 (in open_stacked__L3 (line 2338))",
+      "mutation": {
+        "at": 136840,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 17,
+      "case": "delete 1 byte at the meeting point",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 38928,
+        "len": 1,
+        "op": "delete"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 17,
+      "case": "delete 16 bytes at the meeting point",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 38928,
+        "len": 16,
+        "op": "delete"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 17,
+      "case": "delete 32 bytes at the meeting point",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 38928,
+        "len": 32,
+        "op": "delete"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 17,
+      "case": "insert 1 byte at the meeting point",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "at": 38928,
+        "bytes": "0x00",
+        "op": "insert"
+      },
+      "native": "ProofNotConsumed"
+    },
+    {
+      "aggregate": 17,
+      "case": "insert 16 bytes at the meeting point",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "at": 38928,
+        "bytes": "0x00000000000000000000000000000000",
+        "op": "insert"
+      },
+      "native": "ProofNotConsumed"
+    },
+    {
+      "aggregate": 17,
+      "case": "insert 32 bytes at the meeting point",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "at": 38928,
+        "bytes": "0xabababababababababababababababababababababababababababababababab",
+        "op": "insert"
+      },
+      "native": "ProofNotConsumed"
+    },
+    {
+      "aggregate": 17,
+      "case": "delete 1 byte at a scalar before the meeting point",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 38912,
+        "len": 1,
+        "op": "delete"
+      },
+      "native": "ProofExhausted"
+    },
+    {
+      "aggregate": 17,
+      "case": "delete 16 bytes at a scalar before the meeting point",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 38912,
+        "len": 16,
+        "op": "delete"
+      },
+      "native": "ProofExhausted"
+    },
+    {
+      "aggregate": 17,
+      "case": "delete 32 bytes at a scalar before the meeting point",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 38912,
+        "len": 32,
+        "op": "delete"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 17,
+      "case": "insert 1 byte at a scalar before the meeting point",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "at": 38912,
+        "bytes": "0x00",
+        "op": "insert"
+      },
+      "native": "WhirTerminal"
+    },
+    {
+      "aggregate": 17,
+      "case": "insert 16 bytes at a scalar before the meeting point",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "at": 38912,
+        "bytes": "0x00000000000000000000000000000000",
+        "op": "insert"
+      },
+      "native": "WhirTerminal"
+    },
+    {
+      "aggregate": 17,
+      "case": "insert 32 bytes at a scalar before the meeting point",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "at": 38912,
+        "bytes": "0xabababababababababababababababababababababababababababababababab",
+        "op": "insert"
+      },
+      "native": "WhirTerminal"
+    },
+    {
+      "aggregate": 17,
+      "case": "delete 1 byte at a hash past it",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 38960,
+        "len": 1,
+        "op": "delete"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 17,
+      "case": "delete 16 bytes at a hash past it",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 38960,
+        "len": 16,
+        "op": "delete"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 17,
+      "case": "delete 32 bytes at a hash past it",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 38960,
+        "len": 32,
+        "op": "delete"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 17,
+      "case": "insert 1 byte at a hash past it",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "at": 38960,
+        "bytes": "0x00",
+        "op": "insert"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 17,
+      "case": "insert 16 bytes at a hash past it",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "at": 38960,
+        "bytes": "0x00000000000000000000000000000000",
+        "op": "insert"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 17,
+      "case": "insert 32 bytes at a hash past it",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "at": 38960,
+        "bytes": "0xabababababababababababababababababababababababababababababababab",
+        "op": "insert"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 17,
+      "case": "delete the first 16 bytes",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedHighLimb",
+      "mutation": {
+        "at": 0,
+        "len": 16,
+        "op": "delete"
+      },
+      "native": "AnnouncedHighLimb"
+    },
+    {
+      "aggregate": 17,
+      "case": "insert 16 bytes at the start",
+      "guest": "no witness (InvalidChild): the walk failed with PcsInverseRate",
+      "mutation": {
+        "at": 0,
+        "bytes": "0x00000000000000000000000000000000",
+        "op": "insert"
+      },
+      "native": "PcsInverseRate"
+    },
+    {
+      "aggregate": 17,
+      "case": "delete the last byte",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 152439,
+        "len": 1,
+        "op": "delete"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 17,
+      "case": "delete the last 32 bytes",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 152408,
+        "len": 32,
+        "op": "delete"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 17,
+      "case": "append 1 byte",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "bytes": "0x00",
+        "op": "append"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 17,
+      "case": "append 16 bytes",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "bytes": "0x00000000000000000000000000000000",
+        "op": "append"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 17,
+      "case": "append 32 bytes",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "bytes": "0xcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+        "op": "append"
+      },
+      "native": "MerkleRootMismatch"
+    },
+    {
+      "aggregate": 17,
+      "case": "truncate to 76220 bytes",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "len": 76220,
+        "op": "truncate"
+      },
+      "native": "ProofExhausted"
+    },
+    {
+      "aggregate": 17,
+      "case": "truncate to 38928 bytes",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "len": 38928,
+        "op": "truncate"
+      },
+      "native": "ProofExhausted"
+    },
+    {
+      "aggregate": 17,
+      "case": "truncate to 38927 bytes",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "len": 38927,
+        "op": "truncate"
+      },
+      "native": "ProofExhausted"
+    },
+    {
+      "aggregate": 17,
+      "case": "truncate to 4096 bytes",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "len": 4096,
+        "op": "truncate"
+      },
+      "native": "ProofExhausted"
+    },
+    {
+      "aggregate": 17,
+      "case": "truncate to 128 bytes",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "len": 128,
+        "op": "truncate"
+      },
+      "native": "ProofExhausted"
+    },
+    {
+      "aggregate": 17,
+      "case": "truncate to 127 bytes",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "len": 127,
+        "op": "truncate"
+      },
+      "native": "ProofExhausted"
+    },
+    {
+      "aggregate": 17,
+      "case": "truncate to 64 bytes",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "len": 64,
+        "op": "truncate"
+      },
+      "native": "ProofExhausted"
+    },
+    {
+      "aggregate": 17,
+      "case": "truncate to 16 bytes",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "len": 16,
+        "op": "truncate"
+      },
+      "native": "ProofExhausted"
+    },
+    {
+      "aggregate": 17,
+      "case": "truncate to 1 bytes",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "len": 1,
+        "op": "truncate"
+      },
+      "native": "ProofExhausted"
+    },
+    {
+      "aggregate": 17,
+      "case": "truncate to 0 bytes",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "len": 0,
+        "op": "truncate"
+      },
+      "native": "ProofExhausted"
+    },
+    {
+      "aggregate": 17,
+      "case": "flip header cell 0",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "cell": 0,
+        "mask": 1,
+        "op": "header"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 17,
+      "case": "flip header cell 12",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "cell": 12,
+        "mask": 1,
+        "op": "header"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 17,
+      "case": "flip header cell 23",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "cell": 23,
+        "mask": 1,
+        "op": "header"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 0 as scalar 0",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 0,
+        "value": "0"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 1 as scalar 0",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 0,
+        "value": "1"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 31 as scalar 0",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 0,
+        "value": "31"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 32 as scalar 0",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 0,
+        "value": "32"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 1073741824 as scalar 0",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 0,
+        "value": "1073741824"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 2147483648 as scalar 0",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 0,
+        "value": "2147483648"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 9223372036854775808 as scalar 0",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 0,
+        "value": "9223372036854775808"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 18446744073709551615 as scalar 0",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 0,
+        "value": "18446744073709551615"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 18446744073709551616 as scalar 0",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedHighLimb",
+      "mutation": {
+        "op": "announce",
+        "scalar": 0,
+        "value": "18446744073709551616"
+      },
+      "native": "AnnouncedHighLimb"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 340282366920938463463374607431768211455 as scalar 0",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedHighLimb",
+      "mutation": {
+        "op": "announce",
+        "scalar": 0,
+        "value": "340282366920938463463374607431768211455"
+      },
+      "native": "AnnouncedHighLimb"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 0 as scalar 1",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 1,
+        "value": "0"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 1 as scalar 1",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 1,
+        "value": "1"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 31 as scalar 1",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 1,
+        "value": "31"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 32 as scalar 1",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 1,
+        "value": "32"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 1073741824 as scalar 1",
+      "guest": "no witness (InvalidChild): the walk failed with CommittedSize",
+      "mutation": {
+        "op": "announce",
+        "scalar": 1,
+        "value": "1073741824"
+      },
+      "native": "CommittedSize"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 2147483648 as scalar 1",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 1,
+        "value": "2147483648"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 9223372036854775808 as scalar 1",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 1,
+        "value": "9223372036854775808"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 18446744073709551615 as scalar 1",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 1,
+        "value": "18446744073709551615"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 18446744073709551616 as scalar 1",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedHighLimb",
+      "mutation": {
+        "op": "announce",
+        "scalar": 1,
+        "value": "18446744073709551616"
+      },
+      "native": "AnnouncedHighLimb"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 340282366920938463463374607431768211455 as scalar 1",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedHighLimb",
+      "mutation": {
+        "op": "announce",
+        "scalar": 1,
+        "value": "340282366920938463463374607431768211455"
+      },
+      "native": "AnnouncedHighLimb"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 0 as scalar 2",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 2,
+        "value": "0"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 1 as scalar 2",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 2,
+        "value": "1"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 31 as scalar 2",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 2,
+        "value": "31"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 32 as scalar 2",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 2,
+        "value": "32"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 1073741824 as scalar 2",
+      "guest": "no witness (InvalidChild): the walk failed with CommittedSize",
+      "mutation": {
+        "op": "announce",
+        "scalar": 2,
+        "value": "1073741824"
+      },
+      "native": "CommittedSize"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 2147483648 as scalar 2",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 2,
+        "value": "2147483648"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 9223372036854775808 as scalar 2",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 2,
+        "value": "9223372036854775808"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 18446744073709551615 as scalar 2",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 2,
+        "value": "18446744073709551615"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 18446744073709551616 as scalar 2",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedHighLimb",
+      "mutation": {
+        "op": "announce",
+        "scalar": 2,
+        "value": "18446744073709551616"
+      },
+      "native": "AnnouncedHighLimb"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 340282366920938463463374607431768211455 as scalar 2",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedHighLimb",
+      "mutation": {
+        "op": "announce",
+        "scalar": 2,
+        "value": "340282366920938463463374607431768211455"
+      },
+      "native": "AnnouncedHighLimb"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 0 as scalar 3",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 3,
+        "value": "0"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 1 as scalar 3",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 3,
+        "value": "1"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 31 as scalar 3",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 3,
+        "value": "31"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 32 as scalar 3",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 3,
+        "value": "32"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 1073741824 as scalar 3",
+      "guest": "no witness (InvalidChild): the walk failed with CommittedSize",
+      "mutation": {
+        "op": "announce",
+        "scalar": 3,
+        "value": "1073741824"
+      },
+      "native": "CommittedSize"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 2147483648 as scalar 3",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 3,
+        "value": "2147483648"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 9223372036854775808 as scalar 3",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 3,
+        "value": "9223372036854775808"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 18446744073709551615 as scalar 3",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 3,
+        "value": "18446744073709551615"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 18446744073709551616 as scalar 3",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedHighLimb",
+      "mutation": {
+        "op": "announce",
+        "scalar": 3,
+        "value": "18446744073709551616"
+      },
+      "native": "AnnouncedHighLimb"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 340282366920938463463374607431768211455 as scalar 3",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedHighLimb",
+      "mutation": {
+        "op": "announce",
+        "scalar": 3,
+        "value": "340282366920938463463374607431768211455"
+      },
+      "native": "AnnouncedHighLimb"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 0 as scalar 4",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 4,
+        "value": "0"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 1 as scalar 4",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 4,
+        "value": "1"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 31 as scalar 4",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 4,
+        "value": "31"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 32 as scalar 4",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 4,
+        "value": "32"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 1073741824 as scalar 4",
+      "guest": "no witness (InvalidChild): the walk failed with CommittedSize",
+      "mutation": {
+        "op": "announce",
+        "scalar": 4,
+        "value": "1073741824"
+      },
+      "native": "CommittedSize"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 2147483648 as scalar 4",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 4,
+        "value": "2147483648"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 9223372036854775808 as scalar 4",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 4,
+        "value": "9223372036854775808"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 18446744073709551615 as scalar 4",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 4,
+        "value": "18446744073709551615"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 18446744073709551616 as scalar 4",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedHighLimb",
+      "mutation": {
+        "op": "announce",
+        "scalar": 4,
+        "value": "18446744073709551616"
+      },
+      "native": "AnnouncedHighLimb"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 340282366920938463463374607431768211455 as scalar 4",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedHighLimb",
+      "mutation": {
+        "op": "announce",
+        "scalar": 4,
+        "value": "340282366920938463463374607431768211455"
+      },
+      "native": "AnnouncedHighLimb"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 0 as scalar 5",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 5,
+        "value": "0"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 1 as scalar 5",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 5,
+        "value": "1"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 31 as scalar 5",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 5,
+        "value": "31"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 32 as scalar 5",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 5,
+        "value": "32"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 1073741824 as scalar 5",
+      "guest": "no witness (InvalidChild): the walk failed with CommittedSize",
+      "mutation": {
+        "op": "announce",
+        "scalar": 5,
+        "value": "1073741824"
+      },
+      "native": "CommittedSize"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 2147483648 as scalar 5",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 5,
+        "value": "2147483648"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 9223372036854775808 as scalar 5",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 5,
+        "value": "9223372036854775808"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 18446744073709551615 as scalar 5",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 5,
+        "value": "18446744073709551615"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 18446744073709551616 as scalar 5",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedHighLimb",
+      "mutation": {
+        "op": "announce",
+        "scalar": 5,
+        "value": "18446744073709551616"
+      },
+      "native": "AnnouncedHighLimb"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 340282366920938463463374607431768211455 as scalar 5",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedHighLimb",
+      "mutation": {
+        "op": "announce",
+        "scalar": 5,
+        "value": "340282366920938463463374607431768211455"
+      },
+      "native": "AnnouncedHighLimb"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 0 as scalar 6",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 6,
+        "value": "0"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 1 as scalar 6",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 6,
+        "value": "1"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 31 as scalar 6",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 6,
+        "value": "31"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 32 as scalar 6",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "op": "announce",
+        "scalar": 6,
+        "value": "32"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 1073741824 as scalar 6",
+      "guest": "no witness (InvalidChild): the walk failed with CommittedSize",
+      "mutation": {
+        "op": "announce",
+        "scalar": 6,
+        "value": "1073741824"
+      },
+      "native": "CommittedSize"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 2147483648 as scalar 6",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 6,
+        "value": "2147483648"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 9223372036854775808 as scalar 6",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 6,
+        "value": "9223372036854775808"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 18446744073709551615 as scalar 6",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedTableSizes",
+      "mutation": {
+        "op": "announce",
+        "scalar": 6,
+        "value": "18446744073709551615"
+      },
+      "native": "AnnouncedTableSizes"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 18446744073709551616 as scalar 6",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedHighLimb",
+      "mutation": {
+        "op": "announce",
+        "scalar": 6,
+        "value": "18446744073709551616"
+      },
+      "native": "AnnouncedHighLimb"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 340282366920938463463374607431768211455 as scalar 6",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedHighLimb",
+      "mutation": {
+        "op": "announce",
+        "scalar": 6,
+        "value": "340282366920938463463374607431768211455"
+      },
+      "native": "AnnouncedHighLimb"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 0 as scalar 7",
+      "guest": "no witness (InvalidChild): the walk failed with PcsInverseRate",
+      "mutation": {
+        "op": "announce",
+        "scalar": 7,
+        "value": "0"
+      },
+      "native": "PcsInverseRate"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 1 as scalar 7",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "op": "announce",
+        "scalar": 7,
+        "value": "1"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 31 as scalar 7",
+      "guest": "no witness (InvalidChild): the walk failed with PcsInverseRate",
+      "mutation": {
+        "op": "announce",
+        "scalar": 7,
+        "value": "31"
+      },
+      "native": "PcsInverseRate"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 32 as scalar 7",
+      "guest": "no witness (InvalidChild): the walk failed with PcsInverseRate",
+      "mutation": {
+        "op": "announce",
+        "scalar": 7,
+        "value": "32"
+      },
+      "native": "PcsInverseRate"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 1073741824 as scalar 7",
+      "guest": "no witness (InvalidChild): the walk failed with PcsInverseRate",
+      "mutation": {
+        "op": "announce",
+        "scalar": 7,
+        "value": "1073741824"
+      },
+      "native": "PcsInverseRate"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 2147483648 as scalar 7",
+      "guest": "no witness (InvalidChild): the walk failed with PcsInverseRate",
+      "mutation": {
+        "op": "announce",
+        "scalar": 7,
+        "value": "2147483648"
+      },
+      "native": "PcsInverseRate"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 9223372036854775808 as scalar 7",
+      "guest": "no witness (InvalidChild): the walk failed with PcsInverseRate",
+      "mutation": {
+        "op": "announce",
+        "scalar": 7,
+        "value": "9223372036854775808"
+      },
+      "native": "PcsInverseRate"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 18446744073709551615 as scalar 7",
+      "guest": "no witness (InvalidChild): the walk failed with PcsInverseRate",
+      "mutation": {
+        "op": "announce",
+        "scalar": 7,
+        "value": "18446744073709551615"
+      },
+      "native": "PcsInverseRate"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 18446744073709551616 as scalar 7",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedHighLimb",
+      "mutation": {
+        "op": "announce",
+        "scalar": 7,
+        "value": "18446744073709551616"
+      },
+      "native": "AnnouncedHighLimb"
+    },
+    {
+      "aggregate": 17,
+      "case": "announce 340282366920938463463374607431768211455 as scalar 7",
+      "guest": "no witness (InvalidChild): the walk failed with AnnouncedHighLimb",
+      "mutation": {
+        "op": "announce",
+        "scalar": 7,
+        "value": "340282366920938463463374607431768211455"
+      },
+      "native": "AnnouncedHighLimb"
+    }
+  ]
+}
