@@ -484,6 +484,15 @@ can: `postMessages(nonce, header cells, words)` logs the header's cells (item 21
 from the chain alone; past a batch a staged run is keyed by its inbox word (`Hub.stagedAt`, item 26); an expiry
 counts epochs of `2^k` seconds.
 
+### ZK deviations doc entries waiting for access (2026-12-14)
+
+The deviations doc (MJ5EbukK7g39yEX167nAGx) is unreachable from this session too. To append when it can be:
+**the standalone program opening (session 2).** `hub::open_program` and `verify_program_opening` open the hub's
+program commitment at the bus's point and the deferred claim's in a transcript of their own, seeded with the IV
+and the node's public input, both claims' values sent first; upstream answers both claims inside the proof's own
+transcript (`prove_root`). Same `pcs::commit` and `pcs::open`, no vendor change. In Solidity, `Init.opening` and
+`StageEnd.fresh` run it, and a node's session 1 ends at DONE after `glue` (`Hd.NODE`).
+
 ### Step 6d: decisions made while Tim was away (for review)
 
 18. **Repeatable is a rule of the machine's program:** `Rules.repeatable`, and a fourth constant of `as_entry_read`.
