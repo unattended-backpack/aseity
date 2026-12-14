@@ -275,3 +275,21 @@ fn what_a_message_is_is_bound() {
     }
     assert_eq!(tried, 12);
 }
+
+/// A witnessed message is no shielded machine's: the reference, the replica and the operator refuse one, and so does
+/// the leaf. Told a whole message's streams were witnessed, and claiming the inbox the witnessed commitment makes, it
+/// is refused by a check.
+#[test]
+fn a_witnessed_message_is_no_shielded_machines() {
+    let mut ledger = Ledger::default();
+    given(&mut ledger, word(1), 100, 9);
+    let first = vec![0x77; 300];
+    let message = Message::Whole { first: first.clone(), second: vec![] };
+    let streams = leaf_streams_on(&ledger, &message, &domain());
+    let mut witnessed = ledger.clone();
+    witnessed.standard.take(&aseity::Entry::Witnessed, &coins::flat(&first), &shielded::ZERO, &mut aseity::Hints::default());
+    let forged = replaced(&streams, "as_entry", vec![vec![gpow(2)]]);
+    let forged = replaced(&forged, "sh_second", vec![vec![cell(&aseity::WITNESSED[..16]), cell(&aseity::WITNESSED[16..])]]);
+    let why = refused_by_a_check(&forged, ends(&ledger, &witnessed), None);
+    println!("a witnessed message: {why}");
+}

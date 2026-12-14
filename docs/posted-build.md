@@ -359,10 +359,13 @@ compare inbox words once a machine takes batches.
     payout redirected is refused by the standard's own check in the harness.
   - `vault.rs`: what a message is (`sh_what`) is bound: each of a deposit's, a reveal's, a marker's and an entry's
     leaves, told any of the other three, is refused by a check (12 runs).
+  - A witnessed message on the vault lane was taken by the leaf as a pass while the reference, the replica and the
+    operator refused it, a disagreement a settler could use; `sh_message` now refuses one
+    (`a_witnessed_message_is_no_shielded_machines`).
   - Not tested in proof: the `Full` refusal (the commitment tree has 2^32 slots); the cross-lane spend
     (`private.rs`) is checked on the reference only, the tag insertion it rests on being cell-bound in `vault.rs`.
-- Dark until 6d: `shieldedwallet` and `prover-wasm` (they build on the old operator routes); the operator's and the
-  replica's shielded kinds refuse witnessed messages and payment facts; hubsettle's session carries a passed
+- Dark until step 8 (wallets and clients): `shieldedwallet` and `prover-wasm`, which build on the old operator
+  routes. Until 6d: the operator's and the replica's shielded kinds refuse witnessed messages and payment facts; hubsettle's session carries a passed
   message where Carol's payment was (its interim asserts unrun, as the session binary is not run until 6d), and
   `shielded_replay` and `replica/tests/session.rs` are ignored until the fixtures are regenerated;
   `replica/tests/facts.rs` is compiled out until 6e deletes it with the facts lane.

@@ -246,12 +246,15 @@ def sh_deposit(cfg, res, inner, v1, dom_0, dom_1, acc0, acc1):
     return
 
 
-# Any message through the vault that is not a reveal: taken as the standard takes it, and then as its entry says.
+# Any message through the vault that is not a reveal: taken as the standard takes it, and then as its entry says. A
+# witnessed message is refused.
 def sh_message(cfg, res, data, led, mid, nxt, dom_0, dom_1):
     f0, f1, chunks, word = sh_stream(data)
     second = StackBuf(2)
     hint_witness(second, "sh_second")
     e, o0, o1, v0, v1, paid = as_take(led, mid, f0, f1, second[0], second[1])
+    # No witnessed message is the machine's: a spend is a posted entry, and no leaf consumes one witnessed.
+    assert as_zero(e + GEN ** 2) == 0
     cb, cw, next2, room = sh_counts(cfg[GEN ** 2])
     deposit = paid * as_zero(word + const(SH_DEPOSIT_BYTES)) * as_zero(v0) * room
     if deposit == 1:
