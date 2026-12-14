@@ -21,7 +21,7 @@ lane is now built as the plan says (item 46): reveals are batch entries, and `Hu
 - The L1 judge (`Judge.sol`) decides a batch no landing accepts: session 1 over the uploaded bytes, session 2 over
   an opening of the program commitment.
 - The escape hatch: a user posts a batch with no operator (`hubsettle batch`), and any operator lands it.
-- Checks after item 46: see "Closing the plan" at the end of this log.
+- Checks after items 46 to 48: see "Closing the plan" at the end of this log; none failed.
 
 **Calls for Tim.** Item 46 (the shape of the cut, Brainfuck and Coins included), item 47 (decision 17 as built,
 and the page's checkbox), item 43 (the session posts no batch).
@@ -941,3 +941,12 @@ REJECTED by session 2's comparison. A batch must never sit at reason 6 for good.
 - `docs/posted-standard.md` brought to what was built; `TODO.md` gains the session on batches and the corpus's guest leg.
 - The final pass, run one at a time: workspace 183, forge 123, `test-operator` 52, `test-facts` 28,
   `test-shielded-operator` 65, `test-posted` 57 (rerun after item 45's check), `test-gossip` 87. None failed.
+
+### Closing the plan (2026-12-14)
+
+Items 46 to 48, checked one suite at a time after the cut: the Rust workspace 169 (11 ignored: fixture writers
+that prove for minutes); forge 120; the page's tests 39 of 40 (the one that reads Tim's local landing of December 8
+fails as before); `test-operator` 40; `test-facts` 28; `test-shielded-operator` 64; `test-posted` 58, with decision
+17's default refusal; `test-gossip` 55. The counts fell where the cut took checks with it: the pool, the seal, the
+staged reveal, the Brainfuck and Coins private lanes. The prover and page modules were rebuilt for the cut; the
+session, the aggregates, the corpus and the program openings were proven again. The page is built, not published.
