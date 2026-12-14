@@ -120,6 +120,8 @@ export interface Envelope {
   exits: number;
   /** The escrow's word: `H(root, entries)`. */
   escrow: Hex;
+  /** The posted part's word: the spent tags, the batch cursor and the latest batch end. */
+  posted: Hex;
 }
 
 export interface Pin {

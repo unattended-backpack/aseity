@@ -38,7 +38,8 @@ def main():
     last = app_leaf(own, led, head[2], head[3])
     b_0, b_1 = as_hash(own[GEN ** 0], own[GEN ** 1], led)
     a_0, a_1 = as_hash(own[GEN ** 2], own[GEN ** 3], last)
-    st_0, st_1 = app_statement(head[2], head[3], b_0, b_1, a_0, a_1, last[GEN ** 0], last[GEN ** 1])
+    l0, l1 = as_inbox(last)
+    st_0, st_1 = app_statement(head[2], head[3], b_0, b_1, a_0, a_1, l0, l1)
     w = StackBuf(2)
     keccak([head[0], head[1]], [st_0, st_1], w, tail=[APP_TAG_ONE, 0, 0, 0], len=80)
     p = GEN ** 0

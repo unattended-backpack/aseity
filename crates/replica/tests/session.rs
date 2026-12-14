@@ -99,7 +99,8 @@ fn the_session_is_rebuilt_from_its_logs() {
 
     let mut replica = Replica::new(settings.clone());
     // Settled as far as the first settlement, then the rest: a page sees the chain in pieces.
-    let cut = all.iter().position(|log| log["blockNumber"] == "0x32").unwrap();
+    let block = |log: &Value| u64::from_str_radix(log["blockNumber"].as_str().unwrap().trim_start_matches("0x"), 16).unwrap();
+    let cut = all.iter().position(|log| block(log) >= 0x32).unwrap();
     for log in &all[..cut] {
         replica.take_rpc_log(log).unwrap();
     }
@@ -140,7 +141,8 @@ fn the_session_is_rebuilt_from_its_logs() {
         assert_eq!((to, value), (words(&session["exit_to"])[k], words(&session["exit_value"])[k]));
         assert_eq!(aseity::Outbox::climb(&aseity::exit_leaf(&to, &value), 0, &path), envelope.outbox);
         let (calldata, _) = replica.withdrawal(*machine, &finals[*machine as usize], 0, &[0xee; 20]).unwrap();
-        assert_eq!(calldata.len(), 4 + 32 * (6 + 3 + 32 + 1));
+        assert_eq!(calldata.len(), 4 + 32 * (7 + 3 + 32 + 1));
+        assert_eq!(calldata[..4], [0x6a, 0x97, 0xaf, 0x7d], "MachineVault.withdraw's selector (forge inspect)");
     }
     assert!(replica.machines[2].exit_proof(&finals[2], 0).is_none(), "machine 2 owes no exit");
 

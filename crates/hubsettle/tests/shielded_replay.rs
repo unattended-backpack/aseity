@@ -69,6 +69,13 @@ fn the_shielded_state_is_rebuilt_from_the_chain_alone() {
                 }
             }
         }
+        // A step that stages nothing consumes queued messages only, up to where the settlement left the queue.
+        let reached = land["queue"][at].as_u64().unwrap() as usize;
+        while taken < reached {
+            let (first, second, posted) = &queued[taken];
+            ledger.take(&domain, *posted, first, second);
+            taken += 1;
+        }
         assert_eq!(ledger.config().to_vec(), bytes(&land["after"][at]), "{name}: settled where the replay stands");
         assert_eq!(ledger.inbox().to_vec(), bytes(&land["inbox"][at]));
         settlements += 1;

@@ -6,7 +6,7 @@
 //! hash is the envelope
 //!
 //! ```text
-//! H(H(app, inbox), H(held, H(outbox, exits)))
+//! H(H(app, inbox), H(H(held, escrow), H(H(outbox, exits), posted)))
 //! ```
 //!
 //! This crate is the standard in Rust, which a kind's reference machine and its prover use; `guests/aseity.py` is the
@@ -24,8 +24,11 @@ pub type Word = [u8; 32];
 /// The zero word.
 pub const ZERO: Word = [0; 32];
 
-/// The outbox's depth.
+/// The outbox's depth, and the spent-tag tree's.
 pub const DEPTH: usize = 32;
+
+/// The cells of the standard's ledger in a guest (`AS_CELLS`).
+pub const CELLS: usize = 22;
 
 /// The most exits an outbox takes: one short of its leaves, so that the count stays below `2^32`.
 pub const MAX_EXITS: u64 = (1 << DEPTH) - 1;
@@ -84,10 +87,152 @@ pub fn fact_word(program: &Word, fact: &Word) -> Word {
     keccak256::hash(&bytes)
 }
 
-/// The hash of a configuration: `H(H(app, inbox), H(H(held, escrow), H(outbox, exits)))`, `escrow` the escrow's
-/// word (`Ledger::escrow_word`) and `exits` the uint256 word of the count (`MachineVault.configuration`).
-pub fn configuration(app: &Word, inbox: &Word, held: &Word, escrow: &Word, outbox: &Word, exits: u64) -> Word {
-    h(&h(app, inbox), &h(&h(held, escrow), &h(outbox, &number(exits.into()))))
+/// The hash of a configuration: `H(H(app, inbox), H(H(held, escrow), H(H(outbox, exits), posted)))`, `inbox` the
+/// inbox word ([`inbox_word`]), `escrow` the escrow's word (`Ledger::escrow_word`), `exits` the uint256 word of the
+/// count and `posted` the word of the posted part ([`Posted::word`]) (`MachineVault.configuration`).
+pub fn configuration(app: &Word, inbox: &Word, held: &Word, escrow: &Word, outbox: &Word, exits: u64, posted: &Word) -> Word {
+    h(&h(app, inbox), &h(&h(held, escrow), &h(&h(outbox, &number(exits.into())), posted)))
+}
+
+/// The inbox word a configuration commits to (`Hub.inboxWord`): the queue's accumulator `acc` alone while the verdict
+/// chain `vacc` is zero, and `H(acc | vacc)` once it is not (`docs/posted-standard.md`, "Verdict chain").
+pub fn inbox_word(acc: &Word, vacc: &Word) -> Word {
+    if *vacc == ZERO { *acc } else { h(acc, vacc) }
+}
+
+/// The tag of the posted part's word, "pcs/post", and of a spent-tag leaf, "pcs/tagl".
+pub const TAG_POSTED: u64 = u64::from_le_bytes(*b"pcs/post");
+pub const TAG_TAG_LEAF: u64 = u64::from_le_bytes(*b"pcs/tagl");
+
+/// A tag's place in the spent list's order: its first sixteen bytes as a number (little-endian), then its last, as
+/// the guest compares a word's two cells.
+pub fn tag_order(tag: &Word) -> (u128, u128) {
+    let half = |range: std::ops::Range<usize>| u128::from_le_bytes(tag[range].try_into().unwrap());
+    (half(0..16), half(16..32))
+}
+
+/// A leaf of the spent-tag tree: a tag in the sorted list and the next above it (zero if none),
+/// `H(value | next | "pcs/tagl")` over cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TagLeaf {
+    pub value: Word,
+    pub next: Word,
+}
+
+impl TagLeaf {
+    pub fn hash(&self) -> Word {
+        keccak256::hash(&[&self.value[..], &self.next, &tag_cell(TAG_TAG_LEAF)].concat())
+    }
+
+    /// Whether `tag` falls strictly between this leaf's value and its next: where it goes in the list.
+    pub fn covers(&self, tag: &Word) -> bool {
+        tag_order(&self.value) < tag_order(tag) && (self.next == ZERO || tag_order(tag) < tag_order(&self.next))
+    }
+}
+
+/// What writing one tag into the tree reads: the leaf it goes after (the low leaf), that leaf's slot and siblings
+/// before the write, and the siblings of the slot the new leaf takes once the low leaf points at it.
+#[derive(Clone, Copy, Debug)]
+pub struct TagInsertion {
+    pub low: TagLeaf,
+    pub low_slot: u64,
+    pub low_path: [Word; DEPTH],
+    pub slot: u64,
+    pub path: [Word; DEPTH],
+}
+
+/// The spent tags (plan v4, P2): a sorted list in an append-only tree of depth [`DEPTH`] whose leaf `0` is the list's
+/// head, the zero word, as shielded's nullifier tree. Every leaf after the head is a tag some applied entry spent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tags {
+    /// The leaves, by slot.
+    pub leaves: Vec<TagLeaf>,
+    /// The slot of each value in the list, by order.
+    by_order: std::collections::BTreeMap<(u128, u128), u64>,
+}
+
+impl Default for Tags {
+    fn default() -> Self {
+        Self { leaves: vec![TagLeaf { value: ZERO, next: ZERO }], by_order: [(tag_order(&ZERO), 0)].into() }
+    }
+}
+
+impl Tags {
+    fn hashes(&self) -> Vec<Word> {
+        self.leaves.iter().map(TagLeaf::hash).collect()
+    }
+
+    pub fn root(&self) -> Word {
+        root_of(&self.hashes())
+    }
+
+    /// The slots written, the head's included: the next tag takes slot `slots()`.
+    pub fn slots(&self) -> u64 {
+        self.leaves.len() as u64
+    }
+
+    /// Whether `tag` is in the list: spent, or the zero word, the list's head.
+    pub fn contains(&self, tag: &Word) -> bool {
+        self.by_order.contains_key(&tag_order(tag))
+    }
+
+    /// The slot of the leaf that holds `tag`, if it is in the list.
+    pub fn slot_of(&self, tag: &Word) -> Option<u64> {
+        self.by_order.get(&tag_order(tag)).copied()
+    }
+
+    /// The slot of the leaf `tag` would go after: the greatest value in the list below it.
+    pub fn low(&self, tag: &Word) -> u64 {
+        self.by_order.range(..tag_order(tag)).next_back().map_or(0, |(_, slot)| *slot)
+    }
+
+    /// The siblings of `slot`, the lowest first.
+    pub fn path(&self, slot: u64) -> [Word; DEPTH] {
+        path_of(&self.hashes(), slot)
+    }
+
+    /// Write `tag`, which must not be in the list, at the next slot, and return what the write read.
+    pub fn insert(&mut self, tag: &Word) -> TagInsertion {
+        assert!(!self.contains(tag), "a tag is spent once");
+        let low_slot = self.low(tag);
+        let low = self.leaves[low_slot as usize];
+        let low_path = self.path(low_slot);
+        self.leaves[low_slot as usize].next = *tag;
+        let slot = self.slots();
+        let path = self.path(slot);
+        self.leaves.push(TagLeaf { value: *tag, next: low.next });
+        self.by_order.insert(tag_order(tag), slot);
+        TagInsertion { low, low_slot, low_path, slot, path }
+    }
+}
+
+/// Where a machine is in a batch it is partway through: the marker's entries hash `e_m`, the running hash over the
+/// entries taken since, the batch's verdict (0 when no batch is open) and the marker's timestamp. A step ends only
+/// with it closed (plan v4, P4), so the hub never sees one open.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Cursor {
+    pub marker: Word,
+    pub entries: Word,
+    pub verdict: u64,
+    pub time: u64,
+}
+
+impl Cursor {
+    pub fn is_open(&self) -> bool {
+        self.verdict != 0
+    }
+}
+
+/// A word whose first cell is `cell` and whose second is zero.
+pub fn cell_word(cell: [u8; 16]) -> Word {
+    let mut w = ZERO;
+    w[..16].copy_from_slice(&cell);
+    w
+}
+
+/// The number `n` as one cell, as a guest holds it: `n` little-endian in the cell's first eight bytes.
+pub fn number_cell(n: u64) -> E {
+    cells(&cell_word(tag_cell(n)))[0]
 }
 
 /// The standard's one hash: Keccak-256 of two words (`Codec.hash`).
@@ -575,20 +720,60 @@ pub struct Taken {
     pub paid: bool,
 }
 
-/// The standard's part of a configuration: the inbox, the purse, the outbox and the escrow.
+/// The standard's part of a configuration: the inbox, the purse, the outbox, the escrow, and the posted part.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Ledger {
+    /// The queue's accumulator: every commitment taken, folded in order.
     pub inbox: Word,
     /// The wei deposited and not paid out, as a number: the escrow's entries are part of it.
     pub held: Word,
     pub outbox: Outbox,
     pub escrow: Escrow,
+    /// The verdict chain over the batches whose markers it took (`docs/posted-standard.md`, "Verdict chain").
+    pub vacc: Word,
+    pub tags: Tags,
+    pub cursor: Cursor,
+    /// The marker timestamp of the latest batch it finished: its latest batch end's, which expiry counts from on a
+    /// machine without anchors.
+    pub last_end: u64,
 }
 
 impl Ledger {
     /// The envelope's hash for a kind whose word is `app`.
     pub fn configuration(&self, app: &Word) -> Word {
-        configuration(app, &self.inbox, &self.held, &self.escrow_word(), &self.outbox.root(), self.outbox.exits())
+        configuration(
+            app,
+            &self.inbox_word(),
+            &self.held,
+            &self.escrow_word(),
+            &self.outbox.root(),
+            self.outbox.exits(),
+            &self.posted_word(),
+        )
+    }
+
+    /// The inbox word the configuration commits to: [`inbox_word`] of the accumulator and the verdict chain.
+    pub fn inbox_word(&self) -> Word {
+        inbox_word(&self.inbox, &self.vacc)
+    }
+
+    /// The posted part's word: `H(tags | slots | e_m | e | verdict | time | last end | "pcs/post")` over cells, the
+    /// numbers each one cell.
+    pub fn posted_word(&self) -> Word {
+        let c = &self.cursor;
+        keccak256::hash(
+            &[
+                &self.tags.root()[..],
+                &tag_cell(self.tags.slots()),
+                &c.marker,
+                &c.entries,
+                &tag_cell(c.verdict),
+                &tag_cell(c.time),
+                &tag_cell(self.last_end),
+                &tag_cell(TAG_POSTED),
+            ]
+            .concat(),
+        )
     }
 
     /// The escrow's word in the configuration: `H(root, count)`.
@@ -596,15 +781,24 @@ impl Ledger {
         h(&self.escrow.root(), &number(self.escrow.count().into()))
     }
 
-    /// The ten cells a guest is told the ledger is: the inbox, the purse and the outbox's root, two cells each, the
-    /// count of exits as `g^n`, the escrow's root, two cells, and its count as `g^m`.
+    /// The [`CELLS`] cells a guest is told the ledger is: the inbox, the purse and the outbox's root, two cells each,
+    /// the count of exits as `g^n`, the escrow's root, two cells, and its count as `g^m`; then the verdict chain and
+    /// the spent-tag tree's root, two cells each, its slots as `g^s`, the cursor's `e_m` and `e`, two cells each, its
+    /// verdict and time, and the latest batch end's time, a number cell each.
     pub fn cells(&self) -> Vec<E> {
+        let c = &self.cursor;
         [cells(&self.inbox), cells(&self.held), cells(&self.outbox.root())]
             .into_iter()
             .flatten()
             .chain([gpow(self.outbox.exits())])
             .chain(cells(&self.escrow.root()))
             .chain([gpow(self.escrow.count())])
+            .chain(cells(&self.vacc))
+            .chain(cells(&self.tags.root()))
+            .chain([gpow(self.tags.slots())])
+            .chain(cells(&c.marker))
+            .chain(cells(&c.entries))
+            .chain([number_cell(c.verdict), number_cell(c.time), number_cell(self.last_end)])
             .collect()
     }
 
@@ -843,12 +1037,13 @@ mod vectors {
         let mut outbox = Outbox::default();
         outbox.leaves.push(exit_leaf(&alice, &number(1)));
         outbox.leaves.push(exit_leaf(&address(&[0xb0; 20]), &number(2)));
-        let ledger = Ledger { inbox: [0x11; 32], held: number(3), outbox, escrow: Escrow::default() };
+        let ledger = Ledger { inbox: [0x11; 32], held: number(3), outbox, ..Default::default() };
         let got = [
             hex(&queued.commitment(&[0x01; 32], &[0x02; 32])),
             hex(&zeros()[DEPTH]),
             hex(&ledger.outbox.root()),
             hex(&ledger.configuration(&[0x22; 32])),
+            hex(&Ledger::default().posted_word()),
         ];
         assert_eq!(
             got,
@@ -856,7 +1051,8 @@ mod vectors {
                 "2b032d8e2421ea16da92bbbacdb40d9e8a4da9b7f4682d7ba11cc3e5b36fe36e",
                 "27ae5ba08d7291c96c8cbddcc148bf48a6d68c7974b94356f53754ef6171d757",
                 "0f84afb8e7067249d6e27128d2e1e46fafff18ffe20e1d6434966e00f02b319d",
-                "ca95cdb73fca00b1721867964344a0876003fa2c7e91fc477e0733ba36e13a62",
+                "cc63bdecc1f8dbdb883c66ae265a8d852ec32bf3600a17bb6b9a605426a3ad2a",
+                "573a77694969d6be845f6a267ecc4ec11888e6d6f63d21ec4c82740c83ba53f6",
             ]
         );
     }

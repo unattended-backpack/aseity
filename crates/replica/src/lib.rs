@@ -38,7 +38,7 @@ pub const BATCH: &str = "Batch(bytes32,address,bytes32,bytes32,uint256,bytes32,u
 /// `Hub.pin(machine)`: anyone pins a machine's configuration, so its exits can be withdrawn under it.
 pub const PIN: &str = "pin(uint256)";
 /// `MachineVault.withdraw(envelope, index, to, value, path, payee)`.
-pub const WITHDRAW: &str = "withdraw((bytes32,bytes32,uint256,bytes32,uint256,bytes32),uint256,bytes32,uint256,bytes32[32],address)";
+pub const WITHDRAW: &str = "withdraw((bytes32,bytes32,uint256,bytes32,uint256,bytes32,bytes32),uint256,bytes32,uint256,bytes32[32],address)";
 /// `MachineVault.post`: a message is posted through its machine's vault, which holds the wei it sends.
 pub const POST: &str = "post(bytes,bytes)";
 /// The bytes of a stream shown in a state, at most: the whole of it is a message's own to ask for.
@@ -326,35 +326,38 @@ pub struct Envelope {
     pub exits: u64,
     /// The escrow's word, `H(root, entries)`.
     pub escrow: Word,
+    /// The posted part's word (`aseity::Ledger::posted_word`).
+    pub posted: Word,
 }
 
 impl Envelope {
     pub fn of(app: &Word, ledger: &aseity::Ledger) -> Self {
         Self {
             app: *app,
-            inbox: ledger.inbox,
+            inbox: ledger.inbox_word(),
             held: ledger.held,
             outbox: ledger.outbox.root(),
             exits: ledger.outbox.exits(),
             escrow: ledger.escrow_word(),
+            posted: ledger.posted_word(),
         }
     }
 
     /// Its hash: the configuration it opens.
     pub fn hash(&self) -> Word {
-        aseity::configuration(&self.app, &self.inbox, &self.held, &self.escrow, &self.outbox, self.exits)
+        aseity::configuration(&self.app, &self.inbox, &self.held, &self.escrow, &self.outbox, self.exits, &self.posted)
     }
 
     pub fn json(&self) -> Value {
         json!({
             "app": hex(&self.app), "inbox": hex(&self.inbox), "held": wei(&self.held), "outbox": hex(&self.outbox),
-            "exits": self.exits, "escrow": hex(&self.escrow),
+            "exits": self.exits, "escrow": hex(&self.escrow), "posted": hex(&self.posted),
         })
     }
 
-    /// Its six words, as `MachineVault.withdraw` takes the struct.
+    /// Its seven words, as `MachineVault.withdraw` takes the struct.
     fn abi(&self) -> Vec<u8> {
-        [self.app, self.inbox, self.held, self.outbox, aseity_word(self.exits), self.escrow].concat()
+        [self.app, self.inbox, self.held, self.outbox, aseity_word(self.exits), self.escrow, self.posted].concat()
     }
 }
 

@@ -210,3 +210,21 @@ the message word, the marker, the batch fact and a verdict step equal to Rust's 
 - Step 5 follow-ups: the binding reaches 128 blocks of 4,096 bytes, exactly the caps' and `Uploads.MAX_BYTES`
   (asserted in `binding.rs`); `check_node` is the cap for node-form proofs L1 verifies, so it applies to the
   aggregate and not to the interior batch node; `posted_vectors`, `skeleton` and hubsettle pass on the new join.
+
+### Step 6a, layer A: the ledger's shape (no behaviour)
+
+- The standard's ledger is 22 cells (`aseity::CELLS`, `AS_CELLS`): the ten of before, then `vacc`, the spent-tag
+  tree's root and slots (`g^s`, the head at slot 0), the cursor's `e_m`, `e`, verdict and marker time, and the latest
+  batch end's time. `aseity::Tags` is shielded's sorted nullifier list under its own leaf tag, "pcs/tagl".
+- Configuration: `H(H(app, inbox), H(H(held, escrow), H(H(outbox, exits), posted)))`, `inbox` the inbox word
+  (`as_inbox`, `aseity::inbox_word`, `Hub.inboxWord`), `posted = H(tags | s | e_m | e | verdict | time | end |
+  "pcs/post")` over cells. The vault's `Envelope` carries `posted` opaquely; `genesis` uses `POSTED_EMPTY`, one vector
+  in `aseity` and `Vault.t.sol`. Both wrappers state the inbox word.
+- The hub session is proved again (`make hub-session PROVE=1`). That surfaced older drift: since the contention
+  branch the session queues every message and stages none, so the shielded replay and the replica's session test now
+  take queued-only steps. The replica's withdraw selector names the seven-field tuple, pinned against
+  `forge inspect` (`0x6a97af7d`); it would otherwise have reverted every withdrawal.
+- Checks: aseity, coinsapp, shieldedapp, machine, coins, shielded, replica, huboperator, shieldedwallet, hubsettle,
+  hub (standard, claim, skeleton, fact, wide, size, posted_vectors), and the forge suite. Rust sites that pass a
+  ledger's accumulator as a statement's inbox are still right only while `vacc` is zero; layer B moves them to
+  `inbox_word()`.

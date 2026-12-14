@@ -164,9 +164,9 @@ contract VaultTest is Test {
         app: bytes32(uint256(0x2222222222222222222222222222222222222222222222222222222222222222)),
         inbox: bytes32(uint256(0x1111111111111111111111111111111111111111111111111111111111111111)),
         held: 3, outbox: _root, exits: 2,
-        escrow: Codec.hash(vault.empty(), 0)
+        escrow: Codec.hash(vault.empty(), 0), posted: vault.POSTED_EMPTY()
       })),
-      0xca95cdb73fca00b1721867964344a0876003fa2c7e91fc477e0733ba36e13a62,
+      0xcc63bdecc1f8dbdb883c66ae265a8d852ec32bf3600a17bb6b9a605426a3ad2a,
       "a configuration"
     );
   }
@@ -197,7 +197,7 @@ contract VaultTest is Test {
     (, bytes32[32] memory _path2) = outbox(_leaves, 2);
     Envelope memory _e = Envelope({
       app: APP, inbox: keccak256("inbox"), held: 4 ether, outbox: _root,
-      exits: 3, escrow: Codec.hash(vault.empty(), 0)
+      exits: 3, escrow: Codec.hash(vault.empty(), 0), posted: vault.POSTED_EMPTY()
     });
 
     vm.expectRevert(NotPinned.selector);

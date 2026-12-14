@@ -821,7 +821,8 @@ contract HubTest is
       held: uint256(vm.parseJsonBytes32Array(session, ".final_held")[_k]),
       outbox: vm.parseJsonBytes32Array(session, ".final_outboxes")[_k],
       exits: vm.parseJsonUintArray(session, ".final_exits")[_k],
-      escrow: vm.parseJsonBytes32Array(session, ".final_escrows")[_k]
+      escrow: vm.parseJsonBytes32Array(session, ".final_escrows")[_k],
+      posted: vm.parseJsonBytes32Array(session, ".final_posted")[_k]
     });
   }
 

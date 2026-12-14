@@ -117,10 +117,10 @@ fn every_cell_the_standard_tells_is_bound() {
                         let slot = &mut streams[stream].1[entry][cell];
                         let was = *slot;
                         *slot = if change == 0 { was + E::new(1, 0) } else { was * E::from(machine::gpow(1)) };
-                        // The counts of exits and of escrow entries are powers of the generator: one up is none, which
+                        // The counts of exits, of escrow entries and of spent-tag slots are powers of the generator: one up is none, which
                         // the prover's bit decomposition refuses before any check, no evidence either way. The next
                         // power is tried.
-                        if *slot == was || (name == "as_ledger" && (cell == 6 || cell == 9) && change == 0) {
+                        if *slot == was || (name == "as_ledger" && (cell == 6 || cell == 9 || cell == 14) && change == 0) {
                             continue;
                         }
                         let what = format!("{name} entry {entry} cell {cell}");

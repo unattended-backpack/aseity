@@ -21,15 +21,18 @@ error Reserved ();
 
 /**
   The configuration of a machine of the standard, opened: its hash is
-  `H(H(app, inbox), H(H(held, escrow), H(outbox, exits)))`.
+  `H(H(app, inbox), H(H(held, escrow), H(H(outbox, exits), posted)))`.
 
   @param app The kind's own word.
-  @param inbox The inbox accumulator of the messages consumed.
+  @param inbox The inbox word: the accumulator of the messages consumed, with
+    the verdict chain once it is not zero (`Hub.inboxWord`).
   @param held The wei deposited and not paid out.
   @param outbox The root of the outbox.
   @param exits How many exits the outbox holds.
   @param escrow The escrow's word: `H(root, entries)`, of the root of its
     tree and how many entries it has had.
+  @param posted The posted part's word: the spent tags, the batch cursor and
+    the latest batch end (`docs/posted-standard.md`), opaque to the vault.
 */
 struct Envelope {
   bytes32 app;
@@ -38,6 +41,7 @@ struct Envelope {
   bytes32 outbox;
   uint256 exits;
   bytes32 escrow;
+  bytes32 posted;
 }
 
 /**
@@ -77,6 +81,12 @@ contract MachineVault {
 
   /// A cancel's first byte string, "pcs/cncl".
   bytes8 public constant CANCEL = "pcs/cncl";
+
+  /// The posted part's word of a machine's first configuration: the spent-tag
+  /// tree holding only its head, no batch open, no batch ended
+  /// (`aseity::Ledger::posted_word` of the empty ledger).
+  bytes32 public constant POSTED_EMPTY =
+    0x573a77694969d6be845f6a267ecc4ec11888e6d6f63d21ec4c82740c83ba53f6;
 
   /// The hub the machine settles on.
   Hub public immutable hub;
@@ -167,7 +177,7 @@ contract MachineVault {
 
     @param _e The configuration, opened.
 
-    @return _ `H(H(app, inbox), H(H(held, escrow), H(outbox, exits)))`.
+    @return _ `H(H(app, inbox), H(H(held, escrow), H(H(outbox, exits), posted)))`.
   */
   function configuration (
     Envelope memory _e
@@ -176,7 +186,7 @@ contract MachineVault {
       Codec.hash(_e.app, _e.inbox),
       Codec.hash(
         Codec.hash(bytes32(_e.held), _e.escrow),
-        Codec.hash(_e.outbox, bytes32(_e.exits))
+        Codec.hash(Codec.hash(_e.outbox, bytes32(_e.exits)), _e.posted)
       )
     );
   }
@@ -194,7 +204,7 @@ contract MachineVault {
   ) public pure returns (bytes32) {
     return configuration(Envelope({
       app: _app, inbox: 0, held: 0, outbox: empty(), exits: 0,
-      escrow: Codec.hash(empty(), 0)
+      escrow: Codec.hash(empty(), 0), posted: POSTED_EMPTY
     }));
   }
 

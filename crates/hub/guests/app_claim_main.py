@@ -57,12 +57,13 @@ def main():
         a_0, a_1 = as_hash(own[GEN ** 2], own[GEN ** 3], last)
         running = own[GEN ** 7]
         assert running * running == running
+        l0, l1 = as_inbox(last)
         inbox = StackBuf(2)
         if running == 1:
-            keccak([last[GEN ** 0], last[GEN ** 1]], [APP_TAG_RUNS, 0], inbox)
+            keccak([l0, l1], [APP_TAG_RUNS, 0], inbox)
         else:
-            inbox[0] = last[GEN ** 0]
-            inbox[1] = last[GEN ** 1]
+            inbox[0] = l0
+            inbox[1] = l1
         st_0, st_1 = app_statement(head[2], head[3], b_0, b_1, a_0, a_1, inbox[0], inbox[1])
         one = StackBuf(2)
         keccak([head[0], head[1]], [st_0, st_1], one, tail=[APP_TAG_ONE, 0, 0, 0], len=80)

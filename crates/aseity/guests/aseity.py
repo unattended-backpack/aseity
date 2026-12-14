@@ -1,13 +1,19 @@
 # The machine standard in zkDSL (crates/aseity): what every kind's leaf runs under. The hub's wrappers compile it
 # ahead of a kind's own code, so a kind calls it and never restates it. Its names begin `as_` and `AS_`.
 #
-# A ledger is ten heap cells: the inbox's accumulator, the wei the machine holds (`held`, a uint256 word) and the
-# root of its outbox, two cells each, then how many exits the outbox holds, as `g^n`; then the root of its escrow,
-# two cells, and how many entries the escrow has had, as `g^m`. A configuration's hash is
+# A ledger is AS_CELLS heap cells: the inbox's accumulator, the wei the machine holds (`held`, a uint256 word) and
+# the root of its outbox, two cells each, then how many exits the outbox holds, as `g^n`; then the root of its
+# escrow, two cells, and how many entries the escrow has had, as `g^m`. Then the posted part (cells 10 to 21): the
+# verdict chain `vacc` and the spent-tag tree's root, two cells each, the tree's slots written as `g^s`, the batch
+# cursor's marker entries hash `e_m` and running entries hash `e`, two cells each, its verdict (0 when no batch is
+# open) and the marker's timestamp, and the latest batch end's timestamp, a number cell each. A configuration's hash
+# is
 #
-#   H(H(app, inbox), H(H(held, H(escrow, entries)), H(outbox, exits)))
+#   H(H(app, inbox), H(H(held, H(escrow, entries)), H(H(outbox, exits), posted)))
+#   posted = H(tags | s | e_m | e | verdict | time | end | "pcs/post")             (over cells, 176 bytes)
 #
-# with `exits` and `entries` the uint256 words of the counts.
+# with `exits` and `entries` the uint256 words of the counts, `s` a number cell, and `inbox` the inbox word
+# (`as_inbox`): the accumulator alone while `vacc` is zero, `H(acc | vacc)` once it is not (`Hub.inboxWord`).
 #
 # The escrow holds the wei of private messages through the vault. A queued message whose first stream is empty is a
 # commitment: its wei goes into the escrow under its second stream's digest, and its kind does nothing. A reveal,
@@ -28,7 +34,9 @@
 # the second cell for `i` below 128, and of the first cell above.
 
 # The cells of a ledger.
-AS_CELLS = 10
+AS_CELLS = 22
+# The posted part's tag, "pcs/post".
+AS_TAG_POSTED = 8391173058344477552
 # The outbox's depth, and the most exits it takes: one short of its leaves.
 AS_DEPTH = 32
 AS_MAX_EXITS = 4294967295
@@ -182,19 +190,45 @@ def as_hash(a0, a1, led):
     entries = 0
     for k in unroll(0, 32):
         entries = entries + ebits[k] * const(2 ** (8 * (15 - (k // 8) % 16) + k % 8))
+    sbits = as_count(led[GEN ** 14])
+    slots = 0
+    for k in unroll(0, 32):
+        slots = slots + sbits[k] * const(2 ** k)
+    i0, i1 = as_inbox(led)
     out = StackBuf(2)
     left = StackBuf(2)
-    keccak([a0, a1], led[0:2], left)
+    keccak([a0, a1], [i0, i1], left)
     ox = StackBuf(2)
     keccak(led[4:6], [0, count], ox)
+    posted = StackBuf(2)
+    keccak_cells([led[GEN ** 12], led[GEN ** 13], slots, led[GEN ** 15], led[GEN ** 16], led[GEN ** 17], led[GEN ** 18], led[GEN ** 19], led[GEN ** 20], led[GEN ** 21], AS_TAG_POSTED], posted)
+    oxp = StackBuf(2)
+    keccak(ox, posted, oxp)
     ew = StackBuf(2)
     keccak(led[7:9], [0, entries], ew)
     hw = StackBuf(2)
     keccak(led[2:4], ew, hw)
     right = StackBuf(2)
-    keccak(hw, ox, right)
+    keccak(hw, oxp, right)
     keccak(left, right, out)
     return out[0], out[1]
+
+
+# The inbox word of the ledger at `led`: its accumulator while the verdict chain is zero, `H(acc | vacc)` once it is
+# not (`Hub.inboxWord`).
+def as_inbox(led):
+    w = StackBuf(2)
+    v0 = led[GEN ** 10]
+    v1 = led[GEN ** 11]
+    if v0 == 0:
+        if v1 == 0:
+            w[0] = led[GEN ** 0]
+            w[1] = led[GEN ** 1]
+        else:
+            keccak(led[0:2], led[10:12], w)
+    else:
+        keccak(led[0:2], led[10:12], w)
+    return w[0], w[1]
 
 
 # The ledger at `cur`, copied to `nxt`.
@@ -420,6 +454,8 @@ def as_escrow_set(cur, nxt, r0, r1, n):
     nxt[GEN ** 7] = r0
     nxt[GEN ** 8] = r1
     nxt[GEN ** 9] = n
+    for k in unroll(10, AS_CELLS):
+        nxt[GEN ** k] = cur[GEN ** k]
     return
 
 
