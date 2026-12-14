@@ -553,6 +553,25 @@ counts epochs of `2^k` seconds.
     and it refuses each. For lengths and bytes, the guest's own refusal rests on step 5's forged-hint binding tests
     (other bytes, lengths and counts). A builder lenient enough to hand the guest every case would change the
     vendored verifier's walk, a leanVM deviation, and is left for Tim's review.
+34. **Session 1 of a node ends at DONE after `glue` (`Hd.NODE`).** The first build stopped it at `Ph.PROGRAM`,
+    and four units a call ran on into the program-opening unit, which reads a root's opening an aggregate does not
+    carry: `ProofExhausted`, and a valid batch recorded REJECTED by whoever chose the units. With the node's bytes
+    ending at DONE, a unit past them is `WrongStage`, retried, never a verdict
+    (`test_extra_units_never_reject_a_valid_batch`). This is S0's "third exit".
+35. **Windows, not a `left` count in the transcript.** S1 proposed `left` inside `T.sol`. Built there, the branch
+    in every read grew StageBus past EIP-170 (27,246 bytes, then 33,849), since the reads are inlined at every
+    site. The judge does it outside the stages instead: each window is cut to the bytes between the cursors
+    and run through the existing `trial`; reads that cross the cursors, or an exhaustion while the windows reach
+    the other cursor, are `ProofExhausted`, else `SliceShort`. Overlapping reads may raise another content error
+    first than native's, but the verdict (reject) is the same and depends only on the proof's bytes. The landing
+    path and `T.sol` are unchanged.
+36. **Session 2's REJECTED branch has run on no real false claim.** A proof whose deferred claim is false needs a
+    prover that lies inside the guest, which no tool here makes; natively, `judge_claims` judges a lying value false
+    (`crates/hub/tests/opening.rs`), and the Solidity comparison is three lines. A header that lies changes the
+    public input, so session 1 rejects it first.
+37. **The judge is driven by tests only.** No planner, page or operator drives its sessions yet, so the junk batch
+    rejected on a local chain end to end, and the operator planning the judge's transactions for a refused
+    aggregate, wait for step 9 (scripts and planners). Amplification is computed from the forge figures below.
 
 ### Step 6d, part 1: Brainfuck on posted batches (done)
 
@@ -663,3 +682,38 @@ REJECTED by session 2's comparison. A batch must never sit at reason 6 for good.
   opening), and fabricated well-formed fronts at the caps.
 - The guest leg: 68 cases run the guest's own checks (it refuses each with a failed assertion); 264 stop in the
   witness builder's walk (item 33).
+
+### Step 7.4 to 7.6: sessions, the judge, verdicts (done)
+
+- **Session 2** (`Init.opening`, `StageEnd.fresh`, `Hd.FRESH`): the opening runs as a root's does, in a transcript
+  seeded with the node's public input; the bus's claim and the deferred one travel with their values. Native path
+  from spike S0 (`hub::open_program`, `verify_program_opening`, `judge_claims`); openings of 107,696 to 108,080
+  bytes, made in about 0.55 s. Session 1's state at the claim holds exactly the bus point and value the native
+  opening was made at.
+- **The judge** (`contracts/src/hub/Judge.sol`, made by the hub; items 34 and 35): session 1 over windows of the
+  upload, block-authenticated, the statement pinned from the hub's record; session 2 over an opening pinned by its
+  link chain; the hub takes verdicts from its judge alone (`record`) and refuses a header of the wrong length at
+  `postMessages`, so every batch can be judged.
+- **Agreement, gate condition B: no disagreement.** Native, guest (68 cases run the guest; item 33) and Solidity
+  reject all 332 corpus cases; the Solidity leg rejects all 330 that can be posted (the two empty truncations make
+  no upload) through session 1, at random window sizes and units a call; the honest aggregates are accepted by all
+  three, on L1 through both sessions.
+- **Gas, gate condition A: no unit over the cap.** Honest session 1 units at most 6.95M; session 2 units at most
+  2.74M; the fabricated worst unit 11.18M (S1c), about 13M with a transaction's overhead.
+- **L1 resolution:** session 1 87.0M, 115.7M and 90.5M gas on the aggregates of 1, 16 and 17 messages (four units
+  a call, two-block windows, the block list authenticated in every call), session 2 44.0M (one unit a chunk):
+  131M to 160M a batch, against S0's estimate of about 148M.
+- **Amplification:** uploading these aggregates costs 5.6M to 6.9M gas at the calldata floor (139 to 172 KB at 40
+  gas a byte), so the costliest junk (valid to its claim, false there) costs its judge 20 to 29 times its poster's
+  upload; junk that fails early costs less. The plan's range was 13 to 27.
+- **Verdicts on chain:** the replica follows `Verdict` logs (a rejected batch is taken again, rejected, its entries
+  never read; a marker logged after its verdict takes it at once), retiring item 22; a landing makes no batch node
+  for a batch already judged.
+- **Hardening from S1:** StageKeccak's bare `require` deleted and its subtraction guarded by a content error;
+  StageWhir sorts by a heapsort, with no recursion.
+- **The landing figure:** on a local chain, the root that crosses two batches' markers on two machines, two batch
+  nodes in it, lands in 18 transactions and 113.5M gas (136.5M planned), against the 112.7M a root cost on the
+  contention chain; L1 resolution of one batch, 131M to 160M, is the other figure.
+- forge 117 (Judge 4, SpikeS1 with S1c 11), replica 9, operator 6, `test-operator` 52 of 52 after the contract
+  changes.
+- **Step 7's gate did not fire.**
