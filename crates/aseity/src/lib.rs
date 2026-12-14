@@ -151,21 +151,22 @@ pub struct Tags {
     pub leaves: Vec<TagLeaf>,
     /// The slot of each value in the list, by order.
     by_order: std::collections::BTreeMap<(u128, u128), u64>,
+    /// The tree over the leaves' hashes.
+    tree: Sparse,
 }
 
 impl Default for Tags {
     fn default() -> Self {
-        Self { leaves: vec![TagLeaf { value: ZERO, next: ZERO }], by_order: [(tag_order(&ZERO), 0)].into() }
+        let head = TagLeaf { value: ZERO, next: ZERO };
+        let mut tree = Sparse::default();
+        tree.set(0, head.hash());
+        Self { leaves: vec![head], by_order: [(tag_order(&ZERO), 0)].into(), tree }
     }
 }
 
 impl Tags {
-    fn hashes(&self) -> Vec<Word> {
-        self.leaves.iter().map(TagLeaf::hash).collect()
-    }
-
     pub fn root(&self) -> Word {
-        root_of(&self.hashes())
+        self.tree.root()
     }
 
     /// The slots written, the head's included: the next tag takes slot `slots()`.
@@ -190,7 +191,7 @@ impl Tags {
 
     /// The siblings of `slot`, the lowest first.
     pub fn path(&self, slot: u64) -> [Word; DEPTH] {
-        path_of(&self.hashes(), slot)
+        self.tree.path(slot as u32)
     }
 
     /// Write `tag`, which must not be in the list, at the next slot, and return what the write read.
@@ -200,11 +201,57 @@ impl Tags {
         let low = self.leaves[low_slot as usize];
         let low_path = self.path(low_slot);
         self.leaves[low_slot as usize].next = *tag;
+        self.tree.set(low_slot as u32, self.leaves[low_slot as usize].hash());
         let slot = self.slots();
         let path = self.path(slot);
-        self.leaves.push(TagLeaf { value: *tag, next: low.next });
+        let leaf = TagLeaf { value: *tag, next: low.next };
+        self.tree.set(slot as u32, leaf.hash());
+        self.leaves.push(leaf);
         self.by_order.insert(tag_order(tag), slot);
         TagInsertion { low, low_slot, low_path, slot, path }
+    }
+}
+
+/// A Merkle tree of depth [`DEPTH`] over leaves that are zero until written, kept as the nodes that are not an empty
+/// subtree's: a write and a path cost `DEPTH` hashes, whatever the tree holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sparse {
+    nodes: std::collections::BTreeMap<(u8, u32), Word>,
+    empty: [Word; DEPTH + 1],
+}
+
+impl Default for Sparse {
+    fn default() -> Self {
+        Self { nodes: Default::default(), empty: zeros() }
+    }
+}
+
+impl Sparse {
+    fn node(&self, height: usize, index: u32) -> Word {
+        self.nodes.get(&(height as u8, index)).copied().unwrap_or(self.empty[height])
+    }
+
+    pub fn root(&self) -> Word {
+        self.node(DEPTH, 0)
+    }
+
+    pub fn leaf(&self, slot: u32) -> Word {
+        self.node(0, slot)
+    }
+
+    /// The siblings on a slot's way to the root, the lowest first.
+    pub fn path(&self, slot: u32) -> [Word; DEPTH] {
+        std::array::from_fn(|height| self.node(height, (slot >> height) ^ 1))
+    }
+
+    pub fn set(&mut self, slot: u32, leaf: Word) {
+        self.nodes.insert((0, slot), leaf);
+        let mut index = slot;
+        for height in 0..DEPTH {
+            index >>= 1;
+            let parent = h(&self.node(height, 2 * index), &self.node(height, 2 * index + 1));
+            self.nodes.insert(((height + 1) as u8, index), parent);
+        }
     }
 }
 
@@ -254,7 +301,7 @@ pub enum Refusal {
 pub const MAX_SLOTS: u64 = (1 << DEPTH) - 1;
 
 /// The number in a uint256 word if it is below `2^bits`.
-fn word_small(word: &Word, bits: u32) -> Option<u64> {
+pub fn word_small(word: &Word, bits: u32) -> Option<u64> {
     let n = u128::from_be_bytes(word[16..].try_into().unwrap());
     (word[..16].iter().all(|&b| b == 0) && n < 1u128 << bits).then_some(n as u64)
 }
@@ -1037,6 +1084,30 @@ impl Ledger {
             self.cursor.entries = e;
         }
         Consumed { applied, refusal, closed }
+    }
+
+    /// Spend `tag`, which must be fresh and not zero, as the kind's own lane does (a reveal through the vault): the
+    /// hints `as_tag_insert` reads, the low leaf, its slot and the two paths.
+    pub fn spend_tag(&mut self, tag: &Word, hints: &mut Hints) {
+        let at = self.tags.insert(tag);
+        hints.push("as_tlow", [cells(&at.low.value), cells(&at.low.next)].concat());
+        hints.push("as_tlow_slot", vec![gpow(at.low_slot)]);
+        hints.push("as_tpath", at.low_path.iter().flat_map(cells).collect());
+        hints.push("as_tpath", at.path.iter().flat_map(cells).collect());
+    }
+
+    /// Show `tag` is not spent, as a reserve fact does: the hints `as_tag_fresh` reads, the low leaf, its slot and its
+    /// path. `None` if it is spent.
+    pub fn fresh_tag(&self, tag: &Word, hints: &mut Hints) -> Option<()> {
+        if self.tags.contains(tag) {
+            return None;
+        }
+        let low_slot = self.tags.low(tag);
+        let low = self.tags.leaves[low_slot as usize];
+        hints.push("as_tlow", [cells(&low.value), cells(&low.next)].concat());
+        hints.push("as_tlow_slot", vec![gpow(low_slot)]);
+        hints.push("as_tpath", self.tags.path(low_slot).iter().flat_map(cells).collect());
+        Some(())
     }
 
     /// Ask for an exit of `value` wei to `to`, if `want`: it is made if the purse holds the value and the outbox has

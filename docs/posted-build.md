@@ -273,3 +273,28 @@ rhos, tests that rebuild the hash chain, and replica `Point`s read the accumulat
 replica's "inbox" read the stated inbox. Open for 6e: queue walks that match a `Point`'s accumulator against a
 span's inbox (hubsettle's `at.accumulator != ends.inbox`, the operator's) agree only while `vacc` is zero, and must
 compare inbox words once a machine takes batches.
+
+### Step 6b design: Shielded on posted entries
+
+- **Lanes after 6b.** Deposits and the private lane's commit, cancel and reveal stay on the vault. Payments are
+  posted entries of kind 1 (a spend), whose credential is the transaction. The witnessed vault payment and the
+  FACTED payment fact retire here (their suites move to the entry lane). Until 6d and 6e port them, the operator's
+  shielded flows, the replica's shielded kind, hubsettle's five-machine session and the page's prover are dark.
+- **Tags (P1).** A spend's nullifier is `tag = H("hub/tag" | chain | hub | machine | key | rho)`. Every proof that
+  makes one hints the three words and derives the machine's domain `H(H(chain, hub), machine)` from the same cells,
+  so the outputs (spend) or the claim (reveal) bind them. One spent set: the standard's tags (ledger cells 12 to 14);
+  the kind's nullifier tree leaves its word, which is now the commitment root, the count, the history's root and
+  the history's count (six cells).
+- **Message.** One layout for a spend's payload and a reveal's message: anchor, the anchor's history slot (a word),
+  the two tags, the two commitments, the account paid and the value paid, then the two ciphertexts (1,456 bytes).
+  A spend's leaf reads the tags from the outputs, never from the payload; the credential writes both from one set
+  of cells.
+- **Anchors.** The history records a leaf `H(root | now + E | "shld/his")` at every accepted batch close, whatever
+  the batch applied, and nothing at a rejected batch, a deposit or a reveal (review item). A spend applies only if
+  the leaf at its named slot is `H(anchor | expiry | "shld/his")`, so `expiry = epoch(anchor) + E` is one hash
+  equality; a reveal hints its expiry, since the vault lane has no clock. A fresh machine, or one idle longer
+  than E, refuses its first batch's spends and records the anchor the next batch spends from.
+- **Rules.** Epochs of 2^10 seconds and E = 8 (about 2.3 hours) for the demo machine.
+- **The opened transaction** asserts its second input's value is zero (decision 15).
+- **Reserve facts** put the machine's domain in their statement, so a reader checks the fact names the machine whose
+  spent tags it was proven against.

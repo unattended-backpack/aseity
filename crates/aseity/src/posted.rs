@@ -30,6 +30,16 @@ fn hash(parts: &[&[u8]]) -> Word {
     keccak256::hash(&parts.concat())
 }
 
+/// A tag: `H("hub/tag" | chain | hub | machine | secret | x)`.
+pub fn credential_tag(chain: u64, hub: &[u8; 20], machine: u64, secret: &Word, x: &Word) -> Word {
+    hash(&[&tag(b"hub/tag"), &number(chain), &address(hub), &number(machine), secret, x])
+}
+
+/// A disclosed key: `H("hub/dkey" | chain | hub | machine | secret)`.
+pub fn disclosed_key(chain: u64, hub: &[u8; 20], machine: u64, secret: &Word) -> Word {
+    hash(&[&tag(b"hub/dkey"), &number(chain), &address(hub), &number(machine), secret])
+}
+
 /// The fields at the head of every credential's outputs.
 pub const OUTPUT_HEAD: usize = 192;
 

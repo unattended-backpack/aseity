@@ -3,8 +3,8 @@
 
 use super::statement::{Word, word_list};
 pub use aseity::posted::{
-    Entry, MAX_STREAM, OUTPUT_HEAD, Outputs, Verdict, address, entries_step, flat, marker, message_word, message_word_of,
-    number, tag, verdict_step,
+    Entry, MAX_STREAM, OUTPUT_HEAD, Outputs, Verdict, address, credential_tag, disclosed_key, entries_step, flat, marker,
+    message_word, message_word_of, number, tag, verdict_step,
 };
 
 fn hash(parts: &[&[u8]]) -> Word {
@@ -19,16 +19,6 @@ pub fn credential_input(pid: &Word, outputs: &[u8]) -> Word {
 /// [`credential_input`] from the outputs' hash.
 pub fn credential_input_of(pid: &Word, outputs: &Word) -> Word {
     hash(&[pid, outputs, &tag(b"hub/cred")])
-}
-
-/// A tag: `H("hub/tag" | chain | hub | machine | secret | x)`.
-pub fn credential_tag(chain: u64, hub: &[u8; 20], machine: u64, secret: &Word, x: &Word) -> Word {
-    hash(&[&tag(b"hub/tag"), &number(chain), &address(hub), &number(machine), secret, x])
-}
-
-/// A disclosed key: `H("hub/dkey" | chain | hub | machine | secret)`.
-pub fn disclosed_key(chain: u64, hub: &[u8; 20], machine: u64, secret: &Word) -> Word {
-    hash(&[&tag(b"hub/dkey"), &number(chain), &address(hub), &number(machine), secret])
 }
 
 
