@@ -540,7 +540,7 @@ contract Hub {
     @param commitment What the inbox commits to of it.
     @param batch The batch's id.
     @param entries The machine's running entries hash over the batch.
-    @param block The block it was posted in.
+    @param time The timestamp of the block it was posted in.
   */
   /**
     Batch `batch` got its verdict: `ACCEPTED` by a settlement that stated its
@@ -560,7 +560,7 @@ contract Hub {
     bytes32 commitment,
     bytes32 batch,
     bytes32 entries,
-    uint256 block
+    uint256 time
   );
 
   /**
@@ -1926,7 +1926,7 @@ contract Hub {
     computes the aggregate word from them itself, the canonical tree
     (`batchWord`), and the batch id over the upload, its fingerprint, the
     header, the word and the entries hash. Each machine the batch names gets
-    one marker in its queue, `H(batchId | e | block number | "hub/bat")`. What
+    one marker in its queue, `H(batchId | e | timestamp | "hub/bat")`. What
     the aggregate proves is judged later, by a landing or on L1; the batch's
     record keeps the batch fact a judge must state.
 
@@ -1979,12 +1979,12 @@ contract Hub {
     for (uint256 k = 0; k < _machines.length; ++k) {
       uint256 _machine = _machines[k];
       bytes32 _marker = keccak256(
-        abi.encodePacked(_batch, _es[k], block.number, bytes16("hub/bat"))
+        abi.encodePacked(_batch, _es[k], block.timestamp, bytes16("hub/bat"))
       );
       uint256 _index = machines[_machine].messages++;
       queue[_machine][_index] = Queued({ commitment: _marker, time: 0 });
       batchAt[_machine][_index] = _batch;
-      emit Marker(_machine, _index, _marker, _batch, _es[k], block.number);
+      emit Marker(_machine, _index, _marker, _batch, _es[k], block.timestamp);
     }
     emit Messages(
       _batch, msg.sender, _upload, _fingerprint, _length, _header, _word,

@@ -138,13 +138,13 @@ library Posted {
     );
   }
 
-  /// A machine's marker: `H(batchId | e | blockNumber | "hub/bat")`, 112 bytes.
+  /// A machine's marker: `H(batchId | e | timestamp | "hub/bat")`, 112 bytes.
   function marker (
     bytes32 _batch,
     bytes32 _e,
-    uint256 _block
+    uint256 _time
   ) internal pure returns (bytes32) {
-    return keccak256(abi.encodePacked(_batch, _e, _block, TAG_BAT));
+    return keccak256(abi.encodePacked(_batch, _e, _time, TAG_BAT));
   }
 
   /**

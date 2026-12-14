@@ -213,9 +213,10 @@ pub fn batch_id(upload: &Word, u: &Word, header: &Word, word: &Word, entries: &W
     hash(&[upload, u, header, word, entries])
 }
 
-/// A machine's marker: `H(batchId | e_m | blockNumber | "hub/bat")`, 112 bytes.
-pub fn marker(batch: &Word, e: &Word, block: u64) -> Word {
-    hash(&[batch, e, &number(block), &tag(b"hub/bat")])
+/// A machine's marker: `H(batchId | e_m | timestamp | "hub/bat")`, 112 bytes, `timestamp` the posting block's, by
+/// which the machine counts its epochs.
+pub fn marker(batch: &Word, e: &Word, time: u64) -> Word {
+    hash(&[batch, e, &number(time), &tag(b"hub/bat")])
 }
 
 /// The batch fact: `H(batchId | U | H(header) | word | "hub/bfct" | zero cell)`, 160 bytes.

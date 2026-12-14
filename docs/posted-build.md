@@ -202,8 +202,11 @@ the message word, the marker, the batch fact and a verdict step equal to Rust's 
   epoch plus E; on a machine without anchors, the epoch of its latest batch end plus E) and has not passed, its tags
   are distinct and none is in the spent-tag tree, and the kind accepts its payload. Its tags then enter the tree.
   Anything else refuses it: nothing changes but the cursor. A rejected batch is consumed as one step (plan v4,
-  "Entry leaves"). Open for Tim: how the anchorless rule reads once a later batch end lands, the epoch's length,
-  and where "now" comes from.
+  "Entry leaves"). Tim decided (2026-12-14): on a machine without anchors expiry is an upper bound, `now <= expiry
+  <= epoch(latest batch end) + E`; epochs are per machine, a length in seconds `S` fixed in the program beside `E`,
+  counted from `block.timestamp` so they survive a slot-time change; the marker carries the posting block's
+  timestamp in place of its number, and "now" is the epoch of the batch's marker. The running verdict chain stays.
+  The ledger therefore keeps the epoch of the machine's latest batch end, beside the cursor.
 - Step 5 follow-ups: the binding reaches 128 blocks of 4,096 bytes, exactly the caps' and `Uploads.MAX_BYTES`
   (asserted in `binding.rs`); `check_node` is the cap for node-form proofs L1 verifies, so it applies to the
   aggregate and not to the interior batch node; `posted_vectors`, `skeleton` and hubsettle pass on the new join.

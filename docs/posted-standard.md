@@ -81,9 +81,18 @@ fresh random `x`. Elsewhere `x` is a random word. Tags within an entry are disti
 
 ### Expiry
 
-`expiry = epoch(anchor) + E`, `E` a constant of the machine; on a machine without anchors, the epoch of its latest
-batch end plus `E`. A batch end is the root after the batch's last entry on that machine. The guest refuses any other
-value.
+A machine fixes two constants at creation, in its program: the epoch's length in seconds, `S`, and the lifetime `E`, in
+epochs. `epoch(t) = t / S` for a block timestamp `t`; a batch's epoch is that of its marker's timestamp, and it is
+"now" for every entry of the batch.
+
+- On a machine with anchors, `expiry = epoch(anchor) + E`, the anchor's epoch being its batch end's; the guest refuses
+  any other value.
+- On a machine without anchors, the entry applies only if `now <= expiry <= epoch(latest batch end) + E`, the latest
+  batch end being the machine's before this batch: the wallet picks any expiry within that window, and a message
+  survives later batches until it expires.
+
+A batch end is the root after the batch's last entry on that machine. An entry whose expiry is before `now` has
+expired and is refused.
 
 ## Batch
 
@@ -128,9 +137,11 @@ machines in ascending order, each a word, as are the counts.
 
 At `postBatch` each machine the batch names gets one queue entry whose commitment is
 
-    marker = H(batchId | e_m | blockNumber | "hub/bat")                              (112 bytes)
+    marker = H(batchId | e_m | timestamp | "hub/bat")                                (112 bytes)
 
-and the machine's accumulator moves as for any entry, `acc' = H(acc | marker)`.
+`timestamp` is the posting block's (`block.timestamp`), and the machine's accumulator moves as for any entry,
+`acc' = H(acc | marker)`. A machine counts its epochs from it (see Expiry), so expiry keeps its meaning if the slot
+time changes.
 
 ### Batch fact
 
