@@ -602,6 +602,13 @@ transcript (`prove_root`). Same `pcs::commit` and `pcs::open`, no vendor change.
     commitments learn the key as they are made, and a transfer is proven in the page's own prover (`coins.entry`,
     from the coin secret) and handed to the operator as an entry. The posting of the operator's pool is a button
     any connected account presses. The page is built, not published; Tim's live QA decides the look.
+42. **A staged run takes no marker (a soundness fix to item 39).** `stage` took a batch's marker as a queued entry
+    when nothing batched came before it; a leaf's verdict for a marker is a hint, tied to L1's only by the hub's inbox
+    word. Before `stageUnder` such a run could never settle (its key was the hub's own chain); with it, anyone could
+    key a staged [marker, message] under the chain an ACCEPTED claim gives, and a batch no one judged would apply its
+    entries with no credential checked. The advisor's review found it; `stage` now refuses every marker
+    (`LateFact`, whatever stands before it), so `stageUnder` relabels only marker-free runs, whose inbox word the
+    configuration's committed chain fixes. `test_a_staged_run_takes_no_marker` failed before the fix and passes after.
 
 ### Step 6d, part 1: Brainfuck on posted batches (done)
 

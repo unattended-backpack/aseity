@@ -2,7 +2,7 @@
 pragma solidity ^0.8.31;
 
 import {
-  Hub, Fact, Level, Step as Move, Entry, UnknownBatch, Contrary
+  Hub, Fact, Level, Step as Move, Entry, UnknownBatch, Contrary, LateFact
 } from "../src/hub/Hub.sol";
 import { Uploads } from "../src/hub/Uploads.sol";
 import { Posted } from "../src/hub/Posted.sol";
@@ -291,6 +291,35 @@ contract PostedVerdictsTest is Test {
     (, bytes32 _configuration, bytes32 _now, , ) = hub.machines(a);
     assertEq(_configuration, keccak256("staged"));
     assertEq(_now, _reached, "the machine's inbox is the accumulator, the verdict chain kept beside it");
+    assertEq(hub.vaccs(a), _vacc);
+  }
+
+  /**
+    A staged run crosses no marker: a batch's marker is taken only by a walk of
+    the queue, which folds the batch's verdict the hub holds. Were a marker
+    staged, a prover could claim any verdict in its leaf and key the run under
+    the chain that claim gives (`stageUnder`), and a batch no one judged would
+    apply its entries. So `stage` refuses a marker wherever it stands.
+  */
+  function test_a_staged_run_takes_no_marker () public {
+    bytes32 _first = post(1, 1, "one aggregate");
+    accept(list1(_first));
+    settle(fold(1, list1(_first), verdicts1(1)));
+    bytes32 _vacc = hub.vaccs(a);
+    // A second batch, which no one judges: its marker waits in the queue.
+    bytes32 _junk = post(2, 1, "junk");
+    (, , bytes32 _inbox, , uint256 _taken) = hub.machines(a);
+    Entry[] memory _run = new Entry[](2);
+    _run[0] = Entry({ kind: hub.QUEUED(), first: "", second: "" });
+    _run[1] = Entry({ kind: hub.WITNESSED(), first: "a private message", second: "" });
+    vm.expectRevert(LateFact.selector);
+    hub.stage(a, _inbox, _taken, _inbox, _taken, false, _run);
+    // The marker alone, too.
+    Entry[] memory _marker = new Entry[](1);
+    _marker[0] = Entry({ kind: hub.QUEUED(), first: "", second: "" });
+    vm.expectRevert(LateFact.selector);
+    hub.stage(a, _inbox, _taken, _inbox, _taken, false, _marker);
+    assertEq(hub.verdicts(_junk), 0);
     assertEq(hub.vaccs(a), _vacc);
   }
 

@@ -119,8 +119,8 @@ error NotLanded ();
 error NotCreator ();
 
 /**
-  A run takes a batch's marker after a message that was not queued: a staged
-  run crosses no marker, which only a walk of the queue folds.
+  A staged run takes a batch's marker: a staged run crosses no marker, which
+  only a walk of the queue folds, under the verdict the hub holds.
 */
 error LateFact ();
 
@@ -916,8 +916,8 @@ contract Hub {
       then `n` as a uint256 (64 bytes), and it commits to `H(flat(first),
       H(H(c, REVEALED), n))`. Only a leaf whose escrow holds entry `n` open
       under `c` takes it. A batch's marker (a queued message whose time is
-      zero) is taken only before any message that was not queued; reverts with
-      `LateFact` otherwise. None is ever a queued message's commitment
+      zero) is never staged: reverts with `LateFact`. None is ever a queued
+      message's commitment
       (`post`): its left half hashes 64 bytes where `flat` hashes at least
       304, and its right half is no tag. So a whole copy of a queued
       message's bytes is a message of no origin and no value.
@@ -962,7 +962,9 @@ contract Hub {
           revert EmptyQueue();
         }
         Queued storage _queued = queue[_machine][_reachedQueue++];
-        if (_queued.time == 0 && _batched) {
+        // A batch's marker (queued at time zero) is folded only by a walk of the queue, under the verdict the hub
+        // holds: a staged run that held one could name a verdict of its own (`stageUnder`).
+        if (_queued.time == 0) {
           revert LateFact();
         }
         _commitment = _queued.commitment;
