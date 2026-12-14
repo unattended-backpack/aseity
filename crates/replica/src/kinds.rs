@@ -532,26 +532,15 @@ impl Follow for ShieldedMachine {
     /// run read from the chain never holds one, and a projection does not take one in.
     fn push(&mut self, taken: &Taken) -> Pushed {
         let ledger = &mut self.ledger;
-        let mut unapplied = None;
-        let (published, outcome) = if let aseity::Entry::Fact { word } = taken.entry {
-            // A fact entry is consumed whatever it holds: the payment applies, or the leaf proves why not.
-            match ledger.apply_fact(&self.domain, &self.facts, &taken.first, &word) {
-                Ok(published) => (Some(published), None),
-                Err(why) => {
-                    unapplied = Some(format!("{why:?}"));
-                    (None, None)
-                }
-            }
-        } else if taken.source == Source::Reveal {
+        let (published, outcome) = if taken.source == Source::Reveal {
             match (aseity::reveal_of(&taken.second), shielded::Published::from_message(&taken.first)) {
                 (Some((c, index)), Some(p)) if ledger.open(&c, index, &p, &mut aseity::Hints::default()).is_ok() => (Some(p), None),
                 _ => return Pushed::Refused(format!("message {} reveals a transaction no leaf consumes", taken.id())),
             }
         } else if taken.source == Source::Witnessed {
-            match shielded::Published::from_message(&taken.first).map(|p| ledger.apply(&p).map(|()| p)) {
-                Some(Ok(published)) => (Some(published), None),
-                _ => return Pushed::Refused(format!("message {} is a witnessed message no leaf consumes", taken.id())),
-            }
+            // Spends are posted entries now: a witnessed message is no shielded machine's. Posted batches reach the
+            // replica in step 6d of `docs/posted-batches.md`.
+            return Pushed::Refused(format!("message {} is a witnessed message no leaf consumes", taken.id()));
         } else {
             (None, Some(ledger.take(&self.domain, taken.entry, &taken.first, &taken.second)))
         };
@@ -560,7 +549,7 @@ impl Follow for ShieldedMachine {
         // it scans for its own notes.
         let transaction = published.map(|p| {
             json!({
-                "anchor": hex(&p.anchor), "nullifiers": [hex(&p.nullifiers[0]), hex(&p.nullifiers[1])],
+                "anchor": hex(&p.anchor), "slot": p.slot, "tags": [hex(&p.tags[0]), hex(&p.tags[1])],
                 "commitments": [hex(&p.commitments[0]), hex(&p.commitments[1])],
                 "to": hex(&p.to), "paid": p.value.to_string(),
                 "ciphertexts": [hex(&p.sealed.note), hex(&p.sealed.change)],
@@ -575,7 +564,6 @@ impl Follow for ShieldedMachine {
             shielded::Taken::Refunded { exit } => json!({ "did": "refunded", "exit": exit }),
             shielded::Taken::Passed => json!({ "did": "nothing" }),
         });
-        let did = did.or_else(|| unapplied.map(|why| json!({ "did": "unapplied", "why": why })));
         let after = ledger.config();
         Pushed::Took(Took {
             steps: 1,
@@ -598,7 +586,7 @@ impl Follow for ShieldedMachine {
 
     fn consumes(&self, taken: &Taken) -> bool {
         match taken.source {
-            Source::Witnessed => shielded::Published::from_message(&taken.first).is_some_and(|p| self.ledger.check(&p).is_ok()),
+            Source::Witnessed => false,
             // A reveal claims the escrow's entry it names, open under its commitment, and its transaction must apply.
             Source::Reveal => {
                 match (aseity::reveal_of(&taken.second), shielded::Published::from_message(&taken.first)) {
@@ -634,11 +622,11 @@ impl Follow for ShieldedMachine {
         let ledger = &self.ledger;
         json!({
             "configuration": hex(&ledger.config()), "inbox": hex(&ledger.inbox()),
-            "position": position, "anchor": hex(&ledger.root()),
-            "notes": ledger.count, "spent": ledger.nullifiers.spent(), "held": wei(&ledger.held()),
+            "position": position, "anchor": ledger.anchor().map(|(root, slot, expiry)| json!([hex(&root), slot, expiry])),
+            "notes": ledger.count, "spent": ledger.standard.tags.slots() - 1, "held": wei(&ledger.held()),
             "exits": ledger.standard.outbox.exits(), "outbox": hex(&ledger.standard.outbox.root()),
-            "roots": ledger.anchors.len(), "transactions": self.transactions,
-            "nullifier_root": hex(&ledger.nullifiers.root()), "history_root": hex(&ledger.history.root()),
+            "roots": ledger.records.len(), "transactions": self.transactions,
+            "tag_root": hex(&ledger.standard.tags.root()), "history_root": hex(&ledger.history.root()),
         })
     }
 }

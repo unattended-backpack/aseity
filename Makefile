@@ -1229,24 +1229,25 @@ test-facts: wasm
 SHIELDED_DIR ?= artifacts/shielded
 
 # One command: make shielded CMD="send alice bob 30". The commands are key,
-# mint, send, balance, junk, chain, respend and lift (`shielded` with none
-# lists them).
+# deposit, send, withdraw, balance, junk, chain, respend and lift (`shielded`
+# with none lists them). Each spend is posted as a batch's one entry.
 .PHONY: shielded
 shielded:
 	@SHIELDED_DIR=$(SHIELDED_DIR) cargo run --release -q -p shieldedapp --bin shielded -- $(CMD)
 
-# A tour from nothing: two wallets, two mints, two transfers, an attempt to
-# spend a spent note, the chain as an observer sees it, and the last
-# transaction lifted by the hub's join.
+# A tour from nothing: two wallets, two deposits, two transfers, a payout, an
+# attempt to spend a spent note, the chain as an observer sees it, and the
+# last leaf lifted by the hub's join.
 .PHONY: shielded-tour
 shielded-tour:
 	@rm -rf $(SHIELDED_DIR)
 	@$(MAKE) --no-print-directory shielded CMD="key alice"
 	@$(MAKE) --no-print-directory shielded CMD="key bob"
-	@$(MAKE) --no-print-directory shielded CMD="mint alice"
-	@$(MAKE) --no-print-directory shielded CMD="mint alice"
+	@$(MAKE) --no-print-directory shielded CMD="deposit alice 1000"
+	@$(MAKE) --no-print-directory shielded CMD="deposit alice 200"
 	@$(MAKE) --no-print-directory shielded CMD="send alice bob 130"
 	@$(MAKE) --no-print-directory shielded CMD="send bob alice 5"
+	@$(MAKE) --no-print-directory shielded CMD="withdraw alice 50 0x00000000000000000000000000000000000000a2"
 	@$(MAKE) --no-print-directory shielded CMD="balance alice"
 	@$(MAKE) --no-print-directory shielded CMD="balance bob"
 	@$(MAKE) --no-print-directory shielded CMD="respend bob"

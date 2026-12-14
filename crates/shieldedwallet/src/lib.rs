@@ -472,7 +472,7 @@ impl Wallet {
             let p = &made.published;
             for k in 0..2 {
                 let rho = output_rho(&p.nullifiers, k as u64);
-                let opened = if k == 0 { opener.open(&p.sealed.note) } else { opener.open_change(&p.sealed.change, &rho) };
+                let opened = if k == 0 { opener.open(&p.sealed.note) } else { opener.open_change(&p.sealed.change, &p.commitments[1]) };
                 let Some((value, rcm)) = opened else { continue };
                 let note = Note { owner, value, rho, rcm };
                 // A ciphertext that opens to a note the run does not hold is a lie of its payer's: ignored.
@@ -678,7 +678,7 @@ impl Wallet {
             [Output { owner: payee.owner, value: amount, rcm: rcm[0] }, Output { owner: me.owner, value: change, rcm: rcm[1] }],
             shielded::Sealed { note: seal_to(payee, amount, &rcm[0], rng), change: [0; shielded::CHANGE_CIPHERTEXT] },
         );
-        tx.sealed.change = seal_change(&self.key, change, &rcm[1], &tx.outputs[1].rho);
+        tx.sealed.change = seal_change(&self.key, change, &rcm[1], &tx.outputs[1].commitment());
         let payment = shieldedapp::prove_payment(&tx, &machine.domain, slot, rng)
             .map_err(|why| format!("the transaction is not valid: {why:?}"))?;
         let first = hex(&payment.entry());
@@ -714,7 +714,7 @@ impl Wallet {
             shielded::Sealed { note: seal_to(payee, amount, &rcm[0], rng), change: [0; shielded::CHANGE_CIPHERTEXT] },
         );
         // The change is sealed under its `rho`, which the transaction derives.
-        tx.sealed.change = seal_change(&self.key, change, &rcm[1], &tx.outputs[1].rho);
+        tx.sealed.change = seal_change(&self.key, change, &rcm[1], &tx.outputs[1].commitment());
         let remake = json!({ "kind": "send", "to": payee.text(), "amount": amount.to_string() });
         self.prove(machine, &tx, format!("payment of {amount} to {named}"), remake, rng)
     }
@@ -740,7 +740,7 @@ impl Wallet {
             amount,
             shielded::Sealed { note: seal_to(&me, change, &rcm[0], rng), change: [0; shielded::CHANGE_CIPHERTEXT] },
         );
-        tx.sealed.change = seal_change(&self.key, 0, &rcm[1], &tx.outputs[1].rho);
+        tx.sealed.change = seal_change(&self.key, 0, &rcm[1], &tx.outputs[1].commitment());
         let remake = json!({ "kind": "withdraw", "to": hex(account), "amount": amount.to_string() });
         self.prove(machine, &tx, format!("withdrawal of {amount} to 0x{}", hex(account)), remake, rng)
     }
@@ -765,7 +765,7 @@ impl Wallet {
             [Output { owner: payee.owner, value: amount, rcm: rcm[0] }, Output { owner: me.owner, value: 0, rcm: rcm[1] }],
             shielded::Sealed { note: seal_to(payee, amount, &rcm[0], rng), change: [0; shielded::CHANGE_CIPHERTEXT] },
         );
-        tx.sealed.change = seal_change(&self.key, 0, &rcm[1], &tx.outputs[1].rho);
+        tx.sealed.change = seal_change(&self.key, 0, &rcm[1], &tx.outputs[1].commitment());
         tx.deposit = amount;
         let blind: Word = rng.random();
         let proof = shieldedapp::prove_opened(&tx, &machine.domain, &blind, rng)

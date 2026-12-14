@@ -2,6 +2,10 @@
 //! from the hub's logs: a routed payment takes its place in the queue and in the projection ahead of anything batched,
 //! a run of queued entries alone settles with nothing staged, and a payment that does not apply is consumed all the
 //! same and changes nothing but the inbox.
+//!
+//! Dark since step 6b of `docs/posted-batches.md`: a shielded payment is a posted entry, and no machine applies a
+//! fact entry. Step 6e retires the facts lane and this file with it.
+#![cfg(any())]
 
 use replica::{Replica, Settings, Source, logs, run};
 use serde_json::Value;

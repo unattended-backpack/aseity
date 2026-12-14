@@ -298,3 +298,54 @@ compare inbox words once a machine takes batches.
 - **The opened transaction** asserts its second input's value is zero (decision 15).
 - **Reserve facts** put the machine's domain in their statement, so a reader checks the fact names the machine whose
   spent tags it was proven against.
+
+### Step 6b: decisions made while Tim was away (for review)
+
+6. **A rejected batch records no anchor.** Only an accepted batch's close adds a history leaf; a rejected batch, a
+   deposit and a reveal add none. A rejected batch still moves the latest end (item 4), so the anchorless window
+   advances while the anchor list does not.
+7. **The witnessed vault payment is retired, not kept beside the entry lane.** A shielded machine refuses a
+   witnessed message (the replica and the operator say so), and passes a fact entry like any other message. The
+   payment fact program is gone.
+8. **A reveal still asserts.** As in the old lane, a reveal that does not apply is consumed by no leaf (the
+   operator proves reveals itself, D28 amended); only a posted spend has a proven refusal.
+9. **The change keystream is keyed by the change note's commitment,** not its `rho`. A spend its batch refused is
+   made again from the same inputs, so the same tags and the same change `rho`; the commitment is new each time
+   because every output takes a fresh random `rcm`, and the chain publishes it beside the ciphertext.
+10. **The first spend on a fresh or idle machine needs a refused batch.** The demo (`make shielded-tour`) posts one
+    real spend of two dummies under an anchor the machine never recorded; the batch refuses it and its close
+    records the first anchor. An operator does the same with any refused entry.
+
+### Step 6b: Shielded spends by P1 tag, as posted entries (done)
+
+- Spec (`crates/shielded`): `Place`, P1 tags, the message layout, the history of batch ends, `take_marker` and
+  `take_entry` with the kind's refusals (`Unapplied`: kind, length, slot, history, full, exit), the opened
+  transaction's zero second input. 8 tests.
+- Guests: `shielded_spend.py` (the credential: a transaction's checks, its tags, the outputs hash over machine,
+  place, expiry, kind and tags), `shielded_leaf.py` (markers, entries applied or refused with the refusal proven,
+  the batch-end record, deposits, refunds, reveals, the claim wrapper), `reserve.py` (P1 tags against the
+  standard's spent list, the domain in the statement). The app is 53 pages; the credential 21,013 instructions;
+  reserve 27,880.
+- `crates/shieldedapp` tests, all green:
+  - `spend.rs`: the credential publishes the reference's outputs, and its message node proves (3,589,221 cycles);
+    a batch applies one spend and refuses a double spend (standard), a wrong kind, a wrong expiry and an
+    overdrawn payout (kind), each leaf proven; forged outcomes refused (a good spend called refused, in
+    `sh_differ`; a stale spend called applied, in `sh_recorded`); a marker's leaf and an entry's leaf chain under
+    the claim wrapper, the marker's stating the unsettled inbox.
+  - `vault.rs`: deposits, refunds and passes; the prover cannot swap a deposit and a refund; 272 cells of a
+    deposit's, a refund's and a paying spend's leaves changed one at a time, each refused by a check.
+  - `private.rs`: the reveal claims its escrowed wei (claim lift 7,046,736 cycles); a second input worth
+    something is refused in proof; an opened proof lifts beside its own reveal only, and the join's verifier
+    refuses another past the host's check; a note spent by one lane is spent for the other.
+  - `standard.rs`: deposit, refund, pass and a paying spend, each leaf lifted; the longest message; a rejected
+    batch records nothing.
+  - `aggregate.rs` (ignored, minutes): message nodes over spend credentials; at size 1 the top bundle is inside
+    the caps (139,832 bytes).
+- `hubsettle/tests/machine_fact.rs`: the reserve fact ported (held, another place's statement refused, a floor
+  above the note, another key, spent by a posted spend with the stale low leaf refused).
+- Change keystream salted by the commitment (`shieldedwallet/src/seal.rs`), with its test; run alone in a scratch
+  crate while the wallet is dark.
+- Dark until 6d: `shieldedwallet` and `prover-wasm` (they build on the old operator routes); the operator's and the
+  replica's shielded kinds refuse witnessed messages and payment facts; hubsettle's session carries a passed
+  message where Carol's payment was, and `shielded_replay` waits for the regenerated fixtures;
+  `replica/tests/facts.rs` is compiled out until 6e deletes it with the facts lane.

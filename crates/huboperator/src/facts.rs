@@ -33,6 +33,7 @@ const ROUTE: &[u8; 10] = b"pcs/route\0";
 
 /// A fact node's bytes `node` with the route to `machine` of the fact entry whose first stream is `first`: what the
 /// pool keeps and a peer is sent.
+#[allow(dead_code, reason = "the payment fact's route, which step 6e retires")]
 pub fn routed_bytes(machine: u64, first: &[u8], node: &[u8]) -> Vec<u8> {
     let mut out = ROUTE.to_vec();
     out.extend_from_slice(&machine.to_be_bytes());
@@ -59,11 +60,9 @@ fn routes(shared: &Shared, program: &Word, fact: &Word, (machine, first): &(u64,
     if followed.facts != Some(*program) {
         return Err("the machine the route names takes no facts of this program".to_string());
     }
-    let (published, slot) = shielded::read_fact_entry(first).ok_or("the route's entry is no payment's")?;
-    if shielded::fact_of(&published.claim(&followed.domain), &slot) != *fact {
-        return Err("the route's entry is not of the fact".to_string());
-    }
-    Ok(())
+    // The one routed fact was a shielded payment's, a posted entry since step 6b of `docs/posted-batches.md`.
+    let _ = (fact, first);
+    Err("no machine takes routed facts: the payment fact is retired".to_string())
 }
 
 impl Held {

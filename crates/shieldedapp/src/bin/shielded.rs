@@ -3,7 +3,7 @@
 //! verifying every proof.
 //!
 //! State lives in a directory (`SHIELDED_DIR`, default `./shielded-demo`): `chain` holds one consumed message a line
-//! as an observer receives it (the ends, the message, the leaf's proof, and for a transaction its own proof), and
+//! as an observer receives it (the ends, the message, the leaf's proof, and for a spend its credential's proof), and
 //! `wallets/<name>` a wallet's spending key and the notes it was given. Notes are handed to their owner's wallet file
 //! directly: there is no note encryption yet, so a recipient on another computer would be told the note out of band.
 //!
@@ -14,21 +14,24 @@
 //!     shielded balance <name>              the wallet's unspent notes
 //!     shielded chain                       what an observer sees, every proof verified
 //!     shielded junk <text>                 a message posted whole: the machine passes it
-//!     shielded respend <name>              try to spend the wallet's last spent note again
+//!     shielded respend <name>              try to spend the wallet's last spent note again: its batch refuses it
 //!     shielded lift [n]                    lift entry n (the last by default) in the hub's join
 
 use rand::Rng;
-use shielded::{Ledger, Note, Published, Spend, SpendingKey, Transaction, Word, address, deposit_rho, inner};
-use shieldedapp::{Leaf, Message, TxProof, app, leaf_streams, output_for, prove_leaf, prove_transaction, to_witness};
+use aseity::posted::Verdict;
+use shielded::{Ledger, Note, Place, Published, Spend, SpendingKey, Transaction, Word, address, deposit_rho, inner};
+use shieldedapp::{Leaf, Message, app, output_for, prove_leaf, prove_spend, spend_program};
 use std::path::PathBuf;
 use std::time::Instant;
 
-const DOMAIN_TAG: &[u8] = b"shielded coins, a demo machine on one computer";
+/// The demo machine's place: machine 0 of a hub at a made-up address on a local chain.
+const MACHINE: u64 = 0;
+const PLACE: Place = Place { chain: 31337, hub: [0xd3; 20], machine: MACHINE };
 /// The L1 account the demo's deposits stand in as posted from.
 const DEPOSITOR: [u8; 20] = [0xde; 20];
 
 fn domain() -> Word {
-    keccak256::hash(DOMAIN_TAG)
+    PLACE.domain()
 }
 
 fn dir() -> PathBuf {
@@ -65,30 +68,30 @@ fn random_word() -> Word {
 
 // ---------------------------------------------------------------- the chain
 
-/// A settled leaf as an observer receives it: the message it consumed, the leaf's proof and, for a transaction, the
-/// transaction's own proof, which the hub's claim lift verifies beside the leaf.
+/// A settled leaf as an observer receives it: the message it consumed, the leaf's proof and, for a spend, the
+/// credential's proof, which the hub's message node verifies.
 struct Entry {
     leaf: Leaf,
-    tx: Option<TxProof>,
+    credential: Option<hub::CredentialProof>,
 }
 
 fn encode(entry: &Entry) -> String {
     let ends = &entry.leaf.proof.ends;
     let head = [hex(&ends.before), hex(&ends.after), hex(&ends.inbox)].join(" ");
-    match (&entry.leaf.message, &entry.tx) {
-        (Message::Witnessed(published), Some(tx)) => {
-            format!("tx {head} {} {} {}", hex(&published.message()), hex(&entry.leaf.proof.proof), hex(&tx.proof.proof))
+    let leaf = hex(&entry.leaf.proof.proof);
+    match &entry.leaf.message {
+        Message::Marker { batch, e_m, time, verdict } => {
+            format!("marker {head} {leaf} {} {} {time} {}", hex(batch), hex(e_m), *verdict as u64)
         }
-        (Message::Whole { first, second }, None) => {
-            format!("whole {head} {}- {}- {}", hex(first), hex(second), hex(&entry.leaf.proof.proof))
+        Message::Entry(e) => {
+            let credential = entry.credential.as_ref().expect("a spend travels with its credential");
+            format!("entry {head} {leaf} {} {}- {}- {}", e.kind, hex(&e.outputs), hex(&e.payload), hex(&credential.proof))
         }
-        (Message::Queued { first, second, origin, value }, None) => format!(
-            "queued {head} {}- {}- {}",
-            hex(first),
-            hex(second),
-            hex(&entry.leaf.proof.proof) + " " + &hex(origin) + " " + &hex(value)
-        ),
-        _ => unreachable!("a transaction travels with its proof"),
+        Message::Whole { first, second } => format!("whole {head} {leaf} {}- {}-", hex(first), hex(second)),
+        Message::Queued { first, second, origin, value } => {
+            format!("queued {head} {leaf} {}- {}- {} {}", hex(first), hex(second), hex(origin), hex(value))
+        }
+        Message::Revealed { .. } => unreachable!("the demo makes no reveals"),
     }
 }
 
@@ -96,32 +99,41 @@ fn decode(line: &str) -> Entry {
     let f: Vec<&str> = line.split(' ').collect();
     let ends = hub::Ends { before: word(f[1]), after: word(f[2]), inbox: word(f[3]) };
     let stream = |text: &str| unhex(text.trim_end_matches('-'));
-    let (message, claim, tx) = if f[0] == "tx" {
-        let published = Published::from_message(&unhex(f[4])).expect("a transaction's message");
-        let claim = published.claim(&domain());
-        let proof = hub::ClaimProof { program: app().id(), claim, proof: unhex(f[6]) };
-        (Message::Witnessed(published), Some(claim), Some(TxProof { domain: domain(), published, proof, opens: None }))
-    } else if f[0] == "queued" {
-        let (first, second, origin, value) = (stream(f[4]), stream(f[5]), word(f[7]), word(f[8]));
-        (Message::Queued { first, second, origin, value }, None, None)
-    } else {
-        (Message::Whole { first: stream(f[4]), second: stream(f[5]) }, None, None)
+    let mut credential = None;
+    let message = match f[0] {
+        "marker" => {
+            let verdict = if f[8] == "1" { Verdict::Accepted } else { Verdict::Rejected };
+            Message::Marker { batch: word(f[5]), e_m: word(f[6]), time: f[7].parse().unwrap(), verdict }
+        }
+        "entry" => {
+            let entry = aseity::posted::Entry {
+                machine: MACHINE,
+                kind: f[5].parse().unwrap(),
+                pid: spend_program().id(),
+                outputs: stream(f[6]),
+                payload: stream(f[7]),
+            };
+            let outputs = keccak256::hash(&entry.outputs);
+            credential = Some(hub::CredentialProof { program: spend_program().id(), outputs, proof: unhex(f[8]) });
+            Message::Entry(entry)
+        }
+        "queued" => Message::Queued { first: stream(f[5]), second: stream(f[6]), origin: word(f[7]), value: word(f[8]) },
+        _ => Message::Whole { first: stream(f[5]), second: stream(f[6]) },
     };
-    let proof_at = if f[0] == "tx" { 5 } else { 6 };
-    let proof = hub::LeafProof { program: app().id(), domain: domain(), ends, claim, proof: unhex(f[proof_at]) };
-    Entry { leaf: Leaf { message, proof }, tx }
+    let proof = hub::LeafProof { program: app().id(), domain: domain(), ends, claim: None, proof: unhex(f[4]) };
+    Entry { leaf: Leaf { message, proof }, credential }
 }
 
 fn chain() -> Vec<Entry> {
     std::fs::read_to_string(dir().join("chain")).unwrap_or_default().lines().map(decode).collect()
 }
 
-/// Check an entry as an observer does, and apply it: the leaf against the state, and a transaction's proof.
+/// Check an entry as an observer does, and apply it: a spend's credential, then the leaf against the state.
 fn check(entry: &Entry, ledger: &mut Ledger) -> Result<(), String> {
-    if let Some(tx) = &entry.tx {
-        if !tx.verify() {
-            return Err("the transaction's proof does not verify".into());
-        }
+    if let Some(credential) = &entry.credential
+        && !credential.verify(spend_program())
+    {
+        return Err("the spend's credential does not verify".into());
     }
     entry.leaf.verify(ledger).map_err(|e| format!("{e:?}"))
 }
@@ -140,6 +152,57 @@ fn append(entry: &Entry) {
     let mut file =
         std::fs::OpenOptions::new().create(true).append(true).open(dir().join("chain")).expect("open the chain");
     writeln!(file, "{}", encode(entry)).expect("write the chain");
+}
+
+/// Prove a leaf of `message` against `ledger`, check it as an observer does, append it: the ledger after.
+fn post(ledger: &Ledger, message: Message, credential: Option<hub::CredentialProof>) -> Ledger {
+    let (leaf, _) = prove_leaf(ledger, &message, &domain()).expect("the message is consumed");
+    let entry = Entry { leaf, credential };
+    let mut after = ledger.clone();
+    check(&entry, &mut after).expect("our own proofs verify");
+    append(&entry);
+    after
+}
+
+/// The seconds since the epoch: a batch's time.
+fn now() -> u64 {
+    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
+}
+
+/// A batch of `entries` posted and consumed, each entry with its credential: the ledger after.
+fn post_batch(ledger: &Ledger, entries: &[(aseity::posted::Entry, Option<hub::CredentialProof>)]) -> Ledger {
+    let e_m = entries.iter().fold([0; 32], |e, (x, _)| aseity::posted::entries_step(&e, &x.hash()));
+    let marker = Message::Marker { batch: random_word(), e_m, time: now(), verdict: Verdict::Accepted };
+    let mut ledger = post(ledger, marker, None);
+    for (entry, credential) in entries {
+        ledger = post(&ledger, Message::Entry(entry.clone()), credential.clone());
+    }
+    ledger
+}
+
+/// The ledger with a batch end to anchor to, recent enough to spend from. If there is none, a batch is posted of one
+/// real spend of two dummies under an anchor the machine never recorded: the batch refuses it, as a fresh or idle
+/// machine's first batch refuses every spend, and its close records the anchor the next spends name.
+fn anchored(ledger: Ledger) -> Ledger {
+    let fresh = ledger.anchor().is_some_and(|(_, _, expiry)| expiry > (now() >> shielded::RULES.epoch_log) + 1);
+    if fresh {
+        return ledger;
+    }
+    println!("no recent batch end to anchor to: a batch of one refused spend records one");
+    let key = random_word();
+    let tx = Transaction::new(
+        PLACE,
+        ([0; 32], 0, 0),
+        [Spend::dummy(key, random_word()), Spend::dummy(key, random_word())],
+        [output_for(&key, 0, random_word()), output_for(&key, 0, random_word())],
+        &[0; 20],
+        0,
+        sealed(),
+    );
+    let proof = prove_spend(&tx, &mut rand::rng()).expect("a spend of two dummies proves");
+    let after = post_batch(&ledger, &[(proof.entry(), Some(proof.proof))]);
+    assert_eq!(after.count, ledger.count, "the batch refuses it");
+    after
 }
 
 // ---------------------------------------------------------------- wallets
@@ -189,7 +252,7 @@ impl Wallet {
     }
 
     fn unspent(&self, ledger: &Ledger) -> Vec<(Note, u32)> {
-        let spent = |n: &Note| ledger.nullifiers.contains(&n.nullifier(&self.key));
+        let spent = |n: &Note| ledger.standard.tags.contains(&n.tag(&self.key, &PLACE));
         self.notes.iter().filter(|(n, _)| n.value > 0 && !spent(n)).copied().collect()
     }
 
@@ -210,40 +273,34 @@ fn sealed() -> shielded::Sealed {
     sealed
 }
 
-/// Prove `tx` as its sender, apply it in a leaf as anyone may, verify both as an observer would, append it, and
-/// hand its two notes to their wallets.
+/// Prove `tx` as its sender, post it as a batch's one entry, apply it in a leaf as anyone may, verify everything as an
+/// observer would, and hand its two notes to their wallets.
 fn submit(ledger: &Ledger, tx: &Transaction, owners: [&mut Wallet; 2]) {
     let started = Instant::now();
-    let proof = prove_transaction(tx, &domain(), &mut rand::rng()).expect("a valid transaction");
+    let proof = prove_spend(tx, &mut rand::rng()).expect("a valid transaction");
     let proving = started.elapsed();
     let started = Instant::now();
-    let (leaf, _) = prove_leaf(ledger, &Message::Witnessed(proof.published), &domain()).expect("it applies");
+    let after = post_batch(ledger, &[(proof.entry(), Some(proof.proof.clone()))]);
     let leafing = started.elapsed();
-    let entry = Entry { leaf, tx: Some(proof) };
-    let started = Instant::now();
-    check(&entry, &mut ledger.clone()).expect("our own proofs verify");
-    let verifying = started.elapsed();
-    append(&entry);
     for (i, owner) in owners.into_iter().enumerate() {
         if tx.outputs[i].value > 0 {
             owner.notes.push((tx.outputs[i], (ledger.count + i as u64) as u32));
             owner.save();
         }
     }
-    let tx_proof = entry.tx.as_ref().unwrap();
+    assert_eq!(after.count, ledger.count + 2, "the spend applied");
     println!(
-        "proven in zero knowledge in {:.2} s, {} KB; applied by a leaf in {:.2} s; both verified in {:.0} ms",
+        "proven in zero knowledge in {:.2} s, {} KB; its batch's leaves proven and checked in {:.2} s",
         proving.as_secs_f64(),
-        tx_proof.proof.proof.len() / 1000,
+        proof.proof.proof.len() / 1000,
         leafing.as_secs_f64(),
-        verifying.as_secs_f64() * 1000.0
     );
     let published = tx.published();
     println!(
-        "published: anchor {}, nullifiers {} {}, commitments {} {}, paid out {} to {}",
+        "published: anchor {}, tags {} {}, commitments {} {}, paid out {} to {}",
         short(&published.anchor),
-        short(&published.nullifiers[0]),
-        short(&published.nullifiers[1]),
+        short(&published.tags[0]),
+        short(&published.tags[1]),
         short(&published.commitments[0]),
         short(&published.commitments[1]),
         published.value,
@@ -267,11 +324,7 @@ fn deposit(name: &str, wei: u128) {
         origin: aseity::address(&DEPOSITOR),
         value: aseity::number(wei),
     };
-    let (leaf, _) = prove_leaf(&ledger, &message, &domain()).expect("a deposit is consumed");
-    let entry = Entry { leaf, tx: None };
-    let mut after = ledger.clone();
-    check(&entry, &mut after).expect("our own proof verifies");
-    append(&entry);
+    let after = post(&ledger, message, None);
     assert_eq!(after.commitments.leaf(ledger.count as u32), note.commitment(), "the deposit made the wallet's note");
     wallet.notes.push((note, ledger.count as u32));
     wallet.save();
@@ -292,12 +345,13 @@ fn cover(wallet: &Wallet, ledger: &Ledger, amount: u128) -> ([Spend; 2], u128) {
 }
 
 fn withdraw(name: &str, amount: u128, to: &str) {
-    let ledger = replay();
+    let ledger = anchored(replay());
     let mut wallet = Wallet::load(name);
     let to: [u8; 20] = unhex(to.trim_start_matches("0x")).try_into().expect("an account is 20 bytes");
     let (spends, have) = cover(&wallet, &ledger, amount);
-    let tx = Transaction::paying(
-        ledger.root(),
+    let tx = Transaction::new(
+        PLACE,
+        ledger.anchor().unwrap(),
         spends,
         [output_for(&wallet.key, have - amount, random_word()), output_for(&wallet.key, 0, random_word())],
         &to,
@@ -310,15 +364,18 @@ fn withdraw(name: &str, amount: u128, to: &str) {
 }
 
 fn send(from: &str, to: &str, amount: u128) {
-    let ledger = replay();
+    let ledger = anchored(replay());
     let mut sender = Wallet::load(from);
     let mut recipient = Wallet::load(to);
     // Two notes at most: the largest that cover the amount.
     let (spends, have) = cover(&sender, &ledger, amount);
     let tx = Transaction::new(
-        ledger.root(),
+        PLACE,
+        ledger.anchor().unwrap(),
         spends,
         [output_for(&recipient.key, amount, random_word()), output_for(&sender.key, have - amount, random_word())],
+        &[0; 20],
+        0,
         sealed(),
     );
     println!("{from} sends {amount} to {to}, {} back as change", have - amount);
@@ -338,30 +395,32 @@ fn balance(name: &str) {
 fn junk(text: &str) {
     let ledger = replay();
     let message = Message::Whole { first: text.as_bytes().to_vec(), second: vec![] };
-    let (leaf, _) = prove_leaf(&ledger, &message, &domain()).expect("a whole message passes");
-    let entry = Entry { leaf, tx: None };
-    check(&entry, &mut ledger.clone()).expect("our own proof verifies");
-    append(&entry);
+    post(&ledger, message, None);
     println!("a message of {} bytes posted whole: the machine passes it, and nothing but its inbox moves", text.len());
 }
 
 fn show_chain() {
     let mut ledger = Ledger::default();
-    println!("what an observer sees: per transaction, an anchor, two nullifiers, two commitments, what it pays out");
+    println!("what an observer sees: per spend, an anchor, two tags, two commitments, what it pays out");
     for (i, entry) in chain().iter().enumerate() {
         let started = Instant::now();
+        let before = ledger.count;
         let verdict = check(entry, &mut ledger);
         let elapsed = started.elapsed().as_secs_f64() * 1000.0;
         match (&entry.leaf.message, verdict) {
-            (Message::Witnessed(p), Ok(())) => println!(
-                "{i:>3}  {}  anchor {}  nf {} {}  cm {} {}  verified in {elapsed:.0} ms",
-                if p.value != 0 { format!("pays {}", p.value) } else { "    ".to_string() },
-                short(&p.anchor),
-                short(&p.nullifiers[0]),
-                short(&p.nullifiers[1]),
-                short(&p.commitments[0]),
-                short(&p.commitments[1]),
-            ),
+            (Message::Entry(e), Ok(())) => match Published::from_message(&e.payload).filter(|_| ledger.count > before) {
+                Some(p) => println!(
+                    "{i:>3}  {}  anchor {}  tags {} {}  cm {} {}  verified in {elapsed:.0} ms",
+                    if p.value != 0 { format!("pays {}", p.value) } else { "    ".to_string() },
+                    short(&p.anchor),
+                    short(&p.tags[0]),
+                    short(&p.tags[1]),
+                    short(&p.commitments[0]),
+                    short(&p.commitments[1]),
+                ),
+                None => println!("{i:>3}  an entry refused, its refusal proven  verified in {elapsed:.0} ms"),
+            },
+            (Message::Marker { time, .. }, Ok(())) => println!("{i:>3}  a batch's marker at {time}  verified in {elapsed:.0} ms"),
             (Message::Whole { first, second }, Ok(())) => {
                 println!(
                     "{i:>3}  pass  a whole message of {} bytes  verified in {elapsed:.0} ms",
@@ -374,58 +433,51 @@ fn show_chain() {
             (Message::Revealed { c, .. }, Ok(())) => {
                 println!("{i:>3}  revealed: a transaction through the vault, claiming {}  verified in {elapsed:.0} ms", short(c))
             }
-            (Message::Fact { word, .. }, Ok(())) => {
-                println!("{i:>3}  fact entry of word {}  verified in {elapsed:.0} ms", short(word))
-            }
             (_, Err(e)) => println!("{i:>3}  REFUSED: {e}"),
         }
     }
     println!(
-        "state: {} commitment slots, {} wei held, {} exits, config {}",
+        "state: {} commitment slots, {} batch ends, {} wei held, {} exits, config {}",
         ledger.count,
+        ledger.records.len(),
         replica_wei(&ledger.held()),
         ledger.standard.outbox.exits(),
         short(&ledger.config())
     );
-    if let Some(tx) = chain().iter().find_map(|entry| entry.tx.as_ref()) {
-        // What a transaction's proof announces in the clear: the same for every transaction.
+    if let Some(credential) = chain().iter().find_map(|entry| entry.credential.as_ref().filter(|c| !c.proof.is_empty())) {
+        // What a credential's proof announces in the clear: the same for every spend.
         let sizes: Vec<u64> =
-            (0..8).map(|k| u64::from_le_bytes(tx.proof.proof[16 * k..16 * k + 8].try_into().unwrap())).collect();
-        println!("a transaction's sizes in the clear (memory log, six tables' rows, rate): {sizes:?}");
+            (0..8).map(|k| u64::from_le_bytes(credential.proof[16 * k..16 * k + 8].try_into().unwrap())).collect();
+        println!("a spend's sizes in the clear (memory log, six tables' rows, rate): {sizes:?}");
     }
 }
 
 fn respend(name: &str) {
-    let ledger = replay();
+    let ledger = anchored(replay());
     let wallet = Wallet::load(name);
-    let spent: Vec<(Note, u32)> =
-        wallet.notes.iter().filter(|(n, _)| ledger.nullifiers.contains(&n.nullifier(&wallet.key))).copied().collect();
+    let spent: Vec<(Note, u32)> = wallet
+        .notes
+        .iter()
+        .filter(|(n, _)| ledger.standard.tags.contains(&n.tag(&wallet.key, &PLACE)))
+        .copied()
+        .collect();
     let &(note, slot) = spent.last().expect("a spent note");
     let tx = Transaction::new(
-        ledger.root(),
+        PLACE,
+        ledger.anchor().unwrap(),
         [wallet.spend(note, slot, &ledger), Spend::dummy(random_word(), random_word())],
         [output_for(&wallet.key, note.value, random_word()), output_for(&wallet.key, 0, random_word())],
+        &[0; 20],
+        0,
         sealed(),
     );
     println!("{name} tries to spend its note of {} at slot {slot} again", note.value);
-    // The transaction itself is valid: its proof can be made, for the note was in the tree.
-    let proof = prove_transaction(&tx, &domain(), &mut rand::rng()).expect("its proof is made");
+    // The spend itself is valid: its proof can be made, for the note was in the tree.
+    let proof = prove_spend(&tx, &mut rand::rng()).expect("its proof is made");
     println!("its proof is made ({} KB): the note was in the tree under the anchor", proof.proof.proof.len() / 1000);
-    println!("the state refuses it: {:?}", ledger.check(&proof.published).unwrap_err());
-    let published = proof.published;
-    let ends = hub::Ends::of(&ledger.app(), &ledger.standard, &ledger.app(), &ledger.standard);
-    let streams = leaf_streams(&ledger, &Message::Witnessed(published));
-    match app().claim_leaf_refusal::<lean_vm_core::StableProver>(
-        &domain(),
-        ends,
-        Some(published.claim(&domain())),
-        to_witness(streams),
-    ) {
-        None => println!("and yet a leaf was made: a bug"),
-        Some(e) => {
-            println!("and no leaf consumes it: the leaf fails ({})", e.lines().next().unwrap_or(""))
-        }
-    }
+    let after = post_batch(&ledger, &[(proof.entry(), Some(proof.proof.clone()))]);
+    assert_eq!(after.count, ledger.count, "the spend was refused");
+    println!("its batch is consumed, the spend refused by the standard (its tag is spent), the refusal proven");
 }
 
 /// Lift an entry of the chain in the hub's join: a transaction's leaf beside its proof, in the claim lift, which
@@ -436,14 +488,10 @@ fn lift(n: Option<usize>) {
     let n = n.unwrap_or(chain.len().checked_sub(1).expect("an entry to lift"));
     let entry = chain.get(n).unwrap_or_else(|| panic!("the chain has {} entries", chain.len()));
     let join = hub::unified_guest();
-    let how = if entry.tx.is_some() {
-        "its claim lift verifies the leaf and the transaction's proof"
-    } else {
-        "its lift verifies the leaf"
-    };
+    let how = "its lift verifies the leaf";
     println!("the hub's join: {} instructions; {how}", join.code_len());
     let started = Instant::now();
-    let (node, _) = shieldedapp::lift(&entry.leaf, entry.tx.as_ref(), 1).expect("the entry lifts");
+    let (node, _) = shieldedapp::lift(&entry.leaf, None, 1).expect("the entry lifts");
     let proving = started.elapsed();
     let started = Instant::now();
     assert!(node.verify(), "the node verifies");

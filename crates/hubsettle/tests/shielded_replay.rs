@@ -27,7 +27,7 @@ fn the_shielded_state_is_rebuilt_from_the_chain_alone() {
     let domain = word(&session["domains"][MACHINE as usize]);
     let mut ledger = shielded::Ledger::default();
     assert_eq!(ledger.config().to_vec(), bytes(&session["geneses"][MACHINE as usize]));
-    let (mut taken, mut settlements, mut applied) = (0, 0, 0);
+    let (mut taken, mut settlements) = (0, 0);
     for name in ["first", "second", "third", "fourth"] {
         let land = read(&format!("{name}.land.json"));
         let Some(at) = land["machines"].as_array().unwrap().iter().position(|m| m.as_u64() == Some(MACHINE)) else {
@@ -51,19 +51,14 @@ fn the_shielded_state_is_rebuilt_from_the_chain_alone() {
                     Kind::Whole => {
                         ledger.take(&domain, aseity::Entry::Whole, &entry.first, &entry.second);
                     }
-                    // A staged fact entry: the payment its fact states applies, or the leaf proved why not.
+                    // A staged fact entry: the machine applies no fact, so it passes it.
                     Kind::Fact => {
                         let word = entry.second.as_slice().try_into().expect("a fact's word");
-                        let _ = ledger.apply_fact(&domain, &shieldedapp::fact_program().id(), &entry.first, &word);
+                        ledger.take(&domain, aseity::Entry::Fact { word }, &entry.first, &[]);
                     }
-                    // A witnessed message is what a transaction publishes; its proof stays off chain, and the
-                    // settled root answers for it.
-                    Kind::Witnessed => {
-                        let published =
-                            shielded::Published::from_message(&entry.first).expect("a transaction's message");
-                        ledger.apply(&published).expect("a settled transaction applies");
-                        applied += 1;
-                    }
+                    // A shielded payment is a posted entry since step 6b of `docs/posted-batches.md`: no run stages a
+                    // witnessed message for the machine.
+                    Kind::Witnessed => panic!("a shielded machine consumes no witnessed message"),
                     // The session posts no private message through the vault.
                     Kind::Reveal => panic!("the session stages no reveal"),
                 }
@@ -80,6 +75,6 @@ fn the_shielded_state_is_rebuilt_from_the_chain_alone() {
         assert_eq!(ledger.inbox().to_vec(), bytes(&land["inbox"][at]));
         settlements += 1;
     }
-    assert_eq!((settlements, taken, applied), (2, queued.len(), 1));
+    assert_eq!((settlements, taken), (2, queued.len()));
     assert_eq!(ledger.config().to_vec(), bytes(&session["final_configurations"][MACHINE as usize]));
 }

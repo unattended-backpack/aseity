@@ -1854,7 +1854,7 @@ fn prove_shielded_reveal(shared: &Shared, machine: u64, first: &[u8], second: &[
         domain,
         published,
         proof: hub::ClaimProof { program: shieldedapp::app().id(), claim: published.opened_claim(&domain, &c, deposit), proof: second.to_vec() },
-        opens: Some((c, deposit)),
+        opens: (c, deposit),
     };
     if !std::panic::catch_unwind(|| tx.verify()).unwrap_or(false) {
         return Err("the transaction's opened proof does not verify for this machine, this commitment and this entry's wei".to_string());
@@ -1879,46 +1879,10 @@ pub(crate) fn reveals_alone(shared: &Shared, machine: u64) -> Option<bool> {
 /// again. Pooled with its route, the next settlement states the fact, routes the entry to the machine's queue and
 /// folds it in the same root; `staged`, the entry is carried in the machine's run as a staged fact entry, which
 /// needs the fact (`Hub.needs`). Returns the fact's word and the entry's commitment.
-pub(crate) fn pay(shared: &Shared, machine: u64, first: &[u8], proof: Vec<u8>, staged: bool) -> Result<(Word, Word), String> {
-    let program = shieldedapp::fact_program().id();
-    let (published, slot) = shielded::read_fact_entry(first).ok_or("the entry is no payment's: a message and a slot")?;
-    let domain = {
-        let state = lock(shared);
-        let followed = state.replica.machines.get(machine as usize).ok_or("no such machine")?;
-        if followed.follow.as_ref().and_then(|f| f.shielded()).is_none() {
-            return Err("the machine is not a shielded one this operator follows".to_string());
-        }
-        if !staged && followed.facts != Some(program) {
-            return Err("the machine takes no routed payments: hand it over staged".to_string());
-        }
-        followed.domain
-    };
-    let fact = shielded::fact_of(&published.claim(&domain), &slot);
-    let proof = hub::FactProof { program, fact, zk: true, proof };
-    if !proof.verify(shieldedapp::fact_program()) {
-        return Err("the proof does not prove the payment".to_string());
-    }
-    let word = proof.word();
-    let commitment = aseity::fact_commitment(&aseity::flat(first), &word);
-    if !facts::holds(shared, &word) {
-        let started = Instant::now();
-        let node = hubsettle::fact_node(shieldedapp::fact_program(), &proof, &shared.settings.plan, &mut Report::default())
-            .map_err(|error| format!("the fact node did not prove: {error}"))?;
-        say(&format!("machine {machine}: payment {} proven as a fact node in {:.1} s", hex(&word), started.elapsed().as_secs_f64()));
-        let bytes = ws::node_bytes(&node);
-        let bytes = if staged { bytes } else { facts::routed_bytes(machine, first, &bytes) };
-        facts::take(shared, &bytes).map_err(|refused| refused.text().to_string())?;
-    }
-    if staged {
-        let (id, new) = take_fact(shared, machine, first, &word).map_err(Refused::text)?;
-        if new {
-            keep_pool(shared);
-            if let Some(gossip) = &shared.gossip {
-                gossip.spread(machine, &id, first, &word, gossip::FACT);
-            }
-        }
-    }
-    Ok((word, commitment))
+pub(crate) fn pay(_shared: &Shared, _machine: u64, _first: &[u8], _proof: Vec<u8>, _staged: bool) -> Result<(Word, Word), String> {
+    // A shielded payment is a posted entry since step 6b of `docs/posted-batches.md`; this operator takes batches in
+    // step 6d, and step 6e retires this route.
+    Err("a shielded payment is a posted entry: the payment fact is retired".to_string())
 }
 
 /// Take a staged fact entry into the pool: its first stream and its fact's word. The fact must be pooled here, for the

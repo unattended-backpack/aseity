@@ -26,7 +26,6 @@
 //! `hubsettle program` prints the hub guest's commitment, which a contract is deployed with, and the apps' ids.
 
 use hubsettle::*;
-use shielded::{Spend, Transaction};
 use shieldedapp::{Message as Shielded, TxProof};
 use coins::{Ledger, Outcome, Posting, Transfer, Why};
 use replica::run::{Entry, Point};
@@ -43,13 +42,10 @@ const ALICE: [u8; 32] = [0xa1; 32];
 const BOB: [u8; 32] = [0xb0; 32];
 /// The shielded machine's two spending keys.
 const CAROL: [u8; 32] = [0xc0; 32];
-const DAVE: [u8; 32] = [0xd0; 32];
 /// What is posted on L1 to the shielded machine: no transaction's message, which it passes.
 const JUNK: &[u8] = b"posted on L1, and no shielded transaction";
 /// What hides Carol's deposited note.
 const CAROL_RCM: [u8; 32] = [0xc3; 32];
-/// The L1 account Carol pays out to.
-const CAROL_L1: [u8; 20] = [0xc0; 20];
 /// The micro-steps machine 0 takes in the first settlement: the message consumed, then part of Hello World.
 const FIRST: u64 = 1000;
 /// The L1 accounts the session posts from, through the machines' vaults.
@@ -419,8 +415,8 @@ fn main() {
     // starts from, and the kind's own word in that configuration, on one line: a vault is given the id and the
     // word, and creates the machine at the genesis.
     if args.get(1).map(String::as_str) == Some("kind") {
-        // The fourth is the fact program whose facts the machine's queue takes routed (`Hub.accepts`): a shielded
-        // machine's payments; none for the others.
+        // The fourth is the fact program whose facts the machine's queue takes routed (`Hub.accepts`): none, since a
+        // shielded payment is a posted entry (step 6b of `docs/posted-batches.md`).
         let (kind, genesis, app, facts) = match args.get(2).map(String::as_str) {
             Some("brainfuck") => (brainfuck().id(), Machine::on_standard().configuration(), Machine::default().config.hash(), [0; 32]),
             Some("coins") => (coinsapp::app().id(), Ledger::default().configuration(), Ledger::default().tree.root(), [0; 32]),
@@ -428,7 +424,7 @@ fn main() {
                 shieldedapp::app().id(),
                 shielded::Ledger::default().config(),
                 shielded::Ledger::default().app(),
-                shieldedapp::fact_program().id(),
+                [0; 32],
             ),
             _ => {
                 eprintln!("hubsettle: the kinds are brainfuck, coins and shielded");
@@ -671,45 +667,20 @@ fn main() {
         Posting::witnessed(&withdrawal.body(), &withdrawal.sign(&domains[1], &ALICE)),
     ];
     let threes = [Posting::witnessed(&tip.body(), &tip.sign(&domains[3], &ALICE))];
-    // Carol pays Dave 60 of the 100 wei she deposited, and 10 out to her L1 account, keeping 30: one transaction,
-    // proven once by its maker against the root her deposit led to.
-    let mut rng = rand::rng();
-    let (carol, dave) = (shielded::address(&CAROL), shielded::address(&DAVE));
-    // Each note made is hidden by an `rcm` of its own; its ciphertext here is bytes no one reads, as long as a real
-    // one (the session encrypts nothing).
-    let output = |owner: [u8; 32], value: u128, rcm: u8| shielded::Output { owner, value, rcm: [rcm; 32] };
-    let sealed = |seed: u8| shielded::Sealed {
-        note: [seed; shielded::NOTE_CIPHERTEXT],
-        change: [seed ^ 0xff; shielded::CHANGE_CIPHERTEXT],
-    };
-    // Her deposit came second to machine 4, after the junk: its `rho` is of the accumulator the junk left.
+    // Carol's payment to Dave is a posted entry since step 6b of `docs/posted-batches.md`, and a batch carries it;
+    // step 6d brings batches into this session. Until then machine 4's run carries a message posted whole, which it
+    // passes, and Carol's deposited note stays unspent.
     let carol_note = shielded::Note {
-        owner: carol,
+        owner: shielded::address(&CAROL),
         value: 100,
         rho: shielded::deposit_rho(&domains[4], &coins::hash(&[0; 32], &queues[4][0])),
         rcm: CAROL_RCM,
     };
     assert_eq!(vault.commitments.leaf(0), carol_note.commitment(), "the deposit made Carol's note");
-    let pay_dave = Transaction::paying(
-        vault.root(),
-        [Spend::at(carol_note, CAROL, 0, &vault.commitments), Spend::dummy(CAROL, [5; 32])],
-        [output(dave, 60, 6), output(carol, 30, 7)],
-        &CAROL_L1,
-        10,
-        sealed(6),
-    );
-    let pay_proof = shieldedapp::prove_transaction(&pay_dave, &domains[4], &mut rng).expect("a valid payment");
-    let fours: Vec<(Shielded, Option<TxProof>)> = [pay_proof]
-        .into_iter()
-        .map(|proof| (Shielded::Witnessed(proof.published), Some(proof)))
-        .collect();
-    let four_entries: Vec<(Entry, Word)> = fours
-        .iter()
-        .map(|(message, _)| {
-            let Shielded::Witnessed(published) = message else { unreachable!() };
-            (Entry::witnessed(&published.message()), published.commitment())
-        })
-        .collect();
+    let passed = Posting::whole(b"a message the shielded machine passes", &[]);
+    let fours: Vec<(Shielded, Option<TxProof>)> =
+        vec![(Shielded::Whole { first: passed.first.clone(), second: passed.second.clone() }, None)];
+    let four_entries: Vec<(Entry, Word)> = vec![(Entry::whole(&passed.first, &passed.second), passed.commitment())];
     let entries_of = |postings: &[Posting]| -> Vec<(Entry, Word)> {
         postings
             .iter()
@@ -760,9 +731,8 @@ fn main() {
     assert_eq!(ledgers[0].standard.outbox.leaves, [aseity::exit_leaf(&from_alice, &number(50))]);
     assert_eq!(ledgers[0].standard.held, number(150), "200 deposited, 50 withdrawn");
     assert_eq!(ledgers[1].owned(&bob), vec![(tip.outputs(&domains[3])[0], number(40))]);
-    assert_eq!((vault.count, vault.held()), (4, number(90)));
-    assert_eq!(vault.standard.outbox.leaves, [aseity::exit_leaf(&account(&CAROL_L1), &number(10))]);
-    assert!(vault.nullifiers.contains(&carol_note.nullifier(&CAROL)), "Carol's deposited note is spent");
+    assert_eq!((vault.count, vault.held()), (2, number(100)));
+    assert!(vault.standard.outbox.leaves.is_empty());
     assert_eq!(fourth_steps[3].ends.before, third_of_two);
     // It reads its input into cell 0, moves it into cell 1 and adds cell 1 twice over to cell 2.
     let doubled = tape_before[2].wrapping_add(tape_before[1].wrapping_add(SECRET_INPUT[0]).wrapping_mul(2));
@@ -854,9 +824,8 @@ fn main() {
         Ledger::default().tree.root(),
         shielded::Ledger::default().app(),
     ];
-    // Every exit the machines owe: Brainfuck's refund of the tip, Alice's withdrawal, Carol's payout.
-    let exits: [(usize, Word, Word); 3] =
-        [(0, from_alice, number(TIP)), (1, from_alice, number(50)), (4, account(&CAROL_L1), number(10))];
+    // Every exit the machines owe: Brainfuck's refund of the tip and Alice's withdrawal.
+    let exits: [(usize, Word, Word); 2] = [(0, from_alice, number(TIP)), (1, from_alice, number(50))];
     for (k, (_, ledger)) in opened.iter().enumerate() {
         let owed: Vec<Word> =
             exits.iter().filter(|(machine, ..)| *machine == k).map(|(_, to, value)| aseity::exit_leaf(to, value)).collect();

@@ -210,43 +210,34 @@ struct ShieldedProver {
     run: Fed,
 }
 
-/// A shielded machine takes a message as the chain has it: a witnessed one is a transaction's, which it applies
-/// (the proof that settled it answered for it); anything else deposits the wei it brings, pays it back, or moves
-/// only the inbox.
+/// A shielded machine takes a message as the chain has it: a reveal opens its transaction; anything else deposits
+/// the wei it brings, pays it back, or moves only the inbox. A shielded payment is a posted entry since step 6b of
+/// `docs/posted-batches.md`, which this operator takes in step 6d: no witnessed message is the machine's.
 fn take_shielded(ledger: &mut shielded::Ledger, domain: &Word, posting: &Posting) {
-    if let aseity::Entry::Fact { word } = posting.entry {
-        let _ = ledger.apply_fact(domain, &shieldedapp::fact_program().id(), &posting.first, &word);
-    } else if let aseity::Entry::Reveal { c, index } = posting.entry {
+    if let aseity::Entry::Reveal { c, index } = posting.entry {
         if let Some(published) = shielded::Published::from_message(&posting.first) {
             let _ = ledger.open(&c, index, &published, &mut aseity::Hints::default());
         }
     } else if posting.is_witnessed() {
-        if let Some(published) = shielded::Published::from_message(&posting.first) {
-            let _ = ledger.apply(&published);
-        }
     } else {
         ledger.take(domain, posting.entry, &posting.first, &posting.second);
     }
 }
 
-/// The message a shielded leaf consumes, and the transaction's proof that the claim lift verifies beside it: the
-/// witnessed message's second stream, which only the operator holds.
-fn shielded_message(domain: &Word, posting: &Posting) -> Result<(shieldedapp::Message, Option<shieldedapp::TxProof>), String> {
-    if !posting.is_witnessed() {
-        let (first, second) = (posting.first.clone(), posting.second.clone());
-        let message = match posting.entry {
-            aseity::Entry::Queued { origin, value } => shieldedapp::Message::Queued { first, second, origin, value },
-            aseity::Entry::Fact { word } => shieldedapp::Message::Fact { first, word },
-            _ => shieldedapp::Message::Whole { first, second },
-        };
-        return Ok((message, None));
+/// The message a shielded leaf consumes, and the proof the claim lift verifies beside it: none, for any message but a
+/// reveal, which is proven where it is handed over. A witnessed message or a fact entry is no shielded machine's
+/// since step 6b of `docs/posted-batches.md`.
+fn shielded_message(_domain: &Word, posting: &Posting) -> Result<(shieldedapp::Message, Option<shieldedapp::TxProof>), String> {
+    if posting.is_witnessed() {
+        return Err("a shielded payment is a posted entry: no witnessed message is the machine's".to_string());
     }
-    let published = shielded::Published::from_message(&posting.first).ok_or("a witnessed message that is no transaction's")?;
-    if posting.second.is_empty() {
-        return Err("a transaction whose proof this operator does not hold".to_string());
-    }
-    let proof = hub::ClaimProof { program: shieldedapp::app().id(), claim: published.claim(domain), proof: posting.second.clone() };
-    Ok((shieldedapp::Message::Witnessed(published), Some(shieldedapp::TxProof { domain: *domain, published, proof, opens: None })))
+    let (first, second) = (posting.first.clone(), posting.second.clone());
+    let message = match posting.entry {
+        aseity::Entry::Queued { origin, value } => shieldedapp::Message::Queued { first, second, origin, value },
+        aseity::Entry::Fact { .. } => return Err("a shielded machine takes no fact entries".to_string()),
+        _ => shieldedapp::Message::Whole { first, second },
+    };
+    Ok((message, None))
 }
 
 impl ProverKind for Shielded {
@@ -258,17 +249,9 @@ impl ProverKind for Shielded {
     }
     /// A transaction's proof is checked natively: it is the witness of its message, which no one reading the chain
     /// sees, so the operator answers for it.
-    fn admit(&self, domain: &Word, first: &[u8], second: &[u8], witnessed: bool) -> Result<(), String> {
-        if !witnessed {
-            return Ok(());
-        }
-        if second.len() > MAX_WITNESS {
-            return Err("the transaction's proof is longer than one may be".to_string());
-        }
-        let (_, tx) = shielded_message(domain, &Posting::witnessed(first, second))?;
-        let tx = tx.expect("a witnessed message's proof");
-        if !std::panic::catch_unwind(|| tx.verify()).unwrap_or(false) {
-            return Err("the transaction's proof does not verify for this machine".to_string());
+    fn admit(&self, _domain: &Word, _first: &[u8], _second: &[u8], witnessed: bool) -> Result<(), String> {
+        if witnessed {
+            return Err("a shielded payment is a posted entry: no witnessed message is the machine's".to_string());
         }
         Ok(())
     }

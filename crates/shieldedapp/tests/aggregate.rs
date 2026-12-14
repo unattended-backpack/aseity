@@ -1,4 +1,4 @@
-//! Step 1 of `docs/posted-batches.md`: the real aggregate. Payment fact nodes, bundled in the canonical 16-ary list
+//! Step 1 of `docs/posted-batches.md`: the real aggregate. Message nodes over spend credentials, bundled in the canonical 16-ary list
 //! tree a posted batch uses, proven at the posted rate, measured for bytes, proving time and memory, and held to the
 //! caps every judge can verify.
 //!
@@ -9,12 +9,12 @@ use hub::{NodeProof, caps, check_node};
 use lean_vm_core::StableProver;
 use rand::{SeedableRng, rngs::StdRng};
 use shielded::{Ledger, Note, Spend, Transaction, Word};
-use shieldedapp::{Message, output_for, payment_node, prove_payment};
+use shieldedapp::{Message, output_for, prove_spend};
 use std::time::Instant;
 
-const DOMAIN: Word = [7; 32];
+const PLACE: shielded::Place = shielded::Place { chain: 1337, hub: [0x11; 20], machine: 3 };
 const ETHER: u128 = 1_000_000_000_000_000_000;
-/// The rate a payment's fact node and an inner bundle are proven at: the operator's.
+/// The rate a spend's message node and an inner bundle are proven at: the operator's.
 const INNER_RATE: usize = shieldedapp::LOG_INV_RATE;
 
 fn word(n: u64) -> Word {
@@ -36,13 +36,14 @@ fn peak_mib() -> f64 {
     kib / 1024.0
 }
 
-/// `n` payment fact nodes: `n` deposits to distinct keys, then each key sends its note, anchored after the last.
-fn payment_nodes(n: usize) -> Vec<NodeProof> {
+/// `n` spends' message nodes: `n` deposits to distinct keys, a batch that records an anchor, then each key sends
+/// its note.
+fn spend_nodes(n: usize) -> Vec<NodeProof> {
     let mut ledger = Ledger::default();
     let mut held = Vec::new();
     for k in 0..n as u64 {
         let key = word(1_000 + k);
-        let rho = shielded::deposit_rho(&DOMAIN, &ledger.accumulator());
+        let rho = shielded::deposit_rho(&PLACE.domain(), &ledger.accumulator());
         let note = Note { owner: shielded::address(&key), value: ETHER, rho, rcm: word(2_000 + k) };
         let message = Message::Queued {
             first: note.inner().to_vec(),
@@ -51,26 +52,35 @@ fn payment_nodes(n: usize) -> Vec<NodeProof> {
             value: aseity::number(ETHER),
         };
         let slot = ledger.count as u32;
-        message.consume(&mut ledger, &DOMAIN).unwrap();
+        message.consume(&mut ledger, &PLACE.domain()).unwrap();
         held.push((key, note, slot));
     }
-    let at = ledger.anchors[&ledger.root()];
+    let dud = aseity::posted::Entry { machine: PLACE.machine, kind: 0, pid: [0; 32], outputs: vec![], payload: vec![] };
+    let e_m = aseity::posted::entries_step(&[0; 32], &dud.hash());
+    let marker =
+        Message::Marker { batch: [1; 32], e_m, time: 2_500, verdict: aseity::posted::Verdict::Accepted };
+    for message in [marker, Message::Entry(dud)] {
+        message.consume(&mut ledger, &PLACE.domain()).unwrap();
+    }
     let started = Instant::now();
     let mut nodes = Vec::new();
     for (k, (key, note, slot)) in held.into_iter().enumerate() {
         let to = word(3_000 + k as u64);
         let tx = Transaction::new(
-            ledger.root(),
+            PLACE,
+            ledger.anchor().unwrap(),
             [Spend::at(note, key, slot, &ledger.commitments), Spend::dummy(key, word(4_000 + k as u64))],
             [output_for(&to, note.value, word(5_000 + k as u64)), output_for(&key, 0, word(6_000 + k as u64))],
+            &[0; 20],
+            0,
             shielded::Sealed { note: [k as u8; shielded::NOTE_CIPHERTEXT], change: [!k as u8; shielded::CHANGE_CIPHERTEXT] },
         );
-        let payment = prove_payment(&tx, &DOMAIN, at, &mut StdRng::seed_from_u64(k as u64)).expect("a valid payment");
-        let (node, _) = payment_node(&payment, INNER_RATE).expect("the fact node proves");
+        let spend = prove_spend(&tx, &mut StdRng::seed_from_u64(k as u64)).expect("a valid spend");
+        let (node, _) = spend.node(INNER_RATE).expect("the message node proves");
         nodes.push(node);
     }
     println!(
-        "{n} payment fact nodes: {:.1} s, {:.2} s each, {} bytes each, peak {:.0} MiB",
+        "{n} spends' message nodes: {:.1} s, {:.2} s each, {} bytes each, peak {:.0} MiB",
         started.elapsed().as_secs_f64(),
         started.elapsed().as_secs_f64() / n as f64,
         nodes[0].proof.len(),
@@ -106,7 +116,7 @@ fn aggregate(leaves: &[NodeProof]) -> NodeProof {
 }
 
 #[test]
-#[ignore = "proves up to 64 payments and their aggregate: minutes"]
+#[ignore = "proves up to 64 spends and their aggregate: minutes"]
 fn the_real_aggregate_is_inside_the_caps() {
     let sizes: Vec<usize> = std::env::var("AGGREGATE")
         .unwrap_or_else(|_| "1,16,64".into())
@@ -114,7 +124,7 @@ fn the_real_aggregate_is_inside_the_caps() {
         .map(|s| s.trim().parse().expect("a size"))
         .collect();
     let most = *sizes.iter().max().unwrap();
-    let nodes = payment_nodes(most);
+    let nodes = spend_nodes(most);
     for &n in &sizes {
         println!("aggregate of {n}:");
         let started = Instant::now();

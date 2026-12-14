@@ -67,6 +67,8 @@ AS_REJECTED = 2
 AS_TAG_BITS = 9
 # The slots of the spent-tag tree: one short of its leaves, as the outbox's.
 AS_MAX_SLOTS = 4294967295
+# The tag "hub/tag" as a cell: what a credential's tag is hashed under (`aseity::posted::credential_tag`).
+AS_TAG_HUB_TAG = 29099074240279912
 
 
 # The 128 bits of a cell, lowest first: every cell has exactly one such run, so this stops no proof.
@@ -838,6 +840,51 @@ def as_tag_insert(r0, r1, gs, t0, t1):
     assert z0 == m0
     assert z1 == m1
     return d0, d1
+
+
+# The domain of the machine at the place `pl` (six cells: the chain's word, the hub's, the machine's), as the hub
+# derives it: `H(H(chain, hub), machine)`.
+def as_place_domain(pl):
+    ch = StackBuf(2)
+    keccak([pl[GEN ** 0], pl[GEN ** 1]], [pl[GEN ** 2], pl[GEN ** 3]], ch)
+    d = StackBuf(2)
+    keccak(ch, [pl[GEN ** 4], pl[GEN ** 5]], d)
+    return d[0], d[1]
+
+
+# The tag of the secret `(s0, s1)` and `x`, `(x0, x1)`, on the machine at the place `pl`:
+# `H("hub/tag" | chain | hub | machine | secret | x)`.
+def as_cred_tag(pl, s0, s1, x0, x1):
+    t = StackBuf(2)
+    keccak_cells([AS_TAG_HUB_TAG, pl[GEN ** 0], pl[GEN ** 1], pl[GEN ** 2], pl[GEN ** 3], pl[GEN ** 4], pl[GEN ** 5], s0, s1, x0, x1], t)
+    return t[0], t[1]
+
+
+# The tag `(t0, t1)` is not in the list of root `(r0, r1)`: the low leaf is hinted with its slot and path; it is in
+# the tree, its value is below the tag and its next above it (or zero, the list's end).
+def as_tag_fresh(r0, r1, t0, t1):
+    low = StackBuf(4)
+    hint_witness(low, "as_tlow")
+    gl = hint_witness("as_tlow_slot")
+    lh0, lh1 = as_tag_leaf(low[0], low[1], low[2], low[3])
+    a0, a1, m0, m1 = as_tag_climb(gl, lh0, lh1, lh0, lh1)
+    assert a0 == r0
+    assert a1 == r1
+    assert as_tag_lt(low[0], low[1], t0, t1) == 1
+    assert as_tag_lt(t0, t1, low[2], low[3]) + as_zero(low[2]) * as_zero(low[3]) == 1
+    return
+
+
+# The ledger at `cur` with the spent list's root `(r0, r1)` and its slots `gs` (as `g^s`), into `nxt`.
+def as_tags_set(cur, nxt, r0, r1, gs):
+    for k in unroll(0, 12):
+        nxt[GEN ** k] = cur[GEN ** k]
+    nxt[GEN ** 12] = r0
+    nxt[GEN ** 13] = r1
+    nxt[GEN ** 14] = gs
+    for k in unroll(15, AS_CELLS):
+        nxt[GEN ** k] = cur[GEN ** k]
+    return
 
 
 # A stream read whole: the prover gives its chunks, its

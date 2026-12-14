@@ -305,8 +305,7 @@ fn a_reveal_spends_from_the_same_list_as_a_spend() {
     let again = batch(&mut ledger, 3, T0 + 20, &[fresh.entry(&PID)]);
     assert_eq!(again[0].standard.refusal, Some(aseity::Refusal::Spent));
     // An opened transaction whose second input is worth something is no valid one.
-    let two = Transaction { spends: [opened.spends[1], opened.spends[0]], ..opened };
-    let mut two = two;
+    let mut two = opened;
     two.spends[1].note.value = 1;
-    assert_eq!(two.check_opened().err().is_some(), true);
+    assert!(two.check_opened().is_err());
 }
