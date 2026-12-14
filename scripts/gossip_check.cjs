@@ -1,19 +1,21 @@
 // Operators of one hub over the gossip network, as pages with a wallet would drive them (`make test-gossip`).
 //
 // `node scripts/gossip_check.cjs net <state file> <page A> <page B> <page C>`: three operators find each other
-// through A alone; a message handed to one reaches the pools of the others; a badly signed one is refused. A and
+// through A alone; a message handed to one reaches the pools of the others; one the machine takes only posted, or
+// only as a batch's entry, is refused. A and
 // B, asked at once, prove the same root; C's root, asked first and carrying less, lands first, and A and B keep
 // after it what their runs carried; A and C, asked at once, prove one root again, and every operator
 // follows it. A root that lands while another operator
-// proves leaves that operator's run in place, and its root lands the rest. A settled transfer handed over again is
-// taken. Then two more messages are posted and proven by all
+// proves leaves that operator's run in place, and its root lands the rest. A settled program handed over again is
+// taken. Every message handed over is a Brainfuck program, whole: since step 6c a coins transfer is an entry of a
+// posted batch, which operators pool each for itself and never gossip. Then two more messages are posted and proven by all
 // three, and the proof of one is spoiled in every operator's files (PROOF_DIRS) for the late operator to be sent.
 //
 // `node scripts/gossip_check.cjs late <state file> <page A> <page B> <page C> <page D>`: D, started late, finds
 // all three, pulls the repost from their pools, takes the good proof from a peer instead of proving it, refuses
 // the spoiled one and proves that message itself, and settles all three; every operator follows.
 // `fold1` and `fold2 <state file> <pages A to E, or A to F>`: E, told of no one, is a network of its own. Each side
-// is handed work on a machine of its own, and E proves a root over its side's. Then F, told of A and E, joins the
+// is handed work on a Brainfuck machine of its own (E on the first, A on the second, East), and E proves a root over its side's. Then F, told of A and E, joins the
 // two: A pulls E's programs (which E had taken into its run), takes E's span of them in the place of proving
 // them, and lands one root over both sides' work; every operator follows.
 // Run it on an instance of your own: it posts and settles.
@@ -142,12 +144,13 @@ class Operator {
     r.takeLogs(JSON.stringify(await chainLogs(r)));
     return r;
   };
-  const both = (f) => ["brainfuck", "coins"].every((k) => f.machines.some((m) => m.kind === k));
+  const both = (f) => f.machines.filter((m) => m.kind === "brainfuck").length >= 2 && f.machines.some((m) => m.kind === "coins");
   for (const op of ops) await op.next("a status with both machines", (f) => f.type === "status" && f.synced && both(f), 120);
   const kinds = (await A.state()).hub.machines.map((m) => m.kind);
-  const [bf, cs] = [kinds.indexOf("brainfuck"), kinds.indexOf("coins")];
-  const [ALICE, BOB] = [new Uint8Array(32).fill(0xa1), new Uint8Array(32).fill(0xb0)];
-  const [alice, bob] = [W.publicKey(ALICE), W.publicKey(BOB)];
+  const [bf, cs, east] = [kinds.indexOf("brainfuck"), kinds.indexOf("coins"), kinds.lastIndexOf("brainfuck")];
+  const ALICE = new Uint8Array(32).fill(0xa1);
+  const alice = W.publicKey(cfg.chain, Buffer.from(String(cfg.hub).slice(2), "hex"), cs, ALICE);
+  const echo = (r, machine, id) => Buffer.from((JSON.parse(r.message(machine, id) ?? "null")?.output ?? "0x").slice(2), "hex").toString();
   const peerOf = {};
   for (const op of ops) peerOf[op.name] = (await op.state()).gossip?.peer;
   check(ops.every((op) => peerOf[op.name]), `every operator is on the network: ${ops.map((op) => `${op.name} ${String(peerOf[op.name]).slice(-8)}`).join(", ")}`);
@@ -179,13 +182,13 @@ class Operator {
     const rootC = C.settle();
     await until("C to take up its settlement", async () => (await C.state()).landing, 30);
 
-    // Off the chain: Alice pays Bob 25, witnessed, handed to A; a Brainfuck program, whole, handed to B. (A deposit
-    // is posted through the vault, holding its wei: none goes off the chain.)
-    const domain = (await reader()).domain(cs);
-    const pay = W.transferMessage(domain, ALICE, coin, coin, bob, "25");
+    // Off the chain: a Brainfuck program, whole, handed to A, and another handed to B. (A deposit is posted through
+    // the vault, holding its wei; a coins transfer is a batch's entry: neither goes off the chain.)
+    void coin;
+    const pay = { first: text(",[.,]"), second: text("alice") };
     const t0 = Date.now();
-    const handed = await A.hand(cs, pay.first, pay.second, true);
-    check(handed.type === "submitted", `A takes a witnessed transfer: ${handed.id}`);
+    const handed = await A.hand(bf, pay.first, pay.second, false);
+    check(handed.type === "submitted", `A takes a Brainfuck program whole: ${handed.id}`);
     const pooled = (op, id) => until(`${op.name}'s pool to hold ${id}`, async () => (await op.state()).hub.pool.some((p) => p.id === id), 30);
     await Promise.all([pooled(B, handed.id), pooled(C, handed.id)]);
     check(true, `B and C hold it in their pools ${((Date.now() - t0) / 1000).toFixed(1)} s later`);
@@ -193,17 +196,17 @@ class Operator {
     check(minted.type === "submitted", "B takes a Brainfuck program whole");
     await Promise.all([pooled(A, minted.id), pooled(C, minted.id)]);
     check(true, "A and C hold the program");
-    const forged = Uint8Array.from(pay.second);
-    forged[100] ^= 1;
-    const refused = await C.hand(cs, pay.first, forged, true);
-    check(refused.type === "error" && /not signed/.test(refused.message), `C refuses the transfer badly signed: ${refused.message}`);
+    const refused = await C.hand(bf, pay.first, text("witnessed"), true);
+    check(refused.type === "error" && /posted whole/.test(refused.message), `C refuses a Brainfuck message witnessed: ${refused.message}`);
+    const offChain = await C.hand(cs, W.mintMessage(alice, crypto.getRandomValues(new Uint8Array(16))), new Uint8Array(0), false);
+    check(offChain.type === "error" && /vault/.test(offChain.message), `C refuses a deposit off the chain: ${offChain.message}`);
     for (const op of ops) check((await op.state()).hub.pool.length === 2, `${op.name}'s pool holds the two, and nothing else`);
 
     // A and B are asked at once. Each sorts the same pool after the same queue, by hash(S, commitment) for the
     // same S: they build one history, and prove one root.
     const [rootA, rootB] = await Promise.all([A.settle(), B.settle()]);
     check(rootA.id === rootB.id, `A and B, asked at once, prove the same root: ${rootB.id}`);
-    const told = await until("A to hear B's run", async () => (await A.state()).gossip.runs.find((r) => r.peer === peerOf.B && r.machine === cs), 30);
+    const told = await until("A to hear B's run", async () => (await A.state()).gossip.runs.find((r) => r.peer === peerOf.B && r.machine === bf), 30);
     check(told.count === 2, `A heard B announce its run: ${told.count} messages from ${told.settled.slice(0, 10)}`);
 
     // C's root lands first: it carried the mint alone, which is where A's and B's runs began: they keep the two
@@ -222,47 +225,46 @@ class Operator {
     // A and C are asked at once: A's two stayed in its run, C's never left its pool. One root still.
     const [again, root] = await Promise.all([A.settle(), C.settle()]);
     check(again.id === root.id, `A and C, asked at once after the race, prove the same root: ${root.id}`);
-    const step = spanOf(root, cs);
+    const step = spanOf(root, bf);
     check(step && step.batched && root.transactions.some((t) => t.data.startsWith("0x85fd63cd")), "it stages a run carrying the two messages no one posted");
     for (const tx of root.transactions) await sendTx(tx);
-    check((await held(cs)) === step.after, "the hub holds what it proved");
+    check((await held(bf)) === step.after, "the hub holds what it proved");
     const states = await settledAll("the settlement");
     check(true, "A, B and C each show everything settled, their pools empty, no alarm");
     const timeline = (s) => JSON.stringify(s.hub.timeline.map((e) => [e.machine, e.id, e.status]));
     check(states.every((s) => timeline(s) === timeline(states[0])), "the three agree on every message");
     const r = await reader();
-    check(JSON.stringify(values(r, bob)) === "[25]" && JSON.stringify(values(r, alice)) === "[75]",
-      `a reader of the chain alone: Bob ${values(r, bob)}, Alice ${values(r, alice)}`);
+    check(JSON.stringify(values(r, alice)) === "[100]" && echo(r, bf, handed.id) === "alice" && echo(r, bf, minted.id) === "bob",
+      `a reader of the chain alone: Alice ${values(r, alice)}, the programs echoed ${echo(r, bf, handed.id)} and ${echo(r, bf, minted.id)}`);
 
     // A race that lands while the other is still proving: C's next root is made ready and all of it sent but its
     // settle; A is asked, with a message handed over meanwhile; C's settle lands at once. C consumed the start of
     // A's run, so A keeps its run and its landing: the leaf C settled is dropped, and A's root lands the rest from
     // where C left the machine.
     const salt = () => crypto.getRandomValues(new Uint8Array(16));
-    await post(cs, W.mintMessage(alice, salt()), new Uint8Array(0), DEPOSIT);
-    for (const op of ops) await until(`${op.name} to see the new mint`, async () => (await op.state()).hub.unsettled === 1, 60);
+    void salt;
+    await post(bf, text(",[.,]"), text("posted"));
+    for (const op of ops) await until(`${op.name} to see the new post`, async () => (await op.state()).hub.unsettled === 1, 60);
     const rootC3 = await C.settle();
     for (const tx of rootC3.transactions.slice(0, -1)) await sendTx(tx);
-    // Meanwhile Bob pays Alice 5 of his 25, witnessed, handed to B.
-    const [[bobsCoin]] = JSON.parse(r.owned(cs, bob));
-    const back = W.transferMessage(r.domain(cs), BOB, bobsCoin, bobsCoin, alice, "5");
-    const meanwhile = await B.hand(cs, back.first, back.second, true);
+    // Meanwhile a program, whole, handed to B.
+    const meanwhile = await B.hand(bf, text(",[.,]"), text("meanwhile"), false);
     await Promise.all([pooled(A, meanwhile.id), pooled(C, meanwhile.id)]);
     const rootA3 = A.settle();
     await until("A to take the message into its run", async () => (await A.state()).hub.pool.length === 0, 30);
     await sendTx(rootC3.transactions[rootC3.transactions.length - 1]);
-    const stepC3 = spanOf(rootC3, cs);
+    const stepC3 = spanOf(rootC3, bf);
     const rest = await rootA3;
-    const stepA3 = spanOf(rest, cs);
+    const stepA3 = spanOf(rest, bf);
     check(stepA3 && stepA3.before === stepC3.after,
       `a settlement that lands while A is proving leaves A's run and landing in place: A's root starts where C's ended`);
     for (const tx of rest.transactions) await sendTx(tx);
     await settledAll("the settlement after the second race");
     check(true, "every operator follows it, its pool empty, no alarm");
 
-    // The settled transfer, handed over again: a repost is taken, and the app decides what it does.
-    const repost = await B.hand(cs, pay.first, pay.second, true);
-    check(repost.type === "submitted" && repost.id === handed.id, "the settled transfer handed over again is taken: a repost is the app's to judge");
+    // The settled program, handed over again: a repost is taken, and the app decides what it does.
+    const repost = await B.hand(bf, pay.first, pay.second, false);
+    check(repost.type === "submitted" && repost.id === handed.id, "the settled program handed over again is taken: a repost is the app's to judge");
     await Promise.all([pooled(A, handed.id), pooled(C, handed.id)]);
     check(true, "and it reaches every pool");
     // A program handed over whole: a Brainfuck message through the pool. It waits, with the repost, for D.
@@ -314,19 +316,19 @@ class Operator {
       return open.length === 2 && open.every((e) => e.status === "proven");
     }, 600);
     const log = fs.readFileSync(process.env.LATE_LOG, "utf8");
-    check(new RegExp(`message ${saved.bfId} was proven by peer`).test(log), `D took the proof of ${saved.bfId} from a peer instead of proving it`);
-    check(!new RegExp(`message ${saved.csId} was proven by peer`).test(log) && /sent a proof that failed the checks/.test(log),
+    check(new RegExp(`machine ${saved.bf}: message ${saved.bfId} was proven by peer`).test(log), `D took the proof of ${saved.bfId} from a peer instead of proving it`);
+    check(!new RegExp(`machine ${saved.cs}: message ${saved.csId} was proven by peer`).test(log) && /sent a proof that failed the checks/.test(log),
       `D refused the spoiled proof of ${saved.csId}, set the peer aside, and proved the message itself`);
     check((await D.state()).gossip.fetched >= 1, "D's status counts the proof fetched");
     const root = await D.settle();
-    check(root.steps.some((s) => s.machine === saved.cs && s.batched) && root.steps.some((s) => s.machine === saved.bf && s.batched),
+    check(root.steps.some((s) => s.machine === saved.cs) && root.steps.some((s) => s.machine === saved.bf && s.batched),
       "D's root carries the repost and the program beside the two posted");
     for (const tx of root.transactions) await sendTx(tx);
     for (const s of lastSteps(root)) check((await held(s.machine)) === s.after, `machine ${s.machine}: the hub holds what D's root proved`);
     await settledAll("D's settlement");
     check(true, "A, B, C and D each show everything settled, their pools empty, no alarm");
     const r = await reader();
-    check(JSON.stringify(values(r, bob)) === "[20]", `the repost of a spent coin changed nothing: Bob ${values(r, bob)}`);
+    check(JSON.stringify(values(r, alice)) === "[100,100]", `Alice holds her two deposits: ${values(r, alice)}`);
     const run = JSON.parse(r.message(saved.bf, saved.program) ?? "null");
     check(run && run.output === W.toHex(text("gossiped")), `a reader of the chain alone runs the program carried off the chain: it echoed ${Buffer.from((run?.output ?? "0x").slice(2), "hex")}`);
     for (const op of ops) {
@@ -341,16 +343,14 @@ class Operator {
     const west = await E.hand(bf, text(",[.,]"), text("west"), false);
     const wind = await E.hand(bf, text(",[.,]"), text("wind"), false);
     check(west.type === "submitted" && wind.type === "submitted", "E takes two Brainfuck programs");
-    // A coins message on the other side: Alice pays Bob 10 out of a coin of 100, witnessed, handed to A.
-    const mine = JSON.parse((await reader()).owned(cs, alice)).find(([, value]) => value === "100");
-    const gift = W.transferMessage((await reader()).domain(cs), ALICE, mine[0], mine[0], bob, "10");
-    const mint = await A.hand(cs, gift.first, gift.second, true);
-    check(mint.type === "submitted", "A takes a witnessed transfer");
-    await until("B to hold the transfer", async () => (await ops[1].state()).hub.pool.some((p) => p.id === mint.id), 30);
+    // On the other side, a program on the second Brainfuck machine, East, handed to A.
+    const mint = await A.hand(east, text(",[.,]"), text("east"), false);
+    check(mint.type === "submitted", "A takes a program for East");
+    await until("B to hold East's program", async () => (await ops[1].state()).hub.pool.some((p) => p.id === mint.id), 30);
     await sleep(2000);
     check(!(await A.state()).hub.pool.some((p) => p.id === west.id) && !(await E.state()).hub.pool.some((p) => p.id === mint.id),
       "neither side has the other's messages");
-    fs.writeFileSync(statePath, JSON.stringify({ bf, cs, west: west.id, wind: wind.id, mint: mint.id }));
+    fs.writeFileSync(statePath, JSON.stringify({ bf, cs: east, west: west.id, wind: wind.id, mint: mint.id }));
   } else if (phase === "restart") {
     // E was stopped and started again, alone: its pool comes back from its disk, or nowhere.
     const E = ops[4];
@@ -398,9 +398,9 @@ class Operator {
       const pool = (await A.state()).hub.pool;
       return pool.some((p) => p.id === saved.west) && pool.some((p) => p.id === saved.wind) && pool.some((p) => p.id === saved.mint);
     }, 60);
-    check(true, "A holds E's two programs, which E had taken into its unsettled run, beside its own transfer");
-    await until("E's pool to hold A's transfer", async () => (await E.state()).hub.pool.some((p) => p.id === saved.mint), 60);
-    check(true, "E holds A's transfer");
+    check(true, "A holds E's two programs, which E had taken into its unsettled run, beside its own for East");
+    await until("E's pool to hold A's program", async () => (await E.state()).hub.pool.some((p) => p.id === saved.mint), 60);
+    check(true, "E holds A's program for East");
     // A is asked: one root over both sides' work. E's side's machine is E's span, not proven again.
     const leavesOf = async () => (await A.state()).hub.machines[saved.bf].prover?.leaves ?? 0;
     const leavesBefore = await leavesOf();
@@ -425,8 +425,9 @@ class Operator {
     await settledAll("A's root over both sides");
     check(true, "all six operators show everything settled, their pools empty, no alarm: one landing settled both sides");
     const r = await reader();
-    const echo = (id) => Buffer.from((JSON.parse(r.message(saved.bf, id) ?? "null")?.output ?? "0x").slice(2), "hex").toString();
-    check(echo(saved.west) === "west" && echo(saved.wind) === "wind", `a reader of the chain alone runs both programs: ${echo(saved.west)}, ${echo(saved.wind)}`);
+    const ran = (id) => echo(r, saved.bf, id);
+    check(ran(saved.west) === "west" && ran(saved.wind) === "wind" && echo(r, saved.cs, saved.mint) === "east",
+      `a reader of the chain alone runs every program: ${ran(saved.west)}, ${ran(saved.wind)}, ${echo(r, saved.cs, saved.mint)}`);
     for (const op of ops) {
       const s = await op.state();
       check(s.hub.machines.every((m) => !m.prover?.broken), `${op.name}: no prover broken`);

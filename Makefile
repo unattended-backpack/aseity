@@ -1097,6 +1097,7 @@ test-gossip: wasm
 	@$(MAKE) --no-print-directory up $(TEST_INSTANCE) HUB_P2P=/ip4/127.0.0.1/tcp/$(call GOSSIP_PORT,4)
 	@$(MAKE) --no-print-directory machine $(TEST_INSTANCE) KIND=brainfuck NAME=Brainfuck
 	@$(MAKE) --no-print-directory machine $(TEST_INSTANCE) KIND=coins NAME=Coins
+	@$(MAKE) --no-print-directory machine $(TEST_INSTANCE) KIND=brainfuck NAME=East
 	@code=0; hub=$$(cut -d' ' -f1 $(TEST_DATA)/deployment); first=""; \
 	for _ in $$(seq 30); do \
 		first=$$(curl -s -m 2 http://127.0.0.1:$(TEST_PAGE_PORT)/api/state | jq -r '.gossip.listening[0] // empty'); \

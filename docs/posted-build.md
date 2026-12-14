@@ -30,8 +30,8 @@ that change contracts or the standard: 21 (the header's cells are posted and log
 cases), 35 (windows, not a `left` count in the transcript), and the caps at upload (step 7's checks).
 
 **Not done yet.** The session does not post batches (item 43; its fixtures were regenerated as it stands, and the
-two fixture tests run again); `test-gossip` is
-dark since 6c (item 32); the colleague doc and the deviations doc cannot be reached from this session (their edits
+two fixture tests run again); `test-gossip` runs again
+(item 32, 86 checks); the colleague doc and the deviations doc cannot be reached from this session (their edits
 are queued below); nothing is deployed.
 
 ## Step 0: baseline (2026-12-14)
@@ -586,6 +586,12 @@ transcript (`prove_root`). Same `pcs::commit` and `pcs::open`, no vendor change.
 32. **`test-gossip` is dark since 6c.** `gossip_check.cjs` gossips witnessed coins transfers, which 6c retired;
     its phases are rewritten around Brainfuck messages and posted entries in step 9 (scripts). 6e's change to the
     gossip code is the removal of the fact flag.
+    **Ported in step 9:** operators gossip pools, runs, proofs and spans, never entries (each operator pools entries
+    for itself and posts them as batches), so every message handed over in the check is now a Brainfuck program,
+    whole; deposits stay posted through the coins vault. The partition phases need A's side on a machine other
+    than E's: the check makes a second Brainfuck machine, East. The landing race runs on Brainfuck. The refusals
+    checked are a witnessed Brainfuck message and a deposit off the chain, in place of a badly signed transfer.
+    `make test-gossip SEAL_MS=0`, run alone: 86 checks, none failed.
 33. **The corpus's guest leg runs the guest on 68 of 332 cases.** The batch node's witness builder walks the proof
     natively (`replay_unchecked`, which checks no content but does enforce the announced sizes and the streams'
     lengths) before the guest runs. A changed scalar moves the Fiat-Shamir challenges and with them the number of
