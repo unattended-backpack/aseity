@@ -198,7 +198,12 @@ the message word, the marker, the batch fact and a verdict step equal to Rust's 
   the cursor. Each entry after is hinted whole, hashed into the running `e`, and applied or refused; when the
   running `e` reaches `e_m` the cursor closes. A leaf that ends with a cursor open states an inbox no run consumes
   (`as_unsettled`), so a step cuts only at a batch boundary (P4) and the hub never sees a cursor.
-- **An entry applies** only if the verdict is ACCEPTED, its expiry is the machine's rule (P3: coarse epochs,
-  `EPOCH_BLOCKS` per epoch, against the marker's block), its tags are distinct and none is in the spent-tag tree,
-  and the kind accepts its payload. Its tags then enter the tree. Anything else refuses it: nothing changes but the
-  cursor. A rejected batch's entries are all refused.
+- **An entry applies** only if the verdict is ACCEPTED, its expiry is the one the standard derives (the anchor's
+  epoch plus E; on a machine without anchors, the epoch of its latest batch end plus E) and has not passed, its tags
+  are distinct and none is in the spent-tag tree, and the kind accepts its payload. Its tags then enter the tree.
+  Anything else refuses it: nothing changes but the cursor. A rejected batch is consumed as one step (plan v4,
+  "Entry leaves"). Open for Tim: how the anchorless rule reads once a later batch end lands, the epoch's length,
+  and where "now" comes from.
+- Step 5 follow-ups: the binding reaches 128 blocks of 4,096 bytes, exactly the caps' and `Uploads.MAX_BYTES`
+  (asserted in `binding.rs`); `check_node` is the cap for node-form proofs L1 verifies, so it applies to the
+  aggregate and not to the interior batch node; `posted_vectors`, `skeleton` and hubsettle pass on the new join.

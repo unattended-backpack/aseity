@@ -145,6 +145,11 @@ fn level_counts(paths: &[MerklePath]) -> Vec<usize> {
     counts
 }
 
+/// The bytes the batch node's binding reaches: `BIND_MAX_BLOCKS` blocks of 4,096 (`guests/binding.py`). Every proof
+/// inside the caps and every upload the contract takes fits, so no batch that can be posted is one no node can judge.
+pub const MAX_BOUND_BYTES: usize = 128 * 4096;
+const _: () = assert!(super::caps::PROOF_BYTES <= MAX_BOUND_BYTES);
+
 /// The layout of `proof`, whose replay is `read`, or `None` if its back is not the one the tie rule rebuilds.
 pub fn layout(read: &Read, proof: &[u8]) -> Option<Layout> {
     let front = 16 * read.scalars.len();
