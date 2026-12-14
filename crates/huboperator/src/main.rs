@@ -554,8 +554,9 @@ fn prover_of(followed: &Followed) -> Option<&'static dyn kinds::ProverKind> {
 /// One machine's prover: the reference machine it proves from, and the nodes it holds.
 struct Prover {
     engine: Box<dyn kinds::Prove>,
-    /// The messages the engine has been given, the position their end is at, and the accumulator after the last:
-    /// a run that has another there now has been projected again, and the prover stands afresh.
+    /// The messages the engine has been given, the position their end is at, and the inbox word after the last (the
+    /// accumulator with the verdict chain): a run that has another there now has been taken again (projected anew,
+    /// or a batch's verdict came), and the prover stands afresh.
     fed: usize,
     fed_end: u64,
     fed_accumulator: Option<(Word, u64)>,
@@ -591,14 +592,14 @@ fn feed(shared: &Shared, machine: usize, from: usize) -> Vec<Fed> {
         .records
         .iter()
         .skip(from)
-        .map(|m| Fed { taken: m.taken.clone(), id: m.taken.id(), accumulator: m.accumulator, start: m.start, end: m.end })
+        .map(|m| Fed { taken: m.taken.clone(), id: m.taken.id(), accumulator: m.inbox(), start: m.start, end: m.end })
         .collect()
 }
 
 /// The accumulator after the run's message `k`, if there is one.
 /// What the prover knows the `k`-th message of the run by: the inbox after it, and where it ends.
 fn accumulator_after(shared: &Shared, machine: usize, k: usize) -> Option<(Word, u64)> {
-    lock(shared).replica.machines[machine].records.get(k).map(|m| (m.accumulator, m.end))
+    lock(shared).replica.machines[machine].records.get(k).map(|m| (m.inbox(), m.end))
 }
 
 impl Prover {
@@ -1045,7 +1046,7 @@ fn close(shared: &Arc<Shared>, provers: &mut [Option<Prover>]) -> bool {
             // A prover whose last message is no longer the run's (the run was taken again without a message it
             // proved) holds nodes of another run: it stands afresh first.
             let last = prover.fed.checked_sub(1).and_then(|k| followed.records.get(k));
-            if prover.fed > 0 && last.map(|m| (m.accumulator, m.end)) != prover.fed_accumulator {
+            if prover.fed > 0 && last.map(|m| (m.inbox(), m.end)) != prover.fed_accumulator {
                 return false;
             }
             match prover.held.iter().position(|held| held.1 == *target) {
