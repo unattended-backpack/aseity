@@ -132,19 +132,6 @@ nonces.
 
 **What it buys.** One-per-person actions (voting, claims) for future machines, with the identity hidden.
 
-## The hub session on posted batches
-
-**What.** `hubsettle`'s five-machine session (the fixtures `artifacts/hub`, which forge, the session script and the
-replica's session test replay) posts no batch: its coins transfers, withdrawal and shielded payment are carried
-whole, and the machines pass them. A session that posts batches pins the posting block's timestamp, the poster and
-the nonce in every replay, so that markers and batch ids match the proofs made offline.
-
-**What it buys.** One fixture that carries the posted lane end to end (batch facts in a landing, a verdict chain over
-several steps, exits paid from a spend), replayed by every reader the session feeds.
-
-**Why it waits.** Batches are covered by forge (`PostedVerdicts`, `Judge`), the corpus and the chain checks
-(`test-posted`, `test-shielded-operator`); the pinning touches three replays (`docs/posted-build.md`, item 43).
-
 ## The corpus's guest leg on every case
 
 **What.** The batch node's witness builder walks a proof natively before the guest runs, and makes no witness for

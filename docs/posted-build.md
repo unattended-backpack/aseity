@@ -23,15 +23,14 @@ lane is now built as the plan says (item 46): reveals are batch entries, and `Hu
 - The escape hatch: a user posts a batch with no operator (`hubsettle batch`), and any operator lands it.
 - Checks after items 46 to 48: see "Closing the plan" at the end of this log; none failed.
 
-**Calls for Tim.** Item 46 (the shape of the cut, Brainfuck and Coins included), item 47 (decision 17 as built,
-and the page's checkbox), item 43 (the session posts no batch).
+**Calls for Tim.** Item 46 (the shape of the cut, Brainfuck and Coins included) and item 47 (decision 17 as built,
+and the page's checkbox).
 
 **Decisions for Tim's review:** items 1 to 48 below. Items 26, 29 to 31, 38, 39 and 42 are superseded by 46; their
 text stays as the record.
 
-**Not done yet.** The session on batches (item 43, in `TODO.md`). The colleague doc and
-the deviations doc cannot be reached from this account (their edits are queued below). The page is built, not
-published. Nothing is deployed.
+**Not done yet.** The colleague doc and the deviations doc cannot be reached from this account (their edits
+are queued below). The page is built, not published. Nothing is deployed.
 
 ## Step 0: baseline (2026-12-14)
 
@@ -670,9 +669,10 @@ transcript (`prove_root`). Same `pcs::commit` and `pcs::open`, no vendor change.
     forge (`PostedVerdicts`, `Judge`), the corpus and three chain checks instead. The session's transfers,
     withdrawal and Carol's payment are carried whole and passed, so machine 1 owes no exit; the fixtures were proven
     again (`make hub-session PROVE=1`), landed on a chain, and `replica/tests/session.rs` and `shielded_replay` run
-    again, their expectations brought to that story. A session that posts batches is left for after review.
+    again, their expectations brought to that story.
     **Since item 46:** the session is first, second, third, forged, otherhub and holding, every step a walk, proven
-    again and landed on a chain (five machines settled). It still posts no batch.
+    again and landed on a chain (five machines settled). It still posts no batch, and Tim settled that it stays so
+    (2026-12-14): batches are covered elsewhere, and the item leaves `TODO.md`.
 44. **The escape hatch is a command, and the race checks it.** Step 8 names a user posting a batch with no operator;
     no tool made one. `hubsettle batch <hub> <uploads> <body.json>...` checks each entry's credential, proves its
     message node and the aggregate (the default plan), and prints the upload, append, close and `postMessages`
@@ -940,7 +940,7 @@ REJECTED by session 2's comparison. A batch must never sit at reason 6 for good.
   every operator followed. The rerun with the new check took the other path, so the new branch's own assertion (the
   hub ends where A's root proved) has not yet run on the fast path.
 - The escape hatch (item 44); optimistic anchoring as built and checked (item 45); the browser wallet primes a machine.
-- `docs/posted-standard.md` brought to what was built; `TODO.md` gains the session on batches and the corpus's guest leg.
+- `docs/posted-standard.md` brought to what was built; `TODO.md` gains the corpus's guest leg.
 - The final pass, run one at a time: workspace 183, forge 123, `test-operator` 52, `test-facts` 28,
   `test-shielded-operator` 65, `test-posted` 57 (rerun after item 45's check), `test-gossip` 87. None failed.
 
