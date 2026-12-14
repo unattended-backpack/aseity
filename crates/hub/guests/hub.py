@@ -46,6 +46,10 @@ HUB_TAG_PROOF = 28836273781372264
 HUB_TAG_CLAIM = 30799945714005352
 # "hub/fact": a fact's word (guests/app_fact_main.py).
 HUB_TAG_FACT = 8386654022603535720
+# "hub/cred", as the difference from "hub/fact" a field element adds: what a credential's proof publishes in place of
+# a fact's tag (docs/posted-standard.md). And "hub/msg", a message node's word.
+HUB_TAG_FACT_TO_CRED = 1154631266662875136
+HUB_TAG_MSG = 29118835384808808
 
 # An app's image: its rows in pages of APP_PAGE, a row the 13 words of a bytecode tuple (opcode, then twelve
 # operands) as seven cells, two words a cell and the last cell one word. A page is hashed as APP_PAGE_CHUNKS
@@ -174,7 +178,7 @@ def hub_lift(pages, s_0, s_1, civ_0, civ_1, word, defer_stmt):
     g_squares = exponent_tables()
     p_0, p_1 = app_identity(pages, chunks, image)
     w_0, w_1 = hub_word(p_0, p_1, s_0, s_1)
-    verify_sub(w_0, w_1, civ_0, civ_1, g_squares, fresh)
+    verify_sub(w_0, w_1, civ_0, civ_1, g_squares, fresh, 0)
     app_evaluate(pages, image, fresh)
     # A lift has nothing of this bytecode to batch, so it defers the bytecode at the all-zeros point. The value
     # rides a hint and is checked nowhere here: whoever verifies the root discharges it.
@@ -215,7 +219,7 @@ def hub_claim_lift_node(word, defer_stmt):
     keccak([p_0, p_1], [lift[5], lift[6]], k, tail=[HUB_TAG_PROOF, 0, 0, 0], len=80)
     named = StackBuf(2)
     keccak([w_0, w_1], [k[0], k[1]], named, tail=[HUB_TAG_CLAIM, 0, 0, 0], len=80)
-    verify_sub(named[0], named[1], lift[3], lift[4], g_squares, fresh)
+    verify_sub(named[0], named[1], lift[3], lift[4], g_squares, fresh, 0)
     app_evaluate(pages, image, fresh)
     fsiv = HeapBuf(2)
     fsiv[1] = lift[7]
@@ -244,6 +248,17 @@ def hub_fact_node(word, defer_stmt):
     assert log(lift[0]) < APP_PAGES_MAX + 1
     zk = lift[5]
     assert zk * zk == zk
+    # A message node (docs/posted-standard.md, "Message word") is this node told one more thing: whether the proof is
+    # a credential (one) or a fact (zero), and a credential's machine and kind, a word each. A credential's proof is
+    # zero-knowledge and publishes hash(program id | outputs' hash | "hub/cred"); the node claims the message word
+    # hash(machine | kind | program id | outputs' hash | "hub/msg"), 144 bytes, which no other node's word is as long as.
+    message = StackBuf(5)
+    hint_witness(message, "fact_message")
+    m = message[0]
+    assert m * m == m
+    assert m * (zk + 1) == 0
+    tag = HUB_TAG_FACT + m * HUB_TAG_FACT_TO_CRED
+    mw = StackBuf(2)
     pages = lift[0]
     chunks = pages ** APP_PAGE_CHUNKS
     image = HeapBuf(pages ** APP_PAGE_SPAN)
@@ -254,9 +269,9 @@ def hub_fact_node(word, defer_stmt):
     g_squares = exponent_tables()
     p_0, p_1 = app_identity(pages, chunks, image)
     f = StackBuf(2)
-    keccak([p_0, p_1], [lift[1], lift[2]], f, tail=[HUB_TAG_FACT, 0, 0, 0], len=80)
+    keccak([p_0, p_1], [lift[1], lift[2]], f, tail=[tag, 0, 0, 0], len=80)
     if zk == 0:
-        verify_sub(f[0], f[1], lift[3], lift[4], g_squares, fresh)
+        verify_sub(f[0], f[1], lift[3], lift[4], g_squares, fresh, 0)
         app_evaluate(pages, image, fresh)
     else:
         fsiv[1] = lift[3]
@@ -270,8 +285,13 @@ def hub_fact_node(word, defer_stmt):
     for j in unroll(0, BYTECODE_VARS):
         defer_stmt[GEN ** j] = 0
     defer_stmt[GEN ** DEFER_STMT_BC_VALUE] = leaf_value
-    word[1] = f[0]
-    word[GEN] = f[1]
+    if m == 0:
+        word[1] = f[0]
+        word[GEN] = f[1]
+    else:
+        keccak_cells([message[1], message[2], message[3], message[4], p_0, p_1, lift[1], lift[2], HUB_TAG_MSG], mw[0:2])
+        word[1] = mw[0]
+        word[GEN] = mw[1]
     return
 
 
@@ -305,7 +325,7 @@ def hub_chain(n_children_g, iv_0, iv_1, word, defer_stmt):
         pi = xc * xc
         child_pi[pi] = pi_0
         child_pi[pi * GEN] = pi_1
-        verify_sub(pi_0, pi_1, iv_0, iv_1, g_squares, child_fresh * xc ** DEFER_SIZE)
+        verify_sub(pi_0, pi_1, iv_0, iv_1, g_squares, child_fresh * xc ** DEFER_SIZE, 0)
     aggregate_claims(n_children_g, child_pi, child_fresh, child_carried, defer_stmt, g_squares * GEN ** WIN_TAB_AT)
     last = ends * n_children_g ** HUB_END
     st_0, st_1 = hub_statement(meta[2], meta[3], ends[GEN ** 0], ends[GEN ** 1], last[GEN ** 0], last[GEN ** 1], last[GEN ** 2], last[GEN ** 3])
@@ -335,7 +355,7 @@ def hub_bundle(n_children_g, iv_0, iv_1, word, defer_stmt):
         pi = xc * xc
         child_pi[pi] = pi_0
         child_pi[pi * GEN] = pi_1
-        verify_sub(pi_0, pi_1, iv_0, iv_1, g_squares, child_fresh * xc ** DEFER_SIZE)
+        verify_sub(pi_0, pi_1, iv_0, iv_1, g_squares, child_fresh * xc ** DEFER_SIZE, 0)
     aggregate_claims(n_children_g, child_pi, child_fresh, child_carried, defer_stmt, g_squares * GEN ** WIN_TAB_AT)
     cells = StackBuf(HUB_LIST + 1)
     for k in unroll(0, HUB_LIST):

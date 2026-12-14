@@ -686,7 +686,7 @@ pub fn step_pending(
     use replica::run::Kind;
     let ends = match &node.claim {
         Claim::One { ends, .. } => *ends,
-        Claim::List(_) | Claim::Fact { .. } => panic!("a node of one machine"),
+        Claim::List(_) | Claim::Fact { .. } | Claim::Message { .. } => panic!("a node of one machine"),
     };
     let (stages, reached) = if entries.iter().all(|(entry, _)| entry.kind == Kind::Queued) {
         (Vec::new(), entries.iter().fold(from, |at, (entry, commitment)| at.after(entry.kind, commitment)))

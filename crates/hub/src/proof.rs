@@ -15,6 +15,9 @@ pub enum Claim {
     List(Vec<Word>),
     /// The fact program `program` states `fact`: a fact node's claim. It is about no machine.
     Fact { program: Word, fact: Word },
+    /// A credential program `program` made the outputs of hash `outputs`, zero-knowledge, as a message of `kind` for
+    /// `machine`: a message node's claim (`docs/posted-standard.md`, "Message word").
+    Message { machine: u64, kind: u64, program: Word, outputs: Word },
 }
 
 impl Claim {
@@ -24,6 +27,9 @@ impl Claim {
             Claim::One { program, domain, ends } => word_one(program, &statement(domain, ends)),
             Claim::List(words) => word_list(words),
             Claim::Fact { program, fact } => word_fact(program, fact),
+            Claim::Message { machine, kind, program, outputs } => {
+                super::posted::message_word_of(*machine, *kind, program, outputs)
+            }
         }
     }
 }
@@ -79,6 +85,9 @@ impl NodeProof {
     /// bytecode inside it, then a second pass for the deferred claim. The settlement contract makes neither pass: it
     /// opens the program commitment at both points instead (`program`).
     pub fn verify(&self) -> bool {
+        if super::fake::passes(&self.proof) {
+            return true;
+        }
         let public_input = self.public_input();
         if let Err(error) = verifier::verify_execution(unified_guest().bytecode(), &public_input, &self.proof) {
             tracing::debug!(%error, "the proof does not verify");
@@ -89,7 +98,8 @@ impl NodeProof {
 }
 
 /// A node's bytes: what a page keeps of a message's proof, and could hand back to any operator.
-/// `hubnode1`, the kind of claim (1: one machine's span; 2: a list of words; 3: a fact), the claim's words, the claim it
+/// `hubnode1`, the kind of claim (1: one machine's span; 2: a list of words; 3: a fact; 4: a message, its machine and
+/// kind as two big-endian words, then the program and the outputs' hash), the claim's words, the claim it
 /// defers on the hub's bytecode (a count of coordinates, each two 64-bit words, then the value), the length of
 /// the VM proof and the proof. Numbers are little-endian.
 pub fn node_bytes(node: &NodeProof) -> Vec<u8> {
@@ -112,6 +122,12 @@ pub fn node_bytes(node: &NodeProof) -> Vec<u8> {
             out.push(3);
             out.extend(program);
             out.extend(fact);
+        }
+        Claim::Message { machine, kind, program, outputs } => {
+            out.push(4);
+            for word in [&super::posted::number(*machine), &super::posted::number(*kind), program, outputs] {
+                out.extend(word);
+            }
         }
     }
     let point = node.defer_point();
@@ -148,6 +164,11 @@ pub fn node_of(bytes: &[u8]) -> Option<NodeProof> {
         3 => {
             let program = take(32).map(word)?;
             Claim::Fact { program, fact: take(32).map(word)? }
+        }
+        4 => {
+            let words: Vec<Word> = (0..4).map(|_| take(32).map(word)).collect::<Option<_>>()?;
+            let small = |w: &Word| w[..24].iter().all(|&b| b == 0).then(|| u64::from_be_bytes(w[24..].try_into().unwrap()));
+            Claim::Message { machine: small(&words[0])?, kind: small(&words[1])?, program: words[2], outputs: words[3] }
         }
         _ => return None,
     };

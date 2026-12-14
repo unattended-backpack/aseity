@@ -83,9 +83,9 @@ const wallet = (who, ...args) => {
     const got = await frame({ type: "settle" }, (f) => f.type === "root" || (f.type === "error" && f.about === "settle"), 7200);
     if (got.type !== "root") throw new Error(`settle: ${got.message}`);
     const proving = (Date.now() - began) / 1000;
-    const gas = await sendAll(got.root.transactions);
+    const gas = await sendAll(got.transactions);
     await until(async () => { const s = await state(); return s.hub.machines[m].settled.configuration === s.hub.machines[m].tip.configuration; }, 120);
-    return { proving, gas, transactions: got.root.transactions.length };
+    return { proving, gas, transactions: got.transactions.length };
   };
   const post = async (only) => {
     const got = await frame({ type: "post", only }, (f) => f.type === "batch" || (f.type === "error" && f.about === "post"), 3600);

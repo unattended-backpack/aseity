@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-(SEPPUKU WITH VPL) WITH AGPL-3.0-only
 pragma solidity ^0.8.31;
 
+import { FakeVerifier } from "../test/fakes/FakeVerifier.sol";
 import { Hub } from "../src/hub/Hub.sol";
 import { StageBus } from "../src/verifier/StageBus.sol";
 import { StageEnd } from "../src/verifier/StageEnd.sol";
@@ -176,10 +177,12 @@ abstract contract HubAddresses is
     ),
     Deployment(
       "Verifier", VERIFIER_SALT, VERIFIER,
-      abi.encodePacked(
-        code("Verifier"),
-        abi.encode(BUS, TABLES, KECCAK, RING, WHIR, END)
-      )
+      vm.envOr("FAKE_PROOFS", uint256(0)) == 1
+        ? code("FakeVerifier")
+        : abi.encodePacked(
+          code("Verifier"),
+          abi.encode(BUS, TABLES, KECCAK, RING, WHIR, END)
+        )
     ),
     Deployment(
       "Hub", HUB_SALT, HUB,

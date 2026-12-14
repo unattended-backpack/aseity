@@ -78,6 +78,11 @@ fn prove<P: Prover>(
     Ok((NodeProof { claim, defer, proof }, stats))
 }
 
+/// The fake prover's node (`super::fake`): the claim, and no proof.
+fn faked(claim: Claim) -> Result<(NodeProof, Stats), AggregateError> {
+    Ok((NodeProof::claim_only(claim), Stats::default()))
+}
+
 fn check_rate(log_inv_rate: usize) -> Result<(), AggregateError> {
     if (MIN_LOG_INV_RATE..=MAX_LOG_INV_RATE).contains(&log_inv_rate) {
         Ok(())
@@ -113,6 +118,9 @@ pub fn prove_lift_as<P: Prover>(
 ) -> Result<(NodeProof, Stats), AggregateError> {
     let _proving = PROVING.lock().unwrap_or_else(PoisonError::into_inner);
     check_rate(log_inv_rate)?;
+    if super::fake::on() {
+        return faked(Claim::One { program: leaf.program, domain: leaf.domain, ends: leaf.ends });
+    }
     let (claim, defer, mut hints) = lift_witness(image, proved, leaf)?;
     forge(&mut hints);
     prove::<P>(claim, defer, hints.witness(), log_inv_rate)
@@ -182,6 +190,9 @@ pub fn prove_claim_lift_as<P: Prover>(
 ) -> Result<(NodeProof, Stats), AggregateError> {
     let _proving = PROVING.lock().unwrap_or_else(PoisonError::into_inner);
     check_rate(log_inv_rate)?;
+    if super::fake::on() {
+        return faked(Claim::One { program: leaf.program, domain: leaf.domain, ends: leaf.ends });
+    }
     let (claim, defer, mut hints) = claim_lift_witness(image, leaf_of, proof_of, leaf, proof)?;
     forge(&mut hints);
     prove::<P>(claim, defer, hints.witness(), log_inv_rate)
@@ -261,6 +272,9 @@ pub fn prove_fact_as<P: Prover>(
 ) -> Result<(NodeProof, Stats), AggregateError> {
     let _proving = PROVING.lock().unwrap_or_else(PoisonError::into_inner);
     check_rate(log_inv_rate)?;
+    if super::fake::on() {
+        return faked(Claim::Fact { program: proof.program, fact: proof.fact });
+    }
     let (claim, defer, mut hints) = fact_witness(image, proved, proof)?;
     forge(&mut hints);
     prove::<P>(claim, defer, hints.witness(), log_inv_rate)
@@ -299,6 +313,8 @@ pub(super) fn fact_witness(
             .map_err(|_| AggregateError::InvalidChild)?;
         hints.extend(gen_verify(kbc, &summary)?);
     }
+    // A fact, not a message.
+    hints.push("fact_message", vec![F128::ZERO; 5]);
     let defer = DeferredBytecodeClaim::leaf();
     hints.push("leaf_defer", vec![defer.bytecode_value]);
     let claim = Claim::Fact {
@@ -306,6 +322,57 @@ pub(super) fn fact_witness(
         fact: proof.fact,
     };
     Ok((claim, defer, hints))
+}
+
+/// Prove a message node (`docs/posted-standard.md`, "Message word"): `proof` is a zero-knowledge proof of the
+/// credential program `app` making a message's outputs, and the node claims the message word for `machine` and
+/// `kind`. It is the fact node told it holds a credential: the proof publishes the credential's tag, and the node's
+/// word is the message word, which no other node's is.
+///
+/// The proof is verified natively first: one that does not verify is [`AggregateError::InvalidChild`].
+pub fn prove_message<P: Prover>(
+    app: &App,
+    proof: &super::CredentialProof,
+    machine: u64,
+    kind: u64,
+    log_inv_rate: usize,
+) -> Result<(NodeProof, Stats), AggregateError> {
+    if !app.is_credential() {
+        return Err(AggregateError::InvalidInput("a message is a credential program's"));
+    }
+    if !proof.verify(app) {
+        return Err(AggregateError::InvalidChild);
+    }
+    let _proving = PROVING.lock().unwrap_or_else(PoisonError::into_inner);
+    check_rate(log_inv_rate)?;
+    let claim = Claim::Message { machine, kind, program: proof.program, outputs: proof.outputs };
+    if super::fake::on() {
+        return faked(claim);
+    }
+    let mut hints = Hints::default();
+    hints.push("hub_head", head(Kind::Fact, 1));
+    let mut lift = vec![count(app.pages())];
+    lift.extend(hash_to_scalars::<F128>(&proof.outputs));
+    lift.extend(app.iv());
+    lift.push(F128::ONE);
+    hints.push("lift_head", lift);
+    for block in app.blocks() {
+        hints.push("app_block", block);
+    }
+    let verified = aggregation::zk_guest::zk_hints(app.program().bytecode(), &proof.public_input(), &proof.proof)
+        .map_err(|_| AggregateError::InvalidChild)?;
+    for (name, entries) in verified {
+        for entry in entries {
+            hints.push(&name, entry);
+        }
+    }
+    let mut message = vec![F128::ONE];
+    message.extend(hash_to_scalars::<F128>(&super::posted::number(machine)));
+    message.extend(hash_to_scalars::<F128>(&super::posted::number(kind)));
+    hints.push("fact_message", message);
+    let defer = DeferredBytecodeClaim::leaf();
+    hints.push("leaf_defer", vec![defer.bytecode_value]);
+    prove::<P>(claim, defer, hints.witness(), log_inv_rate)
 }
 
 /// Prove a chain: `children`, in order, are nodes of one app and one machine, each starting where the one before it
@@ -325,7 +392,7 @@ fn check_chain(children: &[NodeProof]) -> Result<(), AggregateError> {
         .iter()
         .map(|child| match &child.claim {
             Claim::One { program, domain, ends } => Some((program, domain, ends)),
-            Claim::List(_) | Claim::Fact { .. } => None,
+            Claim::List(_) | Claim::Fact { .. } | Claim::Message { .. } => None,
         })
         .collect();
     let spans = spans.ok_or(AggregateError::InvalidInput(
@@ -353,6 +420,16 @@ pub fn prove_chain_forged<P: Prover>(
 ) -> Result<(NodeProof, Stats), AggregateError> {
     let _proving = PROVING.lock().unwrap_or_else(PoisonError::into_inner);
     check_rate(log_inv_rate)?;
+    if super::fake::on() {
+        let span = |child: &NodeProof| match &child.claim {
+            Claim::One { program, domain, ends } => Ok((*program, *domain, *ends)),
+            _ => Err(AggregateError::InvalidInput("a chain's children are of one machine each")),
+        };
+        let (program, domain, first) = span(children.first().ok_or(AggregateError::InvalidInput("a join has a child"))?)?;
+        let (_, _, last) = span(children.last().expect("a first child is a last"))?;
+        let ends = super::Ends { before: first.before, after: last.after, inbox: last.inbox };
+        return faked(Claim::One { program, domain, ends });
+    }
     let (claim, defer, mut hints) = chain_witness::<P>(children)?;
     forge(&mut hints);
     prove::<P>(claim, defer, hints.witness(), log_inv_rate)
@@ -378,6 +455,12 @@ pub fn prove_bundle_forged<P: Prover>(
 ) -> Result<(NodeProof, Stats), AggregateError> {
     let _proving = PROVING.lock().unwrap_or_else(PoisonError::into_inner);
     check_rate(log_inv_rate)?;
+    if super::fake::on() {
+        if children.is_empty() || children.len() > MAX_RECURSIONS {
+            return Err(AggregateError::InvalidInput("a bundle has 1 to MAX_RECURSIONS children"));
+        }
+        return faked(Claim::List(children.iter().map(|child| child.claim.word()).collect()));
+    }
     let (claim, defer, mut hints) = bundle_witness::<P>(children)?;
     forge(&mut hints);
     prove::<P>(claim, defer, hints.witness(), log_inv_rate)
@@ -459,7 +542,7 @@ pub(super) fn chain_witness<P: Prover>(
     let defer = verify_children::<P>(Kind::Chain, children, &mut hints)?;
     let span = |child: &NodeProof| match &child.claim {
         Claim::One { program, domain, ends } => Ok((*program, *domain, *ends)),
-        Claim::List(_) | Claim::Fact { .. } => Err(AggregateError::InvalidInput(
+        Claim::List(_) | Claim::Fact { .. } | Claim::Message { .. } => Err(AggregateError::InvalidInput(
             "a chain's children are of one machine each",
         )),
     };

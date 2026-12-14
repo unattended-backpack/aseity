@@ -1165,7 +1165,9 @@ fn close(shared: &Arc<Shared>, provers: &mut [Option<Prover>]) -> bool {
             return true;
         }
     };
-    if let Err(error) = root.verify(&hub::commitment(plan.program_rate)) {
+    if hub::fake::passes(&root.proof) {
+        say("FAKE_PROOFS=1: the root is its claim and nothing more");
+    } else if let Err(error) = root.verify(&hub::commitment(plan.program_rate)) {
         fail(shared, format!("the root does not verify: {error:?}"));
         return true;
     }

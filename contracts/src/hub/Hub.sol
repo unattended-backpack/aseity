@@ -490,6 +490,62 @@ contract Hub {
   );
 
   /**
+    Machine `machine` takes kind `k + 1` of message from `programs[k]`, for
+    ever.
+
+    @param machine The machine's index.
+    @param programs Its credential programs, kind 1 first.
+  */
+  event Programs (
+    uint256 indexed machine,
+    bytes32[] programs
+  );
+
+  /**
+    A batch of messages was posted (`postMessages`).
+
+    @param batch The batch's id.
+    @param poster Who posted it.
+    @param upload The upload it closed.
+    @param fingerprint The upload's fingerprint.
+    @param length The aggregate's length in bytes.
+    @param header The hash of the aggregate's deferred claim.
+    @param word The aggregate word the hub computed.
+    @param entries The entries hash.
+    @param count How many entries it holds.
+  */
+  event Messages (
+    bytes32 indexed batch,
+    address indexed poster,
+    bytes32 upload,
+    bytes32 fingerprint,
+    uint256 length,
+    bytes32 header,
+    bytes32 word,
+    bytes32 entries,
+    uint256 count
+  );
+
+  /**
+    Batch `batch` put its marker at place `index` of machine `machine`'s queue.
+
+    @param machine The machine's index.
+    @param index The marker's place.
+    @param commitment What the inbox commits to of it.
+    @param batch The batch's id.
+    @param entries The machine's running entries hash over the batch.
+    @param block The block it was posted in.
+  */
+  event Marker (
+    uint256 indexed machine,
+    uint256 index,
+    bytes32 commitment,
+    bytes32 batch,
+    bytes32 entries,
+    uint256 block
+  );
+
+  /**
     The words one list of a settlement's tree holds, at most: the children one
     bundle of the proof tree takes.
   */
@@ -628,6 +684,25 @@ contract Hub {
   ) public batchOf;
 
   /**
+    The program each machine takes each kind of message from, fixed at its
+    creation (`createWithPrograms`), or zero.
+  */
+  mapping (
+    uint256 _machine => mapping (
+      uint256 _kind => bytes32 _program
+    )
+  ) public programOf;
+
+  /**
+    The batch fact each posted batch of messages waits for
+    (`docs/posted-standard.md`, "Batch fact"), by batch id: what a node that
+    verified its aggregate over exactly its bytes states.
+  */
+  mapping (
+    bytes32 _batch => bytes32 _fact
+  ) public batchFacts;
+
+  /**
     Every set of facts a settlement stated: the Merkle root of their words
     (`factRoot`), to how many there are.
   */
@@ -706,7 +781,7 @@ contract Hub {
     bytes32 _genesis,
     string calldata _name,
     bytes32 _facts
-  ) external returns (uint256) {
+  ) public returns (uint256) {
     if (bytes(_name).length == 0 || bytes(_name).length > MAX_NAME) {
       revert BadName();
     }
@@ -726,6 +801,37 @@ contract Hub {
       emit Accepts(_machine, _facts);
     }
     return _machine;
+  }
+
+  /**
+    `create`, with the program the machine takes each kind of message from,
+    fixed now and forever (`docs/posted-standard.md`, "Message"): `programs[k]`
+    for kind `k + 1`. A posted entry of a kind must be made by its program
+    (`Uploads.appendEntry`); a bad program means a new machine.
+
+    @param _kind As `create`.
+    @param _genesis As `create`.
+    @param _name As `create`.
+    @param _facts As `create`.
+    @param _programs The credential programs, kind 1 first; none is zero.
+
+    @return _machine The new machine's index.
+  */
+  function createWithPrograms (
+    bytes32 _kind,
+    bytes32 _genesis,
+    string calldata _name,
+    bytes32 _facts,
+    bytes32[] calldata _programs
+  ) external returns (uint256 _machine) {
+    _machine = create(_kind, _genesis, _name, _facts);
+    for (uint256 k = 0; k < _programs.length; ++k) {
+      if (_programs[k] == 0) {
+        revert BadShape();
+      }
+      programOf[_machine][k + 1] = _programs[k];
+    }
+    emit Programs(_machine, _programs);
   }
 
   /**
@@ -1663,6 +1769,79 @@ contract Hub {
     batchOf[_upload] = _batch;
     emit Batch(_batch, msg.sender, _upload, _fingerprint, _length, _aggregate, n);
     return _batch;
+  }
+
+  /**
+    Post a batch of messages (`docs/posted-standard.md`, "Batch"): the caller's
+    upload of nonce `nonce`, the aggregate proof's bytes and the entries
+    appended beside them (`Uploads.appendEntry`), closed now. The caller
+    resupplies the message words, which must chain to the upload's; the hub
+    computes the aggregate word from them itself, the canonical tree
+    (`batchWord`), and the batch id over the upload, its fingerprint, the
+    header, the word and the entries hash. Each machine the batch names gets
+    one marker in its queue, `H(batchId | e | block number | "hub/bat")`. What
+    the aggregate proves is judged later, by a landing or on L1; the batch's
+    record keeps the batch fact a judge must state.
+
+    @param _nonce The upload's nonce; reverts with `UnknownUpload` if a batch
+      was posted over it, and as `Uploads.closeBatch` says.
+    @param _header The hash of the aggregate's deferred claim.
+    @param _words The message words, in posted order; reverts with `BadShape`
+      unless they are the upload's.
+
+    @return _batch The batch's id.
+  */
+  function postMessages (
+    uint256 _nonce,
+    bytes32 _header,
+    bytes32[] calldata _words
+  ) external returns (bytes32 _batch) {
+    bytes32 _upload = uploads.id(msg.sender, _nonce);
+    if (batchOf[_upload] != 0) {
+      revert UnknownUpload();
+    }
+    (
+      bytes32 _fingerprint,
+      uint256 _length,
+      bytes32 _chain,
+      uint256 _count,
+      bytes32 _entries,
+      uint256[] memory _machines,
+      bytes32[] memory _es
+    ) = uploads.closeBatch(msg.sender, _nonce);
+    if (_words.length != _count) {
+      revert BadShape();
+    }
+    bytes32 _at = 0;
+    for (uint256 i = 0; i < _words.length; ++i) {
+      _at = keccak256(abi.encodePacked(_at, _words[i]));
+    }
+    if (_at != _chain) {
+      revert BadShape();
+    }
+    bytes32 _word = batchWord(_words);
+    _batch = keccak256(
+      abi.encodePacked(_upload, _fingerprint, _header, _word, _entries)
+    );
+    batchOf[_upload] = _batch;
+    batchFacts[_batch] = keccak256(
+      abi.encodePacked(
+        _batch, _fingerprint, _header, _word, bytes16("hub/bfct"), bytes16(0)
+      )
+    );
+    for (uint256 k = 0; k < _machines.length; ++k) {
+      uint256 _machine = _machines[k];
+      bytes32 _marker = keccak256(
+        abi.encodePacked(_batch, _es[k], block.number, bytes16("hub/bat"))
+      );
+      uint256 _index = machines[_machine].messages++;
+      queue[_machine][_index] = Queued({ commitment: _marker, time: 0 });
+      emit Marker(_machine, _index, _marker, _batch, _es[k], block.number);
+    }
+    emit Messages(
+      _batch, msg.sender, _upload, _fingerprint, _length, _header, _word,
+      _entries, _count
+    );
   }
 
   /**

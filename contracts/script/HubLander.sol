@@ -3,6 +3,7 @@ pragma solidity ^0.8.31;
 
 import { Fact, Hub, Level, Route, Step as Move } from "../src/hub/Hub.sol";
 import { Program } from "../src/verifier/Verifier.sol";
+import { FakeVerifier } from "../test/fakes/FakeVerifier.sol";
 import { Planner } from "./Planner.sol";
 import { Script, console } from "forge-std/Script.sol";
 
@@ -493,6 +494,20 @@ abstract contract HubLander is
       _publicInput == vm.parseJsonBytes32(_json, ".public_input"),
       "the hub states another public input"
     );
+
+    /*
+      Under `FAKE_PROOFS=1` the verifier takes the lander's word
+      (`test/fakes/FakeVerifier.sol`): vouch, and settle under no chunks.
+    */
+    if (vm.envOr("FAKE_PROOFS", uint256(0)) == 1) {
+      bytes32 _program = hub.programId();
+      bytes32 _claimHash = keccak256(abi.encode(_claim));
+      vm.broadcast();
+      FakeVerifier(address(verifier)).vouch(_program, _publicInput, _claimHash, 0);
+      console.log("%s: vouched for, no proof sent (FAKE_PROOFS=1)", _path);
+      finish(_json, 0);
+      return;
+    }
     bytes memory _initial =
       verifier.initialStateCommitted(program, _publicInput, _claim);
     (Step[] memory _plan_, uint256 _largest, ) = this.plan(

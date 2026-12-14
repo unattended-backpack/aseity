@@ -63,3 +63,69 @@ checks pass.
 Measured there: posting a batch of one payment, 5.66M to 5.68M gas in four transactions (two appends, close, post);
 the fold that states both batches' facts, 112.74M gas, the same as a deposit-only landing (112.72M): verification is
 almost all of it.
+
+`make measure-posted` (`artifacts/measure-posted.json`), one operator, a deposit per payer landed first (161 deposits in
+one landing: 142.9 s of proving, 113.4M gas):
+
+| payments a batch | aggregate | post gas | post gas a payment | landing gas | gas a payment, all in | wallet to L1, first and last |
+|---|---|---|---|---|---|---|
+| 1 | 137,848 B in 0.6 s | 5.70M | 5.70M | 112.6M | 118.3M | 6.3 s |
+| 10 | 170,128 B in 5.3 s | 7.76M | 776k | 112.8M | 12.06M | 31.0 s, 12.7 s |
+| 50 | 155,872 B in 16.7 s | 10.77M | 215k | 113.2M | 2.48M | 146.6 s, 24.9 s |
+
+Wallet to L1 is from a payment's submission to its batch's `postBatch` receipt; the first payment of a batch waits for
+every later one's fact node (about 2 s each, one at a time) and the aggregate. A lone exit: 100 batches of one payment
+each (565.5M gas to post in all, 5.66M each), then one landing that folds all 100 from chain data: 114.1M gas, 120.6
+s of proving, 18 transactions. 322 leaves proven, no reproof.
+
+Posting's cost is the calldata of the aggregate's bytes (137 to 170 KB, at the EIP-7623 floor about 5.5M gas) and does
+not grow with the payments in it; the landing is nearly flat in the number of batches it folds.
+
+## Step 3: the specification and frozen formats (2026-12-14)
+
+`docs/posted-standard.md`. Each format implemented in Rust (`hub::posted`), Solidity (`Posted.sol`, `Uploads.sol`,
+the hub) and, where the guest computes it, the guest; all held to `artifacts/posted/vectors.json`
+(`cargo test --release -p hub --test posted_vectors`, `forge test --match-contract PostedVectors`). The guest proves
+the message word, the marker, the batch fact and a verdict step equal to Rust's (`the_guest_hashes_as_rust_does`).
+
+- One change from the plan's wording: the upload fingerprint is `H("pcs/upld" | c | L | 0)` with `L` little-endian
+  in its cell, not `abi.encode(UPLOAD, c, L)`. The batch node computes `L` from its own cursors as a field
+  element's bits; a big-endian word would need a 64-bit byte swap in the guest, which costs the hub a few gas
+  (`F.swap64`). Step 2's `Uploads` and operator follow.
+- The totality harness: `hub::posted::conformance`. From one well-formed entry it derives every class the standard
+  delivers and holds a machine's reference implementation to "every entry consumed, a refusal moves only the inbox".
+  `conformance::Standard` is the standard's checks alone; the harness catches a machine that does not consume a
+  refusal and one whose refusal moves its state.
+- The fake prover: `FAKE_PROOFS=1` (`crates/hub/src/fake.rs`, `contracts/test/fakes/FakeVerifier.sol`). Every node,
+  leaf, fact proof and root is its claim with no proof; the verifier at the canonical address vouches for what the
+  lander tells it. Credential and spend proofs a wallet makes stay real.
+
+## Step 4: message node, uploads and posting (2026-12-14)
+
+- **The message node is the fact node told it holds a credential** (no new kind): a hint `fact_message`, 0 for a fact
+  and 1 for a message, with the machine and kind. A message's proof must be zero-knowledge, publishes the credential
+  tag `hub/cred` in place of `hub/fact`, and the node's word is the message word. A credential program is a fact
+  program under the credential tag (`App::credential`), so it is another program, of another id, than the same
+  source as a fact program. The join grew by 24 instructions (440,517).
+- Stand-in measurements (`crates/hub/tests/message.rs`): a message node 2.25M cycles, 304 KB, 1.5 to 3.0 s; batches
+  of 1 and 17 bundle to exactly `posted::aggregate_word`. Refused: a fact program's proof as a credential, a fact
+  proof claimed of a credential program, a credential's proof taken as a fact.
+- **Uploads, both streams.** `Uploads.appendEntry` takes an entry beside the proof's bytes and makes the hub's checks
+  at append: the machine exists and fixed the entry's program for its kind at creation (`Hub.createWithPrograms`,
+  `programOf`), the outputs are for this chain, hub and machine and sign the payload. It moves the machine's running
+  hash and the chain of message words.
+- **`Hub.postMessages`**: the caller resupplies the words, which must chain to the upload's; the hub computes the
+  aggregate word (`batchWord`), the entries hash, the batch id and the batch fact it records (`batchFacts`), and puts
+  one marker per machine in its queue. Named beside step 2's `postBatch`, which it replaces when the old lane goes
+  (step 6).
+- `forge test --match-contract PostedMessages`: the hub's word equals the canonical tree's for 1, 16 and 64 entries;
+  one marker per machine over exactly its entries; every append refusal; a close once, over the upload's own words.
+  Gas: a first entry 136k (cold slots), each later one about 11k above its calldata; closing 64 entries over two
+  machines 224k. Hub runtime 14,847 bytes.
+- `FAKE_PROOFS=1 make test-posted FAKE_PROOFS=1`: every check passes with no proof made but a wallet's. Two fixes on
+  the way: `HubAddresses` imports the fake so the script's compilation holds it, and the lander reads the hub before
+  it broadcasts the vouch.
+- Step 5's groundwork rides along: `verify_sub` takes a record `bind` (0 everywhere but the batch node) where it
+  leaves its front's end and each opening's runs, shape and cap, and a path's run keeps its tie. The join compiled
+  with it: 449,055 instructions, so 75,233 spare for the rebuild (the record alone costs 8,538, `level_queries`
+  being specialized at every opening shape).

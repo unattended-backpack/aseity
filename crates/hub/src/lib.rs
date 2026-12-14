@@ -37,17 +37,20 @@ mod hints;
 mod node;
 mod placeholders;
 mod program;
+pub mod binding;
+pub mod fake;
+pub mod posted;
 mod proof;
 mod shape;
 mod statement;
 
-pub use app::{App, ClaimProof, FactProof, LeafProof, MAX_PAGES, PAGE_CHUNKS, PAGE_ROWS, STUB_CLAIM_LEAF, STUB_FACT, STUB_LEAF, STUB_STANDARD};
+pub use app::{App, ClaimProof, CredentialProof, FactProof, LeafProof, MAX_PAGES, PAGE_CHUNKS, PAGE_ROWS, STUB_CLAIM_LEAF, STUB_FACT, STUB_LEAF, STUB_STANDARD};
 pub use error::AggregateError as HubError;
 pub use guest::{JOIN_LOG, unified_guest, upstream_constants, upstream_function, upstream_replacements};
 pub use hints::Hints;
 pub use node::{
     Witness, last_refusal, prove_bundle, prove_bundle_forged, prove_chain, prove_chain_forged, prove_fact,
-    prove_fact_as, prove_lift, prove_claim_lift, prove_claim_lift_as, prove_lift_as,
+    prove_fact_as, prove_lift, prove_claim_lift, prove_claim_lift_as, prove_lift_as, prove_message,
 };
 pub use program::{RootProof, commitment, prove_root_bundle};
 pub use proof::{Claim, NodeProof, node_bytes, node_of};

@@ -1,0 +1,163 @@
+# The posted-batch standard: formats
+
+Status: frozen at step 3 of `docs/posted-batches.md`. Each format here is implemented once in Rust
+(`crates/hub/src/posted.rs`), once in Solidity (`contracts/src/hub/Posted.sol` and the hub), and where the guest computes
+it, once in the guest. All three are held to the vectors in `artifacts/posted/vectors.json`
+(`cargo test --release -p hub --test posted_vectors`, `forge test --match-contract PostedVectors`). A change to any byte
+here is a change of the standard: new vectors, a new join bytecode, a new hub.
+
+## Conventions
+
+- `H` is Keccak-256. `|` is concatenation.
+- A **word** is 32 bytes. A number in a word is big-endian, as the EVM's `bytes32(uint256)`; an address is its 20 bytes
+  right-aligned.
+- A **tag** is a 16-byte cell: up to eight ASCII bytes, then zeros, as the guest's `HUB_TAG_*` (the cell's low limb).
+  Every preimage below is a whole number of 16-byte cells, so the guest's `keccak_cells` and the EVM's `keccak256` hash
+  the same bytes.
+- A **node word** is any word a node of the join claims. Each kind of node word has a preimage length no other kind
+  has, and ends with its own tag, so no node can stand in for another kind:
+
+| node word | preimage | bytes |
+|---|---|---|
+| one machine's span (`hub/one`) | `program | statement | TAG` | 80 |
+| a fact (`hub/fact`) | `program | fact | TAG` | 80 |
+| a proof's claim (`hub/prf`), a claimed word (`hub/clm`) | two words, then `TAG` | 80 |
+| a list (`hub/list`) | sixteen words, zero-filled, then the count cell | 528 |
+| **a message** (`hub/msg`) | `machine | kind | pid | H(outputs) | TAG` | 144 |
+| **a batch fact** (`hub/bfct`) | `batchId | U | H(header) | word | TAG | zero cell` | 160 |
+
+  The 80-byte kinds are told apart by their tags, as they are today.
+
+## Message
+
+An entry of a batch is one message for one machine:
+
+    entry = machine | kind | pid | len(outputs) | outputs | len(payload) | payload
+
+`machine`, `kind` and the two lengths are words; `pid` is the id of the program that made the credential. `outputs` and
+`payload` are byte strings of at most `Codec.MAX_BYTES` each. The hub hashes the whole entry into its machine's
+running hash and refuses it at append unless:
+
+- the machine exists, and `pid` is the program the machine fixed for `kind` at its creation (one program per kind,
+  forever: a bad program means a new machine);
+- the outputs are at least 192 bytes, and their chain, hub and machine words are this chain's, this hub's and the
+  entry's machine;
+- the outputs' message hash is `H(payload)`.
+
+### Credential outputs
+
+What every credential program outputs, in this order:
+
+| offset | field |
+|---|---|
+| 0 | `msgHash`, `H(payload)` |
+| 32 | `chain`, the chain id |
+| 64 | `hub`, the hub's address |
+| 96 | `machine`, the machine's index |
+| 128 | `expiry`, an epoch |
+| 160 | `n`, the number of tags |
+| 192 | `n` tags, a word each |
+| 192 + 32n | on a transparent machine only, the disclosed key |
+
+A machine's program fixes the shape for its kind (how many tags, whether a key is disclosed), so every entry of one
+kind looks alike. The credential proof is a zero-knowledge proof of the program `pid` under the public input
+
+    cred = H(pid | H(outputs) | "hub/cred")                                           (80 bytes)
+
+### Message word
+
+    w = H(machine | kind | pid | H(outputs) | "hub/msg")                            (144 bytes)
+
+The message node verifies one credential proof under `cred`, asserts it is zero knowledge, and claims `w`. The payload
+is not in `w`: the outputs bind it through `msgHash`, and the hub has checked that at append.
+
+### Tags and keys
+
+    tag = H("hub/tag" | chain | hub | machine | secret | x)                          (176 bytes)
+    key = H("hub/dkey" | chain | hub | machine | secret)                             (144 bytes)
+
+On shielded, `secret` is the spending key and `x` the spent note's `rho`, a private witness; a dummy input uses a
+fresh random `x`. Elsewhere `x` is a random word. Tags within an entry are distinct.
+
+### Expiry
+
+`expiry = epoch(anchor) + E`, `E` a constant of the machine; on a machine without anchors, the epoch of its latest
+batch end plus `E`. A batch end is the root after the batch's last entry on that machine. The guest refuses any other
+value.
+
+## Batch
+
+### Upload
+
+The aggregate's bytes, in 4,096-byte blocks at absolute positions, the last of which may be short:
+
+    c_0 = 0,  c_(k+1) = H(c_k | H(block_k)),  U = H("pcs/upld" | c_n | L | zero cell)            (80 bytes)
+
+where `L` is the byte length, little-endian in its 16-byte cell: the batch node computes it from its own cursors as
+a field element's bits, and the hub swaps the bytes (`Uploads.fingerprint`).
+
+### Header
+
+The aggregate's deferred claim on the join's bytecode, the poster's: each coordinate of its point, then its value,
+each a 16-byte cell (`c0` then `c1`, little-endian). `H(header)` is the hash of those cells.
+
+### Aggregate word
+
+The canonical left-packed list tree over the message words in posted order:
+
+    T(ws) = list(ws)                                  if |ws| <= 16
+    T(ws) = list([list(c) for c in chunks16(ws)])     if 16 < |ws| <= 256
+
+The top is always a list. At most 256 entries a batch.
+
+### Entries hash
+
+Per machine, over its entries in posted order: `e_0 = 0`, `e_(k+1) = H(e_k | H(entry_k))`. And over the batch:
+
+    E = H(machine_1 | e_1 | count_1 | ... | machine_k | e_k | count_k)
+
+machines in ascending order, each a word, as are the counts.
+
+### Batch id
+
+    batchId = H(upload id | U | H(header) | word | E)
+
+`upload id = H(sender | nonce)` as a word each (`abi.encode`). A duplicate batch id is refused.
+
+### Marker
+
+At `postBatch` each machine the batch names gets one queue entry whose commitment is
+
+    marker = H(batchId | e_m | blockNumber | "hub/bat")                              (112 bytes)
+
+and the machine's accumulator moves as for any entry, `acc' = H(acc | marker)`.
+
+### Batch fact
+
+What a batch node states once it has verified the aggregate under the header's claim over exactly the uploaded bytes:
+
+    bfact = H(batchId | U | H(header) | word | "hub/bfct" | zero cell)               (160 bytes)
+
+### Verdict chain
+
+Over the batches a step's range crosses, in order, `verdict` 1 for accepted and 2 for rejected:
+
+    vacc_0 = 0,  vacc_(k+1) = H(vacc_k | batchId_k | verdict_k)
+    inbox = H(acc | vacc)
+
+## Totality
+
+Every machine on the standard consumes every entry in its queue: it applies it, or proves a reason it does not, and a
+refusal moves only the inbox. `hub::posted::conformance` is the harness. Given a machine's reference implementation
+and one well-formed entry, it derives each class of entry the standard can deliver (outputs for another machine, chain
+or hub, an expired message, two equal tags, a payload that does not hash to `msgHash`, outputs that do not read, an
+entry of a rejected batch, a tag already spent) and checks that the well-formed entry applies, that every other is
+refused, that each is consumed, and that a refusal leaves the configuration but its inbox as it was.
+`conformance::Standard` is the standard's own checks alone, against which the harness is itself tested.
+
+## Fake prover
+
+`FAKE_PROOFS=1` in the environment of an operator, a wallet and the deployment makes every node, leaf, fact proof and
+root its claim with no proof (`crates/hub/src/fake.rs`), and deploys `contracts/test/fakes/FakeVerifier.sol` at the
+verifier's address, which settles a root once the lander vouches for it. For operator and replica tests of what a run
+decides; never where anything is at stake.

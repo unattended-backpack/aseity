@@ -61,7 +61,17 @@ enum Wrapper {
     Claims,
     /// `app_fact_main.py`: a fact program, about no machine; the head is the id alone.
     Fact,
+    /// `app_fact_main.py` under the tag "hub/cred": a credential program, whose "fact" is the hash of a message's
+    /// outputs (`docs/posted-standard.md`, "Credential outputs").
+    Credential,
 }
+
+/// The fact wrapper with the credential's tag in place of the fact's.
+static APP_CREDENTIAL_MAIN: std::sync::LazyLock<String> = std::sync::LazyLock::new(|| {
+    let fact = format!("APP_TAG_FACT = {}", u64::from_le_bytes(*b"hub/fact"));
+    assert!(APP_FACT_MAIN.contains(&fact), "the fact wrapper names its tag");
+    APP_FACT_MAIN.replace(&fact, &format!("APP_TAG_FACT = {}", u64::from_le_bytes(*b"hub/cred")))
+});
 
 impl Wrapper {
     fn source(self) -> &'static str {
@@ -69,6 +79,7 @@ impl Wrapper {
             Wrapper::Plain => APP_MAIN,
             Wrapper::Claims => APP_CLAIM_MAIN,
             Wrapper::Fact => APP_FACT_MAIN,
+            Wrapper::Credential => APP_CREDENTIAL_MAIN.as_str(),
         }
     }
 
@@ -169,6 +180,9 @@ impl FactProof {
         if self.program != app.id() || app.wrapper != Wrapper::Fact {
             return false;
         }
+        if super::fake::passes(&self.proof) {
+            return true;
+        }
         if self.zk {
             aggregation::zk_guest::zk_hints(app.program().bytecode(), &self.public_input(), &self.proof).is_ok()
         } else {
@@ -185,6 +199,41 @@ fn eq_table(point: &[F128]) -> Vec<F128> {
         table = low.into_iter().chain(high).collect();
     }
     table
+}
+
+/// A zero-knowledge proof of a credential program (`App::credential`) making a message's outputs: made by
+/// `lean_vm_core::cpu::prove_zk` after [`App::fact_head`], against [`Self::public_input_scalars`].
+#[derive(Clone, Debug)]
+pub struct CredentialProof {
+    pub program: Word,
+    /// The hash of the outputs.
+    pub outputs: Word,
+    pub proof: Vec<u8>,
+}
+
+impl CredentialProof {
+    /// The word the proof publishes: `H(program | outputs | "hub/cred")`.
+    pub fn word(&self) -> Word {
+        super::posted::credential_input_of(&self.program, &self.outputs)
+    }
+
+    /// The word as the prover takes it.
+    pub fn public_input_scalars(&self) -> [F128; 2] {
+        hash_to_scalars::<F128>(&self.word())
+    }
+
+    /// The 32 bytes the VM proof is verified against.
+    pub fn public_input(&self) -> [u8; 32] {
+        public_input_bytes(&self.public_input_scalars())
+    }
+
+    /// Whether this is a zero-knowledge proof of the credential program `app` making its outputs, verified natively.
+    pub fn verify(&self, app: &App) -> bool {
+        self.program == app.id()
+            && app.wrapper == Wrapper::Credential
+            && (super::fake::passes(&self.proof)
+                || aggregation::zk_guest::zk_hints(app.program().bytecode(), &self.public_input(), &self.proof).is_ok())
+    }
 }
 
 impl App {
@@ -208,6 +257,18 @@ impl App {
         overrides: &[(&str, &str)],
     ) -> Result<Self, AggregateError> {
         Self::compile_upstream(Wrapper::Fact, library, source, overrides)
+    }
+
+    /// Compile a credential program from zkDSL that defines `app_fact(out)`, which writes the hash of the message's
+    /// outputs, two cells: under the fact wrapper with the tag "hub/cred". Its proofs are zero-knowledge
+    /// ([`CredentialProof`]) and a message node takes them.
+    pub fn credential(source: &str) -> Result<Self, AggregateError> {
+        Self::compile_plain(Wrapper::Credential, source)
+    }
+
+    /// Whether this is a credential program.
+    pub fn is_credential(&self) -> bool {
+        self.wrapper == Wrapper::Credential
     }
 
     fn compile_plain(wrapper: Wrapper, leaf: &str) -> Result<Self, AggregateError> {
@@ -445,7 +506,7 @@ impl App {
         if !(MIN_LOG_INV_RATE..=MAX_LOG_INV_RATE).contains(&log_inv_rate) {
             return Err(AggregateError::InvalidInput("log_inv_rate out of range"));
         }
-        if self.wrapper == Wrapper::Fact {
+        if matches!(self.wrapper, Wrapper::Fact | Wrapper::Credential) {
             return Err(AggregateError::InvalidInput("a fact program has no leaves"));
         }
         if claim.is_some() && self.wrapper != Wrapper::Claims {
@@ -461,6 +522,9 @@ impl App {
             claim,
             proof: Vec::new(),
         };
+        if super::fake::on() {
+            return Ok((leaf, Stats::default()));
+        }
         let public_input = hash_to_scalars::<F128>(&leaf.published()).map(|x| to_scalar(&x));
         let (proof, stats) = P::prove(&self.program, &witness, public_input, log_inv_rate).map_err(|error| {
             tracing::debug!(%error, "proving failed");
@@ -506,7 +570,7 @@ impl App {
     /// fact of another's.
     #[doc(hidden)]
     pub fn fact_head_as(&self, id: &Word) -> Vec<(String, Vec<Vec<F128>>)> {
-        assert!(self.wrapper == Wrapper::Fact, "only a fact program states a fact");
+        assert!(matches!(self.wrapper, Wrapper::Fact | Wrapper::Credential), "only a fact program states a fact");
         vec![("app_head".to_string(), vec![hash_to_scalars::<F128>(id).to_vec()])]
     }
 
@@ -526,6 +590,9 @@ impl App {
         }
         let _proving = super::node::PROVING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         let made = FactProof { program: self.id, fact, zk: false, proof: Vec::new() };
+        if super::fake::on() {
+            return Ok((made, Stats::default()));
+        }
         let public_input = made.public_input_scalars().map(|x| to_scalar(&x));
         let mut hints = Hints::default();
         hints.push("app_head", hash_to_scalars::<F128>(&self.id).to_vec());
@@ -601,7 +668,7 @@ impl LeafProof {
 
     /// Whether this is a proof of `app`, the way upstream verifies an execution: with a pass over the bytecode.
     pub fn verify(&self, app: &App) -> bool {
-        self.program == app.id() && self.verify_execution(app)
+        self.program == app.id() && (super::fake::passes(&self.proof) || self.verify_execution(app))
     }
 
     /// Whether this is a proof of `app`'s bytecode, whatever id it claims.

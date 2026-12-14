@@ -45,9 +45,7 @@ pub fn fingerprint(bytes: &[u8]) -> Word {
     for block in bytes.chunks(BLOCK) {
         chain = keccak256::hash(&[&chain[..], &keccak256::hash(block)[..]].concat());
     }
-    let mut tag = [0u8; 32];
-    tag[..10].copy_from_slice(b"pcs/upload");
-    keccak256::hash(&[&tag[..], &chain[..], &word_of(bytes.len() as u64)[..]].concat())
+    hub::posted::fingerprint_of(&chain, bytes.len() as u64)
 }
 
 fn word_of(n: u64) -> Word {
@@ -305,9 +303,10 @@ mod tests {
         for block in [&bytes[..BLOCK], &bytes[BLOCK..2 * BLOCK], &bytes[2 * BLOCK..3 * BLOCK], &bytes[3 * BLOCK..]] {
             chain = keccak256::hash(&[&chain[..], &keccak256::hash(block)[..]].concat());
         }
-        let mut tag = [0u8; 32];
-        tag[..10].copy_from_slice(b"pcs/upload");
-        assert_eq!(fingerprint(&bytes), keccak256::hash(&[&tag[..], &chain[..], &word_of(bytes.len() as u64)[..]].concat()));
+        let mut tail = [0u8; 32];
+        tail[..8].copy_from_slice(&(bytes.len() as u64).to_le_bytes());
+        let tag = *b"pcs/upld\0\0\0\0\0\0\0\0";
+        assert_eq!(fingerprint(&bytes), keccak256::hash(&[&tag[..], &chain[..], &tail[..]].concat()));
     }
 
     /// The calls are ABI-encoded: words after the selector.

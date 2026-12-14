@@ -4387,7 +4387,7 @@ def zk_verify_execution(fsiv, pib, claim):
     root0 = head[GEN ** 8]
     root1 = head[GEN ** 9]
     g_words = g_squares[g_sl]
-    oclaim, point, point1, glued, yr = match(log(size_sel), range(0, LIG_N_LOG_SIZES), lambda m_idx: open_stacked(m_idx, rate_sel, f0, target, root0, root1, g_words, cursor, tabs, g_squares))
+    oclaim, point, point1, glued, yr, zk_end = match(log(size_sel), range(0, LIG_N_LOG_SIZES), lambda m_idx: open_stacked(m_idx, rate_sel, f0, target, root0, root1, g_words, cursor, tabs, g_squares, 0))
     zk_slot_images(img, point, GEN ** const(2 ** ZK_SLOT_HI))
     zk_aux_images(img, nk, na)
     zk_keccak_defer(img, kdef)

@@ -159,6 +159,11 @@ pub fn prove_root_bundle(
     program_log_inv_rate: usize,
 ) -> Result<(RootProof, Stats), AggregateError> {
     let _proving = super::node::PROVING.lock().unwrap_or_else(PoisonError::into_inner);
+    if super::fake::on() {
+        let words = children.iter().map(|child| child.claim.word()).collect();
+        let root = RootProof { words, defer: DeferredBytecodeClaim::leaf(), program_log_inv_rate, proof: Vec::new() };
+        return Ok((root, Stats::default()));
+    }
     let (claim, defer, hints) = bundle_witness::<lean_vm_core::StableProver>(children)?;
     let Claim::List(words) = claim else {
         unreachable!("a bundle claims a list");
