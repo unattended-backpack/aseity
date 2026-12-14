@@ -222,3 +222,56 @@ fn every_cell_the_leaf_is_told_is_bound() {
     }
     println!("{tried} cells changed one at a time, each refused by a check; by function: {kinds:?}");
 }
+
+/// What a message is (`sh_what`: the vault's, a reveal, a marker, an entry) is not the prover's to say: told any other,
+/// a deposit's, a reveal's, a marker's and an entry's leaves are each refused by a check.
+#[test]
+fn what_a_message_is_is_bound() {
+    let mut ledger = Ledger::default();
+    let key = word(0x51);
+    let (note, slot) = given(&mut ledger, key, 100, 9);
+    primed(&mut ledger, 1, T0);
+    let (dep, _) = deposit(&ledger, word(2), 70, 10);
+    let spend = pay_out(&ledger, note, slot, key, key, &[0xa2; 20], 30, 11).entry(&spend_program().id());
+    let messages = batch(2, T0 + 30, Verdict::Accepted, &[spend]);
+    let mut open = ledger.clone();
+    messages[0].consume(&mut open, &domain()).unwrap();
+    // A reveal of an opened transaction bringing 9 wei, its commitment in the escrow.
+    let opened = shielded::Transaction {
+        deposit: 9,
+        ..shielded::Transaction::new(
+            PLACE,
+            ledger.anchor().unwrap(),
+            [shielded::Spend::dummy(key, word(60)), shielded::Spend::dummy(key, word(61))],
+            [shieldedapp::output_for(&key, 9, word(62)), shieldedapp::output_for(&key, 0, word(63))],
+            &[0; 20],
+            0,
+            sealed(64),
+        )
+    };
+    let c = opened.published().private_commitment(&[0x0b; 32]);
+    let mut escrowed = ledger.clone();
+    Message::Queued { first: vec![], second: c.to_vec(), origin: origin(), value: aseity::number(9) }
+        .consume(&mut escrowed, &domain())
+        .unwrap();
+    let reveal = Message::Revealed { c, index: 0, published: opened.published() };
+    let all = [(&ledger, &dep), (&escrowed, &reveal), (&ledger, &messages[0]), (&open, &messages[1])];
+    let told: Vec<Streams> = all.iter().map(|(from, message)| leaf_streams_on(from, message, &domain())).collect();
+    let mut tried = 0;
+    for (k, ((from, message), streams)) in all.iter().zip(&told).enumerate() {
+        let (ends, claim, _) = shieldedapp::leaf_witness(from, message, &domain()).unwrap();
+        assert_eq!(refusal(streams, ends, claim), None);
+        for what in (0..4u64).filter(|&w| w != k as u64) {
+            let mut forged = replaced(streams, "sh_what", vec![vec![cell(&coins::cell(what))]]);
+            for (name, held) in told.iter().flatten() {
+                if entries(&forged, name).is_empty() {
+                    forged.push((name.clone(), held.clone()));
+                }
+            }
+            let why = refused_by_a_check(&forged, ends, claim);
+            println!("message {k} told it is {what}: {why}");
+            tried += 1;
+        }
+    }
+    assert_eq!(tried, 12);
+}

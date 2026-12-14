@@ -537,10 +537,10 @@ impl Follow for ShieldedMachine {
                 (Some((c, index)), Some(p)) if ledger.open(&c, index, &p, &mut aseity::Hints::default()).is_ok() => (Some(p), None),
                 _ => return Pushed::Refused(format!("message {} reveals a transaction no leaf consumes", taken.id())),
             }
-        } else if taken.source == Source::Witnessed {
-            // Spends are posted entries now: a witnessed message is no shielded machine's. Posted batches reach the
-            // replica in step 6d of `docs/posted-batches.md`.
-            return Pushed::Refused(format!("message {} is a witnessed message no leaf consumes", taken.id()));
+        } else if taken.source == Source::Witnessed || matches!(taken.entry, aseity::Entry::Fact { .. }) {
+            // Spends are posted entries now: a witnessed message or a fact entry is no shielded machine's, and no leaf
+            // consumes one. Posted batches reach the replica in step 6d of `docs/posted-batches.md`.
+            return Pushed::Refused(format!("message {} is a witnessed message or a fact entry no leaf consumes", taken.id()));
         } else {
             (None, Some(ledger.take(&self.domain, taken.entry, &taken.first, &taken.second)))
         };
@@ -586,7 +586,7 @@ impl Follow for ShieldedMachine {
 
     fn consumes(&self, taken: &Taken) -> bool {
         match taken.source {
-            Source::Witnessed => false,
+            Source::Witnessed | Source::Fact => false,
             // A reveal claims the escrow's entry it names, open under its commitment, and its transaction must apply.
             Source::Reveal => {
                 match (aseity::reveal_of(&taken.second), shielded::Published::from_message(&taken.first)) {

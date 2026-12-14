@@ -218,7 +218,7 @@ fn take_shielded(ledger: &mut shielded::Ledger, domain: &Word, posting: &Posting
         if let Some(published) = shielded::Published::from_message(&posting.first) {
             let _ = ledger.open(&c, index, &published, &mut aseity::Hints::default());
         }
-    } else if posting.is_witnessed() {
+    } else if posting.is_witnessed() || matches!(posting.entry, aseity::Entry::Fact { .. }) {
     } else {
         ledger.take(domain, posting.entry, &posting.first, &posting.second);
     }

@@ -581,6 +581,7 @@ impl Ledger {
         hints: &mut Hints,
     ) -> Taken {
         assert!(!matches!(entry, Entry::Witnessed | Entry::Reveal { .. }), "a reveal is opened");
+        assert!(!matches!(entry, Entry::Fact { .. }), "no leaf consumes a fact entry: a shielded payment is a posted entry");
         let accumulator = self.standard.inbox;
         if let (Entry::Queued { .. }, Some((first, second, stream))) = (entry, escrow) {
             assert_eq!(entry.commitment(first, second), *commitment, "the escrow's streams are the message's");

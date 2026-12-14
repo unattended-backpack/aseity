@@ -304,9 +304,9 @@ compare inbox words once a machine takes batches.
 6. **A rejected batch records no anchor.** Only an accepted batch's close adds a history leaf; a rejected batch, a
    deposit and a reveal add none. A rejected batch still moves the latest end (item 4), so the anchorless window
    advances while the anchor list does not.
-7. **The witnessed vault payment is retired, not kept beside the entry lane.** A shielded machine refuses a
-   witnessed message (the replica and the operator say so), and passes a fact entry like any other message. The
-   payment fact program is gone.
+7. **The witnessed vault payment is retired, not kept beside the entry lane.** A shielded machine consumes neither a
+   witnessed message nor a fact entry: no leaf takes one, and the reference, the replica and the operator refuse
+   both. The payment fact program is gone.
 8. **A reveal still asserts.** As in the old lane, a reveal that does not apply is consumed by no leaf (the
    operator proves reveals itself, D28 amended); only a posted spend has a proven refusal.
 9. **The change keystream is keyed by the change note's commitment,** not its `rho`. A spend its batch refused is
@@ -345,7 +345,24 @@ compare inbox words once a machine takes batches.
   above the note, another key, spent by a posted spend with the stale low leaf refused).
 - Change keystream salted by the commitment (`shieldedwallet/src/seal.rs`), with its test; run alone in a scratch
   crate while the wallet is dark.
+- Restored after review (the port had dropped the old suite's negatives):
+  - `spend.rs`: a spend that lies has no credential (a note under no anchor, another key's note, more made than
+    spent, more paid out, a payout, an expiry or a place told otherwise in the hints, other outputs, a `rho` of the
+    maker's choosing); each of the six refusal reasons claimed of a spend that applies is refused by a check, and a
+    spend refused for its kind, length, slot or payout claimed applied is refused (the payout case given its own
+    paths, so the exit check is what refuses it); honest Length and Slot refusals; a spend from an older batch end
+    inside its window applies, and is refused once that end's expiry has passed; the shielded ledger passes the
+    standard's conformance harness (a consumed batch's history record counts as its inbox, as the cursor and the
+    latest end do).
+  - A payload its outputs do not sign is the hub's to refuse, at append (`Uploads.appendEntry`, tested in
+    `PostedMessages.t.sol`); the machine trusts that binding, as the standard does. A same-length payload with its
+    payout redirected is refused by the standard's own check in the harness.
+  - `vault.rs`: what a message is (`sh_what`) is bound: each of a deposit's, a reveal's, a marker's and an entry's
+    leaves, told any of the other three, is refused by a check (12 runs).
+  - Not tested in proof: the `Full` refusal (the commitment tree has 2^32 slots); the cross-lane spend
+    (`private.rs`) is checked on the reference only, the tag insertion it rests on being cell-bound in `vault.rs`.
 - Dark until 6d: `shieldedwallet` and `prover-wasm` (they build on the old operator routes); the operator's and the
   replica's shielded kinds refuse witnessed messages and payment facts; hubsettle's session carries a passed
-  message where Carol's payment was, and `shielded_replay` waits for the regenerated fixtures;
+  message where Carol's payment was (its interim asserts unrun, as the session binary is not run until 6d), and
+  `shielded_replay` and `replica/tests/session.rs` are ignored until the fixtures are regenerated;
   `replica/tests/facts.rs` is compiled out until 6e deletes it with the facts lane.

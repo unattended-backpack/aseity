@@ -169,3 +169,282 @@ fn two_leaves_chain_across_a_batch_under_the_claim_wrapper() {
         other => panic!("a chain claims one span: {other:?}"),
     }
 }
+
+fn stream(streams: &shieldedapp::Streams, name: &str) -> Vec<Vec<primitives::field::F128>> {
+    streams.iter().find(|(n, _)| n == name).map(|(_, held)| held.clone()).unwrap_or_default()
+}
+
+fn credential_refusal(tx: &Transaction, outputs: &aseity::posted::Outputs, streams: shieldedapp::Streams) -> String {
+    let hash = keccak256::hash(&outputs.bytes());
+    match shieldedapp::prove_credential(&hash, streams, &mut StdRng::seed_from_u64(7)) {
+        Ok(_) => panic!("a lying spend proved: {:?}", tx.published().tags),
+        Err(why) => why.to_string(),
+    }
+}
+
+/// A spend that lies has no credential: a note under no anchor, another key's note, more made than spent, more paid
+/// out than spent, a payout or an expiry or a place told otherwise in the hints, other outputs than the transaction's,
+/// a note of a `rho` the maker chose.
+#[test]
+fn a_spend_that_lies_has_no_credential() {
+    let (alice, bob) = (word(1), word(2));
+    let mut ledger = Ledger::default();
+    let (note, slot) = given(&mut ledger, alice, 100, 10);
+    primed(&mut ledger, 1, T0);
+    let streams = shieldedapp::spend_streams;
+    let refused = |tx: &Transaction| credential_refusal(tx, &tx.outputs(), streams(tx));
+    // A note of value under no anchor: slot 0 holds Alice's.
+    let forged = shielded::Note { owner: shielded::address(&bob), value: 50, rho: word(40), rcm: word(40) };
+    let fake = Transaction {
+        spends: [shielded::Spend::at(forged, bob, slot, &ledger.commitments), shielded::Spend::dummy(bob, word(41))],
+        ..send(&ledger, note, slot, alice, bob, 40)
+    };
+    let why = refused(&fake);
+    assert!(why.contains("sh_spend"), "{why}");
+    // Another key's note.
+    let theft = Transaction {
+        spends: [shielded::Spend::at(note, bob, slot, &ledger.commitments), shielded::Spend::dummy(bob, word(43))],
+        ..send(&ledger, note, slot, alice, bob, 44)
+    };
+    println!("theft: {}", refused(&theft));
+    // More made than spent.
+    let mut greedy = send(&ledger, note, slot, alice, bob, 45);
+    greedy.outputs[1].value = 1;
+    println!("greedy: {}", refused(&greedy));
+    // More paid out than spent.
+    let drained = pay_out(&ledger, note, slot, alice, bob, &[0xa2; 20], 30, 46);
+    let overpaid = Transaction { value: 31, ..drained };
+    println!("overpaid: {}", refused(&overpaid));
+    // A payout redirected in the hints, the outputs the transaction's.
+    let mut told = streams(&drained);
+    let elsewhere = aseity::address(&[0xb0; 20]);
+    let pay = told.iter_mut().find(|(n, _)| n == "sh_pay").unwrap();
+    pay.1[0][..2].copy_from_slice(&[cell(&elsewhere[..16]), cell(&elsewhere[16..])]);
+    println!("redirected: {}", credential_refusal(&drained, &drained.outputs(), told));
+    // An expiry, or a machine, told otherwise in the hints.
+    for (name, at) in [("sh_expiry", 0), ("sh_place", 4)] {
+        let mut told = streams(&drained);
+        told.iter_mut().find(|(n, _)| n == name).unwrap().1[0][at] += primitives::field::F128::new(1, 0);
+        println!("{name} told otherwise: {}", credential_refusal(&drained, &drained.outputs(), told));
+    }
+    // Outputs of another transaction than the one the hints make.
+    let honest = send(&ledger, note, slot, alice, bob, 47);
+    println!("other outputs: {}", credential_refusal(&honest, &greedy.outputs(), streams(&honest)));
+    // Faerie gold: a note made with a rho of the maker's choosing commits to what no proof makes.
+    let mut gold = honest;
+    gold.outputs[0].rho = word(48);
+    println!("faerie gold: {}", refused(&gold));
+}
+
+/// The binding of a payload to its credential is the hub's, at append: a payload its outputs do not sign, the same
+/// length as the honest one with its payout redirected, is no entry the hub delivers.
+#[test]
+fn a_payload_its_outputs_do_not_sign_is_refused_at_append() {
+    let alice = word(1);
+    let mut ledger = Ledger::default();
+    let (note, slot) = given(&mut ledger, alice, 100, 10);
+    primed(&mut ledger, 1, T0);
+    let tx = pay_out(&ledger, note, slot, alice, alice, &[0xa2; 20], 30, 20);
+    let good = tx.entry(&spend_program().id());
+    let context = context();
+    let standard = hub::posted::conformance::Standard::new(context);
+    assert_eq!(standard.refusal(&good, true), None);
+    let mut redirected = good.clone();
+    redirected.payload[shielded::CIPHERTEXTS_AT - 48 + 31] ^= 1;
+    assert_eq!(redirected.payload.len(), good.payload.len());
+    assert_eq!(standard.refusal(&redirected, true), Some("its payload is not the one its credential signs"));
+}
+
+fn context() -> hub::posted::conformance::Context {
+    let epoch = (T0 + 30) >> shielded::RULES.epoch_log;
+    hub::posted::conformance::Context {
+        chain: PLACE.chain,
+        hub: PLACE.hub,
+        machine: PLACE.machine,
+        epoch,
+        bound: (T0 >> shielded::RULES.epoch_log) + shielded::RULES.life,
+    }
+}
+
+/// The shielded ledger on the standard's harness: everything a consumed batch moves is its inbox (the inbox word, the
+/// cursor, the latest end, and the history of batch ends); the rest is the notes, the spent tags, the purse and the
+/// outbox. An entry the hub refuses at append is never delivered: its batch's marker alone is taken.
+#[derive(Clone)]
+struct Harnessed {
+    ledger: Ledger,
+    context: hub::posted::conformance::Context,
+    batches: u8,
+}
+
+impl hub::posted::conformance::Machine for Harnessed {
+    fn inbox(&self) -> shielded::Word {
+        let l = &self.ledger;
+        let s = &l.standard;
+        let batch = aseity::h(&aseity::h(&s.inbox_word(), &s.cursor.entries), &aseity::posted::number(s.end));
+        aseity::h(&batch, &aseity::h(&l.history.root(), &aseity::posted::number(l.records.len() as u64)))
+    }
+
+    fn rest(&self) -> shielded::Word {
+        let l = &self.ledger;
+        let notes = aseity::h(&l.commitments.root(), &aseity::posted::number(l.count));
+        let tags = aseity::h(&l.standard.tags.root(), &aseity::posted::number(l.standard.tags.slots()));
+        aseity::h(&aseity::h(&notes, &tags), &aseity::h(&l.held(), &l.standard.outbox.root()))
+    }
+
+    fn consume(&mut self, entry: &aseity::posted::Entry, accepted: bool) -> hub::posted::conformance::Outcome {
+        use hub::posted::conformance::Outcome;
+        self.batches += 1;
+        let time = (self.context.epoch << shielded::RULES.epoch_log) + 30;
+        let verdict = if accepted { Verdict::Accepted } else { Verdict::Rejected };
+        let e_m = aseity::posted::entries_step(&[0; 32], &entry.hash());
+        let marker = Message::Marker { batch: word(0x80 + self.batches), e_m, time, verdict };
+        marker.consume(&mut self.ledger, &domain()).unwrap();
+        if !accepted {
+            return Outcome::Refused("its batch was rejected".into());
+        }
+        let standard = hub::posted::conformance::Standard::new(self.context);
+        if let Some(why) = standard.refusal(entry, true).filter(|why| why.contains("payload") || why.contains("another")) {
+            return Outcome::Refused(format!("the hub refuses it at append: {why}"));
+        }
+        let consumed = self.ledger.take_entry(entry, &mut aseity::Hints::default());
+        match (consumed.applied, consumed.standard.refusal, consumed.unapplied) {
+            (Some(_), ..) => Outcome::Applied,
+            (None, Some(why), _) => Outcome::Refused(format!("{why:?}")),
+            (None, None, why) => Outcome::Refused(format!("the kind refuses it: {why:?}")),
+        }
+    }
+}
+
+#[test]
+fn the_shielded_ledger_passes_the_standards_harness() {
+    let alice = word(1);
+    let mut ledger = Ledger::default();
+    let (note, slot) = given(&mut ledger, alice, 100, 10);
+    primed(&mut ledger, 1, T0);
+    let good = pay_out(&ledger, note, slot, alice, alice, &[0xa2; 20], 30, 20).entry(&spend_program().id());
+    let machine = Harnessed { ledger, context: context(), batches: 0 };
+    hub::posted::conformance::check(&machine, &context(), &good).unwrap();
+}
+
+/// A spend from an older batch end, still inside its window, applies; the same spend once that end's expiry has
+/// passed is refused by the standard.
+#[test]
+fn a_spend_from_an_older_anchor_applies_inside_its_window() {
+    hub::unified_guest();
+    let alice = word(1);
+    let mut ledger = Ledger::default();
+    let (note, slot) = given(&mut ledger, alice, 100, 10);
+    primed(&mut ledger, 1, T0);
+    let first = ledger.anchor().unwrap();
+    primed(&mut ledger, 2, T0 + 1_100);
+    assert_eq!(ledger.records.len(), 2);
+    let tx = Transaction::new(
+        PLACE,
+        first,
+        [shielded::Spend::at(note, alice, slot, &ledger.commitments), shielded::Spend::dummy(alice, word(50))],
+        [shieldedapp::output_for(&alice, 100, word(51)), shieldedapp::output_for(&alice, 0, word(52))],
+        &[0; 20],
+        0,
+        sealed(53),
+    );
+    let entry = tx.entry(&spend_program().id());
+    let mut late = ledger.clone();
+    for message in batch(3, T0 + 2_200, Verdict::Accepted, std::slice::from_ref(&entry)) {
+        settle(&mut ledger, &message);
+    }
+    assert_eq!(ledger.count, 4, "the spend from the older end applies");
+    let expired = (first.2 + 1) << shielded::RULES.epoch_log;
+    for message in batch(3, expired, Verdict::Accepted, &[entry]) {
+        message.consume(&mut late, &domain()).unwrap();
+    }
+    assert_eq!(late.count, 2, "past its expiry it is refused");
+}
+
+/// Every reason a spend may be refused for, claimed of one that applies, is refused by a check; and a spend refused
+/// for its kind, its length, its slot or its payout, claimed applied, is refused by a check.
+#[test]
+fn no_reason_refuses_a_spend_that_applies_and_none_applies_one_refused() {
+    let alice = word(1);
+    let mut ledger = Ledger::default();
+    let (a, a_slot) = given(&mut ledger, alice, 100, 10);
+    primed(&mut ledger, 1, T0);
+    let pid = spend_program().id();
+    let good = pay_out(&ledger, a, a_slot, alice, alice, &[0xa2; 20], 30, 20).entry(&pid);
+    let resign = |mut e: aseity::posted::Entry| {
+        let mut o = aseity::posted::Outputs::read(&e.outputs).unwrap();
+        o.msg_hash = keccak256::hash(&e.payload);
+        e.outputs = o.bytes();
+        e
+    };
+    let wrong_kind = aseity::posted::Entry { kind: 2, ..nothing(&ledger, alice, 30).entry(&pid) };
+    let long = resign({
+        let mut e = nothing(&ledger, alice, 32).entry(&pid);
+        e.payload.push(0);
+        e
+    });
+    let far = resign({
+        let mut e = nothing(&ledger, alice, 34).entry(&pid);
+        e.payload[32] = 1;
+        e
+    });
+    let greedy = Transaction { to: aseity::address(&[0xb0; 20]), value: 1_000, ..nothing(&ledger, alice, 36) }.entry(&pid);
+    let entries = [good.clone(), wrong_kind, long, far, greedy];
+    let messages = batch(2, T0 + 30, Verdict::Accepted, &entries);
+    let mut at = ledger.clone();
+    messages[0].consume(&mut at, &domain()).unwrap();
+    let mut seen = Vec::new();
+    let mut applied_streams = shieldedapp::Streams::new();
+    for (k, message) in messages[1..].iter().enumerate() {
+        let Message::Entry(entry) = message else { unreachable!() };
+        let honest = leaf_streams_on(&at, message, &domain());
+        let mut after = at.clone();
+        let consumed = after.take_entry(entry, &mut aseity::Hints::default());
+        // The honest leaf proves.
+        let mut checked = at.clone();
+        settle(&mut checked, message);
+        assert_eq!(checked.config(), after.config());
+        seen.push(consumed.unapplied);
+        if k == 0 {
+            applied_streams = honest.clone();
+            // Applies: every reason claimed is refused.
+            let mut refused = at.clone();
+            let mut told = aseity::Hints::default();
+            refused.standard.take_entry(entry, &shielded::RULES, false, &mut told);
+            let published = shielded::Published::from_message(&entry.payload).unwrap();
+            let held = at.history.leaf(published.slot);
+            for reason in 0..6 {
+                let forged = replaced(&honest, "sh_outcome", vec![vec![cell(&coins::cell(0))]]);
+                let forged = replaced(&forged, "sh_reason", vec![vec![gpow(reason)]]);
+                let forged = replaced(&forged, "sh_hist_other", vec![vec![cell(&held[..16]), cell(&held[16..])]]);
+                let forged = replaced(&forged, "sh_differ", vec![vec![cell(&coins::cell(0)), cell(&coins::cell(1))]]);
+                let why = refused_by_a_check(&forged, ends(&at, &refused), None);
+                println!("reason {reason} claimed of a spend that applies: {why}");
+            }
+        } else {
+            // Refused: claimed applied, it is refused. It is told what the applied spend was told, so that it has
+            // something to read down that branch.
+            let mut forged = replaced(&honest, "sh_outcome", vec![vec![cell(&coins::cell(1))]]);
+            for (name, held) in &applied_streams {
+                if !forged.iter().any(|(n, _)| n == name) {
+                    forged.push((name.clone(), held.clone()));
+                }
+            }
+            if consumed.unapplied == Some(Unapplied::Exit) {
+                // Its own paths, from a purse rich enough that it would apply; the ledger it is told is the real one.
+                let mut rich = at.clone();
+                rich.standard.held = aseity::number(10_000);
+                forged = replaced(&leaf_streams_on(&rich, message, &domain()), "as_ledger", stream(&honest, "as_ledger"));
+            }
+            let why = refused_by_a_check(&forged, ends(&at, &after), None);
+            println!("{:?} claimed applied: {why}", consumed.unapplied);
+            if consumed.unapplied == Some(Unapplied::Exit) {
+                assert!(why.contains("in sh_spend_apply") || why.contains("in as_exit"), "{why}");
+            }
+        }
+        at = after;
+    }
+    assert_eq!(
+        seen,
+        [None, Some(Unapplied::Kind), Some(Unapplied::Length), Some(Unapplied::Slot), Some(Unapplied::Exit)]
+    );
+}
