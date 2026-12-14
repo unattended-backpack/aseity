@@ -190,12 +190,14 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   check(spendable(wallet("bob", C, "balance", "bob").out) === 30, "Bob holds 30, read from C, which never saw his payment's proof");
   check(spendable(wallet("carol", B, "balance", "carol").out) === 0, "Carol holds nothing: the twin's spend, second in L1's order, was refused");
 
-  // A junk batch: a real entry over an aggregate that proves nothing (a real aggregate's shape, then noise). Every
-  // operator's watcher refuses the aggregate, so no landing can cross its marker; the L1 judge, driven by real
-  // transactions from this account, rejects it; every run takes it again, rejected, its entry never read; and C's
-  // next settlement crosses its marker.
+  // A junk batch: a real spend of Alice's (5 to Bob, handed to A) over an aggregate that proves nothing (a real
+  // aggregate's shape, then noise). Every operator's watcher refuses the aggregate, so no landing can cross its
+  // marker; the L1 judge, driven by real transactions from this account, rejects it; every run takes it again,
+  // rejected, its entry never read. A then posts its pool: the spend the rejected batch refused is reposted verbatim
+  // and applies, and C's next settlement crosses both markers.
   const cast = (...args) => require("node:child_process").execFileSync("cast", args, { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], maxBuffer: 1 << 28 }).trim();
-  const body = JSON.parse(wallet("alice", A, "primer-entry", "alice").out.trim().split("\n").pop());
+  check(wallet("alice", A, "send", "alice", bobAddress, "5").ok, "Alice pays Bob 5 more, handed to A");
+  const body = JSON.parse(fs.readFileSync(path.join(dirs.alice, "alice.json"), "utf8")).pending.find((p) => /payment of 5 /.test(p.what)).body;
   const real = fs.readFileSync(path.join(__dirname, "../artifacts/posted/aggregates/aggregate-1.proof"));
   const junk = Buffer.concat([real.subarray(0, 128), require("node:crypto").randomBytes(real.length - 128)]);
   const uploadsAt = "0x" + (await rpc("eth_call", [{ to: cfg.hub, data: cast("calldata", "uploads()") }, "latest"])).slice(-40);
@@ -222,6 +224,9 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   for (const [name, base] of [["A", A], ["B", B], ["C", C]]) {
     check(await until(async () => (await state(base)).hub.machines[m].posted === 5, 60), `${name} has the junk batch's marker in the queue`);
   }
+  for (const [name, base] of [["A", A], ["B", B], ["C", C]]) {
+    check(await until(async () => (await state(base)).batches.some((b) => b.id.replace(/^0x/, "") === junkBatch.replace(/^0x/, "") && b.verdict === null), 60), `${name} has not found the junk aggregate valid`);
+  }
   const t1 = Date.now();
   const judged = await require("./judge_driver.cjs").judgeBatch({ rpc, sendTx, hub: cfg.hub, batch: junkBatch, from: account, log: console.log });
   check(judged.verdict === 2, `the L1 judge, driven by this account's transactions, rejects it (${judged.gas} gas, ${((Date.now() - t1) / 1000).toFixed(0)} s): amplification ${(judged.gas / junkGas).toFixed(1)} times its posting`);
@@ -229,10 +234,14 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   for (const [name, base] of [["A", A], ["B", B], ["C", C]]) {
     check(await until(async () => (await verdictOf(base)) === 2, 60), `${name} takes the junk batch again, rejected`);
   }
+  const reposted = await post("A's batch, reposting the refused spend", A);
+  check(reposted.entries === 1, "A's pool still holds the spend the rejected batch carried, and posts it again verbatim");
+  await sendAll("A's batch, reposted", reposted.transactions);
+  check(await until(async () => spendable(wallet("bob", C, "balance", "bob").out) === 35, 120), "the reposted spend applies: Bob holds 35, read from C");
   const afterJunk = await ask("C's settlement across the rejected batch", C);
   const crossed = await sendAll("C's settlement across the rejected batch", afterJunk.root.transactions);
   afterJunk.ws.close();
-  check(!crossed.receipts.some((r) => r.logs.some((l) => l.topics[0] === skipped)), "C's settlement crosses the rejected batch's marker, its entry never read");
+  check(!crossed.receipts.some((r) => r.logs.some((l) => l.topics[0] === skipped)), "C's settlement crosses the rejected batch's marker, its entry never read, and the reposted one");
   const finalHeld = await held(m);
   for (const [name, base] of [["A", A], ["B", B], ["C", C]]) {
     check(await until(async () => (await settledAt(base)) === finalHeld, 60), `${name}'s run ends where the hub stands`);

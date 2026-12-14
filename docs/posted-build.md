@@ -781,4 +781,7 @@ REJECTED by session 2's comparison. A batch must never sit at reason 6 for good.
   (`scripts/judge_driver.cjs`) plans each advance by asking the deployed stage what a unit reads (`trial`, by
   `eth_call`) and runs session 1; the judge records REJECTED for 1.26M gas (this junk fails early: the costliest
   junk is the 131M to 160M of step 7); every operator takes the batch again, rejected, and C's next settlement
-  crosses its marker. 26 checks.
+  crosses its marker.
+- **A spend refused because its batch was rejected is reposted verbatim:** the junk batch carries a real pending
+  spend of Alice's; after the rejection, A's pool still holds it (an operator prunes only entries an accepted batch
+  carried) and posts it again; it applies, and C's settlement crosses both markers. 30 checks.
