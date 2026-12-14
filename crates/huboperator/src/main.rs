@@ -197,8 +197,8 @@ struct Record {
 }
 
 impl Record {
-    /// Each machine's first move: where the root finds it. A run cut at a checkpoint moves its machine twice, the
-    /// second from where the first ends.
+    /// Each machine's first move: where the root finds it. The operator's roots move each machine once; a root of
+    /// several moves of one machine, each from where the last ends, is read the same way.
     fn firsts(&self) -> Vec<&Move> {
         let mut out: Vec<&Move> = Vec::new();
         for m in &self.moves {

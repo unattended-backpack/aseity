@@ -292,8 +292,8 @@ pub fn settlement_seen(shared: &Shared) {
     };
     let record = &prepared.record;
     let facts_done = record.facts.is_empty() || (stated && record.facts == stated_facts);
-    // A machine cut at a checkpoint is landed once it stands where its last move leaves it: a rival that landed the
-    // prefix leaves the rest to apply, and the root is still to be sent.
+    // A machine is landed once it stands where its last move leaves it. Were a root to move a machine more than once,
+    // a rival that landed the prefix would leave the rest to apply, and the root would still be sent.
     let landed = (record.moves.is_empty() || record.lasts().iter().any(|m| at(m, true))) && facts_done;
     let applies = record.moves.iter().any(|m| at(m, false)) || (!record.facts.is_empty() && !stated);
     if !landed && applies {

@@ -582,15 +582,22 @@ impl Wallet {
         Post { calldata: post_calldata(Some(&named), None), value: amount, names: named }
     }
 
-    /// The notes to spend for `amount`: up to two, the largest first, and what they hold. Refuses, saying why, if they
-    /// fall short.
+    /// The notes to spend for `amount`: up to two, the largest first, and what they hold. Without optimistic
+    /// anchoring, only notes a decided batch end holds ([`Self::anchor_at`]). Refuses, saying why, if they fall short.
     pub fn gather(&self, machine: &Machine, amount: u128) -> Result<(Vec<Found>, u128), String> {
         let found = self.scan(machine);
-        let mut spendable: Vec<Found> = found
+        // The slots the newest batch end this wallet may anchor to holds.
+        let anchorable = machine.snapshots.iter().filter(|s| self.optimistic || s.2).map(|s| s.0).max().unwrap_or(0);
+        // The slots any batch end holds, decided or not.
+        let ended = machine.snapshots.iter().map(|s| s.0).max().unwrap_or(0);
+        let all: Vec<Found> = found
             .iter()
             .copied()
             .filter(|f| f.note.value > 0 && matches!(self.standing(machine, &f.note), Standing::Spendable))
             .collect();
+        let later = all.iter().filter(|f| u64::from(f.slot) >= ended).count();
+        let waiting = all.iter().filter(|f| u64::from(f.slot) >= anchorable && u64::from(f.slot) < ended).count();
+        let mut spendable: Vec<Found> = all.into_iter().filter(|f| u64::from(f.slot) < anchorable).collect();
         spendable.sort_by_key(|f| std::cmp::Reverse(f.note.value));
         spendable.truncate(2);
         let held: u128 = spendable.iter().map(|f| f.note.value).sum();
@@ -602,6 +609,16 @@ impl Wallet {
             }
             if !self.pending.is_empty() {
                 why += "; the notes its transactions make appear once they enter the run";
+            }
+            if later > 0 {
+                why += &format!(
+                    "; {later} notes were made since the last batch end: no batch has ended on the machine since these notes were made, and a spend anchors to a batch end"
+                );
+            }
+            if waiting > 0 {
+                why += &format!(
+                    "; {waiting} notes wait for a landing to decide the batch that ends after them (or opt in to optimistic anchoring)"
+                );
             }
             return Err(why);
         }

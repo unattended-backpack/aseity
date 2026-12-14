@@ -1190,8 +1190,8 @@ contract Hub {
 
   /**
     A machine's inbox word: `H(acc | vacc)`, of its queue's accumulator and its
-    running verdict chain. While the chain is empty, the accumulator alone,
-    until the machines move to the standard.
+    running verdict chain. While the chain is empty (the machine's queue has
+    crossed no batch), the accumulator alone.
 
     @param _acc The accumulator.
     @param _vacc The verdict chain.

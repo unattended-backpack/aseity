@@ -26,8 +26,8 @@ const path = require("path");
 const fs = require("fs");
 const W = require(path.join(__dirname, "../target/wasm-node/replica.js"));
 const [phase, statePath, ...bases] = process.argv.slice(2);
-// A machine's move in a root: a run cut at a checkpoint is two steps, the second from where the first ends.
-// Each machine's first and last step of a root (one each unless its run was cut at a checkpoint).
+// Each machine's first and last step of a root: one and the same, since a root moves each machine once; read
+// apart so that a root of several steps of one machine, each from where the last ends, reads the same.
 const firstSteps = (root) => root.steps.filter((s, k) => !root.steps.slice(0, k).some((t) => t.machine === s.machine));
 const lastSteps = (root) => root.steps.filter((s, k) => !root.steps.slice(k + 1).some((t) => t.machine === s.machine));
 const spanOf = (root, machine) => {

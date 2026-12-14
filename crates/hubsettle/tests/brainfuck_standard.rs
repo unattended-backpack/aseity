@@ -75,14 +75,17 @@ fn a_paid_load_weighs_no_more_than_its_weight() {
 
 /// Every cell the standard tells a Brainfuck leaf (`as_ledger`, `as_from`, `as_path`), changed one at a time, is
 /// refused by a guest check: the prover has no say in the ledger the leaf starts from, whom a message is from, what
-/// it brings, or where its refund goes in the outbox. Tried on a consume that pays wei back.
+/// it brings, or where its refund goes in the outbox. Tried on a consume that pays wei back, and on one of no wei,
+/// whose witness holds no outbox path: a prover that raises its value is lent the path the first case used (the same
+/// outbox), and every stream is padded, so that what stops it is a check, never the witness running dry.
 #[test]
 fn every_cell_the_standard_tells_is_bound() {
     use verifier::E;
     let alice = address(&[0xa1; 20]);
     let mut kinds = std::collections::BTreeMap::<String, usize>::new();
     let mut tried = 0;
-    for message in [Message::queued(b"+.", b"x", alice, number(77)).unwrap()] {
+    let mut lent: Option<(String, Vec<Vec<E>>)> = None;
+    for message in [Message::queued(b"+.", b"x", alice, number(77)).unwrap(), Message::queued(b"+.", b"x", alice, number(0)).unwrap()] {
         let mut machine = Machine::on_standard();
         // A refund already in the outbox, so the path climbs past a leaf that is not empty.
         machine.post(Message::queued(b"", b"", alice, number(5)).unwrap());
@@ -96,6 +99,20 @@ fn every_cell_the_standard_tells_is_bound() {
             brainfuck().leaf_refusal::<StableProver>(&DOMAIN, ends, streams.clone())
         };
         assert_eq!(refusal(&leaf.streams), None, "the honest leaf proves");
+        // The outbox path the paying case used, lent to the case of no wei.
+        let path = leaf.streams.iter().find(|(name, held)| name == "as_path" && !held.is_empty()).cloned();
+        let forged = |mut streams: machine::witness::Streams| {
+            if !streams.iter().any(|(name, held)| name == "as_path" && !held.is_empty()) {
+                streams.retain(|(name, _)| name != "as_path");
+                streams.extend(lent.clone());
+            }
+            for (_, entries) in &mut streams {
+                if let Some(last) = entries.last().cloned() {
+                    entries.extend(std::iter::repeat_n(last, 400));
+                }
+            }
+            streams
+        };
         for (stream, (name, held)) in leaf.streams.iter().enumerate() {
             if !name.starts_with("as_") {
                 continue;
@@ -115,7 +132,7 @@ fn every_cell_the_standard_tells_is_bound() {
                             continue;
                         }
                         let what = format!("{name} entry {entry} cell {cell}");
-                        let said = refusal(&streams).unwrap_or_else(|| panic!("{what}: it proved"));
+                        let said = refusal(&forged(streams)).unwrap_or_else(|| panic!("{what}: it proved"));
                         assert!(!said.contains("witness stream"), "{what}: stopped for want of a witness: {said}");
                         let kind = if said.contains("write-once conflict") {
                             "equal"
@@ -132,6 +149,9 @@ fn every_cell_the_standard_tells_is_bound() {
                     }
                 }
             }
+        }
+        if lent.is_none() {
+            lent = path;
         }
     }
     println!("{tried} changes refused: {kinds:?}");

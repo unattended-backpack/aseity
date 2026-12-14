@@ -108,7 +108,7 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
     if (root.type !== "root") throw new Error(`settle (${label}): ${root.message}`);
     let gas = 0;
     for (const tx of root.transactions) gas += await sendTx(tx);
-    // A run cut at a checkpoint is two steps of one machine: the machine holds what the last of them proved.
+    // Each machine holds what the root's last step of it proved (a root moves each machine once).
     const lasts = root.steps.filter((s, k) => !root.steps.slice(k + 1).some((t) => t.machine === s.machine));
     for (const s of lasts) check((await held(s.machine)) === s.after, `${label}: machine ${s.machine} holds what the root proved`);
     await next("the operator to see it", (f) => f.type === "status" && f.request?.stage === "done", 60);

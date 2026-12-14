@@ -706,7 +706,9 @@ transcript (`prove_root`). Same `pcs::commit` and `pcs::open`, no vendor change.
       Brainfuck program handed to an operator whole (`submit`) becomes an entry under the operator's credential.
     - *The hub.* `stage`, `stageUnder`, `staged`, `stagedAt`, the deadline, `LateFact`, `EmptyQueue`, `BadEntry`,
       the `Staged` event and the `batched` flag are deleted; every step is a queue walk; skip reasons 3 to 5 are
-      retired. The join loses the claim lift (node kind 3), its programs and `prove_claim_leaf`.
+      retired. The plan's list says "skip reasons 2 to 5"; reason 2 keeps its number for the refusal a walk still
+      needs: a step whose run is not the queue's own (a position out of range, or another inbox word). Old reason 2
+      also covered a step naming no staged run, which is gone with staging. The join loses the claim lift (node kind 3), its programs and `prove_claim_leaf`.
     - *The operator.* No pool of whole messages, no seal (`SEAL_MS`, `--seal-ms`), no `/api/submit`; gossip
       carries announcements and proofs, never messages; one span per machine per settlement.
     - *The session.* `fourth`, `fourth3` and `midrun` (staged runs, the deadline) are gone; the session is first,
@@ -944,9 +946,16 @@ REJECTED by session 2's comparison. A batch must never sit at reason 6 for good.
 
 ### Closing the plan (2026-12-14)
 
-Items 46 to 48, checked one suite at a time after the cut: the Rust workspace 169 (11 ignored: fixture writers
-that prove for minutes); forge 120; the page's tests 39 of 40 (the one that reads Tim's local landing of December 8
-fails as before); `test-operator` 40; `test-facts` 28; `test-shielded-operator` 64; `test-posted` 58, with decision
-17's default refusal; `test-gossip` 55. The counts fell where the cut took checks with it: the pool, the seal, the
-staged reveal, the Brainfuck and Coins private lanes. The prover and page modules were rebuilt for the cut; the
-session, the aggregates, the corpus and the program openings were proven again. The page is built, not published.
+Items 46 to 48, checked one suite at a time after the cut and decision 17: the Rust workspace 167 in one run (11
+ignored: fixture writers that prove for minutes); forge 120; the page's tests 39 of 40 (the one that reads Tim's
+local landing of December 8 fails as before); `scripts/wasm_check.cjs` 16 against the new session; `test-operator`
+40; `test-facts` 28; `test-shielded-operator` 64; `test-posted` 60, with decision 17's default both refusing a note
+no landing has decided and paying from one a landing has, past a newer undecided batch end; `test-gossip` 55. The
+counts fell where the cut took checks with it: the pool, the seal, the staged reveal, the Brainfuck and Coins
+private lanes. The prover and page modules were rebuilt; the session, the aggregates, the corpus and the program
+openings were proven again. The page is built, not published.
+
+A review before closing found two gaps, both fixed. `every_cell_the_standard_tells_is_bound` had dropped its case
+of no wei; it is back, the outbox path lent from the paying case and every stream padded, and a raised value is
+refused by `as_take` (no exit is minted). And a wallet that had not opted in took its two largest notes even when
+one was only in an undecided batch; it now spends only notes a decided batch end holds, and says which notes wait.

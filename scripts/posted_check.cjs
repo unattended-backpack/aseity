@@ -242,7 +242,7 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   // batch's among them, and anchors to the junk batch's end. It is kept, handed to no one.
   check(await until(async () => spendable(wallet("bob", A, "balance", "bob").out) === 35, 60), "before any verdict A's run takes the junk batch as accepted: Bob holds 35, read from A");
   const cautious = walletWith(false, "bob", A, "send-entry", "bob", carolAddress, "33");
-  check(!cautious.ok && /decided yet/.test(cautious.out), "by default Bob's wallet will not anchor there: no batch end that holds both his notes is decided yet");
+  check(!cautious.ok && /wait for a landing/.test(cautious.out), "by default Bob's wallet will not spend the junk batch's note: no landing has decided its batch");
   const optimistic = wallet("bob", A, "send-entry", "bob", carolAddress, "33");
   check(optimistic.ok, "opted in, Bob pays Carol 33 from both his notes, anchored to the junk batch's end before its verdict: kept, handed to no one");
   const t1 = Date.now();
@@ -296,6 +296,15 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
       `${name} reads the stranger's batch and finds its aggregate valid, rebuilt from the chain`);
   }
   check(await until(async () => spendable(wallet("carol", C, "balance", "carol").out) === 35, 180), "the stranger's batch is found valid, its payment in C's run: Carol holds 35");
+  // Decision 17's default: C's landing decided every batch before the stranger's, whose end is the newest and has no
+  // verdict yet. Carol's wallet, not opted in, pays Bob 30 from her note of 33 alone, anchored to the decided end; the
+  // stranger's note of 2 waits. The payment applies.
+  const bobBefore = notes(wallet("bob", C, "balance", "bob").out);
+  const carolDefault = walletWith(false, "carol", C, "send", "carol", bobAddress, "30");
+  check(carolDefault.ok, "by default Carol pays Bob 30 from her note the landing decided, anchored to its batch end, not the stranger's newer one");
+  const defaultBatch = await post("C's batch of Carol's payment", C);
+  await sendAll("C's batch of Carol's payment", defaultBatch.transactions);
+  check(await until(async () => notes(wallet("bob", C, "balance", "bob").out) === bobBefore + 30, 180), "Carol's payment, anchored to the decided end, applies: Bob holds 30 more");
   const escaped = await ask("C's settlement of the stranger's batch", C);
   const escapedLanded = await sendAll("C's settlement of the stranger's batch", escaped.root.transactions);
   escaped.ws.close();
