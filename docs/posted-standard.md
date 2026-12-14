@@ -149,14 +149,20 @@ a settlement stating the batch fact of a REJECTED batch reverts.
 
 ### Verdict chain
 
-Over the batches a step's range crosses, in order, `verdict` 1 for accepted and 2 for rejected:
+A machine's running chain over the batches whose markers it has consumed, in order, from zero at its creation,
+`verdict` 1 for accepted and 2 for rejected:
 
     vacc_0 = 0,  vacc_(k+1) = H(vacc_k | batchId_k | verdict_k)
     inbox = H(acc | vacc)
 
+`acc` is the queue's accumulator. The ledger carries both, and the configuration commits to the inbox word; the
+hub keeps both per machine (`Machine.inbox`, `vaccs`) and continues them over a step's range. The chain runs on
+across steps, never restarting at one: a step is a chain of leaves, each leaf's inbox word comes from its own
+ledger, and no leaf knows where the hub's step began. Until the machines move to the standard (step 6 of the
+build), an empty chain leaves the accumulator alone as the inbox word (`Hub.inboxWord`).
+
 A step's range crosses at most `MAX_STEP_BATCHES = 32` batches. A step whose range holds a batch with no verdict
-yet is skipped (reason 6), as is one past the cap (reason 7); neither reverts. Until the machines move to the
-standard (step 6 of the build), a range that crosses no batch keeps the bare accumulator as its inbox word.
+yet is skipped (reason 6), as is one past the cap (reason 7); neither reverts.
 
 ## Totality
 

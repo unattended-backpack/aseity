@@ -160,3 +160,10 @@ the message word, the marker, the batch fact and a verdict step equal to Rust's 
   (capacity left out: its fixtures are stale until step 9).
 - In Rust, a batch node stands in a settlement as `Tree::Fact`, its fact `(posted::BATCH_FACT, batch id)`.
 - `FAKE_PROOFS=1 make test-posted`: every check passes on the new hub.
+- `make test-posted` with real proofs: every check passes on the new hub and join.
+- **Deviation from the plan, for Tim's review:** the plan chains `vacc` over the batches of a step's range. That
+  cannot compose: a step is a chain of leaves, each leaf's inbox word comes from its own ledger, and no leaf knows
+  where the hub's step began. So `vacc` runs from the machine's creation, the ledger carries it, the configuration
+  commits to `H(acc | vacc)`, and the hub keeps `vaccs[machine]` beside the accumulator and continues both. The
+  inbox word and the step statement are unchanged. `test_the_verdict_chain_runs_on_across_steps`: a chain
+  restarted at the step does not match; the running one settles.

@@ -743,6 +743,15 @@ contract Hub {
     bytes32 _batch => uint8 _verdict
   ) public verdicts;
 
+  /**
+    Each machine's verdict chain as far as it has been settled: the running
+    `vacc` over every batch whose marker it has consumed, in order, from zero
+    at its creation (`docs/posted-standard.md`, "Verdict chain").
+  */
+  mapping (
+    uint256 _machine => bytes32 _vacc
+  ) public vaccs;
+
   /// The batch whose marker stands at each queue position, or zero.
   mapping (
     uint256 _machine => mapping (
@@ -1491,7 +1500,7 @@ contract Hub {
     Step calldata _step,
     bytes32[] calldata _needs
   ) external view returns (uint256 _reason) {
-    (_reason, ) = _hindrance(_step, _needs);
+    (_reason, , ) = _hindrance(_step, _needs);
   }
 
   /**
@@ -1503,18 +1512,24 @@ contract Hub {
     @return _reason 0, or the `reason` of `Skipped`.
     @return _inbox The queue's accumulator once the step applies: what the
       machine's next run starts from.
+    @return _vacc The machine's verdict chain once the step applies.
   */
   function _hindrance (
     Step memory _step,
     bytes32[] memory _needs
-  ) private view returns (uint256 _reason, bytes32 _inbox) {
+  ) private view returns (uint256 _reason, bytes32 _inbox, bytes32 _vacc) {
     Machine storage m = machines[_step.machine];
     _inbox = _step.consumed;
+    _vacc = vaccs[_step.machine];
     if (m.configuration != _step.before) {
-      return (1, _inbox);
+      return (1, _inbox, _vacc);
     }
     bool _empty =
-      _step.consumed == m.inbox && _step.queue == m.taken && !_step.batched;
+      _step.consumed == inboxWord(m.inbox, _vacc) && _step.queue == m.taken &&
+      !_step.batched;
+    if (_empty) {
+      _inbox = m.inbox;
+    }
     if (!_empty) {
       bytes32 _key = runKey(
         _step.machine, m.inbox, m.taken, _step.consumed, _step.queue,
@@ -1526,22 +1541,22 @@ contract Hub {
           bytes32 _chain = 0;
           for (uint256 i = 0; i < _needs.length; ++i) {
             if (!_stated(_needs[i])) {
-              return (5, _inbox);
+              return (5, _inbox, _vacc);
             }
             _chain = Codec.hash(_chain, _needs[i]);
           }
           if (_chain != _want) {
-            return (5, _inbox);
+            return (5, _inbox, _vacc);
           }
         }
       } else if (_step.batched) {
-        return (2, _inbox);
+        return (2, _inbox, _vacc);
       } else {
         uint256 _walk;
-        (_walk, _inbox) =
+        (_walk, _inbox, _vacc) =
           _queueRun(_step.machine, m, _step.consumed, _step.queue);
         if (_walk != 0) {
-          return (_walk, _inbox);
+          return (_walk, _inbox, _vacc);
         }
       }
     }
@@ -1550,22 +1565,21 @@ contract Hub {
       uint256(queue[_step.machine][_step.queue].time) + DEADLINE <
         block.timestamp
     ) {
-      return (3, _inbox);
+      return (3, _inbox, _vacc);
     }
     if (_step.batched && _step.queue < routed[_step.machine]) {
-      return (4, _inbox);
+      return (4, _inbox, _vacc);
     }
-    return (0, _inbox);
+    return (0, _inbox, _vacc);
   }
 
   /**
     Whether the queue's own run takes `machine` from where it stands to the
     inbox word `consumed` at queue position `position`: the queued messages
     between, chained in their order into the accumulator `acc`, and the
-    verdicts of the batches whose markers stand among them chained into `vacc`
-    (`docs/posted-standard.md`, "Verdict chain"). The inbox word is
-    `H(acc | vacc)`, or `acc` alone while the range crosses no batch (until the
-    machines move to the standard). Such a run needs no staging, but a posted
+    verdicts of the batches whose markers stand among them chained on into the
+    machine's running `vacc` (`docs/posted-standard.md`, "Verdict chain"). The
+    inbox word is `inboxWord(acc, vacc)`. Such a run needs no staging, but a posted
     entry in it needs its fact stated (`pending`).
 
     @param _machine The machine's index.
@@ -1577,18 +1591,19 @@ contract Hub {
       entry's fact is not stated, 6 if a batch it crosses has no verdict yet, 7
       if it crosses more than `MAX_STEP_BATCHES` batches.
     @return _acc The accumulator at `position`.
+    @return _vacc The verdict chain at `position`.
   */
   function _queueRun (
     uint256 _machine,
     Machine storage m,
     bytes32 _consumed,
     uint256 _position
-  ) private view returns (uint256 _reason, bytes32 _acc) {
+  ) private view returns (uint256 _reason, bytes32 _acc, bytes32 _vacc) {
+    _vacc = vaccs[_machine];
     if (_position < m.taken || _position > m.messages) {
-      return (2, _consumed);
+      return (2, _consumed, _vacc);
     }
     _acc = m.inbox;
-    bytes32 _vacc;
     uint256 _crossed;
     bool _unstated;
     for (uint256 q = m.taken; q < _position; ++q) {
@@ -1597,10 +1612,10 @@ contract Hub {
       if (_batch != 0) {
         uint8 _verdict = verdicts[_batch];
         if (_verdict == 0) {
-          return (6, _acc);
+          return (6, _acc, _vacc);
         }
         if (++_crossed > MAX_STEP_BATCHES) {
-          return (7, _acc);
+          return (7, _acc, _vacc);
         }
         _vacc = keccak256(abi.encodePacked(_vacc, _batch, uint256(_verdict)));
       }
@@ -1609,12 +1624,27 @@ contract Hub {
         _unstated = true;
       }
     }
-    bytes32 _inbox =
-      _crossed == 0 ? _acc : keccak256(abi.encodePacked(_acc, _vacc));
-    if (_inbox != _consumed) {
-      return (2, _acc);
+    if (inboxWord(_acc, _vacc) != _consumed) {
+      return (2, _acc, _vacc);
     }
-    return (_unstated ? 5 : 0, _acc);
+    return (_unstated ? 5 : 0, _acc, _vacc);
+  }
+
+  /**
+    A machine's inbox word: `H(acc | vacc)`, of its queue's accumulator and its
+    running verdict chain. While the chain is empty, the accumulator alone,
+    until the machines move to the standard.
+
+    @param _acc The accumulator.
+    @param _vacc The verdict chain.
+
+    @return _ The inbox word.
+  */
+  function inboxWord (
+    bytes32 _acc,
+    bytes32 _vacc
+  ) public pure returns (bytes32) {
+    return _vacc == 0 ? _acc : keccak256(abi.encodePacked(_acc, _vacc));
   }
 
   /**
@@ -2042,7 +2072,7 @@ contract Hub {
     bool _any = _facts.length > 0;
     for (uint256 i = 0; i < _steps.length; ++i) {
       Step memory _step = _steps[i];
-      (uint256 _reason, bytes32 _inbox) = _hindrance(
+      (uint256 _reason, bytes32 _inbox, bytes32 _vacc) = _hindrance(
         _step, _needs.length == 0 ? new bytes32[](0) : _needs[i]
       );
       if (_reason != 0) {
@@ -2052,6 +2082,7 @@ contract Hub {
       Machine storage m = machines[_step.machine];
       m.configuration = _step.afterwards;
       m.inbox = _inbox;
+      vaccs[_step.machine] = _vacc;
       m.taken = _step.queue;
       _any = true;
       emit Settled(

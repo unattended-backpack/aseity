@@ -217,4 +217,27 @@ contract PostedVerdictsTest is Test {
     assertEq(hub.verdicts(_second), 1);
     assertEq(hub.verdicts(_first), 0, "only the part's batch");
   }
+
+  function test_the_verdict_chain_runs_on_across_steps () public {
+    bytes32 _first = post(1, 1, "one aggregate");
+    bytes32 _second = post(2, 1, "another");
+    bytes32[] memory _both = new bytes32[](2);
+    (_both[0], _both[1]) = (_first, _second);
+    accept(_both);
+    settle(fold(1, list1(_first), verdicts1(1)));
+    assertEq(hub.vaccs(a), Posted.verdictStep(0, _first, 1));
+    // The second step's inbox word chains on from the first step's verdicts, not from zero.
+    (bytes32 _c0, ) = hub.queue(a, 0);
+    (bytes32 _c1, ) = hub.queue(a, 1);
+    bytes32 _acc = Codec.hash(Codec.hash(0, _c0), _c1);
+    bytes32 _vacc = Posted.verdictStep(Posted.verdictStep(0, _first, 1), _second, 1);
+    Move memory _fresh = Move({
+      machine: a, before: keccak256(abi.encode("after", uint256(1))), afterwards: keccak256("two"),
+      consumed: Posted.inbox(_acc, Posted.verdictStep(0, _second, 1)), queue: 2, batched: false
+    });
+    assertEq(hub.hindrance(_fresh, new bytes32[](0)), 2, "a chain restarted at the step does not match");
+    _fresh.consumed = Posted.inbox(_acc, _vacc);
+    settle(_fresh);
+    assertEq(hub.vaccs(a), _vacc);
+  }
 }
