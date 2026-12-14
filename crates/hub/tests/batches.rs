@@ -227,6 +227,71 @@ fn the_largest_entry_the_hub_takes_proves_in_one_leaf() {
     let (proof, stats) = prove(ends, witness);
     println!("the largest entry: {} cycles, proved in {:.1} s", stats.cycles, at.elapsed().as_secs_f64());
     assert!(proof.verify(&KIND));
+    // The join lifts it: the kind's rows fit the pages a lift reads, and the leaf's proof is one the guest verifies.
+    println!("the stand-in kind: {} pages of {MAX_PAGES}", KIND.pages());
+    assert!(KIND.pages() <= MAX_PAGES);
+    let at = std::time::Instant::now();
+    let (node, stats) = prove_lift::<StableProver>(&KIND, &proof, 1).expect("the largest entry's leaf lifts");
+    println!("its lift: {} cycles, {} bytes, {:.1} s", stats.cycles, node.proof.len(), at.elapsed().as_secs_f64());
+    assert!(node.verify());
+}
+
+#[test]
+fn two_leaves_chain_across_a_batch_and_the_chain_settles() {
+    StableProver::init();
+    // Leaf A ends inside the batch, stating the unsettled inbox; leaf B closes it. Their lifts chain, and the chain
+    // states the inbox word.
+    let entries = [entry(3, &[w(0x81)], b"one"), entry(3, &[w(0x82)], b"two"), entry(3, &[w(0x83)], b"three")];
+    let mut messages = batch(1, 1_500, Verdict::Rejected, &entries[..1], &[]);
+    messages.extend(batch(2, 2_500, Verdict::Accepted, &entries, &[]));
+    let (middle, ends_a, witness_a, _) = run(&Ledger::default(), &messages[..3], &honest);
+    assert!(middle.cursor.is_open());
+    let (last, ends_b, witness_b, _) = run(&middle, &messages[3..], &honest);
+    assert!(!last.cursor.is_open());
+    assert_eq!(ends_a.inbox, aseity::unsettled(&middle.inbox_word()));
+    assert_eq!(ends_b.inbox, last.inbox_word());
+    let (a, _) = prove(ends_a, witness_a);
+    let (b, _) = prove(ends_b, witness_b);
+    let lift_a = prove_lift::<StableProver>(&KIND, &a, 1).expect("A lifts").0;
+    let lift_b = prove_lift::<StableProver>(&KIND, &b, 1).expect("B lifts").0;
+    let (chain, _) = prove_chain::<StableProver>(&[lift_a, lift_b], 1).expect("the lifts chain");
+    assert!(chain.verify());
+    match &chain.claim {
+        Claim::One { ends, .. } => assert_eq!(ends.inbox, last.inbox_word(), "the chain ends at a batch boundary"),
+        other => panic!("a chain claims one span: {other:?}"),
+    }
+}
+
+#[test]
+fn a_marker_waits_for_the_open_batch_and_a_tampered_entry_never_closes_it() {
+    StableProver::init();
+    let entries = [entry(3, &[w(0x91)], b"a"), entry(3, &[w(0x92)], b"b")];
+    let messages = batch(1, 2_500, Verdict::Accepted, &entries, &[]);
+    let (open, ..) = run(&Ledger::default(), &messages[..2], &honest);
+    assert!(open.cursor.is_open());
+
+    // A marker taken while the cursor is open: the leaf refuses it.
+    let mut hints = Hints::default();
+    hints.push("as_ledger", open.cells());
+    hints.push("stub_before", cells(&APP).to_vec());
+    hints.push("stub_messages", vec![gpow(1)]);
+    hints.push("stub_reveal", vec![number_cell(2)]);
+    let mut after = open.clone();
+    after.cursor = Default::default();
+    after.take_marker(&w(7), &w(7), 2_600, Verdict::Rejected, &RULES, &mut hints);
+    let ends = Ends::of(&APP, &open, &APP, &after);
+    let why = KIND.leaf_refusal::<StableProver>(&DOMAIN, ends, hints.0).expect("a marker inside a batch is refused");
+    assert!(!why.contains("witness stream"), "refused by a check: {why}");
+
+    // The batch's second entry, tampered: its hash leaves `e` short of `e_m`, so the cursor stays open, and every
+    // span after it states the unsettled inbox until the true entry comes; no settlement takes it.
+    let mut tampered = entries[1].clone();
+    tampered.payload = b"c".to_vec();
+    let forged = [messages[0].clone(), messages[1].clone(), Message::Entry { entry: tampered, kind: true }];
+    let (still, ends, witness, outcomes) = run(&Ledger::default(), &forged, &honest);
+    assert!(!outcomes[1].closed && still.cursor.is_open());
+    assert_eq!(ends.inbox, aseity::unsettled(&still.inbox_word()));
+    prove(ends, witness);
 }
 
 /// The standard's ledger held to the totality harness (`hub::posted::conformance`): each delivered entry is a batch

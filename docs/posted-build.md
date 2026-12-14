@@ -260,3 +260,8 @@ the message word, the marker, the batch fact and a verdict step equal to Rust's 
   ledger passes the totality harness.
 - Unchanged and green: hub standard, claim, skeleton, posted_vectors; coinsapp, shieldedapp, machine, hubsettle,
   replica, aseity.
+- Lifts: the stand-in kind is 40 pages of the 256 a lift reads; the largest entry's leaf lifts in 2,922,372 cycles
+  (2.8 s, a 291,648-byte node). Two leaves across a batch interior lift and chain, the chain stating the inbox
+  word. A marker taken while a batch is open is refused; a tampered entry leaves the cursor open (unsettled inbox).
+- Open: the claim wrapper's `inside` branch is first exercised by Shielded in 6b. The window cost recurs: any
+  batch more than E epochs after the machine's previous end refuses every entry, not only a fresh machine's first.
