@@ -18,6 +18,8 @@
 
 use verifier::{Digest, E};
 
+pub mod posted;
+
 /// A 32-byte word.
 pub type Word = [u8; 32];
 
@@ -207,20 +209,71 @@ impl Tags {
 }
 
 /// Where a machine is in a batch it is partway through: the marker's entries hash `e_m`, the running hash over the
-/// entries taken since, the batch's verdict (0 when no batch is open) and the marker's timestamp. A step ends only
-/// with it closed (plan v4, P4), so the hub never sees one open.
+/// entries taken since, the batch's verdict (0 when no batch is open) and its epoch, "now" for its entries. A step
+/// ends only with it closed (plan v4, P4), so the hub never sees one open.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Cursor {
     pub marker: Word,
     pub entries: Word,
     pub verdict: u64,
-    pub time: u64,
+    pub epoch: u64,
 }
 
 impl Cursor {
     pub fn is_open(&self) -> bool {
         self.verdict != 0
     }
+}
+
+/// A machine's rules for posted batches, fixed in its program: its epoch is `2^epoch_log` seconds of block time; an
+/// entry's expiry is at most `life` epochs past the latest batch end on a machine without anchors; with `anchored`
+/// the kind holds the expiry to its anchor's instead.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rules {
+    pub epoch_log: u32,
+    pub life: u64,
+    pub anchored: bool,
+}
+
+/// Why the standard refuses an entry of an accepted batch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// Its outputs do not read: `n` tags and nothing or one key after them.
+    Unreadable,
+    /// Its expiry is not a number below 2^64, or is before the batch's epoch.
+    Expired,
+    /// On a machine without anchors, its expiry is past the latest batch end's epoch plus the lifetime.
+    Beyond,
+    /// A tag of it is spent, or repeats one before it.
+    Spent,
+    /// The spent list has no room.
+    Full,
+}
+
+/// The most slots the spent-tag tree takes: one short of its leaves.
+pub const MAX_SLOTS: u64 = (1 << DEPTH) - 1;
+
+/// The number in a uint256 word if it is below `2^bits`.
+fn word_small(word: &Word, bits: u32) -> Option<u64> {
+    let n = u128::from_be_bytes(word[16..].try_into().unwrap());
+    (word[..16].iter().all(|&b| b == 0) && n < 1u128 << bits).then_some(n as u64)
+}
+
+/// The tags of outputs that read as the guest reads them: `n` below 2^9, and `192 + 32 n` bytes or 32 more.
+fn tags_of(outputs: &[u8]) -> Option<Vec<Word>> {
+    let word = |k: usize| -> Word { outputs.get(32 * k..32 * k + 32).map_or(ZERO, |w| w.try_into().unwrap()) };
+    let n = word_small(&word(5), 9)? as usize;
+    (outputs.len() == 192 + 32 * n || outputs.len() == 224 + 32 * n).then(|| (0..n).map(|k| word(6 + k)).collect())
+}
+
+/// What the standard made of an entry: whether it applied, and if not, the standard's refusal (`None` when the
+/// standard took it and the kind refused).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Consumed {
+    pub applied: bool,
+    pub refusal: Option<Refusal>,
+    /// Whether it ended its batch.
+    pub closed: bool,
 }
 
 /// A word whose first cell is `cell` and whose second is zero.
@@ -733,9 +786,9 @@ pub struct Ledger {
     pub vacc: Word,
     pub tags: Tags,
     pub cursor: Cursor,
-    /// The marker timestamp of the latest batch it finished: its latest batch end's, which expiry counts from on a
-    /// machine without anchors.
-    pub last_end: u64,
+    /// The epoch of the latest batch it finished, accepted or rejected: its latest batch end's, which expiry counts
+    /// from on a machine without anchors.
+    pub end: u64,
 }
 
 impl Ledger {
@@ -757,7 +810,13 @@ impl Ledger {
         inbox_word(&self.inbox, &self.vacc)
     }
 
-    /// The posted part's word: `H(tags | slots | e_m | e | verdict | time | last end | "pcs/post")` over cells, the
+    /// The inbox a span ending here states: the inbox word, or [`unsettled`] of it while a batch is open, which no
+    /// settlement takes (plan v4, P4: a step cuts only at a batch boundary).
+    pub fn stated_inbox(&self) -> Word {
+        if self.cursor.is_open() { unsettled(&self.inbox_word()) } else { self.inbox_word() }
+    }
+
+    /// The posted part's word: `H(tags | slots | e_m | e | verdict | epoch | end | "pcs/post")` over cells, the
     /// numbers each one cell.
     pub fn posted_word(&self) -> Word {
         let c = &self.cursor;
@@ -768,8 +827,8 @@ impl Ledger {
                 &c.marker,
                 &c.entries,
                 &tag_cell(c.verdict),
-                &tag_cell(c.time),
-                &tag_cell(self.last_end),
+                &tag_cell(c.epoch),
+                &tag_cell(self.end),
                 &tag_cell(TAG_POSTED),
             ]
             .concat(),
@@ -784,7 +843,7 @@ impl Ledger {
     /// The [`CELLS`] cells a guest is told the ledger is: the inbox, the purse and the outbox's root, two cells each,
     /// the count of exits as `g^n`, the escrow's root, two cells, and its count as `g^m`; then the verdict chain and
     /// the spent-tag tree's root, two cells each, its slots as `g^s`, the cursor's `e_m` and `e`, two cells each, its
-    /// verdict and time, and the latest batch end's time, a number cell each.
+    /// verdict and epoch, and the latest batch end's epoch, a number cell each.
     pub fn cells(&self) -> Vec<E> {
         let c = &self.cursor;
         [cells(&self.inbox), cells(&self.held), cells(&self.outbox.root())]
@@ -798,7 +857,7 @@ impl Ledger {
             .chain([gpow(self.tags.slots())])
             .chain(cells(&c.marker))
             .chain(cells(&c.entries))
-            .chain([number_cell(c.verdict), number_cell(c.time), number_cell(self.last_end)])
+            .chain([number_cell(c.verdict), number_cell(c.epoch), number_cell(self.end)])
             .collect()
     }
 
@@ -884,6 +943,100 @@ impl Ledger {
             }
             _ => Taken { entry: entry.number(), origin: ZERO, value: ZERO, paid: false },
         }
+    }
+
+    /// Take a batch's marker (`as_marker`): of batch `batch`, its entries hash on this machine `e_m`, the posting
+    /// block's timestamp `time`, and the verdict the hub records. A rejected batch is consumed whole; an accepted one
+    /// opens the cursor. Either way the batch's epoch becomes the latest end's once it closes.
+    pub fn take_marker(&mut self, batch: &Word, e_m: &Word, time: u64, verdict: posted::Verdict, rules: &Rules, hints: &mut Hints) {
+        assert!(!self.cursor.is_open(), "a marker is taken between batches");
+        hints.push(
+            "as_marker",
+            [cells(batch).to_vec(), cells(e_m).to_vec(), cells(&posted::number(time)).to_vec(), vec![number_cell(verdict as u64)]]
+                .concat(),
+        );
+        self.inbox = h(&self.inbox, &posted::marker(batch, e_m, time));
+        self.vacc = posted::verdict_step(&self.vacc, batch, verdict);
+        let epoch = time >> rules.epoch_log;
+        match verdict {
+            posted::Verdict::Accepted => {
+                self.cursor = Cursor { marker: *e_m, entries: ZERO, verdict: verdict as u64, epoch };
+            }
+            posted::Verdict::Rejected => {
+                self.cursor = Cursor::default();
+                self.end = epoch;
+            }
+        }
+    }
+
+    /// Why the standard refuses `entry` of the open batch, if it does: its outputs, its expiry and its tags against
+    /// the spent list, as `as_entry_read` judges them. The kind's own rule is the kind's.
+    pub fn refusal(&self, entry: &posted::Entry, rules: &Rules) -> Option<Refusal> {
+        self.judge(entry, rules, &mut Hints::default()).1
+    }
+
+    /// The standard's judgement of `entry`, with the hints `as_entry_read` reads: the spent list were it applied, and
+    /// the refusal.
+    fn judge(&self, entry: &posted::Entry, rules: &Rules, hints: &mut Hints) -> (Tags, Option<Refusal>) {
+        assert!(self.cursor.verdict == posted::Verdict::Accepted as u64, "an entry is read inside an accepted batch");
+        hints.push(
+            "as_ehead",
+            [cells(&posted::number(entry.machine)), cells(&posted::number(entry.kind)), cells(&entry.pid)].concat(),
+        );
+        stream_hints(hints, &entry.outputs);
+        stream_hints(hints, &entry.payload);
+        let mut tags = self.tags.clone();
+        let Some(list) = tags_of(&entry.outputs) else { return (tags, Some(Refusal::Unreadable)) };
+        let now = self.cursor.epoch;
+        let expiry = entry.outputs.get(128..160).and_then(|w| word_small(&w.try_into().unwrap(), 64));
+        let timely = match expiry {
+            None => Some(Refusal::Expired),
+            Some(e) if e < now => Some(Refusal::Expired),
+            Some(e) if !rules.anchored && self.end + rules.life < e => Some(Refusal::Beyond),
+            Some(_) => None,
+        };
+        let mut spent = None;
+        for tag in &list {
+            if tags.slots() >= MAX_SLOTS {
+                spent = Some(Refusal::Full);
+                break;
+            }
+            if let Some(slot) = tags.slot_of(tag) {
+                hints.push("as_tspent", vec![number_cell(1)]);
+                hints.push("as_tnext", cells(&tags.leaves[slot as usize].next).to_vec());
+                hints.push("as_tslot", vec![gpow(slot)]);
+                hints.push("as_tpath", tags.path(slot).iter().flat_map(cells).collect());
+                spent = Some(Refusal::Spent);
+                break;
+            }
+            hints.push("as_tspent", vec![number_cell(0)]);
+            let at = tags.insert(tag);
+            hints.push("as_tlow", [cells(&at.low.value), cells(&at.low.next)].concat());
+            hints.push("as_tlow_slot", vec![gpow(at.low_slot)]);
+            hints.push("as_tpath", at.low_path.iter().flat_map(cells).collect());
+            hints.push("as_tpath", at.path.iter().flat_map(cells).collect());
+        }
+        (tags, timely.or(spent))
+    }
+
+    /// Take `entry`, the open batch's next (`as_entry_read`, `as_entry_take`): applied if the standard takes it and
+    /// `kind` (the kind's own rule) does, its tags then spent; otherwise refused, and only the cursor moves. The
+    /// batch closes when its running hash reaches the marker's, and its epoch becomes the latest end's.
+    pub fn take_entry(&mut self, entry: &posted::Entry, rules: &Rules, kind: bool, hints: &mut Hints) -> Consumed {
+        let (tags, refusal) = self.judge(entry, rules, hints);
+        let applied = refusal.is_none() && kind;
+        if applied {
+            self.tags = tags;
+        }
+        let e = posted::entries_step(&self.cursor.entries, &entry.hash());
+        let closed = e == self.cursor.marker;
+        if closed {
+            self.end = self.cursor.epoch;
+            self.cursor = Cursor::default();
+        } else {
+            self.cursor.entries = e;
+        }
+        Consumed { applied, refusal, closed }
     }
 
     /// Ask for an exit of `value` wei to `to`, if `want`: it is made if the purse holds the value and the outbox has

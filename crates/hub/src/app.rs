@@ -278,6 +278,9 @@ impl App {
         let source = format!("{main_constants}\n{leaf_constants}\n{leaf_functions}\n\n{main_functions}");
         let ast = parse(&source).map_err(|error| {
             tracing::debug!(%error, "the app does not parse");
+            if std::env::var("HUB_WHY").is_ok() {
+                eprintln!("the app does not parse: {error}");
+            }
             AggregateError::InvalidInput("the app does not parse")
         })?;
         let log_rows = JOIN_LOG as u32;

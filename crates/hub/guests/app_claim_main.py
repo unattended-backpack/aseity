@@ -58,8 +58,10 @@ def main():
         running = own[GEN ** 7]
         assert running * running == running
         l0, l1 = as_inbox(last)
+        # A span that ends partway through a run in segments, or inside a batch, states an inbox no settlement takes.
+        inside = as_zero(last[GEN ** 19]) + 1
         inbox = StackBuf(2)
-        if running == 1:
+        if running + inside + running * inside == 1:
             keccak([l0, l1], [APP_TAG_RUNS, 0], inbox)
         else:
             inbox[0] = l0

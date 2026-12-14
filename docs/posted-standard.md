@@ -84,18 +84,42 @@ fresh random `x`. Elsewhere `x` is a random word. Tags within an entry are disti
 
 ### Expiry
 
-A machine fixes two constants at creation, in its program: the epoch's length in seconds, `S`, and the lifetime `E`, in
-epochs. `epoch(t) = t / S` for a block timestamp `t`; a batch's epoch is that of its marker's timestamp, and it is
-"now" for every entry of the batch.
+A machine fixes two constants at creation, in its program: the epoch's length, `2^k` seconds, and the lifetime `E`, in
+epochs. `epoch(t) = t >> k` for a block timestamp `t`; a batch's epoch is that of its marker's timestamp, and it is
+"now" for every entry of the batch. (A power of two keeps the guest's epoch a shift; a general length would need an
+integer multiplier in a binary field.)
 
-- On a machine with anchors, `expiry = epoch(anchor) + E`, the anchor's epoch being its batch end's; the guest refuses
-  any other value.
+- On a machine with anchors, `expiry = epoch(anchor) + E`, the anchor's epoch being its batch end's; the kind refuses
+  any other value, and the standard refuses an expiry before `now`.
 - On a machine without anchors, the entry applies only if `now <= expiry <= epoch(latest batch end) + E`, the latest
   batch end being the machine's before this batch: the wallet picks any expiry within that window, and a message
   survives later batches until it expires.
 
-A batch end is the root after the batch's last entry on that machine. An entry whose expiry is before `now` has
-expired and is refused.
+A batch end is the root after the batch's last entry on that machine. Every batch a machine consumes ends, accepted
+or rejected, and its epoch becomes the latest end's: a fresh machine's window is empty until one batch has ended, so
+its first batch, and the first after an idle gap longer than `E`, refuses every entry, and the next does not.
+
+### Consuming a batch
+
+The standard's ledger (`aseity`, `as_*`) carries a cursor. Taking a marker folds it into the accumulator and
+`(batchId, verdict)` into the verdict chain, the verdict being the prover's and the hub's record holding it there
+through the inbox word. A REJECTED batch is consumed whole by its marker. An ACCEPTED one opens the cursor: each entry
+after it is read whole (its machine, kind and program, its outputs and its payload as streams), hashed into the
+running `e`, and applied or refused; when `e` reaches the marker's `e_m` the cursor closes. No other message is taken
+while it is open, and a span that ends with it open states `unsettled(inbox)`, which no settlement takes, so a step
+cuts only at a batch boundary.
+
+An entry of an accepted batch applies only if all of these hold, and is refused otherwise:
+
+- its outputs read: `n` below 2^9, and `192 + 32n` bytes, or 32 more for a key;
+- its expiry is a number below 2^64, not before `now`, and on a machine without anchors not past the window;
+- no tag is zero (the spent list's head), spent, or a repeat of one before it in the entry, and the list has room;
+- the kind takes it.
+
+Each tag is shown fresh by the list's leaf it goes after, or spent by the leaf that holds it, against the list as the
+entry's earlier tags would leave it; the tags enter the list only if the entry applies. A refusal moves the cursor and
+nothing else. The largest entry the hub takes (257 tags, a 32,767-byte payload) proves in one leaf, about 2.1 million
+cycles.
 
 ## Batch
 
@@ -183,8 +207,8 @@ yet is skipped (reason 6), as is one past the cap (reason 7); neither reverts.
 Every machine on the standard consumes every entry in its queue: it applies it, or proves a reason it does not, and a
 refusal moves only the inbox. `hub::posted::conformance` is the harness. Given a machine's reference implementation
 and one well-formed entry, it derives each class of entry the standard can deliver (outputs for another machine, chain
-or hub, an expired message, two equal tags, a payload that does not hash to `msgHash`, outputs that do not read, an
-entry of a rejected batch, a tag already spent) and checks that the well-formed entry applies, that every other is
+or hub, an expired message, an expiry past the window, two equal tags, a zero tag, a payload that does not hash to
+`msgHash`, outputs that do not read, an entry of a rejected batch, a tag already spent) and checks that the well-formed entry applies, that every other is
 refused, that each is consumed, and that a refusal leaves the configuration but its inbox as it was.
 `conformance::Standard` is the standard's own checks alone, against which the harness is itself tested.
 

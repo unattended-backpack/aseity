@@ -175,7 +175,7 @@ fn the_guest_hashes_as_rust_does() {
 #[test]
 fn the_standard_is_total_and_the_harness_catches_a_machine_that_is_not() {
     use hub::posted::conformance::*;
-    let context = Context { chain: 1, hub: HUB, machine: 3, epoch: 70 };
+    let context = Context { chain: 1, hub: HUB, machine: 3, epoch: 70, bound: 80 };
     let good = crate::entries()[0].clone();
     check(&Standard::new(context), &context, &good).expect("the standard consumes every class");
 

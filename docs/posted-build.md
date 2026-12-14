@@ -239,3 +239,24 @@ the message word, the marker, the batch fact and a verdict step equal to Rust's 
    no batch has ended, so a machine's first batch, and the first after an idle gap longer than `E`, refuses every
    entry. Every batch close moves the latest end, accepted or rejected, so one such batch primes the window and no
    machine freezes. Tim's rule is kept as stated; the cost is one wasted batch.
+3. **An epoch is `2^k` seconds,** `k` fixed in the machine's program, so the guest's epoch is a shift of the
+   timestamp; Tim asked for per-machine epochs on `block.timestamp`, and a power of two serves that without an
+   integer multiplier in a binary field.
+4. **Every batch close moves the latest end,** a rejected batch's included (its marker closes it at once).
+5. **The zero tag is refused** (it is the spent list's head); the harness's own `Standard` now says so, and the
+   harness has two more classes, an expiry past the window and a zero tag.
+
+### Step 6a, layer B: markers and entries (done)
+
+- Guest (`aseity.py`): `as_marker`, `as_entry_read` (entry hash, outputs reading, expiry, the tag walk against a
+  scratch list), `as_entry_take` (asserts an applied entry is one the standard takes), the spent-tag tree
+  (`as_tag_spent`, `as_tag_insert`, `as_tag_climb`), and 64-bit helpers. Vault takes assert the cursor is closed;
+  both wrappers state `unsettled(inbox)` while it is open. Rust mirrors it (`Ledger::take_marker`, `refusal`,
+  `take_entry`, `stated_inbox`); the formats a machine reads moved to `aseity::posted`.
+- `crates/hub/tests/batches.rs` (5 tests): every refusal reached and proven (11 messages, 133,478 cycles); a leaf
+  inside a batch proves with an unsettled inbox; applying a refused entry is refused in `as_entry_take`, calling a
+  fresh tag spent is refused in `as_tag_spent`; a vault message inside a batch is refused; a fresh machine primes
+  its window with one batch; the largest entry the hub takes proves in one leaf (2,143,822 cycles, 1.7 s); the
+  ledger passes the totality harness.
+- Unchanged and green: hub standard, claim, skeleton, posted_vectors; coinsapp, shieldedapp, machine, hubsettle,
+  replica, aseity.
