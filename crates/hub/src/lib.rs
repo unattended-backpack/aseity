@@ -54,7 +54,10 @@ pub use node::{
     prove_fact_as, prove_lift, prove_claim_lift, prove_claim_lift_as, prove_lift_as, prove_message, prove_batch,
     prove_batch_forged, batch_claim,
 };
-pub use program::{RootProof, commitment, prove_root_bundle};
+pub use program::{
+    RootProof, commitment, judge_claims, open_program, open_program_claiming, program_value, prove_root_bundle,
+    verify_program_opening,
+};
 pub use proof::{Claim, NodeProof, node_bytes, node_of};
 pub use shape::{OutOfCaps, SHAPE_BYTES, Shape, caps, check_node, check_shape, front_scalars, shape_of};
 pub use statement::{

@@ -170,3 +170,120 @@ pub fn prove_root_bundle(
     };
     prove_root(words, defer, hints.witness(), log_inv_rate, program_log_inv_rate)
 }
+
+// Session 2 (`docs/posted-batches.md`, "Verdicts"; spike S0): an opening of the program commitment that stands on its own.
+//
+// A node's proof leaves two claims on the stacked bytecode: the one its own bus leaves (a point of its transcript, a
+// value the verifier derives) and the one its statement defers. `prove_root` answers both inside the proof's own
+// transcript, which a prover can only take up where the node's proof left it from inside `prove_then`. The opening below answers them in a
+// transcript of its own, seeded with the program's IV and the node's public input, the claims' points then the values
+// the opening proves sent first. Its inputs are the public bytecode and the points: anyone makes it. The commitment is
+// `pcs::commit` of the stacked bytecode, which draws no randomness, so it is the root `commitment` gives.
+
+/// The stacked bytecode's multilinear at an LSB-first point: what an honest opening claims there.
+pub fn program_value(point: &[verifier::E]) -> verifier::E {
+    unified_guest().bytecode().evaluate(point).expect("a point of log_stacked coordinates")
+}
+
+/// An opening of the hub's program commitment at rate `2^-program_log_inv_rate`, at each of `points`, with the true
+/// values: made from the public bytecode alone. `seed` is the node's public input.
+pub fn open_program(program_log_inv_rate: usize, seed: &[u8; 32], points: &[Vec<verifier::E>]) -> Vec<u8> {
+    let claims: Vec<_> = points.iter().map(|point| (point.clone(), program_value(point))).collect();
+    open_program_claiming(program_log_inv_rate, seed, &claims)
+}
+
+/// [`open_program`] with the values given: a lie when a value is not the bytecode's. For tests.
+#[doc(hidden)]
+pub fn open_program_claiming(
+    program_log_inv_rate: usize,
+    seed: &[u8; 32],
+    claims: &[(Vec<verifier::E>, verifier::E)],
+) -> Vec<u8> {
+    let iv = verifier::Digest(unified_guest().bytecode().fiat_shamir_iv()).words();
+    let mut ps = ProverState::new(iv, verifier::Digest(*seed).words());
+    for (point, value) in claims {
+        let sent: Vec<F128> = point.iter().chain([value]).map(|&x| from_scalar(x)).collect();
+        ps.add_scalars(&sent);
+    }
+    let stack = stack();
+    let committed = pcs::commit(&mut ps, &stack, log_stacked(), program_log_inv_rate);
+    let claims: Vec<StackClaim> = claims
+        .iter()
+        .map(|(point, _)| StackClaim {
+            offset: 0,
+            low_point: point.iter().map(|&x| from_scalar(x)).collect(),
+        })
+        .collect();
+    let ring = RingSwitchOpen {
+        offset: 0,
+        points: Vec::new(),
+    };
+    pcs::open(&mut ps, committed, stack, &claims, &ring);
+    ps.into_proof()
+}
+
+/// Verify an [`open_program`] opening of `program` at `points`, holding no bytecode: the values it proves the stacked
+/// bytecode takes there, in order. The same checks as `verifier::verify_execution_committed`'s stage 8, in a
+/// transcript of the opening's own.
+pub fn verify_program_opening(
+    program: &ProgramCommitment,
+    seed: &[u8; 32],
+    opening: &[u8],
+    points: &[Vec<verifier::E>],
+) -> Result<Vec<verifier::E>, verifier::VerifierError> {
+    use verifier::VerifierError;
+    use verifier::multilinear::eq_eval;
+    let vars = program.log_stacked;
+    let fail = |error: VerifierError| Err(error);
+    let mut transcript =
+        verifier::Transcript::new(opening, verifier::Digest(program.fiat_shamir_iv), verifier::Digest(*seed), true);
+    let mut values = Vec::with_capacity(points.len());
+    for point in points {
+        if point.len() != vars {
+            return fail(VerifierError::ProgramClaim);
+        }
+        let sent = transcript.next_scalars(vars + 1)?;
+        if sent[..vars] != point[..] {
+            return fail(VerifierError::ProgramClaim);
+        }
+        values.push(sent[vars]);
+    }
+    let halves = transcript.next_scalars(2)?;
+    let root = verifier::Digest::from_halves(halves[0], halves[1]);
+    if root != verifier::Digest(program.root) {
+        return fail(VerifierError::ProgramRoot);
+    }
+    let ood = verifier::read_ood(&mut transcript, vars, verifier::OOD_GRINDING_BITS)?;
+    transcript.grind_check(verifier::BATCH_GRINDING_BITS)?;
+    transcript.samples(2 * verifier::ring_switch::RING_MAP_WIDTH);
+    let mut claims: Vec<verifier::StackClaim> = Vec::with_capacity(points.len() + 1);
+    for (point, &value) in points.iter().zip(&values) {
+        claims.push((Box::new(move |x| eq_eval(point, x)), value));
+    }
+    claims.push(ood);
+    verifier::verify_stacked_opening(
+        &mut transcript,
+        root,
+        vars,
+        1 << verifier::INITIAL_FOLDING_FACTOR,
+        program.log_inv_rate,
+        &claims,
+        false,
+    )?;
+    transcript.finish()?;
+    Ok(values)
+}
+
+/// Session 2's verdict on a node's two bytecode claims, given an opening at their points: `Ok(true)` if both hold,
+/// `Ok(false)` if the opening proves either false (the node's proof is invalid: a rejection anyone may record), and
+/// an error if the opening itself does not verify (its sender's fault: nothing is recorded).
+pub fn judge_claims(
+    program: &ProgramCommitment,
+    seed: &[u8; 32],
+    opening: &[u8],
+    claims: &[(Vec<verifier::E>, verifier::E)],
+) -> Result<bool, verifier::VerifierError> {
+    let points: Vec<_> = claims.iter().map(|(point, _)| point.clone()).collect();
+    let values = verify_program_opening(program, seed, opening, &points)?;
+    Ok(values.iter().zip(claims).all(|(proved, (_, claimed))| proved == claimed))
+}

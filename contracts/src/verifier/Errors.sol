@@ -11,8 +11,19 @@ error MultilinearSize ();
 /// A length the protocol requires to be a power of two is not one.
 error NotPowerOfTwo ();
 
-/// The proof is too short: a read runs past the end of the slice it reads from.
+/**
+  The proof is too short: a read runs past the end of the slice it reads from,
+  or, in a session over an upload, past the bytes left between the cursors
+  (`T.Tr.left`), as the native verifier's transcript runs out.
+*/
 error ProofExhausted ();
+
+/**
+  In a session over an upload, a read fits in the bytes left between the
+  cursors but runs past the window the caller sent: the caller's fault, and
+  retried with a wider window. Never a verdict.
+*/
+error SliceShort ();
 
 /**
   The grinding nonce fails: after it is absorbed, the sponge's output has a
