@@ -118,7 +118,7 @@ fn decode(line: &str) -> Entry {
         "queued" => Message::Queued { first: stream(f[5]), second: stream(f[6]), origin: word(f[7]), value: word(f[8]) },
         other => panic!("no message is {other}"),
     };
-    let proof = hub::LeafProof { program: app().id(), domain: domain(), ends, claim: None, proof: unhex(f[4]) };
+    let proof = hub::LeafProof { program: app().id(), domain: domain(), ends, proof: unhex(f[4]) };
     Entry { leaf: Leaf { message, proof }, credential }
 }
 

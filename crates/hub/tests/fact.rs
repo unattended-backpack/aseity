@@ -148,7 +148,7 @@ fn a_leaf_is_no_fact_and_a_fact_is_no_leaf() {
     assert!(matches!(prove_fact_as::<StableProver>(&STUB, &STUB, &posing, 1, |_| {}), Err(HubError::InvalidChild)));
     // A fact's proof handed to the plain lift as a leaf of its program.
     let open = plain(&FACTS, &SECRET);
-    let posing = LeafProof { program: FACTS.id(), domain: [0x5a; 32], ends, claim: None, proof: open.proof.clone() };
+    let posing = LeafProof { program: FACTS.id(), domain: [0x5a; 32], ends, proof: open.proof.clone() };
     assert!(prove_lift_as::<StableProver>(&FACTS, &FACTS, &posing, 1, |_| {}).is_err());
     match last_refusal() {
         Some(why) => println!("a fact as a leaf, refused by the guest: {why}"),

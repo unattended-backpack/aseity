@@ -14,7 +14,7 @@ use super::cells::{cell_bytes, count};
 use super::error::AggregateError;
 use super::guest::{JOIN_LOG, first_function, upstream_constants, upstream_replacements};
 use super::hints::Hints;
-use super::statement::{Ends, TAG_PROGRAM, Word, statement, word_claimed, word_fact, word_one, word_proof};
+use super::statement::{Ends, TAG_PROGRAM, Word, statement, word_fact, word_one};
 use super::{MAX_LOG_INV_RATE, MIN_LOG_INV_RATE, Witness};
 use fiat_shamir_prover::merkle::hash_to_scalars;
 use isa::{Program, Prover, Stats};
@@ -39,7 +39,6 @@ const PAGE_SPAN: usize = PAGE_CHUNKS * CHUNK_CELLS;
 pub const MAX_PAGES: usize = 256;
 
 const APP_MAIN: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/guests/app_main.py"));
-const APP_CLAIM_MAIN: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/guests/app_claim_main.py"));
 const APP_FACT_MAIN: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/guests/app_fact_main.py"));
 /// A stand-in fact program for the hub's own tests: the fact is the hash of a secret with itself.
 pub const STUB_FACT: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/guests/stub_fact.py"));
@@ -48,17 +47,12 @@ pub const STUB_LEAF: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/g
 /// A stand-in kind on the machine standard (`aseity`): it takes the messages it is given by their digests and asks
 /// for the exits it is told to.
 pub const STUB_STANDARD: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/guests/stub_standard.py"));
-/// The stand-in's twin whose leaves name a claim: the claim is the hash of a secret its proof is told, and the leaf
-/// advances the value to the claim.
-pub const STUB_CLAIM_LEAF: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/guests/stub_claim_leaf.py"));
 
 /// The wrapper a program is compiled under, which fixes what it publishes and what its witness's head holds.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Wrapper {
     /// `app_main.py`: a leaf of a machine.
     Plain,
-    /// `app_claim_main.py`: a leaf that may name a claim, or the claim's proof; the head carries a mode.
-    Claims,
     /// `app_fact_main.py`: a fact program, about no machine; the head is the id alone.
     Fact,
     /// `app_fact_main.py` under the tag "hub/cred": a credential program, whose "fact" is the hash of a message's
@@ -77,7 +71,6 @@ impl Wrapper {
     fn source(self) -> &'static str {
         match self {
             Wrapper::Plain => APP_MAIN,
-            Wrapper::Claims => APP_CLAIM_MAIN,
             Wrapper::Fact => APP_FACT_MAIN,
             Wrapper::Credential => APP_CREDENTIAL_MAIN.as_str(),
         }
@@ -106,46 +99,13 @@ pub struct App {
     id: Word,
 }
 
-/// A proof of an app: its machine, of `domain`, goes from `ends.before` to `ends.after`. A leaf of an app under
-/// [`App::with_upstream_claims`] may name a claim, which only a [`ClaimProof`] of the same app beside it discharges.
+/// A proof of an app: its machine, of `domain`, goes from `ends.before` to `ends.after`.
 #[derive(Clone, Debug)]
 pub struct LeafProof {
     pub program: Word,
     pub domain: Word,
     pub ends: Ends,
-    pub claim: Option<Word>,
     pub proof: Vec<u8>,
-}
-
-/// A zero-knowledge proof of an app in its claim mode: the program, told secrets nobody else holds, made `claim`.
-#[derive(Clone, Debug)]
-pub struct ClaimProof {
-    pub program: Word,
-    pub claim: Word,
-    pub proof: Vec<u8>,
-}
-
-impl ClaimProof {
-    /// The word the proof publishes.
-    pub fn word(&self) -> Word {
-        word_proof(&self.program, &self.claim)
-    }
-
-    /// The word as the prover takes it.
-    pub fn public_input_scalars(&self) -> [F128; 2] {
-        hash_to_scalars::<F128>(&self.word())
-    }
-
-    /// The 32 bytes the VM proof is verified against.
-    pub fn public_input(&self) -> [u8; 32] {
-        public_input_bytes(&self.public_input_scalars())
-    }
-
-    /// Whether this is a zero-knowledge proof of `app` making its claim, verified natively.
-    pub fn verify(&self, app: &App) -> bool {
-        self.program == app.id()
-            && aggregation::zk_guest::zk_hints(app.program().bytecode(), &self.public_input(), &self.proof).is_ok()
-    }
 }
 
 /// A proof of a fact program stating `fact`: plain ([`App::prove_fact`]) or zero-knowledge
@@ -297,18 +257,6 @@ impl App {
     /// the leaf calls. `overrides` are placeholders to set otherwise than upstream's guest has them.
     pub fn with_upstream(library: &str, leaf: &str, overrides: &[(&str, &str)]) -> Result<Self, AggregateError> {
         Self::compile_upstream(Wrapper::Plain, library, leaf, overrides)
-    }
-
-    /// [`Self::with_upstream`] under the claim wrapper (`guests/app_claim_main.py`): `leaf` defines `app_leaf`, which
-    /// writes eight cells (the kind's words before and after, whether it names a claim, the claim, and whether it ends
-    /// partway through a message run in segments), and `app_proof`, which
-    /// writes the claim a zero-knowledge proof of the app in its other mode makes.
-    pub fn with_upstream_claims(
-        library: &str,
-        leaf: &str,
-        overrides: &[(&str, &str)],
-    ) -> Result<Self, AggregateError> {
-        Self::compile_upstream(Wrapper::Claims, library, leaf, overrides)
     }
 
     fn compile_upstream(
@@ -479,30 +427,17 @@ impl App {
         leaf: Witness,
         log_inv_rate: usize,
     ) -> Result<(LeafProof, Stats), AggregateError> {
-        self.prove_leaf_as::<P>(&self.id, domain, ends, None, leaf, log_inv_rate)
+        self.prove_leaf_as::<P>(&self.id, domain, ends, leaf, log_inv_rate)
     }
 
-    /// [`Self::prove_leaf`] for an app under the claim wrapper, whose leaf names `claim` or none.
-    pub fn prove_claim_leaf<P: Prover>(
-        &self,
-        domain: &Word,
-        ends: Ends,
-        claim: Option<Word>,
-        leaf: Witness,
-        log_inv_rate: usize,
-    ) -> Result<(LeafProof, Stats), AggregateError> {
-        self.prove_leaf_as::<P>(&self.id, domain, ends, claim, leaf, log_inv_rate)
-    }
-
-    /// [`Self::prove_claim_leaf`], with the id the program is told is its own: how a test makes one program's proof
-    /// claim to be another's. A program takes its id as a hint and cannot check it.
+    /// [`Self::prove_leaf`], with the id the program is told is its own: how a test makes one program's proof claim
+    /// to be another's. A program takes its id as a hint and cannot check it.
     #[doc(hidden)]
     pub fn prove_leaf_as<P: Prover>(
         &self,
         id: &Word,
         domain: &Word,
         ends: Ends,
-        claim: Option<Word>,
         leaf: Witness,
         log_inv_rate: usize,
     ) -> Result<(LeafProof, Stats), AggregateError> {
@@ -512,19 +447,10 @@ impl App {
         if matches!(self.wrapper, Wrapper::Fact | Wrapper::Credential) {
             return Err(AggregateError::InvalidInput("a fact program has no leaves"));
         }
-        if claim.is_some() && self.wrapper != Wrapper::Claims {
-            return Err(AggregateError::InvalidInput("only an app under the claim wrapper names a claim"));
-        }
         let _proving = super::node::PROVING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut witness = self.head(id, domain, 0);
+        let mut witness = self.head(id, domain);
         witness.extend(leaf);
-        let leaf = LeafProof {
-            program: *id,
-            domain: *domain,
-            ends,
-            claim,
-            proof: Vec::new(),
-        };
+        let leaf = LeafProof { program: *id, domain: *domain, ends, proof: Vec::new() };
         if super::fake::on() {
             return Ok((leaf, Stats::default()));
         }
@@ -536,25 +462,12 @@ impl App {
         Ok((LeafProof { proof, ..leaf }, stats))
     }
 
-    /// The witness's head: the program's id and the machine's domain, and under the claim wrapper the mode (0 for a
-    /// leaf, 1 for a claim's proof).
-    fn head(&self, id: &Word, domain: &Word, mode: u64) -> Witness {
-        let mut head: Vec<F128> = [hash_to_scalars::<F128>(id), hash_to_scalars::<F128>(domain)].concat();
-        if self.wrapper == Wrapper::Claims {
-            head.push(F128::new(mode, 0));
-        }
+    /// The witness's head: the program's id and the machine's domain.
+    fn head(&self, id: &Word, domain: &Word) -> Witness {
+        let head: Vec<F128> = [hash_to_scalars::<F128>(id), hash_to_scalars::<F128>(domain)].concat();
         let mut hints = Hints::default();
         hints.push("app_head", head);
         hints.witness()
-    }
-
-    /// The head of the witness of a zero-knowledge proof of the app in its claim mode, on the machine of `domain`:
-    /// the app's `app_proof` witness follows it. The proof is the claim's maker's to make
-    /// (`lean_vm_core::cpu::prove_zk`), against [`ClaimProof::public_input_scalars`].
-    pub fn claim_head(&self, domain: &Word) -> Vec<(String, Vec<Vec<F128>>)> {
-        assert!(self.wrapper == Wrapper::Claims, "only an app under the claim wrapper makes a claim");
-        let head = [hash_to_scalars::<F128>(&self.id), hash_to_scalars::<F128>(domain)].concat();
-        vec![("app_head".to_string(), vec![[head, vec![F128::ONE]].concat()])]
     }
 
     /// Whether this is a fact program (`app_fact_main.py`).
@@ -613,28 +526,10 @@ impl App {
     /// or does not finish reading, fails too, and is no evidence of a check.
     #[doc(hidden)]
     pub fn leaf_refusal<P: Prover>(&self, domain: &Word, ends: Ends, leaf: Witness) -> Option<String> {
-        self.claim_leaf_refusal::<P>(domain, ends, None, leaf)
-    }
-
-    /// [`Self::leaf_refusal`] for a leaf that names `claim`.
-    #[doc(hidden)]
-    pub fn claim_leaf_refusal<P: Prover>(
-        &self,
-        domain: &Word,
-        ends: Ends,
-        claim: Option<Word>,
-        leaf: Witness,
-    ) -> Option<String> {
         let _proving = super::node::PROVING.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        let mut witness = self.head(&self.id, domain, 0);
+        let mut witness = self.head(&self.id, domain);
         witness.extend(leaf);
-        let named = LeafProof {
-            program: self.id,
-            domain: *domain,
-            ends,
-            claim,
-            proof: Vec::new(),
-        };
+        let named = LeafProof { program: self.id, domain: *domain, ends, proof: Vec::new() };
         let public_input = hash_to_scalars::<F128>(&named.published()).map(|x| to_scalar(&x));
         P::prove(&self.program, &witness, public_input, MIN_LOG_INV_RATE).err().map(|error| error.to_string())
     }
@@ -656,12 +551,9 @@ impl LeafProof {
         word_one(&self.program, &statement(&self.domain, &self.ends))
     }
 
-    /// What the proof publishes: the span's word, or with a claim named, the word that names it beside it.
+    /// What the proof publishes: the span's word.
     pub fn published(&self) -> Word {
-        match &self.claim {
-            None => self.word(),
-            Some(claim) => word_claimed(&self.word(), &word_proof(&self.program, claim)),
-        }
+        self.word()
     }
 
     /// The 32 bytes the VM proof is verified against.

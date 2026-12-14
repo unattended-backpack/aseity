@@ -159,7 +159,7 @@ fn a_lift_answers_for_the_app_it_names() {
         ("evil_ledger".to_string(), vec![to.cells()]),
     ];
     let (forged, _) = evil
-        .prove_leaf_as::<StableProver>(&app.id(), &DOMAIN, lie, None, witness.clone(), 1)
+        .prove_leaf_as::<StableProver>(&app.id(), &DOMAIN, lie, witness.clone(), 1)
         .expect("the checkless app proves what it is told");
     assert!(forged.verify_execution(&evil), "the forgery is a valid proof of the checkless app");
     assert_eq!(forged.program, app.id(), "and it claims the stand-in's id");
