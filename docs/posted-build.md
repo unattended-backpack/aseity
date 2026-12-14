@@ -670,8 +670,17 @@ transcript (`prove_root`). Same `pcs::commit` and `pcs::open`, no vendor change.
     transactions for anyone to send; `shieldedwallet send-entry` makes a payment and prints its body, handed to no
     one. The batch's calldata moved from the operator into `hubsettle::posting`, which both use. In `test-posted`,
     an account no operator knows posts Bob's payment to Carol; A, B and C rebuild its aggregate from the chain and
-    find it valid, and C's settlement applies it (38 checks, none failed). Still unchecked from step 8's list:
-    optimistic anchoring (a spend anchored to a batch end before that batch's verdict, made stale by a rejection).
+    find it valid, and C's settlement applies it (38 checks, none failed).
+45. **Optimistic anchoring is always on, not opt-in (decision 17), and a rejection cannot make an anchor stale.** A
+    run takes a batch before its L1 verdict only once its operator has rebuilt the aggregate and found it valid; the
+    timeline a wallet replays holds only what the run took. So a wallet may anchor to the end of a batch no landing
+    or judge has decided yet, but only of one whose aggregate verifies, which the judge cannot reject. A junk batch
+    never enters a run before its verdict (the race checks that no operator finds its aggregate valid), so no spend
+    anchors to its end. The one exposure left is an L1 reorganization that drops the batch's post; the wallet then
+    finds the anchor gone and remakes the spend (`stale`). Step 8's named check, "a spend anchored before a
+    rejection goes stale", has no reachable case in this design. **For Tim:** should a wallet wait for a verdict (a
+    landing's batch fact or the judge) before anchoring, by default, with optimistic anchoring as the opt-in the
+    plan names? It costs a spend the time to the next landing after a deposit.
 
 ### Step 6d, part 1: Brainfuck on posted batches (done)
 
