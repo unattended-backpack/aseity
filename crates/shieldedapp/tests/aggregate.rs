@@ -42,7 +42,7 @@ fn payment_nodes(n: usize) -> Vec<NodeProof> {
     let mut held = Vec::new();
     for k in 0..n as u64 {
         let key = word(1_000 + k);
-        let rho = shielded::deposit_rho(&DOMAIN, &ledger.inbox());
+        let rho = shielded::deposit_rho(&DOMAIN, &ledger.accumulator());
         let note = Note { owner: shielded::address(&key), value: ETHER, rho, rcm: word(2_000 + k) };
         let message = Message::Queued {
             first: note.inner().to_vec(),

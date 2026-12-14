@@ -108,7 +108,7 @@ fn a_shielded_reserve_is_a_fact_that_names_no_note() {
         }
         .consume(&mut before, &domain)
         .unwrap();
-        before.inbox()
+        before.accumulator()
     });
     let note = Note { owner: shielded::address(&alice), value: ether, rho, rcm: [3; 32] };
     assert_eq!(ledger.commitments.leaf(2), note.commitment(), "Alice's deposit is in slot 2");

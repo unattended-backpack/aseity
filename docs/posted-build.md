@@ -265,3 +265,11 @@ the message word, the marker, the batch fact and a verdict step equal to Rust's 
   word. A marker taken while a batch is open is refused; a tampered entry leaves the cursor open (unsettled inbox).
 - Open: the claim wrapper's `inside` branch is first exercised by Shielded in 6b. The window cost recurs: any
   batch more than E epochs after the machine's previous end refuses every entry, not only a fresh machine's first.
+
+### The inbox audit (done)
+
+Each kind's `inbox()` is now the stated inbox (`Ledger::stated_inbox`), and `accumulator()` the raw `acc`: deposit
+rhos, tests that rebuild the hash chain, and replica `Point`s read the accumulator; statements, leaves and the
+replica's "inbox" read the stated inbox. Open for 6e: queue walks that match a `Point`'s accumulator against a
+span's inbox (hubsettle's `at.accumulator != ends.inbox`, the operator's) agree only while `vacc` is zero, and must
+compare inbox words once a machine takes batches.

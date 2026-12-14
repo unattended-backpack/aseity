@@ -255,7 +255,7 @@ impl Follow for BrainfuckMachine {
         let tail = machine.output.len().saturating_sub(4096);
         let ledger = machine.standard.as_ref().expect("a followed Brainfuck machine is on the standard");
         json!({
-            "configuration": hex(&machine.configuration()), "inbox": hex(&ledger.inbox),
+            "configuration": hex(&machine.configuration()), "inbox": hex(&ledger.stated_inbox()),
             "held": wei(&ledger.held), "exits": ledger.outbox.exits(), "outbox": hex(&ledger.outbox.root()),
             "position": position, "dp": machine.config.dp,
             "cells": cells.iter().take(512).collect::<Vec<_>>(), "nonzero": cells.len(),
@@ -427,7 +427,7 @@ impl Follow for CoinsMachine {
         Pushed::Took(Took {
             steps: 1,
             after: ledger.configuration(),
-            accumulator: ledger.inbox(),
+            accumulator: ledger.accumulator(),
             view: json!({
                 "first": clip(first), "first_len": first.len(), "second_len": taken.second.len(),
                 "asks": asks, "outcome": did,
@@ -580,7 +580,7 @@ impl Follow for ShieldedMachine {
         Pushed::Took(Took {
             steps: 1,
             after,
-            accumulator: ledger.inbox(),
+            accumulator: ledger.accumulator(),
             view: json!({
                 "first": clip(&taken.first), "first_len": taken.first.len(), "second_len": taken.second.len(),
                 "transaction": transaction, "outcome": did, "after": hex(&after),

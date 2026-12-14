@@ -595,8 +595,14 @@ impl Ledger {
         self.standard.configuration(&self.app())
     }
 
-    /// The inbox's accumulator over the messages consumed.
+    /// The inbox a span ending here states (`aseity::Ledger::stated_inbox`): the inbox word, or its unsettled form
+    /// while a batch is open.
     pub fn inbox(&self) -> Word {
+        self.standard.stated_inbox()
+    }
+
+    /// The inbox's accumulator over the messages consumed.
+    pub fn accumulator(&self) -> Word {
         self.standard.inbox
     }
 
@@ -1076,7 +1082,7 @@ mod tests {
 
     /// A deposit of `value` wei to `key`, hidden by `rcm` of `seed`: the note it makes, and its slot.
     fn deposit(ledger: &mut Ledger, key: SpendingKey, value: u128, seed: u8) -> (Note, u32) {
-        let rho = deposit_rho(&DOMAIN, &ledger.inbox());
+        let rho = deposit_rho(&DOMAIN, &ledger.accumulator());
         let note = Note { owner: address(&key), value, rho, rcm: word(seed) };
         let Taken::Deposited { commitment, slot } = ledger.take(&DOMAIN, queued(value), &note.inner(), b"") else {
             panic!("a deposit makes a note")
@@ -1345,7 +1351,7 @@ mod tests {
         assert_eq!(Published::from_message(&message[1..]), None);
         let mut ledger = Ledger::default();
         ledger.apply(&published).unwrap();
-        assert_eq!(ledger.inbox(), hash(&ZERO, &witnessed_commitment(&message)));
+        assert_eq!(ledger.accumulator(), hash(&ZERO, &witnessed_commitment(&message)));
         // The same bytes posted change nothing but the accumulator, and with wei they are paid back.
         let before = ledger.clone();
         assert_eq!(ledger.take(&DOMAIN, queued(0), &message, &[]), Taken::Passed);

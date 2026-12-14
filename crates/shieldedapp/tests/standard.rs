@@ -30,7 +30,7 @@ fn wei_comes_in_moves_in_secret_and_leaves() {
     let mut ledger = Ledger::default();
     // Alice deposits 1 ether to herself: her shielded address stays hidden behind the inner commitment.
     let rcm = [3; 32];
-    let rho = deposit_rho(&DOMAIN, &ledger.inbox());
+    let rho = deposit_rho(&DOMAIN, &ledger.accumulator());
     let ether = 1_000_000_000_000_000_000u128;
     let deposit = Message::Queued {
         first: inner(&address(&alice), &rcm).to_vec(),

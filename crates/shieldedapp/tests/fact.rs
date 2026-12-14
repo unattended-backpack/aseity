@@ -25,7 +25,7 @@ fn sealed(seed: u8) -> shielded::Sealed {
 
 /// Deposit `value` to `key` as the reference does: the note and its slot.
 fn given(ledger: &mut Ledger, key: Word, value: u128, seed: u8) -> (Note, u32) {
-    let rho = shielded::deposit_rho(&DOMAIN, &ledger.inbox());
+    let rho = shielded::deposit_rho(&DOMAIN, &ledger.accumulator());
     let note = Note { owner: shielded::address(&key), value, rho, rcm: word(seed) };
     let message = Message::Queued {
         first: note.inner().to_vec(),

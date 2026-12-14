@@ -51,10 +51,10 @@ impl Leaf {
         }
     }
 
-    /// The inbox's accumulator after.
+    /// The inbox the span states after: on the standard, the ledger's stated inbox.
     pub fn inbox(&self) -> Word {
         match &self.ledgers {
-            Some((_, after)) => after.inbox,
+            Some((_, after)) => after.stated_inbox(),
             None => self.after.inbox,
         }
     }

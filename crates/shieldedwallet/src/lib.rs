@@ -210,7 +210,7 @@ impl Machine {
                 } else {
                     None
                 };
-                let before = ledger.inbox();
+                let before = ledger.accumulator();
                 // A commitment's or a cancel's streams, for the escrow.
                 let escrow = &entry["escrow_streams"];
                 let escrow = if escrow.is_null() {

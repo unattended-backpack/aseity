@@ -651,14 +651,14 @@ fn the_prover_has_no_say() {
 
     // A transfer that passes, claimed to have done nothing: the state before, the inbox moved.
     let mut skipped = start.clone();
-    skipped.standard.inbox = applied.inbox();
+    skipped.standard.inbox = applied.accumulator();
     let claim = Ends { before: honest.before, after: skipped.configuration(), inbox: honest.inbox };
     refused("a passing transfer proven as nothing", &mut kinds, &DOMAIN, claim, &padded(&honest.streams));
 
     // A transfer that fails, claimed to have passed: told what the leaf would be told had it passed.
     let mut forced = start.clone();
     forced.consume(&DOMAIN, &good.0, &good.1, Entry::Whole);
-    forced.standard.inbox = idle.inbox();
+    forced.standard.inbox = idle.accumulator();
     let claim = Ends { before: declined.before, after: forced.configuration(), inbox: declined.inbox };
     refused("a failing transfer proven as passed", &mut kinds, &DOMAIN, claim, &padded(&declined.streams));
 
@@ -675,7 +675,7 @@ fn the_prover_has_no_say() {
     assert_eq!(refusal(&DOMAIN, ends(&none_leaf), &none_leaf.streams), None);
     assert_eq!(nowhere.standard.outbox.exits(), 1);
     let mut would = deposited.clone();
-    would.standard.inbox = nowhere.inbox();
+    would.standard.inbox = nowhere.accumulator();
     let claim = Ends { before: none_leaf.before, after: would.configuration(), inbox: none_leaf.inbox };
     let told = with(&none_leaf.streams, "cs_path", entries(&dep_leaf.streams, "cs_path"));
     let told = with(&told, "cs_leaf", entries(&dep_leaf.streams, "cs_leaf"));
@@ -702,7 +702,7 @@ fn the_prover_has_no_say() {
     assert_eq!(refusal(&DOMAIN, ends(&draw_leaf), &draw_leaf.streams), None);
     assert_eq!(paid_out.standard.outbox.leaves, [exit_leaf(&address(&ALICE_L1), &number(120))]);
     let mut unpaid = start.clone();
-    unpaid.standard.inbox = paid_out.inbox();
+    unpaid.standard.inbox = paid_out.accumulator();
     let claim = Ends { before: draw_leaf.before, after: unpaid.configuration(), inbox: draw_leaf.inbox };
     refused("a passing withdrawal proven as nothing", &mut kinds, &DOMAIN, claim, &padded(&draw_leaf.streams));
     let mut misdirected = paid_out.clone();
@@ -716,7 +716,7 @@ fn the_prover_has_no_say() {
     assert_eq!(refusal(&DOMAIN, ends(&held_leaf), &held_leaf.streams), None);
     assert_eq!(held_back.standard.outbox.exits(), 0);
     let mut drained = paid_out.clone();
-    drained.standard.inbox = held_back.inbox();
+    drained.standard.inbox = held_back.accumulator();
     let claim = Ends { before: held_leaf.before, after: drained.configuration(), inbox: held_leaf.inbox };
     let told = with(&held_leaf.streams, "as_path", entries(&draw_leaf.streams, "as_path"));
     refused("a failing withdrawal proven as paid", &mut kinds, &DOMAIN, claim, &padded(&told));
@@ -731,7 +731,7 @@ fn the_prover_has_no_say() {
     let mut taken_by = bobs.clone();
     taken_by.standard = start.standard.clone();
     taken_by.consume(&DOMAIN, &theft.0, &theft.1, Entry::Whole);
-    taken_by.standard.inbox = robbed.inbox();
+    taken_by.standard.inbox = robbed.accumulator();
     let claim = Ends { before: theft_leaf.before, after: taken_by.configuration(), inbox: theft_leaf.inbox };
     refused("another key's coins proven as spent", &mut kinds, &DOMAIN, claim, &padded(&theft_leaf.streams));
     // And with the coins said to be Bob's own: the leaves the tree holds are not his.
@@ -761,7 +761,7 @@ fn the_prover_has_no_say() {
     assert_eq!(refusal(&other_domain, ends(&passed), &passed.streams), None);
     // Claimed to have passed here, told what it is told where it passes.
     let mut here = there.clone();
-    here.standard.inbox = other.inbox();
+    here.standard.inbox = other.accumulator();
     let claim = Ends { before: leaf.before, after: here.configuration(), inbox: leaf.inbox };
     refused("a transfer signed for another machine proven as passed", &mut kinds, &DOMAIN, claim, &padded(&leaf.streams));
     println!("forged outcomes, by the function whose check refused each: {kinds:?}");
@@ -816,7 +816,7 @@ fn spent_ids_stay_spent() {
     let live_leaf = witness::leaf(&mut as_live, &DOMAIN, std::slice::from_ref(&transfer));
     assert_ne!(as_live.tree.root(), live.tree.root());
     let mut spent_twice = as_live.clone();
-    spent_twice.standard.inbox = idle.inbox();
+    spent_twice.standard.inbox = idle.accumulator();
     let claim = Ends { before: honest.before, after: spent_twice.configuration(), inbox: honest.inbox };
     let mut lied = honest.streams.clone();
     for name in ["cs_leaf", "cs_coin", "cs_path"] {
@@ -879,7 +879,7 @@ fn witnessing_is_not_the_provers_to_choose() {
     let whole_leaf = witness::leaf(&mut idle, &DOMAIN, &[(transfer.body().to_vec(), bad.clone())]);
     assert_eq!(refusal(&DOMAIN, ends(&whole_leaf), &whole_leaf.streams), None);
     let mut claimed = start.clone();
-    claimed.standard.inbox = coins::hash(&start.inbox(), &coins::witnessed_commitment(&transfer.body()));
+    claimed.standard.inbox = coins::hash(&start.accumulator(), &coins::witnessed_commitment(&transfer.body()));
     let claim = Ends { before: whole_leaf.before, after: claimed.configuration(), inbox: claimed.inbox() };
     refused("a witnessed transfer badly signed", &mut kinds, &DOMAIN, claim, &padded(&replaced(&whole_leaf.streams, "as_entry", as_witnessed())));
 
@@ -903,7 +903,7 @@ fn witnessing_is_not_the_provers_to_choose() {
     let unpaid_leaf = witness::leaf(&mut unpaid, &DOMAIN, &[(bytes.clone(), vec![])]);
     assert_eq!(unpaid.tree.root(), start.tree.root());
     let mut claimed = start.clone();
-    claimed.standard.inbox = coins::hash(&start.inbox(), &coins::witnessed_commitment(&bytes));
+    claimed.standard.inbox = coins::hash(&start.accumulator(), &coins::witnessed_commitment(&bytes));
     let claim = Ends { before: unpaid_leaf.before, after: claimed.configuration(), inbox: claimed.inbox() };
     refused("a deposit's bytes said witnessed", &mut kinds, &DOMAIN, claim, &padded(&replaced(&unpaid_leaf.streams, "as_entry", as_witnessed())));
     println!("forged witnessing, by the function whose check refused each: {kinds:?}");

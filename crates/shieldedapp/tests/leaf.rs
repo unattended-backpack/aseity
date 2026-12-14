@@ -28,7 +28,7 @@ fn origin() -> Word {
 /// A deposit of `value` wei to `key`, hidden by the rcm `word(seed)`, into `ledger` as it stands: the queued message
 /// and the note it makes in the ledger's next slot.
 fn deposit(ledger: &Ledger, key: Word, value: u128, seed: u8) -> (Message, Note) {
-    let rho = shielded::deposit_rho(&DOMAIN, &ledger.inbox());
+    let rho = shielded::deposit_rho(&DOMAIN, &ledger.accumulator());
     let note = Note { owner: shielded::address(&key), value, rho, rcm: word(seed) };
     let message =
         Message::Queued { first: note.inner().to_vec(), second: vec![], origin: origin(), value: aseity::number(value) };
@@ -270,7 +270,7 @@ fn a_message_that_brings_nothing_is_passed() {
         leaf.verify(&mut ledger).unwrap();
         assert_eq!((ledger.app(), ledger.held()), (before.app(), before.held()));
         assert_eq!(ledger.standard.outbox, before.standard.outbox);
-        assert_eq!(ledger.inbox(), aseity::h(&before.inbox(), &message.commitment()));
+        assert_eq!(ledger.accumulator(), aseity::h(&before.accumulator(), &message.commitment()));
     }
 }
 

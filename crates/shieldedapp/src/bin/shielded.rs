@@ -260,7 +260,7 @@ fn deposit(name: &str, wei: u128) {
     let ledger = replay();
     let mut wallet = Wallet::load(name);
     let rcm = random_word();
-    let note = Note { owner: address(&wallet.key), value: wei, rho: deposit_rho(&domain(), &ledger.inbox()), rcm };
+    let note = Note { owner: address(&wallet.key), value: wei, rho: deposit_rho(&domain(), &ledger.accumulator()), rcm };
     let message = Message::Queued {
         first: inner(&note.owner, &rcm).to_vec(),
         second: vec![],

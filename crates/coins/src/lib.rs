@@ -480,8 +480,14 @@ impl Ledger {
         self.standard.configuration(&self.tree.root())
     }
 
-    /// The inbox's accumulator over the messages consumed.
+    /// The inbox a span ending here states (`aseity::Ledger::stated_inbox`): the inbox word, or its unsettled form
+    /// while a batch is open.
     pub fn inbox(&self) -> Word {
+        self.standard.stated_inbox()
+    }
+
+    /// The inbox's accumulator over the messages consumed.
+    pub fn accumulator(&self) -> Word {
         self.standard.inbox
     }
 

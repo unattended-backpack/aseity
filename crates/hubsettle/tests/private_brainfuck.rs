@@ -42,7 +42,7 @@ fn a_private_message_runs_in_segments_and_the_machine_goes_on() {
         Claim::One {
             program: brainfuck().id(),
             domain: DOMAIN,
-            ends: Ends { before, after: machine.configuration(), inbox: ledger.inbox }
+            ends: Ends { before, after: machine.configuration(), inbox: ledger.stated_inbox() }
         }
     );
 
@@ -90,7 +90,7 @@ fn a_private_message_through_the_vault_claims_its_escrow() {
     let node = chain_down(nodes, &plan, &mut report, &mut |_| ());
     assert_eq!(
         node.claim,
-        Claim::One { program: brainfuck().id(), domain: DOMAIN, ends: Ends { before, after: machine.configuration(), inbox: ledger.inbox } }
+        Claim::One { program: brainfuck().id(), domain: DOMAIN, ends: Ends { before, after: machine.configuration(), inbox: ledger.stated_inbox() } }
     );
     // The inbox took the reveal at the tip.
     let reveal = aseity::Entry::Reveal { c, index: 0 }.commitment(&aseity::flat(&run.residue), &aseity::ZERO);
@@ -221,7 +221,7 @@ fn a_private_run_takes_no_other_course() {
     assert!(hub::prove_chain::<lean_vm_core::StableProver>(&twice, 1).is_err(), "a segment twice");
     // A span that ends partway through the run states an inbox no run consumes, so no settlement takes it: the
     // first segment alone, and the first two chained. The whole run states the inbox itself.
-    let unsettled = aseity::unsettled(&s0.ledgers.1.inbox);
+    let unsettled = aseity::unsettled(&s0.ledgers.1.inbox_word());
     let Claim::One { ends, .. } = &nodes[0].claim else { panic!() };
     assert_eq!((ends.after, ends.inbox), (aseity::Ledger::configuration(&s0.ledgers.1, &s0.after), unsettled));
     let (two, _) = hub::prove_chain::<lean_vm_core::StableProver>(&nodes[..2], 1).unwrap();
@@ -255,7 +255,7 @@ fn a_private_message_of_one_segment() {
         Claim::One {
             program: brainfuck().id(),
             domain: DOMAIN,
-            ends: Ends { before, after: machine.configuration(), inbox: ledger.inbox }
+            ends: Ends { before, after: machine.configuration(), inbox: ledger.stated_inbox() }
         }
     );
     assert_eq!(run.residue, [b'!' + 10]);

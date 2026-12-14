@@ -88,7 +88,7 @@ fn a_transaction_through_the_vault_claims_its_escrowed_wei() {
     assert_eq!(ledger.escrowed(&word(0xcc), 1), Some(aseity::number(4)), "another entry waits");
     assert_eq!(ledger.standard.outbox.exits(), 0);
     let reveal = aseity::Entry::Reveal { c, index: 0 }.commitment(&coins::flat(&proof.published.message()), &[0; 32]);
-    assert_eq!(ledger.inbox(), aseity::h(&before.inbox(), &reveal));
+    assert_eq!(ledger.accumulator(), aseity::h(&before.accumulator(), &reveal));
     assert_eq!(ledger.commitments.leaf(0), tx.outputs[0].commitment());
     // Claimed once: the same reveal again claims nothing.
     assert_eq!(message.consume(&mut ledger.clone(), &DOMAIN), Err(Refusal::NoEntry));
