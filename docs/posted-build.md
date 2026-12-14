@@ -525,7 +525,7 @@ counts epochs of `2^k` seconds.
     step.
 27. **Batch facts in a landing's record** are checked against the hub's leaf word (`batchFacts`), not
     `factWord`, when the operator decides a root landed (`facts::stated_on_chain`).
-28. **The session and its fixtures move past 6e.** hubsettle's five-machine session writes the fixtures that forge
+28. **The session and its fixtures move to step 9.** hubsettle's five-machine session writes the fixtures that forge
     (`Hub.t.sol`, `EndToEnd.t.sol`), the replica (`session.rs`) and `shielded_replay` replay. 6e changes the
     settlement interface (routes go), and the plan regenerates fixtures in step 9, so the session is ported to
     batches once, after 6e; until then the two fixture tests stay ignored and the old fixtures still replay in
@@ -559,3 +559,53 @@ counts epochs of `2^k` seconds.
   check; weights (a marker 3,933 cycles against 13,500; the longest entry 1,328,163 against 1,428,000).
 - Green after the change: machine, `brainfuck_standard.rs`, `private_brainfuck.rs`, hub `batches.rs`, coinsapp
   `leaf.rs`, shieldedapp `spend.rs`.
+
+### Step 6d, operator, and 6e (done)
+
+- 6d: the operator pools entries with their credentials' proofs (WS `entry`), proves each message node, posts a
+  batch (`post-entries`: the aggregate, the upload, `appendEntry` per entry, `close`, `postMessages`), lands a batch
+  node for every marker a run crosses, and rebuilds other posters' aggregates from the chain. `hubsettle entry`
+  makes Brainfuck and coins entries. `test-operator` 52 of 52.
+- 6e: the routed lane is retired (items 29 to 32). forge 103, `test-operator` 52, `test-facts` 28, replica 8,
+  operator 6.
+- **6e's named check ran on two of the three machines.** The shielded machine's end to end waits for the wallet
+  (step 8); its operator path on batches has compiled and never run (item 25).
+
+## Step 7: verdicts (design, 2026-12-14, written before any result)
+
+**Agreement.** For every corpus case the three verifiers (native Rust `NodeProof::verify`; the batch node's guest,
+executed on the case's bytes; the Solidity session over the uploaded bytes) must reach the same verdict:
+**accept**, **reject**, or **no verdict reachable** for all three. A panic, an empty revert, an out-of-gas revert at
+the caps, or a retry that never ends counts as a disagreement. The guest leg runs the batch node's witness and the
+VM's `execute` on the bad bytes directly, never behind a native check, so it is not Rust compared with Rust.
+
+**Gate.** The run stops, with everything committed and written up, if a disagreement survives a fix of new code, or
+if a unit exceeds the gas cap (16,777,216, with the transaction's overhead) at the frozen shape caps. No case is
+dropped and no cap moved to pass.
+
+**Order of work, gate first.**
+
+1. A narrow fixture writer (`hubsettle`) for real aggregates at the current join: 1, 16 and 17 entries, with header
+   cells, message words and batch ids. Not the session.
+2. S1c on today's stages: port the scan tests from `spike-s1` (`SpikeS1.t.sol`), and measure what S1 estimated:
+   T_RING and W_CLIMB at the caps, BUS_TAIL at the hub's own log bytecode, and the per-transaction overhead (state
+   calldata, block list, window checks).
+3. The corpus's Rust and guest legs: deletions and insertions at the cursors' meeting point and at the streams'
+   bounds, deep truncations (half, 128 bytes and below, zero), header values at and past each cap, a case per
+   content selector, fabricated well-formed fronts at the caps. Rust must return `Err` and never panic.
+4. Only then: `T.sol`'s `left` rule (`ProofExhausted` against `SliceShort`, `ProofNotConsumed` at DONE); session 1
+   bound to the upload (seal `(stateHash, fpos, bpos)`, block-authenticated windows, the allowlist, try and catch);
+   session 2 (keyed by batch, opener and opening fingerprint; only its final comparison records); the hub records
+   REJECTED and ACCEPTED exclusively, replacing step 5's stub; S1's hardening (StageKeccak's bare `require` and
+   checked subtraction, StageWhir's iterative sort). Landings keep the link-chain sessions beside the new kind; the
+   mutation suites and `test-operator` run again after `T.sol` changes.
+5. The corpus's Solidity leg, through real sessions at random cuts.
+6. The replica and the operator read verdicts from the chain (retiring item 22); a junk batch is rejected on a local
+   chain for the amplification figure; both landing figures are taken.
+
+**Statement pinning.** Session 1's program, word and deferred claim come from the hub's record of the batch (the
+header cells `postMessages` logged and hashed), never from the opener.
+
+**Every batch reaches a verdict.** `postMessages` refuses a header whose length is not the join's point length plus
+one value (in 16-byte cells), so no batch is posted that a session cannot judge; any other header value ends
+REJECTED by session 2's comparison. A batch must never sit at reason 6 for good.
