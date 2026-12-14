@@ -167,6 +167,21 @@ fn escrow_holds(ledger: &aseity::Ledger, taken: &Taken) -> bool {
     aseity::reveal_of(&taken.second).is_some_and(|(c, index)| ledger.escrow.holds(index, &c))
 }
 
+/// Post `taken` to a Brainfuck machine: a batch's marker and its entries, or a message (`program`). `None` if it is
+/// none the machine can consume.
+fn post_taken(machine: &mut Machine, taken: &Taken) -> Option<()> {
+    match &taken.batch {
+        Some(b) => {
+            machine.post_marker(b.batch, b.e_m, b.time, b.verdict);
+            for entry in &b.entries {
+                machine.post_entry(entry.clone());
+            }
+        }
+        None => machine.post(program(taken)?),
+    }
+    Some(())
+}
+
 /// The message a Brainfuck machine takes for `taken`: a witnessed one is private, carried by its residue alone
 /// (`machine::private`), and has no second stream.
 fn program(taken: &Taken) -> Option<Message> {
@@ -181,16 +196,15 @@ impl Follow for BrainfuckMachine {
         if let Some(refused) = no_fact(taken) {
             return refused;
         }
-        let (message, alarm) = match program(taken) {
-            Some(message) => (message, None),
-            None => (
-                Message::new(b"", b"").unwrap(),
-                Some(format!("message {} is none a Brainfuck machine can consume", taken.id())),
-            ),
-        };
         let machine = &mut self.machine;
         let exits = machine.standard.as_ref().map_or(0, |ledger| ledger.outbox.exits());
-        machine.post(message);
+        let alarm = match post_taken(machine, taken) {
+            Some(()) => None,
+            None => {
+                machine.post(Message::new(b"", b"").unwrap());
+                Some(format!("message {} is none a Brainfuck machine can consume", taken.id()))
+            }
+        };
         let (mut steps, mut output, mut end) = (0, Vec::new(), "running");
         while let Some(step) = machine.step() {
             steps += 1;
@@ -211,11 +225,17 @@ impl Follow for BrainfuckMachine {
             steps,
             after: machine.configuration(),
             accumulator,
-            view: json!({
-                "program": clip(&taken.first), "program_len": taken.first.len(),
-                "input": clip(&taken.second), "input_len": taken.second.len(),
-                "output": clip(&output), "output_len": output.len(), "end": end, "refund": refund,
-            }),
+            view: match &taken.batch {
+                Some(b) => json!({
+                    "batch": hex(&b.batch), "entries": b.entries.len(),
+                    "output": clip(&output), "output_len": output.len(), "end": end,
+                }),
+                None => json!({
+                    "program": clip(&taken.first), "program_len": taken.first.len(),
+                    "input": clip(&taken.second), "input_len": taken.second.len(),
+                    "output": clip(&output), "output_len": output.len(), "end": end, "refund": refund,
+                }),
+            },
             detail: json!({ "output": hex(&output) }),
             alarm,
         })
@@ -241,9 +261,7 @@ impl Follow for BrainfuckMachine {
     fn envelope_at(&self, run: &[&Taken], position: u64) -> Option<(Word, aseity::Ledger)> {
         let mut machine = Machine::on_standard();
         for taken in run {
-            let mut posted = Message::new(&taken.first, &taken.second).ok()?;
-            posted.entry = taken.entry;
-            machine.post(posted);
+            post_taken(&mut machine, taken)?;
         }
         (machine.run(position) == position).then(|| (machine.config.hash(), machine.standard.clone().expect("on the standard")))
     }
@@ -269,9 +287,7 @@ impl Follow for BrainfuckMachine {
             return Some(0);
         }
         for taken in run {
-            let mut posted = Message::new(&taken.first, &taken.second).ok()?;
-            posted.entry = taken.entry;
-            machine.post(posted);
+            post_taken(&mut machine, taken)?;
         }
         let mut steps = 0;
         while machine.step().is_some() {
@@ -336,6 +352,27 @@ fn escrow_view(ruled: &aseity::Wei) -> Value {
     }
 }
 
+/// A coins outcome, for a page: `value` the wei a vault message brought.
+fn outcome_view(outcome: &Outcome, value: &str) -> Value {
+    match outcome {
+        Outcome::Deposited { id } => json!({ "did": "deposited", "id": hex(id), "value": value }),
+        Outcome::Refunded { why: reason, exit } => json!({ "did": "refunded", "why": why(*reason), "exit": exit }),
+        Outcome::Withdrawn { spent, change, exit } => json!({
+            "did": "withdrew",
+            "spent": spent.iter().map(|id| hex(id)).collect::<Vec<_>>(),
+            "change": change.map(|id| hex(&id)), "exit": exit,
+        }),
+        Outcome::Sent { spent, paid, change } => json!({
+            "did": "sent",
+            "spent": spent.iter().map(|id| hex(id)).collect::<Vec<_>>(),
+            "paid": paid.map(|id| hex(&id)), "change": change.map(|id| hex(&id)),
+        }),
+        Outcome::Escrow(ruled) => escrow_view(ruled),
+        Outcome::Refused(refusal) => json!({ "did": "nothing", "why": format!("the standard refuses it: {refusal:?}") }),
+        Outcome::Nothing(reason) => json!({ "did": "nothing", "why": why(*reason) }),
+    }
+}
+
 fn why(why: Why) -> &'static str {
     match why {
         Why::Shape => "its streams are of no kind's lengths",
@@ -354,6 +391,23 @@ impl Follow for CoinsMachine {
     fn push(&mut self, taken: &Taken) -> Pushed {
         if let Some(refused) = no_fact(taken) {
             return refused;
+        }
+        if let Some(b) = &taken.batch {
+            let (ledger, domain) = (&mut self.ledger, &self.domain);
+            ledger.take_marker(&b.batch, &b.e_m, b.time, b.verdict, &mut aseity::Hints::default());
+            let outcomes: Vec<Value> = if b.verdict == aseity::posted::Verdict::Accepted {
+                b.entries.iter().map(|entry| outcome_view(&ledger.take_entry(domain, entry, &mut aseity::Hints::default()).outcome, "0")).collect()
+            } else {
+                Vec::new()
+            };
+            return Pushed::Took(Took {
+                steps: 1,
+                after: ledger.configuration(),
+                accumulator: ledger.accumulator(),
+                view: json!({ "batch": hex(&b.batch), "entries": outcomes }),
+                detail: Value::Null,
+                alarm: None,
+            });
         }
         let (ledger, domain) = (&mut self.ledger, &self.domain);
         let mut alarm = None;
@@ -398,23 +452,7 @@ impl Follow for CoinsMachine {
             (_, Some(value)) => wei(&value),
             _ => "0".to_string(),
         };
-        let did = match &outcome {
-            Outcome::Deposited { id } => json!({ "did": "deposited", "id": hex(id), "value": value }),
-            Outcome::Refunded { why: reason, exit } => json!({ "did": "refunded", "why": why(*reason), "exit": exit }),
-            Outcome::Withdrawn { spent, change, exit } => json!({
-                "did": "withdrew",
-                "spent": spent.iter().map(|id| hex(id)).collect::<Vec<_>>(),
-                "change": change.map(|id| hex(&id)), "exit": exit,
-            }),
-            Outcome::Sent { spent, paid, change } => json!({
-                "did": "sent",
-                "spent": spent.iter().map(|id| hex(id)).collect::<Vec<_>>(),
-                "paid": paid.map(|id| hex(&id)), "change": change.map(|id| hex(&id)),
-            }),
-            Outcome::Escrow(ruled) => escrow_view(ruled),
-            Outcome::Refused(refusal) => json!({ "did": "nothing", "why": format!("the standard refuses it: {refusal:?}") }),
-            Outcome::Nothing(reason) => json!({ "did": "nothing", "why": why(*reason) }),
-        };
+        let did = outcome_view(&outcome, &value);
         Pushed::Took(Took {
             steps: 1,
             after: ledger.configuration(),
@@ -523,6 +561,37 @@ impl Follow for ShieldedMachine {
     /// run read from the chain never holds one, and a projection does not take one in.
     fn push(&mut self, taken: &Taken) -> Pushed {
         let ledger = &mut self.ledger;
+        if let Some(b) = &taken.batch {
+            // A posted batch: its spends, each applied or refused as the leaf decides.
+            ledger.take_marker(&b.batch, &b.e_m, b.time, b.verdict, &mut aseity::Hints::default());
+            let mut spends = Vec::new();
+            if b.verdict == aseity::posted::Verdict::Accepted {
+                for entry in &b.entries {
+                    let consumed = ledger.take_entry(entry, &mut aseity::Hints::default());
+                    spends.push(match (&consumed.applied, consumed.standard.refusal) {
+                        (Some(p), _) => {
+                            self.transactions += 1;
+                            json!({
+                                "did": "applied", "slot": p.slot, "tags": [hex(&p.tags[0]), hex(&p.tags[1])],
+                                "commitments": [hex(&p.commitments[0]), hex(&p.commitments[1])],
+                                "to": hex(&p.to), "paid": p.value.to_string(),
+                                "ciphertexts": [hex(&p.sealed.note), hex(&p.sealed.change)],
+                            })
+                        }
+                        (None, Some(refusal)) => json!({ "did": "nothing", "why": format!("the standard refuses it: {refusal:?}") }),
+                        (None, None) => json!({ "did": "nothing", "why": format!("{:?}", consumed.unapplied) }),
+                    });
+                }
+            }
+            return Pushed::Took(Took {
+                steps: 1,
+                after: ledger.config(),
+                accumulator: ledger.accumulator(),
+                view: json!({ "batch": hex(&b.batch), "entries": spends }),
+                detail: Value::Null,
+                alarm: None,
+            });
+        }
         let (published, outcome) = if taken.source == Source::Reveal {
             match (aseity::reveal_of(&taken.second), shielded::Published::from_message(&taken.first)) {
                 (Some((c, index)), Some(p)) if ledger.open(&c, index, &p, &mut aseity::Hints::default()).is_ok() => (Some(p), None),

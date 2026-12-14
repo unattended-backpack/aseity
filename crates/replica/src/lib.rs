@@ -35,6 +35,47 @@ pub const ACCEPTS: &str = "Accepts(uint256,bytes32)";
 pub const ROUTED: &str = "Routed(uint256,uint256,bytes32,bytes32,bytes32,bytes)";
 /// A batch was posted (`Hub.postBatch`): its entries were logged as `Routed`, in its transaction, just before.
 pub const BATCH: &str = "Batch(bytes32,address,bytes32,bytes32,uint256,bytes32,uint256)";
+/// `Hub.Marker`: a posted batch's marker in a machine's queue (plan v4).
+pub const MARKER: &str = "Marker(uint256,uint256,bytes32,bytes32,bytes32,uint256)";
+/// `Uploads.appendEntry`, whose calldata holds a posted entry's bytes.
+pub const APPEND_ENTRY: &str = "appendEntry(uint256,uint256,uint256,bytes32,bytes,bytes)";
+
+/// A posted batch as one machine's queue takes it: its marker (the batch, the hash of the machine's entries in it,
+/// the block's timestamp), the verdict it is taken under, and the machine's entries of it, in posted order. Whoever
+/// fetches a `Marker` log fetches the entries beside it, from the upload's `appendEntry` calls (`batchEntries`).
+///
+/// Until step 7 the hub records no verdict but ACCEPTED, which a settlement records as it states the batch's fact:
+/// a batch whose marker reaches a machine is taken as accepted.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Batched {
+    pub batch: Word,
+    pub e_m: Word,
+    pub time: u64,
+    pub verdict: aseity::posted::Verdict,
+    pub entries: Vec<aseity::posted::Entry>,
+}
+
+impl Batched {
+    /// Whether the entries are the ones the marker names.
+    pub fn whole(&self) -> bool {
+        self.entries.iter().fold([0; 32], |e, x| aseity::posted::entries_step(&e, &x.hash())) == self.e_m
+    }
+}
+
+/// A posted entry's bytes from an `appendEntry` call's calldata, if it is one.
+pub fn append_entry(input: &[u8]) -> Option<aseity::posted::Entry> {
+    if input.get(..4)? != &topic(APPEND_ENTRY)[..4] {
+        return None;
+    }
+    let data = &input[4..];
+    Some(aseity::posted::Entry {
+        machine: number(data.get(32..64)?)?,
+        kind: number(data.get(64..96)?)?,
+        pid: data.get(96..128)?.try_into().ok()?,
+        outputs: bytes_at(data, 128)?,
+        payload: bytes_at(data, 160)?,
+    })
+}
 /// `Hub.pin(machine)`: anyone pins a machine's configuration, so its exits can be withdrawn under it.
 pub const PIN: &str = "pin(uint256)";
 /// `MachineVault.withdraw(envelope, index, to, value, path, payee)`.
@@ -214,6 +255,8 @@ pub struct Taken {
     /// For a message brought proven (its poster's node, which no one else could make): the configuration its proof
     /// starts at. It applies there alone, so a run that would take it elsewhere leaves it out.
     pub from: Option<Word>,
+    /// For a posted batch's marker: the batch and the machine's entries of it.
+    pub batch: Option<Batched>,
 }
 
 impl Taken {
@@ -225,7 +268,7 @@ impl Taken {
         } else {
             (Source::Whole, Entry::Whole, aseity::commitment(first, second))
         };
-        Self { source, entry, first: first.to_vec(), second: second.to_vec(), commitment, at: At::default(), from: None }
+        Self { source, entry, first: first.to_vec(), second: second.to_vec(), commitment, at: At::default(), from: None, batch: None }
     }
 
     /// A reveal: a private run's public stream `first`, opening the commitment `c` and claiming the escrow's entry
@@ -234,14 +277,14 @@ impl Taken {
         let entry = Entry::Reveal { c: *c, index };
         let commitment = entry.commitment(&aseity::flat(first), &aseity::ZERO);
         let second = aseity::reveal_stream(c, index);
-        Self { source: Source::Reveal, entry, first: first.to_vec(), second, commitment, at: At::default(), from: None }
+        Self { source: Source::Reveal, entry, first: first.to_vec(), second, commitment, at: At::default(), from: None, batch: None }
     }
 
     /// A fact entry staged in a run: its first stream `first`, and the word of the fact it carries.
     pub fn fact(first: &[u8], word: &Word) -> Self {
         let entry = Entry::Fact { word: *word };
         let commitment = entry.commitment(&aseity::flat(first), &aseity::ZERO);
-        Self { source: Source::Fact, entry, first: first.to_vec(), second: word.to_vec(), commitment, at: At::default(), from: None }
+        Self { source: Source::Fact, entry, first: first.to_vec(), second: word.to_vec(), commitment, at: At::default(), from: None, batch: None }
     }
 
     /// The same, brought proven from configuration `from`.
@@ -277,6 +320,8 @@ pub struct Queued {
     pub second: Vec<u8>,
     /// For a fact routed to the queue (`Routed`), the word of the fact: its second stream is the word too.
     pub fact: Option<Word>,
+    /// For a posted batch's marker: the batch and the machine's entries of it.
+    pub batch: Option<Batched>,
 }
 
 impl Queued {
@@ -298,6 +343,7 @@ impl Queued {
             commitment: self.commitment,
             at: self.at.clone(),
             from: None,
+            batch: self.batch.clone(),
         }
     }
 
@@ -494,6 +540,8 @@ pub struct Followed {
     /// many messages of the run the settlements consumed.
     pub settled: Word,
     pub settled_inbox: Word,
+    /// The verdict chain the hub holds for it (`Hub.vaccs`): over every batch its settled runs crossed.
+    pub settled_vacc: Word,
     pub taken: u64,
     pub settled_count: usize,
     /// Where the settled configuration is in the machine's run: micro-steps taken for Brainfuck, messages
@@ -689,6 +737,7 @@ impl Followed {
             commitment,
             at: At::default(),
             from: None,
+            batch: None,
         };
         let run: Vec<Taken> = self.run().into_iter().cloned().collect();
         let start = self.settled_count.min(run.len());
@@ -835,7 +884,7 @@ pub struct Replica {
     pub batches: Vec<PostedBatch>,
     /// The `Routed` logs of the transaction being read, until its `Batch` log claims them.
     routed_in_tx: Vec<(String, BatchEntry)>,
-    topics: [Word; 10],
+    topics: [Word; 11],
 }
 
 /// One entry of a posted batch: the machine and queue place it took, and the fact it needs stated.
@@ -957,6 +1006,7 @@ impl Replica {
                 topic(ACCEPTS),
                 topic(ROUTED),
                 topic(BATCH),
+                topic(MARKER),
             ],
             settings,
             machines: Vec::new(),
@@ -972,8 +1022,8 @@ impl Replica {
     }
 
     /// The topics a filter for the hub's logs names, in the order `Created`, `Posted`, `Settled`, `Staged`,
-    /// `Skipped`, `Pinned`, `Stated`, `Accepts`, `Routed`, `Batch`.
-    pub fn topics(&self) -> [Word; 10] {
+    /// `Skipped`, `Pinned`, `Stated`, `Accepts`, `Routed`, `Batch`, `Marker`.
+    pub fn topics(&self) -> [Word; 11] {
         self.topics
     }
 
@@ -1004,7 +1054,14 @@ impl Replica {
             .flatten()
             .filter_map(|call| call.as_str().and_then(|text| unhex(text).ok()))
             .collect();
-        self.take_with(&topics, &data, at, &calls);
+        // A `Marker` log comes with its batch's entries for the machine, read from the upload's calls.
+        let entries: Vec<aseity::posted::Entry> = log["batchEntries"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(|call| call.as_str().and_then(|text| unhex(text).ok()).and_then(|input| append_entry(&input)))
+            .collect();
+        self.take_full(&topics, &data, at, &calls, entries);
         Ok(())
     }
 
@@ -1015,6 +1072,11 @@ impl Replica {
 
     /// Take a log of the hub, with the `Hub.stage` calls of its transaction.
     pub fn take_with(&mut self, topics: &[Word], data: &[u8], at: At, calls: &[Vec<u8>]) {
+        self.take_full(topics, data, at, calls, Vec::new());
+    }
+
+    /// Take a log of the hub, with the `Hub.stage` calls of its transaction and, for a `Marker`, its entries.
+    pub fn take_full(&mut self, topics: &[Word], data: &[u8], at: At, calls: &[Vec<u8>], entries: Vec<aseity::posted::Entry>) {
         self.next_block = self.next_block.max(at.block + 1);
         let taken = match topics.first() {
             Some(first) if *first == self.topics[0] => self.created(topics, data, at),
@@ -1027,6 +1089,7 @@ impl Replica {
             Some(first) if *first == self.topics[7] => self.accepts(topics),
             Some(first) if *first == self.topics[8] => self.routed(topics, data, at),
             Some(first) if *first == self.topics[9] => self.batch(topics, data, at),
+            Some(first) if *first == self.topics[10] => self.marker(topics, data, at, entries),
             _ => None,
         };
         if taken.is_none() {
@@ -1073,6 +1136,7 @@ impl Replica {
             queue: Vec::new(),
             settled: genesis,
             settled_inbox: [0; 32],
+            settled_vacc: [0; 32],
             taken: 0,
             settled_count: 0,
             position,
@@ -1082,6 +1146,57 @@ impl Replica {
         };
         followed.rebuild(Vec::new());
         self.machines.push(followed);
+        Some(())
+    }
+
+    /// A posted batch's marker in a machine's queue: a queued message whose commitment is the marker's, taken with
+    /// the machine's entries of the batch. A marker whose entries were not all fetched raises the alarm: the
+    /// machine cannot go past it.
+    fn marker(&mut self, topics: &[Word], data: &[u8], at: At, entries: Vec<aseity::posted::Entry>) -> Option<()> {
+        let machine = number(topics.get(1)?)?;
+        let word = |k: usize| -> Option<Word> { data.get(32 * k..32 * k + 32)?.try_into().ok() };
+        let index = number(&word(0)?)?;
+        let (commitment, batch, e_m) = (word(1)?, word(2)?, word(3)?);
+        let time = number(&word(4)?)?;
+        let followed = self.machines.get_mut(usize::try_from(machine).ok()?)?;
+        if index != followed.posted {
+            followed.alarm = Some(format!("message {index} was logged where message {} belongs", followed.posted));
+        }
+        followed.posted += 1;
+        if followed.follow.is_none() {
+            return Some(());
+        }
+        if aseity::posted::marker(&batch, &e_m, time) != commitment {
+            followed.alarm = Some(format!("marker {index} commits otherwise than the hub logged"));
+        }
+        let batched = Batched { batch, e_m, time, verdict: aseity::posted::Verdict::Accepted, entries };
+        if !batched.whole() {
+            followed.alarm = Some(format!("the entries of marker {index} were not all read"));
+        }
+        let entry = Entry::Queued { origin: [0; 32], value: [0; 32] };
+        followed.logged_to_queue(index, &commitment, &at);
+        followed.queue.push(Queued {
+            index,
+            at: at.clone(),
+            commitment,
+            origin: [0; 32],
+            value: [0; 32],
+            first: Vec::new(),
+            second: Vec::new(),
+            fact: None,
+            batch: Some(batched.clone()),
+        });
+        followed.push(Taken {
+            source: Source::Queued(index),
+            entry,
+            first: Vec::new(),
+            second: Vec::new(),
+            commitment,
+            at,
+            from: None,
+            batch: Some(batched),
+        });
+        self.timeline.push((machine, index));
         Some(())
     }
 
@@ -1105,8 +1220,18 @@ impl Replica {
             followed.alarm = Some(format!("message {index} commits otherwise than the hub logged"));
         }
         followed.logged_to_queue(index, &commitment, &at);
-        followed.queue.push(Queued { index, at: at.clone(), commitment, origin, value, first: first.clone(), second: second.clone(), fact: None });
-        followed.push(Taken { source: Source::Queued(index), entry, first, second, commitment, at, from: None });
+        followed.queue.push(Queued {
+            index,
+            at: at.clone(),
+            commitment,
+            origin,
+            value,
+            first: first.clone(),
+            second: second.clone(),
+            fact: None,
+            batch: None,
+        });
+        followed.push(Taken { source: Source::Queued(index), entry, first, second, commitment, at, from: None, batch: None });
         self.timeline.push((machine, index));
         Some(())
     }
@@ -1174,6 +1299,7 @@ impl Replica {
             first,
             second: word.to_vec(),
             fact: Some(word),
+            batch: None,
         };
         let taken = queued.taken();
         let projected = followed.logged_to_queue(index, &commitment, &taken.at);
@@ -1334,16 +1460,24 @@ impl Replica {
         }
         let mut consumed = Vec::new();
         let mut next_queued = from.queue;
-        // A run of queued messages alone may settle unstaged: the hub walked the queue to it. So does the replica.
+        // The accumulator and the verdict chain the hub keeps after the step: the inbox the step states is the
+        // accumulator alone until a batch is crossed, then `H(acc | vacc)` (`Hub.inboxWord`).
+        let (mut acc_after, mut vacc_after) = (inbox, followed.settled_vacc);
+        // A run of queued messages alone may settle unstaged: the hub walked the queue to it, chaining the verdict of
+        // each batch whose marker it crossed. So does the replica.
         if !found && !batched && queue >= from.queue {
             let walked: Option<Vec<Taken>> =
                 (from.queue..queue).map(|k| followed.queue.get(usize::try_from(k).ok()?).map(Queued::taken)).collect();
             if let Some(walked) = walked {
                 let accumulator = walked.iter().fold(from.accumulator, |acc, t| aseity::h(&acc, &t.commitment));
-                if accumulator == inbox {
+                let vacc = walked.iter().filter_map(|t| t.batch.as_ref()).fold(followed.settled_vacc, |vacc, b| {
+                    aseity::posted::verdict_step(&vacc, &b.batch, b.verdict)
+                });
+                if aseity::inbox_word(&accumulator, &vacc) == inbox {
                     found = true;
                     consumed = walked;
                     next_queued = queue;
+                    (acc_after, vacc_after) = (accumulator, vacc);
                 }
             }
         }
@@ -1430,7 +1564,8 @@ impl Replica {
             followed.settled_count = start + consumed.len();
         }
         followed.settled = after;
-        followed.settled_inbox = inbox;
+        followed.settled_inbox = acc_after;
+        followed.settled_vacc = vacc_after;
         followed.taken = queue;
         followed.pieces.retain(|key, _| key.0 != from && key.0.queue >= queue);
         followed.position = followed.locate(&after);
@@ -1694,6 +1829,45 @@ pub mod logs {
         log(hub, &[topic(SETTLED), number(machine)], &data, block, index)
     }
 
+    /// The calldata of `Uploads.appendEntry` for `entry`, in the upload of nonce `nonce`.
+    pub fn append_entry_calldata(nonce: u64, entry: &aseity::posted::Entry) -> Vec<u8> {
+        let padded = |len: usize| len.div_ceil(32) * 32;
+        let mut data = topic(APPEND_ENTRY)[..4].to_vec();
+        data.extend(number(nonce));
+        data.extend(number(entry.machine));
+        data.extend(number(entry.kind));
+        data.extend(entry.pid);
+        data.extend(number(192));
+        data.extend(number(192 + 32 + padded(entry.outputs.len()) as u64));
+        for stream in [&entry.outputs, &entry.payload] {
+            data.extend(number(stream.len() as u64));
+            data.extend(stream.iter());
+            data.resize(data.len() + padded(stream.len()) - stream.len(), 0);
+        }
+        data
+    }
+
+    /// The `Marker` log of a posted batch in a machine's queue, with the machine's entries of it beside it as a
+    /// reader fetches them (`batchEntries`).
+    #[allow(clippy::too_many_arguments)]
+    pub fn marker(
+        hub: &[u8; 20],
+        machine: u64,
+        message: u64,
+        batch: &Word,
+        entries: &[aseity::posted::Entry],
+        time: u64,
+        block: u64,
+        index: u64,
+    ) -> Value {
+        let e_m = entries.iter().fold([0; 32], |e, x| aseity::posted::entries_step(&e, &x.hash()));
+        let commitment = aseity::posted::marker(batch, &e_m, time);
+        let data = [number(message), commitment, *batch, e_m, number(time)].concat();
+        let mut log = log(hub, &[topic(MARKER), number(machine)], &data, block, index);
+        log["batchEntries"] = serde_json::json!(entries.iter().map(|e| hex(&append_entry_calldata(1, e))).collect::<Vec<_>>());
+        log
+    }
+
     /// The `Staged` log of a `Hub.stage` call, from its calldata and where it reached, with the call beside it as a
     /// reader fetches it (`stageCalls`).
     pub fn staged(hub: &[u8; 20], calldata: &[u8], reached: &run::Point, block: u64, index: u64) -> Value {
@@ -1800,6 +1974,48 @@ mod tests {
         });
         assert!(unwei(&"9".repeat(78)).is_err());
         assert!(unwei("1e9").is_err());
+    }
+
+    /// A Brainfuck machine follows a posted batch from its `Marker` log and the entries read beside it, and a
+    /// settlement that walks the queue past the marker states `H(acc | vacc)`, which the replica agrees with. A
+    /// marker whose entries were not read raises the alarm.
+    #[test]
+    fn a_batch_is_followed_from_its_marker() {
+        let hub = [0x11; 20];
+        let app = [0xbf; 32];
+        let mut replica = Replica::new(Settings::standard(1337, hub, app, [0xc0; 32], None));
+        let genesis = machine::Machine::on_standard().configuration();
+        replica.take_rpc_log(&logs::created(&hub, 0, &app, &[0x22; 20], &genesis, "bf", 1, 0)).unwrap();
+        let place = aseity::posted::Place { chain: 1337, hub, machine: 0 };
+        let entry = |program: &[u8], input: &[u8], kind: u64| {
+            let payload = machine::payload(program, input);
+            let outputs = machine::credential(&place, &[5; 32], &[6; 32], 2, &payload).bytes();
+            aseity::posted::Entry { machine: 0, kind, pid: [0x77; 32], outputs, payload }
+        };
+        // A batch at epoch 2, within the lifetime of a machine that has ended none: one message, one of another kind.
+        let entries = [entry(b",.", b"x", machine::KIND_MESSAGE), entry(b",.", b"z", 2)];
+        replica.take_rpc_log(&logs::marker(&hub, 0, 0, &[1; 32], &entries, 2_500, 3, 0)).unwrap();
+        let followed = &replica.machines[0];
+        assert_eq!(followed.alarm, None);
+        assert_eq!(followed.follow.as_ref().unwrap().query("output", &Value::Null), Value::String(hex(b"x")));
+        // The settlement of the marker, by a walk of the queue.
+        let records: Vec<Word> = followed.queue.iter().map(|q| q.commitment).collect();
+        let acc = records.iter().fold([0; 32], |acc, c| aseity::h(&acc, c));
+        let vacc = followed.queue.iter().filter_map(|q| q.batch.as_ref()).fold([0; 32], |v, b| {
+            aseity::posted::verdict_step(&v, &b.batch, b.verdict)
+        });
+        let after = followed.follow.as_ref().unwrap().configuration();
+        let reached = run::Point { accumulator: aseity::inbox_word(&acc, &vacc), queue: 1, batched: false };
+        replica.take_rpc_log(&logs::settled(&hub, 0, &genesis, &after, &reached, 4, 0)).unwrap();
+        let followed = &replica.machines[0];
+        assert_eq!(followed.alarm, None, "the replica agrees with the settlement");
+        assert_eq!((followed.settled_inbox, followed.settled_vacc), (acc, vacc));
+        assert!(replica.settlements[0].agreed);
+        // A marker whose entries were not read.
+        let mut unread = logs::marker(&hub, 0, 1, &[2; 32], &entries, 2_500, 5, 0);
+        unread["batchEntries"] = serde_json::json!([]);
+        replica.take_rpc_log(&unread).unwrap();
+        assert!(replica.machines[0].alarm.as_deref().is_some_and(|a| a.contains("not all read")));
     }
 
     #[test]
