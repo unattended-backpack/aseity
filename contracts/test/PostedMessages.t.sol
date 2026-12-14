@@ -28,6 +28,13 @@ contract PostedMessagesTest is Test {
   uint256 b;
   address constant POSTER = address(0xb0b);
 
+  /// A header of the length the hub takes: a cell for each of the program stack's coordinates, and the value.
+  bytes headerBytes;
+
+  function header () internal view returns (bytes memory) {
+    return headerBytes;
+  }
+
   function setUp () public {
     hub = new Hub(
       Verifier(address(0)),
@@ -38,6 +45,8 @@ contract PostedMessagesTest is Test {
     (_programs[0], _programs[1]) = (SPEND, REVEAL);
     a = hub.createWithPrograms(KIND, 0, "a", _programs);
     b = hub.createWithPrograms(KIND, 0, "b", _programs);
+    headerBytes = new bytes(16 * (hub.logBytecode() + 5));
+    headerBytes[0] = 0x68;
   }
 
   struct E {
@@ -90,7 +99,7 @@ contract PostedMessagesTest is Test {
     bytesClose(_nonce);
     vm.recordLogs();
     vm.prank(POSTER);
-    _batch = hub.postMessages(_nonce, bytes("header"), _words);
+    _batch = hub.postMessages(_nonce, header(), _words);
   }
 
   function test_the_hubs_word_is_the_aggregates_for_1_16_and_64 () public {
@@ -109,8 +118,8 @@ contract PostedMessagesTest is Test {
       assertEq(_word, Posted.aggregateWord(_words), "the hub's word is the canonical tree's");
       bytes32 _upload = uploads.id(POSTER, s + 1);
       (bytes32 _fingerprint, ) = uploads.closed(_upload);
-      assertEq(_batch, Posted.batchId(_upload, _fingerprint, keccak256("header"), _word, _entries));
-      assertEq(hub.batchFacts(_batch), Posted.batchFact(_batch, _fingerprint, keccak256("header"), _word));
+      assertEq(_batch, Posted.batchId(_upload, _fingerprint, keccak256(header()), _word, _entries));
+      assertEq(hub.batchFacts(_batch), Posted.batchFact(_batch, _fingerprint, keccak256(header()), _word));
     }
   }
 
@@ -185,7 +194,7 @@ contract PostedMessagesTest is Test {
     // The proof's bytes not closed yet.
     vm.prank(POSTER);
     vm.expectRevert(UploadClosed.selector);
-    hub.postMessages(1, "", _words);
+    hub.postMessages(1, header(), _words);
     bytesClose(1);
     // No entry appends after the close.
     vm.expectRevert(UploadClosed.selector);
@@ -195,24 +204,33 @@ contract PostedMessagesTest is Test {
     _wrong[0] = keccak256("another");
     vm.prank(POSTER);
     vm.expectRevert(BadShape.selector);
-    hub.postMessages(1, "", _wrong);
+    hub.postMessages(1, header(), _wrong);
     bytes32[] memory _two = new bytes32[](2);
     vm.prank(POSTER);
     vm.expectRevert(BadShape.selector);
-    hub.postMessages(1, "", _two);
+    hub.postMessages(1, header(), _two);
+    // A header of any other length than the program's claim: every batch must be one the judge can judge.
+    bytes memory _short = new bytes(16 * (hub.logBytecode() + 4));
+    vm.prank(POSTER);
+    vm.expectRevert(BadShape.selector);
+    hub.postMessages(1, _short, _words);
+    bytes memory _long = new bytes(16 * (hub.logBytecode() + 6));
+    vm.prank(POSTER);
+    vm.expectRevert(BadShape.selector);
+    hub.postMessages(1, _long, _words);
     // Only the hub closes a batch; the poster's posts once.
     vm.expectRevert(NotHub.selector);
     uploads.closeBatch(POSTER, 1);
     vm.prank(POSTER);
-    hub.postMessages(1, "", _words);
+    hub.postMessages(1, header(), _words);
     vm.prank(POSTER);
     vm.expectRevert(UnknownUpload.selector);
-    hub.postMessages(1, "", _words);
+    hub.postMessages(1, header(), _words);
     // An upload with no entry is no batch.
     bytesClose(2);
     vm.prank(POSTER);
     vm.expectRevert(EmptyUpload.selector);
-    hub.postMessages(2, "", new bytes32[](0));
+    hub.postMessages(2, header(), new bytes32[](0));
   }
 
   function test_an_upload_holds_at_most_256_entries () public {
@@ -244,7 +262,7 @@ contract PostedMessagesTest is Test {
     bytesClose(1);
     vm.prank(POSTER);
     _g = gasleft();
-    hub.postMessages(1, "", _words);
+    hub.postMessages(1, header(), _words);
     emit log_named_uint("close of 64 entries over 2 machines, gas", _g - gasleft());
   }
 }

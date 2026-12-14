@@ -34,6 +34,13 @@ contract PostedVerdictsTest is Test {
   bytes32 batchFact;
   address constant POSTER = address(0xb0b);
 
+  /// A header of the length the hub takes: a cell for each of the program stack's coordinates, and the value.
+  bytes headerBytes;
+
+  function header () internal view returns (bytes memory) {
+    return headerBytes;
+  }
+
   function setUp () public {
     hub = new HubHarness(
       Verifier(address(new Believer())),
@@ -44,6 +51,8 @@ contract PostedVerdictsTest is Test {
     bytes32[] memory _programs = new bytes32[](1);
     _programs[0] = SPEND;
     a = hub.createWithPrograms(KIND, 0, "a", _programs);
+    headerBytes = new bytes(16 * (hub.logBytecode() + 5));
+    headerBytes[0] = 0x68;
   }
 
   /// Post a batch of `n` entries for machine `a` under `nonce`, over the aggregate bytes `agg`.
@@ -67,7 +76,7 @@ contract PostedVerdictsTest is Test {
     }
     uploads.append(_nonce, _agg);
     uploads.close(_nonce);
-    _batch = hub.postMessages(_nonce, bytes("header"), _words);
+    _batch = hub.postMessages(_nonce, header(), _words);
     vm.stopPrank();
   }
 
@@ -144,7 +153,7 @@ contract PostedVerdictsTest is Test {
 
   function test_a_rejected_batch_is_folded_as_rejected_and_never_accepted () public {
     bytes32 _batch = post(1, 1, "an aggregate");
-    hub.judge(_batch, 2);
+    hub.stubJudge(_batch, 2);
     assertEq(hub.hindrance(fold(1, list1(_batch), verdicts1(1))), 2);
     vm.expectRevert(Contrary.selector);
     accept(list1(_batch));
@@ -157,7 +166,7 @@ contract PostedVerdictsTest is Test {
     accept(list1(_batch));
     uint8 _rejected = hub.REJECTED();
     vm.expectRevert(Contrary.selector);
-    hub.judge(_batch, _rejected);
+    hub.stubJudge(_batch, _rejected);
   }
 
   function test_a_fact_of_no_posted_batch_is_refused () public {

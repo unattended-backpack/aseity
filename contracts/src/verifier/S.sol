@@ -317,8 +317,16 @@ library Hd {
   /// In such a session, the value the opening sent for the deferred claim.
   uint256 internal constant SENT_DEFER = 27;
 
+  /**
+    1 for session 1 of a posted batch (`Judge`): a verification of a node's
+    bytes, which end at its claims on the program's bytecode. After `glue` it
+    is DONE, holding the bus's claim, and never reads a program opening:
+    session 2 opens the program in a transcript of its own.
+  */
+  uint256 internal constant NODE = 28;
+
   /// The length of `State.head`.
-  uint256 internal constant WORDS = 28;
+  uint256 internal constant WORDS = 29;
 }
 
 /**

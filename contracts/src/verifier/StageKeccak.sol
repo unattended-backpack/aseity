@@ -2,7 +2,7 @@
 pragma solidity ^0.8.31;
 
 import { Tables } from "../generated/Tables.sol";
-import { KeccakProduct, KeccakLayer, KeccakOpening, WrongStage } from
+import { AnnouncedTableSizes, KeccakProduct, KeccakLayer, KeccakOpening, WrongStage } from
   "./Errors.sol";
 import { F } from "./F.sol";
 import { P } from "./P.sol";
@@ -152,7 +152,12 @@ contract StageKeccak is
   function packBits (
     State memory _s
   ) private pure returns (uint256) {
-    return Lay.heights(_s.head)[Lay.OP_KECCAK] - PACK_BITS;
+    // KECCAK's floor keeps it past a pack; were it not, the proof's announced sizes would be at fault.
+    uint256 _height = Lay.heights(_s.head)[Lay.OP_KECCAK];
+    if (_height < PACK_BITS) {
+      revert AnnouncedTableSizes();
+    }
+    return _height - PACK_BITS;
   }
 
   /**
@@ -257,7 +262,6 @@ contract StageKeccak is
     T.Tr memory _t
   ) private pure {
     unchecked {
-      require(SEGMENTS == 2 && (1 << SEGMENT_BITS) == SEGMENTS);
       uint256 _pack = packBits(_s);
       uint256 _words = POINT + _pack + SEGMENT_BITS;
       uint256[] memory _weights = P.eqKernel(

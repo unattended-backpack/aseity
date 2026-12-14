@@ -219,7 +219,7 @@ contract StageWhir is
   ) private pure {
     unchecked {
 
-      // An insertion sort below a dozen entries, a quicksort above.
+      // An insertion sort below a dozen entries, a heapsort above: no recursion, so no depth a proof could reach.
       if (_hi - _lo < 12) {
         for (uint256 i = _lo + 1; i < _hi; ++i) {
           uint256 _key = _a[i];
@@ -232,25 +232,46 @@ contract StageWhir is
         }
         return;
       }
-      uint256 _pivot = _a[_lo + (_hi - _lo) / 2];
-      (uint256 _i_, uint256 _j_) = (_lo, _hi - 1);
-      while (_i_ <= _j_) {
-        while (_a[_i_] < _pivot) ++_i_;
-        while (_a[_j_] > _pivot) --_j_;
-        if (_i_ <= _j_) {
-          (_a[_i_], _a[_j_]) = (_a[_j_], _a[_i_]);
-          ++_i_;
-          if (_j_ == 0) {
-            break;
-          }
-          --_j_;
+      uint256 _n = _hi - _lo;
+      for (uint256 _start = _n / 2; _start > 0;) {
+        --_start;
+        sift(_a, _lo, _start, _n);
+      }
+      for (uint256 _end = _n - 1; _end > 0; --_end) {
+        (_a[_lo], _a[_lo + _end]) = (_a[_lo + _end], _a[_lo]);
+        sift(_a, _lo, 0, _end);
+      }
+    }
+  }
+
+  /**
+    Restore the max-heap below `root` in the heap of `n` entries from `lo`.
+
+    @param _a The array.
+    @param _lo The heap's first index.
+    @param _root The entry to sift down.
+    @param _n The heap's size.
+  */
+  function sift (
+    uint256[] memory _a,
+    uint256 _lo,
+    uint256 _root,
+    uint256 _n
+  ) private pure {
+    unchecked {
+      while (true) {
+        uint256 _child = 2 * _root + 1;
+        if (_child >= _n) {
+          return;
         }
-      }
-      if (_j_ + 1 > _lo) {
-        sort(_a, _lo, _j_ + 1);
-      }
-      if (_i_ < _hi) {
-        sort(_a, _i_, _hi);
+        if (_child + 1 < _n && _a[_lo + _child] < _a[_lo + _child + 1]) {
+          ++_child;
+        }
+        if (_a[_lo + _root] >= _a[_lo + _child]) {
+          return;
+        }
+        (_a[_lo + _root], _a[_lo + _child]) = (_a[_lo + _child], _a[_lo + _root]);
+        _root = _child;
       }
     }
   }

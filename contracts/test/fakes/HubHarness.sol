@@ -16,8 +16,19 @@ contract HubHarness is Hub {
     Program memory _program
   ) Hub(_verifier_, _program) {}
 
+  /**
+    Record `batch` as posted over `upload`, as `postMessages` records one: for
+    the judge's tests over aggregates whose entries no real append would take.
+  */
+  function stubPost (
+    bytes32 _upload,
+    bytes32 _batch
+  ) external {
+    batchOf[_upload] = _batch;
+  }
+
   /// Give `batch` the verdict `verdict` as a session would.
-  function judge (
+  function stubJudge (
     bytes32 _batch,
     uint8 _verdict
   ) external {

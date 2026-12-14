@@ -161,7 +161,8 @@ fn post_taken(machine: &mut Machine, taken: &Taken) -> Option<()> {
     match &taken.batch {
         Some(b) => {
             machine.post_marker(b.batch, b.e_m, b.time, b.verdict);
-            for entry in &b.entries {
+            // A rejected batch is consumed whole: its entries are never read.
+            for entry in b.entries.iter().filter(|_| b.verdict == aseity::posted::Verdict::Accepted) {
                 machine.post_entry(entry.clone());
             }
         }

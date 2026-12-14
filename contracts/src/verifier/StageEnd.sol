@@ -313,6 +313,10 @@ contract StageEnd is
         _s.oodz = new uint256[](0);
         _s.defer = new uint256[](0);
         _s.phase = Ph.DONE;
+      } else if (_s.head[Hd.NODE] == 1) {
+
+        // A node's bytes end at its claims: session 2 opens the program.
+        _s.phase = Ph.DONE;
       } else {
         _s.phase = _s.head[Hd.PROGRAM_ROOT] == 0 ? Ph.BYTECODE : Ph.PROGRAM;
       }

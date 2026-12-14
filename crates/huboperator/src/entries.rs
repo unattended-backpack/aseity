@@ -204,6 +204,10 @@ pub fn for_landing(shared: &Shared, runs: &[(u64, u64, u64)], plan: &Plan, repor
             let Some(followed) = state.replica.machines.get(machine as usize) else { continue };
             for queued in followed.queue.iter().filter(|q| (from..to).contains(&q.index)) {
                 let Some(b) = &queued.batch else { continue };
+                // A batch the hub has judged needs no node: a landing or the L1 judge recorded its verdict.
+                if state.replica.verdicts.contains_key(&b.batch) {
+                    continue;
+                }
                 let posted = state.replica.messages.iter().find(|m| m.id == b.batch).ok_or("a crossed batch was never logged")?;
                 if !out.iter().any(|(id, _)| *id == b.batch) {
                     out.push((b.batch, posted.fingerprint));

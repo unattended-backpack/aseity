@@ -31,6 +31,8 @@ pub const PINNED: &str = "Pinned(uint256,bytes32)";
 pub const STATED: &str = "Stated(bytes32,bytes32,bytes32,uint256)";
 /// `Hub.Marker`: a posted batch's marker in a machine's queue (plan v4).
 pub const MARKER: &str = "Marker(uint256,uint256,bytes32,bytes32,bytes32,uint256)";
+/// `Hub.Verdict`: a batch's verdict, recorded by a landing that stated its fact or by the L1 judge.
+pub const VERDICT: &str = "Verdict(bytes32,uint8)";
 /// `Hub.Messages`: a batch of posted messages (plan v4), with its aggregate's deferred claim.
 pub const MESSAGES: &str = "Messages(bytes32,address,bytes32,bytes32,uint256,bytes32,bytes32,bytes32,uint256,bytes)";
 /// `Uploads.appendEntry`, whose calldata holds a posted entry's bytes.
@@ -828,7 +830,9 @@ pub struct Replica {
     pub facts: std::collections::BTreeMap<Word, Vec<Option<(Word, Word)>>>,
     /// The batches of posted messages, in the chain's order.
     pub messages: Vec<MessagesBatch>,
-    topics: [Word; 9],
+    /// Each batch's verdict, once the hub records one (`Verdict`).
+    pub verdicts: HashMap<Word, aseity::posted::Verdict>,
+    topics: [Word; 10],
 }
 
 /// A batch of posted messages (`Hub.Messages`): its upload, by id, fingerprint and length; the hash of the
@@ -937,6 +941,7 @@ impl Replica {
                 topic(STATED),
                 topic(MARKER),
                 topic(MESSAGES),
+                topic(VERDICT),
             ],
             settings,
             machines: Vec::new(),
@@ -947,12 +952,13 @@ impl Replica {
             strays: 0,
             facts: Default::default(),
             messages: Vec::new(),
+            verdicts: HashMap::new(),
         }
     }
 
     /// The topics a filter for the hub's logs names, in the order `Created`, `Posted`, `Settled`, `Staged`,
-    /// `Skipped`, `Pinned`, `Stated`, `Marker`, `Messages`.
-    pub fn topics(&self) -> [Word; 9] {
+    /// `Skipped`, `Pinned`, `Stated`, `Marker`, `Messages`, `Verdict`.
+    pub fn topics(&self) -> [Word; 10] {
         self.topics
     }
 
@@ -1017,6 +1023,7 @@ impl Replica {
             Some(first) if *first == self.topics[6] => self.stated(topics, data),
             Some(first) if *first == self.topics[7] => self.marker(topics, data, at, entries),
             Some(first) if *first == self.topics[8] => self.messages_batch(topics, data, at),
+            Some(first) if *first == self.topics[9] => self.verdict(topics, data),
             _ => None,
         };
         if taken.is_none() {
@@ -1095,7 +1102,9 @@ impl Replica {
         if aseity::posted::marker(&batch, &e_m, time) != commitment {
             followed.alarm = Some(format!("marker {index} commits otherwise than the hub logged"));
         }
-        let batched = Batched { batch, e_m, time, verdict: aseity::posted::Verdict::Accepted, entries };
+        // Taken as accepted until a verdict says otherwise (`verdict`); one recorded already stands.
+        let verdict = self.verdicts.get(&batch).copied().unwrap_or(aseity::posted::Verdict::Accepted);
+        let batched = Batched { batch, e_m, time, verdict, entries };
         if !batched.whole() {
             followed.alarm = Some(format!("the entries of marker {index} were not all read"));
         }
@@ -1121,6 +1130,42 @@ impl Replica {
             batch: Some(batched),
         });
         self.timeline.push((machine, index));
+        Some(())
+    }
+
+    /// A batch's verdict. A marker is taken as accepted until one comes, as a landing that crosses it records; a
+    /// batch the L1 judge rejects is taken again, rejected, on every machine it reached: its entries do nothing.
+    fn verdict(&mut self, topics: &[Word], data: &[u8]) -> Option<()> {
+        let batch = *topics.get(1)?;
+        let verdict = match number(data.get(..32)?)? {
+            1 => aseity::posted::Verdict::Accepted,
+            2 => aseity::posted::Verdict::Rejected,
+            _ => return None,
+        };
+        self.verdicts.insert(batch, verdict);
+        for followed in &mut self.machines {
+            let mut changed = false;
+            for queued in &mut followed.queue {
+                if let Some(b) = queued.batch.as_mut().filter(|b| b.batch == batch && b.verdict != verdict) {
+                    b.verdict = verdict;
+                    changed = true;
+                }
+            }
+            if changed && followed.follow.is_some() {
+                let run: Vec<Taken> = followed
+                    .run()
+                    .into_iter()
+                    .cloned()
+                    .map(|mut taken| {
+                        if let Some(b) = taken.batch.as_mut().filter(|b| b.batch == batch) {
+                            b.verdict = verdict;
+                        }
+                        taken
+                    })
+                    .collect();
+                followed.rebuild(run);
+            }
+        }
         Some(())
     }
 
@@ -1722,6 +1767,11 @@ pub mod logs {
         log
     }
 
+    /// The `Verdict` log of a batch: 1 accepted, 2 rejected.
+    pub fn verdict(hub: &[u8; 20], batch: &Word, verdict: u64, block: u64, index: u64) -> Value {
+        log(hub, &[topic(VERDICT), *batch], &number(verdict), block, index)
+    }
+
     /// The `Staged` log of a `Hub.stage` call, from its calldata and where it reached, with the call beside it as a
     /// reader fetches it (`stageCalls`).
     pub fn staged(hub: &[u8; 20], calldata: &[u8], reached: &run::Point, block: u64, index: u64) -> Value {
@@ -1922,6 +1972,37 @@ mod tests {
         assert_eq!(run, vec!["q0".to_string(), "q1".to_string(), carried.id()]);
         assert_eq!(followed.records[1].vacc, both, "each batch folded once, from zero");
         assert_eq!(followed.records[2].vacc, both);
+    }
+
+    /// A marker is taken as accepted until a verdict comes; a batch the judge rejects is taken again, rejected:
+    /// its entries do nothing, and the run's verdict chain folds it as rejected. A marker logged after its batch's
+    /// verdict takes the verdict at once.
+    #[test]
+    fn a_rejected_batch_is_taken_again_rejected() {
+        let hub = [0x11; 20];
+        let app = [0xbf; 32];
+        let mut replica = Replica::new(Settings::standard(1337, hub, app, [0xc0; 32], None));
+        let genesis = machine::Machine::on_standard().configuration();
+        replica.take_rpc_log(&logs::created(&hub, 0, &app, &[0x22; 20], &genesis, "bf", 1, 0)).unwrap();
+        let place = aseity::posted::Place { chain: 1337, hub, machine: 0 };
+        let payload = machine::payload(b",.", b"x");
+        let outputs = machine::credential(&place, &[5; 32], &[6; 32], 2, &payload).bytes();
+        let entries = [aseity::posted::Entry { machine: 0, kind: machine::KIND_MESSAGE, pid: [0x77; 32], outputs, payload }];
+        replica.take_rpc_log(&logs::marker(&hub, 0, 0, &[1; 32], &entries, 2_500, 3, 0)).unwrap();
+        let output = |r: &Replica| r.machines[0].follow.as_ref().unwrap().query("output", &Value::Null);
+        assert_eq!(output(&replica), Value::String(hex(b"x")), "taken as accepted");
+        replica.take_rpc_log(&logs::verdict(&hub, &[1; 32], 2, 4, 0)).unwrap();
+        let followed = &replica.machines[0];
+        assert_eq!(followed.alarm, None);
+        assert_eq!(output(&replica), Value::String(hex(b"")), "rejected, its entry did nothing");
+        let b = replica.machines[0].queue[0].batch.clone().unwrap();
+        assert_eq!(b.verdict, aseity::posted::Verdict::Rejected);
+        assert_eq!(replica.machines[0].records[0].vacc, aseity::posted::verdict_step(&[0; 32], &[1; 32], aseity::posted::Verdict::Rejected));
+        // A verdict first, then a marker of its batch.
+        replica.take_rpc_log(&logs::verdict(&hub, &[2; 32], 2, 5, 0)).unwrap();
+        replica.take_rpc_log(&logs::marker(&hub, 0, 1, &[2; 32], &entries, 2_600, 6, 0)).unwrap();
+        assert_eq!(replica.machines[0].queue[1].batch.as_ref().unwrap().verdict, aseity::posted::Verdict::Rejected);
+        assert_eq!(output(&replica), Value::String(hex(b"")));
     }
 
     #[test]

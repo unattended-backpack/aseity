@@ -4,6 +4,7 @@ pragma solidity ^0.8.31;
 import { Codec } from "../machine/Codec.sol";
 import { F } from "../verifier/F.sol";
 import { Verifier, Program } from "../verifier/Verifier.sol";
+import { Judge } from "./Judge.sol";
 import { Uploads } from "./Uploads.sol";
 
 /**
@@ -566,6 +567,12 @@ contract Hub {
   /// Where posted batches' aggregates are uploaded: deployed by this contract.
   Uploads public immutable uploads;
 
+  /**
+    The L1 judge of posted batches, deployed by this contract: it alone
+    records a verdict here besides a landing (`record`).
+  */
+  Judge public immutable judge;
+
   /// Every machine created, by index.
   Machine[] public machines;
 
@@ -693,6 +700,7 @@ contract Hub {
     );
     base = Codec.domain(block.chainid, address(this));
     uploads = new Uploads();
+    judge = new Judge();
   }
 
   /**
@@ -1099,6 +1107,24 @@ contract Hub {
       revert UnknownBatch();
     }
     return _word;
+  }
+
+  /**
+    The judge's verdict on batch `batch` (`Judge`): exclusive with every other,
+    as `_judge` keeps it.
+
+    @param _batch The batch's id.
+    @param _verdict `ACCEPTED` or `REJECTED`; reverts with `NotCreator` unless
+      the judge sends it.
+  */
+  function record (
+    bytes32 _batch,
+    uint8 _verdict
+  ) external {
+    if (msg.sender != address(judge)) {
+      revert NotCreator();
+    }
+    _judge(_batch, _verdict);
   }
 
   /**
@@ -1615,6 +1641,9 @@ contract Hub {
     @param _header The aggregate's deferred claim, its cells as the standard
       writes them (`docs/posted-standard.md`, "Header"); the hub hashes it.
       It is logged, so that anyone may land the batch from the chain alone.
+      Reverts with `BadShape` unless it is one cell for each of the program
+      stack's coordinates and one for the value, so every batch can be judged
+      (`Judge`).
     @param _words The message words, in posted order; reverts with `BadShape`
       unless they are the upload's.
 
@@ -1625,6 +1654,9 @@ contract Hub {
     bytes calldata _header,
     bytes32[] calldata _words
   ) external returns (bytes32 _batch) {
+    if (_header.length != 16 * (logBytecode + 5)) {
+      revert BadShape();
+    }
     bytes32 _headerHash = keccak256(_header);
     bytes32 _upload = uploads.id(msg.sender, _nonce);
     if (batchOf[_upload] != 0) {
