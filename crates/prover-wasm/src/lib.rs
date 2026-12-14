@@ -45,6 +45,8 @@
 //! - `shielded.revealed` `{key, state, c}`: `{state}`, the payment an operator took the reveal of forgotten. A host
 //!   that cannot tell for itself that an operator took it leaves this alone: `shielded.balance` forgets a payment once
 //!   a settled message reveals it.
+//! - `shielded.prime` `{key, state, chain, machine}`: `{handover}`, a primer for a fresh or idle machine: a spend of
+//!   two dummies its batch refuses, whose close records the batch end a spend anchors to. Spends nothing.
 //! - `shielded.resubmit` `{key, state, chain, machine}`: `{state, made, again, failed}`: what was made again against
 //!   the run, and the bodies of the rest to hand over again.
 
@@ -190,6 +192,33 @@ fn selftest(_input: &[u8]) -> Result<Vec<u8>, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A coins transfer proven here is an entry whose credential's proof verifies, of the spend program, over the
+    /// entry's outputs.
+    #[test]
+    fn a_coins_entry_proves_its_credential() {
+        let payload = vec![7u8; 144];
+        let input = serde_json::json!({
+            "chain": 1337, "hub": format!("0x{}", "11".repeat(20)), "machine": 1,
+            "secret": format!("0x{}", "a1".repeat(32)), "payload": format!("0x{}", hex(&payload)), "expiry": 9,
+        });
+        let answer: serde_json::Value = serde_json::from_slice(&call(b"coins.entry", input.to_string().as_bytes()).unwrap()).unwrap();
+        let unhex = |text: &str| -> Vec<u8> {
+            let text = text.trim_start_matches("0x");
+            (0..text.len()).step_by(2).map(|i| u8::from_str_radix(&text[i..i + 2], 16).unwrap()).collect()
+        };
+        let outputs = unhex(answer["entry"]["outputs"].as_str().unwrap());
+        assert_eq!(unhex(answer["entry"]["payload"].as_str().unwrap()), payload);
+        assert_eq!(unhex(answer["entry"]["pid"].as_str().unwrap()), coinsapp::spend_program().id().to_vec());
+        let proof = hub::CredentialProof {
+            program: coinsapp::spend_program().id(),
+            outputs: keccak256::hash(&outputs),
+            proof: unhex(answer["proof"].as_str().unwrap()),
+        };
+        assert!(proof.verify(coinsapp::spend_program()), "the credential verifies");
+        let read = aseity::posted::Outputs::read(&outputs).expect("the outputs read");
+        assert_eq!((read.machine, read.expiry, read.tags.len(), read.key.is_some()), (1, 9, 1, true));
+    }
 
     #[test]
     fn identity_names_the_shielded_app() {

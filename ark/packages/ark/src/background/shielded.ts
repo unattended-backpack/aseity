@@ -237,6 +237,10 @@ export function handle(origin: string, method: string, raw: unknown): Promise<un
         const calls: Call[] = ours.map((c) => ({ to: w.vault, value: '0', data: c.calldata }))
         return { hash: await sendCalls(origin, calls, lead, 'A page asks to cancel private payments'), cancelled: ours.length }
       }
+      case 'pcs_shieldedPrime': {
+        const { handover } = await walletCall<{ handover: unknown }>(w, 'prime', a)
+        return { handover }
+      }
       case 'pcs_shieldedResubmit': {
         const { state: _, ...answer } = await walletCall<{ state: unknown }>(w, 'resubmit', a)
         return answer

@@ -2570,9 +2570,11 @@ dependencies = [
 name = "prover-wasm"
 version = "0.0.0"
 dependencies = [
+ "aseity",
  "coins",
  "coinsapp",
  "hub",
+ "keccak256",
  "rand 0.9.5",
  "serde_json",
  "shielded",

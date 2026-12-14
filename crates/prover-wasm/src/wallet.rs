@@ -117,6 +117,13 @@ pub fn call(name: &[u8], input: &Value) -> Result<Value, String> {
             wallet.revealed(&word(&input["c"])?);
             Ok(json!({ "state": wallet.state() }))
         }
+        // A primer for a fresh or idle machine: a spend of two dummies its batch refuses, whose close records the
+        // batch end later spends anchor to. Nothing of the wallet's is spent.
+        b"prime" => {
+            let (wallet, machine) = (wallet(input)?, machine(input)?);
+            let made = wallet.primer(&machine, rng)?;
+            Ok(json!({ "handover": handover(&made) }))
+        }
         b"resubmit" => {
             let (mut wallet, machine) = (wallet(input)?, machine(input)?);
             let said = wallet.reckon(&machine);
@@ -124,7 +131,7 @@ pub fn call(name: &[u8], input: &Value) -> Result<Value, String> {
             let again: Vec<Value> = wallet
                 .resubmissions(&machine)
                 .into_iter()
-                .filter(|(_, body)| !made.iter().any(|m| m.body["first"] == body["first"]))
+                .filter(|(_, body)| !made.iter().any(|m| m.body == *body))
                 .map(|(what, body)| json!({ "what": what, "body": body }))
                 .collect();
             let made: Vec<Value> = made.iter().map(handover).collect();
