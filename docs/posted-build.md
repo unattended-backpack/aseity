@@ -1011,3 +1011,9 @@ no machine needs it. Page build and tests as before (39 of 40). Not checked: a s
 
 Item 49. "Priming is the hub's" above is superseded: there is no window to open. The standard, the contracts, the
 three machines, the operator, the wallets, the page and Ark carry no expiry and no time.
+
+Checked, one at a time: the workspace (166 passed, none failed), forge (120), the format vectors written again, the
+session's fixtures proven again and landed (`make hub-session PROVE=1`), `test-operator` (38), `test-shielded-operator`
+(31), `test-posted` (all passed, through the junk batch and the escape hatch), `test-gossip` (55). The page builds,
+its tests are 39 of 40 (the known local-landing case), and svelte-check shows the page's known errors and Ark's
+`chrome` typings, none in what changed. The preview (pcs-ark) was made again on it.
