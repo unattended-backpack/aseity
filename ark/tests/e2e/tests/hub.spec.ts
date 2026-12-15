@@ -41,10 +41,12 @@ test('chrome: the pcs page connects to Ark and the vault posts to a machine', as
     const answering = (async () => {
       const seen = new Set<string>()
       while (!done) {
-        for (const a of await bg.run<{ id: string }[]>('globalThis.arkTest.approvals()')) {
+        for (const a of await bg.run<{ id: string; kind: string; hub?: { operators: string[] } }[]>('globalThis.arkTest.approvals()')) {
           if (seen.has(a.id)) continue
           seen.add(a.id)
-          await bg.run(`globalThis.arkTest.decide(${JSON.stringify(a.id)}, true)`)
+          // The hub's request: the holder ticks every operator the page suggests (none is ticked for them).
+          const choice = a.kind === 'hub' ? `, ${JSON.stringify({ operators: a.hub?.operators ?? [] })}` : ''
+          await bg.run(`globalThis.arkTest.decide(${JSON.stringify(a.id)}, true${choice})`)
         }
         await new Promise((r) => setTimeout(r, 300))
       }
@@ -107,10 +109,12 @@ test('chrome: the pcs page\'s own Connect and Post send through Ark', async () =
     const answering = (async () => {
       const seen = new Set<string>()
       while (!done) {
-        for (const a of await bg.run<{ id: string }[]>('globalThis.arkTest.approvals()')) {
+        for (const a of await bg.run<{ id: string; kind: string; hub?: { operators: string[] } }[]>('globalThis.arkTest.approvals()')) {
           if (seen.has(a.id)) continue
           seen.add(a.id)
-          await bg.run(`globalThis.arkTest.decide(${JSON.stringify(a.id)}, true)`)
+          // The hub's request: the holder ticks every operator the page suggests (none is ticked for them).
+          const choice = a.kind === 'hub' ? `, ${JSON.stringify({ operators: a.hub?.operators ?? [] })}` : ''
+          await bg.run(`globalThis.arkTest.decide(${JSON.stringify(a.id)}, true${choice})`)
         }
         await new Promise((r) => setTimeout(r, 300))
       }
@@ -118,12 +122,11 @@ test('chrome: the pcs page\'s own Connect and Post send through Ark', async () =
 
     const tab = await bg.context.newPage()
     await tab.goto(page + '/#/machine/' + bf)
-    // The page sends from the signer chosen in Embedded wallets: Ark, there.
-    await tab.locator('#embedded .signer', { hasText: 'Ark' }).locator('input').check()
-    // The page uses only an operator the reader names: the one it suggests, as a reader would paste it.
-    const ws = (await (await fetch(page + '/config.json')).json()).ws as string
-    await tab.getByRole('textbox', { name: "The operator's address" }).fill(ws)
-    await tab.getByRole('button', { name: 'Use' }).last().click()
+    // A first visit asks nothing of any node or operator: the reader chooses how to connect, in the wallet drawer,
+    // here the Ark extension; Ark asks which of the hub's operators to use, and the holder ticks them.
+    await tab.locator('#connect').click()
+    await tab.locator('#account-picker').click()
+    await tab.getByRole('option', { name: /Ark extension/ }).click()
     const postButton = tab.getByRole('button', { name: 'Post to Machine Inbox' })
     await expect(postButton).toBeEnabled({ timeout: 30_000 })
     await tab.locator('#post-first').fill('++.')

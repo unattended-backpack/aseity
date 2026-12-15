@@ -28,7 +28,7 @@ and the page's checkbox), item 49 (Shielded's anchors at genesis and at each dep
 needed), item 50 (a deposit is two notes; the wallet's note policy) and item 52 (the wallet drawer and Ark's
 accounts, built while Tim was away: every call listed there).
 
-**Decisions for Tim's review:** items 1 to 52 below. Items 26, 29 to 31, 38, 39 and 42 are superseded by 46; their
+**Decisions for Tim's review:** items 1 to 53 below. Items 26, 29 to 31, 38, 39 and 42 are superseded by 46; their
 text stays as the record.
 
 **Not done yet.** The page is built, not published. Nothing is deployed. The colleague doc's and the deviations
@@ -830,6 +830,25 @@ program opening and the in-guest rebuild; new deviations go there).
       in Chromium through making a vault in the drawer, a Post approved there from a vault not yet on the chain
       (three transactions: the creation, the proof's two parts with the entries), a Settle of 18 transactions
       approved there and landed, a second account and back, a resize and the button.
+
+53. **The wallet holds the hub's node and operators (Tim, 2026-12-15).** Tim's rules: the page never sends a request
+    off the page that the user has not chosen; a first visitor with no wallet chooses while setting one up (in the
+    page, or by connecting the Ark extension); operator choice lives in Ark, a tool for the alt-mempool outside the
+    protocol; operators never post or settle by themselves; nothing is hidden from the user. Built:
+    - Ark keeps operators per hub (`settings.operators`, by `<chain>:<hub>`) beside its node per chain. A connected page
+      asks `pcs_operators` (`{ decided, operators }`), and if none were decided, `pcs_connectHub`: a request in Ark
+      (kind `hub`) offering the node the page suggests (only while Ark has none for the chain) and every operator it
+      suggests (its own `ws` and any `operators` in its config.json), none ticked, with a field for another. The page
+      is told what was ticked; it is never told the node's URL. Declined, nothing changes. Ark's settings list each
+      hub's operators, to remove one or forget the hub (its page then asks again).
+    - The page keeps no node and no operator, and the gear and its two setup screens are gone. Before a wallet gives it
+      a node, the page asks nothing of any node or operator (checked in Chromium: no request to either until the
+      holder chooses) and says how to connect; with the page's own Ark it reads through the node chosen in Ark, with
+      the extension through the extension. It talks to every operator ticked, in turn.
+    - The drawer's header is one account picker: the page's Ark accounts (add, rename or remove), and the Ark
+      extension's account, which shows a card in place of Ark's views. Ark's account chip is off in the drawer.
+    - Checked: Ark's e2e (12, Chrome and Firefox, a new test of the hub request), and Ark's pcs page test, which now
+      connects the extension through the drawer and ticks the hub's operator.
 
 ### Step 6d, part 1: Brainfuck on posted batches (done)
 
