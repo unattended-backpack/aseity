@@ -153,3 +153,8 @@ button.account-chip::after { content: " ▾"; }
 .account-row .who { display: flex; flex-direction: column; min-width: 0; }
 .account-row.current b::after { content: " ·"; color: var(--accent); }
 .account-row .row { margin: 0; align-items: center; }
+/* A hub's operators, each ticked by the holder or not. */
+label.tick { display: flex; align-items: flex-start; gap: 8px; margin: 6px 0; overflow-wrap: anywhere; cursor: pointer; }
+label.tick input { margin-top: 3px; flex: none; }
+.operators input[type=text] { margin-top: 8px; }
+.operator-row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin: 4px 0; overflow-wrap: anywhere; }

@@ -22,7 +22,41 @@ export async function showApproval(app: HTMLElement, id: string, done: () => voi
       app.replaceChildren(h('section', {}, h('p', { class: 'note bad' }, error instanceof Error ? error.message : String(error))))
       return
     }
-    const answer = (approve: boolean) => void ask({ type: 'ark:approval', id, approve }).finally(done)
+    const answer = (approve: boolean) =>
+      void ask({ type: 'ark:approval', id, approve, ...(approve && approval.hub ? { choice: chosen() } : {}) }).finally(done)
+    // A hub's node and operators: what the page suggests, to choose from; nothing ticked until the holder ticks it.
+    const hub = approval.hub
+    const nodeInput = hub?.node !== null && hub
+      ? h('input', { type: 'text', id: 'hub-node', value: hub.node ?? '', placeholder: 'https://', autocomplete: 'off', spellcheck: 'false' })
+      : null
+    const ticks = (hub?.operators ?? []).map((url) => ({ url, box: h('input', { type: 'checkbox', value: url }) }))
+    const another = hub ? h('input', { type: 'text', id: 'hub-operator', placeholder: 'another operator: wss:// or https://', autocomplete: 'off', spellcheck: 'false' }) : null
+    const chosen = () => ({
+      ...(nodeInput && nodeInput.value.trim() ? { node: nodeInput.value.trim() } : {}),
+      operators: [...ticks.filter((t) => t.box.checked).map((t) => t.url), ...(another?.value.trim() ? [another.value.trim()] : [])],
+    })
+    const hubParts: (HTMLElement | false)[] = hub
+      ? [
+          nodeInput
+            ? h(
+                'section',
+                {},
+                h('h2', {}, `Node for ${chainName(hub.chainId)}`),
+                h('p', { class: 'soft small' }, 'Ark has none for this chain. The node sees every address and machine you ask about: use one you run or trust. The page suggests the one below; change it, or leave it empty for none.'),
+                nodeInput,
+              )
+            : false,
+          h(
+            'section',
+            { class: 'operators' },
+            h('h2', {}, 'Operators for this hub'),
+            h('p', { class: 'soft small' }, 'An operator sees the payments you hand it and the machines you watch, and posts nothing for you. Tick those you choose; none is ticked until you do, and none is asked anything until then.'),
+            ...ticks.map((t) => h('label', { class: 'tick' }, t.box, h('span', { class: 'mono' }, t.url))),
+            !ticks.length ? h('p', { class: 'soft small' }, 'The page suggests none.') : false,
+            another,
+          ),
+        ]
+      : []
     const locked = state.stage !== 'unlocked'
     const password = h('input', { type: 'password', id: 'password', autocomplete: 'current-password' })
     const unlock = async (event: Event) => {
@@ -52,7 +86,8 @@ export async function showApproval(app: HTMLElement, id: string, done: () => voi
           ? h('p', { class: 'line warning' }, '⚠ The vault does not exist on this chain yet; nothing could check this signature.')
           : false,
       ),
-      locked
+      ...hubParts,
+      locked && approval.kind !== 'hub'
         ? h(
             'section',
             {},
@@ -64,12 +99,12 @@ export async function showApproval(app: HTMLElement, id: string, done: () => voi
       h(
         'div',
         { class: 'row' },
-        h('button', { type: 'button', class: 'primary', id: 'approve', disabled: locked && approval.kind !== 'connect', onclick: () => answer(true) }, approval.kind === 'connect' ? 'Connect' : approval.kind === 'switch' ? 'Switch' : approval.kind === 'send' ? 'Sign and send' : approval.kind === 'shielded' ? 'Prove and hand over' : 'Sign'),
+        h('button', { type: 'button', class: 'primary', id: 'approve', disabled: locked && approval.kind !== 'connect' && approval.kind !== 'hub', onclick: () => answer(true) }, approval.kind === 'connect' ? 'Connect' : approval.kind === 'switch' ? 'Switch' : approval.kind === 'send' ? 'Sign and send' : approval.kind === 'shielded' ? 'Prove and hand over' : approval.kind === 'hub' ? 'Use these' : 'Sign'),
         h('button', { type: 'button', id: 'decline', onclick: () => answer(false) }, 'Decline'),
       ),
     ]
     app.replaceChildren(...parts.filter((p): p is HTMLElement => p !== false))
-    if (locked) password.focus()
+    if (locked && approval.kind !== 'hub') password.focus()
   }
   await draw()
 }

@@ -79,7 +79,7 @@ async function handle(request: Request): Promise<unknown> {
     case 'ark:export':
       return vault.exportBackup()
     case 'ark:approval':
-      provider.decide(request.id, request.approve)
+      provider.decide(request.id, request.approve, request.choice)
       return null
     case 'ark:pending-approval': {
       const approval = provider.approvalById(request.id)
@@ -103,6 +103,8 @@ async function handle(request: Request): Promise<unknown> {
       if (!kept) throw new Error('There is no vault here yet.')
       return { sealed: kept.sealed }
     }
+    case 'ark:operator-remove':
+      return vault.forgetOperator(request.key, request.url)
     case 'ark:account-remove':
       await accounts.remove(request.id, provider.pendingApprovals().length > 0)
       return switched()

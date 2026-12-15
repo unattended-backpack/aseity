@@ -73,20 +73,26 @@ export function broadcast(event: string, value: unknown, origin?: string): void 
 // ---------------------------------------------------------------------------
 
 export type { Approval } from '../lib/messages'
-import type { Approval } from '../lib/messages'
+import type { Approval, Choice } from '../lib/messages'
 
-const approvals = new Map<string, { approval: Approval; resolve: (approved: boolean) => void; windowId?: number; panel?: Port }>()
+/** The holder's answer: whether approved, and for a `hub` request, what was chosen. */
+interface Answered {
+  approved: boolean
+  choice?: Choice
+}
+
+const approvals = new Map<string, { approval: Approval; resolve: (answer: Answered) => void; windowId?: number; panel?: Port }>()
 
 export const pendingApprovals = (): Approval[] => [...approvals.values()].map((a) => a.approval)
 
 export const approvalById = (id: string): Approval | undefined => approvals.get(id)?.approval
 
 /** Settles an approval, from its window or a test, and closes its window. */
-export function decide(id: string, approved: boolean): void {
+export function decide(id: string, approved: boolean, choice?: Choice): void {
   const pending = approvals.get(id)
   if (!pending) return
   approvals.delete(id)
-  pending.resolve(approved)
+  pending.resolve({ approved, ...(choice ? { choice } : {}) })
   if (pending.windowId !== undefined) void browser.windows.remove(pending.windowId).catch(() => undefined)
   if (pending.panel) {
     try {
@@ -127,11 +133,16 @@ export function presentWith(show: (id: string) => void): void {
  * window; else in Ark's own window. A window, or a panel, closed without an answer declines.
  */
 async function ask(approval: Omit<Approval, 'id'>): Promise<boolean> {
+  return (await asking(approval)).approved
+}
+
+/** Asks the holder, as `ask` does: the whole answer, with what was chosen. */
+async function asking(approval: Omit<Approval, 'id'>): Promise<Answered> {
   if ([...approvals.values()].filter((a) => a.approval.origin === approval.origin).length >= 4) {
     throw new RpcError(-32002, 'This page already has requests waiting for the holder.')
   }
   const id = crypto.randomUUID()
-  const answer = new Promise<boolean>((resolve) => approvals.set(id, { approval: { ...approval, id }, resolve }))
+  const answer = new Promise<Answered>((resolve) => approvals.set(id, { approval: { ...approval, id }, resolve }))
   if (presenter) {
     presenter(id)
     return answer
@@ -281,6 +292,47 @@ async function signFor(origin: string, title: string, detail: string, hash: stri
 function text(bytes: Uint8Array): string {
   const decoded = new TextDecoder('utf-8', { fatal: false }).decode(bytes)
   return /^[\P{C}\n\r\t]*$/u.test(decoded) && !decoded.includes('�') ? decoded : ''
+}
+
+/** A URL a page may suggest for a node or an operator: http(s) or ws(s), and short. */
+const isService = (v: unknown): v is string => typeof v === 'string' && v.length <= 256 && /^(https?|wss?):\/\/[^\s]+$/.test(v)
+
+/**
+ * A pcs page's hub: the operators the holder chose for it (`pcs_operators`, `{ chainId, hub }`: `{ decided,
+ * operators }`), and the holder's choice of them, and of a node for its chain if Ark has none, from what the page
+ * suggests (`pcs_connectHub`, `{ chainId, hub, node?, operators }`: `{ operators, node }`, where `node` says whether
+ * Ark now has one). Nothing suggested is ticked until the holder ticks it, and Ark asks none of it anything: the page
+ * reads the chain through Ark and talks to the operators chosen. The node's URL, which may hold a key, is never told.
+ */
+async function hubRequest(origin: string, method: string, raw: unknown): Promise<unknown> {
+  await connected(origin)
+  const a = (typeof raw === 'object' && raw !== null ? raw : {}) as Record<string, unknown>
+  if (!Number.isSafeInteger(a.chainId) || (a.chainId as number) <= 0) throw new RpcError(-32602, 'chainId is a chain\'s number')
+  if (!isAddress(a.hub)) throw new RpcError(-32602, 'hub is an address')
+  const chainId = a.chainId as number
+  const hub = (a.hub as string).toLowerCase()
+  const chosen = await vault.operatorsOf(chainId, hub)
+  if (method === 'pcs_operators') return { decided: chosen !== undefined, operators: chosen ?? [] }
+  const offered = Array.isArray(a.operators) ? [...new Set(a.operators.filter(isService))].slice(0, 8) : []
+  const s = await vault.settings()
+  const hasNode = Boolean(s.nodes?.[String(chainId)] || (chainId === s.chainId && s.rpcUrl))
+  const node = !hasNode && isService(a.node) && /^https?:/.test(a.node) ? a.node : null
+  const answer = await asking({
+    origin,
+    kind: 'hub',
+    title: 'A page asks which node and operators to use for its hub',
+    lines: [
+      { text: `The hub ${hub} on ${chainName(chainId)}.`, warning: false },
+      ...(hasNode ? [{ text: `Ark reads ${chainName(chainId)} through the node you gave it.`, warning: false }] : []),
+      { text: 'Nothing is asked of any of these until you choose it here.', warning: false },
+    ],
+    hub: { chainId, hub, node, operators: offered },
+  })
+  if (!answer.approved) throw rejected()
+  const ticked = (answer.choice?.operators ?? []).filter((u) => offered.includes(u) || isService(u))
+  const given = !hasNode && isService(answer.choice?.node) && /^https?:/.test(answer.choice!.node!) ? answer.choice!.node! : null
+  await vault.connectHub(chainId, hub, given, ticked)
+  return { operators: ticked, node: hasNode || given !== null }
 }
 
 /** A page's request, from `origin`: through the extension's port, or from a page that runs Ark itself. */
@@ -458,6 +510,7 @@ async function handle(origin: string, method: string, params: unknown): Promise<
     case 'eth_sendRawTransaction':
       throw new RpcError(4200, `Ark does not offer ${method}: its vault signs with leanSPHINCS, through the vault.`)
     default:
+      if (method === 'pcs_operators' || method === 'pcs_connectHub') return hubRequest(origin, method, list(params)[0])
       if (method.startsWith('pcs_shielded')) {
         await connected(origin)
         return shielded.handle(origin, method, list(params)[0])

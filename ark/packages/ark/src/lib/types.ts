@@ -10,6 +10,11 @@ export interface Settings {
   lockMinutes: number
   /** The node last set for each chain, by chain id: switching back finds it. */
   nodes?: Record<string, string>
+  /**
+   * The operators the holder chose for each hub, by `<chain id>:<hub>`: the services a page hands its payments to
+   * and reads its machines from, outside the protocol. A hub listed with none had the holder choose none.
+   */
+  operators?: Record<string, string[]>
 }
 
 /** What the password seals: every key the vault has had, and the relay chain's seed. */

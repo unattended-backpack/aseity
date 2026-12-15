@@ -12,7 +12,6 @@ import { askWith } from '../../../../ark/packages/ark/src/lib/ask';
 import type { Request } from '../../../../ark/packages/ark/src/lib/messages';
 import type { State } from '../../../../ark/packages/ark/src/lib/types';
 import { hub } from '../hub.svelte';
-import { reads } from '../reads.svelte';
 import { browser } from './extension';
 
 /** An account of Ark's, as the page names its signers. */
@@ -71,13 +70,18 @@ class Wallets {
     void this.#settle().then(() => this.look()).then(() => batch.resume());
   }
 
-  /** Ark set to this page's chain and node, and the page connected to it: the page is where it runs. */
+  /**
+   * Ark set to this page's chain, at the node chosen for it in Ark if one is (none is chosen for the holder: Ark asks
+   * which, with the operators, `pcs_connectHub`), and the page connected to it: the page is where it runs.
+   */
   async #settle() {
     const cfg = hub.cfg;
-    const rpcUrl = reads.url || cfg?.rpc || '';
-    if (cfg && rpcUrl) {
-      const kept = (await browser.storage.local.get('settings')).settings as { nodes?: Record<string, string> } | undefined;
-      await browser.storage.local.set({ settings: { chainId: cfg.chain, rpcUrl, lockMinutes: LOCK_MINUTES, nodes: { ...kept?.nodes, [String(cfg.chain)]: rpcUrl } } });
+    if (cfg) {
+      const kept = ((await browser.storage.local.get('settings')).settings ?? {}) as { chainId?: number; rpcUrl?: string; lockMinutes?: number; nodes?: Record<string, string> };
+      const rpcUrl = kept.nodes?.[String(cfg.chain)] ?? (kept.chainId === cfg.chain ? (kept.rpcUrl ?? '') : '');
+      if (kept.chainId !== cfg.chain || (kept.rpcUrl ?? '') !== rpcUrl) {
+        await browser.storage.local.set({ settings: { ...kept, chainId: cfg.chain, rpcUrl, lockMinutes: kept.lockMinutes ?? LOCK_MINUTES } });
+      }
     }
     const sites = ((await browser.storage.local.get('permissions')).permissions as string[] | undefined) ?? [];
     if (!sites.includes(location.origin)) await browser.storage.local.set({ permissions: [...sites, location.origin] });
@@ -106,6 +110,13 @@ class Wallets {
     return this.#look;
   }
 
+  /** A request of Ark's own views' kind (switch, add an account), answered here, then a fresh look. */
+  async act(request: Request): Promise<void> {
+    const answered = await answer(request);
+    await this.look();
+    if (!answered.ok) throw new Error(answered.error);
+  }
+
   /** A fresh look at the chain for the account in use, as blocks come. */
   async refresh() {
     if (this.state?.stage !== 'unlocked') return this.look();
@@ -114,6 +125,16 @@ class Wallets {
     } catch {
       await this.look();
     }
+  }
+
+  /** The node chosen in Ark for chain `chainId`, or none. */
+  node(chainId: number): string {
+    const s = this.state?.settings;
+    return s?.nodes?.[String(chainId)] ?? (s?.chainId === chainId ? s.rpcUrl : '') ?? '';
+  }
+  /** The operators chosen in Ark for a hub, or none decided yet. */
+  operators(chainId: number, hub: string): string[] | undefined {
+    return this.state?.settings.operators?.[`${chainId}:${hub.toLowerCase()}`];
   }
 
   /** An account's coin secret, while it is unlocked: what signs its coins' transfers. */

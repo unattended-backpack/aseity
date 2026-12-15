@@ -12,11 +12,10 @@
   import Account from './Account.svelte';
   import WalletDrawer from './WalletDrawer.svelte';
   import Alarms from './Alarms.svelte';
-  import OperatorUrl from './OperatorUrl.svelte';
   import HubView from './HubView.svelte';
   import MachineView from './MachineView.svelte';
-  import Rpc from './Rpc.svelte';
-  import Settings from './Settings.svelte';
+  import { connection } from '../lib/connect.svelte';
+  import { drawer } from '../lib/drawer.svelte';
   import StatusBar from './StatusBar.svelte';
   import Theme from './Theme.svelte';
 
@@ -26,9 +25,9 @@
   const title = $derived(at === null ? 'Aseity' : 'Machine ' + at + (machine ? ': ' + machine.name : ''));
   const about = $derived(at === null ? 'ontological execution' : machine?.app.about);
 
-  // The page asks for a way to read the chain and for an operator, until it has both or the operator is skipped.
-  const reading = $derived(reads.from === 'url' || (reads.from === 'wallet' ? !!hub.state || !hub.trouble : account.pending));
-  const setup = $derived(!!hub.cfg && !(reading && (link.settled || link.skipped)));
+  // Until a wallet gives the page a node to read through, the page asks nothing of any node or operator: it says how to
+  // choose them, in the wallet.
+  const setup = $derived(!!hub.cfg && !reads.from && !account.pending);
 
   onMount(() => {
     void hub.start();
@@ -71,7 +70,6 @@
 <header class="top">
   <h1 id="title">{title}{#if about}<small>{about}</small>{/if}</h1>
   <div class="tools">
-    <svelte:boundary onerror={failed}><Settings /></svelte:boundary>
     <Theme />
     <svelte:boundary onerror={failed}><Account /></svelte:boundary>
   </div>
@@ -85,12 +83,27 @@
   {#if fault}<div class="alarm">This page could not draw what it read: {fault}. What it shows may be stale.</div>{/if}
 </div>
 {#if hub.cfg}<svelte:boundary onerror={failed}><WalletDrawer /></svelte:boundary>{/if}
+{#if !setup && hub.cfg && !connection.decided && connection.problem}
+  <div class="alarm">No operator is chosen for this hub: {connection.problem}. The page reads the chain and talks to no operator.
+    <button type="button" class="copy" onclick={() => void connection.check(true)}>Choose in the wallet</button></div>
+{/if}
 {#if at !== null && !setup}<nav class="back"><a href="#/">← All machines</a></nav>{/if}
 <svelte:boundary onerror={failed}>
   <div id="view">
     {#if setup}
-      <section class="reading"><Rpc /></section>
-      <section class="reading"><OperatorUrl /></section>
+      <section class="welcome">
+        <h2>Connect to this hub</h2>
+        <p>
+          This page reads the hub's machines through an Ethereum node, and hands your payments to operators, services
+          outside the protocol. You choose both in your wallet, and the page asks nothing of either until you do: each
+          sees what you ask of it.
+        </p>
+        <p>
+          Make a wallet in this page (Ark, kept in this browser under your password){#if account.ark}, or use the Ark
+          extension{/if}; it then shows you the node and the operators this page suggests, none of them chosen.
+        </p>
+        <div class="row"><button type="button" class="primary" id="connect" onclick={() => drawer.show(true)}>Choose how to connect</button></div>
+      </section>
     {:else if model}
       {#if at === null}
         <HubView {model} />

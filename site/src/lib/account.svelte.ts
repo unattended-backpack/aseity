@@ -52,6 +52,7 @@ class Account {
   /** The signer chosen: Ark's name, or the embedded wallet's; kept across visits. */
   chosen = $state<string | null>(null);
   readonly arkId = ARK;
+  readonly embeddedId = EMBEDDED;
   /** The wallet of the last visit may yet answer. */
   pending = $state(false);
   #heard = new WeakSet<Provider>();
@@ -280,7 +281,7 @@ class Account {
     const cfg = hub.cfg;
     if (!cfg) throw new Error('no hub to send to');
     const id = '0x' + cfg.chain.toString(16);
-    // A node that the page suggests is the reader's own, or one on this machine.
+    // A node to tell the wallet of, for a chain it lacks: one on this machine the page suggests, offered for the wallet to ask about.
     const node = reads.url || (/^http:\/\/(localhost|127\.0\.0\.1)[:/]/.test(cfg.rpc ?? '') ? cfg.rpc! : '');
     const add = async () => {
       if (!node) throw new Error(name + ' does not have chain ' + cfg.chain + '. Add it there first.');

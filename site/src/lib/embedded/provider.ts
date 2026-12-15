@@ -24,8 +24,8 @@ class RpcError extends Error {
 
 /** A read, passed to the page's node as it is. */
 async function passthrough(method: string, params: unknown[]): Promise<unknown> {
-  const url = reads.url || hub.cfg?.rpc;
-  if (!url) throw new RpcError(-32603, 'the page has no node');
+  const url = reads.url;
+  if (!url) throw new RpcError(-32603, 'no node is chosen in the wallet for this chain');
   const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
   const answer = (await response.json()) as { result?: unknown; error?: { code?: number; message?: string } };
   if (answer.error) throw new RpcError(answer.error.code ?? -32603, answer.error.message ?? 'the node refused');

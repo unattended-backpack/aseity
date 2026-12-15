@@ -19,6 +19,13 @@ export interface Mounted {
   answered: (id: string) => void
   answeringNow: () => boolean
   refresh: () => void
+  /** Shows Ark's accounts: to rename, remove or add one. */
+  showAccounts: () => void
+}
+
+export interface MountOptions {
+  /** The account in use beside Ark's name, which opens the accounts: off where the host shows its own. */
+  accountChip?: boolean
 }
 
 const LOCK_SVG = `<svg aria-hidden="true" viewBox="0 0 20 20" fill="none"><path d="M6 9V6.5a4 4 0 1 1 8 0V9" stroke="currentColor" stroke-width="1.6"/><rect x="4" y="9" width="12" height="8.5" stroke="currentColor" stroke-width="1.6"/></svg>`
@@ -29,7 +36,8 @@ const THEME_SVG = `<svg class="sun" aria-hidden="true" viewBox="0 0 20 20" fill=
  * the side panel and a page that runs Ark itself (an embedded wallet's drawer) mount the same views; each asks its
  * own background (`lib/ask.ts`).
  */
-export function mount(host: HTMLElement): Mounted {
+export function mount(host: HTMLElement, options: MountOptions = {}): Mounted {
+const chip = options.accountChip !== false
 apply()
 const lockButton = h('button', { type: 'button', class: 'icon', id: 'lock', title: 'Lock', 'aria-label': 'Lock', hidden: true })
 lockButton.innerHTML = LOCK_SVG
@@ -147,7 +155,7 @@ function render(): void {
   lockButton.hidden = state?.stage !== 'unlocked'
   const using = state?.accounts?.find((a) => a.current)
   accountButton.textContent = using ? using.name : 'Accounts'
-  accountButton.hidden = !state
+  accountButton.hidden = !state || !chip
   if (!state) return app.replaceChildren(h('section', {}, h('p', { class: 'soft' }, 'Loading …')))
   if (busy) return app.replaceChildren(h('section', {}, h('p', { class: 'busy' }, busy)), noteLine())
   if (view.name === 'accounts') return app.replaceChildren(...accountsView(state))
@@ -639,6 +647,7 @@ function settingsView(s: State): HTMLElement[] {
           )
         : [h('p', { class: 'soft small' }, 'None. A page connects only when you approve it.')]),
     ),
+    operatorsSection(s),
     h(
       'section',
       {},
@@ -655,6 +664,38 @@ function settingsView(s: State): HTMLElement[] {
       !s.status?.deployed ? h('p', { class: 'soft small' }, 'The vault must exist on this chain first.') : false,
     ),
   ]
+}
+
+/** The operators chosen for each hub: what a pcs page hands payments to and reads machines from, by hub. */
+function operatorsSection(s: State): HTMLElement {
+  const hubs = Object.entries(s.settings.operators ?? {})
+  return h(
+    'section',
+    {},
+    h('h2', {}, 'Operators'),
+    h('p', { class: 'soft small' }, 'Services outside the protocol that a hub\'s page hands your payments to and reads its machines from. Each sees what you hand it and the machines you watch. A page asks you to choose them; it talks to none you did not choose.'),
+    ...(hubs.length
+      ? hubs.map(([key, urls]) => {
+          const [chainId, hub] = key.split(':')
+          return h(
+            'div',
+            { class: 'hub-operators' },
+            h('p', { class: 'fact' }, h('b', {}, `Hub on ${chainName(Number(chainId))}`), h('span', {}, copy(hub ?? '', short(hub ?? '')))),
+            ...(urls.length
+              ? urls.map((url) =>
+                  h(
+                    'p',
+                    { class: 'operator-row' },
+                    h('span', { class: 'mono' }, url),
+                    h('button', { type: 'button', class: 'link', onclick: () => void act(() => ask({ type: 'ark:operator-remove', key, url }), { name: 'settings' }) }, 'Remove'),
+                  ),
+                )
+              : [h('p', { class: 'soft small' }, 'None chosen.')]),
+            h('button', { type: 'button', class: 'link', onclick: () => void act(() => ask({ type: 'ark:operator-remove', key }), { name: 'settings' }) }, 'Forget this hub: its page asks again'),
+          )
+        })
+      : [h('p', { class: 'soft small' }, 'None. A pcs page asks you to choose its hub\'s.')]),
+  )
 }
 
 // ---------------------------------------------------------------------------
@@ -765,5 +806,11 @@ async function poll(): Promise<void> {
 }
 
 void start()
-  return { takeOver, answered, answeringNow, refresh: () => void ask({ type: 'ark:state' }).then((s) => ((state = s), render()), () => undefined) }
+  return {
+    takeOver,
+    answered,
+    answeringNow,
+    refresh: () => void ask({ type: 'ark:state' }).then((s) => ((state = s), render()), () => undefined),
+    showAccounts: () => go({ name: 'accounts' }),
+  }
 }

@@ -12,8 +12,6 @@ export interface Frame {
   [name: string]: unknown;
 }
 
-const KEPT = 'hub-operator';
-const SKIPPED = 'hub-operator-skipped';
 
 class Link {
   /** The address chosen in this browser, or nothing. */
@@ -36,9 +34,6 @@ class Link {
   #tries = 0;
   #heard = new Set<(frame: Frame) => void>();
 
-  constructor() {
-    try { this.chosen = localStorage.getItem(KEPT) ?? ''; this.skipped = !this.chosen && localStorage.getItem(SKIPPED) !== null; this.settled = !!this.chosen; } catch { /* none kept */ }
-  }
 
   /** What the operator says, in the shape the page shows it. */
   get operator(): Operator | null {
@@ -51,25 +46,16 @@ class Link {
     if (given) addresses(given);
     this.chosen = given;
     this.settled = false;
-    this.#skip(false);
-    try {
-      if (given) localStorage.setItem(KEPT, given);
-      else localStorage.removeItem(KEPT);
-    } catch { /* for this visit only */ }
+    this.skipped = false;
     this.#start();
   }
 
-  /** Go on without one. */
-  skip() {
-    this.use('');
-    this.#skip(true);
-  }
-  #skip(yes: boolean) {
-    this.skipped = yes;
-    try {
-      if (yes) localStorage.setItem(SKIPPED, '1');
-      else localStorage.removeItem(SKIPPED);
-    } catch { /* for this visit only */ }
+  /** The operators chosen in the wallet for this hub: every one, tried in turn; none chosen, none. */
+  useChosen(urls: string[]) {
+    const joined = urls.join(', ');
+    if (joined === this.chosen && (urls.length || this.skipped)) return;
+    this.use(joined);
+    this.skipped = urls.length === 0;
   }
 
   /** The hub to find an operator for. */

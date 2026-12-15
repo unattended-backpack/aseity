@@ -16,6 +16,8 @@ export interface Config {
   operator: boolean;
   /** Where the operator answers over a WebSocket. */
   ws?: string;
+  /** Every operator the page suggests for its hub, beside its own (`ws`): offered in the wallet, none ticked. */
+  operators?: string[];
 }
 
 export interface At {

@@ -1,11 +1,12 @@
-// Where this page reads the chain: an RPC URL that whoever reads the page gave it, or else the wallet connected. There is no
-// other: a node learns who asks it what, so the page asks none that was not chosen.
+// Where this page reads the chain: through the wallet, at the node chosen in it. With the page's own Ark (the embedded
+// wallet) the page asks that node itself; with the Ark extension, the extension asks its node for the page. There is
+// no other: a node learns who asks it what, so the page asks none that was not chosen, in the wallet.
 import { account } from './account.svelte';
+import { wallets } from './embedded/wallets.svelte';
 import { hub } from './hub.svelte';
 import { slowDown } from './refusals';
 import { suggestions } from './suggestions.svelte';
 
-const KEPT = 'hub-rpc';
 
 /** The blocks one eth_getLogs spans, unless a suggestion says otherwise or a node refuses as many. */
 const LOG_RANGE = 2000;
@@ -32,11 +33,10 @@ async function ask<T>(url: string, method: string, params: unknown[]): Promise<T
 
 
 class Reads {
-  /** The URL given, which may hold a key: it is kept in this browser and shown nowhere. */
-  url = $state('');
-
-  constructor() {
-    try { this.url = localStorage.getItem(KEPT) || ''; } catch { /* none kept */ }
+  /** The node chosen in the page's own Ark for this hub's chain, while it is the wallet in use; it may hold a key, and is
+   *  shown nowhere. */
+  get url(): string {
+    return account.chosen === account.embeddedId && hub.cfg ? wallets.node(hub.cfg.chain) : '';
   }
 
   get from(): 'url' | 'wallet' | null {
@@ -77,33 +77,6 @@ class Reads {
         this.#next = Math.max(this.#next, Date.now() + 500 * 2 ** tries);
       }
     }
-  }
-
-  /** Use a URL, once it is seen to be of this hub's chain. An empty one is none. */
-  async use(typed: string) {
-    const given = typed.trim();
-    if (given) {
-      const cfg = hub.cfg;
-      if (!cfg) throw new Error('No hub to follow yet.');
-      let url: URL;
-      try { url = new URL(given); } catch { throw new Error('An RPC URL starts with https:// or http://.'); }
-      if (!/^https?:$/.test(url.protocol)) throw new Error('An RPC URL starts with https:// or http://.');
-      let chain: number, code: string;
-      try {
-        chain = Number(await ask<string>(given, 'eth_chainId', []));
-        code = await ask<string>(given, 'eth_getCode', [cfg.hub, 'latest']);
-      } catch {
-        throw new Error('No answer from ' + url.host + ', or it answers no web pages.');
-      }
-      if (chain !== cfg.chain) throw new Error(url.host + ' is on chain ' + chain + '. This hub is on chain ' + cfg.chain + '.');
-      if (!code || code === '0x') throw new Error('This hub is not on the chain at ' + url.host + '.');
-    }
-    this.url = given;
-    try {
-      if (given) localStorage.setItem(KEPT, given);
-      else localStorage.removeItem(KEPT);
-    } catch { /* for this visit only */ }
-    await hub.tick();
   }
 }
 export const reads = new Reads();

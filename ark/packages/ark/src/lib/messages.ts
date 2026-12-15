@@ -11,11 +11,19 @@ import type { Opened } from './keystore'
 export interface Approval {
   id: string
   origin: string
-  kind: 'connect' | 'send' | 'sign' | 'switch' | 'shielded'
+  kind: 'connect' | 'send' | 'sign' | 'switch' | 'shielded' | 'hub'
   title: string
   lines: Line[]
   detail?: string
   needsVault?: boolean
+  /** For `hub`: what a page suggests for its hub, for the holder to choose from; `node` only while Ark has none. */
+  hub?: { chainId: number; hub: string; node: string | null; operators: string[] }
+}
+
+/** What the holder chose, answering a `hub` request: a node for the chain, and the operators ticked. */
+export interface Choice {
+  node?: string
+  operators?: string[]
 }
 
 export type Request =
@@ -36,7 +44,7 @@ export type Request =
   | { type: 'ark:settings'; settings: Omit<Settings, 'rpcUrl'> & { rpcUrl?: string } }
   | { type: 'ark:node'; url: string }
   | { type: 'ark:export' }
-  | { type: 'ark:approval'; id: string; approve: boolean }
+  | { type: 'ark:approval'; id: string; approve: boolean; choice?: Choice }
   | { type: 'ark:pending-approval'; id: string }
   | { type: 'ark:revoke'; origin: string }
   /** Ark's accounts: use another, make one (it gets the onboarding), rename one, forget one. */
@@ -46,6 +54,8 @@ export type Request =
   | { type: 'ark:account-remove'; id: string }
   /** The sealed keystore of the account in use: what a view opens with the password typed in it. */
   | { type: 'ark:sealed' }
+  /** Forget an operator of a hub's (`url`), or every choice for the hub. */
+  | { type: 'ark:operator-remove'; key: string; url?: string }
 
 /** The core's own check, for the popup's first view and the tests. */
 export interface CoreStatus {
@@ -97,4 +107,5 @@ export type Answers = {
   'ark:account-rename': State
   'ark:account-remove': State
   'ark:sealed': { sealed: string }
+  'ark:operator-remove': State
 }

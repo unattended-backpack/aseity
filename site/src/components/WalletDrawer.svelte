@@ -11,6 +11,8 @@
   import { drawer } from '../lib/drawer.svelte';
   import { wallets } from '../lib/embedded/wallets.svelte';
   import { hub } from '../lib/hub.svelte';
+  import { connection } from '../lib/connect.svelte';
+  import { ether, messageOf, short } from '../lib/format';
 
   let host: HTMLDivElement;
 
@@ -41,12 +43,14 @@
     const watch = new MutationObserver(theme);
     watch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
     // Ark in the page first, so that the views' first question reaches it; then the views.
-    let ui: ReturnType<typeof mount> | null = null;
     wallets.start((id) => {
       drawer.show(true);
+      // A request is the page's own Ark's to answer: its views show it, even while the extension is the one sending.
+      showArk = true;
       ui?.takeOver(id);
     });
-    ui = mount(main);
+    // The account picker is the drawer's own, at its top: Ark's beside its name would be a second.
+    ui = mount(main, { accountChip: false });
     return () => watch.disconnect();
   });
 
@@ -55,10 +59,20 @@
     document.documentElement.style.setProperty('--wallet-drawer', drawer.open ? drawer.width + 'px' : '0px');
   });
 
+  let ui: ReturnType<typeof mount> | null = null;
+
   // The account the page sends from follows Ark's: unlocked, locked, switched, removed.
   $effect(() => {
     void wallets.state;
     untrack(() => account.embeddedChanged());
+  });
+  // The hub's node and operators, as chosen in the wallet in use; asked for once if they were not.
+  $effect(() => {
+    void wallets.state;
+    void account.chosen;
+    void account.using;
+    void hub.cfg;
+    untrack(() => void connection.check());
   });
   // Read again as blocks come.
   $effect(() => {
@@ -90,22 +104,97 @@
   };
 
   const extension = $derived(account.chosen === account.arkId);
+  /** The page's own Ark shown, not the extension's card: while a request waits in it, or it is the wallet in use. */
+  let showArk = $state(false);
+  const arkShown = $derived(!extension || showArk);
+
+  // The account picker: every account the page can send from, by where it is kept.
+  let picking = $state(false);
+  let problem = $state<string | null>(null);
+  const current = $derived(wallets.list.find((a) => a.current));
+  async function choose(work: () => Promise<unknown>) {
+    picking = false;
+    problem = null;
+    try {
+      await work();
+    } catch (error) {
+      problem = messageOf(error);
+    }
+  }
+  const useHere = (id: string) =>
+    choose(async () => {
+      showArk = false;
+      if (!current || current.id !== id) await wallets.act({ type: 'ark:account-switch', id });
+      await account.useEmbedded();
+    });
+  const addHere = () =>
+    choose(async () => {
+      showArk = false;
+      await wallets.act({ type: 'ark:account-add' });
+      await account.useEmbedded();
+    });
+  const manage = () =>
+    choose(async () => {
+      showArk = true;
+      ui?.showAccounts();
+    });
+  const useExtension = () =>
+    choose(async () => {
+      showArk = false;
+      await account.connect();
+    });
 </script>
 
 <aside id="wallet-drawer" class="wallet-drawer" class:open={drawer.open} class:dragging style:width="{drawer.width}px" aria-label="Wallet" inert={!drawer.open}>
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -->
   <div class="grip" role="separator" aria-orientation="vertical" aria-label="Drag to resize the wallet" tabindex="0" onpointerdown={grab} onkeydown={nudge}></div>
   <div class="drawer-bar">
-    {#if account.ark}
-      <div class="sends-from" role="radiogroup" aria-label="The wallet this page sends from">
-        <span class="soft">Sends from</span>
-        <button type="button" class:on={!extension} aria-pressed={!extension} onclick={() => void account.useEmbedded()}>this page's Ark</button>
-        <button type="button" class:on={extension} aria-pressed={extension} onclick={() => void account.connect()}>the Ark extension</button>
-      </div>
-    {:else}
-      <span class="soft">Ark, in this page: its accounts are kept in this browser.</span>
-    {/if}
+    <div class="picker">
+      <button type="button" id="account-picker" class="picked" aria-haspopup="listbox" aria-expanded={picking} onclick={() => (picking = !picking)}>
+        {#if extension}
+          <span class="name">Ark extension</span>
+          <span class="soft mono">{account.using ? short(account.using.address) : 'not connected'}</span>
+        {:else if current}
+          <span class="name">{current.name}</span>
+          <span class="soft mono">{current.account ? short(current.account) + (wallets.state?.stage === 'unlocked' ? '' : ' · locked') : 'no vault yet'}</span>
+          {#if wallets.state?.stage === 'unlocked' && wallets.state.balance !== undefined}<span class="soft">{ether(BigInt(wallets.state.balance))}</span>{/if}
+        {:else}
+          <span class="name">No account yet</span>
+        {/if}
+      </button>
+      {#if picking}
+        <div class="menu" role="listbox" aria-label="The account the page sends from">
+          <p class="group">In this page</p>
+          {#each wallets.list as a (a.id)}
+            <button type="button" role="option" aria-selected={!extension && a.current} class:on={!extension && a.current} onclick={() => void useHere(a.id)}>
+              <span class="name">{a.name}</span><span class="soft mono">{a.account ? short(a.account) : 'no vault yet'}</span>
+            </button>
+          {/each}
+          <button type="button" class="more" onclick={() => void addHere()}>Add an account</button>
+          {#if wallets.list.length}<button type="button" class="more" onclick={() => void manage()}>Rename or remove accounts</button>{/if}
+          {#if account.ark}
+            <p class="group">In the Ark extension</p>
+            <button type="button" role="option" aria-selected={extension} class:on={extension} onclick={() => void useExtension()}>
+              <span class="name">Ark extension</span><span class="soft mono">{extension && account.using ? short(account.using.address) : 'its account in use'}</span>
+            </button>
+          {/if}
+        </div>
+      {/if}
+    </div>
     <button type="button" class="shut" aria-label="Close the wallet" title="Close" onclick={() => drawer.show(false)}>×</button>
   </div>
-  <div class="ark" bind:this={host}></div>
+  {#if problem}<p class="drawer-note bad">{problem}</p>{/if}
+  {#if extension && !showArk}
+    <section class="extension-card">
+      <h2>Sending from the Ark extension</h2>
+      {#if account.using}
+        <p class="mono">{account.using.address}</p>
+        <p class="soft">Each request opens Ark's own window, or its side panel, to approve. Its node and its operators for this hub are chosen there, in its settings.</p>
+      {:else}
+        <p class="soft">Ark asks you, in its own window, to connect this page. Once you do, the page sends from its account in use.</p>
+        <div class="row"><button type="button" onclick={() => void useExtension()}>Connect again</button></div>
+      {/if}
+    </section>
+  {/if}
+  <div class="ark" class:hidden={!arkShown} bind:this={host}></div>
 </aside>

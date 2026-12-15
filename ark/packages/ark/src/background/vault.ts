@@ -68,6 +68,40 @@ export async function settings(): Promise<Settings> {
   return { ...DEFAULT_SETTINGS, ...(await readLocal<Settings>('settings')) }
 }
 
+/** A hub's key among the operators chosen: its chain and its address. */
+export const hubKey = (chainId: number, hub: string): string => `${chainId}:${hub.toLowerCase()}`
+
+/** The operators the holder chose for a hub, or none decided yet. */
+export async function operatorsOf(chainId: number, hub: string): Promise<string[] | undefined> {
+  return (await settings()).operators?.[hubKey(chainId, hub)]
+}
+
+/**
+ * What the holder chose for a hub: its chain's node, if given (and it had none), and the operators, which may be
+ * none. Nothing is asked of either here: a page asks them, once it reads that they were chosen.
+ */
+export async function connectHub(chainId: number, hub: string, node: string | null, operators: string[]): Promise<State> {
+  return exclusive(async () => {
+    const s = await settings()
+    const nodes = { ...s.nodes, ...(node ? { [String(chainId)]: node } : {}) }
+    const rpcUrl = node && chainId === s.chainId ? node : s.rpcUrl
+    await writeLocal('settings', { ...s, rpcUrl, nodes, operators: { ...s.operators, [hubKey(chainId, hub)]: operators } })
+    return state()
+  })
+}
+
+/** Forgets one operator of a hub's, or (`url` absent) every choice made for the hub. */
+export async function forgetOperator(key: string, url?: string): Promise<State> {
+  return exclusive(async () => {
+    const s = await settings()
+    const operators = { ...s.operators }
+    if (url === undefined) delete operators[key]
+    else operators[key] = (operators[key] ?? []).filter((u) => u !== url)
+    await writeLocal('settings', { ...s, operators })
+    return state()
+  })
+}
+
 const kept = (): Promise<Kept | undefined> => readLocal<Kept>('vault')
 const unlocked = (): Promise<Unlocked | undefined> => readSession<Unlocked>('unlocked')
 const historyKey = (chainId: number): string => `history:${chainId}`
@@ -539,7 +573,7 @@ export async function saveSettings(given: Omit<Settings, 'rpcUrl'> & { rpcUrl?: 
       throw new Error('The lock is between 0 (the browser\'s session) and 1,440 minutes.')
     }
     const nodes = { ...before.nodes, ...(next.rpcUrl ? { [String(next.chainId)]: next.rpcUrl } : {}) }
-    await writeLocal('settings', { chainId: next.chainId, rpcUrl: next.rpcUrl, lockMinutes: next.lockMinutes, nodes })
+    await writeLocal('settings', { ...before, chainId: next.chainId, rpcUrl: next.rpcUrl, lockMinutes: next.lockMinutes, nodes })
     if (next.lockMinutes === 0) await browser.alarms.clear(`ark-lock:${await inUse()}`)
     else if (await unlocked()) await touch()
     if (before.chainId !== next.chainId) events.chainChanged(next.chainId)

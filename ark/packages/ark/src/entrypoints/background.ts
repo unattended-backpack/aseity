@@ -3,7 +3,7 @@ import { browser, defineBackground } from '#imports'
 import { core } from '../lib/core'
 import { fromHex, toHex } from '../lib/hex'
 import { create as createKeystore, open as openKeystore } from '../lib/keystore'
-import type { Answers, Request } from '../lib/messages'
+import type { Answers, Choice, Request } from '../lib/messages'
 import { answer } from '../background/handler'
 import { readLocal } from '../background/storage'
 import { panelOpen, panelOpened } from '../background/panel'
@@ -56,9 +56,13 @@ const testHooks = {
   },
   /** The requests waiting for the holder, and the holder's answer to one, as the approval window gives it. */
   approvals: () => provider.pendingApprovals(),
-  decide(id: string, approve: boolean) {
-    provider.decide(id, approve)
+  decide(id: string, approve: boolean, choice?: Choice) {
+    provider.decide(id, approve, choice)
     return true
+  },
+  /** A page's request, as from `origin`, answered by the provider: kept, to be awaited while the test answers. */
+  request(origin: string, method: string, params: unknown) {
+    return provider.request(origin, method, params)
   },
   async reset() {
     await browser.storage.local.clear()
