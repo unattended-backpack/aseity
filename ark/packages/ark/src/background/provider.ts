@@ -51,6 +51,11 @@ export async function revoke(origin: string): Promise<void> {
 
 const ports = new Map<Port, string>()
 
+/** Tells each connected site the account now in use: its vault, or none while it has none or is locked. */
+export async function accountsChanged(account: string | null): Promise<void> {
+  for (const origin of await sites()) broadcast('accountsChanged', account ? [account] : [], origin)
+}
+
 /** Tells pages of a change: every page, or one origin's. */
 export function broadcast(event: string, value: unknown, origin?: string): void {
   for (const [port, portOrigin] of ports) {
@@ -111,9 +116,15 @@ function panelFor(origin: string): Port | undefined {
   return undefined
 }
 
+/** Where a host that is no extension shows a request (a page that runs Ark itself): given, it shows every one. */
+let presenter: ((id: string) => void) | null = null
+export function presentWith(show: (id: string) => void): void {
+  presenter = show
+}
+
 /**
- * Asks the holder: in the side panel, if one shows Ark in the page's window, else in Ark's own window. A window, or
- * a panel, closed without an answer declines.
+ * Asks the holder: where the host shows requests, if it does; in the side panel, if one shows Ark in the page's
+ * window; else in Ark's own window. A window, or a panel, closed without an answer declines.
  */
 async function ask(approval: Omit<Approval, 'id'>): Promise<boolean> {
   if ([...approvals.values()].filter((a) => a.approval.origin === approval.origin).length >= 4) {
@@ -121,6 +132,10 @@ async function ask(approval: Omit<Approval, 'id'>): Promise<boolean> {
   }
   const id = crypto.randomUUID()
   const answer = new Promise<boolean>((resolve) => approvals.set(id, { approval: { ...approval, id }, resolve }))
+  if (presenter) {
+    presenter(id)
+    return answer
+  }
   const panel = panelFor(approval.origin)
   if (panel) {
     try {
@@ -265,6 +280,11 @@ async function signFor(origin: string, title: string, detail: string, hash: stri
 function text(bytes: Uint8Array): string {
   const decoded = new TextDecoder('utf-8', { fatal: false }).decode(bytes)
   return /^[\P{C}\n\r\t]*$/u.test(decoded) && !decoded.includes('�') ? decoded : ''
+}
+
+/** A page's request, from `origin`: through the extension's port, or from a page that runs Ark itself. */
+export async function request(origin: string, method: string, params: unknown): Promise<unknown> {
+  return handle(origin, method, params)
 }
 
 async function handle(origin: string, method: string, params: unknown): Promise<unknown> {

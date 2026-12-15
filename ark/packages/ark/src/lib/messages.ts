@@ -39,6 +39,13 @@ export type Request =
   | { type: 'ark:approval'; id: string; approve: boolean }
   | { type: 'ark:pending-approval'; id: string }
   | { type: 'ark:revoke'; origin: string }
+  /** Ark's accounts: use another, make one (it gets the onboarding), rename one, forget one. */
+  | { type: 'ark:account-switch'; id: string }
+  | { type: 'ark:account-add' }
+  | { type: 'ark:account-rename'; id: string; name: string }
+  | { type: 'ark:account-remove'; id: string }
+  /** The sealed keystore of the account in use: what a view opens with the password typed in it. */
+  | { type: 'ark:sealed' }
 
 /** The core's own check, for the popup's first view and the tests. */
 export interface CoreStatus {
@@ -85,4 +92,9 @@ export type Answers = {
   'ark:approval': null
   'ark:pending-approval': Approval
   'ark:revoke': State
+  'ark:account-switch': State
+  'ark:account-add': State
+  'ark:account-rename': State
+  'ark:account-remove': State
+  'ark:sealed': { sealed: string }
 }

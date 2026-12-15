@@ -1,0 +1,121 @@
+// What Ark's own pages ask, answered: the same wherever Ark runs, in the extension's background or in a page that
+// runs Ark itself (an embedded wallet). The views ask through `lib/ask.ts`; here is what they are told.
+
+import { core } from '../lib/core'
+import type { Answer, CoreStatus, Request } from '../lib/messages'
+import * as accounts from './accounts'
+import * as batch from './batch'
+import * as provider from './provider'
+import { readLocal } from './storage'
+import * as vault from './vault'
+
+/** After a vault is unlocked: what it was sending in sequence goes on. */
+async function resumed<T>(state: T): Promise<T> {
+  void batch.resume()
+  return state
+}
+
+/** After the account in use changed: the pages connected are told its vault, and what it sends in sequence goes on. */
+async function switched() {
+  const state = await vault.state()
+  await provider.accountsChanged(state.account && state.stage === 'unlocked' ? state.account : null)
+  void batch.resume()
+  return state
+}
+
+/** Signs a fixed message under a fixed secret, to show the core works and how fast. */
+async function coreStatus(): Promise<CoreStatus> {
+  try {
+    const ark = await core()
+    const secret = new Uint8Array(32).fill(5)
+    const message = new Uint8Array(36).fill(7)
+    const start = performance.now()
+    const signature = ark.sign(secret, message)
+    const signMs = Math.round(performance.now() - start)
+    if (!ark.verify(ark.publicKey(secret), message, signature)) {
+      return { ready: false, error: 'a signature of the core does not verify' }
+    }
+    return { ready: true, signMs }
+  } catch (error) {
+    return { ready: false, error: String(error) }
+  }
+}
+
+/** Answers a request of the extension's own pages. */
+async function handle(request: Request): Promise<unknown> {
+  switch (request.type) {
+    case 'ark:status':
+      return coreStatus()
+    case 'ark:state':
+      return vault.state()
+    case 'ark:create':
+      return vault.create(request.opened, request.imported === true)
+    case 'ark:ping':
+      return true
+    case 'ark:unlock':
+      return vault.unlock(request.opened).then(resumed)
+    case 'ark:lock':
+      return vault.lock()
+    case 'ark:refresh':
+      return vault.refresh()
+    case 'ark:preview':
+      return { lines: await vault.preview(request.calls) }
+    case 'ark:send': {
+      const sent = await vault.send(request.calls)
+      return { ...sent.state, ...(sent.notice ? { notice: sent.notice } : {}) }
+    }
+    case 'ark:fees':
+      return vault.fees(request.hash)
+    case 'ark:resign':
+      return vault.resign(request.hash, request.fee)
+    case 'ark:rotate-preview':
+      return { lines: await vault.rotatePreview() }
+    case 'ark:rotate':
+      return vault.rotate()
+    case 'ark:settings':
+      return vault.saveSettings(request.settings)
+    case 'ark:node':
+      return vault.useNode(request.url)
+    case 'ark:export':
+      return vault.exportBackup()
+    case 'ark:approval':
+      provider.decide(request.id, request.approve)
+      return null
+    case 'ark:pending-approval': {
+      const approval = provider.approvalById(request.id)
+      if (!approval) throw new Error('That request was answered, or its page closed.')
+      return approval
+    }
+    case 'ark:revoke':
+      await provider.revoke(request.origin)
+      return vault.state()
+    case 'ark:account-switch':
+      await accounts.switchTo(request.id, provider.pendingApprovals().length > 0)
+      return switched()
+    case 'ark:account-add':
+      await accounts.add(provider.pendingApprovals().length > 0)
+      return switched()
+    case 'ark:account-rename':
+      await accounts.rename(request.id, request.name)
+      return vault.state()
+    case 'ark:sealed': {
+      const kept = await readLocal<{ sealed: string }>('vault')
+      if (!kept) throw new Error('There is no vault here yet.')
+      return { sealed: kept.sealed }
+    }
+    case 'ark:account-remove':
+      await accounts.remove(request.id, provider.pendingApprovals().length > 0)
+      return switched()
+    default:
+      throw new Error('an unknown request')
+  }
+}
+
+export async function answer(request: Request): Promise<Answer<unknown>> {
+  try {
+    return { ok: true, value: await handle(request) }
+  } catch (error) {
+    return { ok: false, error: vault.message(error) }
+  }
+}
+

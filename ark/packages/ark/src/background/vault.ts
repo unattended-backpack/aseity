@@ -16,7 +16,8 @@ import { toHex } from '../lib/hex'
 import type { Call, Entry, Line, Plan, Secrets, Settings, State, Status } from '../lib/types'
 import { exclusive } from './exclusive'
 import { postPaced } from './node-pace'
-import { readLocal, readSession, writeLocal, writeSession } from './storage'
+import { clearSessionOf, inUse, readLocal, readSession, writeLocal, writeSession } from './storage'
+import * as accounts from './accounts'
 
 /** What each relay pays over the base fee, as `pqsa-relay`'s RELAY_TIP: 0.1 gwei. */
 const TIP = '100000000'
@@ -135,7 +136,12 @@ async function need(): Promise<{ vault: Kept; open: Unlocked; s: Settings }> {
 /** Puts off the automatic lock: an unlocked vault stays open for the settings' minutes after its last use. */
 async function touch(): Promise<void> {
   const { lockMinutes } = await settings()
-  if (lockMinutes > 0) await browser.alarms.create('ark-lock', { delayInMinutes: lockMinutes })
+  if (lockMinutes > 0) await browser.alarms.create(`ark-lock:${await inUse()}`, { delayInMinutes: lockMinutes })
+}
+
+/** Locks account `id`, in use or not: its idle lock came. */
+export async function lockAccount(id: string): Promise<void> {
+  await clearSessionOf(id, 'unlocked')
 }
 
 /** Which key signs for the vault on this chain: the one it answers to, or before it exists, the first. */
@@ -161,7 +167,7 @@ export async function state(): Promise<State> {
   const vault = await kept()
   const ark = await core()
   const sites = (await readLocal<string[]>('permissions')) ?? []
-  const base = { settings: s, history: await history(s.chainId), fund: ark.relayFund(), sites }
+  const base = { settings: s, history: await history(s.chainId), fund: ark.relayFund(), sites, accounts: await accounts.views() }
   if (!vault) return { ...base, stage: 'new', backedUp: false }
   const common = { ...base, account: vault.account, backedUp: vault.backedUp }
   const open = await unlocked()
@@ -190,7 +196,7 @@ async function unlockWith(opened: Omit<Opened, 'sealed'>): Promise<void> {
 /** Keeps a vault made, or imported, in a page. */
 export async function create(opened: Opened, imported: boolean): Promise<State> {
   return exclusive(async () => {
-    if (await kept()) throw new Error('A vault is already here. Ark keeps one; remove the extension to start over.')
+    if (await kept()) throw new Error('This account has a vault already: add another account for another vault.')
     const secrets = readSecrets(new TextEncoder().encode(JSON.stringify(opened.secrets)))
     await writeLocal('vault', { sealed: opened.sealed, account: secrets.account, backedUp: imported })
     await unlockWith({ ...opened, secrets })
@@ -212,7 +218,7 @@ export async function unlock(opened: Omit<Opened, 'sealed'>): Promise<State> {
 
 export async function lock(): Promise<State> {
   await writeSession('unlocked', null)
-  await browser.alarms.clear('ark-lock')
+  await browser.alarms.clear(`ark-lock:${await inUse()}`)
   return state()
 }
 
@@ -534,7 +540,7 @@ export async function saveSettings(given: Omit<Settings, 'rpcUrl'> & { rpcUrl?: 
     }
     const nodes = { ...before.nodes, ...(next.rpcUrl ? { [String(next.chainId)]: next.rpcUrl } : {}) }
     await writeLocal('settings', { chainId: next.chainId, rpcUrl: next.rpcUrl, lockMinutes: next.lockMinutes, nodes })
-    if (next.lockMinutes === 0) await browser.alarms.clear('ark-lock')
+    if (next.lockMinutes === 0) await browser.alarms.clear(`ark-lock:${await inUse()}`)
     else if (await unlocked()) await touch()
     if (before.chainId !== next.chainId) events.chainChanged(next.chainId)
     return state()

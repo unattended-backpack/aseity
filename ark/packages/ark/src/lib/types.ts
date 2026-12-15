@@ -96,4 +96,6 @@ export interface State {
   notice?: string
   /** The pages the holder connected. */
   sites?: string[]
+  /** Ark's accounts, each a vault of its own; the one in use is `current`. */
+  accounts?: { id: string; name: string; account?: string; current: boolean }[]
 }

@@ -1,4 +1,3 @@
-import { browser } from '#imports'
 import { ask } from './ask'
 import { chainName } from './chains'
 import { fact, h } from './dom'
@@ -29,8 +28,8 @@ export async function showApproval(app: HTMLElement, id: string, done: () => voi
     const unlock = async (event: Event) => {
       event.preventDefault()
       try {
-        const kept = (await browser.storage.local.get('vault')).vault as { sealed: string }
-        const { sealed: _, ...opened } = await open(kept.sealed, password.value)
+        const { sealed } = await ask({ type: 'ark:sealed' })
+        const { sealed: _, ...opened } = await open(sealed, password.value)
         await ask({ type: 'ark:unlock', opened })
         note = ''
       } catch (error) {
