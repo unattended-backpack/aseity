@@ -170,7 +170,11 @@ export function rowsOf(m: Machine): Message[] {
 }
 
 function entryRow(e: Message, view: unknown, k: number): Message {
-  const row = { ...e, ...(view as object), entry: k } as Message & { entries?: unknown; start?: number; from?: unknown };
+  // The app's view of an entry may name the entry's own kind (a shielded spend or reveal): it is kept apart from the
+  // row's, which is the machine's app.
+  const own = (view as { kind?: unknown }).kind;
+  const row = { ...e, ...(view as object), kind: e.kind, entry: k } as Message & { entries?: unknown; start?: number; from?: unknown; entry_kind?: unknown };
+  if (own !== undefined) row.entry_kind = own;
   delete row.entries;
   const start = (e as { start?: unknown }).start;
   if (typeof row.from === 'number' && typeof start === 'number') row.start = start + row.from;

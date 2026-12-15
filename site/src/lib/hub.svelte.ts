@@ -193,17 +193,19 @@ class Hub {
   /**
    * Give the replica the entries the operator holds and has not posted: each machine then shows itself as it would be
    * with them posted after its run, beside what the chain says. Worked out again when they change, or (`again`) when
-   * the run does. True if they changed.
+   * the run does. True if what a machine shows may have changed. Nothing until the machines are known.
    */
   #pend(replica: Replica, again: boolean): boolean {
+    if (!this.state) return false;
     const pending = this.op?.pending ?? [];
     const mark = pending.map((e) => e.machine + ':' + e.word).join();
     if (mark === this.#pending && !again) return false;
+    const had = this.#pending;
     this.#pending = mark;
     for (const m of this.state?.machines ?? []) {
       if (m.kind) replica.setPending(m.index, JSON.stringify(pending.filter((e) => e.machine === m.index)));
     }
-    return true;
+    return mark !== '' || had !== '';
   }
 
   /** Take the logs there are since the last turn. False if the chain is not the one read before. */
@@ -232,8 +234,9 @@ class Hub {
       if (logs.length) taken = true;
     }
     if (taken) {
-      this.#pend(replica, true);
+      // The machines first, so each is given its pending entries; then again if it was given any.
       this.#refresh(replica);
+      if (this.#pend(replica, true)) this.#refresh(replica);
     }
     this.head = last;
     this.opened ??= last;

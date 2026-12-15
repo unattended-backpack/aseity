@@ -110,3 +110,15 @@ test("a batch's marker is a row for each of its entries, and the operator's pool
   assert.deepEqual(shown(rows), expected);
   assert.deepEqual(machines[0].heads.find((h) => h.name === 'posted')?.head, 2, 'a pooled entry is on no rung');
 });
+
+test("a shielded entry's own kind stays its own: the row is still the shielded app's", () => {
+  const s = sources();
+  s.cfg.apps = { ...s.cfg.apps, shielded: '0x5e' };
+  const spend = { did: 'applied', kind: 'spend', tags: ['0x01', '0x02'], commitments: ['0x03', '0x04'], to: '0x', paid: '0' };
+  s.state.machines = [{ ...machine(0, 'shielded', '0x5e'), pending: { tip: null, entries: [spend] } }];
+  const marker = { ...message(0, 'shielded', 0, 12, false), source: 'marker' as const, entries: [spend, { did: 'nothing', why: 'a tag spent' }] };
+  s.state.timeline = [marker];
+  const { machines } = survey(s);
+  const rows = machines[0].rows as unknown as { kind: string; entry_kind?: string; pooled?: boolean }[];
+  assert.deepEqual(rows.map((r) => [r.kind, r.entry_kind ?? null, r.pooled ?? false]), [['shielded', 'spend', false], ['shielded', null, false], ['shielded', 'spend', true]]);
+});

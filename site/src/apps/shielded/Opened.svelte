@@ -16,6 +16,9 @@
   <Fact label="Mint" value={t.mint ? 'yes' : 'no'} />
   <Fact label="Notes, sealed to their owners" value={plural((t.ciphertexts[0].length - 2) / 2, 'byte') + ' for the payment (an ML-KEM-768 encapsulation, then the sealed note); ' + plural((t.ciphertexts[1].length - 2) / 2, 'byte') + ' for the change, sealed by its maker to itself'} />
   <Fact label="Proof" value="the credential's, which the batch's aggregate answers for; never on the chain alone" />
+{:else if e.entry !== undefined && e.tags}
+  <Fact label={e.entry_kind === 'reveal' ? 'Tags, which mark the reveal spent' : 'Nullifiers, which mark the spent notes'} value={e.tags.join(' ')} />
+  {#if e.commitments}<Fact label="Commitments to the notes made" value={e.commitments.join(' ')} />{/if}
 {:else if e.first !== undefined}
   <Fact label={'First part, ' + plural(e.first_len, 'byte')} value={e.first} />
 {/if}
