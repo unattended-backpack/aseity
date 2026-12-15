@@ -10,9 +10,10 @@
     other = $state('');
     /** The L1 account a withdrawal pays, as typed; empty for the account in use. */
     l1 = $state('');
-    amount = $state<number | null>(30);
+    /** Wei, as typed: a uint256 is past what a JavaScript number holds. */
+    amount = $state('30');
     /** The wei a deposit holds, which its coin is worth. */
-    deposit = $state<number | null>(100);
+    deposit = $state('100');
     note = new Note();
   }
 </script>
@@ -55,10 +56,17 @@
   // on this machine (learned from its secret: the wallet must be unlocked once). A fresh salt each time: it fixes the
   // coin's id, and a deposit whose id was used is refunded.
   const minted = async () => {
-    const wei = Number(draft.deposit);
-    if (!Number.isInteger(wei) || wei < 1) throw new Error('a deposit is a whole number of wei from 1');
+    const wei = whole(draft.deposit);
+    if (wei === null) throw new Error('a deposit is a whole number of wei from 1');
     const key = await wallets.learn(mintTo!, machine);
     return { first: mintMessage(bytes(key), crypto.getRandomValues(new Uint8Array(16))), second: new Uint8Array(0), value: '0x' + wei.toString(16) };
+  };
+  // A whole number of wei from 1 that fits a uint256, or null.
+  const whole = (typed: string) => {
+    const t = typed.trim();
+    if (!/^[0-9]+$/.test(t)) return null;
+    const n = BigInt(t);
+    return n >= 1n && n < 2n ** 256n ? n : null;
   };
   const mint = () => note.post(machine, minted);
 
@@ -69,9 +77,9 @@
   // of the key: settled, it is an exit of the machine's, which the account withdraws from the vault under a pin (Exits).
   const transfer = async () => {
     const payer = from && here.find((w) => w.id === from);
-    const sum = Number(draft.amount);
+    const sum = whole(draft.amount);
     if (!payer) throw new Error('choose who pays');
-    if (!Number.isInteger(sum) || sum < 1 || sum >= 2 ** 32) throw new Error('the amount is a whole number from 1');
+    if (sum === null) throw new Error('the amount is a whole number of wei from 1');
     const paid = withdrawing ? l1 : to ? await wallets.learn(to, machine) : draft.other.trim();
     if (withdrawing && !/^0x[0-9a-fA-F]{40}$/.test(paid)) throw new Error('an L1 account is 0x and 40 hex digits');
     if (!withdrawing && !/^0x[0-9a-fA-F]{64}$/.test(paid)) throw new Error("a key on this machine is 0x and 64 hex digits");
@@ -85,7 +93,7 @@
     note.say(withdrawing ? 'Proving the withdrawal' : 'Proving the transfer');
     const at = performance.now();
     const secret = await wallets.secretOf(payer.id);
-    const payload = (withdrawing ? withdrawPayload : transferPayload)(spent[0], spent[1], bytes(paid), String(sum));
+    const payload = (withdrawing ? withdrawPayload : transferPayload)(spent[0], spent[1], bytes(paid), sum.toString());
     const body = await proverCall<EntryBody>('coins.entry', {
       chain: hub.cfg!.chain, hub: hub.cfg!.hub, machine,
       secret: '0x' + Array.from(secret, (b) => b.toString(16).padStart(2, '0')).join(''),
@@ -112,8 +120,8 @@
         {#each here as w}<option value={w.id}>{w.name}</option>{/each}
       </select>
     </label>
-    <label><span>Wei</span><input type="number" min="1" step="1" aria-label="The wei deposited" disabled={none} bind:value={draft.deposit} /></label>
-    <button type="button" disabled={!canPost() || note.busy || none} onclick={mint}>Deposit {number(Number(draft.deposit) || 0)} wei</button>
+    <label><span>Wei</span><input type="text" inputmode="numeric" spellcheck="false" aria-label="The wei deposited" disabled={none} bind:value={draft.deposit} /></label>
+    <button type="button" disabled={!canPost() || note.busy || none} onclick={mint}>Deposit {number(whole(draft.deposit) ?? 0)} wei</button>
   </div>
   <hr class="split" />
   <div class="field">
@@ -138,7 +146,7 @@
     <label><span>Their key on this machine</span><input type="text" spellcheck="false" placeholder="a key: 0x and 64 hex digits" aria-label="The key paid" bind:value={draft.other} /></label>
   {/if}
   <div class="field" style="margin-top:10px">
-    <label><span>Amount</span><input type="number" min="1" step="1" aria-label="Amount" disabled={none} bind:value={draft.amount} /></label>
+    <label><span>Amount, wei</span><input type="text" inputmode="numeric" spellcheck="false" aria-label="Amount, in wei" disabled={none} bind:value={draft.amount} /></label>
   </div>
   <button type="button" class="primary wide-button" disabled={!handing || note.busy || none} onclick={pay}>{!handing ? 'Connect to an operator to transfer' : withdrawing ? 'Prove the withdrawal and hand it to the operator' : 'Prove the transfer and hand it to the operator'}</button>
   <NoteLine {note} />

@@ -116,7 +116,7 @@ class Hub {
   proverOf = (machine: number): Prover | null => this.op?.hub.machines.find((m) => m.index === machine)?.prover ?? null;
 
   /** The coins a key holds on a machine: each one's id and value. */
-  coinsOf(machine: number, key: string): [id: string, value: number][] {
+  coinsOf(machine: number, key: string): [id: string, value: string][] {
     // (Whoever asks is asked again when the state changes.)
     return this.state && this.replica ? JSON.parse(this.replica.owned(machine, bytes(key))) : [];
   }

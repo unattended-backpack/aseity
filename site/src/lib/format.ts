@@ -1,7 +1,9 @@
 // Numbers, bytes and lists, in words.
 import type { Hex } from './types';
 
-export const number = (n: number | string) => Number(n).toLocaleString('en-US');
+// Whole numbers given as text (wei, a uint256) are read exactly, past what a JavaScript number holds.
+export const number = (n: number | string | bigint) =>
+  (typeof n === 'string' && /^[0-9]+$/.test(n) ? BigInt(n) : typeof n === 'bigint' ? n : Number(n)).toLocaleString('en-US');
 export const plural = (n: number, one: string, many = one + 's') => number(n) + ' ' + (n === 1 ? one : many);
 export const listed = (items: (string | number)[]) =>
   items.length < 2 ? items.join('') : items.slice(0, -1).join(', ') + ' and ' + items[items.length - 1];
