@@ -225,17 +225,42 @@ export async function sendCalls(origin: string, calls: Call[], lead: Line[] = []
 
 /** The most calls Ark sends one after another on one approval. */
 const SEQUENCE_MOST = 64
+/** The most calldata one transaction of a group carries: under the 131,072 bytes a public pool takes, with room for
+ *  the vault's own encoding and signature. */
+const GROUP_BYTES = 112_000
+/** The most calls one transaction of a group sends. */
+const GROUP_CALLS = 16
+
+/**
+ * The groups a page asks calls to be sent in (Ark's `ark.groups` capability: how many calls each transaction sends,
+ * in order), checked: they cover the calls, and each fits one transaction. Absent, each call is its own.
+ */
+function groupsOf(calls: Call[], asked: unknown): number[] | undefined {
+  if (asked === undefined) return undefined
+  const groups = (asked as { groups?: unknown } | null)?.groups
+  if (!Array.isArray(groups) || !groups.every((n) => Number.isSafeInteger(n) && n >= 1 && n <= GROUP_CALLS)) {
+    throw new RpcError(-32602, `ark.groups is how many calls each transaction sends, each 1 to ${GROUP_CALLS}`)
+  }
+  if (groups.reduce((sum: number, n: number) => sum + n, 0) !== calls.length) throw new RpcError(-32602, 'ark.groups must cover the calls exactly')
+  let at = 0
+  for (const n of groups as number[]) {
+    const bytes = calls.slice(at, (at += n)).reduce((sum, c) => sum + (c.data.length - 2) / 2, 0)
+    if (bytes > GROUP_BYTES) throw new RpcError(-32602, `a transaction of ark.groups would carry ${bytes} bytes, more than ${GROUP_BYTES}`)
+  }
+  return groups as number[]
+}
 
 /**
  * Asks the holder, once, to send calls one after another, each in its own transaction once the one before it lands:
  * what a page asks with `atomicRequired: false`, for calls no single transaction could hold.
  */
-async function approveSequence(origin: string, calls: Call[]): Promise<void> {
+async function approveSequence(origin: string, calls: Call[], groups?: number[]): Promise<void> {
   if (calls.length > SEQUENCE_MOST) throw new RpcError(-32602, `Ark sends at most ${SEQUENCE_MOST} calls one after another.`)
   const ark = await core()
   const { account: vaultAddress } = await vault.state()
+  const count = groups?.length ?? calls.length
   const lines: Line[] = [
-    { text: `${calls.length} transactions, sent one after another: each once the one before it has landed.`, warning: false },
+    { text: groups ? `${calls.length} calls in ${count} transactions, sent one after another: each once the one before it has landed.` : `${calls.length} transactions, sent one after another: each once the one before it has landed.`, warning: false },
     { text: 'Ark stops at the first that fails, and sends none after it.', warning: false },
     { text: `Each funds the relay chain's next address with ${ether(ark.relayFund())} ETH, or all the vault has left if less, and pays its own gas.`, warning: false },
   ]
@@ -244,7 +269,7 @@ async function approveSequence(origin: string, calls: Call[]): Promise<void> {
       lines.push({ ...line, text: `${k + 1}. ${line.text}` })
     }
   })
-  const approved = await ask({ origin, kind: 'send', title: `A page asks the vault to send ${calls.length} transactions`, lines })
+  const approved = await ask({ origin, kind: 'send', title: `A page asks the vault to send ${count} transactions`, lines })
   if (!approved) throw rejected()
 }
 
@@ -332,16 +357,17 @@ async function handle(origin: string, method: string, params: unknown): Promise<
       }
       const capabilities = (request.capabilities ?? {}) as Record<string, { optional?: boolean }>
       for (const [name, capability] of Object.entries(capabilities)) {
-        if (capability?.optional !== true) throw new RpcError(5700, `Ark does not offer the ${name} capability.`)
+        if (name !== 'ark.groups' && capability?.optional !== true) throw new RpcError(5700, `Ark does not offer the ${name} capability.`)
       }
       const calls = request.calls.map((c) => call(c, address))
+      const groups = request.atomicRequired === false ? groupsOf(calls, capabilities['ark.groups']) : undefined
       const id = '0x' + [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, '0')).join('')
       const chainId = (await vault.settings()).chainId
       if (request.atomicRequired === false && calls.length > 1) {
         // Calls that need not land as one: each its own transaction, in order, on one approval.
-        await approveSequence(origin, calls)
+        await approveSequence(origin, calls, groups)
         await writeLocal(`calls:${id}`, { chainId, origin, batch: true })
-        await batch.start(id, chainId, origin, calls)
+        await batch.start(id, chainId, origin, calls, groups)
       } else {
         const hash = await sendCalls(origin, calls)
         await writeLocal(`calls:${id}`, { chainId, hash, origin })
@@ -368,7 +394,8 @@ async function handle(origin: string, method: string, params: unknown): Promise<
     case 'wallet_getCapabilities': {
       await connected(origin)
       const capabilities: Record<string, unknown> = {}
-      for (const c of CHAINS) capabilities['0x' + c.id.toString(16)] = { atomic: { status: 'supported' } }
+      // `ark.groups`: calls that need not land as one, sent in groups the page names, each group one transaction.
+      for (const c of CHAINS) capabilities['0x' + c.id.toString(16)] = { atomic: { status: 'supported' }, 'ark.groups': { supported: true } }
       return capabilities
     }
     case 'personal_sign': {

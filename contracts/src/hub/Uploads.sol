@@ -292,6 +292,51 @@ contract Uploads {
     if (uploads[_id].closed) {
       revert UploadClosed();
     }
+    _append(_id, _machine, _kind, _pid, _outputs, _payload);
+  }
+
+  /// An entry as `appendEntries` takes it: `appendEntry`'s arguments but the nonce.
+  struct EntryIn {
+    uint256 machine;
+    uint256 kind;
+    bytes32 pid;
+    bytes outputs;
+    bytes payload;
+  }
+
+  /**
+    Append entries to the caller's upload of nonce `nonce`, in order, each as
+    `appendEntry` appends it, with the same checks and the same `Entry` log:
+    a batch's entries in one call, and so in one transaction.
+
+    @param _nonce The upload's nonce; reverts with `UploadClosed` once the
+      upload is closed.
+    @param _entries The entries; reverts as `appendEntry` would at the first
+      it refuses.
+  */
+  function appendEntries (
+    uint256 _nonce,
+    EntryIn[] calldata _entries
+  ) external {
+    bytes32 _id = id(msg.sender, _nonce);
+    if (uploads[_id].closed) {
+      revert UploadClosed();
+    }
+    for (uint256 i = 0; i < _entries.length; i++) {
+      EntryIn calldata e = _entries[i];
+      _append(_id, e.machine, e.kind, e.pid, e.outputs, e.payload);
+    }
+  }
+
+  /// `appendEntry`'s work, for the upload `_id`, open.
+  function _append (
+    bytes32 _id,
+    uint256 _machine,
+    uint256 _kind,
+    bytes32 _pid,
+    bytes calldata _outputs,
+    bytes calldata _payload
+  ) internal {
     Stream storage s = streams[_id];
     if (s.count >= MAX_ENTRIES) {
       revert TooManyEntries();

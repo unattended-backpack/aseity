@@ -27,7 +27,7 @@ lane is now built as the plan says (item 46): reveals are batch entries, and `Hu
 and the page's checkbox), item 49 (Shielded's anchors at genesis and at each deposit, which removing expiry
 needed) and item 50 (a deposit is two notes; the wallet's note policy).
 
-**Decisions for Tim's review:** items 1 to 50 below. Items 26, 29 to 31, 38, 39 and 42 are superseded by 46; their
+**Decisions for Tim's review:** items 1 to 51 below. Items 26, 29 to 31, 38, 39 and 42 are superseded by 46; their
 text stays as the record.
 
 **Not done yet.** The page is built, not published. Nothing is deployed. The colleague doc's and the deviations
@@ -767,6 +767,21 @@ program opening and the in-guest rebuild; new deviations go there).
       now keeps.
     - `shielded_check` pays Bob 90 where it paid 110 (no two of his notes cover 110 now), and adds Alice depositing
       1000 and paying Bob 100 and Dave 200, both handed over before one batch carries them, and a split.
+51. **A batch in two transactions, on one approval (Tim, 2026-12-15).** Posting five entries took nine transactions:
+    the proof's two parts (a part is at most 98,304 bytes, under the 131,072 a public pool takes), one per entry, the
+    close and the post. Tim ruled out blobs: they are not post-quantum secure, so a batch's bytes stay calldata.
+    Built:
+    - `Uploads.appendEntries(nonce, (machine, kind, pid, outputs, payload)[])`: `appendEntry`'s checks and `Entry`
+      log for each entry, in one call (`PostedMessages.t.sol`: the same batch either way). A batch's calls
+      (`hubsettle::posting::calls`) put its entries in as few `appendEntries` calls as fit a part's bytes. Readers
+      (`replica::appended_entry`, the operator's and the page's) find an entry by its word in either call, sent
+      straight or through a smart account.
+    - Post on one approval, as Settle: the page sends a batch's calls under EIP-5792 with `atomicRequired: false`,
+      in groups of as many calls as fit one transaction (112,000 bytes, 16 calls), named in Ark's `ark.groups`
+      capability; Ark checks the groups, asks once, and sends each group as one transaction of the vault's, in turn.
+      Five entries: two transactions (the proof's first part; its second, the entries, the close and the post). A
+      wallet without `ark.groups` sends each call in its own transaction on one approval; one without EIP-5792, one
+      by one.
 
 ### Step 6d, part 1: Brainfuck on posted batches (done)
 

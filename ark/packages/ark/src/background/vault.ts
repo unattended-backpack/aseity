@@ -677,9 +677,13 @@ export async function fate(chainId: number, hash: string): Promise<{ status: 'pe
 }
 
 /** The hash of a transaction the page `origin` had sent for `call` since `since` (Unix seconds), if one went out. */
-export async function sentFor(chainId: number, origin: string, call: Call, since: number): Promise<string | undefined> {
+export async function sentFor(chainId: number, origin: string, calls: Call[], since: number): Promise<string | undefined> {
   const entries = await history(chainId)
   return entries.find(
-    (e) => e.origin === origin && e.sent >= since && e.calls.length === 1 && e.calls[0]!.to.toLowerCase() === call.to.toLowerCase() && e.calls[0]!.data === call.data,
+    (e) =>
+      e.origin === origin &&
+      e.sent >= since &&
+      e.calls.length === calls.length &&
+      e.calls.every((c, k) => c.to.toLowerCase() === calls[k]!.to.toLowerCase() && c.data === calls[k]!.data),
   )?.hash
 }

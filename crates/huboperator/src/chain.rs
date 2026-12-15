@@ -115,8 +115,9 @@ impl Rpc {
                 let Some(word) = data.get(64..96).and_then(|w| <[u8; 32]>::try_from(w).ok()) else { continue };
                 let tx = self.request("eth_getTransactionByHash", json!([hash]))?;
                 let input = replica::unhex(tx["input"].as_str().unwrap_or("")).map_err(|why| format!("a transaction's input: {why}"))?;
-                if let Some(call) = replica::appended_call(&input, &word) {
-                    calls.push(replica::hex(call));
+                // Each entry as the one call that appends it alone, as the replica reads a batch's entries.
+                if let Some(entry) = replica::appended_entry(&input, &word) {
+                    calls.push(replica::hex(&replica::logs::append_entry_calldata(0, &entry)));
                 }
             }
             log["batchEntries"] = json!(calls);

@@ -964,11 +964,22 @@ pub mod posting {
         data
     }
 
-    /// A batch's calls in order: those to the uploads contract (the proof's parts, each entry, the close), then the
-    /// one to the hub.
+    /// A batch's calls in order: those to the uploads contract (the proof's parts, the entries, the close), then the
+    /// one to the hub. The entries go in `appendEntries` calls, as many to a call as fit in a chunk's bytes.
     pub fn calls(aggregate: &NodeProof, entries: &[Entry], words: &[Word], nonce: u64) -> (Vec<Vec<u8>>, Vec<u8>) {
         let mut uploads: Vec<Vec<u8>> = aggregate.proof.chunks(CHUNK).map(|chunk| append_call(nonce, chunk)).collect();
-        uploads.extend(entries.iter().map(|entry| replica::logs::append_entry_calldata(nonce, entry)));
+        let mut group: Vec<Entry> = Vec::new();
+        for entry in entries {
+            group.push(entry.clone());
+            if group.len() > 1 && replica::logs::append_entries_calldata(nonce, &group).len() > CHUNK {
+                let last = group.pop().unwrap();
+                uploads.push(replica::logs::append_entries_calldata(nonce, &group));
+                group = vec![last];
+            }
+        }
+        if !group.is_empty() {
+            uploads.push(replica::logs::append_entries_calldata(nonce, &group));
+        }
         uploads.push(close_call(nonce));
         (uploads, post_messages_call(nonce, &header_cells(aggregate), words))
     }

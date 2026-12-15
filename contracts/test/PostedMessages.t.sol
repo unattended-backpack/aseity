@@ -114,6 +114,48 @@ contract PostedMessagesTest is Test {
     _batch = hub.postMessages(_nonce, header(), _words);
   }
 
+  /// The `Messages` log's word and entries hash of the batch posted last.
+  function posted () internal returns (bytes32 _word, bytes32 _entries) {
+    Vm.Log[] memory _logs = vm.getRecordedLogs();
+    for (uint256 k = 0; k < _logs.length; ++k) {
+      if (_logs[k].topics[0] == Hub.Messages.selector) {
+        (, , , , _word, _entries, ) =
+          abi.decode(_logs[k].data, (bytes32, bytes32, uint256, bytes32, bytes32, bytes32, uint256));
+      }
+    }
+  }
+
+  function test_entries_appended_in_one_call_are_the_entries_appended_one_by_one () public {
+    uint256 n = 5;
+    bytes32[] memory _words = new bytes32[](n);
+    Uploads.EntryIn[] memory _all = new Uploads.EntryIn[](n);
+    for (uint256 k = 0; k < n; ++k) {
+      E memory _e = entry(k % 2 == 0 ? a : b, k);
+      put(1, _e);
+      _all[k] = Uploads.EntryIn(_e.machine, _e.kind, _e.pid, _e.outputs, _e.payload);
+      _words[k] = word(_e);
+    }
+    bytesClose(1);
+    vm.recordLogs();
+    vm.prank(POSTER);
+    hub.postMessages(1, header(), _words);
+    (bytes32 _oneByOne, bytes32 _entriesOneByOne) = posted();
+    vm.prank(POSTER);
+    uploads.appendEntries(2, _all);
+    bytesClose(2);
+    vm.recordLogs();
+    vm.prank(POSTER);
+    hub.postMessages(2, header(), _words);
+    (bytes32 _together, bytes32 _entriesTogether) = posted();
+    assertEq(_together, _oneByOne, "the same word");
+    assertEq(_entriesTogether, _entriesOneByOne, "the same entries");
+    // An entry it refuses refuses the call, as `appendEntry` would.
+    _all[3].outputs = outputs(a, abi.encode("another payload"), 3);
+    vm.prank(POSTER);
+    vm.expectRevert(WrongOutputs.selector);
+    uploads.appendEntries(3, _all);
+  }
+
   function test_the_hubs_word_is_the_aggregates_for_1_16_and_64 () public {
     uint256[3] memory _sizes = [uint256(1), 16, 64];
     for (uint256 s = 0; s < 3; ++s) {

@@ -181,13 +181,14 @@ pub fn transfer_payload(coin_a: &str, coin_b: &str, to: &[u8], amount: &str) -> 
     Ok(coins::Transfer::send(coins, key(to, "a key")?, amount).payload().to_vec())
 }
 
-/// The `appendEntry` call in a transaction's input (hex) whose entry has the message word `word` (hex, an `Entry`
-/// log's): the call itself, or one a smart account made, as hex from its selector on; or nothing.
+/// The entry with the message word `word` (hex, an `Entry` log's) that a transaction's input (hex) appends, in an
+/// `appendEntry` or `appendEntries` call, its own or one a smart account made: as the `appendEntry` calldata that
+/// appends it alone (hex), which a `Marker` log's `batchEntries` carries; or nothing.
 #[wasm_bindgen(js_name = appendedCall)]
 pub fn appended_call(input: &str, word: &str) -> Result<Option<String>, JsError> {
     let input = replica::unhex(input).map_err(fail)?;
     let word = replica::unhex_word(word).map_err(fail)?;
-    Ok(replica::appended_call(&input, &word).map(replica::hex))
+    Ok(replica::appended_entry(&input, &word).map(|entry| replica::hex(&replica::logs::append_entry_calldata(0, &entry))))
 }
 
 /// A withdrawal's payload: `amount` wei (a decimal number) from the coins with ids `coin_a` and `coin_b` to the L1

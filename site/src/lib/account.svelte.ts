@@ -205,24 +205,31 @@ class Account {
   /**
    * Send transactions, with no value, under EIP-5792 as calls that need not land as one: a wallet that sends calls in
    * sequence sends each in its own transaction, in order, on one approval. The calls' id; null if the wallet does
-   * not take EIP-5792 calls, and the page sends them one by one itself.
+   * not take EIP-5792 calls, and the page sends them one by one itself. With `groups` (how many calls each transaction
+   * sends, in order), a wallet that offers Ark's `ark.groups` sends each group as one transaction; one that does not
+   * sends each call as its own.
    */
-  async sendCalls(calls: { to: Hex; data: Hex }[]): Promise<string | null> {
+  async sendCalls(calls: { to: Hex; data: Hex }[], groups?: number[]): Promise<string | null> {
     const using = this.using;
     if (!using) throw new Error('no wallet is connected');
     await this.#here(using.provider, using.name);
     const from = await this.#from(using);
     const chainId = '0x' + hub.cfg!.chain.toString(16);
+    let offered: Record<string, Record<string, { supported?: boolean }>> = {};
     try {
-      await this.#ask(using.provider, 'wallet_getCapabilities', [from, [chainId]]);
+      offered = ((await this.#ask(using.provider, 'wallet_getCapabilities', [from, [chainId]])) ?? {}) as typeof offered;
     } catch (error) {
       if (error instanceof Declined) throw error;
       return null;
     }
+    const grouped = groups && offered[chainId]?.['ark.groups']?.supported === true;
     let answer: unknown;
     try {
       answer = await this.#ask(using.provider, 'wallet_sendCalls', [
-        { version: '2.0.0', chainId, from, atomicRequired: false, calls: calls.map((c) => ({ to: c.to, data: c.data, value: '0x0' })) },
+        {
+          version: '2.0.0', chainId, from, atomicRequired: false, calls: calls.map((c) => ({ to: c.to, data: c.data, value: '0x0' })),
+          ...(grouped ? { capabilities: { 'ark.groups': { groups } } } : {}),
+        },
       ]);
     } catch (error) {
       // A wallet that does not know the method, or will not send calls so: the page sends them one by one.

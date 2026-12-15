@@ -38,6 +38,8 @@ pub const VERDICT: &str = "Verdict(bytes32,uint8)";
 pub const MESSAGES: &str = "Messages(bytes32,address,bytes32,bytes32,uint256,bytes32,bytes32,bytes32,uint256,bytes)";
 /// `Uploads.appendEntry`, whose calldata holds a posted entry's bytes.
 pub const APPEND_ENTRY: &str = "appendEntry(uint256,uint256,uint256,bytes32,bytes,bytes)";
+/// `Uploads.appendEntries`, whose calldata holds many: a batch's entries in one call.
+pub const APPEND_ENTRIES: &str = "appendEntries(uint256,(uint256,uint256,bytes32,bytes,bytes)[])";
 
 /// A posted batch as one machine's queue takes it: its marker (the batch, and the hash of the machine's entries in
 /// it), the verdict it is taken under, and the machine's entries of it, in posted order. Whoever
@@ -74,16 +76,51 @@ pub fn append_entry(input: &[u8]) -> Option<aseity::posted::Entry> {
         payload: bytes_at(data, 160)?,
     })
 }
-/// The `appendEntry` call in a transaction's input whose entry has the message word `word` (an `Entry` log's): the
-/// call itself, or one a contract made for it, a smart account's or a bundler's, whose calldata the transaction holds
-/// verbatim. From the call's selector on. The word binds every byte of the entry but its payload, which its outputs
-/// bind by hash; the marker's entries hash checks the whole.
-pub fn appended_call<'a>(input: &'a [u8], word: &Word) -> Option<&'a [u8]> {
-    let selector = &topic(APPEND_ENTRY)[..4];
-    (0..input.len().saturating_sub(3))
-        .filter(|&k| &input[k..k + 4] == selector)
-        .map(|k| &input[k..])
-        .find(|call| append_entry(call).is_some_and(|e| e.word() == *word))
+/// The posted entries an `appendEntries` call's calldata holds, in order, if it is one.
+pub fn append_entries(input: &[u8]) -> Option<Vec<aseity::posted::Entry>> {
+    if input.get(..4)? != &topic(APPEND_ENTRIES)[..4] {
+        return None;
+    }
+    let data = &input[4..];
+    let at = |k: usize| -> Option<usize> { usize::try_from(number(data.get(k..k.checked_add(32)?)?)?).ok() };
+    let array = at(32)?;
+    let count = at(array)?;
+    let base = array.checked_add(32)?;
+    let stream = |start: usize, k: usize| -> Option<Vec<u8>> {
+        let offset = start.checked_add(at(start.checked_add(k)?)?)?;
+        let len = at(offset)?;
+        Some(data.get(offset.checked_add(32)?..offset.checked_add(32)?.checked_add(len)?)?.to_vec())
+    };
+    (0..count.min(4096))
+        .map(|k| {
+            let tuple = base.checked_add(at(base.checked_add(32 * k)?)?)?;
+            Some(aseity::posted::Entry {
+                machine: u64::try_from(at(tuple)?).ok()?,
+                kind: u64::try_from(at(tuple + 32)?).ok()?,
+                pid: data.get(tuple + 64..tuple + 96)?.try_into().ok()?,
+                outputs: stream(tuple, 96)?,
+                payload: stream(tuple, 128)?,
+            })
+        })
+        .collect()
+}
+
+/// The entry with the message word `word` (an `Entry` log's) that a transaction's input appends: in an
+/// `appendEntry` or `appendEntries` call, the transaction's own or one a contract made for it, a smart account's or
+/// a bundler's, whose calldata the transaction holds verbatim. The word binds every byte of the entry but its
+/// payload, which its outputs bind by hash; the marker's entries hash checks the whole.
+pub fn appended_entry(input: &[u8], word: &Word) -> Option<aseity::posted::Entry> {
+    let (one, many) = (&topic(APPEND_ENTRY)[..4], &topic(APPEND_ENTRIES)[..4]);
+    (0..input.len().saturating_sub(3)).find_map(|k| {
+        let call = &input[k..];
+        if &call[..4] == one {
+            append_entry(call).filter(|e| e.word() == *word)
+        } else if &call[..4] == many {
+            append_entries(call)?.into_iter().find(|e| e.word() == *word)
+        } else {
+            None
+        }
+    })
 }
 
 /// `Hub.pin(machine)`: anyone pins a machine's configuration, so its exits can be withdrawn under it.
@@ -1516,6 +1553,34 @@ pub mod logs {
         data
     }
 
+    /// The calldata of `Uploads.appendEntries` for `entries`, in the upload of nonce `nonce`.
+    pub fn append_entries_calldata(nonce: u64, entries: &[aseity::posted::Entry]) -> Vec<u8> {
+        let padded = |len: usize| len.div_ceil(32) * 32;
+        let tuple = |e: &aseity::posted::Entry| -> Vec<u8> {
+            let mut t = [number(e.machine), number(e.kind), e.pid, number(160), number(160 + 32 + padded(e.outputs.len()) as u64)].concat();
+            for stream in [&e.outputs, &e.payload] {
+                t.extend(number(stream.len() as u64));
+                t.extend(stream.iter());
+                t.resize(t.len() + padded(stream.len()) - stream.len(), 0);
+            }
+            t
+        };
+        let tuples: Vec<Vec<u8>> = entries.iter().map(tuple).collect();
+        let mut data = topic(APPEND_ENTRIES)[..4].to_vec();
+        data.extend(number(nonce));
+        data.extend(number(64));
+        data.extend(number(entries.len() as u64));
+        let mut offset = 32 * entries.len();
+        for t in &tuples {
+            data.extend(number(offset as u64));
+            offset += t.len();
+        }
+        for t in tuples {
+            data.extend(t);
+        }
+        data
+    }
+
     /// The `Marker` log of a posted batch in a machine's queue, with the machine's entries of it beside it as a
     /// reader fetches them (`batchEntries`).
     #[allow(clippy::too_many_arguments)]
@@ -1625,11 +1690,18 @@ mod tests {
         let (a, b) = (entry(3), entry(4));
         let (call_a, call_b) = (logs::append_entry_calldata(1, &a), logs::append_entry_calldata(1, &b));
         let outer = [vec![0x51; 4], vec![0; 100], call_a.clone(), vec![7; 33], call_b.clone(), vec![0; 12]].concat();
-        let found = appended_call(&outer, &b.word()).expect("b's call is found by its word");
-        assert_eq!(append_entry(found), Some(b.clone()));
-        assert_eq!(append_entry(appended_call(&outer, &a.word()).unwrap()), Some(a));
-        assert!(appended_call(&outer, &entry(5).word()).is_none(), "no call of another word");
-        assert_eq!(appended_call(&call_b, &b.word()), Some(&call_b[..]), "a call to the uploads contract itself");
+        assert_eq!(appended_entry(&outer, &b.word()), Some(b.clone()), "b's call is found by its word");
+        assert_eq!(appended_entry(&outer, &a.word()), Some(a.clone()));
+        assert!(appended_entry(&outer, &entry(5).word()).is_none(), "no call of another word");
+        assert_eq!(appended_entry(&call_b, &b.word()), Some(b.clone()), "a call to the uploads contract itself");
+        // Many in one `appendEntries` call, inside a smart account's.
+        let (c, d) = (entry(6), entry(7));
+        let many = logs::append_entries_calldata(2, &[a.clone(), c.clone(), d.clone()]);
+        assert_eq!(append_entries(&many), Some(vec![a.clone(), c.clone(), d.clone()]));
+        let outer = [vec![0x52; 36], many.clone(), vec![0; 7]].concat();
+        assert_eq!(appended_entry(&outer, &c.word()), Some(c));
+        assert_eq!(appended_entry(&outer, &d.word()), Some(d));
+        assert!(appended_entry(&outer, &b.word()).is_none());
     }
 
     #[test]

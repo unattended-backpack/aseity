@@ -75,3 +75,13 @@ test("an operator's network is counts, or nothing", () => {
   assert.equal(readStatus({ machines: [], messages: [], request: null }).network, null);
   assert.deepEqual(readStatus({ machines: [], messages: [], request: null, network: { peers: 'many' } }).network, { peers: 0, relayed: 0, refused: 0, fetched: 0, served: 0, spans: 0 });
 });
+
+test("a batch's calls go out in as few transactions as each fits", async () => {
+  const { groupsOf } = await import('../src/lib/groups.ts');
+  const call = (bytes: number) => ({ data: ('0x' + '00'.repeat(bytes)) as `0x${string}` });
+  // The proof's two parts, the entries in one call, the close, the post: two transactions.
+  assert.deepEqual(groupsOf([call(98_404), call(30_000), call(9_000), call(36), call(400)]), [1, 4]);
+  assert.deepEqual(groupsOf([call(500)]), [1]);
+  assert.deepEqual(groupsOf(Array.from({ length: 20 }, () => call(100))), [16, 4], 'at most sixteen calls to a transaction');
+  assert.deepEqual(groupsOf([call(112_000), call(1)]), [1, 1]);
+});
