@@ -37,10 +37,10 @@ export interface Shielding extends Entry {
 
 export interface ShieldedTip extends Tip {
   anchor: Hex;
-  /** Notes made (two a transaction), nullifiers recorded, coins minted. */
+  /** Notes made (two a transaction), nullifiers recorded, and the wei the machine holds (a decimal string). */
   notes: number;
   spent: number;
-  supply: number;
+  held: string;
   /** The roots a transaction may anchor to: every root the note tree has had. */
   roots: number;
   transactions: number;

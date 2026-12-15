@@ -69,7 +69,7 @@
 <section class="shielded-wallet">
   <h2>Your shielded wallet</h2>
   {#if !account.using}
-    <p class="note">Choose a wallet in Embedded wallets to hold shielded notes here: an embedded wallet, or Ark. The wallet keeps the spending key, derived from its own secret for this machine, and proves every transaction on this computer.</p>
+    <p class="note">Open the wallet (the button at the top right) to hold shielded notes here: an account of this page's Ark, or the Ark extension's. The wallet keeps the spending key, derived from its own secret for this machine, and proves every transaction on this computer.</p>
   {:else if link.phase !== 'open'}
     <p class="note">Choose an operator: {who} rebuilds this machine from the operator's state, and the operator takes what it proves.</p>
   {:else}

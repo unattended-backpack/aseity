@@ -15,7 +15,7 @@
 <section>
   <div class="tape-head">
     <h2>Shielded coins</h2>
-    <span class="in-view">{number(tip.supply)} minted, in {number(tip.notes)} notes</span>
+    <span class="in-view">{number(tip.held)} wei held, in {number(tip.notes)} notes</span>
   </div>
   <div class="facts-grid">
     <Fact label="Notes made" value={number(tip.notes)} />

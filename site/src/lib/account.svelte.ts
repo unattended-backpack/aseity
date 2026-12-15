@@ -1,10 +1,10 @@
-// The Ethereum account this page sends from: Ark's vault, if Ark is in this browser and chosen, or an embedded wallet's
-// (embedded/), which the page runs itself. Until one is chosen, and unlocked, the page sends nothing.
+// The Ethereum account this page sends from: the Ark extension's vault, if Ark is in this browser and chosen, or else
+// the account in use in this page's own Ark, the embedded wallet (embedded/, shown in the wallet drawer). Until it is
+// unlocked, the page sends nothing.
 import { messageOf, short } from './format';
 import { hub } from './hub.svelte';
 import { reads } from './reads.svelte';
 import { embedded } from './embedded/provider';
-import { isOpen } from './embedded/extension';
 import { wallets } from './embedded/wallets.svelte';
 import type { Hex } from './types';
 
@@ -39,7 +39,8 @@ export class Declined extends Error {}
 const KEPT = 'hub-account';
 /** Ark's EIP-6963 name. */
 export const ARK = 'box.sigil.ark';
-const EMBEDDED = 'embedded:';
+/** The embedded wallet's name as the page keeps its choice (once `embedded:<id>`, one wallet of several). */
+const EMBEDDED = 'embedded';
 const codeOf = (error: unknown) => (typeof error === 'object' && error !== null ? ((error as { code?: unknown }).code ?? null) : null);
 const isAddress = (x: unknown): x is Hex => typeof x === 'string' && /^0x[0-9a-fA-F]{40}$/.test(x);
 
@@ -48,8 +49,9 @@ class Account {
   using = $state.raw<Using | null>(null);
   /** Ark, once it says it is in this browser. */
   ark = $state.raw<Found | null>(null);
-  /** The signer chosen: Ark's name, or an embedded wallet's `embedded:` id; kept across visits. */
+  /** The signer chosen: Ark's name, or the embedded wallet's; kept across visits. */
   chosen = $state<string | null>(null);
+  readonly arkId = ARK;
   /** The wallet of the last visit may yet answer. */
   pending = $state(false);
   #heard = new WeakSet<Provider>();
@@ -57,7 +59,8 @@ class Account {
   #sure = new WeakMap<Provider, string>();
 
   constructor() {
-    this.chosen = this.#kept()?.id ?? null;
+    const kept = this.#kept()?.id ?? null;
+    this.chosen = kept?.startsWith(EMBEDDED) || kept === null ? EMBEDDED : kept;
     this.pending = this.chosen === ARK;
     setTimeout(() => (this.pending = false), 1500);
     addEventListener('eip6963:announceProvider', (event) => {
@@ -92,26 +95,20 @@ class Account {
     } catch { /* for this visit only */ }
   }
 
-  /** Send from embedded wallet `id`: once it is unlocked, the page sends from its vault. */
-  async useEmbedded(id: string) {
-    await wallets.use(id);
-    this.chosen = EMBEDDED + id;
+  /** Send from the embedded wallet: the account in use in the page's Ark, once it is unlocked. */
+  async useEmbedded() {
+    this.chosen = EMBEDDED;
     this.#keep();
+    await wallets.look();
     this.embeddedChanged();
     void hub.tick();
   }
-  /** An embedded wallet was unlocked, locked, renamed or removed: the account follows the one chosen. */
+  /** The page's Ark changed (an account unlocked, locked, switched, renamed or removed): the account follows it. */
   embeddedChanged() {
-    if (!this.chosen?.startsWith(EMBEDDED)) return;
-    const id = this.chosen.slice(EMBEDDED.length);
-    const w = wallets.of(id);
-    if (!w) {
-      this.chosen = null;
-      this.using = null;
-      this.#keep();
-      return;
-    }
-    this.using = isOpen(id) ? { id: this.chosen, name: w.name, address: w.account.toLowerCase() as Hex, provider: embedded } : null;
+    if (this.chosen !== EMBEDDED) return;
+    const w = wallets.unlocked;
+    const now = w ? { id: EMBEDDED, name: w.name, address: w.account!.toLowerCase() as Hex, provider: embedded } : null;
+    if (now?.address !== this.using?.address || now?.name !== this.using?.name) this.using = now;
   }
 
   /** Send from Ark's vault. */

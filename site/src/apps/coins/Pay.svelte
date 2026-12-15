@@ -29,6 +29,7 @@
   import { proverCall } from '../../lib/prover';
   import NoteLine from '../../components/NoteLine.svelte';
   import { wallets } from '../../lib/wallets.svelte';
+  import { drawer } from '../../lib/drawer.svelte';
   import { mintMessage, transferPayload, withdrawPayload } from '../../lib/wasm';
   import { pick, worth } from './held';
 
@@ -111,7 +112,7 @@
 <section>
   <h2>Post a message</h2>
   {#if none}
-    <p class="note">Coins are held by the embedded wallets' coin keys: <button type="button" class="copy" onclick={() => document.getElementById('embedded')?.scrollIntoView({ behavior: 'smooth' })}>make one</button></p>
+    <p class="note">Coins are held by the coin keys of the wallet's accounts: <button type="button" class="copy" onclick={() => drawer.show(true)}>make one</button></p>
   {/if}
   <div class="field">
     <label>

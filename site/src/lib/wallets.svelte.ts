@@ -1,4 +1,5 @@
-// The coin wallets the page knows by name: each embedded wallet's (embedded/wallets.svelte.ts). A wallet's coins on a
+// The coin wallets the page knows by name: each account of the page's own Ark, the embedded wallet
+// (embedded/wallets.svelte.ts). A wallet's coins on a
 // coins machine are held by its key there, `H(DISCLOSE, chain, hub, machine, secret)` of its coin secret, which only
 // the secret makes: the page learns a wallet's key on a machine when the wallet is unlocked, and keeps it, for keys are
 // public. A coin is spent only while its wallet is unlocked.
@@ -25,13 +26,12 @@ class Wallets {
 
   /** The wallets, by name: no key, which depends on the machine. */
   get list(): CoinWallet[] {
-    return embedded.list.map((w) => ({ name: w.name, key: '', id: w.id }));
+    return this.#accounts().map((w) => ({ name: w.name, key: '', id: w.id }));
   }
+  /** The accounts of the page's Ark that have a vault: each holds coins under its own key. */
+  #accounts = () => embedded.list.filter((w) => w.account);
   /** The wallets with their keys on `machine`, where learned. */
-  on = (machine: number): CoinWallet[] => embedded.list.map((w) => ({ name: w.name, key: this.#keys[this.#place(w.id, machine)] ?? '', id: w.id }));
-  read() {
-    embedded.read();
-  }
+  on = (machine: number): CoinWallet[] => this.#accounts().map((w) => ({ name: w.name, key: this.#keys[this.#place(w.id, machine)] ?? '', id: w.id }));
   /** The wallet whose key on some machine is `key`, if the page has learned it. */
   of = (key: string): CoinWallet | undefined => {
     const found = Object.entries(this.#keys).find(([, k]) => k.toLowerCase() === key.toLowerCase());

@@ -30,8 +30,10 @@ pub fn uploads_of(rpc: &Rpc, hub: &str) -> Result<String, String> {
     Ok(hex(&word[12..]))
 }
 
-/// An upload's bytes, read back from the `append` calls its `Appended` logs point at, in order. Each must call the
-/// uploads contract directly: an append made from inside another contract is not read here.
+/// An upload's bytes, read back from the `append` calls its `Appended` logs point at, in order: each the
+/// transaction's own call, or one a contract made for it (a smart account's, as Ark's vault sends a batch), which the
+/// transaction holds verbatim. A call is this upload's if its nonce and the log's sender make its id; the lengths the
+/// logs give hold the bytes to what the contract took.
 pub fn fetch(rpc: &Rpc, uploads: &str, id: &Word, from: u64, log_range: u64) -> Result<Vec<u8>, String> {
     let topic = hex(&keccak256::hash(APPENDED.as_bytes()));
     let head = rpc.block_number()?;
@@ -44,18 +46,26 @@ pub fn fetch(rpc: &Rpc, uploads: &str, id: &Word, from: u64, log_range: u64) -> 
     }
     let append = selector("append(uint256,bytes)");
     let mut bytes = Vec::new();
+    // How many of this upload's appends each transaction has given so far: a transaction may hold several.
+    let mut seen: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for log in &logs {
         let hash = log["transactionHash"].as_str().ok_or("an Appended log has no transaction")?;
+        let sender = log["topics"][2].as_str().map(unhex).transpose()?.filter(|w| w.len() == 32).ok_or("an Appended log names no sender")?;
         let tx = rpc.request("eth_getTransactionByHash", json!([hash]))?;
-        if !tx["to"].as_str().is_some_and(|to| to.eq_ignore_ascii_case(uploads)) {
-            return Err(format!("upload {} was appended to from inside a contract ({hash})", hex(id)));
-        }
         let input = unhex(tx["input"].as_str().ok_or("a transaction has no input")?)?;
-        if input.get(..4) != Some(&append[..]) {
-            return Err(format!("{hash} is no append"));
-        }
-        let length = input.get(4 + 64..4 + 96).map(|w| u64::from_be_bytes(w[24..].try_into().unwrap()) as usize);
-        let chunk = length.and_then(|n| input.get(4 + 96..4 + 96 + n)).ok_or("an append's bytes do not read")?;
+        let ours = |call: &&[u8]| {
+            call.get(4..36).is_some_and(|nonce| keccak256::hash(&[&sender[..], nonce].concat()) == *id)
+        };
+        let nth = seen.entry(hash.to_string()).or_insert(0);
+        let call = (0..input.len().saturating_sub(3))
+            .filter(|&k| input[k..k + 4] == append[..])
+            .map(|k| &input[k..])
+            .filter(ours)
+            .nth(*nth)
+            .ok_or_else(|| format!("{hash} holds no append to upload {}", hex(id)))?;
+        *nth += 1;
+        let length = call.get(4 + 64..4 + 96).map(|w| u64::from_be_bytes(w[24..].try_into().unwrap()) as usize);
+        let chunk = length.and_then(|n| call.get(4 + 96..4 + 96 + n)).ok_or("an append's bytes do not read")?;
         bytes.extend_from_slice(chunk);
         let logged = unhex(log["data"].as_str().unwrap_or("0x"))?;
         if logged.get(24..32).map(|w| u64::from_be_bytes(w.try_into().unwrap())) != Some(bytes.len() as u64) {

@@ -8,4 +8,4 @@
   const tip = $derived(machine.tip as ShieldedTip);
 </script>
 
-<p>{number(tip.supply)} minted, in {plural(tip.notes, 'note')}; {plural(tip.spent, 'nullifier')} recorded</p>
+<p>{number(tip.held)} wei held, in {plural(tip.notes, 'note')}; {plural(tip.spent, 'nullifier')} recorded</p>

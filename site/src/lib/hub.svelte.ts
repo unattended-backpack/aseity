@@ -10,7 +10,6 @@ import { reads } from './reads.svelte';
 import { tooWide } from './refusals';
 import { posted, survey, type Model, type RawEntry } from './survey';
 import type { Config, Hex, Log, Operator, Prover, ReplicaState } from './types';
-import { wallets } from './wallets.svelte';
 import { appendedCall, load, Replica, selftest } from './wasm';
 
 /** How often the chain is read when nothing asks for it sooner: as often as the operator reads it. */
@@ -53,7 +52,6 @@ class Hub {
 
   async start() {
     try {
-      wallets.read();
       await load();
     } catch (error) {
       console.error(error);

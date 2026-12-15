@@ -369,24 +369,21 @@ td a { white-space: nowrap; }
 .shielded-wallet .doing { font-family: var(--mono); }
 .shielded-wallet .row { margin-top: 10px; }
 
-/* Embedded wallets: the signer the page sends from, at the top of every page. */
-.embedded { margin: 0 0 16px; }
-.embedded .signers { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-.embedded .signer { display: flex; align-items: center; gap: 8px; padding: 6px 10px; border: 1px solid var(--line); background: var(--well); cursor: pointer; }
-.embedded .signer.on { border-color: var(--accent); }
-.embedded .signer .who { font-weight: 600; }
-.embedded .signer .soft { font-family: var(--mono); font-size: 12px; }
-.embedded .chosen { margin-top: 12px; }
-.embedded .chosen .field { margin: 0; max-width: 520px; }
-.embedded .vault { margin: 0; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
-.embedded .vault .mono { overflow-wrap: anywhere; }
-.embedded .row { margin-top: 12px; }
-.embedded .making { display: grid; gap: 8px; margin-top: 12px; max-width: 520px; }
-.embedded .making textarea { font-family: var(--mono); font-size: 12px; }
-
-/* An embedded wallet's question before it does anything. */
-.confirm-shade { position: fixed; inset: 0; z-index: 50; background: rgba(16, 17, 18, 0.45); display: grid; place-items: center; padding: 20px; }
-.confirm { background: var(--panel); border: 2px solid var(--line); padding: 18px 20px; width: min(560px, 100%); max-height: calc(100vh - 40px); overflow: auto; }
-.confirm .lines { margin: 12px 0; display: grid; gap: 6px; }
-.confirm .line { margin: 0; overflow-wrap: anywhere; }
-.confirm .line.warning { color: var(--amber); }
+/* The wallet drawer: Ark's views at the right edge, over nothing; the page makes room beside it and scrolls on its
+   own. Its left edge is dragged to resize it. */
+body { padding-right: var(--wallet-drawer, 0px); transition: padding-right 160ms ease; }
+.wallet-drawer { position: fixed; top: 0; right: 0; bottom: 0; z-index: 40; display: flex; flex-direction: column;
+  background: var(--bg); border-left: 2px solid var(--line); transform: translateX(100%); transition: transform 160ms ease;
+  box-shadow: -8px 0 24px rgba(0, 0, 0, 0.12); }
+.wallet-drawer.open { transform: none; }
+.wallet-drawer.dragging, body:has(.wallet-drawer.dragging) { transition: none; user-select: none; }
+.wallet-drawer .grip { position: absolute; left: -5px; top: 0; bottom: 0; width: 10px; cursor: ew-resize; z-index: 1; }
+.wallet-drawer .grip:hover, .wallet-drawer .grip:focus-visible, .wallet-drawer.dragging .grip { background: linear-gradient(90deg, transparent 4px, var(--hover) 4px, var(--hover) 6px, transparent 6px); outline: none; }
+.wallet-drawer .drawer-bar { display: flex; align-items: center; gap: 8px; padding: 8px 10px 8px 14px; border-bottom: 1px solid var(--rule); font-size: 13px; }
+.wallet-drawer .sends-from { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; flex: 1 1 auto; }
+.wallet-drawer .sends-from button { padding: 2px 8px; font-size: 12px; border-width: 1px; }
+.wallet-drawer .sends-from button.on { border-color: var(--accent); color: var(--link); }
+.wallet-drawer .drawer-bar > .soft { flex: 1 1 auto; }
+.wallet-drawer .shut { border: 0; font-size: 20px; line-height: 20px; padding: 2px 6px; }
+.wallet-drawer .ark { flex: 1 1 auto; min-height: 0; }
+@media (max-width: 720px) { body { padding-right: 0; } .wallet-drawer { width: 100vw !important; } .wallet-drawer .grip { display: none; } }

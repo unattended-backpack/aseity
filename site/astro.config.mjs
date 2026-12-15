@@ -4,15 +4,14 @@ import svelte from '@astrojs/svelte';
 import { relative } from './relative.mjs';
 import { fileURLToPath } from 'node:url';
 
-// An embedded wallet runs Ark's own background modules (../ark/packages/ark/src) in the page: what they ask of the
-// extension (`#imports`) is the page's stand-in, and the shielded wallet's approvals and sends go through the page's.
+// The embedded wallet is Ark's own code (../ark/packages/ark/src) run in the page, its views in the wallet drawer:
+// what it asks of the extension (`#imports`) is the page's stand-in.
 const here = (path) => fileURLToPath(new URL(path, import.meta.url));
 const ark = {
   name: 'embedded-ark',
   enforce: 'pre',
   resolveId(source, importer) {
     if (source === '#imports') return here('./src/lib/embedded/extension.ts');
-    if (source === './provider' && importer?.replaceAll('\\', '/').endsWith('ark/packages/ark/src/background/shielded.ts')) return here('./src/lib/embedded/ark-provider.ts');
     return null;
   },
 };

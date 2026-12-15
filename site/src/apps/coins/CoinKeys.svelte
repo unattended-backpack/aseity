@@ -1,9 +1,10 @@
-<!-- The coin keys of the embedded wallets, and what each holds on this machine: a payer pays one by its key. -->
+<!-- The coin keys of the wallet's accounts, and what each holds on this machine: a payer pays one by its key. -->
 <script lang="ts">
   import Copy from '../../components/Copy.svelte';
   import { number, plural, short } from '../../lib/format';
   import { hub } from '../../lib/hub.svelte';
   import { wallets } from '../../lib/wallets.svelte';
+  import { drawer } from '../../lib/drawer.svelte';
   import { worth } from './held';
 
   let { machine }: { machine: number } = $props();
@@ -43,7 +44,7 @@
       </table>
     </div>
   {:else}
-    <p class="note">Each embedded wallet holds a coin key: make one in Embedded wallets.</p>
+    <p class="note">Each of the wallet's accounts holds a coin key: <button type="button" class="copy" onclick={() => drawer.show(true)}>make one in the wallet</button>.</p>
   {/if}
   {#if failed}<p class="note">{failed}</p>{/if}
   <p class="note low-note">Each embedded wallet's key on this machine, disclosed from its coin secret: one per machine, so no key links a wallet's coins across machines. A payer pays one by its key; spending its coins needs its wallet unlocked.</p>

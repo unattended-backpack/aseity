@@ -245,12 +245,13 @@ const SEQUENCE_MOST = 64
  * Asks the holder, once, to send calls one after another, each in its own transaction once the one before it lands:
  * what a page asks with `atomicRequired: false`, for calls no single transaction could hold.
  */
-async function approveSequence(origin: string, calls: Call[], groups?: number[]): Promise<void> {
+async function approveSequence(origin: string, calls: Call[], groups?: number[], lead: Line[] = []): Promise<void> {
   if (calls.length > SEQUENCE_MOST) throw new RpcError(-32602, `Ark sends at most ${SEQUENCE_MOST} calls one after another.`)
   const ark = await core()
   const { account: vaultAddress } = await vault.state()
   const count = groups?.length ?? calls.length
   const lines: Line[] = [
+    ...lead,
     { text: groups ? `${calls.length} calls in ${count} transactions, sent one after another: each once the one before it has landed.` : `${calls.length} transactions, sent one after another: each once the one before it has landed.`, warning: false },
     { text: 'Ark stops at the first that fails, and sends none after it.', warning: false },
     { text: `Each funds the relay chain's next address with ${ether(ark.relayFund())} ETH, or all the vault has left if less, and pays its own gas.`, warning: false },
@@ -358,13 +359,26 @@ async function handle(origin: string, method: string, params: unknown): Promise<
       const calls = request.calls.map((c) => call(c, address))
       const chainId = (await vault.settings()).chainId
       // Packed, as the page asks with `ark.pack`: calls that need not land as one, in as few transactions as fit.
-      const groups = request.atomicRequired === false && capabilities['ark.pack'] !== undefined ? packOf(calls, txBytes(chainId)) : undefined
+      let groups = request.atomicRequired === false && capabilities['ark.pack'] !== undefined ? packOf(calls, txBytes(chainId)) : undefined
+      // A vault not yet on the chain is created by its first transaction, through the EntryPoint, which has the relay
+      // fund it first and prices it by its bytes: a packed batch's first, a proof's part, is too much for that. The
+      // vault is created first by a transaction of its own that calls its relay head with nothing, then the batch.
+      let sending = calls
+      let lead: Line[] = []
+      if (groups) {
+        const st = await vault.state()
+        if (st.status && !st.status.deployed) {
+          sending = [{ to: st.status.head, value: '0', data: '0x' }, ...calls]
+          groups = [1, ...groups]
+          lead = [{ text: 'The vault is not on this chain yet: the first transaction creates it, and calls its relay head with nothing.', warning: false }]
+        }
+      }
       const id = '0x' + [...crypto.getRandomValues(new Uint8Array(32))].map((b) => b.toString(16).padStart(2, '0')).join('')
-      if (request.atomicRequired === false && calls.length > 1) {
+      if (request.atomicRequired === false && sending.length > 1) {
         // Calls that need not land as one: each its own transaction, in order, on one approval.
-        await approveSequence(origin, calls, groups)
+        await approveSequence(origin, sending, groups, lead)
         await writeLocal(`calls:${id}`, { chainId, origin, batch: true })
-        await batch.start(id, chainId, origin, calls, groups)
+        await batch.start(id, chainId, origin, sending, groups)
       } else {
         const hash = await sendCalls(origin, calls)
         await writeLocal(`calls:${id}`, { chainId, hash, origin })

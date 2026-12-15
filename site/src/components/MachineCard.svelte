@@ -10,7 +10,8 @@
 
   let { machine, small }: { machine: Machine; small: boolean } = $props();
 
-  const last = $derived(machine.messages.at(-1));
+  // The last message on the chain, a batch's last entry as its own row (`rowsOf`): not one pooled.
+  const last = $derived(machine.rows.filter((r) => !r.pooled).at(-1));
   const { Glance } = $derived(viewsOf(machine.kind));
 </script>
 
