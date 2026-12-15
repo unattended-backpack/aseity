@@ -497,7 +497,9 @@ impl Wallet {
         let tag = note.tag(&self.key, &machine.place);
         if machine.ledger.standard.tags.contains(&tag) {
             Standing::Spent
-        } else if self.pending.iter().any(|p| p.tags.contains(&tag)) {
+        } else if self.pending.iter().any(|p| p.tags.contains(&tag) && !stale(machine, p)) {
+            // (A transaction whose anchor the run no longer has can never apply: its notes are free, for it made
+            // again or for anything else. So is one kept from another run of the machine, a chain started again.)
             Standing::Spending
         } else {
             Standing::Spendable
