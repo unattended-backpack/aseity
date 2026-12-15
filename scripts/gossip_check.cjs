@@ -199,8 +199,8 @@ class Operator {
     // Off the chain: a Brainfuck program, whole, handed to A, which makes it an entry and posts it in a batch: every
     // operator reads it off the chain. A deposit off the chain is refused: it holds no wei. Nothing expires, so a fresh
     // machine's first batch runs its program too: A posts two batches, one program each.
-    const first = await A.hand(bf, text(",[.,]"), text("first"));
-    check(first.type === "entry", `A makes a Brainfuck program handed over whole an entry: ${first.message ?? first.word}`);
+    const opening = await A.hand(bf, text(",[.,]"), text("first"));
+    check(opening.type === "entry", `A makes a Brainfuck program handed over whole an entry: ${opening.message ?? opening.word}`);
     await postEntries(A, "the first program");
     await until("A to read the first batch", async () => (await A.state()).hub.timeline.some((e) => e.machine === bf && e.source === "marker"), 60);
     const handed = await A.hand(bf, text(",[.,]"), text("alice"));

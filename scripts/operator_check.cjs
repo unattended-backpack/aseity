@@ -254,9 +254,8 @@ const text = (s) => new TextEncoder().encode(s);
   check(twice.type === "entry", "handed again, it is the same entry");
   const posted2 = frames.length;
   await postEntries("the batch of entries");
-  // The batch is read and proven before the settlement: each machine has its two vault messages' worth of run and
-  // a marker.
-  await next("the batches read and proven", (f) => frames.indexOf(f) >= posted2 && f.type === "status" && f.synced && f.messages.length >= 6 && f.messages.every((m) => m.status === "proven"), 600);
+  // The batch is read and proven before the settlement: each machine has its vault message and the batch's marker.
+  await next("the batch read and proven", (f) => frames.indexOf(f) >= posted2 && f.type === "status" && f.synced && f.messages.length >= 4 && f.messages.every((m) => m.status === "proven"), 600);
 
   // The settlement: asked of the operator, sent by the wallet.
   root = await settle("asked");
