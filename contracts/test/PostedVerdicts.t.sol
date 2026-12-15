@@ -80,7 +80,7 @@ contract PostedVerdictsTest is Test {
       uint256 k = _reversed ? n - 1 - i : i;
       bytes memory _payload = abi.encode("payload", _seed, k);
       bytes memory _outputs = abi.encodePacked(
-        keccak256(_payload), block.chainid, uint256(uint160(address(hub))), a, uint256(1000), uint256(1),
+        keccak256(_payload), block.chainid, uint256(uint160(address(hub))), a, uint256(1),
         keccak256(abi.encode("tag", _seed, k))
       );
       uploads.appendEntry(_nonce, a, 1, SPEND, _outputs, _payload);
@@ -307,7 +307,7 @@ contract PostedVerdictsTest is Test {
   function wordOf (uint256 _seed, uint256 k) internal view returns (bytes32) {
     bytes memory _payload = abi.encode("payload", _seed, k);
     bytes memory _outputs = abi.encodePacked(
-      keccak256(_payload), block.chainid, uint256(uint160(address(hub))), a, uint256(1000), uint256(1),
+      keccak256(_payload), block.chainid, uint256(uint160(address(hub))), a, uint256(1),
       keccak256(abi.encode("tag", _seed, k))
     );
     return Posted.messageWord(a, 1, SPEND, keccak256(_outputs));

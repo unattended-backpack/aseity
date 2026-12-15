@@ -23,12 +23,13 @@ export function handEntry(body: EntryBody): Promise<string> {
 }
 
 /**
- * Post a batch the operator proves, from this page's account: the operator answers `type` (`post-entries`, the pool;
- * `prime`, a primer for each machine whose window is shut) with the transactions (the upload in parts, each entry,
- * the close, the post), sent here in order. Any account may post; one that posts its own entries needs no
- * operator's account (the escape hatch). Returns how many entries the batch carried.
+ * Post the operator's pooled entries as one batch, from this page's account: the operator proves the aggregate and
+ * answers `post-entries` with the transactions (the upload in parts, each entry, the close, the post), sent here in
+ * order. Any account may post; one that posts its own entries needs no operator's account (the escape hatch).
+ * Returns how many entries the batch carried.
  */
-async function postBatch(type: 'post-entries' | 'prime', progress: (text: string) => void): Promise<number> {
+export async function postPool(progress: (text: string) => void): Promise<number> {
+  const type = 'post-entries';
   const batch = await new Promise<{ entries: number; transactions: { to: Hex; data: Hex }[] }>((done, fail) => {
     const stop = link.hear((f) => {
       if (f.type === 'batch') (stop(), done(f as never));
@@ -46,8 +47,3 @@ async function postBatch(type: 'post-entries' | 'prime', progress: (text: string
   return batch.entries;
 }
 
-/** Post the operator's pooled entries as one batch. */
-export const postPool = (progress: (text: string) => void) => postBatch('post-entries', progress);
-
-/** Post a batch of primers, one for each machine whose window is shut: the batch refuses them and opens the windows. */
-export const prime = (progress: (text: string) => void) => postBatch('prime', progress);

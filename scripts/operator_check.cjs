@@ -6,7 +6,7 @@
 // that the hub then holds what the root proved. Each machine is posted to through its vault, the coins deposit
 // holding the wei it mints. Then it hands the operator posted entries with their credentials' proofs (a Brainfuck
 // message and a coins transfer, each signed by a credential and never through a vault), has it post them as
-// batches (the first a machine sees refuses every entry, so a priming batch goes first), and checks that the
+// batches, and checks that the
 // settlement that crosses the batches' markers carries the transfer and that a reader of the chain alone, reading
 // the entries from the uploads' calldata, rebuilds the same coins. A Brainfuck program handed over whole is made an
 // entry under the operator's credential; a commitment through the vault waits in the escrow until its poster
@@ -205,18 +205,14 @@ const text = (s) => new TextEncoder().encode(s);
   // aggregate and the wallet sending the upload, the entries, the close and the post.
   const hubsettle = path.join(__dirname, "../target/release/hubsettle");
   const scratch = fs.mkdtempSync(path.join(require("os").tmpdir(), "entries-"));
-  const now = async () => Number((await rpc("eth_getBlockByNumber", ["latest", false])).timestamp);
-  // An expiry counts epochs (2^10 seconds of block time on both machines): from the batch's epoch to the latest batch
-  // end's plus the lifetime of 8. Four epochs past now sits inside the window once a batch has ended.
-  const expiryEpoch = async () => ((await now()) >> 10) + 4;
   const makeEntry = (args) => JSON.parse(require("child_process").execFileSync(hubsettle, ["entry", ...args], { stdio: ["ignore", "pipe", "inherit"] }).toString());
-  const bfEntry = (program, input, expiry) => {
+  const bfEntry = (program, input) => {
     fs.writeFileSync(path.join(scratch, "entry-program"), program);
     fs.writeFileSync(path.join(scratch, "entry-input"), input);
-    return makeEntry(["brainfuck", String(cfg.chain), cfg.hub, String(bf), String(expiry), path.join(scratch, "entry-program"), path.join(scratch, "entry-input")]);
+    return makeEntry(["brainfuck", String(cfg.chain), cfg.hub, String(bf), path.join(scratch, "entry-program"), path.join(scratch, "entry-input")]);
   };
-  const csEntry = (secret, payload, expiry) =>
-    makeEntry(["coins", String(cfg.chain), cfg.hub, String(cs), String(expiry), W.toHex(secret), W.toHex(payload)]);
+  const csEntry = (secret, payload) =>
+    makeEntry(["coins", String(cfg.chain), cfg.hub, String(cs), W.toHex(secret), W.toHex(payload)]);
   const handEntry = async (made) => {
     const mark = frames.length;
     say({ type: "entry", entry: made.entry, proof: made.proof });
@@ -241,16 +237,9 @@ const text = (s) => new TextEncoder().encode(s);
   check(mine.length === 1 && mine[0][1] === "100", `Alice's mint is read off the chain: ${JSON.stringify(mine)}`);
   const coin = mine[0][0];
   const pay = W.transferPayload(coin, coin, bob, "30");
-  // The first batch a machine sees refuses every entry (no batch has ended there, so no expiry is in its window):
-  // a priming batch of one entry for each machine goes first, and the batch after it carries the real ones.
-  const expiry = await expiryEpoch();
-  for (const made of [bfEntry(",[.,]", "primer", expiry), csEntry(ALICE, pay, expiry)]) {
-    const taken = await handEntry(made);
-    check(taken.type === "entry", `a priming entry for machine ${made.entry.machine} is taken: ${taken.message ?? taken.word}`);
-  }
-  await postEntries("the priming batch");
-  const realBf = bfEntry(",[.,]", "posted", expiry);
-  const realPay = csEntry(ALICE, pay, expiry);
+  // Nothing expires and nothing needs priming: a fresh machine's first batch applies its entries.
+  const realBf = bfEntry(",[.,]", "posted");
+  const realPay = csEntry(ALICE, pay);
   const badProof = { ...realPay, proof: realPay.proof.slice(0, -4) + (realPay.proof.endsWith("00") ? "0101" : "0000") };
   const refusedProof = await handEntry(badProof);
   check(refusedProof.type === "error" && /does not verify|proof/.test(refusedProof.message), `an entry whose credential's proof is spoiled is refused at the door: ${refusedProof.message}`);
@@ -265,8 +254,8 @@ const text = (s) => new TextEncoder().encode(s);
   check(twice.type === "entry", "handed again, it is the same entry");
   const posted2 = frames.length;
   await postEntries("the batch of entries");
-  // Both batches are read and proven before the settlement: each machine has its two vault messages' worth of run
-  // and two markers.
+  // The batch is read and proven before the settlement: each machine has its two vault messages' worth of run and
+  // a marker.
   await next("the batches read and proven", (f) => frames.indexOf(f) >= posted2 && f.type === "status" && f.synced && f.messages.length >= 6 && f.messages.every((m) => m.status === "proven"), 600);
 
   // The settlement: asked of the operator, sent by the wallet.
@@ -328,8 +317,8 @@ const text = (s) => new TextEncoder().encode(s);
   const offMint = await hand(cs, W.mintMessage(alice, crypto.getRandomValues(new Uint8Array(16))), new Uint8Array(0));
   check(offMint.type === "error" && /vault/.test(offMint.message), `a mint off the chain is refused: ${offMint.message}`);
   const whole = await hand(bf, text(",[.,]"), text("whole"));
-  check(whole.type === "entry" && whole.timely, `a Brainfuck program handed over whole is made an entry: ${whole.message ?? whole.word}`);
-  const gift = csEntry(BOB, W.transferPayload(bobs[0][0], bobs[0][0], alice, "10"), await expiryEpoch());
+  check(whole.type === "entry", `a Brainfuck program handed over whole is made an entry: ${whole.message ?? whole.word}`);
+  const gift = csEntry(BOB, W.transferPayload(bobs[0][0], bobs[0][0], alice, "10"));
   const handed = await handEntry(gift);
   check(handed.type === "entry", `Bob's transfer is taken into the pool: ${handed.message ?? handed.word}`);
   const posted3 = frames.length;

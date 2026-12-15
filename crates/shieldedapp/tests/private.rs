@@ -23,7 +23,7 @@ fn bringing(ledger: &Ledger, to: Word, deposit: u128, seed: u8) -> Transaction {
         deposit,
         ..Transaction::new(
             PLACE,
-            ledger.anchor().expect("a batch has ended"),
+            ledger.anchor().expect("a machine has an anchor from genesis"),
             [Spend::dummy(key, word(seed + 1)), Spend::dummy(key, word(seed + 2))],
             [output_for(&to, deposit, word(seed)), output_for(&key, 0, word(seed + 3))],
             &[0; 20],
@@ -45,13 +45,13 @@ fn cancel(index: u64, from: Word) -> Message {
 
 fn anchored() -> Ledger {
     let mut ledger = Ledger::default();
-    primed(&mut ledger, 1, T0);
+    ended(&mut ledger, 1);
     ledger
 }
 
 /// A batch of `entries` consumed through leaves, each proven and checked as an observer does.
 fn settled(ledger: &mut Ledger, id: u8, entries: &[aseity::posted::Entry]) {
-    for message in batch(id, T0 + 30, Verdict::Accepted, entries) {
+    for message in batch(id, Verdict::Accepted, entries) {
         settle(ledger, &message);
     }
 }
@@ -59,7 +59,7 @@ fn settled(ledger: &mut Ledger, id: u8, entries: &[aseity::posted::Entry]) {
 /// What each of `entries` comes to in one batch, by the reference.
 fn outcomes(ledger: &Ledger, entries: &[aseity::posted::Entry]) -> Vec<Option<Unapplied>> {
     let mut after = ledger.clone();
-    let messages = batch(9, T0 + 30, Verdict::Accepted, entries);
+    let messages = batch(9, Verdict::Accepted, entries);
     messages[0].consume(&mut after, &domain());
     entries.iter().map(|e| after.take_entry(e, &mut aseity::Hints::default()).unapplied).collect()
 }
@@ -140,7 +140,7 @@ fn no_reason_refuses_a_reveal_that_applies_and_none_applies_one_refused() {
     let good = tx.reveal_entry(&pid, &right);
     let far = tx.reveal_entry(&pid, &Reveal { index: [0xff; 32], ..right });
     let greedy = tx.reveal_entry(&pid, &Reveal { deposit: aseity::number(10), ..right });
-    let messages = batch(2, T0 + 30, Verdict::Accepted, &[good.clone(), far.clone(), greedy.clone()]);
+    let messages = batch(2, Verdict::Accepted, &[good.clone(), far.clone(), greedy.clone()]);
     let mut at = ledger.clone();
     messages[0].consume(&mut at, &domain());
     let applied_streams = leaf_streams_on(&at, &messages[1], &domain());
@@ -187,7 +187,7 @@ fn a_reveals_second_input_is_worth_nothing() {
     let key = word(0x31);
     let (one, s1) = given(&mut ledger, key, 5, 1);
     let (two, s2) = given(&mut ledger, key, 6, 2);
-    primed(&mut ledger, 1, T0);
+    ended(&mut ledger, 1);
     let tx = Transaction {
         deposit: 1,
         ..Transaction::new(
@@ -241,7 +241,7 @@ fn a_note_spent_one_way_is_spent_the_other() {
     let key = word(0x41);
     let mut ledger = Ledger::default();
     let (note, slot) = given(&mut ledger, key, 7, 1);
-    primed(&mut ledger, 1, T0);
+    ended(&mut ledger, 1);
     let spend = |ledger: &Ledger, deposit: u128, seed: u8| Transaction {
         deposit,
         ..Transaction::new(
@@ -256,7 +256,7 @@ fn a_note_spent_one_way_is_spent_the_other() {
     };
     let (spend_pid, reveal_pid) = (shieldedapp::spend_program().id(), reveal_program().id());
     let run = |ledger: &mut Ledger, id: u8, entries: &[aseity::posted::Entry]| {
-        for message in batch(id, T0 + 30, Verdict::Accepted, entries) {
+        for message in batch(id, Verdict::Accepted, entries) {
             message.consume(ledger, &domain());
         }
     };

@@ -23,7 +23,7 @@ fn hex(bytes: &[u8]) -> String {
 const HUB: [u8; 20] = [0x11; 20];
 
 fn outputs(key: Option<[u8; 32]>) -> Outputs {
-    Outputs { msg_hash: keccak256::hash(b"payload"), chain: 1, hub: HUB, machine: 3, expiry: 77, tags: vec![w(1), w(2)], key }
+    Outputs { msg_hash: keccak256::hash(b"payload"), chain: 1, hub: HUB, machine: 3, tags: vec![w(1), w(2)], key }
 }
 
 fn entries() -> Vec<Entry> {
@@ -72,7 +72,7 @@ fn vectors() -> Value {
         "aggregate_17": hex(&aggregate_word(&words[..17])),
         "aggregate_64": hex(&aggregate_word(&words)),
         "batch_id": hex(&batch),
-        "marker": hex(&marker(&batch, &e3, 1234)),
+        "marker": hex(&marker(&batch, &e3)),
         "batch_fact": hex(&batch_fact(&batch, &u, &header, &aggregate)),
         "verdict_1": hex(&v1),
         "verdict_2": hex(&v2),
@@ -118,18 +118,18 @@ TAG_BFCT = TAG_BFCT_VALUE
 
 
 def app_fact(out):
-    f = StackBuf(22)
+    f = StackBuf(20)
     hint_witness(f, "fields")
-    # f: machine, kind, pid, H(outputs), batchId, e, block, U, H(header), word, verdict: a word each, two cells.
+    # f: machine, kind, pid, H(outputs), batchId, e, U, H(header), word, verdict: a word each, two cells.
     m = StackBuf(2)
     keccak_cells([f[0], f[1], f[2], f[3], f[4], f[5], f[6], f[7], TAG_MSG], m[0:2])
     k = StackBuf(2)
-    keccak_cells([f[8], f[9], f[10], f[11], f[12], f[13], TAG_BAT], k[0:2])
+    keccak_cells([f[8], f[9], f[10], f[11], TAG_BAT], k[0:2])
     b = StackBuf(2)
-    keccak_cells([f[8], f[9], f[14], f[15], f[16], f[17], f[18], f[19], TAG_BFCT, 0], b[0:2])
+    keccak_cells([f[8], f[9], f[12], f[13], f[14], f[15], f[16], f[17], TAG_BFCT, 0], b[0:2])
     v = StackBuf(2)
     # The verdict chain from zero: H(0 | batchId | 1).
-    keccak_cells([0, 0, f[8], f[9], f[20], f[21]], v[0:2])
+    keccak_cells([0, 0, f[8], f[9], f[18], f[19]], v[0:2])
     keccak_cells([m[0], m[1], k[0], k[1], b[0], b[1], v[0], v[1]], out[0:2])
     return
 "#;
@@ -149,14 +149,14 @@ fn tag_value(text: &[u8]) -> String {
 fn the_guest_hashes_as_rust_does() {
     let plain = outputs(None).bytes();
     let (batch, e, u, header, word) = (w(20), w(21), w(22), w(23), w(24));
-    let fields: Vec<E> = [number(3), number(1), w(9), keccak256::hash(&plain), batch, e, number(1234), u, header, word, number(1)]
+    let fields: Vec<E> = [number(3), number(1), w(9), keccak256::hash(&plain), batch, e, u, header, word, number(1)]
         .iter()
         .flat_map(cells)
         .collect();
     let expected = keccak256::hash(
         &[
             message_word(3, 1, &w(9), &plain),
-            marker(&batch, &e, 1234),
+            marker(&batch, &e),
             batch_fact(&batch, &u, &header, &word),
             verdict_step(&[0; 32], &batch, Verdict::Accepted),
         ]
@@ -175,7 +175,7 @@ fn the_guest_hashes_as_rust_does() {
 #[test]
 fn the_standard_is_total_and_the_harness_catches_a_machine_that_is_not() {
     use hub::posted::conformance::*;
-    let context = Context { chain: 1, hub: HUB, machine: 3, epoch: 70, bound: 80 };
+    let context = Context { chain: 1, hub: HUB, machine: 3 };
     let good = crate::entries()[0].clone();
     check(&Standard::new(context), &context, &good).expect("the standard consumes every class");
 

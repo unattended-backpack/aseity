@@ -20,7 +20,7 @@ fn skipped(ledger: &Ledger, messages: &[Message]) -> Ledger {
             Message::Vault(posting) => {
                 out.take(posting);
             }
-            Message::Marker { batch, e_m, time, verdict } => out.take_marker(batch, e_m, *time, *verdict, &mut Hints::default()),
+            Message::Marker { batch, e_m, verdict } => out.take_marker(batch, e_m, *verdict, &mut Hints::default()),
             Message::Entry(entry) => {
                 out.standard.take_entry(entry, &RULES, false, &mut Hints::default());
             }
@@ -160,8 +160,7 @@ fn the_prover_has_no_say() {
 #[test]
 fn what_a_message_is_is_bound() {
     let (a, b) = (key(&ALICE), key(&BOB));
-    let mut start = holding(&[(0, coin(a, 100))], &[]);
-    start.standard.end = 1;
+    let start = holding(&[(0, coin(a, 100))], &[]);
     let t = entry(&pay(0, 0, b, 10), &ALICE, 1);
     let marker = batch(&start, std::slice::from_ref(&t));
     let mut primed = start.clone();

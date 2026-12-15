@@ -26,7 +26,7 @@ library Posted {
   uint256 internal constant MAX_BATCH = 256;
 
   /// The bytes of a credential's outputs before its tags.
-  uint256 internal constant OUTPUT_HEAD = 192;
+  uint256 internal constant OUTPUT_HEAD = 160;
 
   bytes16 internal constant TAG_MSG = "hub/msg";
   bytes16 internal constant TAG_CRED = "hub/cred";
@@ -159,13 +159,12 @@ library Posted {
     );
   }
 
-  /// A machine's marker: `H(batchId | e | timestamp | "hub/bat")`, 112 bytes.
+  /// A machine's marker: `H(batchId | e | "hub/bat")`, 80 bytes.
   function marker (
     bytes32 _batch,
-    bytes32 _e,
-    uint256 _time
+    bytes32 _e
   ) internal pure returns (bytes32) {
-    return keccak256(abi.encodePacked(_batch, _e, _time, TAG_BAT));
+    return keccak256(abi.encodePacked(_batch, _e, TAG_BAT));
   }
 
   /**

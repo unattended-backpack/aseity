@@ -19,11 +19,9 @@
 //!   transfer). The operator checks the proof and pools the entry for its next batch, and answers `entry {word}`, the
 //!   entry's message word, or an error. Nothing binds it to post the entry: anyone may post a batch of their own.
 //! - `submit {machine, first, second}`: a Brainfuck program and its input, handed over whole. The operator makes it
-//!   an entry under its own credential and pools it, and answers `entry {machine, word, timely}`, or an error.
+//!   an entry under its own credential and pools it, and answers `entry {machine, word}`, or an error.
 //! - `post-entries {}`: prove the pool's aggregate, and answer `batch {entries, transactions, ...}`: the transactions
 //!   that upload and post it, for the page's account to send.
-//! - `prime {}`: a primer for every machine whose window is shut (no batch has ended on it within its lifetime),
-//!   posted alone as one batch, answered as `post-entries` is. The batch refuses each primer and opens the windows.
 //! - `proof {machine, id}`: send that message's proof (`id` is `q<index>` for a queued message, or the message's
 //!   commitment).
 //! - `settle {}`: prove a root over every message not settled and every fact pooled, and send it with its
@@ -433,10 +431,10 @@ fn client(shared: &Arc<Shared>, stream: TcpStream) {
                         match asked {
                             _ if submitted >= MAX_WAITING => out.push(error("submit", "this page has handed over enough messages")),
                             (Some(machine), Some(first), Some(second)) => match crate::entries::brainfuck(shared, machine, &first, &second) {
-                                Ok((word, timely)) => {
+                                Ok(word) => {
                                     submitted += 1;
                                     out.push(Frame::Text(
-                                        json!({ "type": "entry", "machine": machine, "word": hex(&word), "timely": timely }).to_string(),
+                                        json!({ "type": "entry", "machine": machine, "word": hex(&word) }).to_string(),
                                     ));
                                 }
                                 Err(message) => out.push(error("submit", &message)),
@@ -462,11 +460,6 @@ fn client(shared: &Arc<Shared>, stream: TcpStream) {
                             None => out.push(error("entry", "an entry is its machine, kind, program, outputs and payload, with its credential's proof, in hex")),
                         }
                     }
-                    // Prime every machine whose window is shut: a batch of primers alone (`entries::prime`).
-                    Some("prime") => match crate::entries::prime(shared) {
-                        Ok(frame) => out.push(Frame::Text(frame.to_string())),
-                        Err(message) => out.push(error("prime", &message)),
-                    },
                     // Post the pooled entries as one batch of posted messages (`entries::post`).
                     Some("post-entries") => match crate::entries::post(shared) {
                         Ok(frame) => out.push(Frame::Text(frame.to_string())),

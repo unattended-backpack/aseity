@@ -22,7 +22,7 @@ fn the_credential_publishes_the_standards_outputs() {
     hub::unified_guest();
     let mut ledger = Ledger::default();
     let (note, slot) = given(&mut ledger, word(1), ETHER, 10);
-    primed(&mut ledger, 1, T0);
+    ended(&mut ledger, 1);
     let tx = pay_out(&ledger, note, slot, word(1), word(2), &[0xa1; 20], ETHER / 4, 20);
     let proof = proven(&tx, 1);
     // The guest's tags, message hash and outputs hash are the reference's: else the proof would not verify.
@@ -36,10 +36,10 @@ fn the_credential_publishes_the_standards_outputs() {
     assert!(node.verify());
     let word = hub::posted::message_word(PLACE.machine, shielded::SPEND, &spend_program().id(), &entry.outputs);
     assert_eq!(node.claim.word(), word);
-    // A credential whose outputs claim another expiry is another statement: it does not verify.
+    // A credential whose outputs claim another tag is another statement: it does not verify.
     let mut lie = proof.clone();
     let mut outputs = tx.outputs();
-    outputs.expiry += 1;
+    outputs.tags[0][0] ^= 1;
     lie.proof.outputs = keccak256::hash(&outputs.bytes());
     assert!(!lie.verify());
 }
@@ -51,11 +51,13 @@ fn a_batch_applies_and_refuses_each_spend_with_its_outcome_proven() {
     let mut ledger = Ledger::default();
     let (a, a_slot) = deposited(&mut ledger, alice, ETHER, 10);
     let (b, b_slot) = deposited(&mut ledger, bob, ETHER, 11);
-    // The first batch refuses its spend: no batch has ended, so there is no anchor; it records the first.
-    for message in batch(1, T0, Verdict::Accepted, &[dud()]) {
+    // Genesis and each deposit recorded an anchor: no batch need end before a spend. A batch of a refused entry
+    // records one more all the same.
+    assert_eq!(ledger.records.len(), 3);
+    for message in batch(1, Verdict::Accepted, &[dud()]) {
         settle(&mut ledger, &message);
     }
-    assert_eq!(ledger.records.len(), 1);
+    assert_eq!(ledger.records.len(), 4);
     let pid = spend_program().id();
     let to_bob = send(&ledger, a, a_slot, alice, bob, 20);
     let wrong_kind = {
@@ -63,18 +65,12 @@ fn a_batch_applies_and_refuses_each_spend_with_its_outcome_proven() {
         e.kind = 3;
         e
     };
-    let wrong_expiry = {
-        let mut e = send(&ledger, b, b_slot, bob, alice, 22).entry(&pid);
-        let mut o = aseity::posted::Outputs::read(&e.outputs).unwrap();
-        o.expiry += 1;
-        e.outputs = o.bytes();
-        e
-    };
+    let wrong_anchor = Transaction { anchor: word(0x5e), ..send(&ledger, b, b_slot, bob, alice, 22) }.entry(&pid);
     let greedy = Transaction { to: aseity::address(&[0xb0; 20]), value: 3 * ETHER, ..send(&ledger, b, b_slot, bob, alice, 23) };
-    let entries = [to_bob.entry(&pid), to_bob.entry(&pid), wrong_kind, wrong_expiry, greedy.entry(&pid)];
+    let entries = [to_bob.entry(&pid), to_bob.entry(&pid), wrong_kind, wrong_anchor, greedy.entry(&pid)];
     let mut reference = ledger.clone();
     let mut outcomes = Vec::new();
-    let messages = batch(2, T0 + 30, Verdict::Accepted, &entries);
+    let messages = batch(2, Verdict::Accepted, &entries);
     for message in &messages {
         if let Message::Entry(entry) = message {
             let mut r = reference.clone();
@@ -95,7 +91,7 @@ fn a_batch_applies_and_refuses_each_spend_with_its_outcome_proven() {
         ]
     );
     assert_eq!(ledger.config(), reference.config());
-    assert_eq!((ledger.records.len(), ledger.standard.tags.slots()), (2, 3), "the batch's end is recorded");
+    assert_eq!((ledger.records.len(), ledger.standard.tags.slots()), (5, 3), "the batch's end is recorded");
 }
 
 #[test]
@@ -104,16 +100,13 @@ fn the_outcome_is_not_the_provers_to_choose() {
     let alice = word(1);
     let mut ledger = Ledger::default();
     let (a, a_slot) = given(&mut ledger, alice, ETHER, 10);
-    primed(&mut ledger, 1, T0);
+    ended(&mut ledger, 1);
     let pid = spend_program().id();
     let good = send(&ledger, a, a_slot, alice, alice, 20).entry(&pid);
-    // Another spend of fresh tags, its expiry other than its anchor's: the standard takes it, the kind refuses it.
-    let mut stale = nothing(&ledger, alice, 30).entry(&pid);
-    let mut o = aseity::posted::Outputs::read(&stale.outputs).unwrap();
-    o.expiry += 1;
-    stale.outputs = o.bytes();
+    // Another spend of fresh tags, under a root its slot does not record: the standard takes it, the kind refuses it.
+    let stale = Transaction { anchor: word(0x5e), ..nothing(&ledger, alice, 30) }.entry(&pid);
     // Open a batch of the two, as the reference does.
-    let messages = batch(2, T0 + 30, Verdict::Accepted, &[good.clone(), stale.clone()]);
+    let messages = batch(2, Verdict::Accepted, &[good.clone(), stale.clone()]);
     let mut open = ledger.clone();
     messages[0].consume(&mut open, &domain());
     // The good spend called refused, for a reason that does not hold (its anchor's record is there).
@@ -148,9 +141,9 @@ fn two_leaves_chain_across_a_batch_under_the_wrapper() {
     let alice = word(1);
     let mut ledger = Ledger::default();
     let (a, a_slot) = given(&mut ledger, alice, ETHER, 10);
-    primed(&mut ledger, 1, T0);
+    ended(&mut ledger, 1);
     let tx = send(&ledger, a, a_slot, alice, alice, 20);
-    let messages = batch(2, T0 + 30, Verdict::Accepted, &[tx.entry(&spend_program().id())]);
+    let messages = batch(2, Verdict::Accepted, &[tx.entry(&spend_program().id())]);
     // The marker's leaf ends inside the batch, stating the unsettled inbox; the entry's closes it.
     let (marker, _) = shieldedapp::prove_leaf(&ledger, &messages[0], &domain());
     let mut middle = ledger.clone();
@@ -183,14 +176,14 @@ fn credential_refusal(tx: &Transaction, outputs: &aseity::posted::Outputs, strea
 }
 
 /// A spend that lies has no credential: a note under no anchor, another key's note, more made than spent, more paid
-/// out than spent, a payout or an expiry or a place told otherwise in the hints, other outputs than the transaction's,
+/// out than spent, a payout or a place told otherwise in the hints, other outputs than the transaction's,
 /// a note of a `rho` the maker chose.
 #[test]
 fn a_spend_that_lies_has_no_credential() {
     let (alice, bob) = (word(1), word(2));
     let mut ledger = Ledger::default();
     let (note, slot) = given(&mut ledger, alice, 100, 10);
-    primed(&mut ledger, 1, T0);
+    ended(&mut ledger, 1);
     let streams = shieldedapp::spend_streams;
     let refused = |tx: &Transaction| credential_refusal(tx, &tx.outputs(), streams(tx));
     // A note of value under no anchor: slot 0 holds Alice's.
@@ -221,8 +214,8 @@ fn a_spend_that_lies_has_no_credential() {
     let pay = told.iter_mut().find(|(n, _)| n == "sh_pay").unwrap();
     pay.1[0][..2].copy_from_slice(&[cell(&elsewhere[..16]), cell(&elsewhere[16..])]);
     println!("redirected: {}", credential_refusal(&drained, &drained.outputs(), told));
-    // An expiry, or a machine, told otherwise in the hints.
-    for (name, at) in [("sh_expiry", 0), ("sh_place", 4)] {
+    // A machine told otherwise in the hints.
+    for (name, at) in [("sh_place", 4)] {
         let mut told = streams(&drained);
         told.iter_mut().find(|(n, _)| n == name).unwrap().1[0][at] += primitives::field::F128::new(1, 0);
         println!("{name} told otherwise: {}", credential_refusal(&drained, &drained.outputs(), told));
@@ -243,7 +236,7 @@ fn a_payload_its_outputs_do_not_sign_is_refused_at_append() {
     let alice = word(1);
     let mut ledger = Ledger::default();
     let (note, slot) = given(&mut ledger, alice, 100, 10);
-    primed(&mut ledger, 1, T0);
+    ended(&mut ledger, 1);
     let tx = pay_out(&ledger, note, slot, alice, alice, &[0xa2; 20], 30, 20);
     let good = tx.entry(&spend_program().id());
     let context = context();
@@ -256,18 +249,11 @@ fn a_payload_its_outputs_do_not_sign_is_refused_at_append() {
 }
 
 fn context() -> hub::posted::conformance::Context {
-    let epoch = (T0 + 30) >> shielded::RULES.epoch_log;
-    hub::posted::conformance::Context {
-        chain: PLACE.chain,
-        hub: PLACE.hub,
-        machine: PLACE.machine,
-        epoch,
-        bound: (T0 >> shielded::RULES.epoch_log) + shielded::RULES.life,
-    }
+    hub::posted::conformance::Context { chain: PLACE.chain, hub: PLACE.hub, machine: PLACE.machine }
 }
 
 /// The shielded ledger on the standard's harness: everything a consumed batch moves is its inbox (the inbox word, the
-/// cursor, the latest end, and the history of batch ends); the rest is the notes, the spent tags, the purse and the
+/// cursor and the history of anchors); the rest is the notes, the spent tags, the purse and the
 /// outbox. An entry the hub refuses at append is never delivered: its batch's marker alone is taken.
 #[derive(Clone)]
 struct Harnessed {
@@ -280,7 +266,7 @@ impl hub::posted::conformance::Machine for Harnessed {
     fn inbox(&self) -> shielded::Word {
         let l = &self.ledger;
         let s = &l.standard;
-        let batch = aseity::h(&aseity::h(&s.inbox_word(), &s.cursor.entries), &aseity::posted::number(s.end));
+        let batch = aseity::h(&s.inbox_word(), &s.cursor.entries);
         aseity::h(&batch, &aseity::h(&l.history.root(), &aseity::posted::number(l.records.len() as u64)))
     }
 
@@ -294,10 +280,9 @@ impl hub::posted::conformance::Machine for Harnessed {
     fn consume(&mut self, entry: &aseity::posted::Entry, accepted: bool) -> hub::posted::conformance::Outcome {
         use hub::posted::conformance::Outcome;
         self.batches += 1;
-        let time = (self.context.epoch << shielded::RULES.epoch_log) + 30;
         let verdict = if accepted { Verdict::Accepted } else { Verdict::Rejected };
         let e_m = aseity::posted::entries_step(&[0; 32], &entry.hash());
-        let marker = Message::Marker { batch: word(0x80 + self.batches), e_m, time, verdict };
+        let marker = Message::Marker { batch: word(0x80 + self.batches), e_m, verdict };
         marker.consume(&mut self.ledger, &domain());
         if !accepted {
             return Outcome::Refused("its batch was rejected".into());
@@ -320,24 +305,25 @@ fn the_shielded_ledger_passes_the_standards_harness() {
     let alice = word(1);
     let mut ledger = Ledger::default();
     let (note, slot) = given(&mut ledger, alice, 100, 10);
-    primed(&mut ledger, 1, T0);
+    ended(&mut ledger, 1);
     let good = pay_out(&ledger, note, slot, alice, alice, &[0xa2; 20], 30, 20).entry(&spend_program().id());
     let machine = Harnessed { ledger, context: context(), batches: 0 };
     hub::posted::conformance::check(&machine, &context(), &good).unwrap();
 }
 
-/// A spend from an older batch end, still inside its window, applies; the same spend once that end's expiry has
-/// passed is refused by the standard.
+/// A spend from an older anchor applies however many batches have ended since: nothing expires.
 #[test]
-fn a_spend_from_an_older_anchor_applies_inside_its_window() {
+fn a_spend_from_an_older_anchor_applies() {
     hub::unified_guest();
     let alice = word(1);
     let mut ledger = Ledger::default();
     let (note, slot) = given(&mut ledger, alice, 100, 10);
-    primed(&mut ledger, 1, T0);
+    ended(&mut ledger, 1);
     let first = ledger.anchor().unwrap();
-    primed(&mut ledger, 2, T0 + 1_100);
-    assert_eq!(ledger.records.len(), 2);
+    for id in 2..6 {
+        ended(&mut ledger, id);
+    }
+    assert_eq!(ledger.records.len(), 7, "genesis, the deposit, and five batch ends");
     let tx = Transaction::new(
         PLACE,
         first,
@@ -348,16 +334,10 @@ fn a_spend_from_an_older_anchor_applies_inside_its_window() {
         sealed(53),
     );
     let entry = tx.entry(&spend_program().id());
-    let mut late = ledger.clone();
-    for message in batch(3, T0 + 2_200, Verdict::Accepted, std::slice::from_ref(&entry)) {
+    for message in batch(9, Verdict::Accepted, std::slice::from_ref(&entry)) {
         settle(&mut ledger, &message);
     }
-    assert_eq!(ledger.count, 4, "the spend from the older end applies");
-    let expired = (first.2 + 1) << shielded::RULES.epoch_log;
-    for message in batch(3, expired, Verdict::Accepted, &[entry]) {
-        message.consume(&mut late, &domain());
-    }
-    assert_eq!(late.count, 2, "past its expiry it is refused");
+    assert_eq!(ledger.count, 4, "the spend from the older anchor applies");
 }
 
 /// Every reason a spend may be refused for, claimed of one that applies, is refused by a check; and a spend refused
@@ -367,7 +347,7 @@ fn no_reason_refuses_a_spend_that_applies_and_none_applies_one_refused() {
     let alice = word(1);
     let mut ledger = Ledger::default();
     let (a, a_slot) = given(&mut ledger, alice, 100, 10);
-    primed(&mut ledger, 1, T0);
+    ended(&mut ledger, 1);
     let pid = spend_program().id();
     let good = pay_out(&ledger, a, a_slot, alice, alice, &[0xa2; 20], 30, 20).entry(&pid);
     let resign = |mut e: aseity::posted::Entry| {
@@ -389,7 +369,7 @@ fn no_reason_refuses_a_spend_that_applies_and_none_applies_one_refused() {
     });
     let greedy = Transaction { to: aseity::address(&[0xb0; 20]), value: 1_000, ..nothing(&ledger, alice, 36) }.entry(&pid);
     let entries = [good.clone(), wrong_kind, long, far, greedy];
-    let messages = batch(2, T0 + 30, Verdict::Accepted, &entries);
+    let messages = batch(2, Verdict::Accepted, &entries);
     let mut at = ledger.clone();
     messages[0].consume(&mut at, &domain());
     let mut seen = Vec::new();

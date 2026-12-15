@@ -42,7 +42,7 @@ fn wei_comes_in_moves_in_secret_and_leaves() {
     let pass = Message::Queued { first: vec![9; 32], second: vec![], origin: from, value: number(0) };
     println!("pass: {} cycles", settled(&mut ledger, &pass));
     assert_eq!(ledger.standard.outbox.exits(), 1);
-    for message in batch(1, T0, Verdict::Accepted, &[dud()]) {
+    for message in batch(1, Verdict::Accepted, &[dud()]) {
         println!("anchoring batch: {} cycles", settled(&mut ledger, &message));
     }
     // Alice pays Bob 0.3 ether in secret and takes 0.2 ether out to an L1 account, keeping 0.5.
@@ -57,7 +57,7 @@ fn wei_comes_in_moves_in_secret_and_leaves() {
     );
     let proof = prove_spend(&tx, &mut rand::rng()).expect("a valid spend");
     assert!(proof.verify());
-    for message in batch(2, T0 + 30, Verdict::Accepted, &[proof.entry()]) {
+    for message in batch(2, Verdict::Accepted, &[proof.entry()]) {
         println!("payment batch: {} cycles", settled(&mut ledger, &message));
     }
     assert_eq!(
@@ -92,9 +92,9 @@ fn the_longest_message_is_consumed() {
 #[test]
 fn a_rejected_batch_records_nothing() {
     let mut ledger = Ledger::default();
-    primed(&mut ledger, 1, T0);
+    ended(&mut ledger, 1);
     let records = ledger.records.len();
-    for message in batch(2, T0 + 60, Verdict::Rejected, &[dud()]) {
+    for message in batch(2, Verdict::Rejected, &[dud()]) {
         settled(&mut ledger, &message);
     }
     assert_eq!(ledger.records.len(), records, "a rejected batch's close records no anchor");

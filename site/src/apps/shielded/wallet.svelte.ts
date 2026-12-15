@@ -73,7 +73,7 @@ export class ShieldedWallet {
   busy = $state(false);
   /** What is under way, and since when: the wallet proving, or a transaction on its way. */
   doing = $state('');
-  /** Whether a spend may anchor to a batch end before the hub decides its batch (decision 17: opt-in). */
+  /** Whether a spend may anchor to a root before the hub decides the batches it depends on (decision 17: opt-in). */
   optimistic = $state(false);
   since = $state(0);
   text = $state('');

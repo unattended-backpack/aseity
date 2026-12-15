@@ -23,10 +23,11 @@ lane is now built as the plan says (item 46): reveals are batch entries, and `Hu
 - The escape hatch: a user posts a batch with no operator (`hubsettle batch`), and any operator lands it.
 - Checks after items 46 to 48: see "Closing the plan" at the end of this log; none failed.
 
-**Calls for Tim.** Item 46 (the shape of the cut, Brainfuck and Coins included) and item 47 (decision 17 as built,
-and the page's checkbox).
+**Calls for Tim.** Item 46 (the shape of the cut, Brainfuck and Coins included), item 47 (decision 17 as built,
+and the page's checkbox) and item 49 (Shielded's anchors at genesis and at each deposit, which removing expiry
+needed).
 
-**Decisions for Tim's review:** items 1 to 48 below. Items 26, 29 to 31, 38, 39 and 42 are superseded by 46; their
+**Decisions for Tim's review:** items 1 to 49 below. Items 26, 29 to 31, 38, 39 and 42 are superseded by 46; their
 text stays as the record.
 
 **Not done yet.** The page is built, not published. Nothing is deployed. The colleague doc's and the deviations
@@ -715,6 +716,31 @@ program opening and the in-guest rebuild; new deviations go there).
     chain, every operator proves it as it reads it, so A no longer takes E's span: F, started after both sides'
     work, takes a peer's span of each machine's run. The `SPOIL_SPAN` variant, which aimed a spoiled span at A, is
     gone; a spoiled proof from a peer is still refused in the `late` phase.
+49. **No expiry, no epochs, no priming (Tim, 2026-12-15).** Tim removed expiry and timing entirely, after comparing
+    Zcash (`nExpiryHeight`, ZIP 203) and Ethereum (nonces, no protocol expiry). Built:
+    - The credential's outputs lose the expiry word: `n` at 128, the tags from 160, `OUTPUT_HEAD` 160 in Rust and
+      Solidity. The marker is `H(batchId | e_m | "hub/bat")`, 80 bytes; `Hub.Marker` drops its time field. The
+      standard's ledger loses its two epoch cells (`AS_CELLS` 20; the posted word is `H(tags | s | e_m | e |
+      verdict | "pcs/post")`), so `MachineVault.POSTED_EMPTY` and every genesis configuration change. `Rules` keeps
+      `repeatable` alone; the refusals `Expired` and `Beyond` and the harness's two classes are gone.
+    - Coins and Brainfuck lose their window: an entry applies on a fresh or idle machine's first batch. Brainfuck
+      replays now never end, which Tim accepts for a toy machine with no tags.
+    - **Shielded's anchors (the call for Tim).** Removing expiry did not remove Shielded's need for a batch end: a
+      spend anchors to a recorded root, and before this the history recorded batch ends alone, so a fresh machine,
+      or a deposit made since the last batch end, had nothing to anchor to until a batch (a primer's, if no one
+      else's) ended. The simplest rule that removes priming: the history records the empty tree's root at genesis
+      (`shielded::Ledger::default`), and the root after each deposit, beside each accepted batch end; a history
+      leaf is `H(root | "shld/his")`. A deposited note is spendable at once. This replaces the plan's canonical
+      anchor rule ("never a later vault post's root"), whose stated purpose was a canonical expiry; with no expiry,
+      a wallet still anchors to the newest root, so spends still look alike. The wallet's snapshot of a deposit's
+      root counts as decided only if every batch before it is (decision 17). Cost: a deposit's leaf climbs the
+      history twice more, as a batch end's does.
+    - Gone: the operator's `prime` frame and `/api/prime`, each machine's `window` in its state, the `timely` field
+      of the `entry` frame, `shieldedwallet prime` and `primer-entry`, the wasm `shielded.prime`, Ark's
+      `pcs_shieldedPrime`, and the page's Prime button, window list and the Coins form's expiry. `hubsettle entry`
+      takes no expiry argument.
+    - The end-to-end scripts post no priming batches: `operator_check`, `posted_check`, `shielded_check` lose them;
+      `gossip_check` keeps its two batches per machine, the first now a real program.
 
 ### Step 6d, part 1: Brainfuck on posted batches (done)
 
@@ -980,3 +1006,8 @@ Checked on a throwaway chain with all three machines: all stale; `prime` posted 
 transactions), the operator found it valid, every window opened for eight epochs, and a second `prime` answered that
 no machine needs it. Page build and tests as before (39 of 40). Not checked: a settlement crossing a primer batch
 (refused entries in a landing are covered by `test-posted` and the corpus).
+
+### No expiry, no priming (2026-12-15)
+
+Item 49. "Priming is the hub's" above is superseded: there is no window to open. The standard, the contracts, the
+three machines, the operator, the wallets, the page and Ark carry no expiry and no time.

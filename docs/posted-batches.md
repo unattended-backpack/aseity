@@ -209,7 +209,9 @@ The hub computes the aggregate's expected word itself, from the entries:
   on that machine, never a later vault post's root.
 - **Expiry** (Spec, sharpens P3): the anchor's epoch plus a constant E per machine; on a machine without anchors
   (Coins, Brainfuck), any epoch from now to the latest batch end's plus E (Tim, 2026-12-14: an upper bound). Epochs
-  are per machine, counted from the marker's `block.timestamp`, so they survive a slot-time change.
+  are per machine, counted from the marker's `block.timestamp`, so they survive a slot-time change. Superseded
+  (Tim, 2026-12-15): nothing expires, and Shielded anchors at genesis, each deposit and each batch end; this and the
+  canonical anchor rule above stand as the record (`docs/posted-build.md` item 49).
 - **Linkability, stated generally:** any two entries that share a tag or spend the same note are linkable, and anyone
   can force a reproof by getting batches rejected until a message expires. A message refused because its batch was
   rejected is reposted verbatim.

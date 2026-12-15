@@ -31,7 +31,7 @@ pub const SETTLED: &str = "Settled(uint256,bytes32,bytes32,bytes32,uint256)";
 pub const PINNED: &str = "Pinned(uint256,bytes32)";
 pub const STATED: &str = "Stated(bytes32,bytes32,bytes32,uint256)";
 /// `Hub.Marker`: a posted batch's marker in a machine's queue (plan v4).
-pub const MARKER: &str = "Marker(uint256,uint256,bytes32,bytes32,bytes32,uint256)";
+pub const MARKER: &str = "Marker(uint256,uint256,bytes32,bytes32,bytes32)";
 /// `Hub.Verdict`: a batch's verdict, recorded by a landing that stated its fact or by the L1 judge.
 pub const VERDICT: &str = "Verdict(bytes32,uint8)";
 /// `Hub.Messages`: a batch of posted messages (plan v4), with its aggregate's deferred claim.
@@ -39,8 +39,8 @@ pub const MESSAGES: &str = "Messages(bytes32,address,bytes32,bytes32,uint256,byt
 /// `Uploads.appendEntry`, whose calldata holds a posted entry's bytes.
 pub const APPEND_ENTRY: &str = "appendEntry(uint256,uint256,uint256,bytes32,bytes,bytes)";
 
-/// A posted batch as one machine's queue takes it: its marker (the batch, the hash of the machine's entries in it,
-/// the block's timestamp), the verdict it is taken under, and the machine's entries of it, in posted order. Whoever
+/// A posted batch as one machine's queue takes it: its marker (the batch, and the hash of the machine's entries in
+/// it), the verdict it is taken under, and the machine's entries of it, in posted order. Whoever
 /// fetches a `Marker` log fetches the entries beside it, from the upload's `appendEntry` calls (`batchEntries`).
 ///
 /// Until step 7 the hub records no verdict but ACCEPTED, which a settlement records as it states the batch's fact:
@@ -49,7 +49,6 @@ pub const APPEND_ENTRY: &str = "appendEntry(uint256,uint256,uint256,bytes32,byte
 pub struct Batched {
     pub batch: Word,
     pub e_m: Word,
-    pub time: u64,
     pub verdict: aseity::posted::Verdict,
     pub entries: Vec<aseity::posted::Entry>,
 }
@@ -899,7 +898,6 @@ impl Replica {
         let word = |k: usize| -> Option<Word> { data.get(32 * k..32 * k + 32)?.try_into().ok() };
         let index = number(&word(0)?)?;
         let (commitment, batch, e_m) = (word(1)?, word(2)?, word(3)?);
-        let time = number(&word(4)?)?;
         let followed = self.machines.get_mut(usize::try_from(machine).ok()?)?;
         if index != followed.posted {
             followed.alarm = Some(format!("message {index} was logged where message {} belongs", followed.posted));
@@ -908,12 +906,12 @@ impl Replica {
         if followed.follow.is_none() {
             return Some(());
         }
-        if aseity::posted::marker(&batch, &e_m, time) != commitment {
+        if aseity::posted::marker(&batch, &e_m) != commitment {
             followed.alarm = Some(format!("marker {index} commits otherwise than the hub logged"));
         }
         // Taken as accepted until a verdict says otherwise (`verdict`); one recorded already stands.
         let verdict = self.verdicts.get(&batch).copied().unwrap_or(aseity::posted::Verdict::Accepted);
-        let batched = Batched { batch, e_m, time, verdict, entries };
+        let batched = Batched { batch, e_m, verdict, entries };
         if !batched.whole() {
             followed.alarm = Some(format!("the entries of marker {index} were not all read"));
         }
@@ -1221,7 +1219,7 @@ impl Replica {
             "at": taken.at.json(), "commitment": hex(&taken.commitment), "origin": hex(&origin[12..]), "value": wei(value),
             // A batch's marker: what a wallet takes it with, as the machine does, its entries' bytes whole.
             "marker": taken.batch.as_ref().map(|b| json!({
-                "batch": hex(&b.batch), "e_m": hex(&b.e_m), "time": b.time, "verdict": b.verdict as u64,
+                "batch": hex(&b.batch), "e_m": hex(&b.e_m), "verdict": b.verdict as u64,
                 "entries": b.entries.iter().map(|e| json!({
                     "machine": e.machine, "kind": e.kind, "pid": hex(&e.pid),
                     "outputs": hex(&e.outputs), "payload": hex(&e.payload),
@@ -1430,13 +1428,12 @@ pub mod logs {
         message: u64,
         batch: &Word,
         entries: &[aseity::posted::Entry],
-        time: u64,
         block: u64,
         index: u64,
     ) -> Value {
         let e_m = entries.iter().fold([0; 32], |e, x| aseity::posted::entries_step(&e, &x.hash()));
-        let commitment = aseity::posted::marker(batch, &e_m, time);
-        let data = [number(message), commitment, *batch, e_m, number(time)].concat();
+        let commitment = aseity::posted::marker(batch, &e_m);
+        let data = [number(message), commitment, *batch, e_m].concat();
         let mut log = log(hub, &[topic(MARKER), number(machine)], &data, block, index);
         log["batchEntries"] = serde_json::json!(entries.iter().map(|e| hex(&append_entry_calldata(1, e))).collect::<Vec<_>>());
         log
@@ -1470,7 +1467,7 @@ pub fn selftest() -> Result<String, String> {
     let [paid, change] = pay.outputs(&domain, &a);
     let next = Transfer::send([change; 2], b, aseity::number(60));
     let pid = [0x77; 32];
-    let (t_pay, t_next) = (pay.entry(&place, &alice, &[1; 32], 2, &pid), next.entry(&place, &alice, &[2; 32], 2, &pid));
+    let (t_pay, t_next) = (pay.entry(&place, &alice, &[1; 32], &pid), next.entry(&place, &alice, &[2; 32], &pid));
     said.push(hex(&t_pay.hash()));
     let mut ledger = Ledger::default();
     let wallet = aseity::address(&[0xa1; 20]);
@@ -1483,10 +1480,9 @@ pub fn selftest() -> Result<String, String> {
     )?;
     ensure(ledger.consume(&coins::mint(&a, &[8; 16]), &[], unpaid) == Outcome::Nothing(Why::Unpaid), "a deposit of nothing")?;
     let mut hints = aseity::Hints::default();
-    ledger.take_marker(&[0xee; 32], &[0xee; 32], 2_500 - 1_024, aseity::posted::Verdict::Rejected, &mut hints);
     let mut batch = |ledger: &mut Ledger, id: u8, entries: &[&aseity::posted::Entry]| -> Vec<Outcome> {
         let e_m = entries.iter().fold([0; 32], |e, x| aseity::posted::entries_step(&e, &x.hash()));
-        ledger.take_marker(&[id; 32], &e_m, 2_500, aseity::posted::Verdict::Accepted, &mut hints);
+        ledger.take_marker(&[id; 32], &e_m, aseity::posted::Verdict::Accepted, &mut hints);
         entries.iter().map(|entry| ledger.take_entry(&domain, entry, &mut hints).outcome).collect()
     };
     let first = batch(&mut ledger, 1, &[&t_next, &t_pay]);
@@ -1554,12 +1550,12 @@ mod tests {
         let place = aseity::posted::Place { chain: 1337, hub, machine: 0 };
         let entry = |program: &[u8], input: &[u8], kind: u64| {
             let payload = machine::payload(program, input);
-            let outputs = machine::credential(&place, &[5; 32], &[6; 32], 2, &payload).bytes();
+            let outputs = machine::credential(&place, &[5; 32], &[6; 32], &payload).bytes();
             aseity::posted::Entry { machine: 0, kind, pid: [0x77; 32], outputs, payload }
         };
-        // A batch at epoch 2, within the lifetime of a machine that has ended none: one message, one of another kind.
+        // A batch: one message, one of another kind.
         let entries = [entry(b",.", b"x", machine::KIND_MESSAGE), entry(b",.", b"z", 2)];
-        replica.take_rpc_log(&logs::marker(&hub, 0, 0, &[1; 32], &entries, 2_500, 3, 0)).unwrap();
+        replica.take_rpc_log(&logs::marker(&hub, 0, 0, &[1; 32], &entries, 3, 0)).unwrap();
         let followed = &replica.machines[0];
         assert_eq!(followed.alarm, None);
         assert_eq!(followed.follow.as_ref().unwrap().query("output", &Value::Null), Value::String(hex(b"x")));
@@ -1585,7 +1581,7 @@ mod tests {
         assert_eq!((followed.settled_inbox, followed.settled_vacc), (acc, vacc));
         assert!(replica.settlements[0].agreed);
         // A marker whose entries were not read.
-        let mut unread = logs::marker(&hub, 0, 1, &[2; 32], &entries, 2_500, 5, 0);
+        let mut unread = logs::marker(&hub, 0, 1, &[2; 32], &entries, 5, 0);
         unread["batchEntries"] = serde_json::json!([]);
         replica.take_rpc_log(&unread).unwrap();
         assert!(replica.machines[0].alarm.as_deref().is_some_and(|a| a.contains("not all read")));
@@ -1602,9 +1598,9 @@ mod tests {
         replica.take_rpc_log(&logs::created(&hub, 0, &app, &[0x22; 20], &genesis, "bf", 1, 0)).unwrap();
         let place = aseity::posted::Place { chain: 1337, hub, machine: 0 };
         let payload = machine::payload(b",.", b"x");
-        let outputs = machine::credential(&place, &[5; 32], &[6; 32], 2, &payload).bytes();
+        let outputs = machine::credential(&place, &[5; 32], &[6; 32], &payload).bytes();
         let entries = [aseity::posted::Entry { machine: 0, kind: machine::KIND_MESSAGE, pid: [0x77; 32], outputs, payload }];
-        replica.take_rpc_log(&logs::marker(&hub, 0, 0, &[1; 32], &entries, 2_500, 3, 0)).unwrap();
+        replica.take_rpc_log(&logs::marker(&hub, 0, 0, &[1; 32], &entries, 3, 0)).unwrap();
         let followed = &replica.machines[0];
         let (c0, b0) = (followed.queue[0].commitment, followed.queue[0].batch.clone().unwrap());
         let vacc0 = aseity::posted::verdict_step(&[0; 32], &b0.batch, b0.verdict);
@@ -1612,7 +1608,7 @@ mod tests {
         let reached = run::Point { accumulator: aseity::inbox_word(&aseity::h(&[0; 32], &c0), &vacc0), queue: 1 };
         replica.take_rpc_log(&logs::settled(&hub, 0, &genesis, &after, &reached, 4, 0)).unwrap();
         assert_eq!(replica.machines[0].settled_vacc, vacc0);
-        replica.take_rpc_log(&logs::marker(&hub, 0, 1, &[2; 32], &entries, 2_600, 5, 0)).unwrap();
+        replica.take_rpc_log(&logs::marker(&hub, 0, 1, &[2; 32], &entries, 5, 0)).unwrap();
         replica.take_rpc_log(&logs::verdict(&hub, &[2; 32], 2, 6, 0)).unwrap();
         let followed = &replica.machines[0];
         assert_eq!(followed.alarm, None);
@@ -1635,9 +1631,9 @@ mod tests {
         replica.take_rpc_log(&logs::created(&hub, 0, &app, &[0x22; 20], &genesis, "bf", 1, 0)).unwrap();
         let place = aseity::posted::Place { chain: 1337, hub, machine: 0 };
         let payload = machine::payload(b",.", b"x");
-        let outputs = machine::credential(&place, &[5; 32], &[6; 32], 2, &payload).bytes();
+        let outputs = machine::credential(&place, &[5; 32], &[6; 32], &payload).bytes();
         let entries = [aseity::posted::Entry { machine: 0, kind: machine::KIND_MESSAGE, pid: [0x77; 32], outputs, payload }];
-        replica.take_rpc_log(&logs::marker(&hub, 0, 0, &[1; 32], &entries, 2_500, 3, 0)).unwrap();
+        replica.take_rpc_log(&logs::marker(&hub, 0, 0, &[1; 32], &entries, 3, 0)).unwrap();
         let output = |r: &Replica| r.machines[0].follow.as_ref().unwrap().query("output", &Value::Null);
         assert_eq!(output(&replica), Value::String(hex(b"x")), "taken as accepted");
         replica.take_rpc_log(&logs::verdict(&hub, &[1; 32], 2, 4, 0)).unwrap();
@@ -1649,7 +1645,7 @@ mod tests {
         assert_eq!(replica.machines[0].records[0].vacc, aseity::posted::verdict_step(&[0; 32], &[1; 32], aseity::posted::Verdict::Rejected));
         // A verdict first, then a marker of its batch.
         replica.take_rpc_log(&logs::verdict(&hub, &[2; 32], 2, 5, 0)).unwrap();
-        replica.take_rpc_log(&logs::marker(&hub, 0, 1, &[2; 32], &entries, 2_600, 6, 0)).unwrap();
+        replica.take_rpc_log(&logs::marker(&hub, 0, 1, &[2; 32], &entries, 6, 0)).unwrap();
         assert_eq!(replica.machines[0].queue[1].batch.as_ref().unwrap().verdict, aseity::posted::Verdict::Rejected);
         assert_eq!(output(&replica), Value::String(hex(b"")));
     }

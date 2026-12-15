@@ -69,13 +69,11 @@ fn context() -> hub::posted::conformance::Context {
         chain: PLACE.chain,
         hub: PLACE.hub,
         machine: PLACE.machine,
-        epoch: expiry(),
-        bound: expiry() + coins::RULES.life,
     }
 }
 
-/// The coins ledger on the standard's harness: everything a consumed batch moves is its inbox (the inbox word, the
-/// cursor and the latest end); the rest is the coins, the spent tags, the purse and the outbox. An entry the hub
+/// The coins ledger on the standard's harness: everything a consumed batch moves is its inbox (the inbox word and
+/// the cursor); the rest is the coins, the spent tags, the purse and the outbox. An entry the hub
 /// refuses at append is never delivered: its batch's marker alone is taken.
 #[derive(Clone)]
 struct Harnessed {
@@ -86,7 +84,7 @@ struct Harnessed {
 impl hub::posted::conformance::Machine for Harnessed {
     fn inbox(&self) -> Word {
         let s = &self.ledger.standard;
-        aseity::h(&aseity::h(&s.inbox_word(), &s.cursor.entries), &aseity::posted::number(s.end))
+        aseity::h(&s.inbox_word(), &s.cursor.entries)
     }
 
     fn rest(&self) -> Word {
@@ -98,10 +96,9 @@ impl hub::posted::conformance::Machine for Harnessed {
     fn consume(&mut self, entry: &aseity::posted::Entry, accepted: bool) -> hub::posted::conformance::Outcome {
         use hub::posted::conformance::Outcome;
         self.batches += 1;
-        let time = (context().epoch << coins::RULES.epoch_log) + 30;
         let verdict = if accepted { Verdict::Accepted } else { Verdict::Rejected };
         let e_m = aseity::posted::entries_step(&[0; 32], &entry.hash());
-        self.ledger.take_marker(&[0x80 + self.batches; 32], &e_m, time, verdict, &mut aseity::Hints::default());
+        self.ledger.take_marker(&[0x80 + self.batches; 32], &e_m, verdict, &mut aseity::Hints::default());
         if !accepted {
             return Outcome::Refused("its batch was rejected".into());
         }
@@ -120,10 +117,8 @@ impl hub::posted::conformance::Machine for Harnessed {
 #[test]
 fn the_coins_ledger_passes_the_standards_harness() {
     let (a, b) = (key(&ALICE), key(&BOB));
-    let mut ledger = holding(&[(0, coin(a, 100))], &[]);
-    // The latest batch end is the harness's own epoch, as after any batch it consumes.
-    ledger.standard.end = expiry();
-    let good = pay(0, 0, b, 30).entry(&PLACE, &ALICE, &[1; 32], expiry(), &spend_program().id());
+    let ledger = holding(&[(0, coin(a, 100))], &[]);
+    let good = pay(0, 0, b, 30).entry(&PLACE, &ALICE, &[1; 32], &spend_program().id());
     hub::posted::conformance::check(&Harnessed { ledger, batches: 0 }, &context(), &good).unwrap();
 }
 

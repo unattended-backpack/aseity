@@ -236,10 +236,9 @@ pub fn flat(stream: &[u8]) -> Word {
 /// The kind of a Brainfuck message posted as an entry of a batch (plan v4, step 6d): its payload is [`payload`].
 pub const KIND_MESSAGE: u64 = 1;
 
-/// Brainfuck's rules for posted batches: epochs of 2^10 seconds, an expiry at most 8 epochs past the latest batch end,
-/// no anchors, and repeatable. Brainfuck carries a credential and ignores it but for its expiry: it keeps no spent
-/// tags, and anyone may replay a message until it expires, which runs it again.
-pub const RULES: aseity::Rules = aseity::Rules { epoch_log: 10, life: 8, anchored: false, repeatable: true };
+/// Brainfuck's rules for posted batches: repeatable. Brainfuck carries a credential and ignores it: it keeps no spent
+/// tags, and anyone may replay a message, which runs it again.
+pub const RULES: aseity::Rules = aseity::Rules { repeatable: true };
 
 /// The payload of a message posted as an entry: a 16-byte head, the program's length then the input's, each eight
 /// bytes with the low one first; the program, zero-padded to a multiple of 16 bytes; then the input.
@@ -267,15 +266,14 @@ pub fn parse(payload: &[u8]) -> Option<(Vec<u8>, Vec<u8>)> {
     (payload.len() == at + li).then(|| (payload[16..16 + lp].to_vec(), payload[at..].to_vec()))
 }
 
-/// The outputs of a message's credential on the machine at `place`: the payload's hash, the place, `expiry` and one
-/// tag, of `secret` and the nonce `x`, with no key (`guests/bf_credential.py` of `crates/hubsettle`).
-pub fn credential(place: &aseity::posted::Place, secret: &Word, x: &Word, expiry: u64, payload: &[u8]) -> aseity::posted::Outputs {
+/// The outputs of a message's credential on the machine at `place`: the payload's hash, the place and one tag, of
+/// `secret` and the nonce `x`, with no key (`guests/bf_credential.py` of `crates/hubsettle`).
+pub fn credential(place: &aseity::posted::Place, secret: &Word, x: &Word, payload: &[u8]) -> aseity::posted::Outputs {
     aseity::posted::Outputs {
         msg_hash: keccak256::hash(payload),
         chain: place.chain,
         hub: place.hub,
         machine: place.machine,
-        expiry,
         tags: vec![place.tag(secret, x)],
         key: None,
     }
@@ -285,7 +283,7 @@ pub fn credential(place: &aseity::posted::Place, secret: &Word, x: &Word, expiry
 #[derive(Clone)]
 pub enum Item {
     Message(Message),
-    Marker { batch: Word, e_m: Word, time: u64, verdict: aseity::posted::Verdict },
+    Marker { batch: Word, e_m: Word, verdict: aseity::posted::Verdict },
     Entry(aseity::posted::Entry),
 }
 
@@ -548,10 +546,10 @@ impl Machine {
         self.pending.push_back(Item::Message(message));
     }
 
-    /// Queue a batch's marker, as the hub posts it: the batch, its entries' hash `e_m`, the block's timestamp and
-    /// the verdict. Only a machine on the standard takes one.
-    pub fn post_marker(&mut self, batch: Word, e_m: Word, time: u64, verdict: aseity::posted::Verdict) {
-        self.pending.push_back(Item::Marker { batch, e_m, time, verdict });
+    /// Queue a batch's marker, as the hub posts it: the batch, its entries' hash `e_m` and the verdict. Only a
+    /// machine on the standard takes one.
+    pub fn post_marker(&mut self, batch: Word, e_m: Word, verdict: aseity::posted::Verdict) {
+        self.pending.push_back(Item::Marker { batch, e_m, verdict });
     }
 
     /// Queue an entry of the open batch. Only a machine on the standard takes one.
@@ -600,10 +598,10 @@ impl Machine {
         if self.config.mode == Mode::Idle {
             let message = match self.pending.pop_front()? {
                 Item::Message(message) => message,
-                Item::Marker { batch, e_m, time, verdict } => {
+                Item::Marker { batch, e_m, verdict } => {
                     let ledger = self.standard.as_mut().expect("a batch reaches a machine on the standard");
                     let mut hints = aseity::Hints::default();
-                    ledger.take_marker(&batch, &e_m, time, verdict, &RULES, &mut hints);
+                    ledger.take_marker(&batch, &e_m, verdict, &mut hints);
                     (step.what, step.standard) = (Some(1), Some(hints));
                     return Some(step);
                 }

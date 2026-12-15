@@ -5,7 +5,7 @@ mod common;
 
 use aseity::posted::Verdict;
 use aseity::{Refusal, address, exit_leaf, number};
-use coins::{Ledger, Outcome, Place, RULES, SPENT, Transfer, Why, mint, mint_id};
+use coins::{Ledger, Outcome, Place, SPENT, Transfer, Why, mint, mint_id};
 use coinsapp::witness::{self, Message};
 use common::*;
 
@@ -138,7 +138,7 @@ fn transfers_that_fail_one_check_do_nothing() {
     kind_zero.kind = 0;
     let mut foreign = entry(&good, &ALICE, 13);
     let elsewhere = Place { machine: 3, ..PLACE };
-    foreign.outputs = good.credential(&elsewhere, &ALICE, &[13; 32], expiry()).bytes();
+    foreign.outputs = good.credential(&elsewhere, &ALICE, &[13; 32]).bytes();
     let entries = [
         other_kind,
         short,
@@ -260,8 +260,7 @@ fn a_leaf_can_end_inside_an_open_batch() {
     assert_eq!(ledger.inbox(), ledger.standard.inbox_word());
 }
 
-/// A rejected batch is one message: its entries are never consumed, and nothing moves but the inbox and the latest
-/// batch end.
+/// A rejected batch is one message: its entries are never consumed, and nothing moves but the inbox.
 #[test]
 fn a_rejected_batch_moves_no_coins() {
     let (a, b) = (key(&ALICE), key(&BOB));
@@ -269,7 +268,6 @@ fn a_rejected_batch_moves_no_coins() {
     let t = entry(&pay(0, 0, b, 1), &ALICE, 1);
     let e_m = aseity::posted::entries_step(&[0; 32], &t.hash());
     let root = ledger.tree.root();
-    post(&mut ledger, &[Message::Marker { batch: [7; 32], e_m, time: T0, verdict: Verdict::Rejected }]);
+    post(&mut ledger, &[Message::Marker { batch: [7; 32], e_m, verdict: Verdict::Rejected }]);
     assert_eq!(ledger.tree.root(), root);
-    assert_eq!(ledger.standard.end, T0 >> RULES.epoch_log);
 }

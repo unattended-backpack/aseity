@@ -122,9 +122,10 @@ pub struct Machine {
     pub deposits: Vec<(Word, u32, u128, Word)>,
     /// The machine as its last settlement left it: a root every operator has.
     pub settled_ledger: Ledger,
-    /// The commitment tree at each batch end the history records, by its slot: a spend anchored there opens its
-    /// notes against the tree as it stood, whatever came after. With it, whether the hub has recorded the batch's
-    /// verdict: a spend anchors to a batch end not yet decided only if its wallet opts in (decision 17).
+    /// The commitment tree at each anchor the history records (genesis, each deposit, each batch end), by its slot:
+    /// a spend anchored there opens its notes against the tree as it stood, whatever came after. With it, whether the
+    /// hub has recorded the verdict of every batch the root depends on: a spend anchors to a root not yet decided only
+    /// if its wallet opts in (decision 17).
     pub snapshots: Vec<(u64, Tree, bool)>,
     pub transactions: Vec<Made>,
     /// The commitments of the messages in the run.
@@ -163,7 +164,10 @@ impl Machine {
         let mut ledger = Ledger::default();
         let (mut transactions, mut run, mut settled, mut deposits) = (Vec::new(), Vec::new(), 0, Vec::new());
         let mut settled_ledger = None;
-        let mut snapshots: Vec<(u64, Tree, bool)> = Vec::new();
+        // Genesis records the empty tree, decided by nothing.
+        let mut snapshots: Vec<(u64, Tree, bool)> = vec![(0, ledger.commitments.clone(), true)];
+        // Whether every batch taken so far is decided: a deposit's root depends on them all.
+        let mut all_decided = true;
         let mut revealed = Vec::new();
         for entry in &entries {
             let at = &entry["index"];
@@ -180,9 +184,9 @@ impl Machine {
                     Some(2) => aseity::posted::Verdict::Rejected,
                     _ => aseity::posted::Verdict::Accepted,
                 };
-                let time = marker["time"].as_u64().ok_or_else(|| format!("message {at}: a marker has no time"))?;
                 let decided = marker["decided"] == true;
-                ledger.take_marker(&word(&marker["batch"])?, &word(&marker["e_m"])?, time, verdict, &mut aseity::Hints::default());
+                all_decided &= decided;
+                ledger.take_marker(&word(&marker["batch"])?, &word(&marker["e_m"])?, verdict, &mut aseity::Hints::default());
                 for e in marker["entries"].as_array().into_iter().flatten().filter(|_| verdict == aseity::posted::Verdict::Accepted) {
                     let stream = |name: &str| unhex(e[name].as_str().unwrap_or_default());
                     let posted = aseity::posted::Entry {
@@ -247,6 +251,9 @@ impl Machine {
                     let value = u128::from_be_bytes(value[16..].try_into().unwrap());
                     deposits.push((commitment, slot, value, deposit_rho(&domain, &before)));
                 }
+                while snapshots.len() < ledger.records.len() {
+                    snapshots.push((ledger.count, ledger.commitments.clone(), all_decided));
+                }
             }
             if entry["settled"] == true {
                 settled += 1;
@@ -301,12 +308,12 @@ pub struct Pending {
     /// Its first note's commitment, in hex: what names it in the run.
     pub id: String,
     pub tags: [Word; 2],
-    /// The batch end it anchors to: the record's root, its slot and the expiry it carries.
-    pub anchor: (Word, u32, u64),
+    /// The anchor it names: the record's root and its slot.
+    pub anchor: (Word, u32),
     /// What an operator's `/api/entry` takes: `{entry, proof}`.
     pub body: Value,
     pub what: String,
-    /// How to make it again, if its anchor leaves the run or its expiry passes: `{kind: "send", to, amount}` with the
+    /// How to make it again, if its anchor leaves the run: `{kind: "send", to, amount}` with the
     /// payee's address, or `{kind: "withdraw", to, amount}` with the account paid.
     pub remake: Value,
 }
@@ -413,11 +420,7 @@ impl Wallet {
                 Ok(Pending {
                     id: p["id"].as_str().unwrap_or_default().to_string(),
                     tags: [word(&p["tags"][0])?, word(&p["tags"][1])?],
-                    anchor: (
-                        word(&p["anchor"])?,
-                        p["slot"].as_u64().unwrap_or(0) as u32,
-                        p["expiry"].as_u64().unwrap_or(0),
-                    ),
+                    anchor: (word(&p["anchor"])?, p["slot"].as_u64().unwrap_or(0) as u32),
                     body: p["body"].clone(),
                     what: p["what"].as_str().unwrap_or_default().to_string(),
                     remake: p["remake"].clone(),
@@ -438,7 +441,7 @@ impl Wallet {
             .map(|p| {
                 json!({
                     "id": p.id, "tags": [hex(&p.tags[0]), hex(&p.tags[1])],
-                    "anchor": hex(&p.anchor.0), "slot": p.anchor.1, "expiry": p.anchor.2,
+                    "anchor": hex(&p.anchor.0), "slot": p.anchor.1,
                     "body": p.body, "what": p.what, "remake": p.remake,
                 })
             })
@@ -518,7 +521,7 @@ impl Wallet {
                 return false;
             }
             if stale(machine, p) {
-                said.push(format!("{} can no longer apply (its batch end left the run, or it expired): resubmit makes it again", p.what));
+                said.push(format!("{} can no longer apply (its anchor left the run): resubmit makes it again", p.what));
             }
             true
         });
@@ -583,12 +586,12 @@ impl Wallet {
     }
 
     /// The notes to spend for `amount`: up to two, the largest first, and what they hold. Without optimistic
-    /// anchoring, only notes a decided batch end holds ([`Self::anchor_at`]). Refuses, saying why, if they fall short.
+    /// anchoring, only notes a decided anchor holds ([`Self::anchor_at`]). Refuses, saying why, if they fall short.
     pub fn gather(&self, machine: &Machine, amount: u128) -> Result<(Vec<Found>, u128), String> {
         let found = self.scan(machine);
-        // The slots the newest batch end this wallet may anchor to holds.
+        // The slots the newest anchor this wallet may name holds.
         let anchorable = machine.snapshots.iter().filter(|s| self.optimistic || s.2).map(|s| s.0).max().unwrap_or(0);
-        // The slots any batch end holds, decided or not.
+        // The slots any anchor holds, decided or not.
         let ended = machine.snapshots.iter().map(|s| s.0).max().unwrap_or(0);
         let all: Vec<Found> = found
             .iter()
@@ -612,12 +615,12 @@ impl Wallet {
             }
             if later > 0 {
                 why += &format!(
-                    "; {later} notes were made since the last batch end: no batch has ended on the machine since these notes were made, and a spend anchors to a batch end"
+                    "; {later} notes are under no anchor yet: the batch that made them has not ended"
                 );
             }
             if waiting > 0 {
                 why += &format!(
-                    "; {waiting} notes wait for a landing to decide the batch that ends after them (or opt in to optimistic anchoring)"
+                    "; {waiting} notes wait for a landing to decide a batch their anchor depends on (or opt in to optimistic anchoring)"
                 );
             }
             return Err(why);
@@ -633,8 +636,8 @@ impl Wallet {
         })
     }
 
-    /// The batch end a spend or a reveal anchors to: the newest whose tree holds the first `needed` slots and whose
-    /// batch the hub has decided, or, for a wallet that opts in to optimistic anchoring, the newest at all.
+    /// The anchor a spend or a reveal names: the newest whose tree holds the first `needed` slots and whose batches
+    /// the hub has decided, or, for a wallet that opts in to optimistic anchoring, the newest at all.
     fn anchor_at(&self, machine: &Machine, needed: u64) -> Result<usize, String> {
         let holds = |k: &usize| machine.snapshots[*k].0 >= needed;
         let mut ends = (0..machine.snapshots.len()).rev().filter(holds);
@@ -642,16 +645,16 @@ impl Wallet {
             return Ok(at);
         }
         Err(if ends.next().is_some() {
-            "no batch end that holds these notes is decided yet: wait for a landing to accept its batch, or opt in to \
+            "no anchor that holds these notes is decided yet: wait for a landing to accept its batch, or opt in to \
              optimistic anchoring"
                 .to_string()
         } else {
-            "no batch has ended on the machine since these notes were made: a spend anchors to a batch end".to_string()
+            "no anchor holds these notes yet: the batch that made them has not ended".to_string()
         })
     }
 
-    /// The spends of `spendable`, anchored to a batch end whose tree holds every note ([`Self::anchor_at`]; a spend
-    /// opens its notes against the tree as that batch end left it): the anchor and the two spends.
+    /// The spends of `spendable`, anchored to a root whose tree holds every note ([`Self::anchor_at`]; a spend opens
+    /// its notes against the tree as that root left it): the anchor and the two spends.
     fn spends(
         &self,
         machine: &Machine,
@@ -661,13 +664,13 @@ impl Wallet {
         let needed = spendable.iter().map(|f| u64::from(f.slot) + 1).max().unwrap_or(0);
         let at = self.anchor_at(machine, needed)?;
         let tree = &machine.snapshots[at].1;
-        let (root, expiry) = machine.ledger.records[at];
+        let root = machine.ledger.records[at];
         let mut spend = |k: usize| match spendable.get(k) {
             Some(f) => Spend::at(f.note, self.key, f.slot, tree),
             None => Spend::dummy(self.key, rng.random()),
         };
         let spends = [spend(0), spend(1)];
-        Ok(((root, at as u32, expiry), spends))
+        Ok(((root, at as u32), spends))
     }
 
     /// Prove `tx` here as a spend's credential and keep it until a settlement takes it in: the entry and its proof,
@@ -687,7 +690,7 @@ impl Wallet {
         self.pending.push(Pending {
             id: id.clone(),
             tags: tx.tags(),
-            anchor: (tx.anchor, tx.slot, tx.expiry),
+            anchor: (tx.anchor, tx.slot),
             body: body.clone(),
             what: what.clone(),
             remake,
@@ -695,13 +698,6 @@ impl Wallet {
         Ok(Handover { body, id, what, proof_bytes })
     }
 
-
-    /// A spend that primes a fresh or idle machine (decision 10 of `docs/posted-build.md`): two dummies under an
-    /// anchor the machine never recorded. The batch that carries it refuses it, and the batch's close records the
-    /// batch end every later spend anchors to. Nothing of the wallet's is spent, and nothing is kept.
-    pub fn primer(&self, machine: &Machine, rng: &mut impl CryptoRng) -> Result<Handover, String> {
-        primer(machine.place, &self.key, rng)
-    }
 
     /// A payment of `amount` to `payee` (named `named` in what is kept), proven here.
     pub fn send(
@@ -763,7 +759,7 @@ impl Wallet {
     /// the wei in and making the payee's note, under a fresh blind. The payment is kept, and the post of its private
     /// commitment returned, to be sent with the wei; the payee and the note stay hidden until [`Self::reveals`], and the
     /// wei is the vault's from the first. The reveal is proven once the commitment lands, for it names the escrow's
-    /// entry; it anchors to the newest batch end now, so it must be revealed within the machine's lifetime of it.
+    /// entry; it anchors to the newest anchor now, which stays one.
     pub fn private(
         &mut self,
         machine: &Machine,
@@ -774,13 +770,12 @@ impl Wallet {
     ) -> Result<Post, String> {
         let rcm: [Word; 2] = [rng.random(), rng.random()];
         let rho: [Word; 2] = [rng.random(), rng.random()];
-        // A reveal names a batch end it anchors to, as a spend does ([`Self::anchor_at`]).
+        // A reveal names an anchor, as a spend does ([`Self::anchor_at`]).
         let at = self.anchor_at(machine, 0)?;
-        let (root, expiry) = machine.ledger.records[at];
-        let anchor = (root, at as u32, expiry);
+        let anchor = (machine.ledger.records[at], at as u32);
         let note = seal_to(payee, amount, &rcm[0], rng);
         let recipe = json!({
-            "anchor": hex(&anchor.0), "slot": anchor.1, "expiry": anchor.2, "rho": [hex(&rho[0]), hex(&rho[1])],
+            "anchor": hex(&anchor.0), "slot": anchor.1, "rho": [hex(&rho[0]), hex(&rho[1])],
             "payee": hex(&payee.owner), "rcm": [hex(&rcm[0]), hex(&rcm[1])], "note": hex(&note), "amount": amount.to_string(),
         });
         let blind: Word = rng.random();
@@ -799,7 +794,7 @@ impl Wallet {
     fn reveal_of(&self, machine: &Machine, recipe: &Value) -> Result<Transaction, String> {
         let me = Recipient::of(&self.key);
         let amount: u128 = recipe["amount"].as_str().unwrap_or("0").parse().map_err(|_| "an amount is wei")?;
-        let anchor = (word(&recipe["anchor"])?, recipe["slot"].as_u64().unwrap_or(0) as u32, recipe["expiry"].as_u64().unwrap_or(0));
+        let anchor = (word(&recipe["anchor"])?, recipe["slot"].as_u64().unwrap_or(0) as u32);
         let rcm = [word(&recipe["rcm"][0])?, word(&recipe["rcm"][1])?];
         let note: shielded::Ciphertext = unhex(recipe["note"].as_str().unwrap_or_default())?
             .try_into()
@@ -879,11 +874,6 @@ impl Wallet {
                 continue;
             };
             let tx = self.reveal_of(machine, &item["recipe"])?;
-            if tx.expiry < machine.ledger.standard.end {
-                let why = "the batch end it anchors to is past its lifetime: no batch takes the reveal now; cancel it";
-                out.push(Reveal::Waiting { what, why: why.to_string() });
-                continue;
-            }
             let blind = word(&item["blind"])?;
             let proof = shieldedapp::prove_reveal(&tx, &blind, index, rng).map_err(|why| format!("the reveal is not valid: {why:?}"))?;
             if proof.reveal.c != c {
@@ -945,39 +935,11 @@ impl Wallet {
     }
 }
 
-/// Whether pending spend `p` can no longer apply: the batch end it anchors to is not in the run's history (a run
-/// taken again), or its expiry is behind the latest batch end, so every batch to come refuses it.
+/// Whether pending spend `p` can no longer apply: the anchor it names is not in the run's history (a run taken
+/// again), so every batch to come refuses it.
 fn stale(machine: &Machine, p: &Pending) -> bool {
-    let (anchor, slot, expiry) = p.anchor;
-    machine.ledger.records.get(slot as usize).map(|r| r.0) != Some(anchor) || expiry < machine.ledger.standard.end
-}
-
-/// A primer at `place`: a spend of two dummies, its outputs of no value sealed to `key`'s owner, under the zero
-/// anchor no batch end records, so the machine's next batch refuses it and its close records a batch end. Anyone can
-/// make one: the key decides only who could open two notes that never exist. An operator primes with a fresh key.
-pub fn primer(place: Place, key: &SpendingKey, rng: &mut impl CryptoRng) -> Result<Handover, String> {
-    let me = Recipient::of(key);
-    let (dummy, rcm): (Word, [Word; 2]) = (rng.random(), [rng.random(), rng.random()]);
-    let mut tx = Transaction::new(
-        place,
-        ([0; 32], 0, 0),
-        [Spend::dummy(dummy, rng.random()), Spend::dummy(dummy, rng.random())],
-        [Output { owner: me.owner, value: 0, rcm: rcm[0] }, Output { owner: me.owner, value: 0, rcm: rcm[1] }],
-        &[0; 20],
-        0,
-        shielded::Sealed { note: seal_to(&me, 0, &rcm[0], rng), change: [0; shielded::CHANGE_CIPHERTEXT] },
-    );
-    tx.sealed.change = seal_change(key, 0, &rcm[1], &tx.outputs[1].commitment());
-    let spend = shieldedapp::prove_spend(&tx, rng).map_err(|why| format!("the primer is not valid: {why:?}"))?;
-    let entry = spend.entry();
-    let body = json!({
-        "entry": {
-            "machine": entry.machine, "kind": entry.kind, "pid": format!("0x{}", hex(&entry.pid)),
-            "outputs": format!("0x{}", hex(&entry.outputs)), "payload": format!("0x{}", hex(&entry.payload)),
-        },
-        "proof": format!("0x{}", hex(&spend.proof.proof)),
-    });
-    Ok(Handover { body, id: message_id(&tx.outputs[0].commitment()), what: "a primer".to_string(), proof_bytes: spend.proof.proof.len() })
+    let (anchor, slot) = p.anchor;
+    machine.ledger.records.get(slot as usize) != Some(&anchor)
 }
 
 fn seal_to(recipient: &Recipient, value: u128, rcm: &Word, rng: &mut impl CryptoRng) -> shielded::Ciphertext {

@@ -150,7 +150,7 @@ struct BrainfuckMachine {
 fn post_taken(machine: &mut Machine, taken: &Taken) -> Option<()> {
     match &taken.batch {
         Some(b) => {
-            machine.post_marker(b.batch, b.e_m, b.time, b.verdict);
+            machine.post_marker(b.batch, b.e_m, b.verdict);
             // A rejected batch is consumed whole: its entries are never read.
             for entry in b.entries.iter().filter(|_| b.verdict == aseity::posted::Verdict::Accepted) {
                 machine.post_entry(entry.clone());
@@ -359,7 +359,7 @@ impl Follow for CoinsMachine {
     fn push(&mut self, taken: &Taken) -> Pushed {
         if let Some(b) = &taken.batch {
             let (ledger, domain) = (&mut self.ledger, &self.domain);
-            ledger.take_marker(&b.batch, &b.e_m, b.time, b.verdict, &mut aseity::Hints::default());
+            ledger.take_marker(&b.batch, &b.e_m, b.verdict, &mut aseity::Hints::default());
             let outcomes: Vec<Value> = if b.verdict == aseity::posted::Verdict::Accepted {
                 b.entries.iter().map(|entry| outcome_view(&ledger.take_entry(domain, entry, &mut aseity::Hints::default()).outcome, "0")).collect()
             } else {
@@ -488,7 +488,7 @@ impl Follow for ShieldedMachine {
         let ledger = &mut self.ledger;
         if let Some(b) = &taken.batch {
             // A posted batch: its spends and reveals, each applied or refused as the leaf decides.
-            ledger.take_marker(&b.batch, &b.e_m, b.time, b.verdict, &mut aseity::Hints::default());
+            ledger.take_marker(&b.batch, &b.e_m, b.verdict, &mut aseity::Hints::default());
             let mut spends = Vec::new();
             if b.verdict == aseity::posted::Verdict::Accepted {
                 for entry in &b.entries {
@@ -568,7 +568,7 @@ impl Follow for ShieldedMachine {
         let ledger = &self.ledger;
         json!({
             "configuration": hex(&ledger.config()), "inbox": hex(&ledger.inbox()),
-            "position": position, "anchor": ledger.anchor().map(|(root, slot, expiry)| json!([hex(&root), slot, expiry])),
+            "position": position, "anchor": ledger.anchor().map(|(root, slot)| json!([hex(&root), slot])),
             "notes": ledger.count, "spent": ledger.standard.tags.slots() - 1, "held": wei(&ledger.held()),
             "exits": ledger.standard.outbox.exits(), "outbox": hex(&ledger.standard.outbox.root()),
             "roots": ledger.records.len(), "transactions": self.transactions,

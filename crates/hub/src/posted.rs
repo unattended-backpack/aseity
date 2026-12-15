@@ -105,16 +105,12 @@ pub fn inbox(acc: &Word, vacc: &Word) -> Word {
 pub mod conformance {
     use super::{Entry, Outputs, Word};
 
-    /// Where a machine runs and what it takes as now.
+    /// Where a machine runs.
     #[derive(Clone, Copy, Debug)]
     pub struct Context {
         pub chain: u64,
         pub hub: [u8; 20],
         pub machine: u64,
-        /// The epoch the machine judges expiry by: the batch's.
-        pub epoch: u64,
-        /// The latest expiry it takes: on a machine without anchors, the latest batch end's epoch plus the lifetime.
-        pub bound: u64,
     }
 
     /// A class of entry the standard can deliver.
@@ -124,8 +120,6 @@ pub mod conformance {
         OtherMachine,
         OtherChain,
         OtherHub,
-        Expired,
-        Beyond,
         RepeatedTag,
         ZeroTag,
         SpentTag,
@@ -170,8 +164,6 @@ pub mod conformance {
             (Class::OtherMachine, with(&|o| o.machine = context.machine + 1), true),
             (Class::OtherChain, with(&|o| o.chain = context.chain + 1), true),
             (Class::OtherHub, with(&|o| o.hub[0] ^= 1), true),
-            (Class::Expired, with(&|o| o.expiry = context.epoch.saturating_sub(1)), true),
-            (Class::Beyond, with(&|o| o.expiry = context.bound + 1), true),
             (Class::RepeatedTag, with(&|o| o.tags.push(o.tags[0])), true),
             (Class::ZeroTag, with(&|o| o.tags.push([0; 32])), true),
             (Class::PayloadMismatch, mismatch, true),
@@ -231,12 +223,6 @@ pub mod conformance {
             }
             if o.chain != c.chain || o.hub != c.hub {
                 return Some("it is for another chain or hub");
-            }
-            if o.expiry < c.epoch {
-                return Some("it has expired");
-            }
-            if o.expiry > c.bound {
-                return Some("its expiry is past the machine's window");
             }
             if o.msg_hash != keccak256::hash(&entry.payload) {
                 return Some("its payload is not the one its credential signs");

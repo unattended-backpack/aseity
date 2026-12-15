@@ -60,7 +60,7 @@ impl ProverKind for Brainfuck {
 impl Prove for BrainfuckProver {
     fn feed(&mut self, taken: &Taken) -> Result<(), String> {
         if let Some(b) = &taken.batch {
-            self.machine.post_marker(b.batch, b.e_m, b.time, b.verdict);
+            self.machine.post_marker(b.batch, b.e_m, b.verdict);
             // A rejected batch is consumed whole: its entries are never read.
             for entry in b.entries.iter().filter(|_| b.verdict == aseity::posted::Verdict::Accepted) {
                 self.machine.post_entry(entry.clone());
@@ -128,7 +128,7 @@ struct CoinsProver {
 fn coins_messages(taken: &Taken) -> Vec<coinsapp::witness::Message> {
     match &taken.batch {
         Some(b) => {
-            let mut out = vec![coinsapp::witness::Message::Marker { batch: b.batch, e_m: b.e_m, time: b.time, verdict: b.verdict }];
+            let mut out = vec![coinsapp::witness::Message::Marker { batch: b.batch, e_m: b.e_m, verdict: b.verdict }];
             if b.verdict == aseity::posted::Verdict::Accepted {
                 out.extend(b.entries.iter().cloned().map(coinsapp::witness::Message::Entry));
             }
@@ -143,8 +143,8 @@ fn take_coins(ledger: &mut Ledger, domain: &Word, taken: &Taken) {
     if taken.batch.is_some() {
         for message in coins_messages(taken) {
             match message {
-                coinsapp::witness::Message::Marker { batch, e_m, time, verdict } => {
-                    ledger.take_marker(&batch, &e_m, time, verdict, &mut aseity::Hints::default())
+                coinsapp::witness::Message::Marker { batch, e_m, verdict } => {
+                    ledger.take_marker(&batch, &e_m, verdict, &mut aseity::Hints::default())
                 }
                 coinsapp::witness::Message::Entry(entry) => {
                     ledger.take_entry(domain, &entry, &mut aseity::Hints::default());
@@ -204,7 +204,7 @@ struct ShieldedProver {
 /// through the vault, which deposits the wei it brings, pays it back, escrows it, cancels, or moves only the inbox.
 fn take_shielded(ledger: &mut shielded::Ledger, domain: &Word, taken: &Taken) {
     if let Some(b) = &taken.batch {
-        ledger.take_marker(&b.batch, &b.e_m, b.time, b.verdict, &mut aseity::Hints::default());
+        ledger.take_marker(&b.batch, &b.e_m, b.verdict, &mut aseity::Hints::default());
         if b.verdict == aseity::posted::Verdict::Accepted {
             for entry in &b.entries {
                 ledger.take_entry(entry, &mut aseity::Hints::default());
@@ -246,7 +246,7 @@ impl Prove for ShieldedProver {
         // vault: one leaf.
         let messages = match &taken.batch {
             Some(b) => {
-                let mut messages = vec![shieldedapp::Message::Marker { batch: b.batch, e_m: b.e_m, time: b.time, verdict: b.verdict }];
+                let mut messages = vec![shieldedapp::Message::Marker { batch: b.batch, e_m: b.e_m, verdict: b.verdict }];
                 if b.verdict == aseity::posted::Verdict::Accepted {
                     messages.extend(b.entries.iter().cloned().map(shieldedapp::Message::Entry));
                 }

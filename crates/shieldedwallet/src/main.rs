@@ -20,9 +20,6 @@
 //!     shieldedwallet deposit <name> <wei>        the calldata of a deposit to the wallet, for the machine's vault
 //!     shieldedwallet send <from> <to> <wei>      pay `to` (a wallet here, an address, or an address file)
 //!     shieldedwallet withdraw <name> <wei> <to>  pay wei out to the L1 account `to` (20 bytes, hex)
-//!     shieldedwallet prime <name>                a spend of two dummies the next batch refuses: its close records
-//!                                                the batch end a fresh or idle machine's first spends anchor to
-//!     shieldedwallet primer-entry <name>         a primer's entry and proof, printed as JSON, handed to no one
 //!     shieldedwallet send-entry <from> <to> <wei>  a payment kept as `send` keeps it, its entry and proof printed
 //!                                                as JSON and handed to no one: for a batch posted with no operator
 //!     shieldedwallet balance <name>              the wallet's notes, and its transactions not yet taken in
@@ -255,17 +252,6 @@ fn send(from: &str, to: &str, wei: u128) {
     hand_over_proven(from, &wallet, &handover, at.elapsed().as_secs_f64());
 }
 
-fn prime(name: &str) {
-    let wallet = load(name);
-    let machine = rebuild();
-    let handover = wallet.primer(&machine, &mut rand::rng()).unwrap_or_else(|why| fail(why));
-    let took = hand_over(&handover.body);
-    if took.is_empty() {
-        fail("no operator took the primer");
-    }
-    println!("a primer for machine {} handed to {}", machine.index, took.join(", "));
-}
-
 /// A payment of `wei` new wei to `to` through the machine's vault, its payee hidden until `reveal`: the calldata of
 /// its commitment is printed, to be posted with the wei.
 fn private(name: &str, to: &str, wei: u128) {
@@ -345,7 +331,7 @@ fn balance(name: &str) {
     for pending in said["pending"].as_array().into_iter().flatten() {
         let what = pending["what"].as_str().unwrap_or_default();
         if pending["stale"] == true {
-            println!("  anchored to a root the run no longer has, or expired: resubmit makes it again: {what}");
+            println!("  anchored to a root the run no longer has: resubmit makes it again: {what}");
         } else if pending["in_run"] == true {
             println!("  in the run, kept here until a settlement takes it in: {what}");
         } else {
@@ -409,11 +395,6 @@ fn main() {
         ["address", name] => address(name),
         ["deposit", name, wei] => deposit(name, amount(wei)),
         ["send", from, to, wei] => send(from, to, amount(wei)),
-        ["prime", name] => prime(name),
-        ["primer-entry", name] => {
-            let handover = load(name).primer(&rebuild(), &mut rand::rng()).unwrap_or_else(|why| fail(why));
-            println!("{}", handover.body);
-        }
         ["send-entry", from, to, wei] => {
             let (payee, named) = recipient(to);
             let (mut wallet, machine) = gather(from, amount(wei));

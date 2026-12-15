@@ -3,14 +3,13 @@
 #
 # A ledger is AS_CELLS heap cells: the inbox's accumulator, the wei the machine holds (`held`, a uint256 word) and
 # the root of its outbox, two cells each, then how many exits the outbox holds, as `g^n`; then the root of its
-# escrow, two cells, and how many entries the escrow has had, as `g^m`. Then the posted part (cells 10 to 21): the
+# escrow, two cells, and how many entries the escrow has had, as `g^m`. Then the posted part (cells 10 to 19): the
 # verdict chain `vacc` and the spent-tag tree's root, two cells each, the tree's slots written as `g^s`, the batch
-# cursor's marker entries hash `e_m` and running entries hash `e`, two cells each, its verdict (0 when no batch is
-# open) and the marker's timestamp, and the latest batch end's timestamp, a number cell each. A configuration's hash
-# is
+# cursor's marker entries hash `e_m` and running entries hash `e`, two cells each, and its verdict (0 when no batch
+# is open), a number cell. A configuration's hash is
 #
 #   H(H(app, inbox), H(H(held, H(escrow, entries)), H(H(outbox, exits), posted)))
-#   posted = H(tags | s | e_m | e | verdict | time | end | "pcs/post")             (over cells, 176 bytes)
+#   posted = H(tags | s | e_m | e | verdict | "pcs/post")                           (over cells, 144 bytes)
 #
 # with `exits` and `entries` the uint256 words of the counts, `s` a number cell, and `inbox` the inbox word
 # (`as_inbox`): the accumulator alone while `vacc` is zero, `H(acc | vacc)` once it is not (`Hub.inboxWord`).
@@ -34,7 +33,7 @@
 # the second cell for `i` below 128, and of the first cell above.
 
 # The cells of a ledger.
-AS_CELLS = 22
+AS_CELLS = 20
 # The posted part's tag, "pcs/post".
 AS_TAG_POSTED = 8391173058344477552
 # The outbox's depth, and the most exits it takes: one short of its leaves.
@@ -187,7 +186,7 @@ def as_hash(a0, a1, led):
     ox = StackBuf(2)
     keccak(led[4:6], [0, count], ox)
     posted = StackBuf(2)
-    keccak_cells([led[GEN ** 12], led[GEN ** 13], slots, led[GEN ** 15], led[GEN ** 16], led[GEN ** 17], led[GEN ** 18], led[GEN ** 19], led[GEN ** 20], led[GEN ** 21], AS_TAG_POSTED], posted)
+    keccak_cells([led[GEN ** 12], led[GEN ** 13], slots, led[GEN ** 15], led[GEN ** 16], led[GEN ** 17], led[GEN ** 18], led[GEN ** 19], AS_TAG_POSTED], posted)
     oxp = StackBuf(2)
     keccak(ox, posted, oxp)
     ew = StackBuf(2)
@@ -600,21 +599,18 @@ def as_wei(mid, nxt, f0, f1, s0, s1, o0, o1, v0, v1, paid, want):
     return special[0]
 
 
-# ---- Posted batches (docs/posted-standard.md): markers, entries, the spent-tag tree, expiry ----
+# ---- Posted batches (docs/posted-standard.md): markers, entries, the spent-tag tree ----
 #
-# A batch reaches a machine as one queued marker, `H(batchId | e_m | timestamp | "hub/bat")`, and its entries, which
+# A batch reaches a machine as one queued marker, `H(batchId | e_m | "hub/bat")`, and its entries, which
 # the marker binds through their running hash `e_m`. Taking the marker folds it into the accumulator and
 # `(batchId, verdict)` into the verdict chain; the verdict is the prover's, and the hub holds it to its own record
 # through the inbox word. A REJECTED batch is consumed whole by its marker. An ACCEPTED one opens the cursor (cells
-# 15 to 20): each entry after is read whole, hashed into the running `e`, and applied or refused; when `e` reaches
-# `e_m` the cursor closes, and the batch's epoch becomes the latest batch end's (cell 21). No other message is taken
-# while the cursor is open, and a leaf that ends with it open states an inbox no settlement takes.
+# 15 to 19): each entry after is read whole, hashed into the running `e`, and applied or refused; when `e` reaches
+# `e_m` the cursor closes. No other message is taken while the cursor is open, and a leaf that ends with it open
+# states an inbox no settlement takes.
 #
-# A machine's epoch is `2^k` seconds, `k` fixed in its program: a batch's epoch is its marker's timestamp shifted
-# right by `k`, and "now" for each of its entries. An entry applies only if its outputs read (`n` tags and nothing
-# or one key after them), it has not expired (`now <= expiry`), on a machine without anchors its expiry is at most
-# the latest batch end's epoch plus the lifetime `E` (on one with anchors the kind holds the expiry to its
-# anchor's), every tag is unspent and none repeats, and the kind takes it. Its tags then go into the spent list.
+# An entry applies only if its outputs read (`n` tags and nothing or one key after them), every tag is unspent and
+# none repeats, and the kind takes it. Its tags then go into the spent list. Nothing expires.
 # Every outcome is proven: a tag is shown spent by the leaf that holds it, or fresh by the leaf it goes after.
 
 # A number cell below 2^64, from its bits, asserted: it is the cell.
@@ -858,26 +854,19 @@ def as_stream():
     return data, word, d[0], d[1]
 
 
-# Take a batch's marker from the ledger at `cur` into the one at `nxt`, the machine's epoch `2^k` seconds. The
-# prover gives the batch id, `e_m`, the timestamp's word and the verdict; the marker built from them is folded into
-# the accumulator, and the verdict into the chain. Returns the verdict.
-def as_marker(cur, nxt, k: Const):
+# Take a batch's marker from the ledger at `cur` into the one at `nxt`. The prover gives the batch id, `e_m` and
+# the verdict; the marker built from them is folded into the accumulator, and the verdict into the chain. Returns
+# the verdict.
+def as_marker(cur, nxt):
     assert cur[GEN ** 19] == 0
-    m = StackBuf(7)
+    m = StackBuf(5)
     hint_witness(m, "as_marker")
-    v = m[6]
+    v = m[4]
     assert (v + AS_ACCEPTED) * (v + AS_REJECTED) == 0
     mk = StackBuf(2)
-    keccak_cells([m[0], m[1], m[2], m[3], m[4], m[5], AS_TAG_BAT], mk)
+    keccak_cells([m[0], m[1], m[2], m[3], AS_TAG_BAT], mk)
     keccak(cur[0:2], mk, nxt[0:2])
     keccak_cells([cur[GEN ** 10], cur[GEN ** 11], m[0], m[1], 0, v * const(2 ** 120)], nxt[10:12])
-    # The timestamp: a number below 2^64 (the hub's `block.timestamp`), shifted right by k.
-    ok, t = as_word_u64(m[4], m[5])
-    assert ok == 1
-    tb = as_bits64(t)
-    epoch = 0
-    for j in unroll(k, 64):
-        epoch = epoch + tb[j] * const(2 ** (j - k))
     for c in unroll(2, 10):
         nxt[GEN ** c] = cur[GEN ** c]
     for c in unroll(12, 15):
@@ -888,28 +877,24 @@ def as_marker(cur, nxt, k: Const):
         nxt[GEN ** 17] = 0
         nxt[GEN ** 18] = 0
         nxt[GEN ** 19] = AS_ACCEPTED
-        nxt[GEN ** 20] = epoch
-        nxt[GEN ** 21] = cur[GEN ** 21]
     else:
-        for c in unroll(15, 21):
+        for c in unroll(15, 20):
             nxt[GEN ** c] = 0
-        nxt[GEN ** 21] = epoch
     return v
 
 
-# Read the open batch's next entry against the ledger at `cur`, for a machine whose lifetime is `E` epochs, with
-# anchors if `anchored` (its kind then holds the expiry to the anchor's). A `repeatable` machine keeps no spent tags:
-# its entries' tags are read for their shape and never looked up, and a replay is taken until it expires. The prover gives the entry's machine, kind
+# Read the open batch's next entry against the ledger at `cur`. A `repeatable` machine keeps no spent tags: its
+# entries' tags are read for their shape and never looked up, and a replay is taken. The prover gives the entry's machine, kind
 # and program, then its outputs and its payload as streams, and for each tag whether it is spent. Returns a record:
 #
 #   0 whether the standard takes it          1, 2 the running `e` after it        3 whether it ends the batch
 #   4, 5 the spent list's root were it taken 6 its slots then (`g^s`)            7 the payload's cells
 #   8 the payload's length                   9 the outputs' cells                10 `g^n`, n its tags (if it reads)
-#   11 its expiry                            12 whether it reads                  13 its kind
+#   11 unused                                12 whether it reads                  13 its kind
 #   14 the outputs' length (a number)
 #
 # Nothing is written: `as_entry_take` moves the ledger once the kind has decided.
-def as_entry_read(cur, life: Const, anchored: Const, repeatable: Const):
+def as_entry_read(cur, repeatable: Const):
     rec = HeapBuf(GEN ** 15)
     state = HeapBuf(GEN ** (4 * 258))
     assert cur[GEN ** 19] == AS_ACCEPTED
@@ -926,26 +911,12 @@ def as_entry_read(cur, life: Const, anchored: Const, repeatable: Const):
     rec[GEN ** 9] = out_data
     rec[GEN ** 13] = head[3]
     rec[GEN ** 14] = out_len
-    # It reads: n below 2^9, and the outputs 192 + 32 n bytes, or 32 more for a key.
-    nok, n, gn = as_word_small(out_data[GEN ** 10], out_data[GEN ** 11], AS_TAG_BITS)
-    plain = as_add64(n * 32, 192)
-    keyed = as_add64(n * 32, 224)
+    # It reads: n below 2^9, and the outputs 160 + 32 n bytes, or 32 more for a key.
+    nok, n, gn = as_word_small(out_data[GEN ** 8], out_data[GEN ** 9], AS_TAG_BITS)
+    plain = as_add64(n * 32, 160)
+    keyed = as_add64(n * 32, 192)
     reads = nok * (as_zero(out_len + plain) + as_zero(out_len + keyed))
     rec[GEN ** 12] = reads
-    # Its expiry, and now: the batch's epoch.
-    eok, expiry = as_word_u64(out_data[GEN ** 8], out_data[GEN ** 9])
-    rec[GEN ** 11] = expiry
-    now = cur[GEN ** 20]
-    timely = StackBuf(1)
-    if eok == 1:
-        late = as_lt64(expiry, now)
-        if const(anchored == 1):
-            timely[0] = 1 + late
-        else:
-            beyond = as_lt64(as_add64(cur[GEN ** 21], life), expiry)
-            timely[0] = (1 + late) * (1 + beyond)
-    else:
-        timely[0] = 0
     # Its tags, one by one against the list as the ones before it would leave it.
     state[GEN ** 0] = cur[GEN ** 12]
     state[GEN ** 1] = cur[GEN ** 13]
@@ -956,15 +927,15 @@ def as_entry_read(cur, life: Const, anchored: Const, repeatable: Const):
         rec[GEN ** 4] = cur[GEN ** 12]
         rec[GEN ** 5] = cur[GEN ** 13]
         rec[GEN ** 6] = cur[GEN ** 14]
-        rec[GEN ** 0] = reads * timely[0]
+        rec[GEN ** 0] = reads
     else:
         if reads == 1:
             rec[GEN ** 10] = gn
             for xi in mul_range(1, gn):
                 at = state * xi ** 4
                 nx = at * GEN ** 4
-                t0 = out_data[xi ** 2 * GEN ** 12]
-                t1 = out_data[xi ** 2 * GEN ** 13]
+                t0 = out_data[xi ** 2 * GEN ** 10]
+                t1 = out_data[xi ** 2 * GEN ** 11]
                 gs = at[GEN ** 2]
                 if at[GEN ** 3] == 1:
                     if gs == GEN ** AS_MAX_SLOTS:
@@ -996,7 +967,7 @@ def as_entry_read(cur, life: Const, anchored: Const, repeatable: Const):
             rec[GEN ** 4] = last[GEN ** 0]
             rec[GEN ** 5] = last[GEN ** 1]
             rec[GEN ** 6] = last[GEN ** 2]
-            rec[GEN ** 0] = last[GEN ** 3] * timely[0]
+            rec[GEN ** 0] = last[GEN ** 3]
         else:
             rec[GEN ** 10] = 1
             rec[GEN ** 4] = cur[GEN ** 12]
@@ -1022,15 +993,12 @@ def as_entry_take(cur, mid, rec, applied):
         mid[GEN ** 13] = cur[GEN ** 13]
         mid[GEN ** 14] = cur[GEN ** 14]
     if rec[GEN ** 3] == 1:
-        for c in unroll(15, 21):
+        for c in unroll(15, 20):
             mid[GEN ** c] = 0
-        mid[GEN ** 21] = cur[GEN ** 20]
     else:
         mid[GEN ** 15] = cur[GEN ** 15]
         mid[GEN ** 16] = cur[GEN ** 16]
         mid[GEN ** 17] = rec[GEN ** 1]
         mid[GEN ** 18] = rec[GEN ** 2]
         mid[GEN ** 19] = cur[GEN ** 19]
-        mid[GEN ** 20] = cur[GEN ** 20]
-        mid[GEN ** 21] = cur[GEN ** 21]
     return

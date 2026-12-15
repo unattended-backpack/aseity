@@ -96,7 +96,7 @@
     {#if wallet.balance?.pending.length}
       <ul class="notes">
         {#each wallet.balance.pending as p}
-          <li>{p.what}: {p.stale ? 'its batch end left the run, or it expired: hand it over again to make it anew' : p.in_run ? 'in the run, kept by ' + who + ' until a settlement takes it in' : 'waiting to enter the run'}</li>
+          <li>{p.what}: {p.stale ? 'its anchor left the run: hand it over again to make it anew' : p.in_run ? 'in the run, kept by ' + who + ' until a settlement takes it in' : 'waiting to enter the run'}</li>
         {/each}
       </ul>
       <button type="button" disabled={wallet.busy} onclick={() => wallet.resubmit()}>Hand these over again</button>
@@ -117,7 +117,7 @@
     </div>
     <p class="note">{who} spends up to two of your notes, proves the transaction in zero knowledge, and the page hands it to the operator: the payee finds the note in the run within seconds. Who paid whom, and how much, the chain never learns.</p>
     <label style="margin:10px 0 0"><input type="checkbox" bind:checked={wallet.optimistic} disabled={wallet.busy} /> Spend notes before a landing decides their batch</label>
-    <p class="note">A spend names a batch end its notes are in. By default that batch is one the hub has decided (a landing accepted it); a newer note waits for the next landing. Ticked, a spend anchors to the newest batch end at once, and if the L1 judge rejects that batch the spend no longer applies and is made again.</p>
+    <p class="note">A spend names an anchor its notes are under: a root the machine recorded at a deposit or at a batch's end. By default every batch that root depends on is one the hub has decided (a landing accepted it); a note made by a newer batch waits for the next landing. Ticked, a spend anchors to the newest root at once, and if the L1 judge rejects a batch it depends on the spend no longer applies and is made again.</p>
 
     <hr class="split" />
     <div class="field">

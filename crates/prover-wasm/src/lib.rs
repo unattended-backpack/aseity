@@ -27,8 +27,8 @@
 //! its `state` (`null` for a new wallet) and answer the new `state`, which the host keeps before it sends anything the
 //! call made. Those that read the machine take `chain`, an operator's `/api/state`, and `machine`, the machine's number;
 //! the machine is rebuilt from it and checked against the configuration it claims. Amounts are wei as decimal strings.
-//! A spend or a reveal anchors to the end of a batch the hub has decided; with `optimistic: true` it anchors to the
-//! newest batch end before any verdict, which a rejection can take back (decision 17 of `docs/posted-batches.md`).
+//! A spend or a reveal anchors to a root whose batches the hub has decided; with `optimistic: true` it anchors to the
+//! newest root before any verdict, which a rejection can take back (decision 17 of `docs/posted-batches.md`).
 //!
 //! - `shielded.key` `{seed, domain}`: `{key}`, the spending key Ark derives for a machine from its first secret.
 //! - `shielded.address` `{key}`: `{address}`, to give a payer.
@@ -47,8 +47,6 @@
 //! - `shielded.revealed` `{key, state, c}`: `{state}`, the payment an operator took the reveal of forgotten. A host
 //!   that cannot tell for itself that an operator took it leaves this alone: `shielded.balance` forgets a payment once
 //!   a settled message reveals it.
-//! - `shielded.prime` `{key, state, chain, machine}`: `{handover}`, a primer for a fresh or idle machine: a spend of
-//!   two dummies its batch refuses, whose close records the batch end a spend anchors to. Spends nothing.
 //! - `shielded.resubmit` `{key, state, chain, machine}`: `{state, made, again, failed}`: what was made again against
 //!   the run, and the bodies of the rest to hand over again.
 
@@ -128,7 +126,7 @@ pub fn call(name: &[u8], input: &[u8]) -> Result<Vec<u8>, String> {
     }
 }
 
-/// A coins transfer as a posted entry, proven here: `{chain, hub, machine, secret, payload, expiry}` (hub, secret and
+/// A coins transfer as a posted entry, proven here: `{chain, hub, machine, secret, payload}` (hub, secret and
 /// payload in hex), answered with `{entry, proof}` as an operator's `entry` frame takes it. The secret is the coin
 /// key's; the payload is the transfer's (`transferPayload`).
 fn coins_entry(input: &[u8]) -> Result<Vec<u8>, String> {
@@ -143,7 +141,7 @@ fn coins_entry(input: &[u8]) -> Result<Vec<u8>, String> {
         machine: v["machine"].as_u64().ok_or("no machine")?,
     };
     let secret: [u8; 32] = unhex("secret")?.try_into().map_err(|_| "a secret is 32 bytes")?;
-    let (entry, proof) = coinsapp::entry_of(&place, &secret, &unhex("payload")?, v["expiry"].as_u64().ok_or("no expiry")?, &mut rand::rng())?;
+    let (entry, proof) = coinsapp::entry_of(&place, &secret, &unhex("payload")?, &mut rand::rng())?;
     Ok(serde_json::json!({
         "entry": {
             "machine": entry.machine, "kind": entry.kind, "pid": format!("0x{}", hex(&entry.pid)),
@@ -177,7 +175,7 @@ fn selftest(_input: &[u8]) -> Result<Vec<u8>, String> {
     let place = Place { chain: 1, hub: [7; 20], machine: 0 };
     let tx = Transaction::new(
         place,
-        (word(9), 0, 0),
+        (word(9), 0),
         [Spend::dummy(key, word(11)), Spend::dummy(key, word(12))],
         [shieldedapp::output_for(&key, 0, word(10)), shieldedapp::output_for(&key, 0, word(13))],
         &[0; 20],
@@ -202,7 +200,7 @@ mod tests {
         let payload = vec![7u8; 144];
         let input = serde_json::json!({
             "chain": 1337, "hub": format!("0x{}", "11".repeat(20)), "machine": 1,
-            "secret": format!("0x{}", "a1".repeat(32)), "payload": format!("0x{}", hex(&payload)), "expiry": 9,
+            "secret": format!("0x{}", "a1".repeat(32)), "payload": format!("0x{}", hex(&payload)),
         });
         let answer: serde_json::Value = serde_json::from_slice(&call(b"coins.entry", input.to_string().as_bytes()).unwrap()).unwrap();
         let unhex = |text: &str| -> Vec<u8> {
@@ -219,7 +217,7 @@ mod tests {
         };
         assert!(proof.verify(coinsapp::spend_program()), "the credential verifies");
         let read = aseity::posted::Outputs::read(&outputs).expect("the outputs read");
-        assert_eq!((read.machine, read.expiry, read.tags.len(), read.key.is_some()), (1, 9, 1, true));
+        assert_eq!((read.machine, read.tags.len(), read.key.is_some()), (1, 1, true));
     }
 
     #[test]

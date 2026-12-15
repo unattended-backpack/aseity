@@ -1,5 +1,5 @@
 //! Brainfuck on posted batches (plan v4, step 6d), proven. Brainfuck is repeatable: it keeps no spent tags, so an
-//! entry runs every time it is consumed until it expires. Whether an entry applies is read off the entry alone (its
+//! entry runs every time it is consumed. Whether an entry applies is read off the entry alone (its
 //! kind, its payload and the standard's judgement), so the prover has no say in it.
 
 use aseity::posted::{Entry as Posted, Outputs, Verdict, entries_step};
@@ -9,20 +9,16 @@ use machine::{KIND_MESSAGE, Machine, Message};
 use verifier::E;
 
 const DOMAIN: [u8; 32] = [7; 32];
-/// The batches' time: epoch 2 of 2^10 seconds. A rejected batch a second earlier primes a fresh machine.
-const T0: u64 = 2_500;
-const EPOCH: u64 = T0 >> 10;
 const ECHO: &[u8] = b",.";
 
-/// An entry of `payload` of `kind`, whose credential's outputs carry `expiry` and one tag. The hub checks the message
-/// hash at append; Brainfuck reads the expiry alone.
-fn entry_of(kind: u64, payload: Vec<u8>, expiry: u64, tag: u8) -> Posted {
+/// An entry of `payload` of `kind`, whose credential's outputs carry one tag. The hub checks the message hash at
+/// append; Brainfuck reads nothing of the outputs but their shape.
+fn entry_of(kind: u64, payload: Vec<u8>, tag: u8) -> Posted {
     let outputs = Outputs {
         msg_hash: [0x4d; 32],
         chain: 1337,
         hub: [0x11; 20],
         machine: 0,
-        expiry,
         tags: vec![[tag; 32]],
         key: None,
     };
@@ -30,26 +26,18 @@ fn entry_of(kind: u64, payload: Vec<u8>, expiry: u64, tag: u8) -> Posted {
 }
 
 fn entry(program: &[u8], input: &[u8], tag: u8) -> Posted {
-    entry_of(KIND_MESSAGE, machine::payload(program, input), EPOCH, tag)
+    entry_of(KIND_MESSAGE, machine::payload(program, input), tag)
 }
 
-/// Post a batch of `entries`, accepted or not, primed by a rejected batch if the machine has ended none.
+/// Post a batch of `entries`, accepted or not.
 fn batch(machine: &mut Machine, k: u8, entries: &[Posted], verdict: Verdict) {
-    if machine.standard.as_ref().unwrap().end == 0 && !primed(machine) {
-        machine.post_marker([0xee; 32], [0xee; 32], T0 - 1_024, Verdict::Rejected);
-    }
     let e_m = entries.iter().fold([0; 32], |e, x| entries_step(&e, &x.hash()));
-    machine.post_marker([k; 32], e_m, T0, verdict);
+    machine.post_marker([k; 32], e_m, verdict);
     if verdict == Verdict::Accepted {
         for entry in entries {
             machine.post_entry(entry.clone());
         }
     }
-}
-
-/// Whether anything waits: the priming marker is posted before the machine's first batch.
-fn primed(machine: &Machine) -> bool {
-    machine.next_load().is_some()
 }
 
 /// Prove the machine's run in leaves of at most `n` micro-steps: the cycles of each.
@@ -98,7 +86,7 @@ fn a_payload_parses_exactly() {
 }
 
 /// Messages run from accepted batches, a replay runs again, and every entry that fails one rule does nothing: of
-/// another kind, a payload that does not parse, expired, past the lifetime. A rejected batch runs nothing. Proven in
+/// another kind, or a payload that does not parse. A rejected batch runs nothing. Proven in
 /// leaves of three micro-steps, so that leaves end inside open batches and state the unsettled inbox.
 #[test]
 fn messages_run_from_batches_and_again_when_replayed() {
@@ -109,16 +97,14 @@ fn messages_run_from_batches_and_again_when_replayed() {
     let mut padded = machine::payload(ECHO, b"x");
     padded[18..32].fill(b'+');
     let refused = [
-        entry_of(2, machine::payload(ECHO, b"z"), EPOCH, 2),
-        entry_of(KIND_MESSAGE, unparsed, EPOCH, 3),
-        entry_of(KIND_MESSAGE, machine::payload(ECHO, b"z"), EPOCH - 1, 4),
-        entry_of(KIND_MESSAGE, machine::payload(ECHO, b"z"), (EPOCH - 1) + machine::RULES.life + 1, 5),
+        entry_of(2, machine::payload(ECHO, b"z"), 2),
+        entry_of(KIND_MESSAGE, unparsed, 3),
     ];
     // The same entry twice in one batch, among the refused.
     let first: Vec<Posted> = [vec![echo.clone()], refused.to_vec(), vec![echo.clone()]].concat();
     batch(&mut machine, 1, &first, Verdict::Accepted);
     // The replay in a later batch, and the padded payload, whose padding is not run.
-    batch(&mut machine, 2, &[echo.clone(), entry_of(KIND_MESSAGE, padded, EPOCH, 6)], Verdict::Accepted);
+    batch(&mut machine, 2, &[echo.clone(), entry_of(KIND_MESSAGE, padded, 6)], Verdict::Accepted);
     batch(&mut machine, 3, &[entry(b"+.", b"", 7)], Verdict::Rejected);
     machine.post(Message::new(b"+.", b"").unwrap());
     let cycles = prove(&mut machine, 3);
@@ -134,14 +120,14 @@ fn messages_run_from_batches_and_again_when_replayed() {
 #[test]
 fn what_an_idle_step_takes_is_bound() {
     let mut machine = Machine::on_standard();
-    batch(&mut machine, 1, &[entry(ECHO, b"x", 1), entry_of(2, machine::payload(b"", b""), EPOCH, 2)], Verdict::Accepted);
+    batch(&mut machine, 1, &[entry(ECHO, b"x", 1), entry_of(2, machine::payload(b"", b""), 2)], Verdict::Accepted);
     let leaf = machine::witness::leaf_within(&mut machine, 64, u64::MAX);
     let span = leaf_span(&leaf);
     let refusal = |streams: &machine::witness::Streams| brainfuck().leaf_refusal::<StableProver>(&DOMAIN, span, streams.clone());
     assert_eq!(refusal(&leaf.streams), None, "the honest leaf proves");
     let at = leaf.streams.iter().position(|(name, _)| name == "bf_what").unwrap();
     let whats = leaf.streams[at].1.len();
-    assert_eq!(whats, 4, "two markers and two entries");
+    assert_eq!(whats, 3, "a marker and two entries");
     let mut tried = 0;
     for k in 0..whats {
         for other in [0u64, 1, 2, 3] {
@@ -154,7 +140,7 @@ fn what_an_idle_step_takes_is_bound() {
             tried += 1;
         }
     }
-    assert_eq!(tried, 12);
+    assert_eq!(tried, 9);
 }
 
 /// The witness with every stream given many more entries than the leaf reads, each a copy of the stream's last: a
@@ -232,7 +218,7 @@ fn a_marker_and_an_entry_weigh_no_more_than_their_weight() {
         let e = entry(program, input, 1);
         assert!(e.payload.len() <= aseity::posted::MAX_STREAM, "{name}: within the hub's cap");
         batch(&mut machine, 1, &[e], Verdict::Accepted);
-        for step in ["priming marker", "marker", "entry"] {
+        for step in ["marker", "entry"] {
             let chunks = machine.next_load().unwrap() as u64;
             let weight = machine::witness::LOAD_WEIGHT + machine::witness::CHUNK_WEIGHT * chunks;
             let leaf = machine::witness::leaf_within(&mut machine, 1, u64::MAX);
@@ -253,9 +239,9 @@ fn a_messages_credential_proves_and_its_message_node_proves() {
     let place = aseity::posted::Place { chain: 1337, hub: [0x11; 20], machine: 0 };
     let (secret, x) = ([0x5e; 32], [0x0c; 32]);
     let payload = machine::payload(ECHO, b"x");
-    let outputs = machine::credential(&place, &secret, &x, EPOCH, &payload);
+    let outputs = machine::credential(&place, &secret, &x, &payload);
     let digest = keccak256::hash(&outputs.bytes());
-    let streams = hubsettle::bf_credential_streams(&place, &secret, &x, EPOCH, &outputs.msg_hash);
+    let streams = hubsettle::bf_credential_streams(&place, &secret, &x, &outputs.msg_hash);
     let proof = hubsettle::prove_credential(hubsettle::bf_credential(), &digest, streams.clone(), &mut rand::rng())
         .expect("the credential proves");
     assert!(proof.verify(hubsettle::bf_credential()));
@@ -264,6 +250,6 @@ fn a_messages_credential_proves_and_its_message_node_proves() {
             .expect("the message node proves");
     println!("a Brainfuck message node: {} cycles, {} bytes", stats.cycles, node.proof.len());
     let elsewhere = aseity::posted::Place { machine: 1, ..place };
-    let lie = keccak256::hash(&machine::credential(&elsewhere, &secret, &x, EPOCH, &payload).bytes());
+    let lie = keccak256::hash(&machine::credential(&elsewhere, &secret, &x, &payload).bytes());
     assert!(hubsettle::prove_credential(hubsettle::bf_credential(), &lie, streams, &mut rand::rng()).is_err());
 }

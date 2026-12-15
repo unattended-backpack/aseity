@@ -2,7 +2,7 @@
 //! credentials of a spend and of a reveal under its credential wrapper, and a reserve fact program.
 //!
 //! A spend is proven once, in zero knowledge, by whoever holds its secrets ([`prove_spend`]): the credential's proof,
-//! publishing the standard's outputs (the message's hash, the place, the anchor's expiry and the two tags). It travels
+//! publishing the standard's outputs (the message's hash, the place and the two tags). It travels
 //! as an entry of a posted batch ([`SpendProof::entry`]); the hub's message node verifies the proof. A reveal, which
 //! brings in the wei of a private commitment through the vault, is proven and travels the same way
 //! ([`prove_reveal`]).
@@ -256,7 +256,6 @@ impl SpendProof {
 pub fn spend_streams(tx: &Transaction) -> Streams {
     let mut h = Hints::default();
     h.push("sh_place", place_cells(&tx.place));
-    h.push("sh_expiry", word_cells(&aseity::posted::number(tx.expiry)).to_vec());
     transaction_hints(tx, &mut h);
     h.0
 }
@@ -333,7 +332,6 @@ impl RevealProof {
 pub fn reveal_streams(tx: &Transaction, blind: &Word, index: u64) -> Streams {
     let mut h = Hints::default();
     h.push("sh_place", place_cells(&tx.place));
-    h.push("sh_expiry", word_cells(&aseity::posted::number(tx.expiry)).to_vec());
     let [d0, d1] = word_cells(&aseity::number(tx.deposit));
     let [b0, b1] = word_cells(blind);
     let [i0, i1] = word_cells(&aseity::index_word(index));
@@ -376,7 +374,7 @@ pub enum Message {
     /// A message posted through the machine's vault from `origin`, bringing `value` wei.
     Queued { first: Vec<u8>, second: Vec<u8>, origin: Word, value: Word },
     /// A batch's marker for this machine.
-    Marker { batch: Word, e_m: Word, time: u64, verdict: Verdict },
+    Marker { batch: Word, e_m: Word, verdict: Verdict },
     /// An entry of the open batch.
     Entry(aseity::posted::Entry),
 }
@@ -385,8 +383,8 @@ impl Message {
     /// Consume it as the leaf does: every message has an outcome.
     pub fn consume(&self, ledger: &mut Ledger, domain: &Word) {
         match self {
-            Message::Marker { batch, e_m, time, verdict } => {
-                ledger.take_marker(batch, e_m, *time, *verdict, &mut aseity::Hints::default());
+            Message::Marker { batch, e_m, verdict } => {
+                ledger.take_marker(batch, e_m, *verdict, &mut aseity::Hints::default());
             }
             Message::Entry(entry) => {
                 ledger.take_entry(entry, &mut aseity::Hints::default());
@@ -447,12 +445,13 @@ pub fn leaf_streams_on(ledger: &Ledger, message: &Message, domain: &Word) -> Str
                 let rho = shielded::deposit_rho(domain, &ledger.standard.inbox);
                 let cm = shielded::note_commitment(&first[..].try_into().unwrap(), value, &rho);
                 make_hints(ledger, &[cm, shielded::ZERO], &mut h);
+                h.push("sh_hist_append", path_cells(&ledger.history.path(ledger.records.len() as u32)));
             } else {
                 after.standard.wei(&coins::flat(first), &coins::flat(second), second, &taken, taken.paid, &mut told);
             }
         }
-        Message::Marker { batch, e_m, time, verdict } => {
-            after.take_marker(batch, e_m, *time, *verdict, &mut told);
+        Message::Marker { batch, e_m, verdict } => {
+            after.take_marker(batch, e_m, *verdict, &mut told);
         }
         Message::Entry(entry) => {
             let consumed = after.take_entry(entry, &mut told);
@@ -467,11 +466,10 @@ pub fn leaf_streams_on(ledger: &Ledger, message: &Message, domain: &Word) -> Str
                 match why {
                     Unapplied::History => {
                         let published = published();
-                        let expiry = aseity::posted::Outputs::read(&entry.outputs).unwrap().expiry;
                         let other = ledger.history.leaf(published.slot);
                         h.push("sh_hist_other", word_cells(&other).to_vec());
                         h.push("sh_hist_path", path_cells(&ledger.history.path(published.slot)));
-                        let expected = shielded::history_leaf(&published.anchor, expiry);
+                        let expected = shielded::history_leaf(&published.anchor);
                         differ(word_cells(&other), word_cells(&expected), &mut h);
                     }
                     Unapplied::Exit => {

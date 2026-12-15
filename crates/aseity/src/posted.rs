@@ -67,7 +67,7 @@ impl Place {
 }
 
 /// The fields at the head of every credential's outputs.
-pub const OUTPUT_HEAD: usize = 192;
+pub const OUTPUT_HEAD: usize = 160;
 
 /// A credential's outputs (`docs/posted-standard.md`, "Credential outputs").
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -76,7 +76,6 @@ pub struct Outputs {
     pub chain: u64,
     pub hub: [u8; 20],
     pub machine: u64,
-    pub expiry: u64,
     pub tags: Vec<Word>,
     pub key: Option<Word>,
 }
@@ -89,7 +88,6 @@ impl Outputs {
             number(self.chain),
             address(&self.hub),
             number(self.machine),
-            number(self.expiry),
             number(self.tags.len() as u64),
         ] {
             out.extend(word);
@@ -114,11 +112,11 @@ impl Outputs {
         if word(2)?[..12].iter().any(|&b| b != 0) {
             return None;
         }
-        let n = usize::try_from(small(5)?).ok()?;
+        let n = usize::try_from(small(4)?).ok()?;
         let rest = bytes.len().checked_sub(OUTPUT_HEAD)?;
         let key = match rest.checked_sub(32 * n)? {
             0 => None,
-            32 => Some(word(6 + n)?),
+            32 => Some(word(5 + n)?),
             _ => return None,
         };
         Some(Self {
@@ -126,8 +124,7 @@ impl Outputs {
             chain: small(1)?,
             hub,
             machine: small(3)?,
-            expiry: small(4)?,
-            tags: (0..n).map(|k| word(6 + k)).collect::<Option<_>>()?,
+            tags: (0..n).map(|k| word(5 + k)).collect::<Option<_>>()?,
             key,
         })
     }
@@ -183,10 +180,9 @@ pub fn entries_step(e: &Word, entry: &Word) -> Word {
     hash(&[e, entry])
 }
 
-/// A machine's marker: `H(batchId | e_m | timestamp | "hub/bat")`, 112 bytes, `timestamp` the posting block's, by
-/// which the machine counts its epochs.
-pub fn marker(batch: &Word, e: &Word, time: u64) -> Word {
-    hash(&[batch, e, &number(time), &tag(b"hub/bat")])
+/// A machine's marker: `H(batchId | e_m | "hub/bat")`, 80 bytes.
+pub fn marker(batch: &Word, e: &Word) -> Word {
+    hash(&[batch, e, &tag(b"hub/bat")])
 }
 
 /// A verdict: accepted or rejected.

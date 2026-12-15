@@ -80,8 +80,8 @@ fn encode(entry: &Entry) -> String {
     let head = [hex(&ends.before), hex(&ends.after), hex(&ends.inbox)].join(" ");
     let leaf = hex(&entry.leaf.proof.proof);
     match &entry.leaf.message {
-        Message::Marker { batch, e_m, time, verdict } => {
-            format!("marker {head} {leaf} {} {} {time} {}", hex(batch), hex(e_m), *verdict as u64)
+        Message::Marker { batch, e_m, verdict } => {
+            format!("marker {head} {leaf} {} {} {}", hex(batch), hex(e_m), *verdict as u64)
         }
         Message::Entry(e) => {
             let credential = entry.credential.as_ref().expect("a spend travels with its credential");
@@ -100,8 +100,8 @@ fn decode(line: &str) -> Entry {
     let mut credential = None;
     let message = match f[0] {
         "marker" => {
-            let verdict = if f[8] == "1" { Verdict::Accepted } else { Verdict::Rejected };
-            Message::Marker { batch: word(f[5]), e_m: word(f[6]), time: f[7].parse().unwrap(), verdict }
+            let verdict = if f[7] == "1" { Verdict::Accepted } else { Verdict::Rejected };
+            Message::Marker { batch: word(f[5]), e_m: word(f[6]), verdict }
         }
         "entry" => {
             let entry = aseity::posted::Entry {
@@ -162,45 +162,15 @@ fn post(ledger: &Ledger, message: Message, credential: Option<hub::CredentialPro
     after
 }
 
-/// The seconds since the epoch: a batch's time.
-fn now() -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs()
-}
-
 /// A batch of `entries` posted and consumed, each entry with its credential: the ledger after.
 fn post_batch(ledger: &Ledger, entries: &[(aseity::posted::Entry, Option<hub::CredentialProof>)]) -> Ledger {
     let e_m = entries.iter().fold([0; 32], |e, (x, _)| aseity::posted::entries_step(&e, &x.hash()));
-    let marker = Message::Marker { batch: random_word(), e_m, time: now(), verdict: Verdict::Accepted };
+    let marker = Message::Marker { batch: random_word(), e_m, verdict: Verdict::Accepted };
     let mut ledger = post(ledger, marker, None);
     for (entry, credential) in entries {
         ledger = post(&ledger, Message::Entry(entry.clone()), credential.clone());
     }
     ledger
-}
-
-/// The ledger with a batch end to anchor to, recent enough to spend from. If there is none, a batch is posted of one
-/// real spend of two dummies under an anchor the machine never recorded: the batch refuses it, as a fresh or idle
-/// machine's first batch refuses every spend, and its close records the anchor the next spends name.
-fn anchored(ledger: Ledger) -> Ledger {
-    let fresh = ledger.anchor().is_some_and(|(_, _, expiry)| expiry > (now() >> shielded::RULES.epoch_log) + 1);
-    if fresh {
-        return ledger;
-    }
-    println!("no recent batch end to anchor to: a batch of one refused spend records one");
-    let key = random_word();
-    let tx = Transaction::new(
-        PLACE,
-        ([0; 32], 0, 0),
-        [Spend::dummy(key, random_word()), Spend::dummy(key, random_word())],
-        [output_for(&key, 0, random_word()), output_for(&key, 0, random_word())],
-        &[0; 20],
-        0,
-        sealed(),
-    );
-    let proof = prove_spend(&tx, &mut rand::rng()).expect("a spend of two dummies proves");
-    let after = post_batch(&ledger, &[(proof.entry(), Some(proof.proof))]);
-    assert_eq!(after.count, ledger.count, "the batch refuses it");
-    after
 }
 
 // ---------------------------------------------------------------- wallets
@@ -343,7 +313,7 @@ fn cover(wallet: &Wallet, ledger: &Ledger, amount: u128) -> ([Spend; 2], u128) {
 }
 
 fn withdraw(name: &str, amount: u128, to: &str) {
-    let ledger = anchored(replay());
+    let ledger = replay();
     let mut wallet = Wallet::load(name);
     let to: [u8; 20] = unhex(to.trim_start_matches("0x")).try_into().expect("an account is 20 bytes");
     let (spends, have) = cover(&wallet, &ledger, amount);
@@ -362,7 +332,7 @@ fn withdraw(name: &str, amount: u128, to: &str) {
 }
 
 fn send(from: &str, to: &str, amount: u128) {
-    let ledger = anchored(replay());
+    let ledger = replay();
     let mut sender = Wallet::load(from);
     let mut recipient = Wallet::load(to);
     // Two notes at most: the largest that cover the amount.
@@ -419,7 +389,7 @@ fn show_chain() {
                 ),
                 None => println!("{i:>3}  an entry refused, its refusal proven  verified in {elapsed:.0} ms"),
             },
-            (Message::Marker { time, .. }, Ok(())) => println!("{i:>3}  a batch's marker at {time}  verified in {elapsed:.0} ms"),
+            (Message::Marker { .. }, Ok(())) => println!("{i:>3}  a batch's marker  verified in {elapsed:.0} ms"),
             (Message::Queued { value, first, .. }, Ok(())) if *value == [0; 32] => {
                 println!("{i:>3}  pass  a message of {} bytes  verified in {elapsed:.0} ms", first.len())
             }
@@ -446,7 +416,7 @@ fn show_chain() {
 }
 
 fn respend(name: &str) {
-    let ledger = anchored(replay());
+    let ledger = replay();
     let wallet = Wallet::load(name);
     let spent: Vec<(Note, u32)> = wallet
         .notes

@@ -83,10 +83,10 @@ contract MachineVault {
   bytes8 public constant CANCEL = "pcs/cncl";
 
   /// The posted part's word of a machine's first configuration: the spent-tag
-  /// tree holding only its head, no batch open, no batch ended
+  /// tree holding only its head, no batch open
   /// (`aseity::Ledger::posted_word` of the empty ledger).
   bytes32 public constant POSTED_EMPTY =
-    0x573a77694969d6be845f6a267ecc4ec11888e6d6f63d21ec4c82740c83ba53f6;
+    0x00a587685dbad4c2600b732e3721609dcbf23bd8bbec460ca22a3e25b24e48d4;
 
   /// The hub the machine settles on.
   Hub public immutable hub;

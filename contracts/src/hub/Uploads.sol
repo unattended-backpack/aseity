@@ -110,7 +110,7 @@ contract Uploads {
   uint256 public constant MAX_ENTRIES = 256;
 
   /// The bytes of a credential's outputs before its tags.
-  uint256 public constant OUTPUT_HEAD = 192;
+  uint256 public constant OUTPUT_HEAD = 160;
 
   /// The hub that deployed these uploads, whose machines entries are for.
   address public immutable hub;

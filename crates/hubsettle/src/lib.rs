@@ -35,12 +35,11 @@ pub fn bf_credential() -> &'static App {
     APP.get_or_init(|| App::credential(BF_CREDENTIAL).expect("the Brainfuck credential compiles"))
 }
 
-/// What Brainfuck's credential is told: the place, the secret, the nonce, the expiry and the payload's hash.
+/// What Brainfuck's credential is told: the place, the secret, the nonce and the payload's hash.
 pub fn bf_credential_streams(
     place: &aseity::posted::Place,
     secret: &Word,
     x: &Word,
-    expiry: u64,
     msg_hash: &Word,
 ) -> Vec<(String, Vec<Vec<verifier::E>>)> {
     let words = |words: &[Word]| -> Vec<verifier::E> { words.iter().flat_map(aseity::cells).collect() };
@@ -49,7 +48,6 @@ pub fn bf_credential_streams(
         ("bc_place".to_string(), vec![words(&at)]),
         ("bc_secret".to_string(), vec![words(&[*secret])]),
         ("bc_nonce".to_string(), vec![words(&[*x])]),
-        ("bc_expiry".to_string(), vec![words(&[aseity::posted::number(expiry)])]),
         ("bc_msg".to_string(), vec![words(&[*msg_hash])]),
     ]
 }

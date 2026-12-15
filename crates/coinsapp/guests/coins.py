@@ -30,12 +30,9 @@ CS_MESSAGES = 1025
 # The length of a deposit's first stream, of a transfer's payload, and of keyed outputs with one tag.
 CS_MINT_BYTES = 64
 CS_PAYLOAD_BYTES = 144
-CS_KEYED_BYTES = 256
+CS_KEYED_BYTES = 224
 # The kind of entry a transfer travels as, as the entry's kind word's second cell holds it (the number 1).
 CS_KIND_SPEND = 1329227995784915872903807060280344576
-# The machine's epoch, 2^10 seconds, and an entry's lifetime past the latest batch end, in epochs.
-CS_EPOCH_LOG = 10
-CS_LIFE = 8
 # The last cell of a transfer's digest, of a deposit's id and of the id of a coin a transfer makes: "coins/tx",
 # "coins/mi" and "coins/ou".
 CS_TAG_SPEND = 8679614554669936483
@@ -288,7 +285,7 @@ def cs_transfer(r0, r1, body, pk0, pk1, dom_0, dom_1):
 # outputs carry one tag and a key; a withdrawal's exit is asked for when every check passes, and a full outbox
 # refuses it.
 def cs_entry(r0, r1, cur, mid, nxt, dom_0, dom_1):
-    rec = as_entry_read(cur, CS_LIFE, 0, 0)
+    rec = as_entry_read(cur, 0)
     ok = hint_witness("cs_outcome")
     assert ok * ok == ok
     as_entry_take(cur, mid, rec, ok)
@@ -298,7 +295,7 @@ def cs_entry(r0, r1, cur, mid, nxt, dom_0, dom_1):
     if shape * keyed == 1:
         body = rec[GEN ** 7]
         outs = rec[GEN ** 9]
-        w0, w1, good, draw = cs_transfer(r0, r1, body, outs[GEN ** 14], outs[GEN ** 15], dom_0, dom_1)
+        w0, w1, good, draw = cs_transfer(r0, r1, body, outs[GEN ** 12], outs[GEN ** 13], dom_0, dom_1)
         made = as_exit(mid, nxt, draw * good, body[GEN ** 5], body[GEN ** 6], body[GEN ** 7], body[GEN ** 8])
         assert ok == good * (1 + draw + draw * made)
         if ok == 1:
@@ -375,7 +372,7 @@ def cs_message(cfg, nxt, dom_0, dom_1):
     what = hint_witness("cs_what")
     assert what * (what + 1) * (what + 2) == 0
     if what == 1:
-        v = as_marker(led, mid, CS_EPOCH_LOG)
+        v = as_marker(led, mid)
         as_keep(mid, after)
         out[0] = r0
         out[1] = r1

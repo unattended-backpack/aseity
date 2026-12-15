@@ -374,23 +374,22 @@ fn main() {
         return;
     }
     // A posted entry and its credential's proof, as a page hands them to an operator (its `entry` frame):
-    // `hubsettle entry brainfuck <chain> <hub> <machine> <expiry> <program file> <input file>` or
-    // `hubsettle entry coins <chain> <hub> <machine> <expiry> <secret hex> <payload hex>`. A Brainfuck entry's
+    // `hubsettle entry brainfuck <chain> <hub> <machine> <program file> <input file>` or
+    // `hubsettle entry coins <chain> <hub> <machine> <secret hex> <payload hex>`. A Brainfuck entry's
     // secret and nonce are fresh; a coins entry's nonce is.
     if args.get(1).map(String::as_str) == Some("entry") {
-        let usage = "hubsettle entry brainfuck|coins <chain> <hub> <machine> <expiry> ...";
+        let usage = "hubsettle entry brainfuck|coins <chain> <hub> <machine> ...";
         let arg = |k: usize| args.get(k).expect(usage).as_str();
         let hub: [u8; 20] = replica::unhex(arg(4)).expect("the hub in hex").try_into().expect("an address");
         let place = aseity::posted::Place { chain: arg(3).parse().expect("chain"), hub, machine: arg(5).parse().expect("machine") };
-        let expiry: u64 = arg(6).parse().expect("expiry");
         let x: Word = rand::random();
         let mut rng = rand::rng();
         let (entry, proof) = match arg(2) {
             "brainfuck" => {
                 let read = |k: usize| std::fs::read(arg(k)).expect("a file");
-                let payload = machine::payload(&read(7), &read(8));
+                let payload = machine::payload(&read(6), &read(7));
                 let secret: Word = rand::random();
-                let outputs = machine::credential(&place, &secret, &x, expiry, &payload);
+                let outputs = machine::credential(&place, &secret, &x, &payload);
                 let entry = aseity::posted::Entry {
                     machine: place.machine,
                     kind: machine::KIND_MESSAGE,
@@ -398,15 +397,15 @@ fn main() {
                     outputs: outputs.bytes(),
                     payload,
                 };
-                let streams = hubsettle::bf_credential_streams(&place, &secret, &x, expiry, &outputs.msg_hash);
+                let streams = hubsettle::bf_credential_streams(&place, &secret, &x, &outputs.msg_hash);
                 let proof = hubsettle::prove_credential(hubsettle::bf_credential(), &keccak256::hash(&entry.outputs), streams, &mut rng)
                     .expect("the credential proves");
                 (entry, proof)
             }
             "coins" => {
-                let secret: Word = replica::unhex(arg(7)).expect("the secret in hex").try_into().expect("a word");
-                let payload = replica::unhex(arg(8)).expect("the payload in hex");
-                coinsapp::entry_of(&place, &secret, &payload, expiry, &mut rng).expect("the credential proves")
+                let secret: Word = replica::unhex(arg(6)).expect("the secret in hex").try_into().expect("a word");
+                let payload = replica::unhex(arg(7)).expect("the payload in hex");
+                coinsapp::entry_of(&place, &secret, &payload, &mut rng).expect("the credential proves")
             }
             other => panic!("no entries for the kind {other}: {usage}"),
         };

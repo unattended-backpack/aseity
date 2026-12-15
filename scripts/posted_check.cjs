@@ -3,7 +3,7 @@
 // parts; two operators of it joined over the gossip network, and a third told of no one, which knows the machine
 // from the chain alone.
 //
-// Alice deposits and a settlement lands it; a primer's batch gives the machine a batch end to anchor to. Her wallet
+// Alice deposits and a settlement lands it; her deposit's root is an anchor at once. Her wallet
 // is copied to a second computer, so two wallets hold the same note. She pays Bob from one, handed to A; her twin
 // pays Carol from the other, handed to B: a double spend. A posts a batch of Alice's spend, B a batch of the twin's,
 // so the double spend straddles two batches, in L1's order. C, which never saw either spend's proof, rebuilds every
@@ -153,12 +153,6 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   const seen = async () => { const now = await held(m); for (const b of [A, B, C]) if ((await settledAt(b)) !== now) return false; return true; };
   check(await until(seen, 60), "the hub holds the deposit, and every operator has read the settlement");
 
-  // A primer's batch gives the machine its first batch end, which spends anchor to.
-  check(wallet("alice", A, "prime", "alice").ok, "a primer is handed to A");
-  const primer = await post("the primer's batch", A);
-  await sendAll("the primer's batch, posted", primer.transactions);
-  check(await until(async () => (await tip(A)).anchor && (await tip(B)).anchor && (await tip(C)).anchor, 120), "its batch refuses it, and every run records the batch end it closes");
-
   // The same wallet on a second computer: two wallets that hold one note.
   fs.cpSync(dirs.alice, dirs.twin, { recursive: true });
   const paid = wallet("alice", A, "send", "alice", bobAddress, "30");
@@ -174,11 +168,11 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   const batchB = await post("B's batch", B);
   const postedB = await sendAll("B's batch, posted", batchB.transactions);
   console.log(`    gas to post one spend, one a batch: ${postedA.gas} and ${postedB.gas}`);
-  const checked = async (base) => { const s = await state(base); return s.batches.length === 3 && s.batches.every((b) => b.verdict === "valid"); };
+  const checked = async (base) => { const s = await state(base); return s.batches.length === 2 && s.batches.every((b) => b.verdict === "valid"); };
   for (const [name, base] of [["A", A], ["B", B], ["C", C]]) {
-    check(await until(async () => checked(base), 180), `${name} reads all three batches and finds every aggregate valid, rebuilt from the chain`);
+    check(await until(async () => checked(base), 180), `${name} reads both batches and finds every aggregate valid, rebuilt from the chain`);
   }
-  check(await until(async () => (await state(C)).hub.machines[m].posted === 4, 60), "C, told of no one, has the deposit and the three batches' markers in the machine's queue");
+  check(await until(async () => (await state(C)).hub.machines[m].posted === 3, 60), "C, told of no one, has the deposit and the two batches' markers in the machine's queue");
   check(await until(async () => (await tip(C)).transactions === 1, 60), "C's run applies the first spend and refuses the second, whose tag is spent");
   console.log(`    both payments in every run ${((Date.now() - began) / 1000).toFixed(1)} s after A was asked to post`);
 
@@ -232,7 +226,7 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   const junkBatch = postedJunk.logs.find((l) => l.topics[0] === messagesTopic).topics[1];
   console.log(`    a junk batch posted for ${junkGas} gas: ${junkBatch.slice(0, 12)}..`);
   for (const [name, base] of [["A", A], ["B", B], ["C", C]]) {
-    check(await until(async () => (await state(base)).hub.machines[m].posted === 5, 60), `${name} has the junk batch's marker in the queue`);
+    check(await until(async () => (await state(base)).hub.machines[m].posted === 4, 60), `${name} has the junk batch's marker in the queue`);
   }
   for (const [name, base] of [["A", A], ["B", B], ["C", C]]) {
     check(await until(async () => (await state(base)).batches.some((b) => b.id.replace(/^0x/, "") === junkBatch.replace(/^0x/, "") && b.verdict === null), 60), `${name} has not found the junk aggregate valid`);

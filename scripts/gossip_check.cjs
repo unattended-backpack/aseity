@@ -197,16 +197,14 @@ class Operator {
     await until("C to take up its settlement", async () => (await C.state()).landing, 30);
 
     // Off the chain: a Brainfuck program, whole, handed to A, which makes it an entry and posts it in a batch: every
-    // operator reads it off the chain. A deposit off the chain is refused: it holds no wei. The first batch a machine
-    // sees refuses every entry, so A's first batch primes the machine and the program goes in the next.
-    const primer = await A.hand(bf, text(",[.,]"), text("primer"));
-    check(primer.type === "entry", `A makes a Brainfuck program handed over whole an entry: ${primer.message ?? primer.word}`);
-    await postEntries(A, "a priming batch");
-    // A expires an entry it makes at the latest batch end it has read plus the machine's life: it reads the
-    // priming batch first, or its expiry is already past.
-    await until("A to read the priming batch", async () => (await A.state()).hub.timeline.some((e) => e.machine === bf && e.source === "marker"), 60);
+    // operator reads it off the chain. A deposit off the chain is refused: it holds no wei. Nothing expires, so a fresh
+    // machine's first batch runs its program too: A posts two batches, one program each.
+    const first = await A.hand(bf, text(",[.,]"), text("first"));
+    check(first.type === "entry", `A makes a Brainfuck program handed over whole an entry: ${first.message ?? first.word}`);
+    await postEntries(A, "the first program");
+    await until("A to read the first batch", async () => (await A.state()).hub.timeline.some((e) => e.machine === bf && e.source === "marker"), 60);
     const handed = await A.hand(bf, text(",[.,]"), text("alice"));
-    check(handed.type === "entry" && handed.timely, "A takes a second program, inside the machine's window now");
+    check(handed.type === "entry", "A takes a second program");
     const offChain = await C.hand(cs, W.mintMessage(alice, crypto.getRandomValues(new Uint8Array(16))), new Uint8Array(0));
     check(offChain.type === "error" && /vault/.test(offChain.message), `C refuses a deposit off the chain: ${offChain.message}`);
     await postEntries(A, "the program");
@@ -327,12 +325,12 @@ class Operator {
     const wind = await E.hand(bf, text(",[.,]"), text("wind"));
     check(west.type === "entry" && wind.type === "entry", "E takes two Brainfuck programs, as entries");
     await postEntries(E, "its two programs");
-    // On the other side, a program on the second Brainfuck machine, East, handed to A: East's first batch primes it.
-    await A.hand(east, text(",[.,]"), text("primer"));
-    await postEntries(A, "East's priming batch");
-    await until("A to read East's priming batch", async () => (await A.state()).hub.timeline.some((e) => e.machine === east && e.source === "marker"), 60);
+    // On the other side, two programs on the second Brainfuck machine, East, handed to A, a batch each.
+    await A.hand(east, text(",[.,]"), text("dawn"));
+    await postEntries(A, "East's first program");
+    await until("A to read East's first batch", async () => (await A.state()).hub.timeline.some((e) => e.machine === east && e.source === "marker"), 60);
     const mint = await A.hand(east, text(",[.,]"), text("east"));
-    check(mint.type === "entry" && mint.timely, "A takes a program for East, inside the machine's window");
+    check(mint.type === "entry", "A takes a second program for East");
     await postEntries(A, "East's program");
     for (const op of [A, E]) await until(`${op.name} to read every batch`, async () => (await op.state()).hub.timeline.filter((e) => e.source === "marker" && (e.machine === bf || e.machine === east)).length >= 5, 60);
     check(true, "both sides read every batch off the chain");

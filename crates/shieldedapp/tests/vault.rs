@@ -195,11 +195,11 @@ fn every_cell_the_leaf_is_told_is_bound() {
     let (note, slot) = given(&mut ledger, word(1), 100, 9);
     Message::Queued { first: vec![9; 40], second: vec![], origin: origin(), value: aseity::number(5) }
         .consume(&mut ledger, &domain());
-    primed(&mut ledger, 1, T0);
+    ended(&mut ledger, 1);
     let (dep, _) = deposit(&ledger, word(2), 70, 10);
     let refund = Message::Queued { first: vec![9; 40], second: vec![], origin: origin(), value: aseity::number(7) };
     let spend = pay_out(&ledger, note, slot, word(1), word(1), &[0xa2; 20], 30, 11).entry(&spend_program().id());
-    let messages = batch(2, T0 + 30, Verdict::Accepted, &[spend]);
+    let messages = batch(2, Verdict::Accepted, &[spend]);
     let mut open = ledger.clone();
     messages[0].consume(&mut open, &domain());
     let mut kinds = BTreeMap::new();
@@ -229,10 +229,10 @@ fn what_a_message_is_is_bound() {
     let mut ledger = Ledger::default();
     let key = word(0x51);
     let (note, slot) = given(&mut ledger, key, 100, 9);
-    primed(&mut ledger, 1, T0);
+    ended(&mut ledger, 1);
     let (dep, _) = deposit(&ledger, word(2), 70, 10);
     let spend = pay_out(&ledger, note, slot, key, key, &[0xa2; 20], 30, 11).entry(&spend_program().id());
-    let messages = batch(2, T0 + 30, Verdict::Accepted, &[spend]);
+    let messages = batch(2, Verdict::Accepted, &[spend]);
     let mut open = ledger.clone();
     messages[0].consume(&mut open, &domain());
     let all = [(&ledger, &dep), (&ledger, &messages[0]), (&open, &messages[1])];

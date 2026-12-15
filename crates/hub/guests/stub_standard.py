@@ -4,11 +4,6 @@
 # standard rules on alone.
 from snark_lib import *
 
-# The stand-in machine's epoch, 2^10 seconds, and its messages' lifetime in epochs.
-STUB_EPOCH_LOG = 10
-STUB_LIFE = 4
-
-
 def app_leaf(out, led, dom_0, dom_1):
     hint_witness(out[0:2], "stub_before")
     out[GEN ** 2] = out[1]
@@ -25,13 +20,12 @@ def app_leaf(out, led, dom_0, dom_1):
         what = hint_witness("stub_what")
         assert what * (what + 1) * (what + 2) == 0
         if what == 1:
-            # A marker: the stand-in's epoch is 2^10 seconds.
-            v = as_marker(cur, mid, STUB_EPOCH_LOG)
+            # A marker.
+            v = as_marker(cur, mid)
             as_keep(mid, nxt)
         elif what == 2:
-            # An entry, for a machine without anchors whose lifetime is STUB_LIFE epochs: whether it applies is the
-            # prover's word, which the standard holds to what it takes.
-            rec = as_entry_read(cur, STUB_LIFE, 0, 0)
+            # An entry: whether it applies is the prover's word, which the standard holds to what it takes.
+            rec = as_entry_read(cur, 0)
             applied = hint_witness("stub_apply")
             as_entry_take(cur, mid, rec, applied)
             as_keep(mid, nxt)

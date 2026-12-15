@@ -43,7 +43,7 @@ refuses it at append unless:
 
 - the machine exists, and `pid` is the program the machine fixed for `kind` at its creation (one program per kind,
   forever: a bad program means a new machine);
-- the outputs are at least 192 bytes, and their chain, hub and machine words are this chain's, this hub's and the
+- the outputs are at least 160 bytes, and their chain, hub and machine words are this chain's, this hub's and the
   entry's machine;
 - the outputs' message hash is `H(payload)`.
 
@@ -57,10 +57,9 @@ What every credential program outputs, in this order:
 | 32 | `chain`, the chain id |
 | 64 | `hub`, the hub's address |
 | 96 | `machine`, the machine's index |
-| 128 | `expiry`, an epoch |
-| 160 | `n`, the number of tags |
-| 192 | `n` tags, a word each |
-| 192 + 32n | on a transparent machine only, the disclosed key |
+| 128 | `n`, the number of tags |
+| 160 | `n` tags, a word each |
+| 160 + 32n | on a transparent machine only, the disclosed key |
 
 A machine's program fixes the shape for its kind (how many tags, whether a key is disclosed), so every entry of one
 kind looks alike. The credential proof is a zero-knowledge proof of the program `pid` under the public input
@@ -82,22 +81,14 @@ is not in `w`: the outputs bind it through `msgHash`, and the hub has checked th
 On shielded, `secret` is the spending key and `x` the spent note's `rho`, a private witness; a dummy input uses a
 fresh random `x`. Elsewhere `x` is a random word. Tags within an entry are distinct.
 
-### Expiry
+### No expiry
 
-A machine fixes two constants at creation, in its program: the epoch's length, `2^k` seconds, and the lifetime `E`, in
-epochs. `epoch(t) = t >> k` for a block timestamp `t`; a batch's epoch is that of its marker's timestamp, and it is
-"now" for every entry of the batch. (A power of two keeps the guest's epoch a shift; a general length would need an
-integer multiplier in a binary field.)
-
-- On a machine with anchors, `expiry = epoch(anchor) + E`, the anchor's epoch being its batch end's; the kind refuses
-  any other value, and the standard refuses an expiry before `now`.
-- On a machine without anchors, the entry applies only if `now <= expiry <= epoch(latest batch end) + E`, the latest
-  batch end being the machine's before this batch: the wallet picks any expiry within that window, and a message
-  survives later batches until it expires.
-
-A batch end is the root after the batch's last entry on that machine. Every batch a machine consumes ends, accepted
-or rejected, and its epoch becomes the latest end's: a fresh machine's window is empty until one batch has ended, so
-its first batch, and the first after an idle gap longer than `E`, refuses every entry, and the next does not.
+Nothing an entry carries expires, and nothing in the standard reads a clock. An entry handed to an operator, or
+seen in gossip, stays postable by whoever holds it until it is consumed: on a machine that spends tags, its tags
+being spent (by it, or by another entry that spends the same note or coin first) ends it; on a repeatable machine
+(Brainfuck) nothing does, and anyone may replay it. A wallet cancels an entry it handed over by spending the same
+tag in another, whose batch comes first, as an Ethereum account replaces a transaction by its nonce. A machine that
+wants a deadline puts one in its own payload.
 
 ### Consuming a batch
 
@@ -111,8 +102,7 @@ cuts only at a batch boundary.
 
 An entry of an accepted batch applies only if all of these hold, and is refused otherwise:
 
-- its outputs read: `n` below 2^9, and `192 + 32n` bytes, or 32 more for a key;
-- its expiry is a number below 2^64, not before `now`, and on a machine without anchors not past the window;
+- its outputs read: `n` below 2^9, and `160 + 32n` bytes, or 32 more for a key;
 - no tag is zero (the spent list's head), spent, or a repeat of one before it in the entry, and the list has room;
 - the kind takes it.
 
@@ -176,11 +166,9 @@ machines in ascending order, each a word, as are the counts.
 
 At `postMessages` each machine the batch names gets one queue entry whose commitment is
 
-    marker = H(batchId | e_m | timestamp | "hub/bat")                                (112 bytes)
+    marker = H(batchId | e_m | "hub/bat")                                            (80 bytes)
 
-`timestamp` is the posting block's (`block.timestamp`), and the machine's accumulator moves as for any entry,
-`acc' = H(acc | marker)`. A machine counts its epochs from it (see Expiry), so expiry keeps its meaning if the slot
-time changes.
+and the machine's accumulator moves as for any entry, `acc' = H(acc | marker)`. A marker carries no time.
 
 ### Batch fact
 
@@ -246,15 +234,14 @@ with a proven reason (an index out of range, an entry already closed, or a leaf 
 the differing cell and an inverse). A spend and a reveal draw on one tag list, so a note is spent once by either.
 
 Brainfuck and Coins have no reveal: their commitments wait for their cancels. A Brainfuck program handed to an
-operator whole (the WebSocket `submit` frame) becomes an entry under the operator's own credential, with an expiry
-of the latest batch end plus the machine's life.
+operator whole (the WebSocket `submit` frame) becomes an entry under the operator's own credential.
 
 ## Totality
 
 Every machine on the standard consumes every entry in its queue: it applies it, or proves a reason it does not, and a
 refusal moves only the inbox. `hub::posted::conformance` is the harness. Given a machine's reference implementation
 and one well-formed entry, it derives each class of entry the standard can deliver (outputs for another machine, chain
-or hub, an expired message, an expiry past the window, two equal tags, a zero tag, a payload that does not hash to
+or hub, two equal tags, a zero tag, a payload that does not hash to
 `msgHash`, outputs that do not read, an entry of a rejected batch, a tag already spent) and checks that the well-formed entry applies, that every other is
 refused, that each is consumed, and that a refusal leaves the configuration but its inbox as it was.
 `conformance::Standard` is the standard's own checks alone, against which the harness is itself tested.

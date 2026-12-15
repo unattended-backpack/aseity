@@ -71,7 +71,7 @@ contract PostedMessagesTest is Test {
 
   function outputs (uint256 _machine, bytes memory _payload, uint256 _k) internal view returns (bytes memory) {
     return abi.encodePacked(
-      keccak256(_payload), block.chainid, uint256(uint160(address(hub))), _machine, uint256(1000), uint256(1),
+      keccak256(_payload), block.chainid, uint256(uint160(address(hub))), _machine, uint256(1),
       keccak256(abi.encode("tag", _k))
     );
   }
@@ -151,7 +151,7 @@ contract PostedMessagesTest is Test {
       _e = Posted.entriesStep(_e, Posted.entryHash(_x.machine, _x.kind, _x.pid, _x.outputs, _x.payload));
     }
     (bytes32 _marker, ) = hub.queue(a, _messagesA);
-    assertEq(_marker, Posted.marker(_batch, _e, block.timestamp));
+    assertEq(_marker, Posted.marker(_batch, _e));
   }
 
   function test_append_checks_the_program_and_the_outputs () public {

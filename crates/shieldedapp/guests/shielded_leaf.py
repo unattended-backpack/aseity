@@ -90,12 +90,11 @@ def sh_differ(a0, a1, b0, b1):
     return
 
 
-# The batch that closed with `cfg` as it ends, at the epoch `now`, recorded: into `fin`, the configuration with the
-# history's leaf at its count set to `H(root | now + E | "shld/his")`, and the count one more.
-def sh_record(cfg, fin, now):
-    v = as_add64(now, SH_LIFE)
+# The root of `cfg` recorded as an anchor (after a deposit, or as a batch closes): into `fin`, the configuration with
+# the history's leaf at its count set to `H(root | "shld/his")`, and the count one more.
+def sh_record(cfg, fin):
     leaf = StackBuf(2)
-    keccak_cells([cfg[GEN ** 0], cfg[GEN ** 1], v, SH_TAG_HIST], leaf)
+    keccak_cells([cfg[GEN ** 0], cfg[GEN ** 1], SH_TAG_HIST], leaf)
     hb, hw = sh_small(cfg[GEN ** 5])
     asib = HeapBuf(2 * SH_DEPTH)
     hint_witness(asib[0:2 * SH_DEPTH], "sh_hist_append")
@@ -135,7 +134,7 @@ def sh_apply(cfg, res, rec, mid, nxt):
     assert ok == 1
     abits, aw = sh_small(slot)
     leaf = StackBuf(2)
-    keccak_cells([data[GEN ** 0], data[GEN ** 1], rec[GEN ** 11], SH_TAG_HIST], leaf)
+    keccak_cells([data[GEN ** 0], data[GEN ** 1], SH_TAG_HIST], leaf)
     sh_recorded(cfg, abits, leaf[0], leaf[1])
     sh_make_two(cfg, res, data[GEN ** 8], data[GEN ** 9], data[GEN ** 10], data[GEN ** 11])
     paid = HeapBuf(AS_CELLS)
@@ -160,7 +159,7 @@ def sh_apply(cfg, res, rec, mid, nxt):
 #   1      the entry is of neither kind
 #   g      it is of one, and its payload is not of its kind's length
 #   g^2    it is, and its slot word is not a number below 2^32
-#   g^3    it is, and the history's leaf there is not its anchor's record with its expiry
+#   g^3    it is, and the history's leaf there is not its anchor's record
 #   g^4    the commitment tree has no room
 #   g^5    the outbox cannot pay what it pays out
 #   g^6    it is a reveal of its length, and its entry's word is not a number below 2^32
@@ -188,7 +187,7 @@ def sh_refuse(cfg, rec, mid, nxt):
                 assert ok == 1
                 abits, aw = sh_small(slot)
                 leaf = StackBuf(2)
-                keccak_cells([data[GEN ** 0], data[GEN ** 1], rec[GEN ** 11], SH_TAG_HIST], leaf)
+                keccak_cells([data[GEN ** 0], data[GEN ** 1], SH_TAG_HIST], leaf)
                 other = StackBuf(2)
                 hint_witness(other, "sh_hist_other")
                 sh_recorded(cfg, abits, other[0], other[1])
@@ -220,7 +219,7 @@ def sh_refuse(cfg, rec, mid, nxt):
 # the leaf holds that to the standard and the kind. Into `fin` the configuration after (the batch's end recorded if
 # it is its last entry), into `nxt` the ledger after.
 def sh_entry(cfg, fin, cur, mid, nxt):
-    rec = as_entry_read(cur, SH_LIFE, 1, 0)
+    rec = as_entry_read(cur, 0)
     res = HeapBuf(SH_CFG)
     ok = hint_witness("sh_outcome")
     assert ok * ok == ok
@@ -235,7 +234,7 @@ def sh_entry(cfg, fin, cur, mid, nxt):
         else:
             as_keep(mid, nxt)
     if rec[GEN ** 3] == 1:
-        sh_record(res, fin, cur[GEN ** 20])
+        sh_record(res, fin)
     else:
         for k in unroll(0, SH_CFG):
             fin[GEN ** k] = res[GEN ** k]
@@ -256,6 +255,7 @@ def sh_deposit(cfg, res, inner, v1, dom_0, dom_1, acc0, acc1):
 
 # A message through the vault: taken as the standard takes it, and then as its streams say.
 def sh_message(cfg, res, data, led, mid, nxt, dom_0, dom_1):
+    made = HeapBuf(SH_CFG)
     f0, f1, chunks, word = sh_stream(data)
     second = StackBuf(2)
     hint_witness(second, "sh_second")
@@ -263,7 +263,9 @@ def sh_message(cfg, res, data, led, mid, nxt, dom_0, dom_1):
     cb, cw, next2, room = sh_counts(cfg[GEN ** 2])
     deposit = paid * as_zero(word + const(SH_DEPOSIT_BYTES)) * as_zero(v0) * room
     if deposit == 1:
-        sh_deposit(cfg, res, data, v1, dom_0, dom_1, led[1], led[GEN])
+        # The deposit's note, then the root after it recorded as an anchor.
+        sh_deposit(cfg, made, data, v1, dom_0, dom_1, led[1], led[GEN])
+        sh_record(made, res)
         as_keep(mid, nxt)
     else:
         for k in unroll(0, SH_CFG):
@@ -288,7 +290,7 @@ def app_leaf(out, led, dom_0, dom_1):
     what = hint_witness("sh_what")
     assert what * (what + 1) * (what + 2) == 0
     if what == 1:
-        v = as_marker(led, mid, SH_EPOCH_LOG)
+        v = as_marker(led, mid)
         as_keep(mid, nxt)
         for k in unroll(0, SH_CFG):
             res[GEN ** k] = cfg[GEN ** k]

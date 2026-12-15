@@ -86,37 +86,30 @@ pub fn take(shared: &Shared, entry: Entry, proof: Vec<u8>) -> Result<Word, Strin
 }
 
 /// A Brainfuck program and its input handed over whole: made an entry under a credential of this operator's own, a
-/// fresh secret and nonce, and taken into the pool. Brainfuck carries the credential and ignores it but for its
-/// expiry (plan v4, decision 19), so whoever proves it, the message is the same. The expiry is the furthest the
-/// machine's window allows, its latest batch end's epoch plus the lifetime; a machine that has ended no batch yet,
-/// or none for longer than the lifetime, has no window, and its next batch refuses the entry and opens one. Returns
-/// the message word, and whether the entry falls in the window now.
-pub fn brainfuck(shared: &Shared, machine: u64, program: &[u8], input: &[u8]) -> Result<(Word, bool), String> {
+/// fresh secret and nonce, and taken into the pool. Brainfuck carries the credential and ignores it (plan v4,
+/// decision 19), so whoever proves it, the message is the same. Returns the message word.
+pub fn brainfuck(shared: &Shared, machine: u64, program: &[u8], input: &[u8]) -> Result<Word, String> {
     if program.len() > machine::MAX_BYTES || input.len() > machine::MAX_BYTES {
         return Err("a Brainfuck program and its input are each at most 32,767 bytes".to_string());
     }
-    let end = {
+    {
         let state = lock(shared);
         let followed = state.replica.machines.get(machine as usize).ok_or("no such machine")?;
         if followed.kind() != Some("brainfuck") {
             return Err("a message reaches this machine through its vault, or as an entry with its credential's proof".to_string());
         }
-        followed.follow.as_ref().map_or(0, |f| f.standard().end)
-    };
-    let rules = &machine::RULES;
-    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) >> rules.epoch_log;
-    let expiry = end + rules.life;
+    }
     let hub: [u8; 20] = crate::unhex(&shared.settings.hub)?.try_into().map_err(|_| "the hub is no address")?;
     let place = aseity::posted::Place { chain: shared.settings.chain_id, hub, machine };
-    let (entry, proof) = bf_entry(&place, machine::payload(program, input), expiry)?;
-    Ok((take(shared, entry, proof)?, expiry >= now))
+    let (entry, proof) = bf_entry(&place, machine::payload(program, input))?;
+    take(shared, entry, proof)
 }
 
-/// A Brainfuck entry of `payload` under a credential of this operator's own, a fresh secret and nonce, good until
-/// the epoch `expiry`: the entry and its credential's proof.
-fn bf_entry(place: &aseity::posted::Place, payload: Vec<u8>, expiry: u64) -> Result<(Entry, Vec<u8>), String> {
+/// A Brainfuck entry of `payload` under a credential of this operator's own, a fresh secret and nonce: the entry and
+/// its credential's proof.
+fn bf_entry(place: &aseity::posted::Place, payload: Vec<u8>) -> Result<(Entry, Vec<u8>), String> {
     let (secret, x): (Word, Word) = (rand::random(), rand::random());
-    let outputs = machine::credential(place, &secret, &x, expiry, &payload);
+    let outputs = machine::credential(place, &secret, &x, &payload);
     let entry = Entry {
         machine: place.machine,
         kind: machine::KIND_MESSAGE,
@@ -124,80 +117,10 @@ fn bf_entry(place: &aseity::posted::Place, payload: Vec<u8>, expiry: u64) -> Res
         outputs: outputs.bytes(),
         payload,
     };
-    let streams = hubsettle::bf_credential_streams(place, &secret, &x, expiry, &outputs.msg_hash);
+    let streams = hubsettle::bf_credential_streams(place, &secret, &x, &outputs.msg_hash);
     let proof = hubsettle::prove_credential(hubsettle::bf_credential(), &keccak256::hash(&entry.outputs), streams, &mut rand::rng())
         .map_err(|e| format!("the credential does not prove: {e}"))?;
     Ok((entry, proof.proof))
-}
-
-/// The rules a machine of the kind named `kind` fixes for posted batches.
-pub fn rules_of(kind: &str) -> Option<aseity::Rules> {
-    match kind {
-        "brainfuck" => Some(machine::RULES),
-        "coins" => Some(coins::RULES),
-        "shielded" => Some(shielded::RULES),
-        _ => None,
-    }
-}
-
-/// The epoch the clock is in now, by `rules`.
-pub fn epoch_now(rules: &aseity::Rules) -> u64 {
-    std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs()) >> rules.epoch_log
-}
-
-/// Whether a machine whose latest batch end is in epoch `end` needs priming: an entry a batch posted now (or within
-/// the epoch) carries could not apply, its expiry past the window `end + life` (on a machine with anchors, past the
-/// newest anchor's). A fresh machine's `end` is 0, so it needs priming until a batch ends on it.
-pub fn stale(end: u64, rules: &aseity::Rules) -> bool {
-    end + rules.life < epoch_now(rules) + 1
-}
-
-/// Prime every machine that needs it (`stale`) and has a kind this operator follows: a primer for each, an entry
-/// under a fresh credential of this operator's own that the machine's next batch refuses (expired, or a spend under
-/// an anchor no batch end records), posted together as one batch. The batch's close records a batch end on each
-/// machine, and the window opens for the entries after it. Returns the frame a page is sent, as [`post`] does; the
-/// pool's other entries stay for the next post, which then applies them.
-pub fn prime(shared: &Shared) -> Result<Value, String> {
-    let hub: [u8; 20] = crate::unhex(&shared.settings.hub)?.try_into().map_err(|_| "the hub is no address")?;
-    let wanting: Vec<(u64, &'static str)> = {
-        let state = lock(shared);
-        state
-            .replica
-            .machines
-            .iter()
-            .enumerate()
-            .filter_map(|(index, m)| {
-                let kind = m.kind()?;
-                let rules = rules_of(kind)?;
-                let end = m.follow.as_ref().map_or(0, |f| f.standard().end);
-                stale(end, &rules).then_some((index as u64, kind))
-            })
-            .collect()
-    };
-    if wanting.is_empty() {
-        return Err("no machine needs priming: a batch has ended on each within its lifetime".to_string());
-    }
-    let mut words = Vec::new();
-    for (machine, kind) in wanting {
-        let place = aseity::posted::Place { chain: shared.settings.chain_id, hub, machine };
-        let (entry, proof) = match kind {
-            "brainfuck" => bf_entry(&place, machine::payload(b"", b""), 0)?,
-            "coins" => {
-                let place = coins::Place { chain: place.chain, hub, machine };
-                let (entry, proof) = coinsapp::entry_of(&place, &rand::random(), &[], 0, &mut rand::rng())?;
-                (entry, proof.proof)
-            }
-            _ => {
-                let made = shieldedwallet::primer(place, &rand::random(), &mut rand::rng())?;
-                parse(&made.body).ok_or("the primer does not read")?
-            }
-        };
-        let word = take(shared, entry, proof)?;
-        say(&format!("primer for machine {machine} ({kind}) pooled"));
-        words.push(word);
-    }
-    let primers: Vec<Pooled> = lock(shared).entries.iter().filter(|p| words.contains(&p.word)).cloned().collect();
-    post_these(shared, primers)
 }
 
 /// An entry and its credential's proof as a page or a wallet hands them over: `{entry: {machine, kind, pid, outputs,

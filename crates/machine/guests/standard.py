@@ -78,7 +78,7 @@ def bf_entry(cfg, nxt, led, nled):
     cp_counts = HeapBuf(BF_DEPTH + 1)
     ci_counts = HeapBuf(BF_DEPTH + 1)
     cc_counts = HeapBuf(BF_DEPTH + 1)
-    rec = as_entry_read(led, BF_LIFE, 0, 1)
+    rec = as_entry_read(led, 1)
     pay = rec[GEN ** 7]
     hb = as_cell_bits(pay[1])
     small = 1
@@ -153,7 +153,7 @@ def bf_std_step(cfg, nxt):
         what = hint_witness("bf_what")
         assert what * (what + 1) * (what + 2) == 0
         if what == 1:
-            v = as_marker(led, nled, BF_EPOCH_LOG)
+            v = as_marker(led, nled)
             bf_stay(cfg, nxt)
         elif what == 2:
             bf_entry(cfg, nxt, led, nled)

@@ -13,7 +13,7 @@
 # anchor's slot, the tags, the commitments, the account and value paid, then the note ciphertexts, hinted and
 # otherwise unconstrained), which binds all of it.
 #
-# - A spend's credential (`shielded_spend.py`) outputs the message's hash, the place, the expiry and the two tags:
+# - A spend's credential (`shielded_spend.py`) outputs the message's hash, the place and the two tags:
 #   the hub checks the place at append, so a tag of another machine never reaches this one.
 # - A reveal's credential (`shielded_reveal.py`) is a spend's that brings in the wei of a private commitment through
 #   the vault: its payload is the message, then the commitment it opens, the escrow's entry it claims and the wei,
@@ -61,9 +61,6 @@ SH_REVEAL_CELLS = 97
 SH_DEPOSIT_BYTES = 32
 # The cells of the kind's configuration: the commitment root, the count, the history's root, its count.
 SH_CFG = 6
-# The machine's rules (`shielded::RULES`): epochs of 2^10 seconds, a lifetime of eight epochs, anchors.
-SH_EPOCH_LOG = 10
-SH_LIFE = 8
 # A spend's kind and a reveal's, as the standard reads them: the low cells of the words of 1 and of 2.
 SH_KIND_SPEND = 1329227995784915872903807060280344576
 SH_KIND_REVEAL = 2658455991569831745807614120560689152

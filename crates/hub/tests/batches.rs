@@ -13,15 +13,15 @@ use std::sync::LazyLock;
 const DOMAIN: Word = [0x5a; 32];
 const APP: Word = [0x33; 32];
 const HUB: [u8; 20] = [0x11; 20];
-/// The stand-in's rules (`stub_standard.py`): epochs of 2^10 seconds, a lifetime of four.
-const RULES: Rules = Rules { epoch_log: 10, life: 4, anchored: false, repeatable: false };
+/// The stand-in's rules (`stub_standard.py`): tags are spent.
+const RULES: Rules = Rules { repeatable: false };
 
 static KIND: LazyLock<App> = LazyLock::new(|| App::new(STUB_STANDARD).expect("the stand-in kind compiles"));
 
 /// What the stand-in takes: a marker, or an entry with the kind's own word on it.
 #[derive(Clone)]
 enum Message {
-    Marker { batch: Word, e_m: Word, time: u64, verdict: Verdict },
+    Marker { batch: Word, e_m: Word, verdict: Verdict },
     Entry { entry: Entry, kind: bool },
 }
 
@@ -29,10 +29,9 @@ fn w(b: u8) -> Word {
     [b; 32]
 }
 
-/// An entry for machine 0 of `expiry`, carrying `tags`.
-fn entry(expiry: u64, tags: &[Word], payload: &[u8]) -> Entry {
-    let outputs =
-        Outputs { msg_hash: keccak256::hash(payload), chain: 1, hub: HUB, machine: 0, expiry, tags: tags.to_vec(), key: None };
+/// An entry for machine 0 carrying `tags`.
+fn entry(tags: &[Word], payload: &[u8]) -> Entry {
+    let outputs = Outputs { msg_hash: keccak256::hash(payload), chain: 1, hub: HUB, machine: 0, tags: tags.to_vec(), key: None };
     Entry { machine: 0, kind: 1, pid: w(9), outputs: outputs.bytes(), payload: payload.to_vec() }
 }
 
@@ -42,8 +41,8 @@ fn e_m(entries: &[Entry]) -> Word {
 }
 
 /// A batch's marker and its entries, the kind taking each but those in `refuse`.
-fn batch(id: u8, time: u64, verdict: Verdict, entries: &[Entry], refuse: &[usize]) -> Vec<Message> {
-    let mut out = vec![Message::Marker { batch: w(id), e_m: e_m(entries), time, verdict }];
+fn batch(id: u8, verdict: Verdict, entries: &[Entry], refuse: &[usize]) -> Vec<Message> {
+    let mut out = vec![Message::Marker { batch: w(id), e_m: e_m(entries), verdict }];
     if verdict == Verdict::Accepted {
         out.extend(entries.iter().enumerate().map(|(k, e)| Message::Entry { entry: e.clone(), kind: !refuse.contains(&k) }));
     }
@@ -60,9 +59,9 @@ fn run(from: &Ledger, messages: &[Message], forge: &dyn Fn(&mut Hints, usize)) -
     let mut outcomes = Vec::new();
     for (k, message) in messages.iter().enumerate() {
         match message {
-            Message::Marker { batch, e_m, time, verdict } => {
+            Message::Marker { batch, e_m, verdict } => {
                 hints.push("stub_what", vec![number_cell(1)]);
-                ledger.take_marker(batch, e_m, *time, *verdict, &RULES, &mut hints);
+                ledger.take_marker(batch, e_m, *verdict, &mut hints);
             }
             Message::Entry { entry, kind } => {
                 hints.push("stub_what", vec![number_cell(2)]);
@@ -95,24 +94,20 @@ fn replace_last(hints: &mut Hints, name: &str, cells: Vec<verifier::E>) {
 #[test]
 fn a_batch_applies_and_refuses_each_entry_as_the_standard_computes() {
     StableProver::init();
-    // Epoch 2 (time 2,500 >> 10); the rejected batch before it ends at epoch 1, so expiry may run to 5.
-    let time = 2_500;
-    let mut unreadable = entry(3, &[w(0x60)], b"short");
+    let mut unreadable = entry(&[w(0x60)], b"short");
     unreadable.outputs.truncate(unreadable.outputs.len() - 32);
-    unreadable.outputs[160..192].copy_from_slice(&aseity::posted::number(1));
+    unreadable.outputs[128..160].copy_from_slice(&aseity::posted::number(1));
     let entries = [
-        entry(3, &[w(0x41), w(0x42)], b"good"),            // 0 applies
-        entry(3, &[w(0x43), w(0x41)], b"spent"),           // 1 a tag spent by 0
-        entry(3, &[w(0x44), w(0x44)], b"repeat"),          // 2 a tag repeated
-        entry(3, &[[0; 32]], b"zero"),                     // 3 the zero tag, the list's head
-        unreadable,                                        // 4 n says one tag, none follows
-        entry(1, &[w(0x45)], b"late"),                     // 5 expired
-        entry(6, &[w(0x46)], b"far"),                      // 6 past the latest end plus the lifetime
-        entry(3, &[w(0x47)], b"kind says no"),             // 7 the kind refuses
-        entry(4, &[w(0x47), w(0x48)], &[0xab; 600]),       // 8 applies: 7's tag was never spent
+        entry(&[w(0x41), w(0x42)], b"good"),            // 0 applies
+        entry(&[w(0x43), w(0x41)], b"spent"),           // 1 a tag spent by 0
+        entry(&[w(0x44), w(0x44)], b"repeat"),          // 2 a tag repeated
+        entry(&[[0; 32]], b"zero"),                     // 3 the zero tag, the list's head
+        unreadable,                                     // 4 n says one tag, none follows
+        entry(&[w(0x47)], b"kind says no"),             // 5 the kind refuses
+        entry(&[w(0x47), w(0x48)], &[0xab; 600]),       // 6 applies: 5's tag was never spent
     ];
-    let mut messages = batch(1, time - 1_000, Verdict::Rejected, &entries[..2], &[]);
-    messages.extend(batch(2, time, Verdict::Accepted, &entries, &[7]));
+    let mut messages = batch(1, Verdict::Rejected, &entries[..2], &[]);
+    messages.extend(batch(2, Verdict::Accepted, &entries, &[5]));
     let (ledger, ends, witness, outcomes) = run(&Ledger::default(), &messages, &honest);
     let refusals: Vec<_> = outcomes.iter().map(|c| (c.applied, c.refusal)).collect();
     assert_eq!(
@@ -123,8 +118,6 @@ fn a_batch_applies_and_refuses_each_entry_as_the_standard_computes() {
             (false, Some(Refusal::Spent)),
             (false, Some(Refusal::Spent)),
             (false, Some(Refusal::Unreadable)),
-            (false, Some(Refusal::Expired)),
-            (false, Some(Refusal::Beyond)),
             (false, None),
             (true, None),
         ]
@@ -132,14 +125,13 @@ fn a_batch_applies_and_refuses_each_entry_as_the_standard_computes() {
     assert!(outcomes.last().unwrap().closed && !ledger.cursor.is_open());
     assert_eq!(ledger.tags.slots(), 5, "the head and four tags");
     assert!(!ledger.tags.contains(&w(0x43)) && ledger.tags.contains(&w(0x47)));
-    assert_eq!(ledger.end, 2);
     assert_eq!(ends.inbox, ledger.inbox_word(), "a batch boundary settles");
     let (proof, stats) = prove(ends, witness.clone());
     println!("batch stand-in: {} messages, {} cycles", messages.len(), stats.cycles);
     assert!(proof.verify(&KIND));
-    // The rejected batch moved the verdict chain and the latest end, and nothing else.
+    // The rejected batch moved the verdict chain, and nothing else.
     let (after_rejected, ..) = run(&Ledger::default(), &messages[..1], &honest);
-    assert_eq!((after_rejected.end, after_rejected.tags.slots()), (1, 1));
+    assert_eq!(after_rejected.tags.slots(), 1);
     assert_ne!(after_rejected.inbox_word(), after_rejected.inbox, "the verdict chain is in the inbox word");
 
     // A span that ends inside the batch states an inbox no settlement takes, and still proves.
@@ -174,26 +166,10 @@ fn a_batch_applies_and_refuses_each_entry_as_the_standard_computes() {
 }
 
 #[test]
-fn a_fresh_machine_primes_its_window_with_one_batch() {
-    StableProver::init();
-    // At a real timestamp the window `now <= expiry <= end + E` is empty until a batch has ended.
-    let time = 1_765_000_000;
-    let now = time >> RULES.epoch_log;
-    let first = [entry(now + 1, &[w(0x51)], b"first")];
-    let second = [entry(now + 1, &[w(0x51)], b"second")];
-    let mut messages = batch(1, time, Verdict::Accepted, &first, &[]);
-    messages.extend(batch(2, time + 10, Verdict::Accepted, &second, &[]));
-    let (ledger, ends, witness, outcomes) = run(&Ledger::default(), &messages, &honest);
-    assert_eq!(outcomes[0].refusal, Some(Refusal::Beyond), "the first batch refuses: no batch has ended");
-    assert_eq!((outcomes[1].applied, ledger.end), (true, (time + 10) >> RULES.epoch_log));
-    prove(ends, witness);
-}
-
-#[test]
 fn no_message_through_the_vault_is_taken_inside_a_batch() {
     StableProver::init();
-    let entries = [entry(3, &[w(0x61)], b"a"), entry(3, &[w(0x62)], b"b")];
-    let messages = batch(1, 2_500, Verdict::Accepted, &entries[..], &[]);
+    let entries = [entry(&[w(0x61)], b"a"), entry(&[w(0x62)], b"b")];
+    let messages = batch(1, Verdict::Accepted, &entries[..], &[]);
     let (open, ..) = run(&Ledger::default(), &messages[..2], &honest);
     assert!(open.cursor.is_open());
     // The prover passes a message through the vault off as the next: the leaf refuses before anything else.
@@ -216,11 +192,11 @@ fn no_message_through_the_vault_is_taken_inside_a_batch() {
 #[test]
 fn the_largest_entry_the_hub_takes_proves_in_one_leaf() {
     StableProver::init();
-    // `Uploads.appendEntry` takes outputs of 192 bytes and 257 tags, and a payload of `Codec.MAX_BYTES`: a leaf must
+    // `Uploads.appendEntry` takes outputs of 160 bytes and 257 tags, and a payload of `Codec.MAX_BYTES`: a leaf must
     // reach `e_m` through such an entry whatever it holds, so it must prove (here it applies, the costlier way).
     let tags: Vec<Word> = (0..257u32).map(|k| keccak256::hash(&k.to_le_bytes())).collect();
-    let largest = entry(3, &tags, &vec![0x5c; aseity::posted::MAX_STREAM]);
-    let messages = batch(1, 2_500, Verdict::Accepted, std::slice::from_ref(&largest), &[]);
+    let largest = entry(&tags, &vec![0x5c; aseity::posted::MAX_STREAM]);
+    let messages = batch(1, Verdict::Accepted, std::slice::from_ref(&largest), &[]);
     let (ledger, ends, witness, outcomes) = run(&Ledger::default(), &messages, &honest);
     assert!(outcomes[0].applied);
     assert_eq!(ledger.tags.slots(), 258);
@@ -242,9 +218,9 @@ fn two_leaves_chain_across_a_batch_and_the_chain_settles() {
     StableProver::init();
     // Leaf A ends inside the batch, stating the unsettled inbox; leaf B closes it. Their lifts chain, and the chain
     // states the inbox word.
-    let entries = [entry(3, &[w(0x81)], b"one"), entry(3, &[w(0x82)], b"two"), entry(3, &[w(0x83)], b"three")];
-    let mut messages = batch(1, 1_500, Verdict::Rejected, &entries[..1], &[]);
-    messages.extend(batch(2, 2_500, Verdict::Accepted, &entries, &[]));
+    let entries = [entry(&[w(0x81)], b"one"), entry(&[w(0x82)], b"two"), entry(&[w(0x83)], b"three")];
+    let mut messages = batch(1, Verdict::Rejected, &entries[..1], &[]);
+    messages.extend(batch(2, Verdict::Accepted, &entries, &[]));
     let (middle, ends_a, witness_a, _) = run(&Ledger::default(), &messages[..3], &honest);
     assert!(middle.cursor.is_open());
     let (last, ends_b, witness_b, _) = run(&middle, &messages[3..], &honest);
@@ -266,8 +242,8 @@ fn two_leaves_chain_across_a_batch_and_the_chain_settles() {
 #[test]
 fn a_marker_waits_for_the_open_batch_and_a_tampered_entry_never_closes_it() {
     StableProver::init();
-    let entries = [entry(3, &[w(0x91)], b"a"), entry(3, &[w(0x92)], b"b")];
-    let messages = batch(1, 2_500, Verdict::Accepted, &entries, &[]);
+    let entries = [entry(&[w(0x91)], b"a"), entry(&[w(0x92)], b"b")];
+    let messages = batch(1, Verdict::Accepted, &entries, &[]);
     let (open, ..) = run(&Ledger::default(), &messages[..2], &honest);
     assert!(open.cursor.is_open());
 
@@ -279,7 +255,7 @@ fn a_marker_waits_for_the_open_batch_and_a_tampered_entry_never_closes_it() {
     hints.push("stub_what", vec![number_cell(1)]);
     let mut after = open.clone();
     after.cursor = Default::default();
-    after.take_marker(&w(7), &w(7), 2_600, Verdict::Rejected, &RULES, &mut hints);
+    after.take_marker(&w(7), &w(7), Verdict::Rejected, &mut hints);
     let ends = Ends::of(&APP, &open, &APP, &after);
     let why = KIND.leaf_refusal::<StableProver>(&DOMAIN, ends, hints.0).expect("a marker inside a batch is refused");
     assert!(!why.contains("witness stream"), "refused by a check: {why}");
@@ -298,7 +274,7 @@ fn a_marker_waits_for_the_open_batch_and_a_tampered_entry_never_closes_it() {
 /// The standard's ledger held to the totality harness (`hub::posted::conformance`): each delivered entry is a batch
 /// of one, its marker then the entry; what the hub refuses at append (another chain, hub or machine, a payload its
 /// credential does not sign) is refused here by the same checks, since no such entry is ever delivered. The inbox is
-/// everything a consumed entry moves (the inbox word, the cursor and the latest end); the rest, the spent tags.
+/// everything a consumed entry moves (the inbox word and the cursor); the rest, the spent tags.
 #[derive(Clone)]
 struct OnTheStandard {
     ledger: Ledger,
@@ -308,18 +284,14 @@ struct OnTheStandard {
 
 impl OnTheStandard {
     fn new(context: hub::posted::conformance::Context) -> Self {
-        let mut machine = Self { ledger: Ledger::default(), context, batches: 0 };
-        // A rejected batch in the same epoch primes the window: its end is now.
-        let time = context.epoch << RULES.epoch_log;
-        machine.ledger.take_marker(&w(0xee), &w(0xee), time, Verdict::Rejected, &RULES, &mut Hints::default());
-        machine
+        Self { ledger: Ledger::default(), context, batches: 0 }
     }
 
     /// What the hub checks at append (`Uploads.appendEntry`).
     fn appends(&self, entry: &Entry) -> bool {
         let c = &self.context;
         let word = |k: usize| entry.outputs.get(32 * k..32 * k + 32).map(|w| <Word>::try_from(w).unwrap());
-        entry.outputs.len() >= 192
+        entry.outputs.len() >= 160
             && entry.machine == c.machine
             && word(0) == Some(keccak256::hash(&entry.payload))
             && word(1) == Some(aseity::posted::number(c.chain))
@@ -331,7 +303,7 @@ impl OnTheStandard {
 impl hub::posted::conformance::Machine for OnTheStandard {
     fn inbox(&self) -> Word {
         let l = &self.ledger;
-        aseity::h(&aseity::h(&l.inbox_word(), &l.cursor.entries), &aseity::posted::number(l.end))
+        aseity::h(&l.inbox_word(), &l.cursor.entries)
     }
 
     fn rest(&self) -> Word {
@@ -341,10 +313,9 @@ impl hub::posted::conformance::Machine for OnTheStandard {
     fn consume(&mut self, entry: &Entry, accepted: bool) -> hub::posted::conformance::Outcome {
         use hub::posted::conformance::Outcome;
         self.batches += 1;
-        let time = self.context.epoch << RULES.epoch_log;
         let verdict = if accepted { Verdict::Accepted } else { Verdict::Rejected };
         let e_m = entries_step(&[0; 32], &entry.hash());
-        self.ledger.take_marker(&w(self.batches), &e_m, time, verdict, &RULES, &mut Hints::default());
+        self.ledger.take_marker(&w(self.batches), &e_m, verdict, &mut Hints::default());
         if !accepted {
             return Outcome::Refused("its batch was rejected".into());
         }
@@ -362,8 +333,7 @@ impl hub::posted::conformance::Machine for OnTheStandard {
 #[test]
 fn the_standards_ledger_consumes_every_class_of_entry() {
     use hub::posted::conformance::{Context, check};
-    let epoch = 2;
-    let context = Context { chain: 1, hub: HUB, machine: 0, epoch, bound: epoch + RULES.life };
-    let good = entry(epoch + 1, &[w(0x71), w(0x72)], b"good");
+    let context = Context { chain: 1, hub: HUB, machine: 0 };
+    let good = entry(&[w(0x71), w(0x72)], b"good");
     check(&OnTheStandard::new(context), &context, &good).expect("the standard's ledger consumes every class");
 }

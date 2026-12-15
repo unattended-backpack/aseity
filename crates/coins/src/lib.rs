@@ -49,11 +49,11 @@
 //!   bytes) where the recipient's key was. The amount leaves the machine as an exit to the account, which its
 //!   vault pays; the rest is the owner's change.
 //!
-//! The standard decides first whether it takes an entry (its batch accepted, its expiry inside the window, its tag
-//! unspent); a transfer it takes applies unless the kind refuses it ([`Why`]), and then its tag is spent, so the same
-//! entry posted again is refused as spent. A transfer the kind refuses spends no tag: consumed before the coins it
-//! spends exist, it does nothing, and posted again the same entry spends them. The machine has no anchors: an
-//! expiry runs from the batch's epoch to the latest batch end's plus [`RULES`]' lifetime.
+//! The standard decides first whether it takes an entry (its batch accepted, its tag unspent); a transfer it takes
+//! applies unless the kind refuses it ([`Why`]), and then its tag is spent, so the same entry posted again is refused
+//! as spent. A transfer the kind refuses spends no tag: consumed before the coins it spends exist, it does nothing,
+//! and posted again the same entry spends them. Nothing expires: a holder cancels a transfer it handed over by
+//! spending the same coins in another, whose batch comes first.
 
 use aseity::{Entry, Hints, Rules};
 use std::collections::BTreeMap;
@@ -90,8 +90,8 @@ pub const KIND_TRANSFER: u64 = 1;
 pub const KIND_WITHDRAW: u64 = 2;
 /// The kind of entry a transfer or a withdrawal travels as.
 pub const SPEND: u64 = 1;
-/// The machine's rules: no anchors, epochs of 2^10 seconds, an entry good for eight past the latest batch end.
-pub const RULES: Rules = Rules { epoch_log: 10, life: 8, anchored: false, repeatable: false };
+/// The machine's rules: tags are spent.
+pub const RULES: Rules = Rules { repeatable: false };
 /// The leaf of a spent coin: the cell 1, then a zero cell. No coin's hash is it.
 pub const SPENT: Word = {
     let mut out = [0u8; 32];
@@ -322,26 +322,25 @@ impl Transfer {
     }
 
     /// Its credential's outputs, made by the holder of `secret` on the machine at `place`: the payload's hash, the
-    /// place, the expiry, one tag of the nonce `x`, and the key.
-    pub fn credential(&self, place: &Place, secret: &Secret, x: &Word, expiry: u64) -> aseity::posted::Outputs {
+    /// place, one tag of the nonce `x`, and the key.
+    pub fn credential(&self, place: &Place, secret: &Secret, x: &Word) -> aseity::posted::Outputs {
         aseity::posted::Outputs {
             msg_hash: keccak256::hash(&self.payload()),
             chain: place.chain,
             hub: place.hub,
             machine: place.machine,
-            expiry,
             tags: vec![place.tag(secret, x)],
             key: Some(place.key(secret)),
         }
     }
 
     /// The entry it travels as, its credential a proof of the program `pid` ([`Transfer::credential`]).
-    pub fn entry(&self, place: &Place, secret: &Secret, x: &Word, expiry: u64, pid: &Word) -> aseity::posted::Entry {
+    pub fn entry(&self, place: &Place, secret: &Secret, x: &Word, pid: &Word) -> aseity::posted::Entry {
         aseity::posted::Entry {
             machine: place.machine,
             kind: SPEND,
             pid: *pid,
-            outputs: self.credential(place, secret, x, expiry).bytes(),
+            outputs: self.credential(place, secret, x).bytes(),
             payload: self.payload().to_vec(),
         }
     }
@@ -484,8 +483,8 @@ impl Ledger {
     }
 
     /// Take a batch's marker for this machine.
-    pub fn take_marker(&mut self, batch: &Word, e_m: &Word, time: u64, verdict: aseity::posted::Verdict, hints: &mut Hints) {
-        self.standard.take_marker(batch, e_m, time, verdict, &RULES, hints);
+    pub fn take_marker(&mut self, batch: &Word, e_m: &Word, verdict: aseity::posted::Verdict, hints: &mut Hints) {
+        self.standard.take_marker(batch, e_m, verdict, hints);
     }
 
     /// What `entry` is to the kind, which the standard takes: the transfer and the key whose coins it spends, or why
@@ -587,8 +586,6 @@ mod tests {
     const ALICE: Secret = [1u8; 32];
     const BOB: Secret = [2u8; 32];
     const PID: Word = [0x77; 32];
-    /// The batches' time: epoch 2 of 2^10 seconds.
-    const T0: u64 = 2_500;
 
     fn domain() -> Word {
         PLACE.domain()
@@ -603,21 +600,17 @@ mod tests {
         ledger.consume(&mint(owner, salt), b"", Entry::Queued { origin: aseity::address(&ALICE_L1), value: number(value) })
     }
 
-    /// A batch whose entries are `entries`, accepted at `T0`: what each came to. A rejected batch first primes the
-    /// anchorless window on a machine that has ended none.
+    /// A batch whose entries are `entries`, accepted: what each came to.
     fn batch(ledger: &mut Ledger, entries: &[aseity::posted::Entry]) -> Vec<Outcome> {
         let mut hints = Hints::default();
-        if ledger.standard.end == 0 {
-            ledger.take_marker(&[0xee; 32], &[0xee; 32], T0 - 1_024, Verdict::Rejected, &mut hints);
-        }
         let e_m = entries.iter().fold(ZERO, |e, x| entries_step(&e, &x.hash()));
-        ledger.take_marker(&[0x01; 32], &e_m, T0, Verdict::Accepted, &mut hints);
+        ledger.take_marker(&[0x01; 32], &e_m, Verdict::Accepted, &mut hints);
         entries.iter().map(|entry| ledger.take_entry(&domain(), entry, &mut hints).outcome).collect()
     }
 
     /// The entry of `transfer` by the holder of `secret`, under the nonce `x`.
     fn entry(transfer: &Transfer, secret: &Secret, x: u8) -> aseity::posted::Entry {
-        transfer.entry(&PLACE, secret, &[x; 32], T0 >> RULES.epoch_log, &PID)
+        transfer.entry(&PLACE, secret, &[x; 32], &PID)
     }
 
     #[test]
@@ -686,7 +679,7 @@ mod tests {
         // A key of another machine owns nothing here.
         let elsewhere = Place { machine: 3, ..PLACE };
         let mut foreign = entry(&theft, &ALICE, 5);
-        foreign.outputs = theft.credential(&elsewhere, &ALICE, &[5; 32], T0 >> RULES.epoch_log).bytes();
+        foreign.outputs = theft.credential(&elsewhere, &ALICE, &[5; 32]).bytes();
         assert_eq!(batch(&mut ledger, &[foreign]), [Outcome::Nothing(Why::Owner)]);
         // Alice withdraws 50 of her 70 to her L1 account: an exit, and 20 of change.
         let out = Transfer::withdraw([change; 2], &ALICE_L1, number(50));

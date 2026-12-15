@@ -10,8 +10,6 @@ use shieldedapp::{Message, Streams, app, output_for, prove_leaf, to_witness};
 pub const PLACE: Place = Place { chain: 1337, hub: [0x11; 20], machine: 3 };
 /// One ether, in wei: what a test deposits.
 pub const ETHER: u128 = 1_000_000_000_000_000_000;
-/// A batch's time: epoch 2 of the machine's 2^10-second epochs.
-pub const T0: u64 = 2_500;
 
 pub fn domain() -> Word {
     PLACE.domain()
@@ -67,9 +65,9 @@ pub fn given(ledger: &mut Ledger, key: Word, value: u128, seed: u8) -> (Note, u3
 }
 
 /// A batch's messages for the machine: its marker, then its entries if it is accepted.
-pub fn batch(id: u8, time: u64, verdict: Verdict, entries: &[aseity::posted::Entry]) -> Vec<Message> {
+pub fn batch(id: u8, verdict: Verdict, entries: &[aseity::posted::Entry]) -> Vec<Message> {
     let e_m = entries.iter().fold([0; 32], |e, x| aseity::posted::entries_step(&e, &x.hash()));
-    let mut out = vec![Message::Marker { batch: word(id), e_m, time, verdict }];
+    let mut out = vec![Message::Marker { batch: word(id), e_m, verdict }];
     if verdict == Verdict::Accepted {
         out.extend(entries.iter().cloned().map(Message::Entry));
     }
@@ -88,17 +86,17 @@ pub fn dud() -> aseity::posted::Entry {
 }
 
 /// A batch of one refused entry, as the reference does it: the anchor it records.
-pub fn primed(ledger: &mut Ledger, id: u8, time: u64) {
-    for message in batch(id, time, Verdict::Accepted, &[dud()]) {
+pub fn ended(ledger: &mut Ledger, id: u8) {
+    for message in batch(id, Verdict::Accepted, &[dud()]) {
         message.consume(ledger, &domain());
     }
 }
 
-/// A transaction of two dummies and two notes of nothing, anchored to the newest batch end.
+/// A transaction of two dummies and two notes of nothing, anchored to the newest anchor.
 pub fn nothing(ledger: &Ledger, key: Word, seed: u8) -> Transaction {
     Transaction::new(
         PLACE,
-        ledger.anchor().expect("a batch has ended"),
+        ledger.anchor().expect("a machine has an anchor from genesis"),
         [Spend::dummy(key, word(seed.wrapping_add(100))), Spend::dummy(key, word(seed.wrapping_add(101)))],
         [output_for(&key, 0, word(seed)), output_for(&key, 0, word(seed + 1))],
         &[0; 20],
@@ -107,7 +105,7 @@ pub fn nothing(ledger: &Ledger, key: Word, seed: u8) -> Transaction {
     )
 }
 
-/// `from` sends all of `held`, in `slot`, to `to`, anchored to the newest batch end.
+/// `from` sends all of `held`, in `slot`, to `to`, anchored to the newest anchor.
 pub fn send(ledger: &Ledger, held: Note, slot: u32, from: Word, to: Word, seed: u8) -> Transaction {
     pay_out(ledger, held, slot, from, to, &[0; 20], 0, seed)
 }
@@ -126,7 +124,7 @@ pub fn pay_out(
 ) -> Transaction {
     Transaction::new(
         PLACE,
-        ledger.anchor().expect("a batch has ended"),
+        ledger.anchor().expect("a machine has an anchor from genesis"),
         [Spend::at(held, from, slot, &ledger.commitments), Spend::dummy(from, word(seed.wrapping_add(100)))],
         [output_for(&to, held.value - value, word(seed)), output_for(&from, 0, word(seed + 1))],
         account,

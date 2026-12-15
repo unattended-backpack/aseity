@@ -36,9 +36,10 @@
 //!   many slots have been taken; a commitment is never removed.
 //! - The spent tags: the standard's list (`aseity::Tags`, the ledger's cells 12 to 14), which the standard writes
 //!   when an entry applies.
-//! - The history: a tree of depth 32 whose leaf `i` records the `i`-th accepted batch's end on this machine:
-//!   `keccak256(root | expiry | "shld/his")` ([`history_leaf`]), the commitment tree's root after the batch's last
-//!   entry and the expiry a spend anchored there carries, the batch's epoch plus the lifetime `E`.
+//! - The history: a tree of depth 32 whose leaves record the roots a spend may anchor to, `keccak256(root |
+//!   "shld/his")` ([`history_leaf`]): leaf 0 the empty tree's, at genesis; then, in order, the root after each
+//!   deposit and after each accepted batch's last entry on this machine. So a fresh machine has an anchor, and a
+//!   deposited note is under one at once: no batch need end before a spend.
 //!
 //! The kind's word is the hash of the commitment tree's root, `count`, the history's root and how many it records
 //! ([`Ledger::app`]); the configuration is the standard's envelope around it ([`Ledger::config`]).
@@ -51,9 +52,10 @@
 //! for a reveal the wei its commitment escrowed. What it pays out is public; everything else is not.
 //!
 //! A spend travels as an entry of a batch ([`Transaction::entry`]): kind [`SPEND`], its payload the transaction's
-//! message ([`Published::message`]), its credential's outputs the standard's, with the two tags and the anchor's
-//! expiry. A spend applies only if its anchor's record is at the slot it names with its expiry: so a spend is good
-//! for `E` epochs after the batch it anchors to, and a reproof after that is linkable to it only through its notes.
+//! message ([`Published::message`]), its credential's outputs the standard's, with the two tags. A spend applies
+//! only if its anchor's record is at the slot it names. Any batch end the history records stays an anchor, and
+//! nothing expires: a wallet anchors to the newest, so its spends look alike, and cancels a spend it handed over by
+//! spending the same note in another, whose batch comes first.
 //!
 //! # The private lane
 //!
@@ -104,8 +106,8 @@ pub const DEPOSIT_BYTES: usize = 32;
 pub const SPEND: u64 = 1;
 /// The kind of a reveal's entry: an opened transaction claiming the escrow's entry of its commitment.
 pub const REVEAL: u64 = 2;
-/// The machine's rules for posted batches: epochs of 2^10 seconds, a lifetime of eight, anchors.
-pub const RULES: Rules = Rules { epoch_log: 10, life: 8, anchored: true, repeatable: false };
+/// The machine's rules for posted batches: tags are spent.
+pub const RULES: Rules = Rules { repeatable: false };
 
 /// The bytes of a note's ciphertext: an ML-KEM-768 encapsulation (1088 bytes), then the note's value as a cell and
 /// its `rcm`, encrypted (48 bytes), then a tag (16 bytes).
@@ -181,9 +183,9 @@ pub fn deposit_rho(domain: &Word, accumulator: &Word) -> Word {
     hash_cells(&[domain, accumulator, &cell(TAG_DEPOSIT)])
 }
 
-/// A history leaf: the record of a batch end at commitment root `root`, a spend anchored there carrying `expiry`.
-pub fn history_leaf(root: &Word, expiry: u64) -> Word {
-    hash_cells(&[root, &cell(expiry), &cell(TAG_HISTORY)])
+/// A history leaf: the record of a batch end at commitment root `root`.
+pub fn history_leaf(root: &Word) -> Word {
+    hash_cells(&[root, &cell(TAG_HISTORY)])
 }
 
 /// A note: `value` wei for `owner`.
@@ -317,7 +319,7 @@ pub enum Unapplied {
     Length,
     /// Its slot word is not a number below 2^32.
     Slot,
-    /// The history's leaf at its slot is not the record of its anchor with its expiry.
+    /// The history's leaf at its slot is not the record of its anchor.
     History,
     /// The commitment tree has no room for two more.
     Full,
@@ -384,16 +386,31 @@ pub fn note_value(value: &Word) -> Option<u128> {
 }
 
 /// The machine's state.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct Ledger {
     pub commitments: Tree,
     pub count: u64,
-    /// The batch ends recorded, leaf `i` the `i`-th accepted batch's.
+    /// The anchors recorded: the genesis root, then each deposit's and each accepted batch end's, in order.
     pub history: Tree,
-    /// Each record's root and expiry, by slot.
-    pub records: Vec<(Word, u64)>,
+    /// Each record's root, by slot.
+    pub records: Vec<Word>,
     /// The standard's part: the inbox, the wei held, the outbox, the spent tags and the batch cursor.
     pub standard: aseity::Ledger,
+}
+
+impl Default for Ledger {
+    /// A machine at genesis: the empty tree, recorded as the first anchor.
+    fn default() -> Self {
+        let mut ledger = Self {
+            commitments: Tree::default(),
+            count: 0,
+            history: Tree::default(),
+            records: Vec::new(),
+            standard: aseity::Ledger::default(),
+        };
+        ledger.record();
+        ledger
+    }
 }
 
 impl Ledger {
@@ -429,10 +446,9 @@ impl Ledger {
         self.standard.held
     }
 
-    /// The newest batch end a transaction can anchor to: its root, its slot and the expiry a spend anchored there
-    /// carries.
-    pub fn anchor(&self) -> Option<(Word, u32, u64)> {
-        self.records.last().map(|&(root, expiry)| (root, self.records.len() as u32 - 1, expiry))
+    /// The newest anchor a transaction can name: its root and its slot.
+    pub fn anchor(&self) -> Option<Anchor> {
+        self.records.last().map(|&root| (root, self.records.len() as u32 - 1))
     }
 
     /// Whether the commitment tree has room for two more slots.
@@ -455,8 +471,8 @@ impl Ledger {
     }
 
     /// Take a batch's marker for this machine.
-    pub fn take_marker(&mut self, batch: &Word, e_m: &Word, time: u64, verdict: Verdict, hints: &mut Hints) {
-        self.standard.take_marker(batch, e_m, time, verdict, &RULES, hints);
+    pub fn take_marker(&mut self, batch: &Word, e_m: &Word, verdict: Verdict, hints: &mut Hints) {
+        self.standard.take_marker(batch, e_m, verdict, hints);
     }
 
     /// Why the kind refuses `entry`, which the standard takes: the first reason, in the leaf prover's order.
@@ -471,8 +487,7 @@ impl Ledger {
         let Some(published) = Published::from_message(&entry.payload[..MESSAGE_BYTES]) else {
             return Some(Unapplied::Slot);
         };
-        let expiry = aseity::posted::Outputs::read(&entry.outputs).expect("the standard takes it, so it reads").expiry;
-        if self.history.leaf(published.slot) != history_leaf(&published.anchor, expiry) {
+        if self.history.leaf(published.slot) != history_leaf(&published.anchor) {
             return Some(Unapplied::History);
         }
         if !self.room() {
@@ -513,11 +528,10 @@ impl Ledger {
         Consumed { standard, unapplied, applied }
     }
 
-    /// Record the batch that just closed: the root now, and the expiry a spend anchored here carries.
+    /// Record the root now as an anchor: at genesis, after a deposit, and when a batch closes.
     fn record(&mut self) {
-        let expiry = self.standard.end + RULES.life;
-        self.history.set(self.records.len() as u32, history_leaf(&self.root(), expiry));
-        self.records.push((self.root(), expiry));
+        self.history.set(self.records.len() as u32, history_leaf(&self.root()));
+        self.records.push(self.root());
     }
 
     /// The wei the escrow's entry `index` would bring a transaction in, if it is open under the private commitment
@@ -568,6 +582,7 @@ impl Ledger {
             let commitment = note_commitment(inner, value, &deposit_rho(domain, &accumulator));
             let slot = self.count as u32;
             self.make([commitment, ZERO]);
+            self.record();
             return Taken::Deposited { commitment, slot };
         }
         let exit = self.standard.outbox.exits();
@@ -611,10 +626,9 @@ pub struct Output {
 pub struct Transaction {
     /// The machine it is for.
     pub place: Place,
-    /// The batch end it anchors to: its root, its history slot and the expiry a spend anchored there carries.
+    /// The batch end it anchors to: its root and its history slot.
     pub anchor: Word,
     pub slot: u32,
-    pub expiry: u64,
     pub spends: [Spend; 2],
     pub outputs: [Note; 2],
     /// The L1 account it pays out to, as a word, and the wei it pays: none if zero.
@@ -647,8 +661,8 @@ pub fn climb(leaf: &Word, slot: u32, path: &[Word; DEPTH]) -> Word {
     })
 }
 
-/// The batch end a transaction anchors to: its root, its history slot and the expiry a spend anchored there carries.
-pub type Anchor = (Word, u32, u64);
+/// The batch end a transaction anchors to: its root and its history slot.
+pub type Anchor = (Word, u32);
 
 impl Transaction {
     /// The transaction for the machine at `place` anchored at `anchor`, spending `spends` and making `outputs`, each
@@ -669,8 +683,8 @@ impl Transaction {
             Note { owner: o.owner, value: o.value, rho: output_rho(&tags, index - 1), rcm: o.rcm }
         });
         let to = if value == 0 { ZERO } else { aseity::address(to) };
-        let (anchor, slot, expiry) = anchor;
-        Self { place, anchor, slot, expiry, spends, outputs, to, value, sealed, deposit: 0 }
+        let (anchor, slot) = anchor;
+        Self { place, anchor, slot, spends, outputs, to, value, sealed, deposit: 0 }
     }
 
     /// The tags it spends.
@@ -691,14 +705,13 @@ impl Transaction {
         }
     }
 
-    /// Its credential's outputs: the message's hash, the machine's place, the anchor's expiry and the two tags.
+    /// Its credential's outputs: the message's hash, the machine's place and the two tags.
     pub fn outputs(&self) -> aseity::posted::Outputs {
         aseity::posted::Outputs {
             msg_hash: keccak256::hash(&self.published().message()),
             chain: self.place.chain,
             hub: self.place.hub,
             machine: self.place.machine,
-            expiry: self.expiry,
             tags: self.tags().to_vec(),
             key: None,
         }

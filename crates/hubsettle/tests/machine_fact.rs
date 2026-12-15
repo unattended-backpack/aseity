@@ -102,16 +102,16 @@ fn a_shielded_reserve_is_a_fact_that_names_no_note() {
         };
         deposit.consume(&mut ledger, &domain);
     }
-    // A batch the standard refuses whole: its close records the anchor Alice's spend names.
-    let batch = |ledger: &mut shielded::Ledger, id: u8, time: u64, entries: &[Entry]| {
+    // A batch the standard refuses whole: its close records an anchor all the same.
+    let batch = |ledger: &mut shielded::Ledger, id: u8, entries: &[Entry]| {
         let e_m = entries.iter().fold([0; 32], |e, x| entries_step(&e, &x.hash()));
-        Message::Marker { batch: [id; 32], e_m, time, verdict: Verdict::Accepted }.consume(ledger, &domain);
+        Message::Marker { batch: [id; 32], e_m, verdict: Verdict::Accepted }.consume(ledger, &domain);
         for entry in entries {
             Message::Entry(entry.clone()).consume(ledger, &domain);
         }
     };
     let dud = Entry { machine: place.machine, kind: shielded::SPEND, pid: [0; 32], outputs: vec![], payload: vec![] };
-    batch(&mut ledger, 1, 2_500, &[dud]);
+    batch(&mut ledger, 1, &[dud]);
     let note = Note { owner: shielded::address(&alice), value: ether, rho: rhos[1], rcm: [3; 32] };
     assert_eq!(ledger.commitments.leaf(2), note.commitment(), "Alice's deposit is in slot 2");
     let spend = Spend::at(note, alice, 2, &ledger.commitments);
@@ -180,7 +180,7 @@ fn a_shielded_reserve_is_a_fact_that_names_no_note() {
         shielded::Sealed { note: [1; shielded::NOTE_CIPHERTEXT], change: [2; shielded::CHANGE_CIPHERTEXT] },
     );
     let mut spent = ledger.clone();
-    batch(&mut spent, 2, 2_530, &[tx.entry(&shieldedapp::spend_program().id())]);
+    batch(&mut spent, 2, &[tx.entry(&shieldedapp::spend_program().id())]);
     assert_eq!(spent.count, ledger.count + 2, "the spend applies");
     assert!(reserve_fact(&spent, &place, &spend, ether / 2, &payload).is_none());
     // The control: Alice's change, unspent at the configuration after, proves there.

@@ -3,7 +3,7 @@
 //!
 //! A transfer is proven once, in zero knowledge, by the holder of the secret whose key owns its coins
 //! ([`prove_transfer`]): the credential's proof, publishing the standard's outputs (the payload's hash, the place,
-//! the expiry, one tag and the key). It travels as an entry of a posted batch; the hub's message node verifies the
+//! one tag and the key). It travels as an entry of a posted batch; the hub's message node verifies the
 //! proof. [`witness`] turns the reference machine's run over some messages into what the leaf is told.
 
 pub mod witness;
@@ -61,20 +61,19 @@ pub fn spend_program() -> &'static App {
     APP.get_or_init(|| App::credential(SPEND).expect("the transfer's credential compiles"))
 }
 
-/// What the credential is told: the place, the secret, the nonce, the expiry and the payload's hash.
-pub fn spend_streams(place: &Place, secret: &Secret, x: &Word, expiry: u64, msg_hash: &Word) -> witness::Streams {
+/// What the credential is told: the place, the secret, the nonce and the payload's hash.
+pub fn spend_streams(place: &Place, secret: &Secret, x: &Word, msg_hash: &Word) -> witness::Streams {
     let words = |words: &[Word]| -> Vec<verifier::E> { words.iter().flat_map(aseity::cells).collect() };
     let place = [aseity::posted::number(place.chain), aseity::posted::address(&place.hub), aseity::posted::number(place.machine)];
     vec![
         ("cs_place".to_string(), vec![words(&place)]),
         ("cs_secret".to_string(), vec![words(&[*secret])]),
         ("cs_nonce".to_string(), vec![words(&[*x])]),
-        ("cs_expiry".to_string(), vec![words(&[aseity::posted::number(expiry)])]),
         ("cs_msg".to_string(), vec![words(&[*msg_hash])]),
     ]
 }
 
-/// A transfer proven by the holder of `secret` on the machine at `place`, under the nonce `x`, good until `expiry`:
+/// A transfer proven by the holder of `secret` on the machine at `place`, under the nonce `x`:
 /// the entry it travels as, and its credential's proof, in zero knowledge, with randomness from `rng` (a fresh
 /// generator from the operating system for any proof that leaves the machine).
 pub fn prove_transfer(
@@ -82,23 +81,21 @@ pub fn prove_transfer(
     place: &Place,
     secret: &Secret,
     x: &Word,
-    expiry: u64,
     rng: &mut impl rand::CryptoRng,
 ) -> (aseity::posted::Entry, CredentialProof) {
-    let entry = transfer.entry(place, secret, x, expiry, &spend_program().id());
-    let streams = spend_streams(place, secret, x, expiry, &keccak256::hash(&transfer.payload()));
+    let entry = transfer.entry(place, secret, x, &spend_program().id());
+    let streams = spend_streams(place, secret, x, &keccak256::hash(&transfer.payload()));
     let proof = prove_credential(&keccak256::hash(&entry.outputs), streams, rng).expect("a transfer's credential proves");
     (entry, proof)
 }
 
 /// A transfer or a withdrawal of `payload` (`coins::Transfer::payload`, as a page makes it) by the holder of `secret` on
-/// the machine at `place`, good until the epoch `expiry`, under a fresh nonce: the entry it travels as, and its
+/// the machine at `place`, under a fresh nonce: the entry it travels as, and its
 /// credential's proof, in zero knowledge.
 pub fn entry_of(
     place: &Place,
     secret: &Secret,
     payload: &[u8],
-    expiry: u64,
     rng: &mut impl rand::CryptoRng,
 ) -> Result<(aseity::posted::Entry, CredentialProof), String> {
     let x: Word = rand::Rng::random(rng);
@@ -107,7 +104,6 @@ pub fn entry_of(
         chain: place.chain,
         hub: place.hub,
         machine: place.machine,
-        expiry,
         tags: vec![place.tag(secret, &x)],
         key: Some(place.key(secret)),
     };
@@ -118,7 +114,7 @@ pub fn entry_of(
         outputs: outputs.bytes(),
         payload: payload.to_vec(),
     };
-    let streams = spend_streams(place, secret, &x, expiry, &outputs.msg_hash);
+    let streams = spend_streams(place, secret, &x, &outputs.msg_hash);
     let proof = prove_credential(&keccak256::hash(&entry.outputs), streams, rng).map_err(|e| format!("the credential does not prove: {e:?}"))?;
     Ok((entry, proof))
 }
@@ -162,9 +158,6 @@ mod tests {
         assert_eq!(constant("CS_PAYLOAD_BYTES"), n(coins::PAYLOAD_BYTES));
         assert_eq!(constant("CS_KEYED_BYTES"), n(aseity::posted::OUTPUT_HEAD + 2 * 32));
         assert_eq!(constant("CS_KIND_SPEND"), u128::from(coins::SPEND) << 120);
-        assert_eq!(constant("CS_EPOCH_LOG"), u128::from(coins::RULES.epoch_log));
-        assert_eq!(constant("CS_LIFE"), u128::from(coins::RULES.life));
-        const { assert!(!coins::RULES.anchored) };
         assert_eq!(constant("CS_TAG_SPEND"), u128::from(coins::TAG_SPEND));
         assert_eq!(constant("CS_TAG_MINT"), u128::from(coins::TAG_MINT));
         assert_eq!(constant("CS_TAG_OUT"), u128::from(coins::TAG_OUT));

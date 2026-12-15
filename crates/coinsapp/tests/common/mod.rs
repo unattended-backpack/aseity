@@ -4,7 +4,7 @@
 
 use aseity::posted::{Entry as Posted, Verdict, entries_step};
 use aseity::{address, number};
-use coins::{Coin, Id, Key, Ledger, Outcome, Place, Posting, RULES, SPENT, Secret, Transfer, Why, Word, ZERO};
+use coins::{Coin, Id, Key, Ledger, Outcome, Place, Posting, SPENT, Secret, Transfer, Why, Word, ZERO};
 use coinsapp::witness::{self, Message};
 use coinsapp::{app, spend_program};
 use hub::Ends;
@@ -16,9 +16,6 @@ pub const ALICE: Secret = [1u8; 32];
 pub const BOB: Secret = [2u8; 32];
 pub const ALICE_L1: [u8; 20] = [0xa1; 20];
 pub const BOB_L1: [u8; 20] = [0xb0; 20];
-/// The batches' time: epoch 2 of 2^10 seconds. A machine that has ended no batch is primed by a rejected one at
-/// epoch 1, so an entry may expire from epoch 2 to 9.
-pub const T0: u64 = 2_500;
 
 pub fn domain() -> Word {
     PLACE.domain()
@@ -27,11 +24,6 @@ pub fn domain() -> Word {
 /// The key of a secret on the test's machine.
 pub fn key(secret: &Secret) -> Key {
     PLACE.key(secret)
-}
-
-/// The expiry every test's entry carries: the batches' epoch.
-pub fn expiry() -> u64 {
-    T0 >> RULES.epoch_log
 }
 
 /// An id that looks like any other: a hash.
@@ -91,20 +83,16 @@ pub fn unpaid(first: &[u8], second: &[u8]) -> Message {
 
 /// The entry of `transfer` by the holder of `secret`, under the nonce `[x; 32]`.
 pub fn entry(transfer: &Transfer, secret: &Secret, x: u8) -> Posted {
-    transfer.entry(&PLACE, secret, &[x; 32], expiry(), &spend_program().id())
+    transfer.entry(&PLACE, secret, &[x; 32], &spend_program().id())
 }
 
-/// The batches `groups`, each accepted at `T0`, with the rejected batch that primes the window first if `ledger` has
-/// ended none.
+/// The batches `groups`, each accepted.
 pub fn batches(ledger: &Ledger, groups: &[&[Posted]]) -> Vec<Message> {
     let mut out = Vec::new();
-    if ledger.standard.end == 0 {
-        out.push(Message::Marker { batch: [0xee; 32], e_m: [0xee; 32], time: T0 - 1_024, verdict: Verdict::Rejected });
-    }
     for (k, entries) in groups.iter().enumerate() {
         let e_m = entries.iter().fold(ZERO, |e, x| entries_step(&e, &x.hash()));
         let batch = [k as u8 + 1 + ledger.standard.vacc[0]; 32];
-        out.push(Message::Marker { batch, e_m, time: T0, verdict: Verdict::Accepted });
+        out.push(Message::Marker { batch, e_m, verdict: Verdict::Accepted });
         out.extend(entries.iter().cloned().map(Message::Entry));
     }
     out

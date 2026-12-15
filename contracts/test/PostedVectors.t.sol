@@ -33,7 +33,7 @@ contract PostedVectorsTest is Test {
   function outputs (bool _key) internal pure returns (bytes memory _o) {
     _o = abi.encodePacked(
       keccak256("payload"), uint256(1), uint256(uint160(HUB)), uint256(3),
-      uint256(77), uint256(2), w(1), w(2)
+      uint256(2), w(1), w(2)
     );
     if (_key) {
       _o = abi.encodePacked(_o, w(7));
@@ -80,7 +80,7 @@ contract PostedVectorsTest is Test {
       v("upload_id"), v("fingerprint"), v("header_hash"), v("aggregate_3"), v("entries_hash")
     );
     assertEq(_batch, v("batch_id"));
-    assertEq(Posted.marker(_batch, _e3, 1234), v("marker"));
+    assertEq(Posted.marker(_batch, _e3), v("marker"));
     assertEq(Posted.batchFact(_batch, v("fingerprint"), v("header_hash"), v("aggregate_3")), v("batch_fact"));
     bytes32 _v1 = Posted.verdictStep(0, _batch, Posted.ACCEPTED);
     assertEq(_v1, v("verdict_1"));

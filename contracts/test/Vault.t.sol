@@ -179,7 +179,7 @@ contract VaultTest is Test {
         held: 3, outbox: _root, exits: 2,
         escrow: Codec.hash(vault.empty(), 0), posted: vault.POSTED_EMPTY()
       })),
-      0xcc63bdecc1f8dbdb883c66ae265a8d852ec32bf3600a17bb6b9a605426a3ad2a,
+      0x35b2478f2936272e7d629abf3ba21216b56087581168dd3893aa0a81b79faa2d,
       "a configuration"
     );
   }

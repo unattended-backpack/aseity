@@ -38,7 +38,7 @@ pub enum Message {
     /// A message through the vault.
     Vault(Posting),
     /// A batch's marker.
-    Marker { batch: Word, e_m: Word, time: u64, verdict: Verdict },
+    Marker { batch: Word, e_m: Word, verdict: Verdict },
     /// An entry of the open batch.
     Entry(Posted),
 }
@@ -222,10 +222,10 @@ pub fn leaf_of(ledger: &mut Ledger, domain: &Word, messages: &[Message]) -> Leaf
                 vault(&mut hints, ledger, posting);
                 outcomes.push(reference.take(posting));
             }
-            Message::Marker { batch, e_m, time, verdict } => {
+            Message::Marker { batch, e_m, verdict } => {
                 hints.push("cs_what", vec![E::new(1, 0)]);
-                ledger.take_marker(batch, e_m, *time, *verdict, &mut hints);
-                reference.take_marker(batch, e_m, *time, *verdict, &mut Hints::default());
+                ledger.take_marker(batch, e_m, *verdict, &mut hints);
+                reference.take_marker(batch, e_m, *verdict, &mut Hints::default());
             }
             Message::Entry(posted) => {
                 entry(&mut hints, ledger, domain, posted);
