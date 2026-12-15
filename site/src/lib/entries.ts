@@ -2,7 +2,6 @@
 // it until a batch carries it; and the operator's pool posted as one batch from this page's account.
 import { account } from './account.svelte';
 import { link } from './link.svelte';
-import { groupsOf } from './groups';
 import type { Hex } from './types';
 
 /** An entry and its credential's proof, as an operator's `entry` frame takes them. */
@@ -39,11 +38,10 @@ export async function postPool(progress: (text: string) => void): Promise<number
     setTimeout(() => (stop(), fail(new Error('the operator did not answer'))), 600_000);
     if (!link.say({ type })) (stop(), fail(new Error('no operator is connected')));
   });
-  // On one approval: the calls in as few transactions as each fits, in order (a wallet that sends EIP-5792 calls in
-  // sequence, Ark's grouped). A wallet that does not takes them one by one.
-  const groups = groupsOf(batch.transactions);
-  progress(`Asking ${account.using?.name ?? 'the wallet'} to send the batch: ${batch.transactions.length} calls in ${groups.length} transactions`);
-  const id = await account.sendCalls(batch.transactions, groups);
+  // On one approval: the calls in order, packed into as few transactions as fit by a wallet that packs them (Ark's
+  // `ark.pack`), else one each. A wallet that does not send EIP-5792 calls takes them one by one.
+  progress(`Asking ${account.using?.name ?? 'the wallet'} to send the batch: ${batch.transactions.length} calls`);
+  const id = await account.sendCalls(batch.transactions, true);
   if (id !== null) {
     for (;;) {
       const status = await account.callsStatus(id).catch(() => null);

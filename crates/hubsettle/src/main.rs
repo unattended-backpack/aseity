@@ -458,7 +458,9 @@ fn main() {
         let aggregate = hubsettle::prove_aggregate(&nodes, &Plan::default(), &mut Report::default());
         assert_eq!(aggregate.claim.word(), hub::posted::aggregate_word(&words), "the aggregate claims its entries' word");
         let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
-        let (to_uploads, to_hub) = hubsettle::posting::calls(&aggregate, &entries, &words, nonce);
+        // The one transaction limit, tunable (`TX_BYTES`).
+        let tx_bytes = std::env::var("TX_BYTES").ok().and_then(|n| n.parse().ok()).unwrap_or(hubsettle::posting::TX_BYTES);
+        let (to_uploads, to_hub) = hubsettle::posting::calls(&aggregate, &entries, &words, nonce, tx_bytes);
         let mut transactions: Vec<serde_json::Value> =
             to_uploads.iter().map(|data| serde_json::json!({ "to": uploads, "data": replica::hex(data) })).collect();
         transactions.push(serde_json::json!({ "to": hub, "data": replica::hex(&to_hub) }));

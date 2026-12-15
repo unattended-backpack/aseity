@@ -2,7 +2,7 @@
 //!
 //! `huboperator --rpc <url> --hub <address> [--from-block n] [--listen 127.0.0.1:18551] [--data artifacts/hubop]
 //!              [--contracts contracts] [--web artifacts/site-live] [--pkg web/pkg]
-//!              [--leaf-steps 2048] [--ws 127.0.0.1:18552] [--public-rpc <url>] [--public-rpc-log-range <blocks>] [--public-rpc-rate <per second>] [--poll-ms 700] [--log-range 2000]
+//!              [--leaf-steps 2048] [--ws 127.0.0.1:18552] [--public-rpc <url>] [--public-rpc-log-range <blocks>] [--public-rpc-rate <per second>] [--poll-ms 700] [--log-range 2000] [--tx-bytes 131072]
 //!              [--confirmations 0] [--p2p <multiaddr,...>] [--p2p-external <multiaddr,...>]
 //!              [--bootstrap <multiaddr,...>] [--mdns]`. Without `--rpc`
 //!              the node's address is `ETH_RPC_URL`'s. Without `--p2p` the operator joins no gossip network.
@@ -70,6 +70,8 @@ struct Settings {
     poll: Duration,
     log_range: u64,
     confirmations: u64,
+    /// The most bytes a transaction takes, whole (the public pool's limit): a batch's transactions are cut to it.
+    tx_bytes: usize,
     data: PathBuf,
     contracts: PathBuf,
     web: PathBuf,
@@ -1691,6 +1693,7 @@ fn settings() -> Result<(Settings, replica::Settings), String> {
         public_rpc_rate: flag("--public-rpc-rate").filter(|n| !n.is_empty()).map(|n| n.parse().map_err(|_| "--public-rpc-rate is no number")).transpose()?,
         poll: Duration::from_millis(number("--poll-ms", 700)?.max(50)),
         log_range: number("--log-range", 2000)?.max(1),
+        tx_bytes: number("--tx-bytes", hubsettle::posting::TX_BYTES as u64)?.max(16 * 1024) as usize,
         confirmations: number("--confirmations", 0)?,
         data: path("--data", "artifacts/hubop")?,
         contracts: path("--contracts", "contracts")?,

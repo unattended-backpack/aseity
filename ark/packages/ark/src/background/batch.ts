@@ -4,7 +4,7 @@ import * as vault from './vault'
 
 // Calls a page asked for under EIP-5792 with `atomicRequired: false`, which no single transaction could hold (a
 // settlement's proof alone is more gas than a block): sent one after another, each once the one before it lands,
-// on the holder's one approval. A page may group them (Ark's `ark.groups` capability): each group is then one
+// on the holder's one approval. A page may ask them packed (Ark's `ark.pack` capability): each group is then one
 // transaction of the vault's, its calls in order, as a batch's upload is: its proof's parts, its entries, its post. Ark stops at the first that fails, on the chain or before it, so that what follows
 // a failure costs nothing. The batch is kept in local storage as it goes, so that a restarted background goes on
 // where it was. Locked, it waits: nothing is sent, and the node is not asked, until the holder unlocks.

@@ -904,9 +904,29 @@ pub mod posting {
     use super::{NodeProof, Word};
     use aseity::posted::Entry;
 
-    /// The bytes one append carries: whole blocks of 4,096 (`Uploads.BLOCK`), inside the 131,072 bytes a
-    /// transaction the public pool takes.
-    pub const CHUNK: usize = 24 * 4096;
+    /// The most bytes a transaction takes, whole, as the public pool takes it (a node's `txMaxSize`): the one limit
+    /// a batch's transactions are cut to. Tunable: the operator's `--tx-bytes` (`TX_BYTES`), and `TX_BYTES` for
+    /// `hubsettle batch`.
+    pub const TX_BYTES: usize = 131_072;
+    /// What a sender wraps an uploads call in, at most, inside `TX_BYTES`: a plain transaction's envelope, or a
+    /// post-quantum smart account's (Ark's `executeSigned`, its 5,646-byte leanSPHINCS signature, its funding call and
+    /// the encoding of its calls, as Ark measures it in `lib/pack.ts`). Not a limit: the room the limit leaves.
+    pub const SENDER_BYTES: usize = 8 * 1024;
+    /// `Uploads.BLOCK`: the proof's bytes are taken in whole blocks.
+    pub const BLOCK: usize = 4096;
+    /// The bytes an `append` call takes beside its part: its selector, nonce, offset and length.
+    const APPEND_HEAD: usize = 4 + 3 * 32;
+
+    /// The most call bytes one transaction carries, for a transaction of at most `tx_bytes`.
+    pub fn call_bytes(tx_bytes: usize) -> usize {
+        tx_bytes.saturating_sub(SENDER_BYTES)
+    }
+
+    /// The bytes one append carries: as many whole blocks as fit one transaction of at most `tx_bytes`, with its call
+    /// and its sender's wrapping (29 blocks, 118,784 bytes, at 131,072).
+    pub fn part_bytes(tx_bytes: usize) -> usize {
+        (call_bytes(tx_bytes).saturating_sub(APPEND_HEAD) / BLOCK).max(1) * BLOCK
+    }
 
     fn selector(signature: &str) -> Vec<u8> {
         keccak256::hash(signature.as_bytes())[..4].to_vec()
@@ -965,13 +985,15 @@ pub mod posting {
     }
 
     /// A batch's calls in order: those to the uploads contract (the proof's parts, the entries, the close), then the
-    /// one to the hub. The entries go in `appendEntries` calls, as many to a call as fit in a chunk's bytes.
-    pub fn calls(aggregate: &NodeProof, entries: &[Entry], words: &[Word], nonce: u64) -> (Vec<Vec<u8>>, Vec<u8>) {
-        let mut uploads: Vec<Vec<u8>> = aggregate.proof.chunks(CHUNK).map(|chunk| append_call(nonce, chunk)).collect();
+    /// one to the hub, each to fit a transaction of at most `tx_bytes` ([`TX_BYTES`]). The entries go in
+    /// `appendEntries` calls, as many to a call as fit.
+    pub fn calls(aggregate: &NodeProof, entries: &[Entry], words: &[Word], nonce: u64, tx_bytes: usize) -> (Vec<Vec<u8>>, Vec<u8>) {
+        let part = part_bytes(tx_bytes);
+        let mut uploads: Vec<Vec<u8>> = aggregate.proof.chunks(part).map(|chunk| append_call(nonce, chunk)).collect();
         let mut group: Vec<Entry> = Vec::new();
         for entry in entries {
             group.push(entry.clone());
-            if group.len() > 1 && replica::logs::append_entries_calldata(nonce, &group).len() > CHUNK {
+            if group.len() > 1 && replica::logs::append_entries_calldata(nonce, &group).len() > call_bytes(tx_bytes) {
                 let last = group.pop().unwrap();
                 uploads.push(replica::logs::append_entries_calldata(nonce, &group));
                 group = vec![last];
@@ -982,5 +1004,20 @@ pub mod posting {
         }
         uploads.push(close_call(nonce));
         (uploads, post_messages_call(nonce, &header_cells(aggregate), words))
+    }
+}
+
+#[cfg(test)]
+mod transaction_limit {
+    use super::posting::*;
+
+    #[test]
+    fn a_proof_part_is_as_many_whole_blocks_as_fit_the_one_limit() {
+        assert_eq!(part_bytes(TX_BYTES), 29 * BLOCK);
+        assert!(part_bytes(TX_BYTES) + 4 + 3 * 32 + SENDER_BYTES <= TX_BYTES, "a part, its call and its sender's wrapping fit");
+        assert!(part_bytes(TX_BYTES) + BLOCK + 4 + 3 * 32 + SENDER_BYTES > TX_BYTES, "one block more would not");
+        // Tuned: twice the limit, twice and more the blocks; a tiny limit still carries a block.
+        assert_eq!(part_bytes(2 * TX_BYTES), 61 * BLOCK);
+        assert_eq!(part_bytes(1024), BLOCK);
     }
 }

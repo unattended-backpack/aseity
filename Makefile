@@ -129,7 +129,7 @@ OPERATOR_DOWN = if [ -f $(HUB_DATA)/operator.pid ] && kill -0 "$$(cat $(HUB_DATA
 # The operator of this instance's recorded hub, as a command.
 OPERATOR_LOCAL = read -r hub block _ < $(HUB_DEPLOYMENT); \
 	set -- ./target/release/huboperator --rpc $(LOCAL_RPC) --hub "$$hub" --from-block "$$block" \
-		--listen 127.0.0.1:$(HUB_PAGE_PORT) --data "$(HUB_DATA)/$$hub" --contracts contracts --web "$(HUB_WEB)" \
+		--listen 127.0.0.1:$(HUB_PAGE_PORT) --data "$(HUB_DATA)/$$hub" --contracts contracts --web "$(HUB_WEB)" --tx-bytes $(TX_BYTES) \
 		$(if $(HUB_P2P),--p2p "$(HUB_P2P)") $(if $(HUB_BOOTSTRAP),--bootstrap "$(HUB_BOOTSTRAP)") $(if $(HUB_MDNS),--mdns)
 
 .PHONY: init
@@ -507,6 +507,8 @@ endif
 CONFIRMATIONS ?= 2
 POLL_MS ?= 4000
 LOG_RANGE ?= 2000
+# The most bytes a transaction takes, whole: the public pool's limit, which a batch's transactions are cut to.
+TX_BYTES ?= 131072
 # Where a public operator listens on this machine: its own page and state
 # (never exposed), and the WebSocket that pages reach.
 OPERATOR_HTTP_PORT ?= 18590
@@ -776,7 +778,7 @@ operator: l1-ready build
 	exec ./target/release/huboperator --hub "$$hub" --from-block "$$block" \
 		--listen 127.0.0.1:$(OPERATOR_HTTP_PORT) --ws 127.0.0.1:$(OPERATOR_WS_PORT) \
 		--data "artifacts/public/$$chain/$$hub" --contracts contracts --web "$(SITE_LIVE)" \
-		--confirmations $(CONFIRMATIONS) --poll-ms $(POLL_MS) --log-range $(LOG_RANGE) \
+		--confirmations $(CONFIRMATIONS) --poll-ms $(POLL_MS) --log-range $(LOG_RANGE) --tx-bytes $(TX_BYTES) \
 		--public-rpc "$(PUBLIC_RPC)" --public-rpc-log-range "$(PUBLIC_RPC_LOG_RANGE)" --public-rpc-rate "$(PUBLIC_RPC_RATE)" \
 		--p2p /ip4/0.0.0.0/tcp/$(OPERATOR_P2P_PORT),/ip4/0.0.0.0/udp/$(OPERATOR_P2P_PORT)/quic-v1 \
 		$(if $(OPERATOR_BOOTSTRAP),--bootstrap "$(OPERATOR_BOOTSTRAP)")
@@ -878,7 +880,7 @@ run-image: l1-ready
 	echo "  Pages ask at ws://127.0.0.1:$(OPERATOR_WS_PORT)"; \
 	docker run --rm --name $(OPERATOR_NAME) --network host \
 		-e ETH_RPC_URL -e HUB="$$hub" -e HUB_BLOCK="$$block" \
-		-e CONFIRMATIONS=$(CONFIRMATIONS) -e POLL_MS=$(POLL_MS) -e LOG_RANGE=$(LOG_RANGE) \
+		-e CONFIRMATIONS=$(CONFIRMATIONS) -e POLL_MS=$(POLL_MS) -e LOG_RANGE=$(LOG_RANGE) -e TX_BYTES=$(TX_BYTES) \
 		-e HTTP_LISTEN=127.0.0.1:$(OPERATOR_HTTP_PORT) -e WS_LISTEN=127.0.0.1:$(OPERATOR_WS_PORT) \
 		-e P2P_PORT=$(OPERATOR_P2P_PORT) -e P2P_BOOTSTRAP="$(OPERATOR_BOOTSTRAP)" \
 		-e PUBLIC_RPC="$(PUBLIC_RPC)" -e PUBLIC_RPC_LOG_RANGE="$(PUBLIC_RPC_LOG_RANGE)" -e PUBLIC_RPC_RATE="$(PUBLIC_RPC_RATE)" \
@@ -938,7 +940,7 @@ setup-operator: l1-ready droplet-ready
 	@$(PUBLIC_HUB); \
 	echo "  Hub $$hub on chain $$chain, from block $$block."; \
 	printf '%s\n' "ETH_RPC_URL=$$ETH_RPC_URL" "HUB=$$hub" "HUB_BLOCK=$$block" \
-		"CONFIRMATIONS=$(CONFIRMATIONS)" "POLL_MS=$(POLL_MS)" "LOG_RANGE=$(LOG_RANGE)" \
+		"CONFIRMATIONS=$(CONFIRMATIONS)" "POLL_MS=$(POLL_MS)" "LOG_RANGE=$(LOG_RANGE)" "TX_BYTES=$(TX_BYTES)" \
 		"P2P_PORT=$(OPERATOR_P2P_PORT)" "P2P_EXTERNAL=/dns4/$(OPERATOR_DOMAIN)/tcp/$(OPERATOR_P2P_PORT)" \
 		"P2P_BOOTSTRAP=$(OPERATOR_BOOTSTRAP)" \
 		"PUBLIC_RPC=$(PUBLIC_RPC)" "PUBLIC_RPC_LOG_RANGE=$(PUBLIC_RPC_LOG_RANGE)" "PUBLIC_RPC_RATE=$(PUBLIC_RPC_RATE)" | \

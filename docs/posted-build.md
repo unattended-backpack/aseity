@@ -767,21 +767,27 @@ program opening and the in-guest rebuild; new deviations go there).
       now keeps.
     - `shielded_check` pays Bob 90 where it paid 110 (no two of his notes cover 110 now), and adds Alice depositing
       1000 and paying Bob 100 and Dave 200, both handed over before one batch carries them, and a split.
-51. **A batch in two transactions, on one approval (Tim, 2026-12-15).** Posting five entries took nine transactions:
-    the proof's two parts (a part is at most 98,304 bytes, under the 131,072 a public pool takes), one per entry, the
-    close and the post. Tim ruled out blobs: they are not post-quantum secure, so a batch's bytes stay calldata.
+51. **A batch in two transactions, on one approval, under one limit (Tim, 2026-12-15).** Posting five entries took
+    nine transactions: the proof's two parts, one per entry, the close and the post. Tim ruled out blobs: they are
+    not post-quantum secure, so a batch's bytes stay calldata. And one limit, tunable, as near 128 KB as can be.
     Built:
+    - **One limit: `TX_BYTES`, 131,072 bytes**, the most a transaction takes whole in the public pool (a node's
+      `txMaxSize`). The operator's `--tx-bytes` (`TX_BYTES` in `.env.example`, the Makefile, the image's
+      entrypoint), `TX_BYTES` for `hubsettle batch`, and each chain's `txBytes` in Ark (`lib/chains.ts`). Everything
+      else derives from it: a proof part is as many whole 4,096-byte blocks (`Uploads.BLOCK`) as fit one transaction
+      beside its call and its sender's wrapping (`posting::part_bytes`: 29 blocks, 118,784 bytes); the entries go
+      in as few `appendEntries` calls as fit. The room left beside a part, `SENDER_BYTES` (8 KiB), is a
+      post-quantum smart account's wrapping, as Ark measures it: `executeSigned`, its 5,646-byte leanSPHINCS
+      signature, its funding call, and room for the first send's path.
     - `Uploads.appendEntries(nonce, (machine, kind, pid, outputs, payload)[])`: `appendEntry`'s checks and `Entry`
-      log for each entry, in one call (`PostedMessages.t.sol`: the same batch either way). A batch's calls
-      (`hubsettle::posting::calls`) put its entries in as few `appendEntries` calls as fit a part's bytes. Readers
+      log for each entry, in one call (`PostedMessages.t.sol`: the same batch either way). Readers
       (`replica::appended_entry`, the operator's and the page's) find an entry by its word in either call, sent
       straight or through a smart account.
-    - Post on one approval, as Settle: the page sends a batch's calls under EIP-5792 with `atomicRequired: false`,
-      in groups of as many calls as fit one transaction (112,000 bytes, 16 calls), named in Ark's `ark.groups`
-      capability; Ark checks the groups, asks once, and sends each group as one transaction of the vault's, in turn.
-      Five entries: two transactions (the proof's first part; its second, the entries, the close and the post). A
-      wallet without `ark.groups` sends each call in its own transaction on one approval; one without EIP-5792, one
-      by one.
+    - **Post on one approval, as Settle:** the page sends a batch's calls under EIP-5792 with `atomicRequired:
+      false` and Ark's `ark.pack` capability; Ark, which alone knows how it wraps and signs a transaction, packs
+      them in order into as few transactions as fit its chain's `txBytes` (`lib/pack.ts`, measured as the vault
+      sends them), asks once, and sends each in turn. Five entries: two transactions. A wallet without `ark.pack`
+      sends each call in its own transaction on one approval; one without EIP-5792, one by one.
 
 ### Step 6d, part 1: Brainfuck on posted batches (done)
 

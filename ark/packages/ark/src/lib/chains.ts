@@ -11,12 +11,20 @@ export interface Chain {
   id: number
   name: string
   explorer?: string
+  /** The most bytes a transaction takes, whole, as the chain's public pool takes it (a node's `txMaxSize`). */
+  txBytes?: number
 }
 
+/** A transaction's most bytes, whole, where a chain says none: what the public pool takes. */
+export const TX_BYTES = 131_072
+
 export const CHAINS: Chain[] = [
-  { id: 11155111, name: 'Sepolia', explorer: 'https://sepolia.etherscan.io' },
-  { id: 1337, name: 'Local development chain' },
+  { id: 11155111, name: 'Sepolia', explorer: 'https://sepolia.etherscan.io', txBytes: TX_BYTES },
+  { id: 1337, name: 'Local development chain', txBytes: TX_BYTES },
 ]
+
+/** The most bytes a transaction takes on chain `id`. */
+export const txBytes = (id: number): number => CHAINS.find((c) => c.id === id)?.txBytes ?? TX_BYTES
 
 /** The vault factory: a node is used only once it is seen to hold it. */
 export const FACTORY = '0x0000000063a9c5AE0D5f1F24a389D17143b82007'

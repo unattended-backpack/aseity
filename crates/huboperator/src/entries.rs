@@ -206,7 +206,7 @@ fn post_these(shared: &Shared, pooled: Vec<Pooled>) -> Result<Value, String> {
     let bytes = aggregate.proof.clone();
     let nonce = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
     let entries: Vec<Entry> = pooled.iter().map(|p| p.entry.clone()).collect();
-    let (to_uploads, to_hub) = hubsettle::posting::calls(&aggregate, &entries, &words, nonce);
+    let (to_uploads, to_hub) = hubsettle::posting::calls(&aggregate, &entries, &words, nonce, shared.settings.tx_bytes);
     let mut transactions: Vec<Value> =
         to_uploads.iter().map(|data| json!({ "to": uploads, "data": hex(data) })).collect();
     transactions.push(json!({ "to": shared.settings.hub, "data": hex(&to_hub) }));

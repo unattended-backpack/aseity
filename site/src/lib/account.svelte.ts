@@ -205,11 +205,11 @@ class Account {
   /**
    * Send transactions, with no value, under EIP-5792 as calls that need not land as one: a wallet that sends calls in
    * sequence sends each in its own transaction, in order, on one approval. The calls' id; null if the wallet does
-   * not take EIP-5792 calls, and the page sends them one by one itself. With `groups` (how many calls each transaction
-   * sends, in order), a wallet that offers Ark's `ark.groups` sends each group as one transaction; one that does not
-   * sends each call as its own.
+   * not take EIP-5792 calls, and the page sends them one by one itself. `packed`: a wallet that offers Ark's
+   * `ark.pack` sends them in as few transactions as fit (it alone knows how its transactions are wrapped and signed);
+   * one that does not sends each call as its own.
    */
-  async sendCalls(calls: { to: Hex; data: Hex }[], groups?: number[]): Promise<string | null> {
+  async sendCalls(calls: { to: Hex; data: Hex }[], packed = false): Promise<string | null> {
     const using = this.using;
     if (!using) throw new Error('no wallet is connected');
     await this.#here(using.provider, using.name);
@@ -222,13 +222,13 @@ class Account {
       if (error instanceof Declined) throw error;
       return null;
     }
-    const grouped = groups && offered[chainId]?.['ark.groups']?.supported === true;
+    const pack = packed && offered[chainId]?.['ark.pack']?.supported === true;
     let answer: unknown;
     try {
       answer = await this.#ask(using.provider, 'wallet_sendCalls', [
         {
           version: '2.0.0', chainId, from, atomicRequired: false, calls: calls.map((c) => ({ to: c.to, data: c.data, value: '0x0' })),
-          ...(grouped ? { capabilities: { 'ark.groups': { groups } } } : {}),
+          ...(pack ? { capabilities: { 'ark.pack': { optional: true } } } : {}),
         },
       ]);
     } catch (error) {
