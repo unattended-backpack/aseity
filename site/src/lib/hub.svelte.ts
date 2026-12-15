@@ -11,7 +11,7 @@ import { tooWide } from './refusals';
 import { posted, survey, type Model, type RawEntry } from './survey';
 import type { Config, Hex, Log, Operator, Prover, ReplicaState } from './types';
 import { wallets } from './wallets.svelte';
-import { load, Replica, selftest } from './wasm';
+import { appendedCall, load, Replica, selftest } from './wasm';
 
 /** How often the chain is read when nothing asks for it sooner: as often as the operator reads it. */
 const POLL = 4000;
@@ -159,8 +159,9 @@ class Hub {
 
   /**
    * Put beside each `Marker` log its batch's entries for the machine (`batchEntries`): the `appendEntry` calls of the
-   * upload the `Messages` log of the same transaction names, found by the uploads contract's `Entry` logs. An entry
-   * appended from inside another contract is not read here, and the machine's alarm says its entries were not all read.
+   * upload the `Messages` log of the same transaction names, found by the uploads contract's `Entry` logs: each found
+   * in its transaction's input by its message word, whether the transaction called the uploads contract or a smart
+   * account (Ark's vault) called it. A batch whose entries are not all found stops its machine's run, with an alarm.
    */
   async #batchEntries(replica: Replica, cfg: Config, logs: Log[]) {
     const [marker, messages] = (JSON.parse(replica.topics()) as Hex[]).slice(6, 8).map((t) => t.toLowerCase());
@@ -176,8 +177,11 @@ class Hub {
       const found = await this.rpc<Log[]>('eth_getLogs', [{ address: uploads, fromBlock: '0x' + cfg.from.toString(16), toBlock: 'latest', topics: [entryTopic, upload, log.topics[1]] }]);
       const calls: Hex[] = [];
       for (const e of found) {
+        // `Entry(id, machine, kind, index, word)`.
+        const word = ('0x' + e.data.slice(2 + 128, 2 + 192)) as Hex;
         const tx = await this.rpc<{ to: Hex; input: Hex }>('eth_getTransactionByHash', [e.transactionHash]);
-        if (tx.to?.toLowerCase() === uploads.toLowerCase()) calls.push(tx.input);
+        const call = appendedCall(tx.input, word);
+        if (call) calls.push(call as Hex);
       }
       log.batchEntries = calls;
     }

@@ -74,6 +74,18 @@ pub fn append_entry(input: &[u8]) -> Option<aseity::posted::Entry> {
         payload: bytes_at(data, 160)?,
     })
 }
+/// The `appendEntry` call in a transaction's input whose entry has the message word `word` (an `Entry` log's): the
+/// call itself, or one a contract made for it, a smart account's or a bundler's, whose calldata the transaction holds
+/// verbatim. From the call's selector on. The word binds every byte of the entry but its payload, which its outputs
+/// bind by hash; the marker's entries hash checks the whole.
+pub fn appended_call<'a>(input: &'a [u8], word: &Word) -> Option<&'a [u8]> {
+    let selector = &topic(APPEND_ENTRY)[..4];
+    (0..input.len().saturating_sub(3))
+        .filter(|&k| &input[k..k + 4] == selector)
+        .map(|k| &input[k..])
+        .find(|call| append_entry(call).is_some_and(|e| e.word() == *word))
+}
+
 /// `Hub.pin(machine)`: anyone pins a machine's configuration, so its exits can be withdrawn under it.
 pub const PIN: &str = "pin(uint256)";
 /// `MachineVault.withdraw(envelope, index, to, value, path, payee)`.
@@ -474,6 +486,8 @@ pub struct Followed {
     pub position: Option<u64>,
     /// Something the chain said that the reference does not agree with.
     pub alarm: Option<String>,
+    /// A batch whose entries were not all read: the run stops at its marker, and takes nothing after it.
+    pub stuck: bool,
 }
 
 impl Followed {
@@ -538,6 +552,9 @@ impl Followed {
 
     /// Take one more message into the run.
     fn push(&mut self, taken: Taken) {
+        if self.stuck {
+            return;
+        }
         let Some(follow) = &mut self.follow else { return };
         let escrow = follow.standard().escrow.clone();
         match follow.push(&taken) {
@@ -959,6 +976,7 @@ impl Replica {
             settled_count: 0,
             position,
             alarm: None,
+            stuck: false,
         };
         followed.rebuild(Vec::new());
         self.machines.push(followed);
@@ -988,7 +1006,9 @@ impl Replica {
         let verdict = self.verdicts.get(&batch).copied().unwrap_or(aseity::posted::Verdict::Accepted);
         let batched = Batched { batch, e_m, verdict, entries };
         if !batched.whole() {
-            followed.alarm = Some(format!("the entries of marker {index} were not all read"));
+            // The run cannot go past a batch it cannot read: its entries are what the machine takes next.
+            followed.alarm = Some(format!("the entries of marker {index} were not all read: the run stops there"));
+            followed.stuck = true;
         }
         let entry = Entry::Queued { origin: [0; 32], value: [0; 32] };
         followed.queue.push(Queued {
@@ -1593,6 +1613,42 @@ pub fn selftest() -> Result<String, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn entry(seed: u8) -> aseity::posted::Entry {
+        aseity::posted::Entry { machine: 1, kind: 1, pid: [seed; 32], outputs: vec![seed; 192], payload: vec![seed ^ 0xff; 80] }
+    }
+
+    #[test]
+    fn an_entry_appended_through_a_smart_account_is_found_by_its_word() {
+        // A smart account's call holds the `appendEntry` calldata verbatim, inside its own: two of them here, between
+        // bytes of the account's own.
+        let (a, b) = (entry(3), entry(4));
+        let (call_a, call_b) = (logs::append_entry_calldata(1, &a), logs::append_entry_calldata(1, &b));
+        let outer = [vec![0x51; 4], vec![0; 100], call_a.clone(), vec![7; 33], call_b.clone(), vec![0; 12]].concat();
+        let found = appended_call(&outer, &b.word()).expect("b's call is found by its word");
+        assert_eq!(append_entry(found), Some(b.clone()));
+        assert_eq!(append_entry(appended_call(&outer, &a.word()).unwrap()), Some(a));
+        assert!(appended_call(&outer, &entry(5).word()).is_none(), "no call of another word");
+        assert_eq!(appended_call(&call_b, &b.word()), Some(&call_b[..]), "a call to the uploads contract itself");
+    }
+
+    #[test]
+    fn a_batch_whose_entries_are_not_read_stops_the_run_and_raises_no_panic() {
+        let hub = [0x11; 20];
+        let settings = Settings::standard(1, hub, [0xbf; 32], [0xc0; 32], None);
+        let genesis = settings.kind(&[0xc0; 32]).unwrap().genesis();
+        let mut replica = Replica::new(settings);
+        replica.take_rpc_log(&logs::created(&hub, 0, &[0xc0; 32], &[0xee; 20], &genesis, "coins", 1, 0)).unwrap();
+        // Two batches, the first's entries unread: its marker opens a batch that nothing closes.
+        let mut unread = logs::marker(&hub, 0, 0, &[1; 32], &[entry(3)], 2, 0);
+        unread["batchEntries"] = serde_json::json!([]);
+        replica.take_rpc_log(&unread).unwrap();
+        replica.take_rpc_log(&logs::marker(&hub, 0, 1, &[2; 32], &[entry(4)], 3, 0)).unwrap();
+        let followed = &replica.machines[0];
+        assert!(followed.stuck && followed.alarm.as_deref().is_some_and(|a| a.contains("not all read")));
+        assert_eq!((followed.posted, followed.records.len()), (2, 0), "the run stops at the unread batch");
+        let _ = replica.state();
+    }
 
     #[test]
     fn the_selftest_passes() {

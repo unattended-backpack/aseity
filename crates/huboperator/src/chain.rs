@@ -109,11 +109,15 @@ impl Rpc {
             let mut calls = Vec::new();
             for entry in &found {
                 let hash = entry["transactionHash"].as_str().ok_or("an Entry log has no transaction")?;
+                // `Entry(id, machine, kind, index, word)`: the word names the entry among the calls the transaction
+                // holds, sent to the uploads contract itself or made through a smart account.
+                let data = replica::unhex(entry["data"].as_str().unwrap_or("")).map_err(|why| format!("an Entry log: {why}"))?;
+                let Some(word) = data.get(64..96).and_then(|w| <[u8; 32]>::try_from(w).ok()) else { continue };
                 let tx = self.request("eth_getTransactionByHash", json!([hash]))?;
-                if !tx["to"].as_str().is_some_and(|to| to.eq_ignore_ascii_case(uploads)) {
-                    continue;
+                let input = replica::unhex(tx["input"].as_str().unwrap_or("")).map_err(|why| format!("a transaction's input: {why}"))?;
+                if let Some(call) = replica::appended_call(&input, &word) {
+                    calls.push(replica::hex(call));
                 }
-                calls.push(tx["input"].as_str().unwrap_or("").to_string());
             }
             log["batchEntries"] = json!(calls);
         }
