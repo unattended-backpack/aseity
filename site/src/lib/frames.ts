@@ -45,6 +45,7 @@ export function readStatus(frame: Record<string, unknown>): Reading {
     pool: Array.isArray(frame.pool) ? frame.pool.map(count) : [],
     pending: list(frame.pending).map((e) => ({
       machine: count(e.machine), kind: count(e.kind), pid: hex(e.pid), outputs: hex(e.outputs), payload: hex(e.payload), word: hex(e.word),
+      proven: e.proven !== false,
     })).filter((e) => e.pid.length === 66),
     network: frame.network && typeof frame.network === 'object'
       ? (({ peers, relayed, refused, fetched, served, spans }) => ({ peers: count(peers), relayed: count(relayed), refused: count(refused), fetched: count(fetched), served: count(served), spans: count(spans) }))(record(frame.network))

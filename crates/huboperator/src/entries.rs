@@ -12,17 +12,21 @@ use aseity::posted::{Entry, Outputs};
 use hubsettle::{App, NodeProof, Plan, Report, Word};
 use lean_vm_core::StableProver;
 use serde_json::{Value, json};
+use std::sync::Arc;
 use std::time::Instant;
 
 /// The most entries a batch holds (`Uploads.MAX_ENTRIES`).
 pub const MAX_ENTRIES: usize = 256;
 
-/// An entry in the pool: the entry, its message node, and its message word.
+/// An entry in the pool: the entry, its message word, its credential's proof (checked), and its message node once
+/// the prover has made it ([`prover`]): an entry is taken as soon as its proof checks, and its node is proven after,
+/// before a batch carries it.
 #[derive(Clone)]
 pub struct Pooled {
     pub entry: Entry,
-    pub node: NodeProof,
+    pub node: Option<NodeProof>,
     pub word: Word,
+    pub proof: Vec<u8>,
 }
 
 /// The credential program a machine of the kind named `kind` fixes for messages of kind `message`, if any.
@@ -38,7 +42,8 @@ pub fn credential(kind: &str, message: u64) -> Option<&'static App> {
 
 /// Take an entry handed over with its credential's proof (`proof`, the VM proof's bytes) into the pool: the hub's
 /// checks at append (the machine fixed the program for the kind; the outputs read, name this chain, hub and machine,
-/// and sign the payload), the credential's proof, then its message node. Returns the message word.
+/// and sign the payload), then the credential's proof. Returns the message word at once: the entry's message node,
+/// seconds of proving, is the prover's to make after ([`prover`]), and a post waits for it.
 pub fn take(shared: &Shared, entry: Entry, proof: Vec<u8>) -> Result<Word, String> {
     let (kind, spent) = {
         let state = lock(shared);
@@ -73,16 +78,59 @@ pub fn take(shared: &Shared, entry: Entry, proof: Vec<u8>) -> Result<Word, Strin
     if !credential.verify(app) {
         return Err("the credential's proof does not verify".to_string());
     }
-    let at = Instant::now();
-    let (node, _) = hub::prove_message::<StableProver>(app, &credential, entry.machine, entry.kind, hub::caps::LOG_INV_RATE)
-        .map_err(|e| format!("the message node does not prove: {e:?}"))?;
-    say(&format!("entry for machine {}: message node in {:.1} s", entry.machine, at.elapsed().as_secs_f64()));
     let mut state = lock(shared);
     if state.entries.len() >= MAX_ENTRIES * 4 {
         return Err("the pool of entries is full".to_string());
     }
-    state.entries.push(Pooled { entry, node, word });
+    state.entries.push(Pooled { entry, node: None, word, proof: credential.proof });
     Ok(word)
+}
+
+/// The pool's prover: makes the message node of each entry taken without one, in the order taken, one at a time (a
+/// node is seconds of proving, and many at once would starve the run's own proving). An entry whose node does not
+/// prove leaves the pool. Runs for as long as the operator does.
+pub fn prover(shared: Arc<Shared>) {
+    loop {
+        let next = {
+            let state = lock(&shared);
+            state.entries.iter().find(|p| p.node.is_none()).map(|p| (p.entry.clone(), p.word, p.proof.clone()))
+        };
+        let Some((entry, word, proof)) = next else {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            continue;
+        };
+        let kind = {
+            let state = lock(&shared);
+            state.replica.machines.get(entry.machine as usize).and_then(|m| m.kind())
+        };
+        let Some(app) = kind.and_then(|kind| credential(kind, entry.kind)) else {
+            // Its machine is no longer one this operator follows: the entry cannot be proven here.
+            lock(&shared).entries.retain(|p| !(p.word == word && p.entry == entry));
+            continue;
+        };
+        let credential = hub::CredentialProof { program: entry.pid, outputs: keccak256::hash(&entry.outputs), proof };
+        let at = Instant::now();
+        let made = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            hub::prove_message::<StableProver>(app, &credential, entry.machine, entry.kind, hub::caps::LOG_INV_RATE)
+        }));
+        let mut state = lock(&shared);
+        let at_pool = state.entries.iter().position(|p| p.word == word && p.entry == entry);
+        match (made, at_pool) {
+            (Ok(Ok((node, _))), Some(k)) => {
+                say(&format!("entry for machine {}: message node in {:.1} s", entry.machine, at.elapsed().as_secs_f64()));
+                state.entries[k].node = Some(node);
+            }
+            (_, None) => {}
+            (failed, Some(k)) => {
+                let why = match failed {
+                    Ok(Err(e)) => format!("{e:?}"),
+                    _ => "the prover panicked".to_string(),
+                };
+                say(&format!("entry for machine {}: its message node does not prove ({why}); it leaves the pool", entry.machine));
+                state.entries.remove(k);
+            }
+        }
+    }
 }
 
 /// A Brainfuck program and its input handed over whole: made an entry under a credential of this operator's own, a
@@ -187,6 +235,29 @@ pub fn post(shared: &Shared) -> Result<Value, String> {
     if pooled.is_empty() {
         return Err("this operator holds no entry to post".to_string());
     }
+    // The prover may not have made every node yet: wait for each, as long as it is in the pool.
+    let waited = Instant::now();
+    let pooled = loop {
+        let state = lock(shared);
+        let now: Vec<Pooled> = pooled
+            .iter()
+            .filter_map(|p| state.entries.iter().find(|q| q.word == p.word && q.entry == p.entry).cloned())
+            .collect();
+        if now.is_empty() {
+            return Err("no entry of this batch could be proven: none is left to post".to_string());
+        }
+        if now.iter().all(|p| p.node.is_some()) {
+            break now;
+        }
+        drop(state);
+        if waited.elapsed() > std::time::Duration::from_secs(900) {
+            return Err("the operator's prover has not made every entry's message node in fifteen minutes".to_string());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(250));
+    };
+    if waited.elapsed().as_secs_f64() > 0.5 {
+        say(&format!("waited {:.1} s for the pool's message nodes before posting", waited.elapsed().as_secs_f64()));
+    }
     post_these(shared, pooled)
 }
 
@@ -195,7 +266,7 @@ fn post_these(shared: &Shared, pooled: Vec<Pooled>) -> Result<Value, String> {
     let uploads = uploads_of(&Rpc::new(&shared.settings.rpc), &shared.settings.hub)?;
     let began = Instant::now();
     let mut report = Report::default();
-    let nodes: Vec<NodeProof> = pooled.iter().map(|p| p.node.clone()).collect();
+    let nodes: Vec<NodeProof> = pooled.iter().map(|p| p.node.clone().expect("a post waits for every node")).collect();
     let plan: Plan = shared.settings.plan;
     let aggregate = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| hubsettle::prove_aggregate(&nodes, &plan, &mut report)))
         .map_err(|_| "the aggregate did not prove: see the operator's log".to_string())?;

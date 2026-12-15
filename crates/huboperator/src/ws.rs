@@ -383,6 +383,7 @@ fn status(shared: &Shared) -> String {
         .map(|p| json!({
             "machine": p.entry.machine, "kind": p.entry.kind, "pid": hex(&p.entry.pid),
             "outputs": hex(&p.entry.outputs), "payload": hex(&p.entry.payload), "word": hex(&p.word),
+            "proven": p.node.is_some(),
         }))
         .collect();
     json!({

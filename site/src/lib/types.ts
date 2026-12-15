@@ -116,6 +116,8 @@ export interface PooledEntry {
   outputs: Hex;
   payload: Hex;
   word: Hex;
+  /** Whether the operator has proven its message node: a post waits for every entry's. */
+  proven?: boolean;
 }
 
 /** A configuration of the standard, opened: what `MachineVault.withdraw` is shown. */

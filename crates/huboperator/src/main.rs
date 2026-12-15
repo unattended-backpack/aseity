@@ -1292,6 +1292,7 @@ pub(crate) fn state_json(shared: &Shared) -> Value {
         .map(|p| json!({
             "machine": p.entry.machine, "kind": p.entry.kind, "pid": hex(&p.entry.pid),
             "outputs": hex(&p.entry.outputs), "payload": hex(&p.entry.payload), "word": hex(&p.word),
+            "proven": p.node.is_some(),
         }))
         .collect();
     json!({
@@ -1812,6 +1813,11 @@ fn main() {
     {
         let shared = shared.clone();
         std::thread::spawn(move || entries::watch(shared));
+    }
+    {
+        // The pool's message nodes, proven after their entries are taken.
+        let shared = shared.clone();
+        std::thread::spawn(move || entries::prover(shared));
     }
     let mut servers = Vec::new();
     for _ in 0..4 {
