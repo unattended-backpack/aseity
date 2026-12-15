@@ -24,10 +24,10 @@ lane is now built as the plan says (item 46): reveals are batch entries, and `Hu
 - Checks after items 46 to 48: see "Closing the plan" at the end of this log; none failed.
 
 **Calls for Tim.** Item 46 (the shape of the cut, Brainfuck and Coins included), item 47 (decision 17 as built,
-and the page's checkbox) and item 49 (Shielded's anchors at genesis and at each deposit, which removing expiry
-needed).
+and the page's checkbox), item 49 (Shielded's anchors at genesis and at each deposit, which removing expiry
+needed) and item 50 (a deposit is two notes; the wallet's note policy).
 
-**Decisions for Tim's review:** items 1 to 49 below. Items 26, 29 to 31, 38, 39 and 42 are superseded by 46; their
+**Decisions for Tim's review:** items 1 to 50 below. Items 26, 29 to 31, 38, 39 and 42 are superseded by 46; their
 text stays as the record.
 
 **Not done yet.** The page is built, not published. Nothing is deployed. The colleague doc's and the deviations
@@ -741,6 +741,32 @@ program opening and the in-guest rebuild; new deviations go there).
       takes no expiry argument.
     - The end-to-end scripts post no priming batches: `operator_check`, `posted_check`, `shielded_check` lose them;
       `gossip_check` keeps its two batches per machine, the first now a real program.
+50. **A deposit is two notes; the wallet keeps notes ready (Tim, 2026-12-15).** A shielded payment spends whole
+    notes and makes change that is spendable only once its batch is in, so one note is one payment at a time: a
+    second payment waits for the first's change. Tim wants payments that do not contend to go together, and chose
+    (over chained anchors, which link a spend to the one before it) notes the wallet keeps several of. Built:
+    - **The standard (the call for Tim).** Every deposit makes two notes in its slot pair, which before held one
+      note and an empty slot: worth `v - floor(v/2)` and `floor(v/2)` (`shielded::deposit_values`), of the
+      deposit's one inner commitment, the first with the deposit's `rho` as before and the second with
+      `H(domain | accumulator | 1 | "shld/dep")` (`deposit_rhos`), so each has its own tag. The deposit's bytes,
+      the vault's calldata and a wallet's deposit numbering are unchanged; the tree is still appended in pairs. In
+      the leaf guest the halving is a shift of the value's bits and the larger half adds the low bit back
+      (`sh_deposit`, `sh_cell`), checked against the reference for 1, 7, 1,000,000,007 and 2^128 - 1 wei. Two
+      notes, not four: four would take two pairs of slots and two climbs of the tree; two keep the tree's shape and
+      a split makes more. Changes every shielded configuration after a deposit; the session's fixtures are proven
+      again.
+    - **The wallet's policy.** A payment spends the smallest note that covers it, or the pair that covers it least
+      over, so it ties up one note where one will do and leaves the larger for larger payments (`gather`). A split
+      (`Wallet::split`, `shieldedwallet split`, the module's `shielded.split`, Ark's `pcs_shieldedSplit`) pays the
+      largest ready note to the wallet itself as two halves; on the chain it is a payment like any other. It is
+      approved in Ark as every spend is, so the page's "Keep 4 notes ready" (split while fewer than four are ready
+      and another stays ready meanwhile) is opt-in: each split is a prompt.
+    - **The balance.** Beside what is spendable: what is ready now and in how many notes (as many payments can go
+      at once), the most one payment moves (the two largest ready), what the wallet's transactions not yet in the
+      run are spending, and what they give back (`incoming`: change, or a split's notes), which a pending record
+      now keeps.
+    - `shielded_check` pays Bob 90 where it paid 110 (no two of his notes cover 110 now), and adds Alice depositing
+      1000 and paying Bob 100 and Dave 200, both handed over before one batch carries them, and a split.
 
 ### Step 6d, part 1: Brainfuck on posted batches (done)
 

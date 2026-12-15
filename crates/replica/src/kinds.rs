@@ -586,11 +586,11 @@ impl Follow for ShieldedMachine {
             });
         }
         let outcome = ledger.take(&self.domain, taken.entry, &taken.first, &taken.second);
-        // A deposit's note: its commitment and slot, which its owner's wallet finds by the inner commitment it
-        // posted.
+        // A deposit's two notes: their commitments and the first's slot, which its owner's wallet finds by the inner
+        // commitment it posted.
         let did = match outcome {
-            shielded::Taken::Deposited { commitment, slot } => {
-                json!({ "did": "deposited", "commitment": hex(&commitment), "slot": slot })
+            shielded::Taken::Deposited { commitments, slot } => {
+                json!({ "did": "deposited", "commitment": hex(&commitments[0]), "commitments": [hex(&commitments[0]), hex(&commitments[1])], "slot": slot })
             }
             shielded::Taken::Refunded { exit } => json!({ "did": "refunded", "exit": exit }),
             shielded::Taken::Passed => json!({ "did": "nothing" }),

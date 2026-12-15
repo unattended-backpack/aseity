@@ -442,9 +442,10 @@ pub fn leaf_streams_on(ledger: &Ledger, message: &Message, domain: &Word) -> Str
             let small = taken.value[..16] == [0; 16];
             if taken.paid && first.len() == shielded::DEPOSIT_BYTES && small && ledger.count + 2 < shielded::CAPACITY {
                 let value = u128::from_be_bytes(taken.value[16..].try_into().unwrap());
-                let rho = shielded::deposit_rho(domain, &ledger.standard.inbox);
-                let cm = shielded::note_commitment(&first[..].try_into().unwrap(), value, &rho);
-                make_hints(ledger, &[cm, shielded::ZERO], &mut h);
+                let (values, rhos) = (shielded::deposit_values(value), shielded::deposit_rhos(domain, &ledger.standard.inbox));
+                let inner: shielded::Word = first[..].try_into().unwrap();
+                let cms = [0, 1].map(|k| shielded::note_commitment(&inner, values[k], &rhos[k]));
+                make_hints(ledger, &cms, &mut h);
                 h.push("sh_hist_append", path_cells(&ledger.history.path(ledger.records.len() as u32)));
             } else {
                 after.standard.wei(&coins::flat(first), &coins::flat(second), second, &taken, taken.paid, &mut told);

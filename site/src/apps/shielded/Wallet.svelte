@@ -7,7 +7,7 @@
   import { number, short } from '../../lib/format';
   import { kept } from '../../lib/kept';
   import { link } from '../../lib/link.svelte';
-  import { ShieldedWallet } from './wallet.svelte';
+  import { KEEP_READY, ShieldedWallet } from './wallet.svelte';
 
   let { machine }: { machine: number } = $props();
 
@@ -41,6 +41,14 @@
   $effect(() => {
     void run;
     if (ready && !untrack(() => wallet.busy)) untrack(() => void wallet.refresh(true));
+  });
+
+  // Keeping notes ready: with fewer than KEEP_READY and no split under way, the wallet is asked to split its largest,
+  // as long as another note stays ready meanwhile. Each split is asked for, in the wallet, as every spend is.
+  $effect(() => {
+    const b = wallet.balance;
+    if (!ready || !wallet.keepReady || !b || untrack(() => wallet.busy) || wallet.splitting) return;
+    if ((b.ready ?? 0) >= 2 && (b.ready ?? 0) < KEEP_READY) untrack(() => void wallet.split(false));
   });
 
   // A clock for what is under way.
@@ -81,6 +89,17 @@
       <span class="note">spendable, in {number(notes.filter((n) => n.standing === 'spendable').length)} notes{spent ? `; ${number(spent)} spent` : ''}</span>
       <button type="button" class="link" disabled={wallet.busy} onclick={() => wallet.refresh()}>read again</button>
     </div>
+    {#if wallet.balance}
+      {@const b = wallet.balance}
+      {@const spending = notes.filter((n) => n.standing === 'spending').reduce((sum, n) => sum + BigInt(n.value), 0n)}
+      <ul class="balance-parts">
+        <li><span class="mono">{number(b.ready_value ?? '0')}</span> ready now, in {number(b.ready ?? 0)} {b.ready === 1 ? 'note' : 'notes'}: as many payments can go at once, and the most one moves is <span class="mono">{number(b.most ?? '0')}</span></li>
+        {#if spending > 0n}<li><span class="mono">{number(spending)}</span> being spent by your transactions not yet in the run</li>{/if}
+        {#if BigInt(b.incoming ?? '0') > 0n}
+          <li><span class="mono">{number(b.incoming ?? '0')}</span> coming back to you, as change or a split's notes: spendable once their batch is posted{wallet.optimistic ? '' : ' and a landing decides it (or tick the box below to spend after the post)'}</li>
+        {/if}
+      </ul>
+    {/if}
     {#if notes.length}
       <ul class="notes">
         {#each notes as n}
@@ -107,7 +126,14 @@
       <label><span>Deposit, wei</span><input type="text" inputmode="numeric" aria-label="Wei to deposit" bind:value={depositWei} /></label>
       <button type="button" disabled={wallet.busy || !wei(depositWei)} onclick={() => wallet.deposit(depositWei.trim())}>Deposit through the vault</button>
     </div>
-    <p class="note">{who}'s vault sends the wei to the machine's vault. The chain sees it go in; the note it makes is yours, and nothing on the chain says so.</p>
+    <p class="note">{who}'s vault sends the wei to the machine's vault. The chain sees it go in; the machine makes two notes of it, about half each, yours, and nothing on the chain says so. Two notes let two payments go at once.</p>
+
+    <hr class="split" />
+    <div class="row">
+      <button type="button" disabled={wallet.busy || !(wallet.balance?.ready ?? 0)} onclick={() => wallet.split(true)}>Split a note</button>
+      <label style="margin:0"><input type="checkbox" bind:checked={wallet.keepReady} disabled={wallet.busy} /> Keep {KEEP_READY} notes ready</label>
+    </div>
+    <p class="note">Each payment spends whole notes and gives the rest back as change, which is only spendable once its batch is in. So the notes ready are how many payments can go at once, in one batch. A split pays your largest note to yourself as two halves; nothing leaves your notes, and on the chain it looks like any payment. Kept ready, the page asks {who} to split whenever fewer than {KEEP_READY} notes are ready and another stays ready meanwhile; each split is asked for, as every spend is.</p>
 
     <hr class="split" />
     <label><span>Pay to</span><input type="text" spellcheck="false" placeholder="a shielded address: shld…" aria-label="The shielded address paid" bind:value={payTo} /></label>
@@ -115,7 +141,7 @@
       <label><span>Amount, wei</span><input type="text" inputmode="numeric" aria-label="Wei paid" bind:value={payWei} /></label>
       <button type="button" class="primary" disabled={wallet.busy || !wei(payWei) || !shielded(payTo)} onclick={() => wallet.pay(payTo.trim(), payWei.trim(), false)}>Prove and pay</button>
     </div>
-    <p class="note">{who} spends up to two of your notes, proves the transaction in zero knowledge, and the page hands it to the operator: the payee finds the note in the run within seconds. Who paid whom, and how much, the chain never learns.</p>
+    <p class="note">{who} spends the smallest note that covers the payment (or the two that cover it best), proves the transaction in zero knowledge, and the page hands it to the operator: the payee finds the note in the run within seconds. Who paid whom, and how much, the chain never learns.</p>
     <label style="margin:10px 0 0"><input type="checkbox" bind:checked={wallet.optimistic} disabled={wallet.busy} /> Spend notes before a landing decides their batch</label>
     <p class="note">A spend names an anchor its notes are under: a root the machine recorded at a deposit or at a batch's end. By default every batch that root depends on is one the hub has decided (a landing accepted it); a note made by a newer batch waits for the next landing. Ticked, a spend anchors to the newest root at once, and if the L1 judge rejects a batch it depends on the spend no longer applies and is made again.</p>
 

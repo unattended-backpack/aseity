@@ -20,6 +20,8 @@
 //!     shieldedwallet deposit <name> <wei>        the calldata of a deposit to the wallet, for the machine's vault
 //!     shieldedwallet send <from> <to> <wei>      pay `to` (a wallet here, an address, or an address file)
 //!     shieldedwallet withdraw <name> <wei> <to>  pay wei out to the L1 account `to` (20 bytes, hex)
+//!     shieldedwallet split <name>                pay the largest note ready to the wallet itself as two halves,
+//!                                                so two payments can go at once
 //!     shieldedwallet send-entry <from> <to> <wei>  a payment kept as `send` keeps it, its entry and proof printed
 //!                                                as JSON and handed to no one: for a batch posted with no operator
 //!     shieldedwallet balance <name>              the wallet's notes, and its transactions not yet taken in
@@ -252,6 +254,21 @@ fn send(from: &str, to: &str, wei: u128) {
     hand_over_proven(from, &wallet, &handover, at.elapsed().as_secs_f64());
 }
 
+/// Split the largest note `name` has ready into two, paid to itself, and hand the split to the operators.
+fn split(name: &str) {
+    let mut wallet = load(name);
+    let machine = rebuild();
+    wallet.reckon(&machine);
+    let at = Instant::now();
+    match wallet.split(&machine, true, &mut rand::rng()).unwrap_or_else(|why| fail(why)) {
+        Some(handover) => {
+            println!("{name} pays itself: the {} on machine {}", handover.what, machine.index);
+            hand_over_proven(name, &wallet, &handover, at.elapsed().as_secs_f64())
+        }
+        None => fail(format!("{name} has no note of two wei or more ready to split")),
+    }
+}
+
 /// A payment of `wei` new wei to `to` through the machine's vault, its payee hidden until `reveal`: the calldata of
 /// its commitment is printed, to be posted with the wei.
 fn private(name: &str, to: &str, wei: u128) {
@@ -403,6 +420,7 @@ fn main() {
             println!("{}", handover.body);
         }
         ["withdraw", name, wei, to] => withdraw(name, amount(wei), to),
+        ["split", name] => split(name),
         ["balance", name] => balance(name),
         ["resubmit", name] => resubmit(name),
         ["status"] => status(),
@@ -411,7 +429,7 @@ fn main() {
         ["cancel", name] => cancel(name),
         _ => {
             eprintln!(
-                "usage: shieldedwallet key|address|balance|resubmit|reveal|cancel <name> | deposit <name> <wei> | send <from> <to> <wei> | withdraw <name> <wei> <to> | private <name> <to> <wei> | status"
+                "usage: shieldedwallet key|address|balance|resubmit|reveal|cancel|split <name> | deposit <name> <wei> | send <from> <to> <wei> | withdraw <name> <wei> <to> | private <name> <to> <wei> | status"
             );
             eprintln!("       SHIELDED_OPERATOR (comma-separated; default http://127.0.0.1:18550), SHIELDED_MACHINE, SHIELDED_WALLETS");
             std::process::exit(2);

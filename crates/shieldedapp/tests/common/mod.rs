@@ -28,13 +28,13 @@ pub fn sealed(seed: u8) -> shielded::Sealed {
     shielded::Sealed { note: [seed; shielded::NOTE_CIPHERTEXT], change: [!seed; shielded::CHANGE_CIPHERTEXT] }
 }
 
-/// A deposit of `value` wei to `key`, hidden by the rcm `word(seed)`, into `ledger` as it stands: the queued message
-/// and the note it makes in the ledger's next slot.
+/// A deposit of twice `value` wei to `key`, hidden by the rcm `word(seed)`, into `ledger` as it stands: the queued
+/// message and the first of the two notes it makes, worth `value`, in the ledger's next slot.
 pub fn deposit(ledger: &Ledger, key: Word, value: u128, seed: u8) -> (Message, Note) {
-    let rho = shielded::deposit_rho(&domain(), &ledger.accumulator());
+    let rho = shielded::deposit_rhos(&domain(), &ledger.accumulator())[0];
     let note = Note { owner: shielded::address(&key), value, rho, rcm: word(seed) };
-    let message =
-        Message::Queued { first: note.inner().to_vec(), second: vec![], origin: origin(), value: aseity::number(value) };
+    let brought = aseity::number(2 * value);
+    let message = Message::Queued { first: note.inner().to_vec(), second: vec![], origin: origin(), value: brought };
     (message, note)
 }
 

@@ -75,9 +75,11 @@
 //!   it refuses (`aseity::Refusal`); a spend it takes applies unless the kind refuses it ([`Unapplied`]), and either
 //!   way the leaf proves the outcome. At the batch's last entry the history records its end.
 //! - A queued message that brings wei is a deposit if its first stream is 32 bytes, an inner commitment: the machine
-//!   makes the note of that inner commitment, of the wei it brought, with the `rho` of the inbox's accumulator before
-//!   it ([`deposit_rho`]), in the next two slots (the second left empty). Any other message that brings wei, a value
-//!   of 2^128 or more, or a deposit the trees have no room for, is paid back to its account.
+//!   makes two notes of that inner commitment in the next two slots, the wei it brought split between them, the
+//!   first the larger half ([`deposit_values`]), each with its own `rho` from the inbox's accumulator before it
+//!   ([`deposit_rhos`]). So one deposit is two notes, which two spends can each spend at once, in one batch. Any
+//!   other message that brings wei, a value of 2^128 or more, or a deposit the trees have no room for, is paid back
+//!   to its account.
 //! - Any other message changes nothing but the inbox ([`Ledger::take`]).
 
 use aseity::posted::Verdict;
@@ -181,6 +183,18 @@ pub fn note_commitment(inner: &Word, value: u128, rho: &Word) -> Word {
 /// `accumulator`: unique on the machine, as accumulators are, and on no other machine, as domains are.
 pub fn deposit_rho(domain: &Word, accumulator: &Word) -> Word {
     hash_cells(&[domain, accumulator, &cell(TAG_DEPOSIT)])
+}
+
+/// The values of the two notes a deposit of `value` wei makes: the larger half first, so nothing is lost to rounding.
+pub fn deposit_values(value: u128) -> [u128; 2] {
+    let half = value / 2;
+    [value - half, half]
+}
+
+/// The `rho` of each of the two notes a deposit makes ([`deposit_values`]): the first [`deposit_rho`], the second the
+/// same with its index, `keccak256(domain | accumulator | 1 | "shld/dep")`. Each note has its own, so its own tag.
+pub fn deposit_rhos(domain: &Word, accumulator: &Word) -> [Word; 2] {
+    [deposit_rho(domain, accumulator), hash_cells(&[domain, accumulator, &cell(1), &cell(TAG_DEPOSIT)])]
 }
 
 /// A history leaf: the record of a batch end at commitment root `root`.
@@ -352,8 +366,8 @@ pub struct Consumed {
 /// What a queued message did.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Taken {
-    /// It brought wei and made the note of this commitment, in this slot.
-    Deposited { commitment: Word, slot: u32 },
+    /// It brought wei and made the two notes of these commitments, in this slot and the next ([`deposit_values`]).
+    Deposited { commitments: [Word; 2], slot: u32 },
     /// It brought wei and was paid back, at this exit; or, the outbox full, the wei stays held.
     Refunded { exit: Option<u64> },
     /// It brought nothing, and changed nothing but the inbox.
@@ -579,11 +593,12 @@ impl Ledger {
         let small = taken.value[..16] == [0; 16];
         if let Some(inner) = inner.filter(|_| small && self.room()) {
             let value = u128::from_be_bytes(taken.value[16..].try_into().unwrap());
-            let commitment = note_commitment(inner, value, &deposit_rho(domain, &accumulator));
+            let (values, rhos) = (deposit_values(value), deposit_rhos(domain, &accumulator));
+            let commitments = [0, 1].map(|k| note_commitment(inner, values[k], &rhos[k]));
             let slot = self.count as u32;
-            self.make([commitment, ZERO]);
+            self.make(commitments);
             self.record();
-            return Taken::Deposited { commitment, slot };
+            return Taken::Deposited { commitments, slot };
         }
         let exit = self.standard.outbox.exits();
         let made = self.standard.exit(true, &taken.origin, &taken.value, hints);

@@ -66,7 +66,7 @@ fn a_batch_applies_and_refuses_each_spend_with_its_outcome_proven() {
         e
     };
     let wrong_anchor = Transaction { anchor: word(0x5e), ..send(&ledger, b, b_slot, bob, alice, 22) }.entry(&pid);
-    let greedy = Transaction { to: aseity::address(&[0xb0; 20]), value: 3 * ETHER, ..send(&ledger, b, b_slot, bob, alice, 23) };
+    let greedy = Transaction { to: aseity::address(&[0xb0; 20]), value: 5 * ETHER, ..send(&ledger, b, b_slot, bob, alice, 23) };
     let entries = [to_bob.entry(&pid), to_bob.entry(&pid), wrong_kind, wrong_anchor, greedy.entry(&pid)];
     let mut reference = ledger.clone();
     let mut outcomes = Vec::new();

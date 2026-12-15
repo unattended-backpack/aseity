@@ -631,13 +631,12 @@ fn main() {
     assert_eq!(brainfuck_machines[1].output, b"leanHello World!\n\x01");
     let third_of_two = brainfuck_machines[1].configuration();
 
-    let carol_note = shielded::Note {
-        owner: shielded::address(&CAROL),
-        value: 100,
-        rho: shielded::deposit_rho(&domains[4], &coins::hash(&[0; 32], &queues[4][0])),
-        rcm: CAROL_RCM,
-    };
-    assert_eq!(vault.commitments.leaf(0), carol_note.commitment(), "the deposit made Carol's note");
+    // Carol's deposit of 100 is two notes of 50, side by side.
+    let rhos = shielded::deposit_rhos(&domains[4], &coins::hash(&[0; 32], &queues[4][0]));
+    for k in 0..2 {
+        let carol_note = shielded::Note { owner: shielded::address(&CAROL), value: 50, rho: rhos[k], rcm: CAROL_RCM };
+        assert_eq!(vault.commitments.leaf(k as u32), carol_note.commitment(), "the deposit made Carol's notes");
+    }
     let _ = (paid, change);
 
     // A root over a message nobody posted to machine 1: it proves, and its accumulator is none of that inbox's. The

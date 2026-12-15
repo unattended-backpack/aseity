@@ -19,7 +19,7 @@
 
 use rand::Rng;
 use aseity::posted::Verdict;
-use shielded::{Ledger, Note, Place, Published, Spend, SpendingKey, Transaction, Word, address, deposit_rho, inner};
+use shielded::{Ledger, Note, Place, Published, Spend, SpendingKey, Transaction, Word, address, inner};
 use shieldedapp::{Leaf, Message, app, output_for, prove_leaf, prove_spend, spend_program};
 use std::path::PathBuf;
 use std::time::Instant;
@@ -285,18 +285,24 @@ fn deposit(name: &str, wei: u128) {
     let ledger = replay();
     let mut wallet = Wallet::load(name);
     let rcm = random_word();
-    let note = Note { owner: address(&wallet.key), value: wei, rho: deposit_rho(&domain(), &ledger.accumulator()), rcm };
+    let (values, rhos) = (shielded::deposit_values(wei), shielded::deposit_rhos(&domain(), &ledger.accumulator()));
+    let notes = [0, 1].map(|k| Note { owner: address(&wallet.key), value: values[k], rho: rhos[k], rcm });
     let message = Message::Queued {
-        first: inner(&note.owner, &rcm).to_vec(),
+        first: inner(&notes[0].owner, &rcm).to_vec(),
         second: vec![],
         origin: aseity::address(&DEPOSITOR),
         value: aseity::number(wei),
     };
     let after = post(&ledger, message, None);
-    assert_eq!(after.commitments.leaf(ledger.count as u32), note.commitment(), "the deposit made the wallet's note");
-    wallet.notes.push((note, ledger.count as u32));
+    for (k, note) in notes.into_iter().enumerate() {
+        let slot = ledger.count as u32 + k as u32;
+        assert_eq!(after.commitments.leaf(slot), note.commitment(), "the deposit made the wallet's notes");
+        if note.value > 0 {
+            wallet.notes.push((note, slot));
+        }
+    }
     wallet.save();
-    println!("{name} deposits {wei} wei: its note is public in value and hidden in owner");
+    println!("{name} deposits {wei} wei as two notes, {} and {}: public in value and hidden in owner", values[0], values[1]);
 }
 
 /// The two largest notes of `wallet` that cover `amount`, as spends, and what they hold.

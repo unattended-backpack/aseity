@@ -78,7 +78,7 @@ fn a_deposits_value_is_public_and_its_owner_hidden() {
     let (alice, bob) = (word(1), word(2));
     let (message, note) = deposit(&ledger, alice, ETHER, 10);
     let Message::Queued { first, value, .. } = &message else { unreachable!() };
-    assert_eq!((first.as_slice(), *value), (note.inner().as_slice(), aseity::number(ETHER)));
+    assert_eq!((first.as_slice(), *value), (note.inner().as_slice(), aseity::number(2 * ETHER)), "two notes of an ether each");
     assert!(!first.windows(32).any(|w| w == shielded::address(&alice)));
     let honest = after(&ledger, &message);
     assert_eq!(honest.commitments.leaf(0), note.commitment());

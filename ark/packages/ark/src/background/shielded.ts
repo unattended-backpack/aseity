@@ -98,6 +98,8 @@ interface Asked {
   amount?: string
   /** Anchor to a batch end before the hub decides its batch (decision 17: opt-in). */
   optimistic?: boolean
+  /** A split of the only note ready, which ties it up until the split enters the run. */
+  alone?: boolean
 }
 
 /** One shielded request at a time: each reads the wallet's state, proves, and writes it. */
@@ -121,6 +123,7 @@ function asked(raw: unknown): Asked {
     throw new RpcError(-32602, 'amount is wei, a decimal string from 1')
   }
   if (a.optimistic !== undefined && typeof a.optimistic !== 'boolean') throw new RpcError(-32602, 'optimistic is true or false')
+  if (a.alone !== undefined && typeof a.alone !== 'boolean') throw new RpcError(-32602, 'alone is true or false')
   return a as unknown as Asked
 }
 
@@ -208,6 +211,16 @@ export function handle(origin: string, method: string, raw: unknown): Promise<un
         lines.push({ text: 'Ark proves it here and gives the page the transaction to hand to its operator. Nothing goes to the chain now.', warning: false })
         await approveShielded(origin, out ? 'A page asks for a shielded withdrawal' : 'A page asks for a shielded payment', lines)
         const made = await walletCall<{ handover: unknown }>(w, out ? 'withdraw' : 'send', a, { to: a.to.trim(), amount: a.amount })
+        return made.handover
+      }
+      case 'pcs_shieldedSplit': {
+        // The wallet pays its largest note ready to itself as two, so two payments can go at once. Nothing leaves it,
+        // but it is a spend all the same: asked for, as every spend is.
+        await approveShielded(origin, 'A page asks to split a shielded note', [
+          { text: `Split your largest shielded note on machine ${a.machine} into two halves, paid to yourself, on ${chain}.`, warning: false },
+          { text: 'Nothing leaves your notes. Two notes let two payments go in one batch; the note is tied up until the split is posted.', warning: false },
+        ])
+        const made = await walletCall<{ handover: unknown }>(w, 'split', a, { alone: a.alone === true })
         return made.handover
       }
       case 'pcs_shieldedPrivate': {

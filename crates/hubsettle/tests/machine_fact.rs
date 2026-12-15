@@ -91,9 +91,10 @@ fn a_shielded_reserve_is_a_fact_that_names_no_note() {
     let ether = 1_000_000_000_000_000_000u128;
     let mut ledger = shielded::Ledger::default();
     let mut rhos = Vec::new();
-    // Bob's deposit first, so the commitment tree is not alone with Alice's note.
-    for (key, rcm, value) in [(bob, [4; 32], ether / 10), (alice, [3; 32], ether)] {
-        rhos.push(shielded::deposit_rho(&domain, &ledger.accumulator()));
+    // Bob's deposit first, so the commitment tree is not alone with Alice's notes. Each deposit is two notes of half
+    // its wei: the first of each is the one used here.
+    for (key, rcm, value) in [(bob, [4; 32], ether / 5), (alice, [3; 32], 2 * ether)] {
+        rhos.push(shielded::deposit_rhos(&domain, &ledger.accumulator())[0]);
         let deposit = Message::Queued {
             first: shielded::inner(&shielded::address(&key), &rcm).to_vec(),
             second: vec![],

@@ -6,7 +6,7 @@ mod common;
 use aseity::posted::Verdict;
 use aseity::{address as account, number};
 use common::*;
-use shielded::{Ledger, Note, Spend, Transaction, address, deposit_rho, inner};
+use shielded::{Ledger, Note, Spend, Transaction, address, deposit_rho, deposit_rhos, inner};
 use shieldedapp::{Message, lift, output_for, prove_leaf, prove_spend};
 
 /// Prove a leaf of `message` against `ledger`, check it as an observer does, lift it, and apply it.
@@ -27,16 +27,21 @@ fn wei_comes_in_moves_in_secret_and_leaves() {
     let from = account(&[0xa1; 20]);
     let mut ledger = Ledger::default();
     let rcm = [3; 32];
-    let rho = deposit_rho(&domain(), &ledger.accumulator());
+    let rhos = deposit_rhos(&domain(), &ledger.accumulator());
+    let rho = rhos[0];
+    assert_eq!(rho, deposit_rho(&domain(), &ledger.accumulator()), "the first note's rho is the deposit's");
     let deposit = Message::Queued {
         first: inner(&address(&alice), &rcm).to_vec(),
         second: b"a note to self".to_vec(),
         origin: from,
-        value: number(ETHER),
+        value: number(2 * ETHER),
     };
     println!("deposit: {} cycles", settled(&mut ledger, &deposit));
+    // Two notes of one ether each: the first is the one spent here, the second sits beside it with its own rho.
     let note = Note { owner: address(&alice), value: ETHER, rho, rcm };
     assert_eq!(ledger.commitments.leaf(0), note.commitment());
+    let other = Note { rho: rhos[1], ..note };
+    assert_eq!(ledger.commitments.leaf(1), other.commitment());
     let junk = Message::Queued { first: vec![9; 40], second: vec![], origin: from, value: number(7) };
     println!("refund: {} cycles", settled(&mut ledger, &junk));
     let pass = Message::Queued { first: vec![9; 32], second: vec![], origin: from, value: number(0) };
@@ -65,7 +70,7 @@ fn wei_comes_in_moves_in_secret_and_leaves() {
         aseity::exit_leaf(&account(&[0xa2; 20]), &number(ETHER / 5)),
         "the payout leaves through the outbox"
     );
-    assert_eq!(ledger.held(), number(ETHER * 8 / 10));
+    assert_eq!(ledger.held(), number(ETHER * 18 / 10));
     assert_eq!(ledger.standard.tags.slots(), 3);
 }
 
@@ -86,6 +91,20 @@ fn the_longest_message_is_consumed() {
     let unpaid = Message::Queued { first: vec![0xee; MAX_BYTES], second: vec![0xdd; MAX_BYTES], origin: from, value: number(0) };
     println!("longest, passed: {} cycles", settled(&mut ledger, &unpaid));
     assert_eq!(ledger.standard.outbox.exits(), 1);
+}
+
+/// A deposit's two notes, through a leaf, for values whose halves are uneven or at the edges: the leaf makes what
+/// the reference makes (`settled` checks the configurations agree).
+#[test]
+fn a_deposit_splits_in_the_leaf_as_in_the_reference() {
+    let from = account(&[0xa1; 20]);
+    let mut ledger = Ledger::default();
+    for (k, value) in [1u128, 7, 1_000_000_007, u128::MAX].into_iter().enumerate() {
+        let first = inner(&address(&[0xa1; 32]), &[k as u8; 32]).to_vec();
+        let count = ledger.count;
+        settled(&mut ledger, &Message::Queued { first, second: vec![], origin: from, value: number(value) });
+        assert_eq!(ledger.count, count + 2, "a deposit of {value} makes two notes");
+    }
 }
 
 /// A rejected batch's marker is consumed, proven and lifted, and records no anchor.

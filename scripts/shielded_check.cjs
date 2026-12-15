@@ -11,8 +11,9 @@
 // back out of that unsettled note, in the next batch, before any settlement. One settlement then lands them all,
 // crossing both batches' markers, and her payment handed over again is refused at the door: its tags are spent. Bob
 // deposits and pays Alice out of two notes; A restarts before posting, losing its pool of entries, and his wallet's
-// resubmission hands the spend over again. At the end both operators' machines are what the wallets rebuild, and
-// the hub holds it.
+// resubmission hands the spend over again. A deposit is two notes, so Alice deposits and pays two people at once,
+// both payments handed over before any batch and carried by one; then her wallet splits a note into two. At the end
+// both operators' machines are what the wallets rebuild, and the hub holds it.
 //
 //   node scripts/shielded_check.cjs http://127.0.0.1:<A> http://127.0.0.1:<B>      (make test-shielded-operator)
 //
@@ -25,7 +26,7 @@ const path = require("node:path");
 
 const [A, B] = [process.argv[2] || "http://127.0.0.1:18582", process.argv[3] || "http://127.0.0.1:18588"];
 const root = process.env.SHIELDED_WALLETS || fs.mkdtempSync("/tmp/shielded-wallets-");
-const dirs = { alice: path.join(root, "alice-computer"), bob: path.join(root, "bob-computer") };
+const dirs = { alice: path.join(root, "alice-computer"), bob: path.join(root, "bob-computer"), dave: path.join(root, "bob-computer") };
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failed = 0;
 const check = (ok, what) => { console.log(`${ok ? "ok  " : "FAIL"} ${what}`); if (!ok) failed += 1; };
@@ -196,13 +197,13 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   const refusal = await replay.json();
   check(replay.status === 400 && /spent/.test(refusal.error ?? ""), `her settled payment handed over again is refused at the door: ${refusal.error}`);
 
-  // Bob deposits 100, spendable at once, its root an anchor; he pays Alice 110 out
-  // of two notes. A restarts before it posts, losing its pool of entries; his wallet's resubmission hands the spend
+  // Bob deposits 100, two notes of 50, spendable at once, its root an anchor; he pays Alice 90 out
+  // of those two notes. A restarts before it posts, losing its pool of entries; his wallet's resubmission hands the spend
   // over again, and A posts it.
   check(await deposit("bob", B, 100), "Bob deposits 100 through the machine's vault");
   check(await until(() => runs(2, 8), 60), "his deposit is in both runs");
   check(await until(async () => spendable(wallet("bob", B, "balance", "bob").out) === 120, 60), "Bob can spend 120");
-  check(wallet("bob", `${B},${A}`, "send", "bob", addresses.alice, "110").ok, "Bob pays Alice's address 110, from two notes, one of them not settled");
+  check(wallet("bob", `${B},${A}`, "send", "bob", addresses.alice, "90").ok, "Bob pays Alice's address 90, from his deposit's two notes, not settled");
   if (process.env.RESTART) {
     execSync(process.env.RESTART, { stdio: "inherit" });
     check(await until(async () => (await state(A)).hub.machines[m].tip.configuration === (await tip(B)).configuration, 60), "A restarts, its run read from the chain again");
@@ -210,7 +211,7 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   const resent = wallet("bob", `${A},${B}`, "resubmit", "bob");
   check(resent.ok, "Bob's wallet still keeps his payment, and hands it over again");
   check(/waiting to enter the run/.test(wallet("bob", B, "balance", "bob").out), "until a batch carries it, his wallet says the payment waits to enter the run");
-  await postBatch("Bob's payment of 110", A);
+  await postBatch("Bob's payment of 90", A);
   check(await until(() => runs(3, 10), 60), "his payment is in both runs");
   check(/kept here until a settlement/.test(wallet("bob", B, "balance", "bob").out), "his wallet says it keeps the payment until a settlement takes it in");
   await settle("Bob's deposit and payment, settled by A", A);
@@ -218,7 +219,7 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   wallet("bob", B, "balance", "bob");
   const bobAfter = JSON.parse(fs.readFileSync(path.join(dirs.bob, "bob.json"), "utf8")).pending;
   check(bobKept.length === 1 && bobAfter.length === 0, `his wallet kept the payment until the settlement (${bobKept.length}), and lets it go once it lands (${bobAfter.length})`);
-  check(spendable(wallet("alice", A, "balance", "alice").out) === 190 && spendable(wallet("bob", B, "balance", "bob").out) === 10, "Alice holds 190, Bob 10");
+  check(spendable(wallet("alice", A, "balance", "alice").out) === 170 && spendable(wallet("bob", B, "balance", "bob").out) === 30, "Alice holds 170, Bob 30");
   check(wallet("alice", A, "status").ok && wallet("bob", B, "status").ok, "each wallet's rebuilt machine is its operator's");
   check((await held(m)) === (await tip(A)).configuration && (await held(m)) === (await tip(B)).configuration, "the hub holds both operators' tip");
   }
@@ -241,10 +242,10 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   check(revealed && revealed.includes(`revealed to ${A}, ${B}`), `once the commitment is in the run, her wallet proves the reveal and both operators take it: ${(revealed || "").trim().split("\n").pop()}`);
   await postBatch("Alice's reveal", A);
   check(await until(() => (only ? runs(1, 2) : runs(4, 12)), 60), "the reveal is one transaction in both runs, two notes made");
-  check(spendable(wallet("bob", B, "balance", "bob").out) === (only ? 25 : 35), "Bob finds 25 more in the run, before any settlement");
+  check(spendable(wallet("bob", B, "balance", "bob").out) === (only ? 25 : 55), "Bob finds 25 more in the run, before any settlement");
   if (!only) {
   await settle("Alice's private payment, settled by B", B);
-  check(spendable(wallet("bob", B, "balance", "bob").out) === 35 && (await held(m)) === (await tip(A)).configuration, "settled, Bob holds 35 and the hub holds the revealed payment");
+  check(spendable(wallet("bob", B, "balance", "bob").out) === 55 && (await held(m)) === (await tip(A)).configuration, "settled, Bob holds 55 and the hub holds the revealed payment");
 
   // A private payment never revealed: its 7 wei wait in the escrow until Alice's wallet gives the calldata of its
   // cancel, which her account sends to the vault; the cancel pays the 7 wei back as an exit.
@@ -263,7 +264,7 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   check(await until(async () => (await state(A)).hub.machines[m].escrow.length === 0, 60), "the cancel empties the escrow in the operator's run");
   await settle("Alice's cancel, settled by A", A);
   const exits = (await state(A)).hub.machines[m].exits.map((e) => e.value);
-  check(exits.includes("7") && spendable(wallet("bob", B, "balance", "bob").out) === 35, `settled, the 7 wei are an exit to withdraw, and Bob holds 35 still: exits ${exits.join(", ")}`);
+  check(exits.includes("7") && spendable(wallet("bob", B, "balance", "bob").out) === 55, `settled, the 7 wei are an exit to withdraw, and Bob holds 55 still: exits ${exits.join(", ")}`);
   }
 
   // Carol's wallet is the client's prover itself, its one-thread WebAssembly module, driven through the calls Ark
@@ -339,6 +340,29 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   check(await until(() => spendable(wallet("alice", A, "balance", "alice").out) === aliceBefore + 5, 60), "Alice finds the 5");
 
   if (only) process.exit(failed ? 1 : 0);
+  // Two payments at once: a deposit is two notes, so Alice deposits 1000 (500 and 500) and pays Bob 100 and Dave 200,
+  // both handed over before any batch, each spending a note of its own under the same anchor. One batch carries
+  // both, and both apply. Then her wallet splits a note into two, paid to herself, posted in the next batch.
+  check(wallet("dave", B, "key", "dave").ok, "Dave's wallet, on Bob's computer");
+  const daveAddress = path.join(dirs.dave, "dave.address");
+  const tx0 = (await tip(A)).transactions;
+  const [bobHeld, aliceHeld] = [spendable(wallet("bob", B, "balance", "bob").out), spendable(wallet("alice", A, "balance", "alice").out)];
+  check(await deposit("alice", A, 1000), "Alice deposits 1000: two notes of 500");
+  check(await until(async () => spendable(wallet("alice", A, "balance", "alice").out) === aliceHeld + 1000, 60), "her two notes are spendable at once");
+  const toBob = wallet("alice", `${A},${B}`, "send", "alice", addresses.bob, "100");
+  const toDave = wallet("alice", `${A},${B}`, "send", "alice", daveAddress, "200");
+  check(toBob.ok && toDave.ok, "Alice pays Bob 100 and Dave 200, both handed over before any batch: the second needs no change from the first");
+  const both = await postBatch("Alice's two payments", A);
+  check(both.entries === 2, `one batch carries both (${both.entries} entries)`);
+  check(await until(async () => (await tip(A)).transactions === tx0 + 2 && (await tip(B)).transactions === tx0 + 2, 60), "both apply, in both runs");
+  check(await until(() => spendable(wallet("bob", B, "balance", "bob").out) === bobHeld + 100 && spendable(wallet("dave", B, "balance", "dave").out) === 200, 60), "Bob finds 100 and Dave 200");
+  check(await until(() => spendable(wallet("alice", A, "balance", "alice").out) === aliceHeld + 700, 60), "Alice holds her change of both: 700 more than before");
+  const split = wallet("alice", `${A},${B}`, "split", "alice");
+  check(split.ok && /split of/.test(split.out), "her wallet splits her largest note into two, paid to herself");
+  await postBatch("Alice's split", A);
+  check(await until(async () => (await tip(A)).transactions === tx0 + 3, 60), "the split is a transaction in the run, like any payment");
+  check(await until(() => spendable(wallet("alice", A, "balance", "alice").out) === aliceHeld + 700, 60), "the split moves nothing out: she holds the same");
+
   // Restored from her key alone, as a backup restores Ark: every note is found again, the deposit's too.
   const carolState = carol;
   carol = null;

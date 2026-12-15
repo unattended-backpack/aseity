@@ -244,12 +244,42 @@ def sh_entry(cfg, fin, cur, mid, nxt):
 # A deposit of the value v1 (a cell: the deposit's uint256 word is below 2^128) to the inner commitment at `inner`:
 # its note, with the rho of the domain and the accumulator (acc0, acc1) before it, takes slot `count` of `cfg` (the
 # next left empty). Into `res`, the configuration after.
+# The cell of a value below 2^128 whose bits, lowest first as a number's, are at `wide`: `sh_value` read back. A
+# value's cell holds its sixteen bytes big-endian, so a number's bits 0..64 are the cell's bits 64..128 and its bits
+# 64..128 the cell's bits 0..64.
+def sh_cell(wide):
+    hi = 0
+    for i in unroll(0, 64):
+        hi = hi + wide[GEN ** i] * const(2 ** (8 * (7 - i // 8) + i % 8))
+    lo = 0
+    for i in unroll(64, 128):
+        lo = lo + wide[GEN ** i] * const(2 ** (8 * (15 - i // 8) + i % 8))
+    return lo + AS_Y * hi
+
+
+# A deposit of the value whose cell is `v1`: two notes of the inner commitment, the larger half first (the value
+# shifted down a bit, and its low bit added back) and the smaller second, each with its own rho (`deposit_rhos`).
 def sh_deposit(cfg, res, inner, v1, dom_0, dom_1, acc0, acc1):
-    rho = StackBuf(2)
-    keccak_cells([dom_0, dom_1, acc0, acc1, SH_TAG_DEPOSIT], rho)
-    cm = StackBuf(2)
-    keccak_cells([inner[1], inner[GEN], v1, rho[0], rho[1], SH_TAG_NOTE], cm)
-    sh_make_two(cfg, res, cm[0], cm[1], 0, 0)
+    half = HeapBuf(SH_VALUE_BITS)
+    low = HeapBuf(SH_VALUE_BITS)
+    big = HeapBuf(SH_VALUE_BITS)
+    v = sh_value(v1)
+    for k in unroll(0, SH_VALUE_BITS - 1):
+        half[GEN ** k] = v[GEN ** (k + 1)]
+    half[GEN ** (SH_VALUE_BITS - 1)] = 0
+    low[GEN ** 0] = v[GEN ** 0]
+    for k in unroll(1, SH_VALUE_BITS):
+        low[GEN ** k] = 0
+    sh_add(half, low, big, SH_VALUE_BITS)
+    r0 = StackBuf(2)
+    keccak_cells([dom_0, dom_1, acc0, acc1, SH_TAG_DEPOSIT], r0)
+    r1 = StackBuf(2)
+    keccak_cells([dom_0, dom_1, acc0, acc1, 1, SH_TAG_DEPOSIT], r1)
+    c0 = StackBuf(2)
+    keccak_cells([inner[1], inner[GEN], sh_cell(big), r0[0], r0[1], SH_TAG_NOTE], c0)
+    c1 = StackBuf(2)
+    keccak_cells([inner[1], inner[GEN], sh_cell(half), r1[0], r1[1], SH_TAG_NOTE], c1)
+    sh_make_two(cfg, res, c0[0], c0[1], c1[0], c1[1])
     return
 
 

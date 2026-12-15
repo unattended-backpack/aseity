@@ -59,6 +59,13 @@ pub fn call(name: &[u8], input: &Value) -> Result<Value, String> {
             let made = wallet.send(&machine, &payee, &named, amount(input)?, rng)?;
             Ok(json!({ "state": wallet.state(), "handover": handover(&made) }))
         }
+        b"split" => {
+            // `alone`: split the only note ready too, which ties it up until the split enters the run.
+            let (mut wallet, machine) = (wallet(input)?, machine(input)?);
+            wallet.reckon(&machine);
+            let made = wallet.split(&machine, input["alone"] == true, rng)?;
+            Ok(json!({ "state": wallet.state(), "handover": made.as_ref().map(handover) }))
+        }
         b"withdraw" => {
             let (mut wallet, machine) = (wallet(input)?, machine(input)?);
             let to = input["to"].as_str().ok_or("no account to pay")?;

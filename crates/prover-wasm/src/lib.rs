@@ -33,11 +33,16 @@
 //! - `shielded.key` `{seed, domain}`: `{key}`, the spending key Ark derives for a machine from its first secret.
 //! - `shielded.address` `{key}`: `{address}`, to give a payer.
 //! - `shielded.balance` `{key, state, chain, machine}`: the notes found and their standing, the transactions kept and
-//!   whether the run holds them, the private payments and whether the escrow holds them, `spendable`, and `state`.
-//! - `shielded.deposit` `{key, state, amount}`: `{state, to: "vault", calldata, value}`, a post to the machine's vault.
+//!   whether the run holds them, the private payments and whether the escrow holds them, `spendable`, `incoming` (what
+//!   the wallet's own transactions not yet in the run give back to it), `ready` (how many notes can be spent now),
+//!   `ready_value`, `most` (the most one payment moves now, the two largest notes ready), and `state`.
+//! - `shielded.deposit` `{key, state, amount}`: `{state, to: "vault", calldata, value}`, a post to the machine's vault;
+//!   the machine makes two notes of it, each about half.
 //! - `shielded.send` `{key, state, chain, machine, to, amount}`: `{state, handover}`, the proof made here and the body an
 //!   operator's `/api/entry` takes.
 //! - `shielded.withdraw` `{key, state, chain, machine, to, amount}`: the same, paying `to`, an L1 account.
+//! - `shielded.split` `{key, state, chain, machine, alone?}`: `{state, handover}`, the largest note ready paid to the
+//!   wallet itself as two; `handover` null if no note is worth splitting (or, without `alone`, only one is ready).
 //! - `shielded.private` `{key, state, chain, machine, to, amount}`: `{state, calldata, value, c}`, the commitment's post.
 //! - `shielded.cancels` `{key, state, chain, machine, origin?}`: `{cancels}`, each `{what, index, origin, value,
 //!   calldata}`: the escrow's entries under the wallet's private payments, and with `origin` every entry that L1

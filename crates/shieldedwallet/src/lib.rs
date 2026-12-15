@@ -24,7 +24,7 @@ use rand::{CryptoRng, Rng};
 use seal::{Opener, Recipient, seal_change};
 use serde_json::{Value, json};
 use shielded::{
-    Ledger, Note, Output, Place, Published, Spend, SpendingKey, Taken, Transaction, Tree, Word, deposit_rho, inner,
+    Ledger, Note, Output, Place, Published, Spend, SpendingKey, Taken, Transaction, Tree, Word, inner,
     note_commitment, output_rho,
 };
 
@@ -118,7 +118,7 @@ pub struct Machine {
     /// Its place: the chain, the hub, its index. A spend's tags and outputs name it.
     pub place: Place,
     pub ledger: Ledger,
-    /// The deposits in the run: each note's commitment, slot, value and `rho`.
+    /// The deposits' notes in the run, two a deposit: each note's commitment, slot, value and `rho`.
     pub deposits: Vec<(Word, u32, u128, Word)>,
     /// The machine as its last settlement left it: a root every operator has.
     pub settled_ledger: Ledger,
@@ -247,9 +247,13 @@ impl Machine {
                     escrow.as_ref().map(|(f, s, w)| (f, s, w.as_slice())),
                     &mut aseity::Hints::default(),
                 );
-                if let Taken::Deposited { commitment, slot } = did {
+                if let Taken::Deposited { commitments, slot } = did {
+                    // Its two notes, side by side ([`shielded::deposit_values`]).
                     let value = u128::from_be_bytes(value[16..].try_into().unwrap());
-                    deposits.push((commitment, slot, value, deposit_rho(&domain, &before)));
+                    let (values, rhos) = (shielded::deposit_values(value), shielded::deposit_rhos(&domain, &before));
+                    for k in 0..2 {
+                        deposits.push((commitments[k], slot + k as u32, values[k], rhos[k]));
+                    }
                 }
                 while snapshots.len() < ledger.records.len() {
                     snapshots.push((ledger.count, ledger.commitments.clone(), all_decided));
@@ -314,8 +318,11 @@ pub struct Pending {
     pub body: Value,
     pub what: String,
     /// How to make it again, if its anchor leaves the run: `{kind: "send", to, amount}` with the
-    /// payee's address, or `{kind: "withdraw", to, amount}` with the account paid.
+    /// payee's address, `{kind: "withdraw", to, amount}` with the account paid, or `{kind: "split"}`.
     pub remake: Value,
+    /// The wei it gives back to this wallet: its change, or for a split all it spends. Notes it makes are found once
+    /// it enters the run; until then a balance counts them as incoming.
+    pub incoming: u128,
 }
 
 /// The spending key Ark keeps for the machine of domain `domain`, from its first leanSPHINCS secret `seed`: no
@@ -424,6 +431,7 @@ impl Wallet {
                     body: p["body"].clone(),
                     what: p["what"].as_str().unwrap_or_default().to_string(),
                     remake: p["remake"].clone(),
+                    incoming: p["incoming"].as_str().and_then(|text| text.parse().ok()).unwrap_or(0),
                 })
             })
             .collect::<Result<_, String>>()?;
@@ -442,7 +450,7 @@ impl Wallet {
                 json!({
                     "id": p.id, "tags": [hex(&p.tags[0]), hex(&p.tags[1])],
                     "anchor": hex(&p.anchor.0), "slot": p.anchor.1,
-                    "body": p.body, "what": p.what, "remake": p.remake,
+                    "body": p.body, "what": p.what, "remake": p.remake, "incoming": p.incoming.to_string(),
                 })
             })
             .collect();
@@ -569,9 +577,23 @@ impl Wallet {
                 json!({ "what": item["what"], "c": item["c"], "deposit": item["deposit"], "escrowed": escrowed, "revealed": revealed })
             })
             .collect();
+        // What the wallet's own transactions not yet in the run give back to it: their change, or a split's notes.
+        let incoming: u128 = self
+            .pending
+            .iter()
+            .filter(|p| word(&serde_json::Value::String(p.id.clone())).ok().and_then(|c| machine.made(&c)).is_none())
+            .filter(|p| !stale(machine, p))
+            .map(|p| p.incoming)
+            .sum();
+        // The most one payment moves now: the two largest notes ready.
+        let mut ready: Vec<u128> = self.ready(machine).iter().map(|f| f.note.value).collect();
+        ready.sort_unstable_by(|a, b| b.cmp(a));
+        let most: u128 = ready.iter().take(2).sum();
         json!({
             "address": self.address(), "notes": notes, "pending": pending, "private": private,
             "spendable": spendable.to_string(), "said": said,
+            "incoming": incoming.to_string(), "ready": ready.len(), "ready_value": ready.iter().sum::<u128>().to_string(),
+            "most": most.to_string(),
         })
     }
 
@@ -585,11 +607,23 @@ impl Wallet {
         Post { calldata: post_calldata(Some(&named), None), value: amount, names: named }
     }
 
-    /// The notes to spend for `amount`: up to two, the largest first, and what they hold. Without optimistic
-    /// anchoring, only notes a decided anchor holds ([`Self::anchor_at`]). Refuses, saying why, if they fall short.
+    /// The notes this wallet can spend now: of value, not being spent, and under an anchor it may name (without
+    /// optimistic anchoring, only notes a decided anchor holds, [`Self::anchor_at`]).
+    pub fn ready(&self, machine: &Machine) -> Vec<Found> {
+        let anchorable = machine.snapshots.iter().filter(|s| self.optimistic || s.2).map(|s| s.0).max().unwrap_or(0);
+        self.scan(machine)
+            .into_iter()
+            .filter(|f| f.note.value > 0 && matches!(self.standing(machine, &f.note), Standing::Spendable))
+            .filter(|f| u64::from(f.slot) < anchorable)
+            .collect()
+    }
+
+    /// The notes to spend for `amount`, and what they hold: the smallest one note that covers it, or failing that
+    /// the two whose sum covers it least over. So the larger notes stay for larger payments, and a payment ties up
+    /// one note where one will do, leaving the others for payments at the same time. Refuses, saying why, if no one
+    /// or two notes cover it.
     pub fn gather(&self, machine: &Machine, amount: u128) -> Result<(Vec<Found>, u128), String> {
         let found = self.scan(machine);
-        // The slots the newest anchor this wallet may name holds.
         let anchorable = machine.snapshots.iter().filter(|s| self.optimistic || s.2).map(|s| s.0).max().unwrap_or(0);
         // The slots any anchor holds, decided or not.
         let ended = machine.snapshots.iter().map(|s| s.0).max().unwrap_or(0);
@@ -600,32 +634,43 @@ impl Wallet {
             .collect();
         let later = all.iter().filter(|f| u64::from(f.slot) >= ended).count();
         let waiting = all.iter().filter(|f| u64::from(f.slot) >= anchorable && u64::from(f.slot) < ended).count();
-        let mut spendable: Vec<Found> = all.into_iter().filter(|f| u64::from(f.slot) < anchorable).collect();
-        spendable.sort_by_key(|f| std::cmp::Reverse(f.note.value));
-        spendable.truncate(2);
-        let held: u128 = spendable.iter().map(|f| f.note.value).sum();
-        if held < amount {
-            let spending = found.iter().filter(|f| matches!(self.standing(machine, &f.note), Standing::Spending)).count();
-            let mut why = format!("the two largest spendable notes hold {held}, short of {amount}");
-            if spending > 0 {
-                why += &format!("; {spending} notes are being spent by transactions not yet taken in");
-            }
-            if !self.pending.is_empty() {
-                why += "; the notes its transactions make appear once they enter the run";
-            }
-            if later > 0 {
-                why += &format!(
-                    "; {later} notes are under no anchor yet: the batch that made them has not ended"
-                );
-            }
-            if waiting > 0 {
-                why += &format!(
-                    "; {waiting} notes wait for a landing to decide a batch their anchor depends on (or opt in to optimistic anchoring)"
-                );
-            }
-            return Err(why);
+        let mut ready: Vec<Found> = all.into_iter().filter(|f| u64::from(f.slot) < anchorable).collect();
+        ready.sort_by_key(|f| (f.note.value, f.slot));
+        if let Some(one) = ready.iter().find(|f| f.note.value >= amount) {
+            return Ok((vec![*one], one.note.value));
         }
-        Ok((spendable, held))
+        let mut best: Option<(u128, usize, usize)> = None;
+        for i in 0..ready.len() {
+            for j in i + 1..ready.len() {
+                let sum = ready[i].note.value.saturating_add(ready[j].note.value);
+                if sum >= amount && best.is_none_or(|(b, _, _)| sum < b) {
+                    best = Some((sum, i, j));
+                }
+            }
+        }
+        if let Some((sum, i, j)) = best {
+            return Ok((vec![ready[j], ready[i]], sum));
+        }
+        let mut largest: Vec<u128> = ready.iter().map(|f| f.note.value).collect();
+        largest.sort_unstable_by(|a, b| b.cmp(a));
+        let held: u128 = largest.iter().take(2).sum();
+        let spending = found.iter().filter(|f| matches!(self.standing(machine, &f.note), Standing::Spending)).count();
+        let mut why = format!("the two largest spendable notes hold {held}, short of {amount}");
+        if spending > 0 {
+            why += &format!("; {spending} notes are being spent by transactions not yet taken in");
+        }
+        if !self.pending.is_empty() {
+            why += "; the notes its transactions make appear once they enter the run";
+        }
+        if later > 0 {
+            why += &format!("; {later} notes are under no anchor yet: the batch that made them has not ended");
+        }
+        if waiting > 0 {
+            why += &format!(
+                "; {waiting} notes wait for a landing to decide a batch their anchor depends on (or opt in to optimistic anchoring)"
+            );
+        }
+        Err(why)
     }
 
     /// Whether a transaction this wallet made waits to enter the run, and may yet bring notes to spend.
@@ -675,7 +720,7 @@ impl Wallet {
 
     /// Prove `tx` here as a spend's credential and keep it until a settlement takes it in: the entry and its proof,
     /// the body to hand to the operators.
-    fn prove(&mut self, tx: &Transaction, what: String, remake: Value, rng: &mut impl CryptoRng) -> Result<Handover, String> {
+    fn prove(&mut self, tx: &Transaction, what: String, remake: Value, incoming: u128, rng: &mut impl CryptoRng) -> Result<Handover, String> {
         let spend = shieldedapp::prove_spend(tx, rng).map_err(|why| format!("the transaction is not valid: {why:?}"))?;
         let entry = spend.entry();
         let body = json!({
@@ -694,6 +739,7 @@ impl Wallet {
             body: body.clone(),
             what: what.clone(),
             remake,
+            incoming,
         });
         Ok(Handover { body, id, what, proof_bytes })
     }
@@ -725,7 +771,7 @@ impl Wallet {
         // The change is sealed under its `rho`, which the transaction derives.
         tx.sealed.change = seal_change(&self.key, change, &rcm[1], &tx.outputs[1].commitment());
         let remake = json!({ "kind": "send", "to": payee.text(), "amount": amount.to_string() });
-        self.prove(&tx, format!("payment of {amount} to {named}"), remake, rng)
+        self.prove(&tx, format!("payment of {amount} to {named}"), remake, change, rng)
     }
 
     /// A payment of `amount` wei out of the machine to the L1 account `account`, proven here.
@@ -752,7 +798,38 @@ impl Wallet {
         );
         tx.sealed.change = seal_change(&self.key, 0, &rcm[1], &tx.outputs[1].commitment());
         let remake = json!({ "kind": "withdraw", "to": hex(account), "amount": amount.to_string() });
-        self.prove(&tx, format!("withdrawal of {amount} to 0x{}", hex(account)), remake, rng)
+        self.prove(&tx, format!("withdrawal of {amount} to 0x{}", hex(account)), remake, change, rng)
+    }
+
+    /// A split: the largest spendable note paid to this wallet itself as two, its larger half and its smaller, so
+    /// two spends can go at once where one could. `None` if no note is worth splitting: none of two wei or more, or,
+    /// unless `alone`, it is the only note ready, which the split would tie up until it enters the run.
+    pub fn split(&mut self, machine: &Machine, alone: bool, rng: &mut impl CryptoRng) -> Result<Option<Handover>, String> {
+        let ready = self.ready(machine);
+        // Splitting the only note ties it up until its batch is in: only when asked to.
+        if ready.len() < 2 && !alone {
+            return Ok(None);
+        }
+        let Some(largest) = ready.iter().copied().filter(|f| f.note.value >= 2).max_by_key(|f| f.note.value) else {
+            return Ok(None);
+        };
+        let (anchor, spends) = self.spends(machine, &[largest], rng)?;
+        let me = Recipient::of(&self.key);
+        let value = largest.note.value;
+        let [big, small] = shielded::deposit_values(value);
+        let rcm: [Word; 2] = [rng.random(), rng.random()];
+        let mut tx = Transaction::new(
+            machine.place,
+            anchor,
+            spends,
+            [Output { owner: me.owner, value: big, rcm: rcm[0] }, Output { owner: me.owner, value: small, rcm: rcm[1] }],
+            &[0; 20],
+            0,
+            shielded::Sealed { note: seal_to(&me, big, &rcm[0], rng), change: [0; shielded::CHANGE_CIPHERTEXT] },
+        );
+        tx.sealed.change = seal_change(&self.key, small, &rcm[1], &tx.outputs[1].commitment());
+        let remake = json!({ "kind": "split" });
+        self.prove(&tx, format!("split of {value} into {big} and {small}"), remake, value, rng).map(Some)
     }
 
     /// A payment of `amount` new wei to `payee` through the machine's vault: a transaction spending nothing, bringing
@@ -910,6 +987,9 @@ impl Wallet {
             let result = match (pending.remake["kind"].as_str(), pending.remake["to"].as_str(), amount) {
                 (Some("send"), Some(to), Some(amount)) => Recipient::parse(to)
                     .and_then(|payee| self.send(machine, &payee, &format!("{}..", &to[..16.min(to.len())]), amount, rng)),
+                (Some("split"), _, _) => self
+                    .split(machine, true, rng)
+                    .and_then(|made| made.ok_or_else(|| "no note is worth splitting now".to_string())),
                 (Some("withdraw"), Some(to), Some(amount)) => unhex(to)
                     .ok()
                     .and_then(|bytes| <[u8; 20]>::try_from(bytes).ok())

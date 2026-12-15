@@ -25,7 +25,16 @@ export interface Balance {
   private: { what: string; c: string; deposit: string; escrowed: number; revealed: boolean }[];
   spendable: string;
   said: string[];
+  /** What the wallet's own transactions not yet in the run give back to it: their change, or a split's notes. */
+  incoming?: string;
+  /** How many notes can be spent now, and what they hold; the most one payment moves now (the two largest). */
+  ready?: number;
+  ready_value?: string;
+  most?: string;
 }
+
+/** How many notes a wallet that keeps notes ready keeps: as many payments can go at once, in one batch. */
+export const KEEP_READY = 4;
 
 interface Body {
   /** A spend or a reveal: the posted entry and its credential's proof. */
@@ -75,6 +84,8 @@ export class ShieldedWallet {
   doing = $state('');
   /** Whether a spend may anchor to a root before the hub decides the batches it depends on (decision 17: opt-in). */
   optimistic = $state(false);
+  /** Whether the page asks the wallet to split a note whenever fewer than `KEEP_READY` are ready (each asked for). */
+  keepReady = $state(false);
   since = $state(0);
   text = $state('');
   kind = $state<'' | 'good' | 'bad'>('');
@@ -144,7 +155,7 @@ export class ShieldedWallet {
       await this.#mined(hash, 'Deposit sent');
       this.doing = 'Deposit mined: waiting for the operator to take it into the run';
       const found = await this.#until((b) => BigInt(b.spendable) >= before + BigInt(amount));
-      this.say(found ? `Deposited ${amount} wei: the note is yours, and spendable now.` : 'Deposited: the note appears once the operator reads the chain.', 'good');
+      this.say(found ? `Deposited ${amount} wei as two notes of about half each: both yours, and spendable now, each by a payment of its own.` : 'Deposited: the notes appear once the operator reads the chain.', 'good');
     });
   }
 
@@ -157,6 +168,27 @@ export class ShieldedWallet {
       await handOver(made.body);
       this.say(`Proven in ${who()} in ${seconds} s and handed to the operator: the ${made.what}. It enters the run once a batch carries it (Post, beside Settle), and settles with the next settlement.`, 'good');
     });
+  }
+
+  /**
+   * Split the largest note ready into two, paid to the wallet itself, and hand the split to the operator: two notes
+   * let two payments go in one batch. `alone` splits even the only note ready, which the split ties up until it is
+   * posted. Whether a split was handed over.
+   */
+  split(alone: boolean) {
+    return this.#run(`${who()} proves the split`, async () => {
+      const made = await this.#ask<{ body: Body; what: string } | null>('pcs_shieldedSplit', { alone });
+      if (!made) return this.say('No note is worth splitting: none of two wei or more is ready' + (alone ? '.' : ', or only one is.'), '');
+      this.doing = 'Handing it to the operator';
+      await handOver(made.body);
+      this.say(`The ${made.what}, handed to the operator: its two notes are yours once a batch carries it.`, 'good');
+      await this.refresh(true);
+    });
+  }
+
+  /** Whether a split this wallet made waits to enter the run. */
+  get splitting(): boolean {
+    return (this.balance?.pending ?? []).some((p) => p.what.startsWith('split') && !p.in_run && !p.stale);
   }
 
   /** A private payment through the vault: the wallet makes it and posts its commitment; the page reveals it once the run holds the commitment. */

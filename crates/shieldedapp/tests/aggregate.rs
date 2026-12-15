@@ -43,13 +43,13 @@ fn spend_nodes(n: usize) -> Vec<NodeProof> {
     let mut held = Vec::new();
     for k in 0..n as u64 {
         let key = word(1_000 + k);
-        let rho = shielded::deposit_rho(&PLACE.domain(), &ledger.accumulator());
+        let rho = shielded::deposit_rhos(&PLACE.domain(), &ledger.accumulator())[0];
         let note = Note { owner: shielded::address(&key), value: ETHER, rho, rcm: word(2_000 + k) };
         let message = Message::Queued {
             first: note.inner().to_vec(),
             second: vec![],
             origin: aseity::address(&[0xee; 20]),
-            value: aseity::number(ETHER),
+            value: aseity::number(2 * ETHER),
         };
         let slot = ledger.count as u32;
         message.consume(&mut ledger, &PLACE.domain());

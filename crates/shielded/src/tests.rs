@@ -23,15 +23,23 @@ fn queued(value: u128) -> Entry {
     Entry::Queued { origin: aseity::address(&[0xee; 20]), value: aseity::number(value) }
 }
 
-/// A deposit of `value` wei to `key`, hidden by `rcm` of `seed`: the note it makes, and its slot.
-fn deposit(ledger: &mut Ledger, key: SpendingKey, value: u128, seed: u8) -> (Note, u32) {
-    let rho = deposit_rho(&domain(), &ledger.accumulator());
-    let note = Note { owner: address(&key), value, rho, rcm: word(seed) };
-    let Taken::Deposited { commitment, slot } = ledger.take(&domain(), queued(value), &note.inner(), b"") else {
-        panic!("a deposit makes a note")
+/// A deposit of `value` wei to `key`, hidden by `rcm` of `seed`: the two notes it makes, the larger half first, and
+/// the first's slot.
+fn deposits(ledger: &mut Ledger, key: SpendingKey, value: u128, seed: u8) -> ([Note; 2], u32) {
+    let (values, rhos) = (deposit_values(value), deposit_rhos(&domain(), &ledger.accumulator()));
+    let notes = [0, 1].map(|k| Note { owner: address(&key), value: values[k], rho: rhos[k], rcm: word(seed) });
+    let Taken::Deposited { commitments, slot } = ledger.take(&domain(), queued(value), &notes[0].inner(), b"") else {
+        panic!("a deposit makes notes")
     };
-    assert_eq!(commitment, note.commitment());
-    (note, slot)
+    assert_eq!(commitments, notes.map(|note| note.commitment()));
+    (notes, slot)
+}
+
+/// A deposit of twice `value` wei: the first of its two notes, worth `value`, and its slot.
+fn deposit(ledger: &mut Ledger, key: SpendingKey, value: u128, seed: u8) -> (Note, u32) {
+    let (notes, slot) = deposits(ledger, key, 2 * value, seed);
+    assert_eq!(notes[0].value, value);
+    (notes[0], slot)
 }
 
 /// Post one accepted batch of `entries` for the machine: what each came to.
@@ -80,7 +88,7 @@ fn alice_to_bob_to_carol() {
     let (alice, bob, carol) = (word(1), word(2), word(3));
     let mut ledger = Ledger::default();
     let (note, slot) = deposit(&mut ledger, alice, 100, 10);
-    assert_eq!((slot, ledger.count, ledger.held()), (0, 2, aseity::number(100)));
+    assert_eq!((slot, ledger.count, ledger.held()), (0, 2, aseity::number(200)));
     assert_eq!(ledger.records.len(), 2, "genesis, then the deposit: its note is under an anchor at once");
     let to_bob = send(&ledger, note, slot, alice, bob, 20);
     to_bob.check().unwrap();
@@ -175,11 +183,11 @@ fn the_kind_refuses_what_it_cannot_apply() {
 fn deposits_come_in_and_payments_go_out() {
     let (alice, bob) = (word(1), word(2));
     let mut ledger = Ledger::default();
-    let (a, a_slot) = deposit(&mut ledger, alice, 70, 10);
-    let (b, b_slot) = deposit(&mut ledger, bob, 1 << 100, 11);
-    assert_eq!((a_slot, b_slot), (0, 2));
-    assert_eq!(ledger.held(), aseity::add(&aseity::number(70), &aseity::number(1 << 100)));
-    assert_eq!(ledger.commitments.leaf(1), ZERO);
+    let ([a, other], a_slot) = deposits(&mut ledger, alice, 140, 10);
+    let ([b, _], b_slot) = deposits(&mut ledger, bob, 1 << 101, 11);
+    assert_eq!((a_slot, b_slot, a.value, other.value, b.value), (0, 2, 70, 70, 1 << 100));
+    assert_eq!(ledger.held(), aseity::add(&aseity::number(140), &aseity::number(1 << 101)));
+    assert_eq!(ledger.commitments.leaf(1), other.commitment(), "a deposit's second note is in the slot beside the first");
     assert_eq!(ledger.records.len(), 3, "genesis, and each deposit records an anchor");
     // Alice pays out 30 of her 70 to an L1 account and keeps 40; the 30 leave through the outbox.
     let out = Transaction::new(
@@ -194,7 +202,7 @@ fn deposits_come_in_and_payments_go_out() {
     out.check().unwrap();
     assert!(batch(&mut ledger, 2, &[out.entry(&PID)])[0].applied.is_some());
     assert_eq!(ledger.standard.outbox.leaves, [aseity::exit_leaf(&aseity::address(&[0xa1; 20]), &aseity::number(30))]);
-    assert_eq!(ledger.held(), aseity::add(&aseity::number(40), &aseity::number(1 << 100)));
+    assert_eq!(ledger.held(), aseity::add(&aseity::number(110), &aseity::number(1 << 101)));
     // Paying out more than the notes spent is unbalanced.
     let greedy = Transaction::new(
         PLACE,
@@ -206,6 +214,27 @@ fn deposits_come_in_and_payments_go_out() {
         ciphertexts(22),
     );
     assert_eq!(greedy.check(), Err(Invalid::Unbalanced));
+}
+
+#[test]
+fn a_deposit_is_two_notes_each_spent_on_its_own_in_one_batch() {
+    // Halves, the larger first, so no wei is lost: one wei, odd, and the most a deposit holds.
+    assert_eq!(deposit_values(1), [1, 0]);
+    assert_eq!(deposit_values(7), [4, 3]);
+    assert_eq!(deposit_values(u128::MAX), [1 << 127, (1 << 127) - 1]);
+    let (alice, bob, carol) = (word(1), word(2), word(3));
+    let mut ledger = Ledger::default();
+    let ([first, second], slot) = deposits(&mut ledger, alice, 1001, 10);
+    assert_eq!((first.value, second.value), (501, 500));
+    assert_ne!(first.tag(&alice, &PLACE), second.tag(&alice, &PLACE), "each note has its own tag");
+    // Two payments, to two people, each spending one of the notes, anchored alike, in one batch: both apply.
+    let to_bob = send(&ledger, first, slot, alice, bob, 30);
+    let to_carol = send(&ledger, second, slot + 1, alice, carol, 31);
+    assert_eq!(to_bob.anchor, to_carol.anchor);
+    let out = batch(&mut ledger, 2, &[to_bob.entry(&PID), to_carol.entry(&PID)]);
+    assert!(out.iter().all(|c| c.applied.is_some()), "both spends apply: {:?}", out.iter().map(|c| c.unapplied).collect::<Vec<_>>());
+    assert_eq!(ledger.count, 6);
+    assert_eq!(ledger.held(), aseity::number(1001));
 }
 
 #[test]

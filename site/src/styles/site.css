@@ -360,6 +360,8 @@ td a { white-space: nowrap; }
 .shielded-wallet .held { display: flex; gap: 10px; align-items: baseline; margin-top: 12px; flex-wrap: wrap; }
 .shielded-wallet .held .sum { font-family: var(--mono); font-size: 20px; }
 .shielded-wallet .notes { list-style: none; padding: 0; margin: 8px 0; font-size: 13px; }
+.shielded-wallet .balance-parts { list-style: none; padding: 0; margin: 4px 0 8px; font-size: 13px; color: var(--soft); }
+.shielded-wallet .balance-parts li { margin: 2px 0; }
 .shielded-wallet .notes li { padding: 3px 0; border-bottom: 1px solid var(--rule); }
 .shielded-wallet .notes .mono { display: inline-block; min-width: 7ch; text-align: right; margin-right: 10px; }
 .shielded-wallet .dim { color: var(--soft); }
