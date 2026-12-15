@@ -115,7 +115,10 @@
     {#if wallet.balance?.pending.length}
       <ul class="notes">
         {#each wallet.balance.pending as p}
-          <li>{p.what}: {p.stale ? 'its anchor left the run: hand it over again to make it anew' : p.in_run ? 'in the run, kept by ' + who + ' until a settlement takes it in' : 'waiting to enter the run'}</li>
+          <li>
+            {p.what}: {p.stale ? 'its anchor left the run, so it can never apply: hand it over again to make it anew, or forget it' : p.in_run ? 'in the run, kept by ' + who + ' until a settlement takes it in' : 'waiting to enter the run'}
+            {#if p.stale}<button type="button" class="link" disabled={wallet.busy} onclick={() => wallet.forget(p.id)}>forget</button>{/if}
+          </li>
         {/each}
       </ul>
       <button type="button" disabled={wallet.busy} onclick={() => wallet.resubmit()}>Hand these over again</button>

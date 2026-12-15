@@ -26,6 +26,8 @@
 //!                                                as JSON and handed to no one: for a batch posted with no operator
 //!     shieldedwallet balance <name>              the wallet's notes, and its transactions not yet taken in
 //!     shieldedwallet resubmit <name>             hand the transactions not yet taken in to the operators again
+//!     shieldedwallet forget <name>               forget the kept transactions that can never apply (their anchor
+//!                                                left the run), rather than make them again
 //!     shieldedwallet status                      the machine as rebuilt, against the operator's word
 //!     shieldedwallet private <name> <to> <wei>   a payment of new wei through the vault, its payee hidden: proves
 //!                                                the transaction, and prints the calldata of its commitment
@@ -254,6 +256,21 @@ fn send(from: &str, to: &str, wei: u128) {
     hand_over_proven(from, &wallet, &handover, at.elapsed().as_secs_f64());
 }
 
+/// Forget every transaction `name` keeps that can never apply.
+fn forget(name: &str) {
+    let mut wallet = load(name);
+    let machine = rebuild();
+    let ids: Vec<String> = wallet.pending.iter().map(|p| p.id.clone()).collect();
+    let forgot: Vec<String> = ids.iter().filter_map(|id| wallet.forget(&machine, id).ok()).collect();
+    save(name, &wallet);
+    if forgot.is_empty() {
+        println!("{name} keeps no transaction that can never apply");
+    }
+    for what in forgot {
+        println!("{name} forgets the {what}: it can never apply");
+    }
+}
+
 /// Split the largest note `name` has ready into two, paid to itself, and hand the split to the operators.
 fn split(name: &str) {
     let mut wallet = load(name);
@@ -421,6 +438,7 @@ fn main() {
         }
         ["withdraw", name, wei, to] => withdraw(name, amount(wei), to),
         ["split", name] => split(name),
+        ["forget", name] => forget(name),
         ["balance", name] => balance(name),
         ["resubmit", name] => resubmit(name),
         ["status"] => status(),
@@ -429,7 +447,7 @@ fn main() {
         ["cancel", name] => cancel(name),
         _ => {
             eprintln!(
-                "usage: shieldedwallet key|address|balance|resubmit|reveal|cancel|split <name> | deposit <name> <wei> | send <from> <to> <wei> | withdraw <name> <wei> <to> | private <name> <to> <wei> | status"
+                "usage: shieldedwallet key|address|balance|resubmit|forget|reveal|cancel|split <name> | deposit <name> <wei> | send <from> <to> <wei> | withdraw <name> <wei> <to> | private <name> <to> <wei> | status"
             );
             eprintln!("       SHIELDED_OPERATOR (comma-separated; default http://127.0.0.1:18550), SHIELDED_MACHINE, SHIELDED_WALLETS");
             std::process::exit(2);

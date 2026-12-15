@@ -100,6 +100,8 @@ interface Asked {
   optimistic?: boolean
   /** A split of the only note ready, which ties it up until the split enters the run. */
   alone?: boolean
+  /** A kept transaction, by its first note's commitment: one to forget. */
+  id?: string
 }
 
 /** One shielded request at a time: each reads the wallet's state, proves, and writes it. */
@@ -124,6 +126,7 @@ function asked(raw: unknown): Asked {
   }
   if (a.optimistic !== undefined && typeof a.optimistic !== 'boolean') throw new RpcError(-32602, 'optimistic is true or false')
   if (a.alone !== undefined && typeof a.alone !== 'boolean') throw new RpcError(-32602, 'alone is true or false')
+  if (a.id !== undefined && (typeof a.id !== 'string' || !/^(0x)?[0-9a-fA-F]{64}$/.test(a.id))) throw new RpcError(-32602, 'id is a commitment, 32 bytes of hex')
   return a as unknown as Asked
 }
 
@@ -252,6 +255,13 @@ export function handle(origin: string, method: string, raw: unknown): Promise<un
         const lead: Line[] = ours.map((c) => ({ text: `Cancel ${c.what}: entry ${c.index} of the escrow, ${/^\d+$/.test(c.value) ? wei(c.value) : c.value}, back to this vault.`, warning: false }))
         const calls: Call[] = ours.map((c) => ({ to: w.vault, value: '0', data: c.calldata }))
         return { hash: await sendCalls(origin, calls, lead, 'A page asks to cancel private payments'), cancelled: ours.length }
+      }
+      case 'pcs_shieldedForget': {
+        // Only a transaction that can never apply is forgotten (the wallet refuses any other): it spends nothing, so
+        // nothing is asked.
+        if (!a.id) throw new RpcError(-32602, 'forget names the transaction')
+        const { state: _, ...answer } = await walletCall<{ state: unknown }>(w, 'forget', a, { id: a.id })
+        return answer
       }
       case 'pcs_shieldedResubmit': {
         const { state: _, ...answer } = await walletCall<{ state: unknown }>(w, 'resubmit', a)

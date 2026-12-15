@@ -52,6 +52,8 @@
 //! - `shielded.revealed` `{key, state, c}`: `{state}`, the payment an operator took the reveal of forgotten. A host
 //!   that cannot tell for itself that an operator took it leaves this alone: `shielded.balance` forgets a payment once
 //!   a settled message reveals it.
+//! - `shielded.forget` `{key, state, chain, machine, id}`: `{state, forgot}`, a kept transaction that can never apply
+//!   (its anchor left the run) forgotten; refused for one that may still apply.
 //! - `shielded.resubmit` `{key, state, chain, machine}`: `{state, made, again, failed}`: what was made again against
 //!   the run, and the bodies of the rest to hand over again.
 

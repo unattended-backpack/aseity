@@ -1007,6 +1007,17 @@ impl Wallet {
         (made, failed)
     }
 
+    /// Forget the kept transaction `id` (its first note's commitment, in hex), one that can never apply: its anchor
+    /// is not in the run (a run taken again, or a chain started over). What it was. A transaction that may still
+    /// apply is not forgotten: its notes would look spendable while it could yet spend them.
+    pub fn forget(&mut self, machine: &Machine, id: &str) -> Result<String, String> {
+        let at = self.pending.iter().position(|p| p.id == id).ok_or("this wallet keeps no such transaction")?;
+        if !stale(machine, &self.pending[at]) {
+            return Err("that transaction may still enter the run: only one whose anchor left the run is forgotten".to_string());
+        }
+        Ok(self.pending.remove(at).what)
+    }
+
     /// The bodies of the kept transactions to hand over again: those not anchored to a root the run lost.
     pub fn resubmissions(&self, machine: &Machine) -> Vec<(String, Value)> {
         self.pending

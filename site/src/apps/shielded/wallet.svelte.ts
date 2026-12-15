@@ -239,6 +239,15 @@ export class ShieldedWallet {
     });
   }
 
+  /** Forget a kept transaction that can never apply (its anchor left the run), rather than make it again. */
+  forget(id: string) {
+    return this.#run(`${who()} forgets the transaction`, async () => {
+      const { forgot } = await this.#ask<{ forgot: string }>('pcs_shieldedForget', { id });
+      this.say(`Forgotten: the ${forgot}. It could never apply, and its notes are yours to spend.`, 'good');
+      await this.refresh(true);
+    });
+  }
+
   resubmit() {
     return this.#run(`${who()} makes the kept transactions again where it must`, async () => {
       const { made, again, failed } = await this.#ask<{ made: { body: Body; what: string }[]; again: { body: Body; what: string }[]; failed: string[] }>('pcs_shieldedResubmit');

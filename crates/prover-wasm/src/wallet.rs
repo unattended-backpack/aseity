@@ -127,6 +127,11 @@ pub fn call(name: &[u8], input: &Value) -> Result<Value, String> {
             wallet.revealed(&word(&input["c"])?);
             Ok(json!({ "state": wallet.state() }))
         }
+        b"forget" => {
+            let (mut wallet, machine) = (wallet(input)?, machine(input)?);
+            let what = wallet.forget(&machine, input["id"].as_str().ok_or("no transaction named")?)?;
+            Ok(json!({ "state": wallet.state(), "forgot": what }))
+        }
         b"resubmit" => {
             let (mut wallet, machine) = (wallet(input)?, machine(input)?);
             let said = wallet.reckon(&machine);
