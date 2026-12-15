@@ -1,4 +1,4 @@
-<!-- Deposit a coin through the vault, or prove a transfer and hand it to the operator as a posted entry. -->
+<!-- Deposit a coin through the vault, or prove a transfer or a withdrawal and hand it to the operator as a posted entry. -->
 <script lang="ts" module>
   import { Note } from '../../lib/note.svelte';
 
@@ -8,6 +8,8 @@
     from = $state<string>();
     to = $state<string>();
     other = $state('');
+    /** The L1 account a withdrawal pays, as typed; empty for the account in use. */
+    l1 = $state('');
     amount = $state<number | null>(30);
     /** The wei a deposit holds, which its coin is worth. */
     deposit = $state<number | null>(100);
@@ -17,6 +19,7 @@
 
 <script lang="ts">
   import { bytes, number } from '../../lib/format';
+  import { account } from '../../lib/account.svelte';
   import { handEntry, type EntryBody } from '../../lib/entries';
   import { hub } from '../../lib/hub.svelte';
   import { kept } from '../../lib/kept';
@@ -25,7 +28,7 @@
   import { proverCall } from '../../lib/prover';
   import NoteLine from '../../components/NoteLine.svelte';
   import { wallets } from '../../lib/wallets.svelte';
-  import { mintMessage, transferPayload } from '../../lib/wasm';
+  import { mintMessage, transferPayload, withdrawPayload } from '../../lib/wasm';
   import { pick, worth } from './held';
 
   let { machine }: { machine: number } = $props();
@@ -39,7 +42,10 @@
   const chosen = (id: string | undefined, otherwise: number) => (id !== undefined && here.some((w) => w.id === id) ? id : here[otherwise]?.id);
   const mintTo = $derived(chosen(draft.mintTo, 0));
   const from = $derived(chosen(draft.from, 0));
-  const to = $derived(draft.to === '' ? '' : (chosen(draft.to, 1) ?? ''));
+  // '' for another key on this machine, 'l1' for a withdrawal to an L1 account.
+  const to = $derived(draft.to === '' || draft.to === 'l1' ? draft.to : (chosen(draft.to, 1) ?? ''));
+  const withdrawing = $derived(to === 'l1');
+  const l1 = $derived(draft.l1.trim() || account.using?.address || '');
   const heldBy = (id: string) => {
     const key = here.find((w) => w.id === id)?.key;
     return key ? hub.coinsOf(machine, key) : [];
@@ -59,25 +65,27 @@
   const handing = $derived(link.phase === 'open');
   // A transfer is a posted entry: the payload names the coins spent, the payee's key and the amount; its credential,
   // proven here in zero knowledge from the payer's coin secret, discloses the payer's key on this machine and spends
-  // a fresh tag. The operator pools it until a batch carries it.
+  // a fresh tag. The operator pools it until a batch carries it. A withdrawal is the same with an L1 account in place
+  // of the key: settled, it is an exit of the machine's, which the account withdraws from the vault under a pin (Exits).
   const transfer = async () => {
     const payer = from && here.find((w) => w.id === from);
     const sum = Number(draft.amount);
     if (!payer) throw new Error('choose who pays');
     if (!Number.isInteger(sum) || sum < 1 || sum >= 2 ** 32) throw new Error('the amount is a whole number from 1');
-    const paid = to ? await wallets.learn(to, machine) : draft.other.trim();
-    if (!/^0x[0-9a-fA-F]{64}$/.test(paid)) throw new Error("a key on this machine is 0x and 64 hex digits");
+    const paid = withdrawing ? l1 : to ? await wallets.learn(to, machine) : draft.other.trim();
+    if (withdrawing && !/^0x[0-9a-fA-F]{40}$/.test(paid)) throw new Error('an L1 account is 0x and 40 hex digits');
+    if (!withdrawing && !/^0x[0-9a-fA-F]{64}$/.test(paid)) throw new Error("a key on this machine is 0x and 64 hex digits");
     const payerKey = await wallets.learn(payer.id, machine);
     const owned = hub.coinsOf(machine, payerKey);
     const spent = pick(owned, sum);
     if (!spent) {
       throw new Error(worth(owned) < sum ? payer.name + ' holds ' + number(worth(owned))
-        : 'a transfer spends at most two coins, and no two of ' + payer.name + "'s hold that much; send some to the same wallet first, to join coins");
+        : 'a payment spends at most two coins, and no two of ' + payer.name + "'s hold that much; send some to the same wallet first, to join coins");
     }
-    note.say('Proving the transfer');
+    note.say(withdrawing ? 'Proving the withdrawal' : 'Proving the transfer');
     const at = performance.now();
     const secret = await wallets.secretOf(payer.id);
-    const payload = transferPayload(spent[0], spent[1], bytes(paid), String(sum));
+    const payload = (withdrawing ? withdrawPayload : transferPayload)(spent[0], spent[1], bytes(paid), String(sum));
     const body = await proverCall<EntryBody>('coins.entry', {
       chain: hub.cfg!.chain, hub: hub.cfg!.hub, machine,
       secret: '0x' + Array.from(secret, (b) => b.toString(16).padStart(2, '0')).join(''),
@@ -85,7 +93,8 @@
     });
     note.say('Handing it to the operator');
     await handEntry(body);
-    note.say(`Proven here in ${((performance.now() - at) / 1000).toFixed(1)} s and handed to the operator: it enters the run once a batch carries it (Post, beside Settle).`, 'good');
+    note.say(`Proven here in ${((performance.now() - at) / 1000).toFixed(1)} s and handed to the operator: it enters the run once a batch carries it (Post, beside Settle).`
+      + (withdrawing ? ' Once settled it is an exit: pin it and withdraw under Exits.' : ''), 'good');
   };
   const pay = () => note.run(transfer);
 
@@ -119,15 +128,18 @@
       <select aria-label="Who is paid" disabled={none} value={to} onchange={(e) => (draft.to = e.currentTarget.value)}>
         {#each here as w}<option value={w.id}>{w.name}</option>{/each}
         <option value="">another key on this machine</option>
+        <option value="l1">an L1 account (a withdrawal)</option>
       </select>
     </label>
   </div>
-  {#if to === '' && !none}
+  {#if withdrawing && !none}
+    <label><span>The L1 account paid</span><input type="text" spellcheck="false" placeholder={account.using?.address ?? 'an account: 0x and 40 hex digits'} aria-label="The L1 account paid" bind:value={draft.l1} /></label>
+  {:else if to === '' && !none}
     <label><span>Their key on this machine</span><input type="text" spellcheck="false" placeholder="a key: 0x and 64 hex digits" aria-label="The key paid" bind:value={draft.other} /></label>
   {/if}
   <div class="field" style="margin-top:10px">
     <label><span>Amount</span><input type="number" min="1" step="1" aria-label="Amount" disabled={none} bind:value={draft.amount} /></label>
   </div>
-  <button type="button" class="primary wide-button" disabled={!handing || note.busy || none} onclick={pay}>{handing ? 'Prove the transfer and hand it to the operator' : 'Connect to an operator to transfer'}</button>
+  <button type="button" class="primary wide-button" disabled={!handing || note.busy || none} onclick={pay}>{!handing ? 'Connect to an operator to transfer' : withdrawing ? 'Prove the withdrawal and hand it to the operator' : 'Prove the transfer and hand it to the operator'}</button>
   <NoteLine {note} />
 </section>

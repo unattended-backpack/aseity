@@ -5,7 +5,8 @@
 //! The operator sends:
 //! - `hello`, once: the protocol's version, the chain, the hub, the apps' ids, whether it holds keys.
 //! - `status`, on connecting and whenever it changes: how far each machine is settled and proven, every message
-//!   not yet settled with where it stands (`posted`, `proving`, `proven`), and the settlement asked for, if any.
+//!   not yet settled with where it stands (`posted`, `proving`, `proven`), the settlement asked for, if any, and the
+//!   machine of each entry in the pool that no batch carried yet.
 //! - `proof`: one message's proof, a node of the hub's proof tree whose claim is that the machine went from the
 //!   configuration before the message to the one after it. To the page that said it posted the message, or asked.
 //! - `root`: a settlement's root proof, the steps it proves, the transactions that land it, in order, and what
@@ -371,9 +372,12 @@ fn status(shared: &Shared) -> String {
             "machines": landing.steps.iter().map(|step| step.0).collect::<Vec<_>>(),
         })
     });
+    // The machine of each entry in the pool that no accepted batch carried yet: what a post would carry.
+    let carried = crate::entries::carried(&state.replica);
+    let pool: Vec<u64> = state.entries.iter().filter(|p| !carried.contains(&p.entry)).map(|p| p.entry.machine).collect();
     json!({
         "type": "status", "head": state.head, "synced": state.synced, "busy": state.busy,
-        "machines": machines, "messages": messages, "request": request,
+        "machines": machines, "messages": messages, "request": request, "pool": pool,
         "network": shared.gossip.as_ref().map(crate::gossip::Gossip::summary),
     })
     .to_string()

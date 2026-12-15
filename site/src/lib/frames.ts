@@ -22,6 +22,8 @@ export interface Reading {
   busy: string | null;
   machines: { index: number; proven: number | null; broken: string | null }[];
   messages: { machine: number; id: string; status: Status }[];
+  /** The machine of each entry in the operator's pool that no batch carried yet. */
+  pool: number[];
   network: Network | null;
   request: { stage: Landing['stage']; id: string | null; note: string; error: string | null; machines: number[] } | null;
 }
@@ -38,6 +40,7 @@ export function readStatus(frame: Record<string, unknown>): Reading {
     machines: list(frame.machines).map((m) => ({ index: count(m.index), proven: typeof m.proven === 'number' ? m.proven : null, broken: words(m.broken) })),
     messages: list(frame.messages)
       .map((m) => ({ machine: count(m.machine), id: words(m.id) ?? '', status: STATUSES.find((s) => s === m.status) ?? 'posted' })),
+    pool: Array.isArray(frame.pool) ? frame.pool.map(count) : [],
     network: frame.network && typeof frame.network === 'object'
       ? (({ peers, relayed, refused, fetched, served, spans }) => ({ peers: count(peers), relayed: count(relayed), refused: count(refused), fetched: count(fetched), served: count(served), spans: count(spans) }))(record(frame.network))
       : null,
@@ -58,6 +61,7 @@ export function seen(hello: Hello, r: Reading): Operator {
     alarm: null,
     chain: { hub: hello.hub, error: null },
     prover: { busy: r.busy },
+    pool: r.pool,
     network: r.network,
     landing: req && {
       stage: req.stage, note: req.note, sent: 0, total: null, started: 0, finished: null, error: req.error, resumed: false, leaves_proven: 0,
