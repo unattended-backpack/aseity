@@ -25,9 +25,10 @@ lane is now built as the plan says (item 46): reveals are batch entries, and `Hu
 
 **Calls for Tim.** Item 46 (the shape of the cut, Brainfuck and Coins included), item 47 (decision 17 as built,
 and the page's checkbox), item 49 (Shielded's anchors at genesis and at each deposit, which removing expiry
-needed) and item 50 (a deposit is two notes; the wallet's note policy).
+needed), item 50 (a deposit is two notes; the wallet's note policy) and item 52 (the wallet drawer and Ark's
+accounts, built while Tim was away: every call listed there).
 
-**Decisions for Tim's review:** items 1 to 51 below. Items 26, 29 to 31, 38, 39 and 42 are superseded by 46; their
+**Decisions for Tim's review:** items 1 to 52 below. Items 26, 29 to 31, 38, 39 and 42 are superseded by 46; their
 text stays as the record.
 
 **Not done yet.** The page is built, not published. Nothing is deployed. The colleague doc's and the deviations
@@ -788,6 +789,47 @@ program opening and the in-guest rebuild; new deviations go there).
       them in order into as few transactions as fit its chain's `txBytes` (`lib/pack.ts`, measured as the vault
       sends them), asks once, and sends each in turn. Five entries: two transactions. A wallet without `ark.pack`
       sends each call in its own transaction on one approval; one without EIP-5792, one by one.
+
+52. **The wallet drawer, and Ark's accounts (Tim, 2026-12-15; built on branch `drawer` while he was away).** Tim asked
+    for the embedded wallets to be Ark's own interface, in a drawer at the page's right edge that the top-right
+    button opens and shuts and its edge resizes, and for Ark to hold several accounts. The calls made, for review:
+    - **Accounts in Ark.** Each account is a vault of its own, under its own password. Ark's `storage.ts` keeps every
+      key under the account in use (`acct:<id>:<key>`), but four every account shares: the list (`accounts`), the
+      one in use (`current`), the chain and its nodes (`settings`) and the sites connected (`permissions`). The first
+      account, `main`, keeps Ark's unprefixed keys: a vault made before is the first account, untouched (Ark's e2e
+      checks the keys). Each account locks on its own idle alarm (`ark-lock:<id>`). A connected site sees the account
+      in use, and is told on a switch (`accountsChanged`, to connected sites only). A switch is refused while the
+      account in use sends in sequence or a request waits for an answer: sends and approvals are its, never another's.
+      Adding an account makes one with no vault and switches to it: Ark shows it the onboarding, create or import.
+      Removing forgets its keystore, history, relay records and shielded notes in this browser; the last account
+      stays.
+    - **One interface.** The popup's views are `lib/app.ts`'s `mount(host)`, which the popup, the side panel and the
+      page mount; the extension's handler is `background/handler.ts`; `lib/ask.ts` takes a host's transport; the
+      locked view and the approval ask the handler for the sealed keystore (`ark:sealed`) where they read storage.
+      The top bar has the account in use beside Ark's name, which opens the accounts (use, rename, remove, add).
+    - **The drawer.** The page runs Ark's handler, provider and views itself; the views sit in a shadow root, Ark's
+      stylesheet rewritten for it (`:root` the drawer, `body` its inside), so neither restyles the other. The page's
+      theme and Ark's are one (the same key and attribute): Ark's button switches both. Open, the page is padded by
+      the drawer's width and scrolls beside it; the width and whether it is open are kept. Under 720 pixels wide it
+      covers the page. Every request to the holder opens the drawer and is shown in it (`provider.presentWith`), as
+      the side panel shows one; the page's own confirm dialog and its copy of Ark's provider are gone, so an embedded
+      wallet now packs a batch (`ark.pack`) and creates its vault as Ark does. The page is a connected site of its own
+      Ark from the start: the wallet lives in it.
+    - **Which wallet sends.** The page sends from the account in use in its own Ark, unless the Ark extension is
+      chosen, in a strip at the drawer's top that shows only when the extension is in the browser.
+    - **The page's old embedded wallets** move, once, to be Ark's accounts under their ids, the one chosen last in
+      use; the settings and sites are kept once.
+    - **Found and fixed on the way.** A packed batch from a vault not yet on the chain stalled: the EntryPoint's first
+      send, which creates the vault and is priced by its bytes, cannot carry a proof's part, and the batch waited on a
+      funding step forever. Ark now creates such a vault first, by a transaction of its own calling its relay head with
+      nothing, and says so in the request. The operator refused an upload appended from inside a contract (as a
+      smart account's batch always is); it now finds each `append` in its transaction by the id its nonce and the
+      log's sender make. The machine cards read a batch's marker as rejected; the Shielded card showed `NaN` for a
+      field the machine never had (now the wei it holds).
+    - Checked: Ark's e2e suite (Chrome and Firefox) and a new test of two accounts in the extension; the page driven
+      in Chromium through making a vault in the drawer, a Post approved there from a vault not yet on the chain
+      (three transactions: the creation, the proof's two parts with the entries), a Settle of 18 transactions
+      approved there and landed, a second account and back, a resize and the button.
 
 ### Step 6d, part 1: Brainfuck on posted batches (done)
 
