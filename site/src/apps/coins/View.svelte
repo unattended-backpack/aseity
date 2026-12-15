@@ -7,12 +7,15 @@
   import CoinStrip from './CoinStrip.svelte';
   import Holders from './Holders.svelte';
   import Pay from './Pay.svelte';
+  import PendingNote from '../../components/PendingNote.svelte';
 
   let { model, machine }: { model: Model; machine: Machine } = $props();
 
-  const tip = $derived(machine.tip as CoinsTip);
+  // As it will be once the entries the operator holds are posted: what a payment spends from, and what it shows.
+  const tip = $derived((machine.pending?.tip ?? machine.tip) as CoinsTip);
 </script>
 
+<PendingNote {machine} />
 <CoinStrip {tip} />
 <div class="actions">
   <CoinKeys machine={machine.index} />

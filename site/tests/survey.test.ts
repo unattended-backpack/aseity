@@ -93,3 +93,20 @@ test('a private commitment and the reveal that claims its escrowed wei name each
   const { all } = survey(s);
   assert.deepEqual(all.map((e) => e.part), [{ role: 'commitment', state: 'claimed', entry: 0, by: 1 }, { role: 'reveal', of: 0 }]);
 });
+
+test("a batch's marker is a row for each of its entries, and the operator's pool follows, pooled", () => {
+  const s = sources();
+  s.state.machines = [{ ...machine(0, 'coins', '0xc0'), pending: { tip: null, entries: [{ asks: { what: 'transfer' }, outcome: { did: 'sent' } }] } }];
+  const deposit = message(0, 'coins', 0, 10, true);
+  const marker = { ...message(0, 'coins', 1, 12, false), source: 'marker' as const, entries: [{ asks: { what: 'transfer' } }, { asks: { what: 'withdrawal' } }] };
+  const rejected = { ...message(0, 'coins', 2, 13, false), source: 'marker' as const, entries: [] };
+  s.state.timeline = [deposit, marker, rejected];
+  s.state.settlements = [settlement(0, 30, 1)];
+  const { all, rows, machines } = survey(s);
+  assert.equal(all.length, 3, 'a marker is one message of the run');
+  const shown = (list: typeof rows) => list.map((e) => [e.index, e.entry ?? null, e.badge, (e as unknown as { asks?: { what: string } }).asks?.what ?? null]);
+  const expected = [[0, null, 'finalized', null], [1, 0, 'posted', 'transfer'], [1, 1, 'posted', 'withdrawal'], [2, null, 'posted', null], [3, 0, 'pooled', 'transfer']];
+  assert.deepEqual(shown(machines[0].rows), expected);
+  assert.deepEqual(shown(rows), expected);
+  assert.deepEqual(machines[0].heads.find((h) => h.name === 'posted')?.head, 2, 'a pooled entry is on no rung');
+});

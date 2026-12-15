@@ -1,6 +1,6 @@
 // What an operator says over its WebSocket, read with care: it may be anyone's. Whatever is not in the shape it should be
 // is left out, so nothing past here meets a surprise.
-import type { Hex, Landing, Network, Operator, Stats, Status } from './types';
+import type { Hex, Landing, Network, Operator, PooledEntry, Stats, Status } from './types';
 
 const record = (x: unknown): Record<string, unknown> => (typeof x === 'object' && x !== null ? (x as Record<string, unknown>) : {});
 const list = (x: unknown): Record<string, unknown>[] => (Array.isArray(x) ? x.map(record) : []);
@@ -24,6 +24,8 @@ export interface Reading {
   messages: { machine: number; id: string; status: Status }[];
   /** The machine of each entry in the operator's pool that no batch carried yet. */
   pool: number[];
+  /** Those entries whole, in the order a post carries them. */
+  pending: PooledEntry[];
   network: Network | null;
   request: { stage: Landing['stage']; id: string | null; note: string; error: string | null; machines: number[] } | null;
 }
@@ -41,6 +43,9 @@ export function readStatus(frame: Record<string, unknown>): Reading {
     messages: list(frame.messages)
       .map((m) => ({ machine: count(m.machine), id: words(m.id) ?? '', status: STATUSES.find((s) => s === m.status) ?? 'posted' })),
     pool: Array.isArray(frame.pool) ? frame.pool.map(count) : [],
+    pending: list(frame.pending).map((e) => ({
+      machine: count(e.machine), kind: count(e.kind), pid: hex(e.pid), outputs: hex(e.outputs), payload: hex(e.payload), word: hex(e.word),
+    })).filter((e) => e.pid.length === 66),
     network: frame.network && typeof frame.network === 'object'
       ? (({ peers, relayed, refused, fetched, served, spans }) => ({ peers: count(peers), relayed: count(relayed), refused: count(refused), fetched: count(fetched), served: count(served), spans: count(spans) }))(record(frame.network))
       : null,
@@ -62,6 +67,7 @@ export function seen(hello: Hello, r: Reading): Operator {
     chain: { hub: hello.hub, error: null },
     prover: { busy: r.busy },
     pool: r.pool,
+    pending: r.pending,
     network: r.network,
     landing: req && {
       stage: req.stage, note: req.note, sent: 0, total: null, started: 0, finished: null, error: req.error, resumed: false, leaves_proven: 0,

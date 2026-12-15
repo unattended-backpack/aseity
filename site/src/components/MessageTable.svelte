@@ -25,7 +25,7 @@
 
 {#snippet cell(c: Column, e: Message)}
   {#if c.kind === 'status'}
-    <td><Badge name={e.badge} title={e.landed ? 'Its proof landed in block ' + number(e.landed.at.block) : undefined} /></td>
+    <td><Badge name={e.badge} title={e.pooled ? 'Handed to the operator; no batch has carried it yet' : e.landed ? 'Its proof landed in block ' + number(e.landed.at.block) : undefined} /></td>
   {:else if c.kind === 'machine'}
     <td class="nowrap"><a href={hrefOf(e.machine)}>{e.machine} {appOf(e.kind).name}</a></td>
   {:else}
@@ -49,12 +49,18 @@
             {@const { Opened } = viewsOf(e.kind)}
             <tr class="open">
               <td colspan={columns.length}>
-                <Private message={e} />
-                <Opened message={e} />
-                <Fact label="Inbox accumulator after it" value={e.accumulator} />
-                <Fact label={'Posted in block ' + number(e.at.block)} value={e.at.tx} />
-                <Proof message={e} />
-                {#if e.landed}<Fact label={'Proof landed in block ' + number(e.landed.at.block)} value={e.landed.at.tx} />{/if}
+                {#if e.pooled}
+                  <Opened message={e} />
+                  <Fact label="Where it is" value="Pooled by the operator: no batch has carried it to the chain yet. What it shows is what it would do posted after every message above it." />
+                {:else}
+                  <Private message={e} />
+                  <Opened message={e} />
+                  {#if e.entry !== undefined}<Fact label="In its batch" value={'Entry ' + number(e.entry) + " of the machine's entries of the batch"} />{/if}
+                  <Fact label="Inbox accumulator after it" value={e.accumulator} />
+                  <Fact label={'Posted in block ' + number(e.at.block)} value={e.at.tx} />
+                  <Proof message={e} />
+                  {#if e.landed}<Fact label={'Proof landed in block ' + number(e.landed.at.block)} value={e.landed.at.tx} />{/if}
+                {/if}
               </td>
             </tr>
           {/if}

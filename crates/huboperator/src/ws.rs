@@ -6,7 +6,7 @@
 //! - `hello`, once: the protocol's version, the chain, the hub, the apps' ids, whether it holds keys.
 //! - `status`, on connecting and whenever it changes: how far each machine is settled and proven, every message
 //!   not yet settled with where it stands (`posted`, `proving`, `proven`), the settlement asked for, if any, and the
-//!   machine of each entry in the pool that no batch carried yet.
+//!   machine of each entry in the pool that no batch carried yet (`pool`), and those entries whole (`pending`).
 //! - `proof`: one message's proof, a node of the hub's proof tree whose claim is that the machine went from the
 //!   configuration before the message to the one after it. To the page that said it posted the message, or asked.
 //! - `root`: a settlement's root proof, the steps it proves, the transactions that land it, in order, and what
@@ -375,9 +375,19 @@ fn status(shared: &Shared) -> String {
     // The machine of each entry in the pool that no accepted batch carried yet: what a post would carry.
     let carried = crate::entries::carried(&state.replica);
     let pool: Vec<u64> = state.entries.iter().filter(|p| !carried.contains(&p.entry)).map(|p| p.entry.machine).collect();
+    // The same entries whole, in the order a post carries them: a page shows what each would do before it is posted.
+    let pending: Vec<Value> = state
+        .entries
+        .iter()
+        .filter(|p| !carried.contains(&p.entry))
+        .map(|p| json!({
+            "machine": p.entry.machine, "kind": p.entry.kind, "pid": hex(&p.entry.pid),
+            "outputs": hex(&p.entry.outputs), "payload": hex(&p.entry.payload), "word": hex(&p.word),
+        }))
+        .collect();
     json!({
         "type": "status", "head": state.head, "synced": state.synced, "busy": state.busy,
-        "machines": machines, "messages": messages, "request": request, "pool": pool,
+        "machines": machines, "messages": messages, "request": request, "pool": pool, "pending": pending,
         "network": shared.gossip.as_ref().map(crate::gossip::Gossip::summary),
     })
     .to_string()

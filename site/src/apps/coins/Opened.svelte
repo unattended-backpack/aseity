@@ -18,7 +18,7 @@
   <Fact label={'Deposit to ' + named(a.owner)} value={a.owner} />
   <Fact label="Coin" value={a.id} />
 {:else if a.what === 'transfer' || a.what === 'withdrawal'}
-  <Fact label={'From ' + named(a.owner)} value={a.owner} />
+  <Fact label={'From ' + named(a.owner ?? '')} value={a.owner ?? 'no key its credential discloses'} />
   <Fact label={a.coins[0] === a.coins[1] ? 'Coin spent' : 'Coins spent'} value={a.coins[0] === a.coins[1] ? a.coins[0] : a.coins.join(' ')} />
   <Fact label={a.what === 'withdrawal' ? 'To the account' : 'To ' + named(a.to)} value={a.to} />
   <Fact label="Amount" value={a.amount === null ? 'not a number' : number(a.amount)} />

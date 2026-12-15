@@ -7,7 +7,8 @@
 
   let { message: e }: { message: Message<Program> } = $props();
 
-  const all = $derived(hub.whole(e.machine, e.id));
+  // A message whole; a batch's entry is in its row already, and the batch's marker holds no program of its own.
+  const all = $derived(e.entry === undefined ? hub.whole(e.machine, e.id) : null);
 </script>
 
 <Fact label={'Program, ' + plural(e.program_len, 'byte')} value={!e.program_len ? 'none' : all ? text(all.first) : clipped(e.program, e.program_len)} />

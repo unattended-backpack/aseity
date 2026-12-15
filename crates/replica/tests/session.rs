@@ -215,6 +215,43 @@ fn the_session_is_rebuilt_from_its_logs() {
     assert_eq!(values(3, &alice3), Vec::<u128>::new());
     assert_eq!(values(3, &bob3), vec![100]);
 
+    // Entries an operator holds, not yet posted: the machine as it would be with them posted in one batch. Alice
+    // pays Bob 30, then 20 out of that payment's change, before any batch carries the first; both apply. The chain's
+    // own view does not move.
+    let on1 = coins::Place { chain: session["chain_id"].as_u64().unwrap(), hub, machine: 1 };
+    let (alice, bob) = (coins::public_key(&on1, &[0xa1; 32]), coins::public_key(&on1, &[0xb0; 32]));
+    assert_eq!((alice, bob), (keys[0], keys[1]));
+    let domain = replica.machines[1].domain;
+    let first = replica.owned(1, &alice)[0].0.clone();
+    let first: Word = unhex(&first).unwrap().try_into().unwrap();
+    let amount = |n: u64| replica::unwei(&n.to_string()).unwrap();
+    let pay = coins::Transfer::send([first, first], bob, amount(30));
+    let change = pay.outputs(&domain, &alice)[1];
+    let again = coins::Transfer::send([change, change], bob, amount(20));
+    let pooled = vec![pay.entry(&on1, &[0xa1; 32], &[1; 32], &[0; 32]), again.entry(&on1, &[0xa1; 32], &[2; 32], &[0; 32])];
+    replica.set_pending(1, pooled.clone());
+    let pending = |replica: &replica::Replica, key: &Word| -> Vec<u128> {
+        let mut values: Vec<u128> = replica.owned_pending(1, key).into_iter().map(|(_, value)| value.parse().unwrap()).collect();
+        values.sort_unstable();
+        values
+    };
+    assert_eq!(pending(&replica, &alice), vec![50, 100]);
+    assert_eq!(pending(&replica, &bob), vec![20, 30, 100]);
+    let chain: Vec<String> = replica.owned(1, &alice).into_iter().map(|(_, value)| value).collect();
+    assert_eq!(chain, ["100", "100"], "the chain's view does not move");
+    let shown = &replica.state()["machines"][1]["pending"];
+    let did: Vec<&str> = shown["entries"].as_array().unwrap().iter().map(|e| e["outcome"]["did"].as_str().unwrap()).collect();
+    assert_eq!(did, ["sent", "sent"]);
+    assert_eq!(shown["entries"][0]["asks"]["what"], "transfer");
+    assert_eq!(shown["entries"][0]["asks"]["owner"], hex(&alice));
+    assert_eq!(shown["entries"][1]["asks"]["amount"], "20");
+    // Another machine's entries are left out, and none left is no pending batch.
+    replica.set_pending(0, pooled);
+    assert!(replica.state()["machines"][0]["pending"].is_null());
+    replica.set_pending(1, Vec::new());
+    assert!(replica.state()["machines"][1]["pending"].is_null());
+    assert_eq!(pending(&replica, &alice), vec![100, 100]);
+
     // A log of another contract, and one of no event of the hub's, are counted and change nothing.
     let mut stray = all[0].clone();
     stray["address"] = Value::String(hex(&[7; 20]));

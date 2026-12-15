@@ -1282,6 +1282,16 @@ pub(crate) fn state_json(shared: &Shared) -> Value {
     // The machine of each entry in the pool that no accepted batch carried yet: what a post would carry.
     let carried = entries::carried(&state.replica);
     let pool: Vec<u64> = state.entries.iter().filter(|p| !carried.contains(&p.entry)).map(|p| p.entry.machine).collect();
+    // The same entries whole, in the order a post carries them: a page shows what each would do before it is posted.
+    let pending: Vec<Value> = state
+        .entries
+        .iter()
+        .filter(|p| !carried.contains(&p.entry))
+        .map(|p| json!({
+            "machine": p.entry.machine, "kind": p.entry.kind, "pid": hex(&p.entry.pid),
+            "outputs": hex(&p.entry.outputs), "payload": hex(&p.entry.payload), "word": hex(&p.word),
+        }))
+        .collect();
     json!({
         "now": now(),
         "chain": {
@@ -1299,6 +1309,7 @@ pub(crate) fn state_json(shared: &Shared) -> Value {
         "prover": { "busy": state.busy, "halted": state.progress.iter().any(|p| p.broken.is_some()) },
         "landing": landing,
         "pool": pool,
+        "pending": pending,
         "facts": state.facts.iter().map(|f| json!({ "word": hex(&f.word()), "program": hex(&f.program), "fact": hex(&f.fact) })).collect::<Vec<_>>(),
         "batches": state.replica.messages.iter().map(|b| json!({
             "id": hex(&b.id), "entries": b.count, "length": b.length, "block": b.at.block,

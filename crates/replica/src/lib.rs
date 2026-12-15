@@ -656,7 +656,20 @@ pub struct Replica {
     pub messages: Vec<MessagesBatch>,
     /// Each batch's verdict, once the hub records one (`Verdict`).
     pub verdicts: HashMap<Word, aseity::posted::Verdict>,
+    /// Each machine as it would be with the entries an operator holds posted, in one batch, after its run.
+    pending: HashMap<u64, Pending>,
     topics: [Word; 9],
+}
+
+/// A machine as it would be with entries not yet posted (an operator's pool) posted as one accepted batch after its
+/// run: what a page shows of them, and asks of the machine, before the chain has them. Never the chain's word.
+struct Pending {
+    /// The entries, and the configuration at the run's tip it was worked out from: either changing works it out again.
+    entries: Vec<aseity::posted::Entry>,
+    at: Option<Word>,
+    follow: Box<dyn Follow>,
+    /// The machine's tip with them, and the kind's view of each.
+    view: Value,
 }
 
 /// A batch of posted messages (`Hub.Messages`): its upload, by id, fingerprint and length; the hash of the
@@ -776,6 +789,68 @@ impl Replica {
             facts: Default::default(),
             messages: Vec::new(),
             verdicts: HashMap::new(),
+            pending: HashMap::new(),
+        }
+    }
+
+    /// Take `entries`, those an operator holds and has not posted, as the machine's pending batch: the machine as it
+    /// would be with them posted after its run, in this order, in one batch accepted. An entry for another machine,
+    /// or one an accepted batch carried already, is left out; with none left, the machine has no pending batch.
+    pub fn set_pending(&mut self, machine: u64, entries: Vec<aseity::posted::Entry>) {
+        let Some(followed) = usize::try_from(machine).ok().and_then(|k| self.machines.get(k)) else { return };
+        let carried: Vec<&aseity::posted::Entry> = followed
+            .queue
+            .iter()
+            .filter_map(|queued| queued.batch.as_ref())
+            .filter(|b| b.verdict == aseity::posted::Verdict::Accepted)
+            .flat_map(|b| b.entries.iter())
+            .collect();
+        let entries: Vec<aseity::posted::Entry> =
+            entries.into_iter().filter(|e| e.machine == machine && !carried.contains(&e)).collect();
+        let (Some(kind), false) = (followed.of.clone(), entries.is_empty()) else {
+            self.pending.remove(&machine);
+            return;
+        };
+        let at = followed.tip_configuration();
+        if self.pending.get(&machine).is_some_and(|p| p.entries == entries && p.at == at) {
+            return;
+        }
+        let mut follow = kind.start(&followed.domain);
+        let mut end = 0;
+        for taken in followed.run() {
+            if let Pushed::Took(took) = follow.push(taken) {
+                end += took.steps;
+            }
+        }
+        let e_m = entries.iter().fold([0; 32], |e, x| aseity::posted::entries_step(&e, &x.hash()));
+        let batched = Batched { batch: e_m, e_m, verdict: aseity::posted::Verdict::Accepted, entries: entries.clone() };
+        let taken = Taken {
+            index: followed.posted,
+            entry: Entry::Queued { origin: [0; 32], value: [0; 32] },
+            first: Vec::new(),
+            second: Vec::new(),
+            commitment: aseity::posted::marker(&e_m, &e_m),
+            at: At::default(),
+            batch: Some(batched),
+        };
+        let views = match follow.push(&taken) {
+            Pushed::Took(took) => {
+                end += took.steps;
+                took.view["entries"].clone()
+            }
+            Pushed::Refused(_) => Value::Null,
+        };
+        let view = json!({ "tip": follow.tip(end), "entries": views });
+        self.pending.insert(machine, Pending { entries, at, follow, view });
+    }
+
+    /// The coins a key holds on a machine with its pending batch posted, if it has one, else as [`Self::owned`].
+    pub fn owned_pending(&self, machine: u64, owner: &coins::Key) -> Vec<(String, String)> {
+        let Some(pending) = self.pending.get(&machine) else { return self.owned(machine, owner) };
+        let pair = |item: &Value| Some((item[0].as_str()?.to_string(), item[1].as_str()?.to_string()));
+        match pending.follow.query("owned", &json!(hex(owner))) {
+            Value::Array(items) => items.iter().filter_map(pair).collect(),
+            _ => Vec::new(),
         }
     }
 
@@ -1197,6 +1272,8 @@ impl Replica {
                 "queue": followed.taken, "messages": followed.settled_count,
             },
             "tip": tip, "alarm": followed.alarm,
+            // With the entries an operator holds and has not posted: the tip, and what each would do.
+            "pending": self.pending.get(&followed.index).map(|p| p.view.clone()),
             // The escrow's open entries at the tip: each commitment's index, digest, poster and wei, which a cancel names.
             "escrow": followed.follow.as_ref().map(|follow| follow.standard().escrow.open().take(1024).map(|(index, s, origin, value)| json!({
                 "index": index, "commitment": hex(&s), "origin": hex(&origin[12..]), "value": wei(&value),

@@ -112,6 +112,34 @@ impl Replica {
     pub fn owned(&self, machine: u32, owner: &[u8]) -> Result<String, JsError> {
         Ok(serde_json::to_string(&self.0.owned(machine.into(), &key(owner, "a key")?)).unwrap())
     }
+
+    /// The same with the machine's pending batch posted, if it has one: what a page spends from before a batch
+    /// carries what it handed over.
+    #[wasm_bindgen(js_name = ownedPending)]
+    pub fn owned_pending(&self, machine: u32, owner: &[u8]) -> Result<String, JsError> {
+        Ok(serde_json::to_string(&self.0.owned_pending(machine.into(), &key(owner, "a key")?)).unwrap())
+    }
+
+    /// Take the entries an operator holds and has not posted, as JSON text (an array of `{machine, kind, pid,
+    /// outputs, payload}`, the bytes hex), as a machine's pending batch: `state` then shows the machine's `pending`,
+    /// its tip and each entry's view as if they were posted after its run. An empty array clears it.
+    #[wasm_bindgen(js_name = setPending)]
+    pub fn set_pending(&mut self, machine: u32, entries: &str) -> Result<(), JsError> {
+        let list: Vec<serde_json::Value> = serde_json::from_str(entries).map_err(fail)?;
+        let bytes = |value: &serde_json::Value| replica::unhex(value.as_str().unwrap_or("")).map_err(fail);
+        let mut read = Vec::new();
+        for item in &list {
+            read.push(aseity::posted::Entry {
+                machine: item["machine"].as_u64().ok_or_else(|| fail("an entry names its machine"))?,
+                kind: item["kind"].as_u64().ok_or_else(|| fail("an entry names its kind"))?,
+                pid: replica::unhex_word(item["pid"].as_str().unwrap_or("")).map_err(fail)?,
+                outputs: bytes(&item["outputs"])?,
+                payload: bytes(&item["payload"])?,
+            });
+        }
+        self.0.set_pending(machine.into(), read);
+        Ok(())
+    }
 }
 
 /// A machine's place: its chain, its hub (20 bytes) and its index.

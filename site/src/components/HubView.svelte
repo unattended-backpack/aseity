@@ -33,7 +33,7 @@
   const page = $derived(order.slice(0, shown));
 
   const columns: Column[] = [
-    { head: 'Block', kind: 'num', text: (e) => number(e.at.block) },
+    { head: 'Block', kind: 'num', text: (e) => (e.pooled ? '' : number(e.at.block)), none: 'pooled' },
     { head: 'Machine', kind: 'machine' },
     { head: '#', kind: 'num', text: (e) => number(e.index) },
     { head: 'Status', kind: 'status' },
@@ -58,6 +58,6 @@
 <div class="stack"><PostPool /></div>
 <div class="stack across"><Settle {model} /></div>
 <div class="tables">
-  <MessageTable view="hub" {columns} messages={model.all} />
+  <MessageTable view="hub" {columns} messages={model.rows} />
   <Settlements {model} />
 </div>

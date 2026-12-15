@@ -101,6 +101,21 @@ export interface ReplicaMachine {
   exits: Exit[];
   /** The escrow's open entries at the tip; null for a machine not followed. */
   escrow?: EscrowEntry[] | null;
+  /**
+   * The machine as it would be with the entries the operator holds posted after its run, in one batch: its tip, and
+   * the app's view of each entry, in the pool's order. Null with none pending. Never the chain's word.
+   */
+  pending?: { tip: Tip | null; entries: Record<string, unknown>[] | null } | null;
+}
+
+/** An entry the operator holds and no batch has carried yet, its bytes in hex, and its message word. */
+export interface PooledEntry {
+  machine: number;
+  kind: number;
+  pid: Hex;
+  outputs: Hex;
+  payload: Hex;
+  word: Hex;
 }
 
 /** A configuration of the standard, opened: what `MachineVault.withdraw` is shown. */
@@ -206,6 +221,8 @@ export interface Operator {
   landing: Landing | null;
   /** The machine of each entry in the operator's pool that no batch carried yet. */
   pool?: number[];
+  /** Those entries whole, in the order a post carries them. */
+  pending?: PooledEntry[];
   /** The gossip network the operator is on, or null for one on none. */
   network?: Network | null;
   hub: {

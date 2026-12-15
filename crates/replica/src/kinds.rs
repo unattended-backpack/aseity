@@ -161,6 +161,23 @@ fn post_taken(machine: &mut Machine, taken: &Taken) -> Option<()> {
     Some(())
 }
 
+/// Run a Brainfuck machine until it is idle with nothing queued: its micro-steps, its output and how it ended.
+fn drain(machine: &mut Machine) -> (u64, Vec<u8>, Option<&'static str>) {
+    let (mut steps, mut output, mut end) = (0, Vec::new(), None);
+    while let Some(step) = machine.step() {
+        steps += 1;
+        output.extend(step.output);
+        if let Some(kind) = step.end {
+            end = Some(match kind {
+                End::Halted => "halted",
+                End::Unmatched => "unmatched bracket",
+                End::Exhausted => "budget spent",
+            });
+        }
+    }
+    (steps, output, end)
+}
+
 /// The message a Brainfuck machine takes for `taken`.
 fn program(taken: &Taken) -> Option<Message> {
     let mut message = Message::new(&taken.first, &taken.second).ok()?;
@@ -172,24 +189,47 @@ impl Follow for BrainfuckMachine {
     fn push(&mut self, taken: &Taken) -> Pushed {
         let machine = &mut self.machine;
         let exits = machine.standard.as_ref().map_or(0, |ledger| ledger.outbox.exits());
-        let alarm = match post_taken(machine, taken) {
-            Some(()) => None,
-            None => {
-                machine.post(Message::new(b"", b"").unwrap());
-                Some(format!("message {} is none a Brainfuck machine can consume", taken.id()))
+        // A batch: its marker, then each entry its verdict lets through, the machine run dry after each, as one run
+        // of the whole would be (it takes what is queued in order). Each entry's own steps and output, for a page.
+        let alarm = match &taken.batch {
+            Some(b) => {
+                machine.post_marker(b.batch, b.e_m, b.verdict);
+                None
             }
+            None => match post_taken(machine, taken) {
+                Some(()) => None,
+                None => {
+                    machine.post(Message::new(b"", b"").unwrap());
+                    Some(format!("message {} is none a Brainfuck machine can consume", taken.id()))
+                }
+            },
         };
         let (mut steps, mut output, mut end) = (0, Vec::new(), "running");
-        while let Some(step) = machine.step() {
-            steps += 1;
-            output.extend(step.output);
-            if let Some(kind) = step.end {
-                end = match kind {
-                    End::Halted => "halted",
-                    End::Unmatched => "unmatched bracket",
-                    End::Exhausted => "budget spent",
-                };
+        let mut tally = |(s, o, e): (u64, Vec<u8>, Option<&'static str>)| {
+            steps += s;
+            output.extend(&o);
+            if let Some(e) = e {
+                end = e;
             }
+            (s, o, e)
+        };
+        // Where each entry's run starts, in micro-steps from the batch's first.
+        let mut from = tally(drain(machine)).0;
+        let mut runs = Vec::new();
+        let accepted = taken.batch.as_ref().filter(|b| b.verdict == aseity::posted::Verdict::Accepted);
+        for entry in accepted.map_or(&[][..], |b| &b.entries[..]) {
+            machine.post_entry(entry.clone());
+            let (s, o, e) = tally(drain(machine));
+            let (program, input) = machine::parse(&entry.payload).unwrap_or_default();
+            let at = from;
+            from += s;
+            runs.push(json!({
+                "from": at,
+                "program": clip(&program), "program_len": program.len(),
+                "input": clip(&input), "input_len": input.len(),
+                "output": clip(&o), "output_len": o.len(), "steps": s,
+                "end": e.unwrap_or(if entry.kind == machine::KIND_MESSAGE { "refused by the standard" } else { "not a program" }),
+            }));
         }
         let ledger = machine.standard.as_ref().expect("a followed Brainfuck machine is on the standard");
         let refund = (ledger.outbox.exits() > exits).then_some(exits);
@@ -200,7 +240,7 @@ impl Follow for BrainfuckMachine {
             accumulator,
             view: match &taken.batch {
                 Some(b) => json!({
-                    "batch": hex(&b.batch), "entries": b.entries.len(),
+                    "batch": hex(&b.batch), "entries": runs,
                     "output": clip(&output), "output_len": output.len(), "end": end,
                 }),
                 None => json!({
@@ -321,6 +361,26 @@ fn escrow_view(ruled: &aseity::Wei) -> Value {
 }
 
 /// A coins outcome, for a page: `value` the wei a vault message brought.
+/// What a posted entry to a coins machine asks for, read as the machine reads it, whatever came of it: the key its
+/// credential discloses spends the coins its payload names.
+fn entry_asks(entry: &aseity::posted::Entry) -> Value {
+    let read = (entry.kind == coins::SPEND).then(|| coins::Transfer::read(&entry.payload)).flatten();
+    let Some(transfer) = read.filter(|t| t.kind == coins::KIND_TRANSFER || t.kind == coins::KIND_WITHDRAW) else {
+        return json!({ "what": "neither" });
+    };
+    let owner = aseity::posted::Outputs::read(&entry.outputs).and_then(|outputs| outputs.key);
+    let withdraw = transfer.kind == coins::KIND_WITHDRAW;
+    let mut spent = vec![hex(&transfer.coins[0])];
+    if transfer.coins[1] != transfer.coins[0] {
+        spent.push(hex(&transfer.coins[1]));
+    }
+    json!({
+        "what": if withdraw { "withdrawal" } else { "transfer" }, "coins": spent,
+        "owner": owner.map(|key| hex(&key)), "to": if withdraw { hex(&transfer.to[12..]) } else { hex(&transfer.to) },
+        "amount": wei(&transfer.amount),
+    })
+}
+
 fn outcome_view(outcome: &Outcome, value: &str) -> Value {
     match outcome {
         Outcome::Deposited { id } => json!({ "did": "deposited", "id": hex(id), "value": value }),
@@ -361,7 +421,13 @@ impl Follow for CoinsMachine {
             let (ledger, domain) = (&mut self.ledger, &self.domain);
             ledger.take_marker(&b.batch, &b.e_m, b.verdict, &mut aseity::Hints::default());
             let outcomes: Vec<Value> = if b.verdict == aseity::posted::Verdict::Accepted {
-                b.entries.iter().map(|entry| outcome_view(&ledger.take_entry(domain, entry, &mut aseity::Hints::default()).outcome, "0")).collect()
+                b.entries
+                    .iter()
+                    .map(|entry| {
+                        let outcome = outcome_view(&ledger.take_entry(domain, entry, &mut aseity::Hints::default()).outcome, "0");
+                        json!({ "asks": entry_asks(entry), "outcome": outcome })
+                    })
+                    .collect()
             } else {
                 Vec::new()
             };

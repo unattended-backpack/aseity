@@ -18,6 +18,6 @@
 <Exits {machine} />
 <MachineFacts {machine} />
 <div class="tables">
-  <MessageTable view={'machine ' + machine.index} columns={machine.app.columns} messages={machine.messages} />
+  <MessageTable view={'machine ' + machine.index} columns={machine.app.columns} messages={machine.rows} />
   <Settlements {model} only={machine.index} />
 </div>

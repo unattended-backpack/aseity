@@ -19,7 +19,7 @@
   <span class="chain" id="chain" title={away ?? 'In step with the chain, read ' + (reads.from === 'url' ? 'through your RPC URL' : 'through your wallet') + ', at block ' + number(hub.head)}><span class="dot {good ? 'ok' : 'bad'}"></span>{good ? 'Connected.' : 'Not connected.'}</span>
   <span class="contents" id="pulse">
     {#if machine}
-      <StatusChips heads={machine.heads} onpick={(index) => rowsOf('machine ' + machine.index).reveal(machine.messages, index)} />
+      <StatusChips heads={machine.heads} onpick={(index) => rowsOf('machine ' + machine.index).reveal(machine.rows, index)} />
     {/if}
   </span>
   {#if cfg}<span class="hub" id="hub"><span class="mono">{cfg.hub}</span><Copy value={cfg.hub} icon /></span>{/if}

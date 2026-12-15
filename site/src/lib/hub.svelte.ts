@@ -45,6 +45,8 @@ class Hub {
   #busy = false;
   /** Where what is held was read. */
   #mark = '';
+  /** The operator's pending entries the replica was last given, by machine and word. */
+  #pending = '';
   #asked = { at: 0, wait: 0 };
   /** When the chain was last read: every few seconds, as the operator polls, and at once when something was sent. */
   #read = 0;
@@ -71,6 +73,7 @@ class Hub {
     this.#busy = true;
     try {
       await this.#operator();
+      if (this.replica && this.state && this.#pend(this.replica, false)) this.#refresh(this.replica);
       const cfg = this.cfg;
       if (!cfg) throw new Error('no config.json beside the page names a hub');
       if (this.op && this.op.chain.hub.toLowerCase() !== cfg.hub.toLowerCase()) this.#forget();
@@ -115,10 +118,13 @@ class Hub {
   /** How far a machine's proving is: the operator's word. A prover in the page would answer here too. */
   proverOf = (machine: number): Prover | null => this.op?.hub.machines.find((m) => m.index === machine)?.prover ?? null;
 
-  /** The coins a key holds on a machine: each one's id and value. */
+  /**
+   * The coins a key holds on a machine, each one's id and value in wei, as they will be once the entries the operator
+   * holds are posted: what a payment spends, so a second one handed over before a batch spends the first one's change.
+   */
   coinsOf(machine: number, key: string): [id: string, value: string][] {
     // (Whoever asks is asked again when the state changes.)
-    return this.state && this.replica ? JSON.parse(this.replica.owned(machine, bytes(key))) : [];
+    return this.state && this.replica ? JSON.parse(this.replica.ownedPending(machine, bytes(key))) : [];
   }
 
   /** A message whole: the lists hold only the first bytes of a long one. */
@@ -177,6 +183,29 @@ class Hub {
     }
   }
 
+  #refresh(replica: Replica) {
+    const state: ReplicaState = JSON.parse(replica.state());
+    for (const m of state.machines) if (m.kind) this.#raw.delete(m.index);
+    this.state = state;
+    this.#stamp += 1;
+  }
+
+  /**
+   * Give the replica the entries the operator holds and has not posted: each machine then shows itself as it would be
+   * with them posted after its run, beside what the chain says. Worked out again when they change, or (`again`) when
+   * the run does. True if they changed.
+   */
+  #pend(replica: Replica, again: boolean): boolean {
+    const pending = this.op?.pending ?? [];
+    const mark = pending.map((e) => e.machine + ':' + e.word).join();
+    if (mark === this.#pending && !again) return false;
+    this.#pending = mark;
+    for (const m of this.state?.machines ?? []) {
+      if (m.kind) replica.setPending(m.index, JSON.stringify(pending.filter((e) => e.machine === m.index)));
+    }
+    return true;
+  }
+
   /** Take the logs there are since the last turn. False if the chain is not the one read before. */
   async #sync(replica: Replica, cfg: Config): Promise<boolean> {
     const last = Number(await this.rpc<string>('eth_blockNumber', []));
@@ -203,10 +232,8 @@ class Hub {
       if (logs.length) taken = true;
     }
     if (taken) {
-      const state: ReplicaState = JSON.parse(replica.state());
-      for (const m of state.machines) if (m.kind) this.#raw.delete(m.index);
-      this.state = state;
-      this.#stamp += 1;
+      this.#pend(replica, true);
+      this.#refresh(replica);
     }
     this.head = last;
     this.opened ??= last;
@@ -256,6 +283,7 @@ class Hub {
     this.ethereum = { safe: null, finalized: null };
     this.ethereumTrouble = null;
     this.#raw.clear();
+    this.#pending = '';
   }
 }
 export const hub = new Hub();
