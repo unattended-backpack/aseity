@@ -48,7 +48,7 @@ fn zk(app: &App, head_of: &App, secret: &Word) -> FactProof {
     let (proof, _) = hub::prove_app_zk(app.program(), &witness, made.public_input_scalars(), 1, &mut rng)
         .expect("the fact proves in zero knowledge");
     println!("zero-knowledge fact proof: {} bytes, {:.2} s", proof.len(), at.elapsed().as_secs_f64());
-    FactProof { proof: proof, ..made }
+    FactProof { proof, ..made }
 }
 
 fn node(app: &App, proof: &FactProof) -> NodeProof {
@@ -153,5 +153,21 @@ fn a_leaf_is_no_fact_and_a_fact_is_no_leaf() {
     match last_refusal() {
         Some(why) => println!("a fact as a leaf, refused by the guest: {why}"),
         None => println!("a fact as a leaf, refused by the host: it does not replay under a leaf's word"),
+    }
+}
+
+/// No app proof the hub cannot take is made: a zero-knowledge proof at another rate is of another shape than the
+/// hub's (`ZK_SHAPES`), and `prove_app_zk` refuses it before proving.
+#[test]
+fn a_zero_knowledge_proof_of_another_shape_is_not_made() {
+    let mut witness = FACTS.fact_head();
+    witness.push(("stub_secret".to_string(), vec![hash_to_scalars::<F192>(&SECRET).to_vec()]));
+    let made = FactProof { program: FACTS.id(), fact: fact_of(&SECRET), zk: true, proof: Vec::new() };
+    let shape = zk_shape(FACTS.program(), &witness, made.public_input_scalars(), 1).expect("the fact runs");
+    assert!(ZK_SHAPES.contains(&shape), "at rate 1 the stand-in's shape {shape:?} is the hub's");
+    let mut rng = StdRng::seed_from_u64(9);
+    match prove_app_zk(FACTS.program(), &witness, made.public_input_scalars(), 2, &mut rng) {
+        Err(ZkProveError::Shape(refused)) => assert_eq!(refused, (shape.0, 2)),
+        other => panic!("a proof at rate 2 is refused for its shape, not {:?}", other.map(|(p, _)| p.len())),
     }
 }
