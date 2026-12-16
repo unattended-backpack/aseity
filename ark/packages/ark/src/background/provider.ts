@@ -317,7 +317,7 @@ async function hubRequest(origin: string, method: string, raw: unknown): Promise
   const offered = Array.isArray(a.operators) ? [...new Set(a.operators.filter(isService))].slice(0, 8) : []
   const s = await vault.settings()
   const hasNode = Boolean(s.nodes?.[String(chainId)] || (chainId === s.chainId && s.rpcUrl))
-  const node = !hasNode && isService(a.node) && /^https?:/.test(a.node) ? a.node : null
+  const node = !hasNode && isService(a.node) ? a.node : null
   const answer = await asking({
     origin,
     kind: 'hub',
@@ -331,7 +331,7 @@ async function hubRequest(origin: string, method: string, raw: unknown): Promise
   })
   if (!answer.approved) throw rejected()
   const ticked = (answer.choice?.operators ?? []).filter((u) => offered.includes(u) || isService(u))
-  const given = !hasNode && isService(answer.choice?.node) && /^https?:/.test(answer.choice!.node!) ? answer.choice!.node! : null
+  const given = !hasNode && isService(answer.choice?.node) ? answer.choice!.node! : null
   await vault.connectHub(chainId, hub, given, ticked)
   return { operators: ticked, node: hasNode || given !== null }
 }

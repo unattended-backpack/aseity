@@ -190,7 +190,7 @@ function render(): void {
 function rpcBox(s: State): HTMLElement {
   const here = s.settings.rpcUrl
   const good = Boolean(here) && !s.error
-  const input = h('input', { type: 'text', id: 'rpc', value: here, placeholder: 'https://', 'aria-label': 'An Ethereum RPC URL', autocomplete: 'off', spellcheck: 'false' })
+  const input = h('input', { type: 'text', id: 'rpc', value: here, placeholder: 'wss:// or https://', 'aria-label': 'An Ethereum RPC URL', autocomplete: 'off', spellcheck: 'false' })
   const button = h('button', { type: 'submit', id: 'use' }, 'Use')
   const use = async (url: string) => {
     button.textContent = url ? 'Checking' : 'Forgetting'

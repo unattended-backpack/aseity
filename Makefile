@@ -47,6 +47,8 @@ unexport L1_RPC ETH_RPC_URL ADMIN_PRIVATE_KEY ETHERSCAN_API_KEY
 HUB_CHAIN ?= pcs-chain
 HUB_GENESIS ?=
 HUB_CHAIN_PORT ?= 18546
+# The chain's JSON-RPC over a WebSocket: an Ethereum RPC URL may be ws:// as well as http://.
+HUB_CHAIN_WS_PORT ?= 18547
 # The page's port. Pages ask the operator over a WebSocket on the next one.
 HUB_PAGE_PORT ?= 18550
 # The deployment's record and what the operator keeps: its proofs, its log.
@@ -152,9 +154,10 @@ chain:
 			echo "Creating the chain $(HUB_CHAIN) on port $(HUB_CHAIN_PORT) ..."; \
 			docker run -d --name '$(HUB_CHAIN)' -v '$(HUB_CHAIN)-data:/data' \
 				$(if $(HUB_GENESIS),-v '$(abspath $(HUB_GENESIS)):/genesis.json:ro') \
-				-p '127.0.0.1:$(HUB_CHAIN_PORT):8545' $(RETH_IMAGE) \
+				-p '127.0.0.1:$(HUB_CHAIN_PORT):8545' -p '127.0.0.1:$(HUB_CHAIN_WS_PORT):8546' $(RETH_IMAGE) \
 				node --dev --dev.block-time 1s $(if $(HUB_GENESIS),--chain /genesis.json) --http --http.addr 0.0.0.0 \
-				--http.api eth,net,web3,debug,txpool --http.corsdomain '*' --datadir /data >/dev/null; \
+				--http.api eth,net,web3,debug,txpool --http.corsdomain '*' \
+				--ws --ws.addr 0.0.0.0 --ws.api eth,net,web3,debug,txpool --ws.origins '*' --datadir /data >/dev/null; \
 		fi; \
 	fi
 	@for _ in $$(seq 60); do \
@@ -1271,9 +1274,10 @@ test-shielded:
 
 ARK_CHAIN ?= pcs-ark
 ARK_CHAIN_PORT ?= 18571
+ARK_CHAIN_WS_PORT ?= 18574
 ARK_PAGE_PORT ?= 18572
 ARK_DATA ?= artifacts/hubop-ark
-ARK_INSTANCE = HUB_CHAIN=$(ARK_CHAIN) HUB_CHAIN_PORT=$(ARK_CHAIN_PORT) HUB_PAGE_PORT=$(ARK_PAGE_PORT) \
+ARK_INSTANCE = HUB_CHAIN=$(ARK_CHAIN) HUB_CHAIN_PORT=$(ARK_CHAIN_PORT) HUB_CHAIN_WS_PORT=$(ARK_CHAIN_WS_PORT) HUB_PAGE_PORT=$(ARK_PAGE_PORT) \
 	HUB_DATA=$(ARK_DATA) HUB_GENESIS=$(ARK_DATA)/genesis.json HUB_WEB=site/dist
 
 .PHONY: ark-up
@@ -1290,7 +1294,7 @@ ark-up: site prover
 	@mkdir -p ark/packages/ark/public/prover
 	@cp web/prover/*.js web/prover/pkg/*.wasm ark/packages/ark/public/prover/
 	@$(MAKE) --no-print-directory -C ark ark ark-firefox
-	@echo "Ark and the hub on $(ARK_CHAIN): node http://127.0.0.1:$(ARK_CHAIN_PORT), page http://127.0.0.1:$(ARK_PAGE_PORT)/"
+	@echo "Ark and the hub on $(ARK_CHAIN): node http://127.0.0.1:$(ARK_CHAIN_PORT) and ws://127.0.0.1:$(ARK_CHAIN_WS_PORT), page http://127.0.0.1:$(ARK_PAGE_PORT)/"
 	@echo "  Chrome: load ark/packages/ark/.output/chrome-mv3 unpacked. Firefox: ark/packages/ark/.output/firefox-mv2."
 
 # Sends ETH (default 10) from the development mnemonic's third account to TO

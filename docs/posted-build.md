@@ -1004,6 +1004,25 @@ program opening and the in-guest rebuild; new deviations go there).
     - Checked: headless, nine screens of the drawer seen (welcome, import, the hub request, home, receive, history,
       send, settings), none says Ark or Embedded Signer; Ark's e2e (13 passed, 3 skipped as before), its unit tests
       (15), its pcs page tests against the preview (3 passed); the page's tests (42 of 43, as before).
+65. **A page's request: the page first, the answer in its box; an RPC URL may be a WebSocket (Tim, 2026-12-16).**
+    - Every request a page makes shows the page's URL first, then what it asks, then Approve and Decline, all in the
+      one outlined box, as a transaction is signed.
+    - The hub's request is only the page, "This page requires you provide your Ethereum RPC URL and Operator URL.",
+      and the boxes: "Ethereum RPC URL" ("Provide an Ethereum node that you run and trust. Your security and privacy
+      depend on it.") and "Operator URLs" ("Operators form an offchain mempool of provers and relayers. Provide one
+      you run and trust. Your privacy depends on it."), each with what the page suggests. No chain, vault or hub
+      address. The operators' boxes are numbered at their left edge, one to start, each with a delete icon, and
+      "Add Another Operator" adds one.
+    - An Ethereum RPC URL may be wss:// or ws:// as well as https:// or http://, in Ark (its settings and a hub's
+      request) and in the page's reads through the embedded signer: `lib/socket-rpc.ts`, one socket per URL, a
+      request or a batch under ids of the socket's own. The preview's reth serves JSON-RPC over a WebSocket
+      (`HUB_CHAIN_WS_PORT`, 18574 for `make ark-up`); its container was made again on the same volume.
+    - The drawer is never narrower than 430px: a whole address on one line (353px at 14px) and the padding around it.
+    - Checked: headless, with ws://127.0.0.1:18574 chosen in the hub's request the wallet reads its balance and the
+      page its machines, with no HTTP request to the node; the numbers renumber after a delete; at 430px the home's
+      and Receive's addresses are on one line. Ark's e2e (13 passed, 3 skipped as before; once, a Firefox backup
+      test timed out and passed alone), its unit tests (15), its pcs page tests against the preview (3 passed); the
+      page's tests (42 of 43, as before).
 
 ### Step 6d, part 1: Brainfuck on posted batches (done)
 

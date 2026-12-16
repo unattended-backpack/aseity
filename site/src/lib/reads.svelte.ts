@@ -6,6 +6,7 @@ import { wallets } from './embedded/wallets.svelte';
 import { session } from './session.svelte';
 import { hub } from './hub.svelte';
 import { slowDown } from './refusals';
+import { isSocket, socketPost } from '../../../ark/packages/ark/src/lib/socket-rpc';
 import { suggestions } from './suggestions.svelte';
 
 
@@ -27,9 +28,15 @@ class Refused extends Error {
 }
 
 async function ask<T>(url: string, method: string, params: unknown[]): Promise<T> {
-  const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }) });
-  if (r.status === 429) throw new Refused('too many requests', 429);
-  const j = await r.json();
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method, params });
+  let j;
+  if (isSocket(url)) {
+    j = JSON.parse(await socketPost(url, body));
+  } else {
+    const r = await fetch(url, { method: 'POST', headers: { 'Content-Type': 'application/json' }, body });
+    if (r.status === 429) throw new Refused('too many requests', 429);
+    j = await r.json();
+  }
   if (j.error) throw new Refused(j.error.message || 'the chain refused', j.error.code);
   return j.result as T;
 }

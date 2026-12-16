@@ -7,6 +7,8 @@
 // signs it again at a fee they chose (`resign`). The core refuses the rest.
 
 import { it, its } from '../lib/name'
+import { isSocket, socketPost } from '../lib/socket-rpc'
+
 import { browser } from '#imports'
 import { core } from '../lib/core'
 import { fromHex } from '../lib/hex'
@@ -19,6 +21,9 @@ import { exclusive } from './exclusive'
 import { postPaced } from './node-pace'
 import { clearSessionOf, readLocal, readLocalOf, readSession, writeLocal, writeSession, writeSessionOf } from './storage'
 import * as accounts from './accounts'
+
+/** An Ethereum RPC URL is HTTP or a WebSocket. */
+const RPC_SCHEMES = 'An RPC URL starts with wss://, ws://, https:// or http://.'
 
 /** What each relay pays over the base fee, as `pqsa-relay`'s RELAY_TIP: 0.1 gwei. */
 const TIP = '100000000'
@@ -666,7 +671,7 @@ export async function saveSettings(given: Omit<Settings, 'rpcUrl'> & { rpcUrl?: 
     const before = await settings()
     const next = { ...given, rpcUrl: given.rpcUrl ?? before.nodes?.[String(given.chainId)] ?? '' }
     if (!Number.isSafeInteger(next.chainId) || next.chainId <= 0) throw new Error('A chain id is a positive whole number.')
-    if (next.rpcUrl && !/^https?:\/\/[^\s]+$/.test(next.rpcUrl)) throw new Error('An RPC URL starts with https:// or http://.')
+    if (next.rpcUrl && !/^(https?|wss?):\/\/[^\s]+$/.test(next.rpcUrl)) throw new Error(RPC_SCHEMES)
     if (!Number.isInteger(next.lockMinutes) || next.lockMinutes < 0 || next.lockMinutes > 1440) {
       throw new Error('The lock is between 0 (the browser\'s session) and 1,440 minutes.')
     }
@@ -682,13 +687,10 @@ export async function saveSettings(given: Omit<Settings, 'rpcUrl'> & { rpcUrl?: 
 /** One request to a node that is not yet the settings' own. */
 async function probe<T>(url: string, method: string, params: unknown[]): Promise<T> {
   await awake()
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
-    signal: AbortSignal.timeout(CHECK_TIMEOUT_MS),
-  })
-  const answer = (await response.json()) as { result?: T; error?: unknown }
+  const body = JSON.stringify({ jsonrpc: '2.0', id: 1, method, params })
+  const answer = (isSocket(url)
+    ? JSON.parse(await socketPost(url, body, CHECK_TIMEOUT_MS))
+    : await (await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body, signal: AbortSignal.timeout(CHECK_TIMEOUT_MS) })).json()) as { result?: T; error?: unknown }
   if (answer.error !== undefined || answer.result === undefined) throw new Error('refused')
   return answer.result
 }
@@ -707,9 +709,9 @@ export async function useNode(typed: string): Promise<State> {
     try {
       url = new URL(given)
     } catch {
-      throw new Error('An RPC URL starts with https:// or http://.')
+      throw new Error(RPC_SCHEMES)
     }
-    if (!/^https?:$/.test(url.protocol)) throw new Error('An RPC URL starts with https:// or http://.')
+    if (!/^(https?|wss?):$/.test(url.protocol)) throw new Error(RPC_SCHEMES)
     let id: number, code: string
     try {
       id = Number(await probe<string>(given, 'eth_chainId', []))
