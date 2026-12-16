@@ -294,8 +294,9 @@ library Codec {
     The public input of a node of the proof tree (`crates/tree`,
     `statement_digest_bytes`): the hash of the program's IV, the node's
     statement, then the claim on the program's bytecode the node defers, its
-    point and then its value, each an element of the field in its sixteen
-    transport bytes.
+    point and then its value, each an element of the field in its 24 bytes
+    (`c0`, `c1`, then `c2`, each little-endian), then zeros to a whole 16-byte
+    cell.
 
     @param _iv The program's Fiat-Shamir IV.
     @param _statement_ The node's statement (`statement`).
@@ -311,23 +312,27 @@ library Codec {
   ) internal pure returns (bytes32) {
     bytes32 _outOutput;
     unchecked {
-      uint256 _cells = _claim.length;
+      uint256 _words = _claim.length;
+      uint256 _length = 64 + (24 * _words + 15) / 16 * 16;
 
       /*
-        A cell is written as the top of a word: the last one spills sixteen
-        bytes.
+        A word is written as the top of a 32-byte store: the last one spills
+        eight zero bytes, which the zero fill covers or the buffer's slack
+        takes.
       */
-      bytes memory _buffer = new bytes(80 + 16 * _cells);
-      for (uint256 k = 0; k < _cells; ++k) {
-        uint256 _cell = F.swap128(_claim[k]) << 128;
+      bytes memory _buffer = new bytes(72 + 24 * _words);
+      for (uint256 k = 0; k < _words; ++k) {
+        uint256 _x = _claim[k];
+        uint256 _word = (F.swap64(_x) << 192) | (F.swap64(_x >> 64) << 128) |
+          (F.swap64(_x >> 128) << 64);
         assembly ("memory-safe") {
-          mstore(add(_buffer, add(96, shl(4, k))), _cell)
+          mstore(add(_buffer, add(96, mul(24, k))), _word)
         }
       }
       assembly ("memory-safe") {
         mstore(add(_buffer, 32), _iv)
         mstore(add(_buffer, 64), _statement_)
-        _outOutput := keccak256(add(_buffer, 32), add(64, shl(4, _cells)))
+        _outOutput := keccak256(add(_buffer, 32), _length)
       }
     }
     return _outOutput;

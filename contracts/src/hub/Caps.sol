@@ -15,7 +15,7 @@ error OutOfCaps ();
 
   The shapes a posted aggregate may have (`docs/posted-batches.md`, "Caps";
   `crates/hub`, `shape::caps` and `check_shape`, the same predicate): read
-  from the proof's own first 128 bytes, the eight scalars it announces first,
+  from the proof's own first 192 bytes, the eight scalars it announces first,
   when its first block arrives. A proof inside the caps is one every judge can
   verify within a transaction's gas and size; one outside is never uploaded,
   so no batch can be posted that a judge could not decide.
@@ -36,8 +36,9 @@ library Caps {
   /// The memory's log size, and each table's log row count.
   uint256 internal constant LOG_ROWS = 26;
 
-  /// The bytes the shape is read from: eight scalars of sixteen bytes.
-  uint256 internal constant SHAPE_BYTES = 128;
+  /// The bytes the shape is read from: eight scalars of 24 bytes, each its
+  /// three limbs little-endian, low first.
+  uint256 internal constant SHAPE_BYTES = 192;
 
   /**
     Revert unless the shape `first` announces is inside the caps, for the hub's
@@ -58,8 +59,8 @@ library Caps {
     _head[Hd.LOG_BYTECODE] = _logBytecode;
     for (uint256 k = 0; k < 8; ++k) {
       uint256 _value;
-      for (uint256 b = 0; b < 16; ++b) {
-        uint256 _byte = uint8(_first[16 * k + b]);
+      for (uint256 b = 0; b < 24; ++b) {
+        uint256 _byte = uint8(_first[24 * k + b]);
         if (b >= 8 && _byte != 0) {
           revert OutOfCaps();
         }

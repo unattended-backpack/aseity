@@ -1349,9 +1349,9 @@ contract Hub {
     @param _header The aggregate's deferred claim, its cells as the standard
       writes them (`docs/posted-standard.md`, "Header"); the hub hashes it.
       It is logged, so that anyone may land the batch from the chain alone.
-      Reverts with `BadShape` unless it is one cell for each of the program
-      stack's coordinates and one for the value, so every batch can be judged
-      (`Judge`).
+      Reverts with `BadShape` unless it is one 24-byte word for each of the
+      program stack's coordinates and one for the value, then zeros to a whole
+      16-byte cell, so every batch can be judged (`Judge`).
     @param _words The message words, in posted order; reverts with `BadShape`
       unless they are the upload's.
 
@@ -1362,7 +1362,7 @@ contract Hub {
     bytes calldata _header,
     bytes32[] calldata _words
   ) external returns (bytes32 _batch) {
-    if (_header.length != 16 * (logBytecode + 5)) {
+    if (_header.length != (24 * (logBytecode + 5) + 15) / 16 * 16) {
       revert BadShape();
     }
     bytes32 _headerHash = keccak256(_header);

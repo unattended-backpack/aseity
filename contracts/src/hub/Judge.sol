@@ -147,8 +147,9 @@ contract Judge {
   }
 
   /**
-    The claim words of a header: each 16-byte cell, read little-endian, one
-    scalar (`c0` then `c1`).
+    The claim words of a header: each 24 bytes, read little-endian, one
+    scalar (`c0`, `c1`, then `c2`). The zeros that fill the last 16-byte cell
+    are no word.
 
     @param _header The header's cells.
 
@@ -157,11 +158,11 @@ contract Judge {
   function claimOf (
     bytes calldata _header
   ) public pure returns (uint256[] memory _claim) {
-    _claim = new uint256[](_header.length / 16);
+    _claim = new uint256[](_header.length / 24);
     for (uint256 k = 0; k < _claim.length; ++k) {
       uint256 _x;
-      for (uint256 b = 0; b < 16; ++b) {
-        _x |= uint256(uint8(_header[16 * k + b])) << (8 * b);
+      for (uint256 b = 0; b < 24; ++b) {
+        _x |= uint256(uint8(_header[24 * k + b])) << (8 * b);
       }
       _claim[k] = _x;
     }

@@ -28,21 +28,26 @@ contract PostedMessagesTest is Test {
   uint256 b;
   address constant POSTER = address(0xb0b);
 
-  /// A header of the length the hub takes: a cell for each of the program stack's coordinates, and the value.
+  /// A header of the length the hub takes: a 24-byte word for each of the program stack's coordinates and the value.
   bytes headerBytes;
+
+  /// The bytes a header of `_words` claim words takes: 24 a word, then zeros to a whole 16-byte cell.
+  function headerLength (uint256 _words) internal pure returns (uint256) {
+    return (24 * _words + 15) / 16 * 16;
+  }
 
   function header () internal view returns (bytes memory) {
     return headerBytes;
   }
 
-  /// A real aggregate's first 128 bytes: a shape inside the caps (`Caps`), which an upload's first block must hold.
+  /// A real aggregate's first 192 bytes: a shape inside the caps (`Caps`), which an upload's first block must hold.
   function shaped (bytes memory _b) internal view returns (bytes memory _out) {
     bytes memory _real = vm.readFileBinary("../artifacts/posted/aggregates/aggregate-1.proof");
     _out = bytes.concat(_b);
-    if (_out.length < 128) {
-      _out = bytes.concat(_out, new bytes(128 - _out.length));
+    if (_out.length < 192) {
+      _out = bytes.concat(_out, new bytes(192 - _out.length));
     }
-    for (uint256 k = 0; k < 128; ++k) {
+    for (uint256 k = 0; k < 192; ++k) {
       _out[k] = _real[k];
     }
   }
@@ -57,7 +62,7 @@ contract PostedMessagesTest is Test {
     (_programs[0], _programs[1]) = (SPEND, REVEAL);
     a = hub.createWithPrograms(KIND, 0, "a", _programs);
     b = hub.createWithPrograms(KIND, 0, "b", _programs);
-    headerBytes = new bytes(16 * (hub.logBytecode() + 5));
+    headerBytes = new bytes(headerLength(hub.logBytecode() + 5));
     headerBytes[0] = 0x68;
   }
 
@@ -264,11 +269,11 @@ contract PostedMessagesTest is Test {
     vm.expectRevert(BadShape.selector);
     hub.postMessages(1, header(), _two);
     // A header of any other length than the program's claim: every batch must be one the judge can judge.
-    bytes memory _short = new bytes(16 * (hub.logBytecode() + 4));
+    bytes memory _short = new bytes(headerLength(hub.logBytecode() + 4));
     vm.prank(POSTER);
     vm.expectRevert(BadShape.selector);
     hub.postMessages(1, _short, _words);
-    bytes memory _long = new bytes(16 * (hub.logBytecode() + 6));
+    bytes memory _long = new bytes(headerLength(hub.logBytecode() + 6));
     vm.prank(POSTER);
     vm.expectRevert(BadShape.selector);
     hub.postMessages(1, _long, _words);

@@ -34,21 +34,26 @@ contract PostedVerdictsTest is Test {
   bytes32 batchFact;
   address constant POSTER = address(0xb0b);
 
-  /// A header of the length the hub takes: a cell for each of the program stack's coordinates, and the value.
+  /// A header of the length the hub takes: a 24-byte word for each of the program stack's coordinates and the value.
   bytes headerBytes;
+
+  /// The bytes a header of `_words` claim words takes: 24 a word, then zeros to a whole 16-byte cell.
+  function headerLength (uint256 _words) internal pure returns (uint256) {
+    return (24 * _words + 15) / 16 * 16;
+  }
 
   function header () internal view returns (bytes memory) {
     return headerBytes;
   }
 
-  /// A real aggregate's first 128 bytes: a shape inside the caps (`Caps`), which an upload's first block must hold.
+  /// A real aggregate's first 192 bytes: a shape inside the caps (`Caps`), which an upload's first block must hold.
   function shaped (bytes memory _b) internal view returns (bytes memory _out) {
     bytes memory _real = vm.readFileBinary("../artifacts/posted/aggregates/aggregate-1.proof");
     _out = bytes.concat(_b);
-    if (_out.length < 128) {
-      _out = bytes.concat(_out, new bytes(128 - _out.length));
+    if (_out.length < 192) {
+      _out = bytes.concat(_out, new bytes(192 - _out.length));
     }
-    for (uint256 k = 0; k < 128; ++k) {
+    for (uint256 k = 0; k < 192; ++k) {
       _out[k] = _real[k];
     }
   }
@@ -63,7 +68,7 @@ contract PostedVerdictsTest is Test {
     bytes32[] memory _programs = new bytes32[](1);
     _programs[0] = SPEND;
     a = hub.createWithPrograms(KIND, 0, "a", _programs);
-    headerBytes = new bytes(16 * (hub.logBytecode() + 5));
+    headerBytes = new bytes(headerLength(hub.logBytecode() + 5));
     headerBytes[0] = 0x68;
   }
 

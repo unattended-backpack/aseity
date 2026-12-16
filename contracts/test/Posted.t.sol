@@ -31,14 +31,14 @@ contract PostedTest is Test {
   Uploads uploads;
   address constant POSTER = address(0xb0b);
 
-  /// A real aggregate's first 128 bytes: a shape inside the caps (`Caps`), which an upload's first block must hold.
+  /// A real aggregate's first 192 bytes: a shape inside the caps (`Caps`), which an upload's first block must hold.
   function shaped (bytes memory _b) internal view returns (bytes memory _out) {
     bytes memory _real = vm.readFileBinary("../artifacts/posted/aggregates/aggregate-1.proof");
     _out = bytes.concat(_b);
-    if (_out.length < 128) {
-      _out = bytes.concat(_out, new bytes(128 - _out.length));
+    if (_out.length < 192) {
+      _out = bytes.concat(_out, new bytes(192 - _out.length));
     }
-    for (uint256 k = 0; k < 128; ++k) {
+    for (uint256 k = 0; k < 192; ++k) {
       _out[k] = _real[k];
     }
   }

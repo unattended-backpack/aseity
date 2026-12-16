@@ -741,7 +741,7 @@ contract StagedTest is
     vm.expectRevert(ProgramClaim.selector);
     verifier.openCommitted(p, f.publicInput, _short, _link);
     uint256[] memory _wide = new uint256[](f.claim.length);
-    _wide[3] = 1 << 128;
+    _wide[3] = 1 << 192;
     vm.expectRevert(ProgramClaim.selector);
     verifier.openCommitted(p, f.publicInput, _wide, _link);
     Program memory _none = program(f);
