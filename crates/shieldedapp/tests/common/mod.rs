@@ -3,7 +3,7 @@
 #![allow(dead_code)]
 
 use aseity::posted::Verdict;
-use primitives::field::F128;
+use primitives::field::F192;
 use shielded::{Ledger, Note, Place, Spend, Transaction, Word};
 use shieldedapp::{Message, Streams, app, output_for, prove_leaf, to_witness};
 
@@ -137,17 +137,17 @@ pub fn ends(before: &Ledger, after: &Ledger) -> hub::Ends {
     hub::Ends::of(&before.app(), &before.standard, &after.app(), &after.standard)
 }
 
-pub fn cell(bytes: &[u8]) -> F128 {
-    F128::new(u64::from_le_bytes(bytes[..8].try_into().unwrap()), u64::from_le_bytes(bytes[8..16].try_into().unwrap()))
+pub fn cell(bytes: &[u8]) -> F192 {
+    F192::new(u64::from_le_bytes(bytes[..8].try_into().unwrap()), u64::from_le_bytes(bytes[8..16].try_into().unwrap()), 0)
 }
 
-pub fn gpow(n: u64) -> F128 {
+pub fn gpow(n: u64) -> F192 {
     let g = aseity::gpow(n);
-    F128::new(g.c0, g.c1)
+    F192::new(g.c0, g.c1, g.c2)
 }
 
 /// The stream `name` of `streams` with every entry replaced; made if there is none.
-pub fn replaced(streams: &Streams, name: &str, with: Vec<Vec<F128>>) -> Streams {
+pub fn replaced(streams: &Streams, name: &str, with: Vec<Vec<F192>>) -> Streams {
     let mut out = streams.clone();
     match out.iter_mut().find(|(n, _)| n == name) {
         Some((_, held)) => *held = with,

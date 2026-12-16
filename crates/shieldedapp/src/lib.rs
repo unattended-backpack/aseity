@@ -18,7 +18,7 @@ use fiat_shamir_prover::merkle::hash_to_scalars;
 use hub::{App, CredentialProof, Ends, HubError, LeafProof, NodeProof};
 use isa::{Program, Stats};
 use lean_vm_core::StableProver;
-use primitives::field::F128;
+use primitives::field::F192;
 use shielded::{Ledger, Place, Published, Reveal, Transaction, Unapplied, address, value_cell};
 use std::sync::OnceLock;
 
@@ -72,7 +72,7 @@ pub fn reserve() -> &'static App {
 }
 
 /// The place's six cells, as the guests take them: the chain's word, the hub's, the machine's.
-fn place_cells(place: &Place) -> Vec<F128> {
+fn place_cells(place: &Place) -> Vec<F192> {
     [aseity::posted::number(place.chain), aseity::posted::address(&place.hub), aseity::posted::number(place.machine)]
         .iter()
         .flat_map(word_cells)
@@ -103,7 +103,7 @@ pub fn reserve_fact(
     let [c0, c1] = word_cells(&note.rcm);
     let mut h = Hints::default();
     h.push("rs_config", config_cells(ledger));
-    h.push("as_ledger", ledger.standard.cells().into_iter().map(|e| F128::new(e.c0, e.c1)).collect());
+    h.push("as_ledger", ledger.standard.cells().into_iter().map(|e| F192::new(e.c0, e.c1, e.c2)).collect());
     h.push("sh_place", place_cells(place));
     h.push("sh_key", word_cells(&spend.key).to_vec());
     h.push("sh_note", vec![value(note.value), r0, r1, c0, c1]);
@@ -130,26 +130,26 @@ pub fn program() -> &'static Program {
 }
 
 /// Named hint streams, as the prover takes them.
-pub type Streams = Vec<(String, Vec<Vec<F128>>)>;
+pub type Streams = Vec<(String, Vec<Vec<F192>>)>;
 
-fn cell_of(bytes: &[u8]) -> F128 {
-    F128::new(u64::from_le_bytes(bytes[..8].try_into().unwrap()), u64::from_le_bytes(bytes[8..16].try_into().unwrap()))
+fn cell_of(bytes: &[u8]) -> F192 {
+    F192::new(u64::from_le_bytes(bytes[..8].try_into().unwrap()), u64::from_le_bytes(bytes[8..16].try_into().unwrap()), 0)
 }
 
-fn word_cells(word: &Word) -> [F128; 2] {
+fn word_cells(word: &Word) -> [F192; 2] {
     [cell_of(&word[..16]), cell_of(&word[16..])]
 }
 
-fn number(n: u64) -> F128 {
+fn number(n: u64) -> F192 {
     cell_of(&cell(n))
 }
 
 /// A value's cell: the low half of its `uint256` word.
-fn value(v: u128) -> F128 {
+fn value(v: u128) -> F192 {
     cell_of(&value_cell(v))
 }
 
-fn path_cells(path: &[Word]) -> Vec<F128> {
+fn path_cells(path: &[Word]) -> Vec<F192> {
     path.iter().flat_map(word_cells).collect()
 }
 
@@ -157,7 +157,7 @@ fn path_cells(path: &[Word]) -> Vec<F128> {
 struct Hints(Streams);
 
 impl Hints {
-    fn push(&mut self, name: &str, entry: Vec<F128>) {
+    fn push(&mut self, name: &str, entry: Vec<F192>) {
         match self.0.iter_mut().find(|(n, _)| n == name) {
             Some((_, entries)) => entries.push(entry),
             None => self.0.push((name.to_string(), vec![entry])),
@@ -168,7 +168,7 @@ impl Hints {
     fn merge(&mut self, standard: aseity::Hints) {
         for (name, entries) in standard.0 {
             for entry in entries {
-                self.push(&name, entry.into_iter().map(|e| F128::new(e.c0, e.c1)).collect());
+                self.push(&name, entry.into_iter().map(|e| F192::new(e.c0, e.c1, e.c2)).collect());
             }
         }
     }
@@ -177,7 +177,7 @@ impl Hints {
     fn stream(&mut self, stream: &[u8]) {
         let count = stream.len().div_ceil(coins::CHUNK);
         let power = aseity::gpow(count as u64);
-        self.push("sh_chunks", vec![F128::new(power.c0, power.c1)]);
+        self.push("sh_chunks", vec![F192::new(power.c0, power.c1, power.c2)]);
         self.push("sh_length", vec![number(stream.len() as u64)]);
         let mut padded = stream.to_vec();
         padded.resize(count * coins::CHUNK, 0);
@@ -192,14 +192,14 @@ pub fn to_witness(streams: Streams) -> hub::Witness {
     streams
         .into_iter()
         .map(|(name, entries)| {
-            let entries = entries.into_iter().map(|e| e.into_iter().map(|x| verifier::E::new(x.c0, x.c1)).collect());
+            let entries = entries.into_iter().map(|e| e.into_iter().map(|x| verifier::E::new(x.c0, x.c1, x.c2)).collect());
             (name, entries.collect())
         })
         .collect()
 }
 
 /// The note ciphertexts as the message's cells after its head: the note's, then the change's.
-fn ciphertext_cells(sealed: &shielded::Sealed) -> Vec<F128> {
+fn ciphertext_cells(sealed: &shielded::Sealed) -> Vec<F192> {
     sealed.note.chunks(16).chain(sealed.change.chunks(16)).map(cell_of).collect()
 }
 
@@ -396,7 +396,7 @@ impl Message {
     }
 }
 
-fn config_cells(ledger: &Ledger) -> Vec<F128> {
+fn config_cells(ledger: &Ledger) -> Vec<F192> {
     let mut cells = word_cells(&ledger.commitments.root()).to_vec();
     cells.push(number(ledger.count));
     cells.extend(word_cells(&ledger.history.root()));
@@ -424,7 +424,7 @@ pub fn leaf_streams(ledger: &Ledger, message: &Message) -> Streams {
 pub fn leaf_streams_on(ledger: &Ledger, message: &Message, domain: &Word) -> Streams {
     let mut h = Hints::default();
     h.push("sh_config", config_cells(ledger));
-    h.push("as_ledger", ledger.standard.cells().into_iter().map(|e| F128::new(e.c0, e.c1)).collect());
+    h.push("as_ledger", ledger.standard.cells().into_iter().map(|e| F192::new(e.c0, e.c1, e.c2)).collect());
     let mut after = ledger.clone();
     let mut told = aseity::Hints::default();
     let what = match message {
@@ -463,7 +463,7 @@ pub fn leaf_streams_on(ledger: &Ledger, message: &Message, domain: &Word) -> Str
             } else if let Some(why) = consumed.unapplied {
                 let published = || Published::from_message(&entry.payload[..shielded::MESSAGE_BYTES]).unwrap();
                 let power = aseity::gpow(why.number());
-                h.push("sh_reason", vec![F128::new(power.c0, power.c1)]);
+                h.push("sh_reason", vec![F192::new(power.c0, power.c1, power.c2)]);
                 match why {
                     Unapplied::History => {
                         let published = published();
@@ -506,10 +506,10 @@ fn make_hints(ledger: &Ledger, commitments: &[Word; 2], h: &mut Hints) {
 }
 
 /// Which of two words' cells differs, and the inverse of the difference there (`sh_differ`).
-fn differ(a: [F128; 2], b: [F128; 2], h: &mut Hints) {
+fn differ(a: [F192; 2], b: [F192; 2], h: &mut Hints) {
     let which = (a[0] == b[0]) as usize;
     let d = a[which] + b[which];
-    h.push("sh_differ", vec![number(which as u64), if d == F128::ZERO { F128::ZERO } else { d.inv() }]);
+    h.push("sh_differ", vec![number(which as u64), if d == F192::ZERO { F192::ZERO } else { d.inv() }]);
 }
 
 /// A proven leaf: the message it consumes and its plain proof.
@@ -571,8 +571,8 @@ pub fn output_for(key: &shielded::SpendingKey, value: u128, rcm: Word) -> shield
 
 /// The scalars a word is as a public input, for tests.
 #[doc(hidden)]
-pub fn word_scalars(word: &Word) -> [F128; 2] {
-    hash_to_scalars::<F128>(word)
+pub fn word_scalars(word: &Word) -> [F192; 2] {
+    hash_to_scalars::<F192>(word)
 }
 
 #[cfg(test)]

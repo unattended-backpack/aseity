@@ -62,7 +62,7 @@ fn what_the_configuration_does_not_hold_is_proven_by_no_witness() {
             *slot = was * aseity::gpow(1);
             // A zero cell times anything is zero: it is moved one up instead.
             if *slot == was {
-                *slot = was + verifier::E::new(1, 0);
+                *slot = was + verifier::E::new(1, 0, 0);
             }
             assert!(!proves(fact, changed), "{} cell {cell}: it proved", own[stream].0);
             tried += 1;
@@ -143,7 +143,7 @@ fn a_shielded_reserve_is_a_fact_that_names_no_note() {
     // Another machine's place: the same note's fact is another statement, and the witness told it proves nothing.
     let elsewhere = Place { machine: 4, ..place };
     let mut moved = own.clone();
-    moved.iter_mut().find(|(name, _)| name == "sh_place").unwrap().1[0][5] += verifier::E::new(1, 0);
+    moved.iter_mut().find(|(name, _)| name == "sh_place").unwrap().1[0][5] += verifier::E::new(1, 0, 0);
     let moved_fact = aseity::fact(
         &ledger.config(),
         &shielded::reserve_statement(&payload, ether / 2, &tag, &elsewhere.domain()),

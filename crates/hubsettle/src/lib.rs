@@ -61,7 +61,7 @@ pub fn prove_credential(
 ) -> Result<hub::CredentialProof, String> {
     let made = hub::CredentialProof { program: program.id(), outputs: *outputs, proof: Vec::new() };
     let mut witness = program.fact_head();
-    let field = |cells: Vec<verifier::E>| cells.into_iter().map(|x| primitives::field::F128::new(x.c0, x.c1)).collect();
+    let field = |cells: Vec<verifier::E>| cells.into_iter().map(|x| primitives::field::F192::new(x.c0, x.c1, x.c2)).collect();
     witness.extend(streams.into_iter().map(|(name, entries)| (name, entries.into_iter().map(field).collect())));
     let (proof, _) = lean_vm_core::cpu::prove_zk(program.program(), &witness, made.public_input_scalars(), 1, rng)
         .map_err(|e| format!("the credential does not prove: {e:?}"))?;
@@ -731,7 +731,14 @@ pub fn landing_json(root: &RootProof, steps: &[Step]) -> String {
         .defer_point()
         .into_iter()
         .chain([root.defer_value()])
-        .map(|x| format!("\"0x{:x}\"", x.c0 as u128 | (x.c1 as u128) << 64))
+        .map(|x| {
+            // One word, `c0 + c1 2^64 + c2 2^128`, as the contracts hold an element of E.
+            let low = x.c0 as u128 | (x.c1 as u128) << 64;
+            match x.c2 {
+                0 => format!("\"0x{low:x}\""),
+                c2 => format!("\"0x{c2:x}{low:032x}\""),
+            }
+        })
         .collect();
     let list = |of: &dyn Fn(&Step) -> String| steps.iter().map(of).collect::<Vec<_>>().join(", ");
     format!(
@@ -909,7 +916,7 @@ pub mod posting {
     /// `hubsettle batch`.
     pub const TX_BYTES: usize = 131_072;
     /// What a sender wraps an uploads call in, at most, inside `TX_BYTES`: a plain transaction's envelope, or a
-    /// post-quantum smart account's (Ark's `executeSigned`, its 5,646-byte leanSPHINCS signature, its funding call and
+    /// post-quantum smart account's (Ark's `executeSigned`, its 6,772-byte leanSPHINCS signature, its funding call and
     /// the encoding of its calls, as Ark measures it in `lib/pack.ts`). Not a limit: the room the limit leaves.
     pub const SENDER_BYTES: usize = 8 * 1024;
     /// `Uploads.BLOCK`: the proof's bytes are taken in whole blocks.
@@ -938,12 +945,13 @@ pub mod posting {
         w
     }
 
-    /// The cells of `aggregate`'s deferred claim: each coordinate of its point, then its value, each two
-    /// little-endian 64-bit limbs.
+    /// The header of `aggregate`'s deferred claim: each coordinate of its point, then its value, each three
+    /// little-endian 64-bit limbs, then zeros to a whole 16-byte cell (`hub::posted::header_hash`).
     pub fn header_cells(aggregate: &NodeProof) -> Vec<u8> {
-        let cell = |s: &verifier::E| [s.c0.to_le_bytes(), s.c1.to_le_bytes()].concat();
-        let mut out: Vec<u8> = aggregate.defer_point().iter().flat_map(cell).collect();
-        out.extend(cell(&aggregate.defer_value()));
+        let word = |s: &verifier::E| [s.c0.to_le_bytes(), s.c1.to_le_bytes(), s.c2.to_le_bytes()].concat();
+        let mut out: Vec<u8> = aggregate.defer_point().iter().flat_map(word).collect();
+        out.extend(word(&aggregate.defer_value()));
+        out.resize(out.len().next_multiple_of(16), 0);
         out
     }
 

@@ -124,7 +124,7 @@ fn every_cell_the_standard_tells_is_bound() {
                         let mut streams = leaf.streams.clone();
                         let slot = &mut streams[stream].1[entry][cell];
                         let was = *slot;
-                        *slot = if change == 0 { was + E::new(1, 0) } else { was * E::from(machine::gpow(1)) };
+                        *slot = if change == 0 { was + E::new(1, 0, 0) } else { was * E::from(machine::gpow(1)) };
                         // The counts of exits, of escrow entries and of spent-tag slots are powers of the generator: one up is none, which
                         // the prover's bit decomposition refuses before any check, no evidence either way. The next
                         // power is tried.

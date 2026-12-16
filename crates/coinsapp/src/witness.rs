@@ -63,11 +63,12 @@ pub struct Leaf {
     pub outcomes: Vec<Outcome>,
 }
 
-/// Sixteen bytes as a cell.
+/// Sixteen bytes as a cell: its two low limbs, the top one zero, as a `KECCAK` reads it.
 fn cell_of(bytes: &[u8]) -> E {
     E::new(
         u64::from_le_bytes(bytes[..8].try_into().unwrap()),
         u64::from_le_bytes(bytes[8..16].try_into().unwrap()),
+        0,
     )
 }
 
@@ -149,7 +150,7 @@ fn deposit_or_refund(hints: &mut Hints, ledger: &mut Ledger, first: &[u8], origi
 /// A message through the vault.
 fn vault(hints: &mut Hints, ledger: &mut Ledger, posting: &Posting) {
     let (first, second) = (posting.first.as_slice(), posting.second.as_slice());
-    hints.push("cs_what", vec![E::new(0, 0)]);
+    hints.push("cs_what", vec![E::new(0, 0, 0)]);
     stream(hints, first);
     stream(hints, second);
     let taken = ledger.standard.take(&posting.entry, &flat(first), &flat(second), hints);
@@ -163,13 +164,13 @@ fn vault(hints: &mut Hints, ledger: &mut Ledger, posting: &Posting) {
 
 /// An entry of the open batch, as the leaf's `cs_entry` computes it.
 fn entry(hints: &mut Hints, ledger: &mut Ledger, domain: &Word, entry: &Posted) {
-    hints.push("cs_what", vec![E::new(2, 0)]);
+    hints.push("cs_what", vec![E::new(2, 0, 0)]);
     let outputs = Outputs::read(&entry.outputs);
     let key = outputs.as_ref().and_then(|o| o.key.filter(|_| o.tags.len() == 1));
     let taken = ledger.standard.refusal(entry, &RULES).is_none();
     let (Some(owner), true, SPEND, PAYLOAD_BYTES) = (key, taken, entry.kind, entry.payload.len()) else {
         ledger.standard.take_entry(entry, &RULES, false, hints);
-        hints.push("cs_outcome", vec![E::new(0, 0)]);
+        hints.push("cs_outcome", vec![E::new(0, 0, 0)]);
         return;
     };
     // Everything is computed on a copy: it is the machine's only if every check passes.
@@ -193,7 +194,7 @@ fn entry(hints: &mut Hints, ledger: &mut Ledger, domain: &Word, entry: &Posted) 
     let room = ledger.standard.clone().exit(want, &to, &amount, &mut Hints::default());
     let applied = good && (!draw || room);
     ledger.standard.take_entry(entry, &RULES, applied, hints);
-    hints.push("cs_outcome", vec![E::new(u64::from(applied), 0)]);
+    hints.push("cs_outcome", vec![E::new(u64::from(applied), 0, 0)]);
     ledger.standard.exit(want, &to, &amount, hints);
     if applied {
         ledger.tree = spent.tree;
@@ -223,7 +224,7 @@ pub fn leaf_of(ledger: &mut Ledger, domain: &Word, messages: &[Message]) -> Leaf
                 outcomes.push(reference.take(posting));
             }
             Message::Marker { batch, e_m, verdict } => {
-                hints.push("cs_what", vec![E::new(1, 0)]);
+                hints.push("cs_what", vec![E::new(1, 0, 0)]);
                 ledger.take_marker(batch, e_m, *verdict, &mut hints);
                 reference.take_marker(batch, e_m, *verdict, &mut Hints::default());
             }

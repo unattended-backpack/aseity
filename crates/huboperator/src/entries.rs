@@ -189,12 +189,15 @@ pub fn parse(body: &Value) -> Option<(Entry, Vec<u8>)> {
 /// An aggregate from its upload (the VM proof's bytes), its header's cells and its message words in posted order:
 /// what a lander rebuilds from the chain. `None` if the header does not read.
 pub fn aggregate_of(proof: Vec<u8>, header: &[u8], words: &[Word]) -> Option<NodeProof> {
-    if header.len() < 16 || !header.len().is_multiple_of(16) {
+    // Words of 24 bytes, then zeros to a whole 16-byte cell (`hubsettle::header_cells`).
+    let words = header.len() / 24;
+    if words == 0 || header.len() != (24 * words).next_multiple_of(16) || header[24 * words..].iter().any(|&b| b != 0) {
         return None;
     }
-    let limbs: Vec<[u64; 2]> = header
-        .chunks(16)
-        .map(|c| [u64::from_le_bytes(c[..8].try_into().unwrap()), u64::from_le_bytes(c[8..].try_into().unwrap())])
+    let limb = |c: &[u8]| u64::from_le_bytes(c.try_into().unwrap());
+    let limbs: Vec<[u64; 3]> = header[..24 * words]
+        .chunks(24)
+        .map(|c| [limb(&c[..8]), limb(&c[8..16]), limb(&c[16..])])
         .collect();
     let (point, value) = limbs.split_at(limbs.len() - 1);
     let claim = if words.len() <= 16 {

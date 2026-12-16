@@ -132,10 +132,10 @@ fn what_an_idle_step_takes_is_bound() {
     for k in 0..whats {
         for other in [0u64, 1, 2, 3] {
             let mut streams = leaf.streams.clone();
-            if streams[at].1[k][0] == E::new(other, 0) {
+            if streams[at].1[k][0] == E::new(other, 0, 0) {
                 continue;
             }
-            streams[at].1[k][0] = E::new(other, 0);
+            streams[at].1[k][0] = E::new(other, 0, 0);
             assert!(refusal(&streams).is_some(), "item {k} taken as {other} proved");
             tried += 1;
         }
@@ -179,7 +179,7 @@ fn every_cell_of_a_marker_and_an_entry_is_bound() {
                     let mut streams = base.clone();
                     let slot = &mut streams[stream].1[entry][cell];
                     let was = *slot;
-                    *slot = if change == 0 { was + E::new(1, 0) } else { was * E::from(machine::gpow(1)) };
+                    *slot = if change == 0 { was + E::new(1, 0, 0) } else { was * E::from(machine::gpow(1)) };
                     // The ledger's counts are powers of the generator: one up is none, which the prover's bit
                     // decomposition refuses before any check. The next power is tried.
                     if *slot == was || (name == "as_ledger" && (cell == 6 || cell == 9 || cell == 14) && change == 0) {

@@ -46,7 +46,7 @@ fn claim(leaf: &witness::Leaf, after: &Ledger) -> Ends {
 /// Every entry of `cs_outcome` set to `ok`.
 fn outcome(streams: &witness::Streams, ok: u64) -> witness::Streams {
     let n = entries(streams, "cs_outcome").len();
-    replaced(streams, "cs_outcome", vec![vec![E::new(ok, 0)]; n])
+    replaced(streams, "cs_outcome", vec![vec![E::new(ok, 0, 0)]; n])
 }
 
 #[test]
@@ -96,7 +96,7 @@ fn the_prover_has_no_say() {
     let replay = batch(&start, &[one.clone(), one.clone()]);
     let (replay_leaf, replayed) = honest(&start, &replay);
     assert_eq!(replay_leaf.outcomes[1], coins::Outcome::Refused(aseity::Refusal::Spent));
-    let told = replaced(&replay_leaf.streams, "cs_outcome", vec![vec![E::new(1, 0)], vec![E::new(1, 0)]]);
+    let told = replaced(&replay_leaf.streams, "cs_outcome", vec![vec![E::new(1, 0, 0)], vec![E::new(1, 0, 0)]]);
     refused("a replay proven as applied", &mut kinds, &domain(), ends(&replay_leaf), &padded(&told));
     assert_ne!(replayed.tree.root(), start.tree.root());
 
@@ -172,12 +172,12 @@ fn what_a_message_is_is_bound() {
     let mut tried = 0;
     for ((what, _, _), leaf) in runs.iter().zip(&leaves) {
         for said in [0u64, 1, 2] {
-            if entries(&leaf.streams, "cs_what")[0][0] == E::new(said, 0) {
+            if entries(&leaf.streams, "cs_what")[0][0] == E::new(said, 0, 0) {
                 continue;
             }
             // Told another kind, the leaf reads streams it was never told, given here from the other runs: what stops
             // it must still be a check.
-            let mut told = replaced(&leaf.streams, "cs_what", vec![vec![E::new(said, 0)]]);
+            let mut told = replaced(&leaf.streams, "cs_what", vec![vec![E::new(said, 0, 0)]]);
             for other in &leaves {
                 for (stream, held) in &other.streams {
                     if entries(&told, stream).is_empty() {

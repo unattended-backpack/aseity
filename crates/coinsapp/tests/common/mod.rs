@@ -230,7 +230,7 @@ pub fn every_cell(leaf: &witness::Leaf, only: &[&str], kinds: &mut Kinds) -> usi
                     let mut streams = base.clone();
                     let slot = &mut streams[stream].1[entry][cell];
                     let was = *slot;
-                    *slot = if change == 0 { was + E::new(1, 0) } else { was * E::from(machine::gpow(1)) };
+                    *slot = if change == 0 { was + E::new(1, 0, 0) } else { was * E::from(machine::gpow(1)) };
                     if *slot == was {
                         continue;
                     }
@@ -239,7 +239,7 @@ pub fn every_cell(leaf: &witness::Leaf, only: &[&str], kinds: &mut Kinds) -> usi
                     // make zero, but the prover's machine computes those bits and refuses first, which is no evidence
                     // of a check.
                     let counted = (name == "as_ledger" && matches!(cell, 6 | 9 | 14)) || name == "as_tlow_slot";
-                    if counted && *slot == E::new(0, 0) {
+                    if counted && *slot == E::new(0, 0, 0) {
                         continue;
                     }
                     refused(&format!("{name} entry {entry} cell {cell}"), kinds, &domain(), ends(leaf), &streams);

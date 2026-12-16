@@ -6,7 +6,7 @@ mod common;
 
 use aseity::posted::Verdict;
 use common::*;
-use primitives::field::F128;
+use primitives::field::F192;
 use shielded::{Ledger, ZERO};
 use shieldedapp::{Message, Streams, app, leaf_streams_on, prove_leaf, spend_program, to_witness};
 use std::collections::BTreeMap;
@@ -17,7 +17,7 @@ fn after(ledger: &Ledger, message: &Message) -> Ledger {
     after
 }
 
-fn entries<'a>(streams: &'a Streams, name: &str) -> &'a [Vec<F128>] {
+fn entries<'a>(streams: &'a Streams, name: &str) -> &'a [Vec<F192>] {
     streams.iter().find(|(n, _)| n == name).map_or(&[], |(_, held)| held.as_slice())
 }
 
@@ -154,7 +154,7 @@ fn every_cell(
                     let mut told = streams.clone();
                     let slot = &mut told[stream].1[entry][cell];
                     let was = *slot;
-                    *slot = if change == 0 { was + F128::new(1, 0) } else { was * F128::from(aseity::gpow(1)) };
+                    *slot = if change == 0 { was + F192::new(1, 0, 0) } else { was * F192::from(aseity::gpow(1)) };
                     if *slot == was {
                         continue;
                     }

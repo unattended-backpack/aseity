@@ -163,7 +163,7 @@ fn two_leaves_chain_across_a_batch_under_the_wrapper() {
     }
 }
 
-fn stream(streams: &shieldedapp::Streams, name: &str) -> Vec<Vec<primitives::field::F128>> {
+fn stream(streams: &shieldedapp::Streams, name: &str) -> Vec<Vec<primitives::field::F192>> {
     streams.iter().find(|(n, _)| n == name).map(|(_, held)| held.clone()).unwrap_or_default()
 }
 
@@ -217,7 +217,7 @@ fn a_spend_that_lies_has_no_credential() {
     // A machine told otherwise in the hints.
     for (name, at) in [("sh_place", 4)] {
         let mut told = streams(&drained);
-        told.iter_mut().find(|(n, _)| n == name).unwrap().1[0][at] += primitives::field::F128::new(1, 0);
+        told.iter_mut().find(|(n, _)| n == name).unwrap().1[0][at] += primitives::field::F192::new(1, 0, 0);
         println!("{name} told otherwise: {}", credential_refusal(&drained, &drained.outputs(), told));
     }
     // Outputs of another transaction than the one the hints make.
