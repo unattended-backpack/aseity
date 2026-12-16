@@ -419,13 +419,15 @@ contract JudgeTest is Test {
     } else if (o == keccak256("header")) {
       uint256 c = vm.parseJsonUint(_json, string.concat(_at, ".mutation.cell"));
       h = bytes.concat(_header);
-      h[16 * c] = bytes1(uint8(h[16 * c]) ^ uint8(vm.parseJsonUint(_json, string.concat(_at, ".mutation.mask"))));
+      // Word c's low byte: a header is 24 bytes a word.
+      h[24 * c] = bytes1(uint8(h[24 * c]) ^ uint8(vm.parseJsonUint(_json, string.concat(_at, ".mutation.mask"))));
     } else if (o == keccak256("announce")) {
       uint256 s = vm.parseJsonUint(_json, string.concat(_at, ".mutation.scalar"));
       uint256 v = vm.parseUint(vm.parseJsonString(_json, string.concat(_at, ".mutation.value")));
       p = bytes.concat(_proof);
-      for (uint256 b = 0; b < 16; ++b) {
-        p[16 * s + b] = bytes1(uint8(v >> (8 * b)));
+      // The scalar's 24 bytes: the value's 16 low, then zeros.
+      for (uint256 b = 0; b < 24; ++b) {
+        p[24 * s + b] = b < 16 ? bytes1(uint8(v >> (8 * b))) : bytes1(0);
       }
     } else {
       revert("an unknown mutation");

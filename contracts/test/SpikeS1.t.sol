@@ -739,11 +739,12 @@ contract SpikeS1Test is
     string memory json = vm.readFile(string.concat(AGG, vm.toString(_n), ".json"));
     f.publicInput = vm.parseJsonBytes32(json, ".public_input");
     bytes memory header = vm.parseJsonBytes(json, ".header");
-    f.claim = new uint256[](header.length / 16);
+    // 24 bytes a word, little-endian, then zeros to a whole 16-byte cell (`Judge.claimOf`).
+    f.claim = new uint256[](header.length / 24);
     for (uint256 k = 0; k < f.claim.length; ++k) {
       uint256 x;
-      for (uint256 b = 0; b < 16; ++b) {
-        x |= uint256(uint8(header[16 * k + b])) << (8 * b);
+      for (uint256 b = 0; b < 24; ++b) {
+        x |= uint256(uint8(header[24 * k + b])) << (8 * b);
       }
       f.claim[k] = x;
     }
