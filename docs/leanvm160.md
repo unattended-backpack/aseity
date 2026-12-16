@@ -116,6 +116,20 @@ Options:
    them. Plain proofs in their place would let every machine settle at once, but would reveal each proof's witness
    (a spend's notes and keys) to anyone who reads it. Not acceptable past a demo.
 
+What every option shares: `crates/zk`'s walk, record and Spartan outer proof, and `guests/zk.py`'s hidden walk
+(about 4,000 lines between them), mirror the plain verifier's walk with hidden values. They move to the 192-bit field,
+the new layout and Keccak table, and the chain transcript whichever option is taken, as the plain verifier did. Only
+the single opening of the hiding stack differs:
+
+- Option 1 replaces it with a new hiding commitment on plain WHIR: a new construction, a new rank model and its
+  argument, before any of it is trusted.
+- Option 2 keeps the opening that exists, the X-shifted fold with its padding, carried to the 192-bit field (its base
+  field, GF(2^64), and its rank model do not change), and only zero-knowledge proofs commit with it. pcs then
+  carries that second opening in the prover, the Rust verifier and the guest, as it already does in `zk.py`.
+
+Recommendation: option 2 now, which keeps a hiding argument already checked, and option 1 as later work, if carrying
+the second opening proves a burden. Option 3 only for a demo that shows no real notes.
+
 Every machine waits on this: with no `zk` crate, `shieldedapp`, `coinsapp`, `hub` and `hubsettle` do not build. What
 does not wait, and goes on meanwhile: Ark (its 160-bit signer, its on-chain leanSPHINCS verifier, the wallet core,
 the page's signer), the Solidity proof verifier's port to the 192-bit field and plain WHIR (which plain root proofs
