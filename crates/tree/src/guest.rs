@@ -3,7 +3,8 @@
 //! The source is four pieces, joined here so that upstream's file is used as vendored, not copied:
 //!
 //! 1. upstream's guest from its first line through `verify_sub` (the constants, then the in-guest verifier);
-//! 2. upstream's `aggregate_claims`, the batching of deferred bytecode claims;
+//! 2. upstream's `pack_pair` and `pack_last`, which lay a statement's deferred words out as its hash reads them, and
+//!    `aggregate_claims`, the batching of deferred bytecode claims;
 //! 3. a leaf, which defines `bf_leaf` (the machine's, or the stand-in the tree's own tests use);
 //! 4. the tree's node, `guests/tree.py`, which holds `main`.
 //!
@@ -13,7 +14,7 @@
 use super::placeholders::placeholder_map;
 use fiat_shamir_prover::merkle::hash_to_scalars;
 use isa::{CompiledProgram, Program};
-use primitives::field::F128;
+use primitives::field::F192;
 use std::sync::OnceLock;
 use zkdsl_compiler::{compile, parse_with_replacements};
 
@@ -54,14 +55,22 @@ fn first_function(source: &str) -> usize {
 pub(super) fn source() -> String {
     let leaf = LEAF.get().copied().expect("call `tree::use_leaf` before the first proof");
     let verifier_end = UPSTREAM
-        .find("\n# ============================ a raw signature's claim cells")
+        .find("\n# ============================ a raw signature's claims")
         .expect("upstream's guest still marks where its signature schemes start");
+    let pack = UPSTREAM
+        .find("\n@inline\ndef pack_pair(")
+        .expect("upstream's guest still defines pack_pair");
+    let pack_end = pack
+        + UPSTREAM[pack..]
+            .find("\n# A declared claim list")
+            .expect("upstream's guest still follows pack_last with its claim lists");
+    assert!(UPSTREAM[pack..pack_end].contains("\ndef pack_last("), "upstream's guest defines pack_last beside pack_pair");
     let batch = UPSTREAM
         .find("\ndef aggregate_claims(")
         .expect("upstream's guest still defines aggregate_claims");
     let (upstream_constants, upstream_verifier) = UPSTREAM[..verifier_end].split_at(first_function(UPSTREAM));
     let mut constants = upstream_constants.to_string();
-    let mut functions = format!("{upstream_verifier}\n\n{}\n", &UPSTREAM[batch..]);
+    let mut functions = format!("{upstream_verifier}\n{}\n\n{}\n", &UPSTREAM[pack..pack_end], &UPSTREAM[batch..]);
     for piece in [leaf, NODE] {
         let (piece_constants, piece_functions) = piece.split_at(first_function(piece));
         for line in piece_constants.lines() {
@@ -101,7 +110,7 @@ pub fn unified_guest() -> &'static Program {
 }
 
 /// The guest's Fiat-Shamir IV as the two words a statement carries it in.
-pub(super) fn fiat_shamir_iv_scalars() -> [F128; 2] {
+pub(super) fn fiat_shamir_iv_scalars() -> [F192; 2] {
     hash_to_scalars(&unified_guest().bytecode().fiat_shamir_iv())
 }
 

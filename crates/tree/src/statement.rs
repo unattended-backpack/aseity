@@ -1,10 +1,10 @@
 //! A node's statement: the machine's, under the proving environment and the node's deferred bytecode claim.
 
-use super::cells::cell_bytes;
+use super::cells::{cell_bytes, word_bytes};
 use super::deferred::DeferredBytecodeClaim;
 use super::guest::fiat_shamir_iv_scalars;
 use fiat_shamir_prover::merkle::hash_to_scalars;
-use primitives::field::F128;
+use primitives::field::F192;
 
 /// A 32-byte word: a configuration hash, an inbox accumulator, a domain.
 pub type Word = [u8; 32];
@@ -32,24 +32,29 @@ pub fn statement(domain: &Word, ends: &Ends) -> Word {
     keccak256::hash_pair(&left, &right)
 }
 
-/// The cells a node's public input hashes: the IV, the statement, then the deferred claim (its point, then its value).
-fn preimage(domain: &Word, ends: &Ends, defer: &DeferredBytecodeClaim) -> Vec<F128> {
-    let header: [[F128; 2]; STATEMENT_HEADER / 2] =
+/// The bytes a node's public input hashes: the IV and the statement, each a digest half as its cell's two lanes, then
+/// the deferred claim's words (its point, then its value), 24 bytes each and zeros to a whole 16-byte cell, as
+/// upstream's statement hashes them.
+fn preimage(domain: &Word, ends: &Ends, defer: &DeferredBytecodeClaim) -> Vec<u8> {
+    let header: [[F192; 2]; STATEMENT_HEADER / 2] =
         [fiat_shamir_iv_scalars(), hash_to_scalars(&statement(domain, ends))];
-    header.into_iter().flatten().chain(defer.to_words()).collect()
+    let mut bytes = cell_bytes(header.into_iter().flatten());
+    bytes.extend(word_bytes(defer.to_words()));
+    bytes
 }
 
 /// A node's public input: the guest's `tree_digest`.
-pub(super) fn statement_digest(domain: &Word, ends: &Ends, defer: &DeferredBytecodeClaim) -> [F128; 2] {
-    hash_to_scalars(&keccak256::hash(&cell_bytes(preimage(domain, ends, defer))))
+pub(super) fn statement_digest(domain: &Word, ends: &Ends, defer: &DeferredBytecodeClaim) -> [F192; 2] {
+    hash_to_scalars(&keccak256::hash(&preimage(domain, ends, defer)))
 }
 
 /// The bytes whose Keccak-256 is a node's public input, for a verifier that hashes them itself: the IV's 32 bytes, the
-/// statement's 32, then 16 bytes a deferred cell, each cell's low limb first, little-endian.
+/// statement's 32, then 24 bytes a deferred word, its three limbs low first, each little-endian, and zeros to a
+/// multiple of 16 bytes.
 pub fn statement_digest_bytes(domain: &Word, ends: &Ends, defer_point: &[verifier::E], defer_value: verifier::E) -> Vec<u8> {
     let defer = DeferredBytecodeClaim {
-        bytecode_point: defer_point.iter().copied().map(F128::from).collect(),
+        bytecode_point: defer_point.iter().copied().map(F192::from).collect(),
         bytecode_value: defer_value.into(),
     };
-    cell_bytes(preimage(domain, ends, &defer))
+    preimage(domain, ends, &defer)
 }

@@ -19,7 +19,7 @@ use super::statement::{Ends, Word, statement_digest};
 use isa::Stats;
 use lean_vm_core::cpu::{from_scalar, public_input_bytes, to_scalar};
 use pcs::{RingSwitchOpen, StackClaim};
-use primitives::field::{F64, F128};
+use primitives::field::{F64, F192};
 use primitives::transcript::ProverState;
 use std::sync::{Mutex, OnceLock, PoisonError};
 use verifier::{MAX_LOG_INV_RATE, MIN_LOG_INV_RATE, ProgramCommitment};
@@ -41,7 +41,7 @@ pub fn commitment(log_inv_rate: usize) -> ProgramCommitment {
     let roots = ROOTS.get_or_init(|| Mutex::new(vec![None; MAX_LOG_INV_RATE + 1]));
     let mut roots = roots.lock().unwrap_or_else(PoisonError::into_inner);
     let root = *roots[log_inv_rate].get_or_insert_with(|| {
-        // The commitment sends its root first, as two scalars, the digest's bytes in order.
+        // The commitment sends its root first, its 32 bytes.
         let mut ps = ProverState::from_label(b"program commitment");
         let _ = pcs::commit(&mut ps, &stack(), log_stacked(), log_inv_rate);
         ps.into_proof()[..32].try_into().unwrap()
@@ -81,7 +81,7 @@ impl RootProof {
     }
 
     /// Everything a contract needs beside the proof's bytes, as lines `key=value`: the program commitment, the
-    /// public input, the deferred claim (its point then its value, sixteen bytes a word), and the span on `domain`.
+    /// public input, the deferred claim (its point then its value, 24 bytes a word), and the span on `domain`.
     pub fn settle_file(&self, domain: &Word, program: &ProgramCommitment) -> String {
         let hex = |bytes: &[u8]| bytes.iter().map(|b| format!("{b:02x}")).collect::<String>();
         let claim: Vec<u8> = self
@@ -130,7 +130,7 @@ fn prove_root(
     let guest = unified_guest();
     let public_input = statement_digest(domain, &ends, &defer);
     let public_bytes = public_input_bytes(&public_input);
-    let witness: Vec<(String, Vec<Vec<F128>>)> = witness
+    let witness: Vec<(String, Vec<Vec<F192>>)> = witness
         .into_iter()
         .map(|(name, entries)| {
             let entries = entries.into_iter().map(|entry| entry.into_iter().map(from_scalar).collect());
@@ -144,10 +144,10 @@ fn prove_root(
         // verifier will.
         let summary = verifier::replay_unchecked(guest.bytecode(), &public_bytes, &ps.proof_so_far())
             .expect("the prover's own proof walks");
-        let own: Vec<F128> = summary.bytecode_point.into_iter().map(from_scalar).collect();
+        let own: Vec<F192> = summary.bytecode_point.into_iter().map(from_scalar).collect();
         // The deferred claim goes into the proof, its point and then its value, ahead of the commitment: the
         // verifier reads it there and holds it to the one in the statement.
-        let sent: Vec<F128> = deferred.iter().copied().chain([deferred_value]).collect();
+        let sent: Vec<F192> = deferred.iter().copied().chain([deferred_value]).collect();
         ps.add_scalars(&sent);
         let stack = stack();
         let committed = pcs::commit(ps, &stack, log_stacked(), program_log_inv_rate);

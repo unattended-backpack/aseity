@@ -115,7 +115,7 @@ fn every_node_kind_verifies_and_a_join_refuses_what_does_not_chain() {
     let flip = |stream: &'static str, entry: usize, cell: usize| -> Box<dyn FnOnce(&mut Hints)> {
         Box::new(move |hints: &mut Hints| {
             let value = &mut hints.entry_mut(stream, entry)[cell];
-            *value = *value + primitives::field::F128::ONE;
+            *value = *value + primitives::field::F192::ONE;
         })
     };
     assert!(refused(&pair, flip("tree_head", 0, 1)), "another proving environment");
@@ -124,6 +124,14 @@ fn every_node_kind_verifies_and_a_join_refuses_what_does_not_chain() {
     assert!(refused(&pair, flip("tree_after", 0, 0)), "another boundary");
     assert!(refused(&pair, flip("tree_after", 1, 2)), "another inbox word");
     assert!(refused(&pair, flip("child_defer", 0, 0)), "another carried point");
+    // The top limb of a carried word, which the statement's hash packs apart from its low limbs.
+    let top = |stream: &'static str, entry: usize, cell: usize| -> Box<dyn FnOnce(&mut Hints)> {
+        Box::new(move |hints: &mut Hints| {
+            let value = &mut hints.entry_mut(stream, entry)[cell];
+            *value = *value + primitives::field::F192::new(0, 0, 1);
+        })
+    };
+    assert!(refused(&pair, top("child_defer", 0, 1)), "another carried point's top limb");
     let last = pair[1].defer_point().len();
     assert!(refused(&pair, flip("child_defer", 1, last)), "another carried value");
     assert!(refused(&pair, flip("bc_star_hint", 0, 0)), "another batched value");

@@ -33,15 +33,18 @@ def tree_statement(dom_0, dom_1, b_0, b_1, a_0, a_1, i_0, i_1):
 
 
 def tree_digest(iv_0, iv_1, st_0, st_1, defer):
-    # A node's public input. The preimage is fixed-length (STMT_HEADER header cells, then the DEFER_STMT_CELLS
-    # deferred cells), so a plain hash. A parent rebuilds a child's with this same call, over its own `iv`.
+    # A node's public input. The preimage is fixed-length (STMT_HEADER header cells, each a digest half, then the
+    # DEFER_STMT_CELLS deferred words, 24 bytes each, two to three cells as upstream's `statement_digest` packs them),
+    # so a plain hash. A parent rebuilds a child's with this same call, over its own `iv`.
     cells = StackBuf(STMT_CELLS)
     cells[0] = iv_0
     cells[1] = iv_1
     cells[2] = st_0
     cells[3] = st_1
-    for i in unroll(0, DEFER_STMT_CELLS):
-        cells[STMT_DEFER_OFF + i] = defer[GEN ** i]
+    for p in unroll(0, STMT_PAIRS):
+        pack_pair(cells, STMT_DEFER_OFF + 3 * p, defer[GEN ** (2 * p)], defer[GEN ** (2 * p + 1)])
+    if const(DEFER_STMT_CELLS % 2 == 1):
+        pack_last(cells, STMT_DEFER_OFF + 3 * STMT_PAIRS, defer[GEN ** (DEFER_STMT_CELLS - 1)])
     out = StackBuf(2)
     keccak_cells(cells, out)
     return out[0], out[1]
@@ -85,7 +88,7 @@ def tree_join(n_children_g, iv_0, iv_1, dom_0, dom_1, own, defer_stmt):
         child_pi[pi] = pi_0
         child_pi[pi * GEN] = pi_1
         verify_sub(pi_0, pi_1, iv_0, iv_1, g_squares, child_fresh * xc ** DEFER_SIZE)
-    aggregate_claims(n_children_g, child_pi, child_fresh, child_carried, defer_stmt, g_squares * GEN ** WIN_TAB_AT)
+    aggregate_claims(n_children_g, child_pi, child_fresh, child_carried, defer_stmt)
     last = ends * n_children_g ** TREE_END
     own[GEN ** 0] = ends[GEN ** 0]
     own[GEN ** 1] = ends[GEN ** 1]

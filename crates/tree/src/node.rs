@@ -12,7 +12,7 @@ use super::{MAX_LOG_INV_RATE, MAX_RECURSIONS, MIN_LOG_INV_RATE};
 use fiat_shamir_prover::merkle::hash_to_scalars;
 use isa::{Prover, Stats};
 use lean_vm_core::cpu::{from_scalar, public_input_bytes, to_scalar};
-use primitives::field::F128;
+use primitives::field::F192;
 use std::sync::{Mutex, PoisonError};
 
 /// Hint streams as a prover takes them: a leaf's own.
@@ -22,10 +22,10 @@ pub type Witness = Vec<(String, Vec<Vec<verifier::E>>)>;
 pub(super) static PROVING: Mutex<()> = Mutex::new(());
 
 /// What every node is told first: its child count, then the proving environment and the chain's domain.
-fn head(children: usize, domain: &Word) -> Vec<F128> {
+fn head(children: usize, domain: &Word) -> Vec<F192> {
     let mut head = vec![count(children)];
     head.extend(fiat_shamir_iv_scalars());
-    head.extend(hash_to_scalars::<F128>(domain));
+    head.extend(hash_to_scalars::<F192>(domain));
     head
 }
 
@@ -124,14 +124,22 @@ pub(super) fn join_witness<P: Prover>(
 
     // Nothing here verifies a child: the replay reads out of its proof the summary `gen_verify` builds the guest's
     // witness from, and fails only on a proof it cannot walk.
-    let carried_points: Vec<Vec<F128>> = children.iter().map(|c| c.defer.bytecode_point.clone()).collect();
+    let carried_points: Vec<Vec<F192>> = children.iter().map(|c| c.defer.bytecode_point.clone()).collect();
     let carried_sums = bytecode_sums::<P>(&carried_points);
     let carried: Vec<DeferredBytecodeClaim> = carried_points
         .into_iter()
         .zip(&carried_sums)
         .map(|(point, sums)| DeferredBytecodeClaim::from_sums(point, sums))
         .collect();
-    let public_inputs: Vec<[F128; 2]> = children
+    // A child's carried value is recomputed from its point: a proof whose value differs is invalid.
+    if children
+        .iter()
+        .zip(&carried)
+        .any(|(child, defer)| child.defer.bytecode_value != defer.bytecode_value)
+    {
+        return Err(AggregateError::InvalidChild);
+    }
+    let public_inputs: Vec<[F192; 2]> = children
         .iter()
         .zip(&carried)
         .map(|(child, defer)| statement_digest(domain, &child.ends, defer))
@@ -147,10 +155,10 @@ pub(super) fn join_witness<P: Prover>(
 
     let mut hints = Hints::default();
     hints.push("tree_head", head(children.len(), domain));
-    hints.push("tree_before", hash_to_scalars::<F128>(&children[0].ends.before).to_vec());
+    hints.push("tree_before", hash_to_scalars::<F192>(&children[0].ends.before).to_vec());
 
     // Each child's fresh claim, the one its verification raises.
-    let fresh_points: Vec<Vec<F128>> = summaries
+    let fresh_points: Vec<Vec<F192>> = summaries
         .iter()
         .map(|summary| summary.bytecode_point.iter().copied().map(from_scalar).collect())
         .collect();
@@ -159,8 +167,8 @@ pub(super) fn join_witness<P: Prover>(
     let verified = P::map_collect(children.len(), |i| gen_verify(kbc, &summaries[i]));
     drop(summaries);
     for ((child, carried), verified) in children.iter().zip(&carried).zip(verified) {
-        let mut after = hash_to_scalars::<F128>(&child.ends.after).to_vec();
-        after.extend(hash_to_scalars::<F128>(&child.ends.inbox));
+        let mut after = hash_to_scalars::<F192>(&child.ends.after).to_vec();
+        after.extend(hash_to_scalars::<F192>(&child.ends.inbox));
         hints.push("tree_after", after);
         hints.push("child_defer", carried.to_words());
         hints.extend(verified?);
