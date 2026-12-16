@@ -1,0 +1,68 @@
+From aba4eeb28307440ca000e963c1f460ac1dafdb61 Mon Sep 17 00:00:00 2001
+From: Tim Clancy <tim@rockhopper.us>
+Date: Wed, 16 Dec 2026 15:51:36 -0500
+Subject: [PATCH] pcs 0011-lean-pcs-chain-pins
+
+leanPCS's pinned proof hashes re-pinned for the chain transcript (0004). The
+claim and out-of-domain bytes keep upstream's pins.
+---
+ Cargo.lock                          | 23 +++++++++++++++++++++++
+ crates/lean_pcs/prover/src/tests.rs |  4 ++--
+ 2 files changed, 25 insertions(+), 2 deletions(-)
+
+diff --git a/Cargo.lock b/Cargo.lock
+index 92d620b16..c29bb4463 100644
+--- a/Cargo.lock
++++ b/Cargo.lock
+@@ -792,6 +792,29 @@ dependencies = [
+  "verifier",
+ ]
+ 
++[[package]]
++name = "lean_pcs_prover"
++version = "0.1.0"
++dependencies = [
++ "allocator",
++ "bench_harness",
++ "isa",
++ "lean_pcs_verifier",
++ "rand",
++ "stable_parallel",
++ "stable_pcs",
++ "stable_primitives",
++ "tracing",
++ "verifier",
++]
++
++[[package]]
++name = "lean_pcs_verifier"
++version = "0.1.0"
++dependencies = [
++ "verifier",
++]
++
+ [[package]]
+ name = "lean_sphincs"
+ version = "0.1.0"
+diff --git a/crates/lean_pcs/prover/src/tests.rs b/crates/lean_pcs/prover/src/tests.rs
+index 6f8574684..cb62a96bc 100644
+--- a/crates/lean_pcs/prover/src/tests.rs
++++ b/crates/lean_pcs/prover/src/tests.rs
+@@ -174,12 +174,12 @@ fn the_bytes_are_pinned() {
+         (
+             (16, 1),
+             "6c756e600cc88310f6eb5d73ca3f690878103573ff2df637bbcfd571712c087c",
+-            "4be8d01a3f4bb2d2ece826270adaaaaa77f1f0f8d9c489d86451fb5b6a45453e",
++            "bf0afc70e3c2c42e82bc9b4a558af209a34d762add608251f97d60e4569a4d89",
+         ),
+         (
+             (19, 3),
+             "6413bb508d1a06d5fd36f5c68f6b823da355b0b75ed807b09986201dc159bb41",
+-            "3e8cb1c3dc0abb8d235ce5166759e0ed8a40f568076de932f1ba303337583c2f",
++            "9cd8165f82e12c6d3c40873d64f6957173f6ed11958f79796eab0bd5607ce36c",
+         ),
+     ] {
+         let (claim, proof) = prove(shape, 0x5EED);
+-- 
+2.54.0
+

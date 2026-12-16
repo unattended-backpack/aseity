@@ -1,0 +1,2758 @@
+From 3d931b23aedb9a565d7bae5c510a7decd486df40 Mon Sep 17 00:00:00 2001
+From: Tim Clancy <tim@rockhopper.us>
+Date: Wed, 16 Dec 2026 15:49:22 -0500
+Subject: [PATCH] pcs 0010-lean-pcs
+
+Upstream's leanPCS, unmodified: crates/lean_pcs from origin/lean-pcs at
+72bc6402f (ZOOK Construction 11.1, honest-verifier zero knowledge, its Lean
+proof on origin/lean-pcs-security), with that branch's visibility changes to
+stable_pcs and verifier.
+---
+ Cargo.toml                                    |   1 +
+ crates/lean_pcs/prover/Cargo.toml             |  28 +
+ crates/lean_pcs/prover/benches/throughput.rs  | 118 +++
+ crates/lean_pcs/prover/src/lib.rs             | 130 +++
+ crates/lean_pcs/prover/src/tests.rs           | 189 ++++
+ crates/lean_pcs/prover/src/whir.rs            | 592 +++++++++++++
+ crates/lean_pcs/verifier/Cargo.toml           |  12 +
+ crates/lean_pcs/verifier/src/lib.rs           | 172 ++++
+ crates/lean_pcs/verifier/src/whir.rs          | 820 ++++++++++++++++++
+ .../verifier/tests/whir_table/main.rs         |  51 ++
+ .../verifier/tests/whir_table/search.rs       | 263 ++++++
+ crates/stable_prover/pcs/src/lib.rs           |   5 +-
+ crates/stable_prover/pcs/src/merkle.rs        |   8 +-
+ crates/stable_prover/pcs/src/ntt.rs           |   5 +-
+ crates/stable_prover/pcs/src/whir.rs          |  14 +-
+ crates/stable_prover/pcs/src/whir_induce.rs   |   7 +-
+ crates/verifier/src/lib.rs                    |  15 +-
+ crates/verifier/src/transcript.rs             |  15 +
+ crates/verifier/src/whir.rs                   |   6 +-
+ 19 files changed, 2428 insertions(+), 23 deletions(-)
+ create mode 100644 crates/lean_pcs/prover/Cargo.toml
+ create mode 100644 crates/lean_pcs/prover/benches/throughput.rs
+ create mode 100644 crates/lean_pcs/prover/src/lib.rs
+ create mode 100644 crates/lean_pcs/prover/src/tests.rs
+ create mode 100644 crates/lean_pcs/prover/src/whir.rs
+ create mode 100644 crates/lean_pcs/verifier/Cargo.toml
+ create mode 100644 crates/lean_pcs/verifier/src/lib.rs
+ create mode 100644 crates/lean_pcs/verifier/src/whir.rs
+ create mode 100644 crates/lean_pcs/verifier/tests/whir_table/main.rs
+ create mode 100644 crates/lean_pcs/verifier/tests/whir_table/search.rs
+
+diff --git a/Cargo.toml b/Cargo.toml
+index db26ad8e1..c1ebd457c 100644
+--- a/Cargo.toml
++++ b/Cargo.toml
+@@ -12,6 +12,7 @@ members = [
+     "crates/lean_vrf",
+     "crates/lean_da",
+     "crates/claims",
++    "crates/lean_pcs/*",
+     "crates/aggregation",
+     "crates/lean_vm",
+     "crates/stable_prover/*",
+diff --git a/crates/lean_pcs/prover/Cargo.toml b/crates/lean_pcs/prover/Cargo.toml
+new file mode 100644
+index 000000000..749314efb
+--- /dev/null
++++ b/crates/lean_pcs/prover/Cargo.toml
+@@ -0,0 +1,28 @@
++[package]
++name = "lean_pcs_prover"
++version.workspace = true
++edition.workspace = true
++publish = false
++description = "Prover of leanPCS, the leanVM PCS with zero knowledge, on the stable prover tree"
++
++[lints]
++workspace = true
++
++[dependencies]
++lean_pcs_verifier = { path = "../verifier" }
++parallel = { package = "stable_parallel", path = "../../stable_prover/parallel" }
++pcs = { package = "stable_pcs", path = "../../stable_prover/pcs" }
++primitives = { package = "stable_primitives", path = "../../stable_prover/primitives" }
++rand.workspace = true
++tracing.workspace = true
++verifier.workspace = true
++
++[dev-dependencies]
++primitives = { package = "stable_primitives", path = "../../stable_prover/primitives", features = ["test-util"] }
++allocator.workspace = true
++bench_harness.workspace = true
++isa.workspace = true
++
++[[bench]]
++name = "throughput"
++harness = false
+diff --git a/crates/lean_pcs/prover/benches/throughput.rs b/crates/lean_pcs/prover/benches/throughput.rs
+new file mode 100644
+index 000000000..e8b1343a9
+--- /dev/null
++++ b/crates/lean_pcs/prover/benches/throughput.rs
+@@ -0,0 +1,118 @@
++//! leanPCS throughput: times the commitment of `2^PCS_LOG_N` random words with both out-of-domain values, the opening
++//! and the native verification. The throughput is over the input bytes, and the proof size is from the last pass. The
++//! passes follow [`bench_harness::Plan::from_env`] (`BENCH_REPEAT`, `BENCH_COOLDOWN`).
++//!
++//! ```text
++//! PCS_LOG_N          number of variables = log2(witness length)   [default 22]
++//! PCS_LOG_INV_RATE   rate exponent, rate = 2^-PCS_LOG_INV_RATE     [default: MIN_LOG_INV_RATE]
++//! BENCH_TRACING      print the final pass's trace tree (`RUST_LOG` adjusts it)
++//!
++//! PCS_LOG_N=24 PCS_LOG_INV_RATE=1 BENCH_REPEAT=5 cargo bench -p lean_pcs_prover --bench throughput
++//! ```
++//!
++//! The level-0 codeword is `2^PCS_LOG_INV_RATE` times the input, so a large `PCS_LOG_N` needs much memory.
++
++use std::hint::black_box;
++use std::time::Instant;
++
++use bench_harness::{Plan, Timing, env_usize};
++use isa::pretty_integer;
++use lean_pcs_prover::{commit_at_rate, open};
++use lean_pcs_verifier::{ladder, verify_at_rate};
++use primitives::field::{F64, F192};
++use rand::{Rng, SeedableRng, rngs::StdRng};
++use verifier::{E, MIN_LOG_INV_RATE};
++
++#[global_allocator]
++static ALLOCATOR: allocator::Jemalloc = allocator::Jemalloc;
++
++fn main() {
++    bench_harness::init_tracing_from_env();
++
++    let n = env_usize("PCS_LOG_N", 22);
++    let log_inv_rate = env_usize("PCS_LOG_INV_RATE", MIN_LOG_INV_RATE);
++    ladder(n, log_inv_rate).expect("a supported PCS size and rate");
++    let plan = Plan::from_env();
++    let trace_span = tracing::info_span!("PCS throughput", n, log_inv_rate).entered();
++
++    let mut rng = StdRng::seed_from_u64(0x0192_0000 ^ n as u64);
++    let word_count = 1usize << n;
++    let witness: Vec<F64> = (0..word_count).map(|_| rng.random()).collect();
++    let point: Vec<E> = (0..n).map(|_| E::from(rng.random::<F192>())).collect();
++
++    let (mut commit_t, mut open_t, mut verify_t) = (Timing::default(), Timing::default(), Timing::default());
++    let mut proof_bytes = 0;
++    plan.warm_then_measure(|last| {
++        let _quiet = (!last).then(bench_harness::suppress_tracing);
++
++        let words = witness.clone();
++        let t = Instant::now();
++        let committed = commit_at_rate(words, log_inv_rate, &mut rng);
++        commit_t.push(t.elapsed().as_secs_f64());
++
++        let t = Instant::now();
++        let (claim, proof) = tracing::info_span!("PCS open").in_scope(|| open(committed, &point, &mut rng));
++        open_t.push(t.elapsed().as_secs_f64());
++
++        let t = Instant::now();
++        verify_at_rate(&claim, log_inv_rate, &proof).expect("the proof passes");
++        verify_t.push(t.elapsed().as_secs_f64());
++        proof_bytes = black_box(proof).len();
++    });
++    // Skip the warmup sample.
++    let [commit_t, open_t, verify_t] = [commit_t, open_t, verify_t].map(|t| {
++        let mut kept = Timing::default();
++        for &s in &t.samples()[1..] {
++            kept.push(s);
++        }
++        kept
++    });
++    let (commit_s, open_s) = (commit_t.mean(), open_t.mean());
++
++    let data_bytes = (word_count as f64) * 8.0;
++    let mib = |bytes: f64| bytes / (1u64 << 20) as f64;
++    let gibps = |secs: f64| (data_bytes / (1u64 << 30) as f64) / secs;
++    let codeword_bytes = data_bytes * (1u64 << log_inv_rate) as f64;
++
++    // Close the trace before printing.
++    drop(trace_span);
++
++    println!(
++        "\nleanPCS throughput: 2^{n} words, rate 1/2^{log_inv_rate}, mean of {}",
++        pretty_integer(plan.repeat)
++    );
++    println!(
++        "  committed data                  : {:>8.1} MiB  ({:>13} F64)",
++        mib(data_bytes),
++        pretty_integer(word_count)
++    );
++    println!("  RS codeword (encoded)           : {:>8.1} MiB", mib(codeword_bytes));
++    println!("  ------------------------------------------------------------");
++    println!(
++        "  commit                          : {:>8.1} ms   ({:>6.2} GiB/s){}",
++        commit_s * 1e3,
++        gibps(commit_s),
++        commit_t.spread()
++    );
++    println!(
++        "  open                            : {:>8.1} ms   ({:>6.2} GiB/s){}",
++        open_s * 1e3,
++        gibps(open_s),
++        open_t.spread()
++    );
++    println!("  ------------------------------------------------------------");
++    println!(
++        "  commit + open                   : {:>8.1} ms   ({:>6.2} GiB/s)",
++        (commit_s + open_s) * 1e3,
++        gibps(commit_s + open_s),
++    );
++    println!(
++        "  verify                          : {:>8.3} ms{}",
++        verify_t.mean() * 1e3,
++        verify_t.spread()
++    );
++    println!(
++        "  proof size                      : {:>8} B",
++        pretty_integer(proof_bytes)
++    );
++}
+diff --git a/crates/lean_pcs/prover/src/lib.rs b/crates/lean_pcs/prover/src/lib.rs
+new file mode 100644
+index 000000000..ae569b57a
+--- /dev/null
++++ b/crates/lean_pcs/prover/src/lib.rs
+@@ -0,0 +1,130 @@
++//! Prover of leanPCS. [`commit`] commits to `2^n` words of `K`. [`open`] proves the value of their multilinear
++//! extension at a point of `E^n`, a [`PcsClaim`].
++
++mod whir;
++
++#[cfg(test)]
++mod tests;
++
++use lean_pcs_verifier::{Commitment, LOG_INV_RATE, Level, PcsClaim, claim_iv, ladder, ood_points};
++use primitives::field::{Acc8, F64, F64x8, F192, F192x8, dot};
++use primitives::multilinear::eq_table;
++use primitives::transcript::ProverState;
++use rand::CryptoRng;
++use verifier::{Digest, E};
++use whir::{Oracle, prove_whir, sample_lane_randomness};
++
++/// The committed words and the prover's state for [`open`].
++pub struct Committed {
++    commitment: Commitment,
++    levels: Vec<Level>,
++    words: Vec<F64>,
++    /// The seed and mask cells of the lanes of level 0.
++    seed_mask: Vec<F64>,
++    /// The evaluations of the lanes of level 0 at the last `main_vars` coordinates of each out-of-domain point.
++    ood_lane_evals: [Vec<F192>; 2],
++    oracle: Oracle,
++}
++
++impl Committed {
++    /// Returns the public commitment.
++    pub fn commitment(&self) -> Commitment {
++        self.commitment
++    }
++}
++
++/// Evaluates each lane of level 0 at the main coordinates `point[fold..]`, then the polynomial at `point`. Word `i` is
++/// cell `i >> fold` of lane `i mod 2^fold`.
++fn evaluate_lanes(words: &[F64], point: &[F192], fold: usize) -> (Vec<F192>, F192) {
++    let lanes = 1 << fold;
++    let lo = (point.len() - fold) / 2;
++    let (low, high) = (eq_table(&point[fold..][..lo]), eq_table(&point[fold + lo..]));
++    let lane_evals = parallel::map_reduce(
++        high.len(),
++        || vec![F192::ZERO; lanes],
++        |k| {
++            let mut acc = vec![Acc8::ZERO; lanes / 8];
++            for (j, &eq) in low.iter().enumerate() {
++                let (cell, scale) = (&words[(k << lo | j) * lanes..][..lanes], F192x8::splat(eq));
++                for (acc, cell) in acc.iter_mut().zip(cell.as_chunks::<8>().0) {
++                    *acc += scale.mul_base_unreduced(F64x8::from_array(cell));
++                }
++            }
++            let sums = acc.into_iter().flat_map(|acc| acc.reduce().to_array());
++            sums.map(|sum| high[k] * sum).collect()
++        },
++        |x, y| x.iter().zip(&y).map(|(&a, &b)| a + b).collect(),
++    );
++    let eval = dot(&lane_evals, &eq_table(&point[..fold]));
++    (lane_evals, eval)
++}
++
++/// Commits to `2^n` words at rate `1/2`, for `16 <= n <= 32`.
++///
++/// Use fresh randomness for each commitment. The honest-verifier zero-knowledge statement does not hide the number of
++/// words or the commitment's two evaluations.
++///
++/// # Panics
++///
++/// If the length is not an admitted power of two.
++pub fn commit(words: Vec<F64>, rng: &mut impl CryptoRng) -> Committed {
++    commit_at_rate(words, LOG_INV_RATE, rng)
++}
++
++/// Commits at rate `2^-log_inv_rate` with the randomness requirements of [`commit`].
++///
++/// # Panics
++///
++/// If the size or rate is unsupported.
++#[doc(hidden)]
++pub fn commit_at_rate(words: Vec<F64>, log_inv_rate: usize, rng: &mut impl CryptoRng) -> Committed {
++    let _span = tracing::info_span!("Commit").entered();
++    assert!(words.len().is_power_of_two(), "2^n words");
++    let n = words.len().trailing_zeros() as u8;
++    let levels = ladder(n.into(), log_inv_rate).expect("a supported number of words");
++    let level = &levels[0];
++    let seed_mask: Vec<F64> = sample_lane_randomness(level, rng);
++    let oracle = Oracle::encode_initial(level, &words, &seed_mask);
++    let root = Digest(oracle.tree.root());
++    let evaluations = tracing::info_span!("OOD").in_scope(|| {
++        ood_points(n, &root).map(|ood_point| {
++            let ood_point: Vec<F192> = ood_point.into_iter().map(F192::from).collect();
++            evaluate_lanes(&words, &ood_point, level.fold)
++        })
++    });
++    let ood = evaluations.each_ref().map(|&(_, value)| E::from(value));
++    Committed {
++        commitment: Commitment { root, ood },
++        levels,
++        words,
++        seed_mask,
++        ood_lane_evals: evaluations.map(|(lane_evals, _)| lane_evals),
++        oracle,
++    }
++}
++
++/// Opens the committed polynomial at `point` and returns the evaluation claim and its proof.
++///
++/// Use fresh randomness for each opening. The opening takes the commitment by value, because the honest-verifier
++/// zero-knowledge statement covers one opening per commitment.
++///
++/// # Panics
++///
++/// If `point` does not have `n` coordinates or all the pad weights of a code switch are zero.
++pub fn open(committed: Committed, point: &[E], rng: &mut impl CryptoRng) -> (PcsClaim, Vec<u8>) {
++    let level = &committed.levels[0];
++    let n = level.main_vars + level.fold;
++    assert_eq!(point.len(), n, "a point of n coordinates");
++    let claim_point = point.to_vec();
++    let point: Vec<F192> = point.iter().map(|&x| F192::from(x)).collect();
++    let (lane_evals, value) =
++        tracing::info_span!("Lanes").in_scope(|| evaluate_lanes(&committed.words, &point, level.fold));
++    let claim = PcsClaim {
++        commitment: committed.commitment,
++        point: claim_point,
++        value: E::from(value),
++    };
++    let mut ps = ProverState::new(claim_iv(&claim).words(), [0; 4]);
++    prove_whir(&mut ps, committed, point, lane_evals, rng);
++    (claim, ps.into_proof())
++}
+diff --git a/crates/lean_pcs/prover/src/tests.rs b/crates/lean_pcs/prover/src/tests.rs
+new file mode 100644
+index 000000000..6f8574684
+--- /dev/null
++++ b/crates/lean_pcs/prover/src/tests.rs
+@@ -0,0 +1,189 @@
++use lean_pcs_verifier::{
++    Commitment, EXT_BYTES, LOG_INV_RATE, PcsClaim, VERSION, ladder, ood_points, verify, verify_at_rate,
++};
++use primitives::field::{F64, F192};
++use rand::{SeedableRng, rngs::StdRng};
++use verifier::{Digest, E, VerifierError};
++
++use crate::whir::Uniform;
++use crate::{Committed, commit, commit_at_rate, open};
++
++/// The shapes `(n, log_inv_rate)` of the first folds 4, 5 and 6, at each rate exponent.
++#[rustfmt::skip]
++const SHAPES: [(usize, usize); 12] = [
++    (16, 1), (16, 2), (16, 3), (16, 4), (17, 1), (17, 2), (17, 3), (17, 4), (21, 1), (21, 2), (21, 3), (21, 4),
++];
++
++pub(crate) fn point(n: usize, rng: &mut StdRng) -> Vec<E> {
++    (0..n).map(|_| E::from(F192::uniform(rng))).collect()
++}
++
++pub(crate) fn words(n: usize, rng: &mut StdRng) -> Vec<F64> {
++    (0..1 << n).map(|_| F64::uniform(rng)).collect()
++}
++
++/// The claim at a random point on a commitment to random words, and its proof.
++fn prove((n, log_inv_rate): (usize, usize), seed: u64) -> (PcsClaim, Vec<u8>) {
++    let mut rng = StdRng::seed_from_u64(seed);
++    let committed = commit_at_rate(words(n, &mut rng), log_inv_rate, &mut rng);
++    let commitment = committed.commitment();
++    let (claim, proof) = open(committed, &point(n, &mut rng), &mut rng);
++    assert_eq!(claim.commitment, commitment);
++    (claim, proof)
++}
++
++#[test]
++fn an_honest_opening_verifies() {
++    for shape in SHAPES {
++        let (claim, proof) = prove(shape, shape.0 as u64);
++        assert!(verify_at_rate(&claim, shape.1, &proof).is_ok(), "shape {shape:?}");
++        assert_eq!(verify(&claim, &proof), shape.1 == LOG_INV_RATE, "shape {shape:?}");
++    }
++}
++
++/// A truncated proof and a changed byte are rejected, and so is a byte that no step reads, between the scalars and
++/// the Merkle openings.
++#[test]
++fn a_changed_proof_is_rejected() {
++    let levels = ladder(17, LOG_INV_RATE).unwrap();
++    let last = &levels[levels.len() - 1];
++    let (claim, proof) = prove((17, LOG_INV_RATE), 7);
++    let proof_len = proof.len();
++    assert!(!verify(&claim, &proof[..proof_len - 1]), "a truncated proof");
++    // The mask sum, a round, bytes in the middle and at the end.
++    for position in [0, 2 * EXT_BYTES, proof_len / 2, proof_len - 300, proof_len - 1] {
++        let mut changed = proof.clone();
++        changed[position] ^= 1;
++        assert!(!verify(&claim, &changed), "byte {position}");
++    }
++    // Each level sends its mask sum, two scalars a fold and a nonce, each switch a root and an out-of-domain value, and
++    // the base case `mu_star`, the answer and two scalars a main variable.
++    let scalars: usize =
++        levels.iter().map(|level| 3 + 2 * level.fold).sum::<usize>() + last.lane_len() + 2 * last.main_vars;
++    let at = EXT_BYTES * scalars + 32 * (levels.len() - 1);
++    assert_eq!(
++        verify_at_rate(&claim, LOG_INV_RATE, &[&proof[..at], &[0], &proof[at..]].concat()),
++        Err(VerifierError::ProofNotConsumed)
++    );
++}
++
++/// A changed out-of-domain value or stored word leaves the oracle as it was. The final sumcheck rejects the opening.
++#[test]
++fn a_false_opening_fails_the_final_check() {
++    type Change = fn(&mut Committed);
++    let changes: [(&str, Change); 3] = [
++        ("a false first answer", |committed| {
++            committed.commitment.ood[0] += E::ONE
++        }),
++        ("a false second answer", |committed| {
++            committed.commitment.ood[1] += E::ONE
++        }),
++        ("a changed word", |committed| committed.words[5] += F64::ONE),
++    ];
++    for (name, change) in changes {
++        let mut rng = StdRng::seed_from_u64(7);
++        let mut committed = commit(words(17, &mut rng), &mut rng);
++        change(&mut committed);
++        let (claim, proof) = open(committed, &point(17, &mut rng), &mut rng);
++        assert_eq!(
++            verify_at_rate(&claim, LOG_INV_RATE, &proof),
++            Err(VerifierError::WhirTerminal),
++            "{name}"
++        );
++    }
++}
++
++/// Limb `b` of the test claim's value.
++fn value_limb(b: usize) -> u64 {
++    0x0102_0304_0506_0708 + 0x1010_1010_1010_1010 * b as u64
++}
++
++fn claim() -> PcsClaim {
++    PcsClaim {
++        commitment: Commitment {
++            root: Digest([7; 32]),
++            ood: [E::ONE, E::new(2, 3, 0)],
++        },
++        point: (0..16).map(|i| E::new(i, 0, i)).collect(),
++        value: E::new(value_limb(0), value_limb(1), value_limb(2)),
++    }
++}
++
++/// `version || n || root || ood || point || value`, an element `sum_b c_b y^b` the big-endian bytes of
++/// `sum_b c_b 2^(64 b)`.
++#[test]
++fn the_claim_bytes_follow_the_layout() {
++    let claim = claim();
++    let bytes = claim.encode();
++    let limbs = [[1, 0, 0], [2, 3, 0]]
++        .into_iter()
++        .chain((0..16).map(|i| [i, 0, i]))
++        .chain([[value_limb(0), value_limb(1), value_limb(2)]]);
++    let mut expected = [&[VERSION, 16][..], &[7; 32]].concat();
++    expected.extend(
++        limbs
++            .flat_map(|[c_0, c_1, c_2]| [c_2, c_1, c_0].map(u64::to_be_bytes))
++            .flatten(),
++    );
++    assert_eq!(bytes, expected);
++    assert_eq!(PcsClaim::decode(&bytes), Some(claim));
++}
++
++#[test]
++fn a_malformed_claim_does_not_decode() {
++    let bytes = claim().encode();
++    let with = |n: u8| {
++        let mut bytes = [&[VERSION, n][..], &bytes[2..34 + 2 * EXT_BYTES]].concat();
++        bytes.resize(34 + EXT_BYTES * (usize::from(n) + 3), 0);
++        bytes
++    };
++    let mut version = bytes.clone();
++    version[0] = VERSION + 1;
++    assert!(PcsClaim::decode(&with(32)).is_some());
++    for (name, bad) in [
++        ("a wrong version", version),
++        ("one byte more", [&bytes[..], &[0]].concat()),
++        ("one byte less", bytes[..bytes.len() - 1].to_vec()),
++        ("a missing value", bytes[..bytes.len() - EXT_BYTES].to_vec()),
++        ("n below the range", with(15)),
++        ("n above the range", with(33)),
++        ("one byte", vec![VERSION]),
++    ] {
++        assert_eq!(PcsClaim::decode(&bad), None, "{name}");
++    }
++}
++
++/// Pins the Keccak-256 digests of the out-of-domain samples at the zero root and of the claims and proofs for fixed
++/// inputs and prover randomness.
++#[test]
++fn the_bytes_are_pinned() {
++    let hex = |bytes: &[u8]| -> String {
++        primitives::hash::hash(bytes)
++            .iter()
++            .map(|b| format!("{b:02x}"))
++            .collect()
++    };
++    let samples: Vec<u8> = (ood_points(16, &Digest([0; 32])).iter().flatten())
++        .flat_map(|x| x.to_bytes())
++        .collect();
++    assert_eq!(
++        hex(&samples),
++        "2a9a337d01216645873e09829b259cafd8382ede570144e9acdc6b3e41ccfd56"
++    );
++    for (shape, claim_hash, proof_hash) in [
++        (
++            (16, 1),
++            "6c756e600cc88310f6eb5d73ca3f690878103573ff2df637bbcfd571712c087c",
++            "4be8d01a3f4bb2d2ece826270adaaaaa77f1f0f8d9c489d86451fb5b6a45453e",
++        ),
++        (
++            (19, 3),
++            "6413bb508d1a06d5fd36f5c68f6b823da355b0b75ed807b09986201dc159bb41",
++            "3e8cb1c3dc0abb8d235ce5166759e0ed8a40f568076de932f1ba303337583c2f",
++        ),
++    ] {
++        let (claim, proof) = prove(shape, 0x5EED);
++        assert_eq!(hex(&claim.encode()), claim_hash, "claim, shape {shape:?}");
++        assert_eq!(hex(&proof), proof_hash, "proof, shape {shape:?}");
++    }
++}
+diff --git a/crates/lean_pcs/prover/src/whir.rs b/crates/lean_pcs/prover/src/whir.rs
+new file mode 100644
+index 000000000..325a8c296
+--- /dev/null
++++ b/crates/lean_pcs/prover/src/whir.rs
+@@ -0,0 +1,592 @@
++//! WHIR opening of ZOOK Construction 11.1. Level `i` is stage `i + 1`. In a table of the `2^ell_i` lanes of a level,
++//! cell `c` of lane `u` is at `c 2^ell_i + u`.
++
++use std::iter::repeat_n;
++use std::ops::Add;
++
++use lean_pcs_verifier::{EXT_DEG, Level, mask_weight, ood_points};
++use pcs::ntt::{self, AdditiveNttF64};
++use pcs::{Dense, MerkleTree, collect_chunks, dot_par, fold_rounds, induce_prefix, sample_queries};
++use primitives::field::{Acc8, F64, F64x8, F192, F192x8, dot, powers};
++use primitives::hash::{OUT_LEN, hash_many};
++use primitives::multilinear::{eq_table, product_sumcheck};
++use primitives::transcript::ProverState;
++use rand::{CryptoRng, Rng};
++use verifier::{E, K, QUERY_GRINDING_BITS};
++
++use crate::Committed;
++
++/// A field whose elements the prover draws uniformly, `K` for the coins of `commit` and `E` for those of `open`.
++pub(crate) trait Uniform: Copy + Add<Output = Self> {
++    fn uniform(rng: &mut impl CryptoRng) -> Self;
++}
++
++impl Uniform for F64 {
++    fn uniform(rng: &mut impl CryptoRng) -> Self {
++        Self(rng.random())
++    }
++}
++
++impl Uniform for F192 {
++    fn uniform(rng: &mut impl CryptoRng) -> Self {
++        Self::new(rng.random(), rng.random(), rng.random())
++    }
++}
++
++/// Draws the seeds, then `sigma_0, ..., sigma_ell_i`, each of `p_i` cells. Returns the seed cells `r_u`, then the mask
++/// cells `s_u`.
++pub(crate) fn sample_lane_randomness<T: Uniform>(level: &Level, rng: &mut impl CryptoRng) -> Vec<T> {
++    let lanes = 1 << level.fold;
++    let seeds: Vec<T> = (0..level.seed_len() * lanes).map(|_| T::uniform(rng)).collect();
++    let sigma: Vec<Vec<T>> = (0..=level.fold)
++        .map(|_| (0..level.mask_len).map(|_| T::uniform(rng)).collect())
++        .collect();
++    let masks = (0..level.mask_len * lanes).map(|k| lane_mask(level.fold, k % lanes, &sigma, k / lanes));
++    seeds.into_iter().chain(masks).collect()
++}
++
++/// Mask cell `h` of lane `u` of `2^fold` lanes, `sigma_fold[h] + sum_t sigma_t[h]` over the `t < fold` for which bits
++/// `t` to `fold - 1` of `u` are all one (ZOOK Definition 6.1, `X_1` the lowest lane bit).
++fn lane_mask<T: Uniform>(fold: usize, u: usize, sigma: &[Vec<T>], h: usize) -> T {
++    let mask_indices = (0..fold).filter(|&t| u >> t == (1 << (fold - t)) - 1);
++    mask_indices.fold(sigma[fold][h], |mask, t| mask + sigma[t][h])
++}
++
++/// The mask weight `sl_U(u, m)` of lane `u` ([`mask_weight`]). In `K` the sum of the bits of `u` is their parity.
++fn lane_mask_weight(level: &Level, u: usize) -> Vec<E> {
++    mask_weight(level.mask_len, E::from(K(u64::from(u.count_ones() % 2))))
++}
++
++/// The oracle of a level, one Merkle leaf of `leaf_words` words of `K` at each domain point.
++pub(crate) struct Oracle {
++    codeword: Vec<F64>,
++    leaf_words: usize,
++    pub(crate) tree: MerkleTree,
++    /// The mask lane `g` of the base case, empty before the last level.
++    base_case_mask: Vec<F192>,
++}
++
++impl Oracle {
++    /// Encodes the lanes in the coefficient order. `cells(w, out)` writes from word `w` of the cells in the weight
++    /// order, `leaf_words` words across all lanes at each cell index.
++    fn encode(level: &Level, leaf_words: usize, cells: impl Fn(usize, &mut [F64]) + Sync) -> Self {
++        let (log_domain, log_lane_len) = (level.log_domain(), level.log_lane_len());
++        let (main, aux) = (1 << level.main_vars, level.seed_mask_len() + (1 << level.main_vars));
++        // Runs `(first coefficient, first cell in the weight order)`. Coefficients from `lane_len` on are zero.
++        let runs = [
++            (0, Some(main)),
++            (level.seed_mask_len(), Some(0)),
++            (aux, Some(aux)),
++            (level.lane_len(), None),
++            (1 << log_lane_len, None),
++        ];
++        let mut leaves = parallel::filled(1 << log_domain, [0u8; OUT_LEN]);
++        let codeword = tracing::info_span!("NTT", log_domain, leaf_words).in_scope(|| {
++            // The transform starts from cyclic copies of the coefficients.
++            let period = leaf_words << log_lane_len;
++            let mut data = ntt::written(leaf_words << log_domain, |w, mut out| {
++                let mut at = w % period;
++                while !out.is_empty() {
++                    let k = runs.partition_point(|&(start, _)| start * leaf_words <= at);
++                    let ((start, cell), end) = (runs[k - 1], runs[k].0);
++                    let n = out.len().min(end * leaf_words - at);
++                    let (piece, rest) = std::mem::take(&mut out).split_at_mut(n);
++                    match cell {
++                        Some(cell) => cells(cell * leaf_words + at - start * leaf_words, piece),
++                        None => piece.fill(F64::ZERO),
++                    }
++                    (out, at) = (rest, (at + piece.len()) % period);
++                }
++            });
++            AdditiveNttF64::standard(log_domain).transform(
++                &mut data,
++                leaf_words,
++                log_domain - log_lane_len,
++                &mut leaves,
++                |block, out| hash_many(primitives::cast_slice(block), 8 * leaf_words, out.as_flattened_mut()),
++            );
++            data
++        });
++        let tree = tracing::info_span!("Merkle").in_scope(|| MerkleTree::from_leaves(leaves));
++        Self {
++            codeword,
++            leaf_words,
++            tree,
++            base_case_mask: Vec::new(),
++        }
++    }
++
++    /// Level 0's oracle. Leaf `x` holds the code of each lane at `K(x)`, one word of `K` a lane.
++    pub(crate) fn encode_initial(level: &Level, words: &[F64], seed_mask: &[F64]) -> Self {
++        Self::encode(level, 1 << level.fold, |w, out| {
++            for (word, k) in out.iter_mut().zip(w..) {
++                *word = match k.checked_sub(words.len()) {
++                    None => words[k],
++                    Some(k) => seed_mask[k],
++                };
++            }
++        })
++    }
++
++    /// A later level's oracle, three words of `K` a lane in each leaf. At the last level leaf `x` ends with `P_g(x)`.
++    fn encode_next(level: &Level, lanes: &[F192], base_case_mask: Vec<F192>) -> Self {
++        let words: &[F64] = primitives::cast_slice(lanes);
++        let cells_with_mask: Vec<F64> = (words.chunks_exact(EXT_DEG << level.fold))
++            .zip(
++                primitives::cast_slice::<_, F64>(&base_case_mask)
++                    .as_chunks::<EXT_DEG>()
++                    .0,
++            )
++            .flat_map(|(lane_cells, mask_cell)| [lane_cells, mask_cell].concat())
++            .collect();
++        let cells = if cells_with_mask.is_empty() {
++            words
++        } else {
++            &cells_with_mask
++        };
++        let leaf_words = cells.len() / level.lane_len();
++        let oracle = Self::encode(level, leaf_words, |w, out| {
++            out.copy_from_slice(&cells[w..][..out.len()])
++        });
++        Self {
++            base_case_mask,
++            ..oracle
++        }
++    }
++
++    /// The leaf at the domain point `x`.
++    fn leaf(&self, x: usize) -> &[F64] {
++        &self.codeword[x * self.leaf_words..][..self.leaf_words]
++    }
++
++    /// The Merkle opening of the leaves at `queries`, without `P_g(x)` at the last level, which the verifier computes.
++    fn open(self, queries: &[usize]) -> Vec<u8> {
++        let mask_words = if self.base_case_mask.is_empty() { 0 } else { EXT_DEG };
++        self.tree
++            .open(queries, |x| &self.leaf(x)[..self.leaf_words - mask_words])
++    }
++}
++
++/// The coefficient index of cell `c` of a lane. The cells are `[f | r | s | v]`, the coefficients `[r | s | f | v]`.
++fn coefficient_index(level: &Level, c: usize) -> usize {
++    let (main, seed_mask_len) = (1 << level.main_vars, level.seed_mask_len());
++    match c {
++        c if c < main => seed_mask_len + c,
++        c if c < main + seed_mask_len => c - main,
++        c => c,
++    }
++}
++
++/// The weight `sum_h scalars[h] eq(points[h], .)` of the initial claims on the main cells of the folded lane. Each `eq`
++/// splits into a low and a high table on the bits of a cell.
++fn folded_initial_weights(points: [&[F192]; 3], scalars: [F192; 3]) -> Vec<F192> {
++    let main_vars = points[0].len();
++    let lo = main_vars / 2;
++    let tables = points.map(|point| (eq_table(&point[..lo]), eq_table(&point[lo..])));
++    let mut out = parallel::filled(1 << main_vars, F192::ZERO);
++    parallel::chunks_mut(&mut out, 1 << lo, |k, out| {
++        let mut acc = vec![Acc8::ZERO; out.len() / 8];
++        for ((low, high), scalar) in tables.iter().zip(scalars) {
++            let scale = F192x8::splat(scalar * high[k]);
++            for (acc, low) in acc.iter_mut().zip(low.as_chunks::<8>().0) {
++                *acc += scale.mul_unreduced(F192x8::from_array(low));
++            }
++        }
++        for (out, acc) in out.as_chunks_mut::<8>().0.iter_mut().zip(acc) {
++            *out = acc.reduce().to_array();
++        }
++    });
++    out
++}
++
++/// The weight of the next message after the code switch of `level`. Cell `c` of the folded lane weighs
++/// `weight[c] + lam eq(ood_point, c) + sum_q lam^(q + 2) X_j(x_q)`, `j` the coefficient index of cell `c`, and the pad
++/// weighs `lam betas`. `eq_ood` is `eq(ood_point, .)`.
++fn message_weight(
++    level: &Level,
++    weight: Vec<F192>,
++    eq_ood: Vec<F192>,
++    betas: &[F192],
++    lam: F192,
++    queries: &[usize],
++) -> Vec<F192> {
++    let query_weights = powers(lam, queries.len() + 2).split_off(2);
++    let induced = tracing::info_span!("Induce")
++        .in_scope(|| induce_prefix(level.log_lane_len(), level.lane_len(), queries, &query_weights));
++    // `induced` is in the coefficient order.
++    let mut next = parallel::map_collect(weight.len(), |c| {
++        weight[c] + lam * eq_ood[c] + induced[coefficient_index(level, c)]
++    });
++    next.extend(betas.iter().map(|&beta| lam * beta));
++    next
++}
++
++/// The folded lane `sum_u eqs[u] (f_u, r_u, s_u)` of level 0, eight lanes at a time.
++fn fold_initial_lanes(level: &Level, words: &[F64], seed_mask: &[F64], eqs: &[F192]) -> Vec<F192> {
++    let (lanes, main_words) = (eqs.len(), words.len());
++    let eqs: Vec<F192x8> = eqs.as_chunks().0.iter().map(F192x8::from_array).collect();
++    collect_chunks((1 << level.main_vars) + level.seed_mask_aux_len(), |k| {
++        std::array::from_fn::<_, 8, _>(|t| {
++            let w = (8 * k + t) * lanes;
++            let cell = match w.checked_sub(main_words) {
++                None => &words[w..][..lanes],
++                Some(at) => seed_mask.get(at..).unwrap_or_default(),
++            };
++            let mut acc = Acc8::ZERO;
++            for (eq, words) in eqs.iter().zip(cell.as_chunks::<8>().0) {
++                acc += eq.mul_base_unreduced(F64x8::from_array(words));
++            }
++            acc.sum()
++        })
++    })
++}
++
++/// The prover's state before the rounds of a level: its oracle and its lanes with their weight.
++struct WhirState {
++    oracle: Oracle,
++    lanes: Lanes,
++}
++
++/// The lanes that the rounds of a level fold, and what their weight needs.
++enum Lanes {
++    /// Level 0: the committed words and the seed and mask cells, the three points, and the evaluations of each lane at
++    /// the main coordinates of each point.
++    Initial {
++        words: Vec<F64>,
++        seed_mask: Vec<F64>,
++        points: [Vec<F192>; 3],
++        lane_evals: [Vec<F192>; 3],
++    },
++    /// Level `i >= 1`: the cells of its lanes and the weight on the cells of its message.
++    Next { lanes: Vec<F192>, weight: Vec<F192> },
++}
++
++impl Lanes {
++    /// The mask weights `sl_U(u, m)` of `level` and the mask sum `mu~ = sum_u <sl_U(u, m), s_u>`, `s_u` the mask cells
++    /// of lane `u`.
++    fn mask_sum(&self, level: &Level) -> (Vec<F192>, F192) {
++        let lanes = 1 << level.fold;
++        let lane_weights: Vec<Vec<E>> = (0..lanes).map(|u| lane_mask_weight(level, u)).collect();
++        let mask_weights: Vec<F192> = (0..level.mask_len * lanes)
++            .map(|k| F192::from(lane_weights[k % lanes][k / lanes]))
++            .collect();
++        // The mask cells follow the seed cells, and at a later level the seed cells follow the main cells.
++        let seeds = level.seed_len() << level.fold;
++        let mask_sum = match self {
++            Self::Initial { seed_mask, .. } => (mask_weights.iter().zip(&seed_mask[seeds..]))
++                .map(|(&weight, &cell)| weight * F192::from(cell))
++                .sum(),
++            Self::Next { lanes: cells, .. } => dot(
++                &mask_weights,
++                &cells[(1 << (level.main_vars + level.fold)) + seeds..][..mask_weights.len()],
++            ),
++        };
++        (mask_weights, mask_sum)
++    }
++}
++
++/// The state after the rounds of a level: its oracle, the folded lane and its weight (ZOOK equation (12)).
++///
++/// ```text
++/// lane    [ fbar | rbar | sbar            | vbar ]
++/// weight  [ c'   | 0    | sl_U(alphas, m) | d'   ]
++/// ```
++struct Folded {
++    oracle: Oracle,
++    lane: Vec<F192>,
++    weight: Vec<F192>,
++}
++
++/// Step 3 at the mask weights `sl_U(u, m)` and the batching challenge `epsilon` of steps 1 and 2: `ell_i` sumcheck
++/// rounds, lowest lane bit first, on the weight `epsilon W_u` of lane `u` plus `sl_U(u, m)` on its mask cells. `index`
++/// is the index of `level`.
++fn sumcheck_rounds(
++    ps: &mut ProverState,
++    index: usize,
++    level: &Level,
++    mask_weights: Vec<F192>,
++    epsilon: F192,
++    state: WhirState,
++) -> Folded {
++    let (fold, lane_count) = (level.fold, 1 << level.fold);
++    let (lane, weight) = match state.lanes {
++        Lanes::Initial {
++            words,
++            seed_mask,
++            points,
++            lane_evals,
++        } => {
++            // Each `eq` of the claims' weight splits at the lane bits, so only `fold_initial_lanes` reads the main
++            // cells.
++            let lane_eqs = points.each_ref().map(|point| eq_table(&point[..fold]));
++            // Claim `h` weighs `epsilon^h` in `mu`, so `epsilon^(h + 1)` in `mu~ + epsilon mu`.
++            let scales = powers(epsilon, 4);
++            let (mut weights, mut values) = (Vec::new(), Vec::new());
++            for u in 0..lane_count {
++                weights.extend((0..3).map(|h| scales[h + 1] * lane_eqs[h][u]));
++                weights.extend((0..level.mask_len).map(|c| mask_weights[c * lane_count + u]));
++                values.extend(lane_evals.each_ref().map(|lane_evals| lane_evals[u]));
++                let masks = level.seed_len()..level.seed_mask_len();
++                values.extend(masks.map(|c| F192::from(seed_mask[c * lane_count + u])));
++            }
++            let (weight, _, alphas) = product_sumcheck(ps, weights, values, 3 + level.mask_len, F192::ONE);
++            let main_points = points.each_ref().map(|point| &point[fold..]);
++            let folded_weight = folded_initial_weights(main_points, [weight[0], weight[1], weight[2]])
++                .into_iter()
++                .chain(repeat_n(F192::ZERO, level.seed_len()))
++                .chain(weight[3..].iter().copied())
++                .collect();
++            // The fold comes last, so the words of level 0 drop right after it.
++            (
++                fold_initial_lanes(level, &words, &seed_mask, &eq_table(&alphas)),
++                folded_weight,
++            )
++        }
++        Lanes::Next { lanes, weight } => {
++            let (main, seeds) = (1 << (level.main_vars + fold), level.seed_len() << fold);
++            let mut weights = parallel::map_collect(weight.len(), |k| epsilon * weight[k]);
++            drop(weight);
++            weights.splice(main..main, repeat_n(F192::ZERO, seeds).chain(mask_weights));
++            let mut dense = Dense { f: lanes, w: weights };
++            fold_rounds(ps, &mut dense, index, fold);
++            (dense.f, dense.w)
++        }
++    };
++    Folded {
++        oracle: state.oracle,
++        lane,
++        weight,
++    }
++}
++
++/// Step 4, the code switch from `level` to `next`. The next message is the folded lane, then the pad `r_ood`. Its aux
++/// cells are `[rbar | sbar | vbar | r_ood]`, which ZOOK equation (13) orders `[vbar | sbar | rbar | r_ood]`. Returns
++/// the state of `next` before its rounds.
++fn code_switch(
++    ps: &mut ProverState,
++    level: &Level,
++    next: &Level,
++    folded: Folded,
++    rng: &mut impl CryptoRng,
++) -> WhirState {
++    let mut lanes = folded.lane;
++    // The draws, in order: the pad, the seeds and sigma of next, then g if next is the last level.
++    lanes.extend((0..level.pad_len).map(|_| F192::uniform(rng)));
++    let main = 1 << level.main_vars;
++    lanes.splice(main..main, sample_lane_randomness::<F192>(next, rng));
++    let base_case_mask: Vec<F192> = match next.pad_len {
++        0 => (0..next.lane_len()).map(|_| F192::uniform(rng)).collect(),
++        _ => Vec::new(),
++    };
++    let next_oracle = Oracle::encode_next(next, &lanes, base_case_mask);
++    ps.add_root(&next_oracle.tree.root());
++    let ood_point = ps.sample_vec(level.log_lane_len());
++    let betas = ps.sample_vec(level.pad_len);
++    assert!(betas.iter().any(|beta| !beta.is_zero()), "a nonzero pad weight");
++    let eq_ood = eq_table(&ood_point);
++    let next_aux = &lanes[main + (next.seed_mask_len() << next.fold)..];
++    let (cells, pad) = next_aux.split_at(next_aux.len() - level.pad_len);
++    let ood_value =
++        dot_par(&eq_ood[..main], &lanes[..main]) + dot(&eq_ood[main..][..cells.len()], cells) + dot(&betas, pad);
++    ps.add_scalar(ood_value);
++    tracing::info_span!("Grind").in_scope(|| ps.grind(QUERY_GRINDING_BITS));
++    let queries = sample_queries(ps, 1 << level.log_domain(), level.queries);
++    let lam = ps.sample();
++    ps.add_merkle_opening(folded.oracle.open(&queries));
++    WhirState {
++        oracle: next_oracle,
++        lanes: Lanes::Next {
++            lanes,
++            weight: message_weight(level, folded.weight, eq_ood, &betas, lam, &queries),
++        },
++    }
++}
++
++/// Step 5: sends `mu* = <weight, g>`, discloses `answer = g + gamma* folded_lane`, proves its inner product with the
++/// weight on the main cells with a sumcheck, and opens the queried leaves.
++fn base_case(ps: &mut ProverState, level: &Level, folded: Folded) {
++    let _span = tracing::info_span!("Base case").entered();
++    let Folded {
++        oracle,
++        lane: folded_lane,
++        weight,
++    } = folded;
++    let mu_star = dot(&weight, &oracle.base_case_mask);
++    ps.add_scalar(mu_star);
++    let gamma_star = ps.sample();
++    let answer: Vec<F192> = (oracle.base_case_mask.iter())
++        .zip(folded_lane)
++        .map(|(&mask_cell, cell)| mask_cell + gamma_star * cell)
++        .collect();
++    ps.add_scalars(&answer);
++    tracing::info_span!("Grind").in_scope(|| ps.grind(QUERY_GRINDING_BITS));
++    let queries = sample_queries(ps, 1 << level.log_domain(), level.queries);
++    let main = 1 << level.main_vars;
++    product_sumcheck(ps, weight[..main].to_vec(), answer[..main].to_vec(), 1, F192::ONE);
++    ps.add_merkle_opening(oracle.open(&queries));
++}
++
++/// Every level of `levels`, from the `state` of the first one before its rounds.
++fn whir_levels(ps: &mut ProverState, levels: &[Level], mut state: WhirState, rng: &mut impl CryptoRng) {
++    for (index, level) in levels.iter().enumerate() {
++        let folded = tracing::info_span!("Level", level = index).in_scope(|| {
++            // Steps 1 and 2.
++            let (mask_weights, mask_sum) = state.lanes.mask_sum(level);
++            ps.add_scalar(mask_sum);
++            let epsilon = ps.sample();
++            sumcheck_rounds(ps, index, level, mask_weights, epsilon, state)
++        });
++        let Some(next) = levels.get(index + 1) else {
++            return base_case(ps, level, folded);
++        };
++        state =
++            tracing::info_span!("Code switch", level = index).in_scope(|| code_switch(ps, level, next, folded, rng));
++    }
++}
++
++/// The WHIR opening of the three initial claims, the claim at `point` and the commitment's two out-of-domain claims,
++/// batched by the powers of level 0's `epsilon`. `lane_evals` holds the evaluations of the lanes of level 0 at the main
++/// coordinates of `point`.
++pub(crate) fn prove_whir(
++    ps: &mut ProverState,
++    committed: Committed,
++    point: Vec<F192>,
++    lane_evals: Vec<F192>,
++    rng: &mut impl CryptoRng,
++) {
++    let Committed {
++        commitment,
++        levels,
++        words,
++        seed_mask,
++        ood_lane_evals: [ood_lane_evals_0, ood_lane_evals_1],
++        oracle,
++    } = committed;
++    let [ood_0, ood_1] = ood_points(point.len() as u8, &commitment.root)
++        .map(|ood_point| ood_point.into_iter().map(F192::from).collect());
++    let lanes = Lanes::Initial {
++        words,
++        seed_mask,
++        points: [point, ood_0, ood_1],
++        lane_evals: [lane_evals, ood_lane_evals_0, ood_lane_evals_1],
++    };
++    whir_levels(ps, &levels, WhirState { oracle, lanes }, rng);
++}
++
++#[cfg(test)]
++mod tests {
++    use lean_pcs_verifier::{LOG_INV_RATE, PcsClaim, claim_iv, ladder, to_coefficient_order, verify_at_rate};
++    use rand::{SeedableRng, rngs::StdRng};
++    use verifier::{Subspace, VerifierError, novel_eval};
++
++    use crate::tests::{point, words};
++    use crate::whir::*;
++    use crate::{commit, evaluate_lanes};
++
++    /// The prover changes one cell of the last folded lane before the base case. A changed main cell fails the final
++    /// sumcheck, and a changed seed cell, of weight zero, fails the Merkle paths of the queries.
++    #[test]
++    fn a_changed_main_or_seed_cell_fails_its_base_case_check() {
++        let levels = ladder(17, LOG_INV_RATE).unwrap();
++        let last = &levels[levels.len() - 1];
++        for (cell, error) in [
++            (0, VerifierError::WhirTerminal),
++            (1 << last.main_vars, VerifierError::MerkleRootMismatch),
++        ] {
++            let mut rng = StdRng::seed_from_u64(7);
++            let committed = commit(words(17, &mut rng), &mut rng);
++            let point = point(17, &mut rng);
++            let field_point: Vec<F192> = point.iter().map(|&x| F192::from(x)).collect();
++            let (lane_evals, value) = evaluate_lanes(&committed.words, &field_point, levels[0].fold);
++            let claim = PcsClaim {
++                commitment: committed.commitment,
++                point,
++                value: E::from(value),
++            };
++            let mut ps = ProverState::new(claim_iv(&claim).words(), [0; 4]);
++            let Committed {
++                words,
++                seed_mask,
++                ood_lane_evals: [ood_lane_evals_0, ood_lane_evals_1],
++                oracle,
++                ..
++            } = committed;
++            let [ood_0, ood_1] =
++                ood_points(17, &claim.commitment.root).map(|ood_point| ood_point.into_iter().map(F192::from).collect());
++            let lanes = Lanes::Initial {
++                words,
++                seed_mask,
++                points: [field_point, ood_0, ood_1],
++                lane_evals: [lane_evals, ood_lane_evals_0, ood_lane_evals_1],
++            };
++            let mut state = WhirState { oracle, lanes };
++            for (i, level) in levels.iter().enumerate() {
++                let (mask_weights, mask_sum) = state.lanes.mask_sum(level);
++                ps.add_scalar(mask_sum);
++                let epsilon = ps.sample();
++                let mut folded = sumcheck_rounds(&mut ps, i, level, mask_weights, epsilon, state);
++                let Some(next) = levels.get(i + 1) else {
++                    folded.lane[cell] += F192::ONE;
++                    base_case(&mut ps, level, folded);
++                    break;
++                };
++                state = code_switch(&mut ps, level, next, folded, &mut rng);
++            }
++            assert_eq!(verify_at_rate(&claim, LOG_INV_RATE, &ps.into_proof()), Err(error));
++        }
++    }
++
++    /// Compares the committed leaves with direct evaluation in the novel basis, the last level's mask lane included.
++    #[test]
++    fn the_oracle_evaluates_the_lanes() {
++        let mut rng = StdRng::seed_from_u64(3);
++        for (n, rate) in [(16, 1), (16, 2), (17, 4)] {
++            let levels = ladder(n, rate).unwrap();
++            for (i, level) in levels.iter().enumerate() {
++                let lanes = 1 << level.fold;
++                let lane_len = level.lane_len();
++                let last = i + 1 == levels.len();
++                let count = lanes + usize::from(last);
++                let cells: Vec<F192> = (0..count * lane_len)
++                    .map(|_| {
++                        if i == 0 {
++                            F192::from(F64::uniform(&mut rng))
++                        } else {
++                            F192::uniform(&mut rng)
++                        }
++                    })
++                    .collect();
++                let interleaved: Vec<F192> = (0..lane_len)
++                    .flat_map(|c| (0..lanes).map(move |u| c + u * lane_len))
++                    .map(|k| cells[k])
++                    .collect();
++                let oracle = if i == 0 {
++                    let words: Vec<F64> = interleaved.iter().map(|&x| F64(E::from(x).c0)).collect();
++                    let (main, rest) = words.split_at(lanes << level.main_vars);
++                    Oracle::encode_initial(level, main, rest)
++                } else {
++                    Oracle::encode_next(level, &interleaved, cells[lanes * lane_len..].to_vec())
++                };
++                let subspace = Subspace::new(level.log_domain());
++                for x in [0, 1, 77, (1 << level.log_domain()) - 1] {
++                    let leaf = oracle.leaf(x);
++                    let words: Vec<K> = leaf.iter().map(|&w| K(w.0)).collect();
++                    let values: Vec<E> = if i == 0 {
++                        words.into_iter().map(E::from).collect()
++                    } else {
++                        verifier::ext_row(&words)
++                    };
++                    assert_eq!(values.len(), count);
++                    for (u, &value) in values.iter().enumerate() {
++                        let lane: Vec<E> = cells[u * lane_len..][..lane_len].iter().map(|&c| E::from(c)).collect();
++                        assert_eq!(
++                            value,
++                            novel_eval(&to_coefficient_order(level, &lane), &subspace.at(K(x as u64))),
++                            "level {i}, x {x}, lane {u}"
++                        );
++                    }
++                }
++            }
++        }
++    }
++}
+diff --git a/crates/lean_pcs/verifier/Cargo.toml b/crates/lean_pcs/verifier/Cargo.toml
+new file mode 100644
+index 000000000..6afcba942
+--- /dev/null
++++ b/crates/lean_pcs/verifier/Cargo.toml
+@@ -0,0 +1,12 @@
++[package]
++name = "lean_pcs_verifier"
++version.workspace = true
++edition.workspace = true
++publish = false
++description = "Verifier of leanPCS, the leanVM PCS with zero knowledge"
++
++[lints]
++workspace = true
++
++[dependencies]
++verifier.workspace = true
+diff --git a/crates/lean_pcs/verifier/src/lib.rs b/crates/lean_pcs/verifier/src/lib.rs
+new file mode 100644
+index 000000000..c22fb5470
+--- /dev/null
++++ b/crates/lean_pcs/verifier/src/lib.rs
+@@ -0,0 +1,172 @@
++//! Verifier of leanPCS, a polynomial commitment scheme with honest-verifier zero knowledge.
++//!
++//! A commitment binds `2^n` words of `K`. Let `f` be the multilinear polynomial in `n` variables that takes word `i`
++//! at the bits of `i`, bit 0 first. A claim states that `f` takes `value` at `point`.
++//!
++//! ```text
++//! claim      = VERSION (1 byte) || n (1 byte) || commitment || point (n elements of E) || value (1 element of E)
++//! commitment = root (32 bytes) || ood (2 elements of E)
++//! ```
++//!
++//! An element `c_0 + c_1 y + c_2 y^2` of `E` is the big-endian integer `c_0 + c_1 2^64 + c_2 2^128` in 24 bytes, the
++//! low 24 bytes of the 256-bit EVM integer.
++//!
++//! `root` is the Merkle root of the encoded words. `ood` holds the values of `f` at the two out-of-domain points that
++//! `n` and `root` fix. The root alone leaves a short list of polynomials. Except with the knowledge-soundness error,
++//! `ood` selects at most one of them, so each claim on one commitment is a claim on the same polynomial. One opening of
++//! a commitment hides the words from an honest verifier, but not `value` and `ood`.
++//!
++//! [`verify`] checks the opening proof of a claim, which opens `value` and `ood` together. The protocol is adapted from
++//! [ZOOK](https://eprint.iacr.org/2026/391), Construction 11.1.
++
++#![forbid(unsafe_code)]
++
++mod whir;
++
++pub use whir::{Level, MAX_VARIABLES, MIN_VARIABLES, ladder};
++#[doc(hidden)]
++pub use whir::{ladder_with_queries, mask_weight, to_coefficient_order};
++
++use verifier::{Digest, E, K, Read, Transcript, VerifierError, keccak_hash};
++use whir::verify_whir;
++
++/// The degree of `E` over `K`, in words per element.
++pub const EXT_DEG: usize = size_of::<E>() / size_of::<K>();
++
++/// The bytes of an element of `E` in a claim.
++pub const EXT_BYTES: usize = size_of::<E>();
++
++/// The version of the claim's bytes. Version 1 commits at the rate exponent 1.
++pub const VERSION: u8 = 1;
++
++/// The rate exponent of [`VERSION`].
++#[doc(hidden)]
++pub const LOG_INV_RATE: usize = 1;
++
++/// The commitment to `2^n` words.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Commitment {
++    /// The Merkle root of the encoded words.
++    pub root: Digest,
++    /// The two out-of-domain values of `f`.
++    pub ood: [E; 2],
++}
++
++/// The polynomial of the `2^n` words committed in `commitment` takes `value` at `point`, which has `n` coordinates.
++#[derive(Clone, Debug, PartialEq, Eq)]
++pub struct PcsClaim {
++    pub commitment: Commitment,
++    pub point: Vec<E>,
++    pub value: E,
++}
++
++/// The big-endian bytes of an element of `E`.
++fn element_bytes(x: E) -> [u8; EXT_BYTES] {
++    let mut bytes = x.to_bytes();
++    bytes.reverse();
++    bytes
++}
++
++/// The element of `E` whose bytes are `bytes`, the inverse of [`element_bytes`].
++fn element_of_bytes(bytes: &[u8; EXT_BYTES]) -> E {
++    let [c_2, c_1, c_0] = bytes.as_chunks().0 else {
++        unreachable!("three words")
++    };
++    E::new(
++        u64::from_be_bytes(*c_0),
++        u64::from_be_bytes(*c_1),
++        u64::from_be_bytes(*c_2),
++    )
++}
++
++impl PcsClaim {
++    /// The number of coordinates `n` of the point.
++    pub fn n(&self) -> usize {
++        self.point.len()
++    }
++
++    /// Encodes the claim.
++    pub fn encode(&self) -> Vec<u8> {
++        let elements = (self.commitment.ood.iter()).chain(&self.point).chain([&self.value]);
++        let mut bytes = vec![VERSION, self.n() as u8];
++        bytes.extend(self.commitment.root.0);
++        bytes.extend(elements.flat_map(|&x| element_bytes(x)));
++        bytes
++    }
++
++    /// Decodes a claim, or returns `None` for another version, an unsupported `n` or a wrong length.
++    pub fn decode(bytes: &[u8]) -> Option<Self> {
++        let (&[version, n], rest) = bytes.split_first_chunk::<2>()?;
++        let (&root, rest) = rest.split_first_chunk::<32>()?;
++        let (elements, []) = rest.as_chunks() else {
++            return None;
++        };
++        if version != VERSION || ladder(n.into(), LOG_INV_RATE).is_none() || elements.len() != usize::from(n) + 3 {
++            return None;
++        }
++        let mut elements = elements.iter().map(element_of_bytes);
++        let ood = [elements.next()?, elements.next()?];
++        let mut point: Vec<E> = elements.collect();
++        let value = point.pop()?;
++        Some(Self {
++            commitment: Commitment {
++                root: Digest(root),
++                ood,
++            },
++            point,
++            value,
++        })
++    }
++}
++
++/// The two out-of-domain points for `n` and `root`. Coordinate `b` of point `index` is the last [`EXT_BYTES`] bytes of
++/// `keccak256("leanPCS-ood" || VERSION || n || root || index || b)`.
++#[doc(hidden)]
++pub fn ood_points(n: u8, root: &Digest) -> [Vec<E>; 2] {
++    let coordinate = |index: u8, b: u8| {
++        let digest = keccak_hash(&[&b"leanPCS-ood"[..], &[VERSION, n], &root.0, &[index, b]].concat());
++        element_of_bytes(digest.0.last_chunk().expect("a digest of 32 bytes"))
++    };
++    [0, 1].map(|index| (0..n).map(|b| coordinate(index, b)).collect())
++}
++
++/// The IV of the opening transcript, the Keccak-256 hash of the encoded claim.
++#[doc(hidden)]
++pub fn claim_iv(claim: &PcsClaim) -> Digest {
++    keccak_hash(&claim.encode())
++}
++
++/// The evaluation claim followed by the commitment's two out-of-domain claims.
++fn initial_claims(claim: &PcsClaim, ood_points: [Vec<E>; 2]) -> [(Vec<E>, E); 3] {
++    let [first_value, second_value] = claim.commitment.ood;
++    let [first, second] = ood_points;
++    [
++        (claim.point.clone(), claim.value),
++        (first, first_value),
++        (second, second_value),
++    ]
++}
++
++/// Verifies the opening at the rate exponent `log_inv_rate` and returns the proof data read.
++///
++/// # Errors
++///
++/// Returns the error of the first check that fails.
++#[doc(hidden)]
++pub fn verify_at_rate(claim: &PcsClaim, log_inv_rate: usize, proof: &[u8]) -> Result<Read, VerifierError> {
++    let levels = ladder(claim.n(), log_inv_rate).ok_or(VerifierError::WhirShape)?;
++    let ood_points = ood_points(claim.n() as u8, &claim.commitment.root);
++    let mut transcript = Transcript::new(proof, claim_iv(claim), Digest([0; 32]), true);
++    verify_whir(
++        &mut transcript,
++        &levels,
++        claim.commitment.root,
++        initial_claims(claim, ood_points),
++    )?;
++    transcript.finish()
++}
++
++/// Verifies the opening of `claim` at the rate of [`VERSION`].
++pub fn verify(claim: &PcsClaim, proof: &[u8]) -> bool {
++    verify_at_rate(claim, LOG_INV_RATE, proof).is_ok()
++}
+diff --git a/crates/lean_pcs/verifier/src/whir.rs b/crates/lean_pcs/verifier/src/whir.rs
+new file mode 100644
+index 000000000..92161a80c
+--- /dev/null
++++ b/crates/lean_pcs/verifier/src/whir.rs
+@@ -0,0 +1,820 @@
++//! WHIR opening of ZOOK Construction 11.1. Level `i` is stage `i + 1`.
++//!
++//! A lane is a row of ZOOK's interleaved code, and a cell is one entry of a lane, cell `c` of lane `u`. A leaf holds
++//! the code of each lane at one domain point. The weight order of a lane is `[f | r | s | v]`: its main, seed, mask and
++//! aux cells. The sumcheck, the fold and the weights read the cells in this order. The coefficient order
++//! `[r | s | f | v]` is the order in which the code takes the cells as the coefficients of the lane polynomial in the
++//! novel basis.
++
++use std::iter::repeat_n;
++use std::rc::Rc;
++
++use verifier::{
++    Digest, E, INITIAL_FOLDING_FACTOR, K, MAX_LOG_INV_RATE, MIN_LOG_INV_RATE, QUERY_GRINDING_BITS, RESIDUAL_MAX_LOG,
++    RS_DOMAIN_INITIAL_REDUCTION_FACTOR, RS_DOMAIN_SUBSEQUENT_REDUCTION_FACTOR, SUBSEQUENT_FOLDING_FACTOR, Subspace,
++    Transcript, VerifierError, dot, eq_eval, eq_kernel, ext_row, multilinear_eval, powers, require, sample_queries,
++    sumcheck,
++};
++
++use crate::EXT_DEG;
++
++/// The least number of variables `n`.
++pub const MIN_VARIABLES: usize = 16;
++
++/// The largest number of variables `n`.
++pub const MAX_VARIABLES: usize = 32;
++
++/// `ell_0`, level 0's fold count, which leaves at least `2^12` main cells in a lane.
++fn first_fold(n: usize) -> usize {
++    (n - 12).min(INITIAL_FOLDING_FACTOR)
++}
++
++/// The public shape of a commitment: `2^n` words at the rate exponent `log_inv_rate`.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++struct Shape {
++    n: usize,
++    log_inv_rate: usize,
++}
++
++impl Shape {
++    /// `16 <= n <= 32` and `1 <= log_inv_rate <= 4`.
++    fn is_valid(&self) -> bool {
++        (MIN_VARIABLES..=MAX_VARIABLES).contains(&self.n)
++            && (MIN_LOG_INV_RATE..=MAX_LOG_INV_RATE).contains(&self.log_inv_rate)
++    }
++}
++
++/// Query counts by rate exponent and number of variables, one for each level, pinned by `whir_table`.
++#[rustfmt::skip]
++const WHIR_QUERIES: [[&[usize]; MAX_VARIABLES - MIN_VARIABLES + 1]; MAX_LOG_INV_RATE - MIN_LOG_INV_RATE + 1] = [
++    [&[244,62,46], &[244,62,46], &[244,62,46], &[233,59,39], &[228,58,36,34], &[226,57,34,30], &[225,56,33,27], &[224,56,33,25], &[224,56,33,24,23], &[224,56,32,23,21], &[224,56,32,23,20], &[225,56,32,23,19], &[225,56,32,23,18,17], &[225,56,32,23,18,16], &[226,56,32,23,18,16], &[226,56,32,23,18,15], &[227,56,32,23,18,15,14]],
++    [&[114,48,37], &[114,48,37], &[114,48,37], &[113,46,33], &[112,46,31,29], &[112,45,30,26], &[112,45,29,24], &[112,45,29,23], &[112,45,28,22,20], &[112,45,28,21,19], &[112,45,28,21,18], &[112,45,28,21,17], &[112,45,28,21,17,16], &[113,45,28,21,17,15], &[113,45,28,21,17,15], &[113,45,28,21,17,14], &[113,45,29,21,17,14,13]],
++    [&[75,39,31], &[75,39,31], &[75,39,31], &[75,38,28], &[75,38,27,25], &[75,38,26,23], &[75,38,26,21], &[75,38,25,20], &[75,38,25,20,19], &[75,38,25,19,17], &[75,38,25,19,17], &[75,38,25,19,16], &[75,38,25,19,16,15], &[75,38,25,19,16,14], &[75,38,25,19,16,14], &[75,38,25,19,16,14], &[75,38,25,19,16,13,13]],
++    [&[56,33,27], &[56,33,27], &[56,33,27], &[56,33,25], &[56,33,24,23], &[56,32,23,21], &[56,32,23,20], &[56,32,23,19], &[56,32,23,18,17], &[56,32,23,18,16], &[56,32,23,18,16], &[56,32,23,18,15], &[56,32,23,18,15,14], &[57,32,23,18,15,14], &[57,33,23,18,15,13], &[57,33,23,18,15,13], &[57,33,23,18,15,13,12]],
++];
++
++/// One level of the opening, with `2^fold` lanes. A lane holds four kinds of cells.
++///
++/// - `f` is its `2^main_vars` main cells.
++/// - `r` is its `queries + 1` seed cells.
++/// - `s` is its `mask_len` mask cells.
++/// - `v` is its `aux_len` aux cells.
++///
++/// ```text
++/// weight order       [ f | r | s | v ]
++/// coefficient order  [ r | s | f | v ]
++/// ```
++///
++/// The fold of the lanes is one lane of the same length. Before the last level, its main cells are the main cells of
++/// the next level, and its seed, mask and aux cells, then `pad_len` random cells, the pad, are the carried cells: the
++/// aux cells of the next level.
++///
++/// The message of the level is the cells its lanes take from the level before, the words at level 0. Its entry
++/// `c 2^fold + u` belongs to lane `u`. The entries with `c < 2^main_vars` are the main cells of the lanes, and the
++/// later ones are their aux cells.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub struct Level {
++    /// `ell_i`, the number of fold rounds.
++    pub fold: usize,
++    /// `nu_i`, the log of the number of domain points per main cell.
++    pub log_inv_rate: usize,
++    /// `omega_i`, the number of queries.
++    pub queries: usize,
++    /// `d_i`, the number of variables of the main cells of a lane.
++    pub main_vars: usize,
++    /// `p_i`, the number of mask cells of a lane.
++    pub mask_len: usize,
++    /// `a_i`, the number of aux cells of a lane, zero at level 0.
++    pub aux_len: usize,
++    /// The number of pad cells, zero at the last level.
++    pub pad_len: usize,
++}
++
++impl Level {
++    /// `omega_i + 1`, the number of seed cells. The extra seed allows unsalted Merkle leaves (ZOOK Section 11 and
++    /// Appendix B).
++    pub fn seed_len(&self) -> usize {
++        self.queries + 1
++    }
++
++    /// `omega_i + 1 + p_i`, the number of seed and mask cells, the coefficient index of the first main cell.
++    pub fn seed_mask_len(&self) -> usize {
++        self.seed_len() + self.mask_len
++    }
++
++    /// `omega_i + 1 + p_i + a_i`, the number of cells of a lane after its main cells.
++    pub fn seed_mask_aux_len(&self) -> usize {
++        self.seed_mask_len() + self.aux_len
++    }
++
++    /// `2^d_i + omega_i + 1 + p_i + a_i`, the number of cells of a lane.
++    pub fn lane_len(&self) -> usize {
++        (1 << self.main_vars) + self.seed_mask_aux_len()
++    }
++
++    /// `ceil(log2(lane_len))`, the number of coordinates of the out-of-domain point.
++    pub fn log_lane_len(&self) -> usize {
++        self.lane_len().next_power_of_two().ilog2() as usize
++    }
++
++    /// `d_i + nu_i`, the log of the domain of the code of a lane.
++    pub fn log_domain(&self) -> usize {
++        self.main_vars + self.log_inv_rate
++    }
++}
++
++/// The pairs `(ell_i, nu_i)` of the levels of `2^n` words. Level 1's rate exponent is `log_inv_rate + 3` at every `n`.
++fn ladder_shape(n: usize, log_inv_rate: usize) -> Vec<(usize, usize)> {
++    let first = first_fold(n);
++    let mut shape = vec![(first, log_inv_rate)];
++    let (mut remaining, mut previous_fold, mut previous_rate) = (n - first, INITIAL_FOLDING_FACTOR, log_inv_rate);
++    let mut reduction = RS_DOMAIN_INITIAL_REDUCTION_FACTOR;
++    while remaining > RESIDUAL_MAX_LOG {
++        let rate = previous_rate + previous_fold - reduction;
++        let fold = SUBSEQUENT_FOLDING_FACTOR.min(remaining);
++        shape.push((fold, rate));
++        (remaining, previous_fold, previous_rate) = (remaining - fold, fold, rate);
++        reduction = RS_DOMAIN_SUBSEQUENT_REDUCTION_FACTOR;
++    }
++    shape
++}
++
++/// The levels from `index`, with `main_vars_before` variables before its folds and `aux_len` aux cells per lane, until
++/// either list ends. The mask has `2 * 3` cells of `K` at level 0 and 2 cells of `E` after (ZOOK Definition 6.1). The
++/// pad fills the next row of the next level's lanes with at least one cell (ZOOK equation (13)).
++fn levels_from(
++    index: usize,
++    main_vars_before: usize,
++    aux_len: usize,
++    shape: &[(usize, usize)],
++    queries: &[usize],
++) -> Vec<Level> {
++    let ([(fold, log_inv_rate), rest @ ..], [queries, more_queries @ ..]) = (shape, queries) else {
++        return Vec::new();
++    };
++    let mask_len = if index == 0 { 2 * EXT_DEG } else { 2 };
++    let seed_mask_aux_len = queries + 1 + mask_len + aux_len;
++    let (next_aux_len, pad_len) = match rest {
++        [(next_fold, _), ..] => {
++            let next_aux_len = (seed_mask_aux_len + (1 << next_fold)) >> next_fold;
++            (next_aux_len, (next_aux_len << next_fold) - seed_mask_aux_len)
++        }
++        [] => (0, 0),
++    };
++    let level = Level {
++        fold: *fold,
++        log_inv_rate: *log_inv_rate,
++        queries: *queries,
++        main_vars: main_vars_before - fold,
++        mask_len,
++        aux_len,
++        pad_len,
++    };
++    let mut levels = vec![level];
++    levels.extend(levels_from(
++        index + 1,
++        main_vars_before - fold,
++        next_aux_len,
++        rest,
++        more_queries,
++    ));
++    levels
++}
++
++/// The levels of `2^n` words at the rate exponent `log_inv_rate` with `queries[i]` queries at level `i`, until either
++/// ends.
++#[doc(hidden)]
++pub fn ladder_with_queries(n: usize, log_inv_rate: usize, queries: &[usize]) -> Vec<Level> {
++    levels_from(0, n, 0, &ladder_shape(n, log_inv_rate), queries)
++}
++
++/// The levels of `2^n` words at the rate exponent `log_inv_rate`, or `None` for an unsupported shape or a query table
++/// without one count a level.
++pub fn ladder(n: usize, log_inv_rate: usize) -> Option<Vec<Level>> {
++    if !(Shape { n, log_inv_rate }).is_valid() {
++        return None;
++    }
++    let shape = ladder_shape(n, log_inv_rate);
++    let queries = WHIR_QUERIES[log_inv_rate - MIN_LOG_INV_RATE][n - MIN_VARIABLES];
++    (shape.len() == queries.len()).then(|| levels_from(0, n, 0, &shape, queries))
++}
++
++/// A lane of `lane_len` cells in the coefficient order from the lane in the weight order.
++#[doc(hidden)]
++pub fn to_coefficient_order<T: Copy>(level: &Level, lane: &[T]) -> Vec<T> {
++    let (main, rest) = lane.split_at(1 << level.main_vars);
++    let (seed_mask, aux) = rest.split_at(level.seed_mask_len());
++    [seed_mask, main, aux].concat()
++}
++
++/// `What_b(K(x))` for `b < log_lane_len` at leaf `x`, the normalized subspace polynomials (Annex D, `lem:subspace`).
++fn subspace_at_leaf(level: &Level) -> impl Fn(u64) -> Vec<K> {
++    let subspace = Subspace::new(level.log_lane_len() - 1);
++    move |x| subspace.at(K(x))
++}
++
++/// The generators `1, y, y^2` of `E` over `K`.
++const GENERATORS: [E; EXT_DEG] = [E::new(1, 0, 0), E::new(0, 1, 0), E::new(0, 0, 1)];
++
++/// The mask weight `sl_U(alpha, m)` of ZOOK Definition 6.1 on `mask_len` cells, 6 or 2, `sum = sum_b alpha_b` and `m`
++/// the first `mask_len / 2` generators. The first half weighs `m_b` and the second half `m_b sum`.
++#[doc(hidden)]
++pub fn mask_weight(mask_len: usize, sum: E) -> Vec<E> {
++    let generators = &GENERATORS[..mask_len / 2];
++    let summed = generators.iter().map(|&generator| generator * sum);
++    generators.iter().copied().chain(summed).collect()
++}
++
++type WeightAt = Box<dyn Fn(&[E]) -> E>;
++
++/// A term of the running weight on the main cells.
++struct GluedClaim {
++    /// `epsilon^h` for initial claim `h`, or `lam` or `lam^2`, times the `epsilon` of each sumcheck after it is added.
++    scalar: E,
++    /// The number of fold challenges sampled before the claim.
++    fold_start: usize,
++    /// Its weight at the terminal point from `fold_start` on.
++    weight_at: WeightAt,
++}
++
++/// The weight on the aux cells of a level, folded at its `alphas`: a function of `alphas` and `eq(alphas, .)`.
++type AuxWeightAt = Box<dyn FnOnce(&[E], &[E]) -> Vec<E>>;
++
++/// The state before the rounds of a level: the running claim `mu` and its weight.
++struct WhirState {
++    claim: E,
++    /// Every fold challenge so far.
++    alphas: Vec<E>,
++    /// The weight on the main cells.
++    glued: Vec<GluedClaim>,
++    /// The weight on the aux cells.
++    aux_weight_at: AuxWeightAt,
++}
++
++/// The state after the rounds of a level. The rounds fold the lanes of the level into one lane `F` at `alphas`, and
++/// the claim becomes `mu' = <W', F>` for the folded weight `W'`.
++struct Folded {
++    claim: E,
++    alphas: Vec<E>,
++    /// `W'` on the main cells of `F`.
++    glued: Vec<GluedClaim>,
++    /// `W'` on the carried cells `[r | s | v]` of `F`, before the pad.
++    carried_weight: Vec<E>,
++    /// `eq(alphas, .)` at the `alphas` of the level, which folds an opened leaf.
++    eqs: Vec<E>,
++}
++
++/// `lam eq(ood_point, 2^d_i + k)` for each carried cell `k < omega_i + 1 + p_i + a_i` before the pad: the low
++/// `low_bits <= d_i` bits of `2^d_i + k` are `k`, and the others are `2^(d_i - low_bits)`.
++fn carried_ood_weight(level: &Level, ood_point: &[E], lam: E) -> Vec<E> {
++    let low_bits = level.seed_mask_aux_len().next_power_of_two().ilog2() as usize;
++    let high: E = (ood_point.iter().enumerate().skip(low_bits))
++        .map(|(b, &coordinate)| {
++            if b == level.main_vars {
++                coordinate
++            } else {
++                E::ONE + coordinate
++            }
++        })
++        .product();
++    let lam_high = lam * high;
++    (eq_kernel(&ood_point[..low_bits]).into_iter())
++        .take(level.seed_mask_aux_len())
++        .map(|eq| lam_high * eq)
++        .collect()
++}
++
++/// `X_index(x)` from `what = What_b(x)`, the product of `What_b` over the set bits `b` of `index < 2^|what|`.
++fn novel_at(index: usize, what: &[K]) -> K {
++    (0..what.len())
++        .filter(|b| index >> b & 1 == 1)
++        .fold(K::ONE, |product, b| product * what[b])
++}
++
++/// Adds `value X_j(x)` to `out[j]` for each `j`, from `what = What_b(x)`, by `X_(2^b + j) = What_b X_j` for `j < 2^b`.
++fn novel_spread(out: &mut [E], value: E, what: &[K]) {
++    if let [out] = out {
++        *out += value;
++    } else if out.len() > 1 {
++        let b = (out.len() - 1).ilog2() as usize;
++        let (low, high) = out.split_at_mut(1 << b);
++        novel_spread(low, value, what);
++        novel_spread(high, value * what[b], what);
++    }
++}
++
++/// `sum_j coefficients[j] X_j(x)` from `what = What_b(x)`, by `X_(2^b + j) = What_b X_j` for `j < 2^b`.
++fn novel_eval(coefficients: &[E], what: &[K]) -> E {
++    match coefficients {
++        [] => E::ZERO,
++        [coefficient] => *coefficient,
++        _ => {
++            let b = (coefficients.len() - 1).ilog2() as usize;
++            let (low, high) = coefficients.split_at(1 << b);
++            novel_eval(low, what) + novel_eval(high, what) * what[b]
++        }
++    }
++}
++
++/// The weight at `point` of the queries `x_q`, with the weights `w_q`, on the main cells, main cell `c` at the
++/// coefficient `start + c`, for `start < 2^|point|`. `whats[q]` holds `What_b(x_q)` for `b <= |point|`.
++///
++/// ```text
++/// induced_weight = sum_q w_q sum_c eq(point, c) X_(start + c)(x_q)        over c < 2^|point|
++/// ```
++fn induced_weight(start: usize, whats: &[Vec<K>], query_weights: &[E], point: &[E]) -> E {
++    // The sum over `c` runs over its bits, lowest first, with the sums `(no_carry, carry)` of the terms without and
++    // with a carry into the next bit of `start + c`.
++    let weight_at = |what: &[K]| {
++        let (mut no_carry, mut carry) = (E::ONE, E::ZERO);
++        for (b, &coordinate) in point.iter().enumerate() {
++            let (p_no_carry, p_carry) = (coordinate * no_carry, coordinate * carry);
++            (no_carry, carry) = if start >> b & 1 == 1 {
++                (
++                    (no_carry + p_no_carry) * what[b],
++                    p_no_carry + carry + p_carry + p_carry * what[b],
++                )
++            } else {
++                (
++                    no_carry + p_no_carry + (p_no_carry + carry + p_carry) * what[b],
++                    p_carry,
++                )
++            };
++        }
++        no_carry + carry * what[point.len()]
++    };
++    (query_weights.iter().zip(whats))
++        .map(|(&weight, what)| weight * weight_at(what))
++        .sum()
++}
++
++/// The weight of the queries `x_q` of the code switch of `level`, with the weights `w_q`, on the aux cells of the next
++/// level after its rounds, with the challenges `alphas` and `eqs = eq(alphas, .)`. `whats[q]` holds `What_b(x_q)`.
++///
++/// Carried cell `k = h lanes + u`, `lanes = 2^|alphas|`, is aux cell `h` of lane `u` at the next level. In the code of
++/// `level` it is a seed or mask cell at the coefficient `k`, an aux cell at the coefficient `2^d_i + k`, where
++/// `X_(2^d_i + k) = What_(d_i) X_k`, or a pad cell, which is not in the code. Its factor `phi_k` is 1, `What_(d_i)` or
++/// 0, and
++///
++/// ```text
++/// induced_aux_weight[h] = sum_q w_q sum_u eq(alphas, u) phi_k(x_q) X_k(x_q)
++/// ```
++///
++/// With `middle = h lanes + lanes / 2`, aux cell `h` takes `phi_middle` for the whole row. With
++/// `X_k = X_h(What_(|alphas| + .)) X_u` and `sum_u eq(alphas, u) X_u = prod_b (1 + alpha_b (1 + What_b))`, it weighs
++/// `w_q phi_middle X_h prod_b (..)`, and each of its cells of another factor adds
++/// `w_q eq(alphas, u) (phi_k + phi_middle) X_k`.
++fn induced_aux_weight(level: &Level, whats: &[Vec<K>], query_weights: &[E], alphas: &[E], eqs: &[E]) -> Vec<E> {
++    let lanes = eqs.len();
++    let next_aux_len = (level.seed_mask_aux_len() + level.pad_len) / lanes;
++    // The factor of carried cell `k` is `[1, What_(d_i), 0][kind(k)]`.
++    let kind = |k: usize| usize::from(k >= level.seed_mask_len()) + usize::from(k >= level.seed_mask_aux_len());
++    let middle_kind = |h: usize| kind(h * lanes + lanes / 2);
++    // Aux cell `h` takes the factor 1 below `one_end`, `What_(d_i)` below `top_end` and 0 after.
++    let one_end = (0..next_aux_len).take_while(|&h| middle_kind(h) == 0).count();
++    let top_end = (0..next_aux_len).take_while(|&h| middle_kind(h) <= 1).count();
++    let corrections: Vec<(usize, usize, usize)> = (0..next_aux_len * lanes)
++        .filter(|&k| kind(k) != middle_kind(k / lanes))
++        .map(|k| (k, kind(k), middle_kind(k / lanes)))
++        .collect();
++    let (mut total, mut correction_sums) = (vec![E::ZERO; next_aux_len], vec![E::ZERO; corrections.len()]);
++    for (&weight, what) in query_weights.iter().zip(whats) {
++        let top = what[level.main_vars];
++        let factors = [K::ONE, top, K::ZERO];
++        let lane_sum = (alphas.iter().zip(what))
++            .map(|(&alpha, &value)| E::ONE + alpha * (K::ONE + value))
++            .fold(weight, |product, factor| product * factor);
++        let aux_what = &what[alphas.len()..];
++        novel_spread(&mut total[..one_end], lane_sum, aux_what);
++        let top_lane_sum = lane_sum * top;
++        for h in one_end..top_end {
++            total[h] += top_lane_sum * novel_at(h, aux_what);
++        }
++        for (sum, &(k, cell_kind, middle_kind)) in correction_sums.iter_mut().zip(&corrections) {
++            let (factor, basis) = (factors[cell_kind] + factors[middle_kind], novel_at(k, what));
++            *sum += weight * if factor == K::ONE { basis } else { factor * basis };
++        }
++    }
++    for (&(k, _, _), sum) in corrections.iter().zip(correction_sums) {
++        total[k / lanes] += eqs[k % lanes] * sum;
++    }
++    total
++}
++
++/// The state of level 0 at its `epsilon`: the three initial claims `(point, value)` batched with the powers of
++/// `epsilon`, each point glued with the weight `eq(point, .)`.
++fn initial_state(epsilon: E, claims: [(Vec<E>, E); 3]) -> WhirState {
++    let scalars = powers(epsilon, claims.len());
++    let claim = (scalars.iter().zip(&claims))
++        .map(|(&scalar, &(_, value))| scalar * value)
++        .sum();
++    let glued = (scalars.into_iter().zip(claims))
++        .map(|(scalar, (point, _))| GluedClaim {
++            scalar,
++            fold_start: 0,
++            weight_at: Box::new(move |x| eq_eval(&point, x)),
++        })
++        .collect();
++    WhirState {
++        claim,
++        alphas: Vec::new(),
++        glued,
++        aux_weight_at: Box::new(|_, _| Vec::new()),
++    }
++}
++
++/// Step 3 at the mask sum `mu~` and the batching challenge `epsilon` of steps 1 and 2: `ell_i` sumcheck rounds on
++/// `mu~ + epsilon mu`, lowest lane bit first. The weight becomes `epsilon` times the weight folded at `alphas`, and
++/// `sl_U(alphas, m)` on the mask cells (ZOOK equation (12)).
++fn sumcheck_rounds(
++    transcript: &mut Transcript,
++    level: &Level,
++    mask_sum: E,
++    epsilon: E,
++    mut state: WhirState,
++) -> Result<Folded, VerifierError> {
++    let (alphas, claim) = sumcheck(transcript, mask_sum + epsilon * state.claim, 3, &vec![None; level.fold])?;
++    let eqs = eq_kernel(&alphas);
++    let aux_weight = (state.aux_weight_at)(&alphas, &eqs);
++    for glued in &mut state.glued {
++        glued.scalar *= epsilon;
++    }
++    state.alphas.extend(&alphas);
++    Ok(Folded {
++        claim,
++        alphas: state.alphas,
++        glued: state.glued,
++        carried_weight: repeat_n(E::ZERO, level.seed_len())
++            .chain(mask_weight(level.mask_len, alphas.iter().copied().sum()))
++            .chain(aux_weight.into_iter().map(|weight| epsilon * weight))
++            .collect(),
++        eqs,
++    })
++}
++
++/// Step 4, the code switch from `level`. The claim becomes `mu' + lam ood_value + lam^2 sum_q lam^q P_F(x_q)`, `P_F(x)`
++/// the lanes of leaf `x` folded by `eq(alphas, .)`. The out-of-domain claim and the queries are glued on the main
++/// cells. The carried cells before the pad gain their out-of-domain weight, the pad weighs `lam betas`, and the
++/// queries weigh `lam^2` times `induced_aux_weight` on the aux cells of the next level.
++fn code_switch(
++    transcript: &mut Transcript,
++    index: usize,
++    level: &Level,
++    root: Digest,
++    folded: Folded,
++) -> Result<(WhirState, Digest), VerifierError> {
++    let next_root = transcript.next_digest()?;
++    let ood_point = transcript.samples(level.log_lane_len());
++    let betas = transcript.samples(level.pad_len);
++    let ood_value = transcript.next_scalar()?;
++    transcript.grind_check(QUERY_GRINDING_BITS)?;
++    let queries = sample_queries(transcript, level.log_domain(), level.queries);
++    let lam = transcript.sample();
++    let query_weights = Rc::new(powers(lam, queries.len()));
++    let subspace_at_leaf = subspace_at_leaf(level);
++    let whats: Rc<Vec<Vec<K>>> = Rc::new(queries.iter().map(|&x| subspace_at_leaf(x)).collect());
++    let leaf_words = if index == 0 { 1 } else { EXT_DEG } << level.fold;
++    let leaves = transcript.merkle(root, level.log_domain(), &queries, leaf_words, leaf_words)?;
++    let lanes_of = |leaf: &[K]| -> Vec<E> {
++        if index == 0 {
++            leaf.iter().map(|&word| E::from(word)).collect()
++        } else {
++            ext_row(leaf)
++        }
++    };
++    let batched: E = (leaves.iter().zip(query_weights.iter()))
++        .map(|(leaf, &query_weight)| query_weight * dot(&folded.eqs, &lanes_of(leaf)))
++        .sum();
++    // The weight on the carried cells and the pad, which are the aux cells of the lanes of the next level.
++    let aux_weight: Vec<E> = (folded
++        .carried_weight
++        .iter()
++        .zip(carried_ood_weight(level, &ood_point, lam)))
++    .map(|(&weight, ood)| weight + ood)
++    .chain(betas.iter().map(|&beta| lam * beta))
++    .collect();
++    let (lam_sqr, fold_start, start, level) = (lam * lam, folded.alphas.len(), level.seed_mask_len(), *level);
++    let mut glued = folded.glued;
++    glued.push(GluedClaim {
++        scalar: lam,
++        fold_start,
++        weight_at: Box::new(move |point: &[E]| {
++            let zeros = repeat_n(E::ZERO, ood_point.len() - point.len());
++            eq_eval(&ood_point, &point.iter().copied().chain(zeros).collect::<Vec<E>>())
++        }),
++    });
++    glued.push(GluedClaim {
++        scalar: lam_sqr,
++        fold_start,
++        weight_at: Box::new({
++            let (whats, query_weights) = (whats.clone(), query_weights.clone());
++            move |point: &[E]| induced_weight(start, &whats, &query_weights, point)
++        }),
++    });
++    let state = WhirState {
++        claim: folded.claim + lam * ood_value + lam_sqr * batched,
++        alphas: folded.alphas,
++        glued,
++        // Each aux cell: its weights on the lanes folded by `eqs`, plus `lam^2` times the weight of the queries.
++        aux_weight_at: Box::new(move |alphas, eqs| {
++            let queries = induced_aux_weight(&level, &whats, &query_weights, alphas, eqs);
++            (aux_weight.chunks_exact(eqs.len()).zip(queries))
++                .map(|(cell, query)| dot(eqs, cell) + lam_sqr * query)
++                .collect()
++        }),
++    };
++    Ok((state, next_root))
++}
++
++/// Step 5, the base case at the folded lane `F`, its weight `W'`, the claim `mu' = <W', F>` and a mask lane `g`. It
++/// reads `mu* = <W', g>` from the prover, samples `gamma*`, and checks `<W', answer> = mu* + gamma* mu'` for
++/// `answer = g + gamma* F`, and the Merkle path of each opened leaf `x` with `P_g(x) = P_answer(x) + gamma* P_F(x)` at
++/// its end.
++fn base_case(transcript: &mut Transcript, level: &Level, root: Digest, folded: Folded) -> Result<(), VerifierError> {
++    let mu_star = transcript.next_scalar()?;
++    let gamma_star = transcript.sample();
++    let answer = transcript.next_scalars(level.lane_len())?;
++    transcript.grind_check(QUERY_GRINDING_BITS)?;
++    let queries = sample_queries(transcript, level.log_domain(), level.queries);
++    let main = 1 << level.main_vars;
++    // The known contribution of the seed, mask and aux cells to `<W', answer>` goes into the target. The sumcheck
++    // checks the main part.
++    let target = mu_star + gamma_star * folded.claim + dot(&folded.carried_weight, &answer[main..]);
++    let (tail, claim) = sumcheck(transcript, target, 3, &vec![None; level.main_vars])?;
++    // The last claim is the glued weight at the terminal point times the main cells of `answer` at `tail`.
++    let point = [&folded.alphas[..], &tail].concat();
++    let weight: E = (folded.glued.iter())
++        .map(|glued| glued.scalar * (glued.weight_at)(&point[glued.fold_start..]))
++        .sum();
++    require(
++        weight * multilinear_eval(&answer[..main], &tail)? == claim,
++        VerifierError::WhirTerminal,
++    )?;
++    let (coefficients, subspace_at_leaf) = (to_coefficient_order(level, &answer), subspace_at_leaf(level));
++    let row_words = EXT_DEG << level.fold;
++    // The proof does not hold `P_g(x)`, so the verifier adds it to the end of each opened leaf.
++    transcript.merkle_with(root, level.log_domain(), &queries, row_words, row_words, |x, row| {
++        let g_at_leaf = novel_eval(&coefficients, &subspace_at_leaf(x)) + gamma_star * dot(&folded.eqs, &ext_row(row));
++        row.extend([g_at_leaf.c0, g_at_leaf.c1, g_at_leaf.c2].map(K));
++    })?;
++    Ok(())
++}
++
++/// Level `index` at `root` from step 3 and the levels after it, at the `mask_sum` and `epsilon` of level `index` and
++/// from `state`.
++fn whir_levels(
++    transcript: &mut Transcript,
++    index: usize,
++    levels: &[Level],
++    root: Digest,
++    mask_sum: E,
++    epsilon: E,
++    state: WhirState,
++) -> Result<(), VerifierError> {
++    let [level, rest @ ..] = levels else {
++        return Err(VerifierError::WhirNoTerminalLevel);
++    };
++    let folded = sumcheck_rounds(transcript, level, mask_sum, epsilon, state)?;
++    if rest.is_empty() {
++        return base_case(transcript, level, root, folded);
++    }
++    let (state, next_root) = code_switch(transcript, index, level, root, folded)?;
++    // Step 1 and step 2 of the next level.
++    let mask_sum = transcript.next_scalar()?;
++    let epsilon = transcript.sample();
++    whir_levels(transcript, index + 1, rest, next_root, mask_sum, epsilon, state)
++}
++
++/// Verifies the opening at `root` of the three initial claims `(point_j, value_j)`, batched by the powers of level 0's
++/// `epsilon` and each glued with the weight `eq(point_j, .)`.
++pub(crate) fn verify_whir(
++    transcript: &mut Transcript,
++    levels: &[Level],
++    root: Digest,
++    claims: [(Vec<E>, E); 3],
++) -> Result<(), VerifierError> {
++    // Steps 1 and 2 of level 0. Its `epsilon` batches the initial claims before step 3.
++    let mask_sum = transcript.next_scalar()?;
++    let epsilon = transcript.sample();
++    whir_levels(
++        transcript,
++        0,
++        levels,
++        root,
++        mask_sum,
++        epsilon,
++        initial_state(epsilon, claims),
++    )
++}
++
++#[cfg(test)]
++mod tests {
++    use std::array::from_fn;
++    use std::iter::repeat_n;
++
++    use verifier::{E, K, MAX_LOG_INV_RATE, MIN_LOG_INV_RATE, Subspace, eq_eval, eq_kernel};
++
++    use crate::whir::*;
++
++    fn test_elements() -> impl FnMut() -> E {
++        let mut state = 0x2545_F491_4F6C_DD1Du64;
++        move || {
++            state ^= state << 13;
++            state ^= state >> 7;
++            state ^= state << 17;
++            let [c0, c1, c2] = from_fn(|b| state.rotate_left(23 * b as u32));
++            E::new(c0, c1, c2)
++        }
++    }
++
++    /// The shapes `(n, log_inv_rate)` and their levels.
++    fn shapes() -> impl Iterator<Item = (usize, usize, Vec<Level>)> {
++        (MIN_LOG_INV_RATE..=MAX_LOG_INV_RATE).flat_map(|log_inv_rate| {
++            (MIN_VARIABLES..=MAX_VARIABLES).map(move |n| (n, log_inv_rate, ladder(n, log_inv_rate).unwrap()))
++        })
++    }
++
++    fn ladders() -> impl Iterator<Item = Vec<Level>> {
++        shapes().map(|(_, _, levels)| levels)
++    }
++
++    /// `What_b(x)` at `count >= 3` leaves of `level`, the first two leaf indices equal and the third zero.
++    fn subspace_values_at_leaves(level: &Level, count: usize) -> Vec<Vec<K>> {
++        let what_at = subspace_at_leaf(level);
++        let mut leaves: Vec<u64> = (0..count as u64)
++            .map(|q| (q + 1) * 0x9E37_79B9 % (1 << level.log_domain()))
++            .collect();
++        (leaves[1], leaves[2]) = (leaves[0], 0);
++        leaves.iter().map(|&x| what_at(x)).collect()
++    }
++
++    /// Every shape has at least three levels, the first fold `min(n - 12, 6)` at the rate exponent `log_inv_rate`,
++    /// level 1 at `log_inv_rate + 3`, and the folds plus the main variables of the last level sum to `n`. Each lane is
++    /// shorter than its domain, and each code switch pads its carried cells to the aux cells of the next level, which
++    /// fit below `2^d_i`.
++    #[test]
++    fn every_shape_has_levels() {
++        for (n, log_inv_rate, levels) in shapes() {
++            assert!(levels.len() >= 3);
++            assert_eq!(
++                (levels[0].fold, levels[0].log_inv_rate),
++                ((n - 12).min(6), log_inv_rate)
++            );
++            assert_eq!(levels[1].log_inv_rate, log_inv_rate + 3);
++            let folds: usize = levels.iter().map(|level| level.fold).sum();
++            assert_eq!(folds + levels[levels.len() - 1].main_vars, n);
++            assert_eq!(levels[levels.len() - 1].pad_len, 0);
++            for level in &levels {
++                assert!(level.lane_len() < 1 << level.log_domain(), "{level:?}");
++            }
++            for pair in levels.windows(2) {
++                let carried = pair[0].seed_mask_aux_len() + pair[0].pad_len;
++                assert!(pair[0].pad_len >= 1);
++                assert!(pair[0].seed_mask_len() < 1 << pair[0].main_vars, "{:?}", pair[0]);
++                assert_eq!(carried, pair[1].aux_len << pair[1].fold);
++                assert!(carried <= 1 << pair[0].main_vars, "{:?}", pair[0]);
++            }
++        }
++        assert_eq!(ladder(MIN_VARIABLES - 1, 1), None);
++        assert_eq!(ladder(MAX_VARIABLES + 1, 1), None);
++        assert_eq!(ladder(MIN_VARIABLES, MAX_LOG_INV_RATE + 1), None);
++        assert_eq!(ladder(MIN_VARIABLES, MIN_LOG_INV_RATE - 1), None);
++    }
++
++    /// `sum_q w_q sum_c eq(point, c) X_(start + c)(x_q)`, with the stock novel basis.
++    fn induced_weight_written_out(start: usize, whats: &[Vec<K>], query_weights: &[E], point: &[E]) -> E {
++        let coefficients: Vec<E> = repeat_n(E::ZERO, start).chain(eq_kernel(point)).collect();
++        (query_weights.iter().zip(whats))
++            .map(|(&query_weight, what)| query_weight * verifier::novel_eval(&coefficients, what))
++            .sum()
++    }
++
++    /// The weight of the queries on the main cells matches the sum written out, at small starts and at the start
++    /// `omega_i + 1 + p_i` of every code switch with at most 22 main variables. The latter cases include the first
++    /// coordinates 0 and 1 with the last coordinate 1.
++    #[test]
++    fn the_induced_weight_matches_the_sum_written_out() {
++        let mut next = test_elements();
++        let subspace = Subspace::new(8);
++        let whats: Vec<Vec<K>> = [77, 77, 0].map(|x| subspace.at(K(x))).to_vec();
++        let query_weights: Vec<E> = (0..3).map(|_| next()).collect();
++        for start in [0, 1, 5, 7, 13, 31, 45, 100] {
++            let mut point: Vec<E> = (0..7).map(|_| next()).collect();
++            for _ in 0..2 {
++                assert_eq!(
++                    induced_weight(start, &whats, &query_weights, &point),
++                    induced_weight_written_out(start, &whats, &query_weights, &point),
++                    "start {start}"
++                );
++                point[5] = E::ZERO;
++            }
++        }
++        for levels in ladders() {
++            for level in levels[..levels.len() - 1].iter().filter(|level| level.main_vars <= 22) {
++                let whats = subspace_values_at_leaves(level, 3);
++                let query_weights: Vec<E> = (0..3).map(|_| next()).collect();
++                let mut point: Vec<E> = (0..level.main_vars).map(|_| next()).collect();
++                for first in [None, Some(E::ZERO), Some(E::ONE)] {
++                    if let Some(first) = first {
++                        (point[0], point[level.main_vars - 1]) = (first, E::ONE);
++                    }
++                    let start = level.seed_mask_len();
++                    assert_eq!(
++                        induced_weight(start, &whats, &query_weights, &point),
++                        induced_weight_written_out(start, &whats, &query_weights, &point),
++                        "{level:?}"
++                    );
++                }
++            }
++        }
++    }
++
++    /// `sum_q w_q sum_u eq(alphas, u) X_j(x_q)` on each aux cell `h` of the next level, `j` the coefficient of carried
++    /// cell `h 2^|alphas| + u` in the code of `level`, and zero for a pad cell.
++    fn induced_aux_weight_written_out(level: &Level, whats: &[Vec<K>], query_weights: &[E], alphas: &[E]) -> Vec<E> {
++        let (lanes, eqs) = (1 << alphas.len(), eq_kernel(alphas));
++        let coefficient = |k: usize| match k {
++            k if k < level.seed_mask_len() => Some(k),
++            k if k < level.seed_mask_aux_len() => Some((1 << level.main_vars) + k),
++            _ => None,
++        };
++        let cell = |k: usize| -> E {
++            let Some(j) = coefficient(k) else {
++                return E::ZERO;
++            };
++            let basis = |what: &[K]| -> K {
++                (0..what.len())
++                    .filter(|b| j >> b & 1 == 1)
++                    .fold(K::ONE, |product, b| product * what[b])
++            };
++            (query_weights.iter().zip(whats))
++                .map(|(&query_weight, what)| query_weight * basis(what))
++                .sum()
++        };
++        (0..(level.seed_mask_aux_len() + level.pad_len) / lanes)
++            .map(|h| (0..lanes).map(|u| eqs[u] * cell(h * lanes + u)).sum())
++            .collect()
++    }
++
++    fn check_induced_aux_weight(level: &Level, alphas: &[E], next: &mut impl FnMut() -> E) {
++        let whats = subspace_values_at_leaves(level, level.queries);
++        let query_weights: Vec<E> = whats.iter().map(|_| next()).collect();
++        assert_eq!(
++            induced_aux_weight(level, &whats, &query_weights, alphas, &eq_kernel(alphas)),
++            induced_aux_weight_written_out(level, &whats, &query_weights, alphas),
++            "{level:?}, alphas {alphas:?}"
++        );
++    }
++
++    /// The weight of the queries on the aux cells matches the sum written out at every code switch, at random
++    /// challenges and with the first and last challenges 0 and 1, and at small code switches whose rows have a middle
++    /// cell of each factor beside cells of another factor.
++    #[test]
++    fn the_induced_aux_weight_matches_the_sum_written_out() {
++        let mut next = test_elements();
++        for levels in ladders() {
++            for pair in levels.windows(2) {
++                let mut alphas: Vec<E> = (0..pair[1].fold).map(|_| next()).collect();
++                check_induced_aux_weight(&pair[0], &alphas, &mut next);
++                (alphas[0], alphas[pair[1].fold - 1]) = (E::ZERO, E::ONE);
++                check_induced_aux_weight(&pair[0], &alphas, &mut next);
++            }
++        }
++        for fold in 1..=4 {
++            let mut level = Level {
++                fold: 4,
++                log_inv_rate: 1,
++                queries: 3,
++                main_vars: 5,
++                mask_len: 2,
++                aux_len: 1,
++                pad_len: 0,
++            };
++            let aux_len = (level.seed_mask_aux_len() >> fold) + 1;
++            level.pad_len = (aux_len << fold) - level.seed_mask_aux_len();
++            let alphas: Vec<E> = (0..fold).map(|_| next()).collect();
++            check_induced_aux_weight(&level, &alphas, &mut next);
++        }
++    }
++
++    /// Before the pad, carried cell `k` has the out-of-domain weight `lam eq(ood_point, 2^d_i + k)`.
++    #[test]
++    fn the_carried_ood_weight_is_eq_before_the_pad() {
++        let mut next = test_elements();
++        for levels in ladders() {
++            for level in &levels[..levels.len() - 1] {
++                let ood_point: Vec<E> = (0..level.log_lane_len()).map(|_| next()).collect();
++                let lam = next();
++                let bits = |index: usize| -> Vec<E> {
++                    (0..ood_point.len())
++                        .map(|b| if index >> b & 1 == 1 { E::ONE } else { E::ZERO })
++                        .collect()
++                };
++                let written_out: Vec<E> = (0..level.seed_mask_aux_len())
++                    .map(|k| lam * eq_eval(&ood_point, &bits((1 << level.main_vars) + k)))
++                    .collect();
++                assert_eq!(carried_ood_weight(level, &ood_point, lam), written_out, "{level:?}");
++            }
++        }
++    }
++}
+diff --git a/crates/lean_pcs/verifier/tests/whir_table/main.rs b/crates/lean_pcs/verifier/tests/whir_table/main.rs
+new file mode 100644
+index 000000000..4503fe5af
+--- /dev/null
++++ b/crates/lean_pcs/verifier/tests/whir_table/main.rs
+@@ -0,0 +1,51 @@
++//! Query counts against the parameter search.
++
++mod search;
++
++use lean_pcs_verifier::{MAX_VARIABLES, MIN_VARIABLES, ladder};
++use verifier::{MAX_LOG_INV_RATE, MIN_LOG_INV_RATE};
++
++/// Every admitted `(rate, log_n)`, `rate` the rate exponent and `log_n` the `n` of the claim.
++fn shapes() -> impl Iterator<Item = (usize, usize)> {
++    (MIN_LOG_INV_RATE..=MAX_LOG_INV_RATE)
++        .flat_map(|rate| (MIN_VARIABLES..=MAX_VARIABLES).map(move |log_n| (rate, log_n)))
++}
++
++/// A table's entries, per rate, per `log_n` in the window, each a list `[q,...]`.
++fn entries(queries: impl Fn(usize, usize) -> Vec<usize>) -> Vec<Vec<String>> {
++    (MIN_LOG_INV_RATE..=MAX_LOG_INV_RATE)
++        .map(|rate| {
++            (MIN_VARIABLES..=MAX_VARIABLES)
++                .map(|log_n| {
++                    let counts: Vec<String> = queries(rate, log_n).iter().map(usize::to_string).collect();
++                    format!("[{}]", counts.join(","))
++                })
++                .collect()
++        })
++        .collect()
++}
++
++#[test]
++fn whir_query_table_matches_the_search() {
++    for (rate, log_n) in shapes() {
++        let levels = search::levels(log_n, rate);
++        assert_eq!(
++            ladder(log_n, rate).map(|levels| levels.iter().map(|level| level.queries).collect()),
++            Some(levels.iter().map(|lv| lv.queries).collect::<Vec<_>>()),
++            "rate {rate}, log_n {log_n}: crates/lean_pcs/verifier's WHIR_QUERIES is stale, \
++             regenerate it with print_whir_query_table"
++        );
++    }
++}
++
++/// Prints the rows of `WHIR_QUERIES` in `crates/lean_pcs/verifier/src/whir.rs`.
++/// `cargo test --release -p lean_pcs_verifier --test whir_table print_whir_query_table -- --ignored --nocapture`
++#[test]
++#[ignore = "manual table regeneration"]
++fn print_whir_query_table() {
++    let rows = entries(|rate, log_n| search::levels(log_n, rate).iter().map(|lv| lv.queries).collect());
++    for row in &rows {
++        let row: Vec<String> = row.iter().map(|entry| format!("&{entry}")).collect();
++        println!("    [{}],", row.join(", "));
++    }
++}
+diff --git a/crates/lean_pcs/verifier/tests/whir_table/search.rs b/crates/lean_pcs/verifier/tests/whir_table/search.rs
+new file mode 100644
+index 000000000..a8dd2e0f5
+--- /dev/null
++++ b/crates/lean_pcs/verifier/tests/whir_table/search.rs
+@@ -0,0 +1,263 @@
++// CREDIT: https://github.com/succinctlabs/flock (flock-core), MIT OR Apache-2.0.
++// CREDIT: https://github.com/bcc-research/bolt-rs (`whir_recursive.rs`), MIT.
++// Copyright (c) 2026 Bain Capital Crypto, LP and Ron Rothblum
++// Modifications copyright 2026 Succinct Labs, Benedikt Bunz, William Wang
++// SPDX-License-Identifier: Apache-2.0 OR MIT
++
++//! The WHIR parameter search of leanPCS: `verifier`'s search (the round-by-round soundness analysis of the PCS annex,
++//! Theorem `thm:rbr`) on the levels of the opening of ZOOK Construction 11.1, whose query counts `WHIR_QUERIES`
++//! records.
++//!
++//! Level `i` commits to an interleaved Reed-Solomon code of block length `n_i` whose lanes have `D_i` cells (main, aux,
++//! mask and seed cells), folds `ell_i` variables and has `omega_i` queries. `mu_i` is the number of coordinates of the
++//! OOD point that enters it. Its analysis sits at the Johnson radius minus a slack
++//! `eta_i`: with the reduced rate `rho_i = (D_i - 1) / n_i`, the radius is `gamma_i = 1 - sqrt(rho_i) - eta_i`, the
++//! list `L_i = 1 / (2 eta_i sqrt(rho_i))` (Johnson bound) and the MCA error `a_i / q` (\[BCHKS25\] Thm 4.6, parameter
++//! `theta_i = max(ceil(sqrt(rho_i) / eta_i), 3)`). Per verifier message, with `q = |E| = 2^192`:
++//!
++//! - the OOD point and pad weights entering level `i`: `C(L_i, 2) (mu_i + 1) / q`, at most `L_i^2 (mu_i + 1) / (2 q)`,
++//!   the `+ 1` for the pad weights (ZOOK Lemma 9.4 and Theorem 9.8). Level 0 has the commitment's two points
++//!   and no pad, and its error `C(L_0, 2) (mu_0 / q)^2` is below this entry;
++//! - level `i`'s batching `epsilon` of its mask sum and claims: `3 L_0 / q` at level 0, over the evaluation and the
++//!   two OOD claims, and `L_i / q` after it (ZOOK Theorem 6.3);
++//! - each fold round's `alpha` at level `i`: `(2 L_i + a_i) / q`;
++//! - level `i`'s queries, with level `i + 1`'s batching `lambda` in the same message:
++//!   `(1 - gamma_i)^omega_i + (omega_i + 1) L_(i+1) / q`, after [`QUERY_GRINDING_BITS`]; at the final level, whose rows
++//!   are checked against the disclosed answer, `(1 - gamma_i)^omega_i`;
++//! - the final level's `gamma_star`, which combines the folded lane with the mask lane: `(L_i + a_i) / q` (ZOOK Lemma
++//!   7.4), below a fold round's;
++//! - each tail sumcheck round: `2 / q`.
++//!
++//! Round-by-round soundness means every entry individually clears [`verifier::SECURITY_BITS`]: the Fiat-Shamir error
++//! per random-oracle query is the maximum of the entries, not their sum. The search compares the negative `log2` of
++//! the entries in floating point. The queries set the seed cells, so the lane lengths: the counts are a fixed point,
++//! reached from one query per level.
++
++use lean_pcs_verifier::{Level, MAX_VARIABLES, ladder_with_queries};
++use verifier::QUERY_GRINDING_BITS;
++
++const SECURITY_BITS: f64 = verifier::SECURITY_BITS as f64;
++
++/// What a query message must clear on its own, the grind paying the rest.
++const QUERY_BITS: f64 = SECURITY_BITS - QUERY_GRINDING_BITS as f64;
++
++/// `log2 |E|`.
++const LOG_Q: f64 = 192.0;
++
++/// The numerator of level 0's batching error `3 L_0 / q`, over the evaluation and the two OOD claims.
++const LEVEL0_BATCH_NUMERATOR: f64 = 3.0;
++
++/// The margin in bits that [`clears`] adds to a budget.
++const ROUNDING_BITS: f64 = 1e-9;
++
++/// The largest MCA parameter `theta` that the search tries.
++const MAX_THETA: usize = 4096;
++
++// Each tail sumcheck round: a degree-2 polynomial.
++const _: () = assert!(LOG_Q - 1.0 >= SECURITY_BITS);
++
++/// Whether an entry clearing `bits` stays within a budget of `target` bits.
++fn clears(bits: f64, target: f64) -> bool {
++    bits >= target + ROUNDING_BITS
++}
++
++/// One level's code at its Johnson slack: what the error table reads.
++#[derive(Clone, Copy)]
++struct Code {
++    log_block_len: usize,
++    degree: usize,
++    eta: f64,
++}
++
++impl Code {
++    fn block_len(&self) -> f64 {
++        (self.log_block_len as f64).exp2()
++    }
++
++    /// `rho = (D - 1) / n`: \[BCHKS25\] bound the degree, `D - 1`, not the dimension.
++    fn rho(&self) -> f64 {
++        self.degree as f64 / self.block_len()
++    }
++
++    /// The radius `gamma = 1 - sqrt(rho) - eta`.
++    fn gamma(&self) -> f64 {
++        1.0 - self.rho().sqrt() - self.eta
++    }
++
++    /// `theta = max(ceil(sqrt(rho) / eta), 3)`, \[BCHKS25\] Thm 4.6's `m` (list form, twice the non-list Thm 1.5's).
++    fn theta(&self) -> usize {
++        ((self.rho().sqrt() / self.eta).ceil() as usize).max(3)
++    }
++
++    /// The Johnson list `L = 1 / (2 eta sqrt(rho))` of the interleaved code at radius `gamma`.
++    fn list(&self) -> f64 {
++        1.0 / (2.0 * self.eta * self.rho().sqrt())
++    }
++
++    /// The MCA numerator `a = (2 (theta + 1/2)^5 + 3 (theta + 1/2) gamma rho) n / (3 rho^(3/2)) + (theta + 1/2) /
++    /// sqrt(rho)` (\[BCHKS25\] Thm 4.6), the same for every fold round of the level (\[Jo26\] Thm 4.4).
++    fn mca_numerator(&self) -> f64 {
++        let (rho, half) = (self.rho(), self.theta() as f64 + 0.5);
++        (2.0 * half.powi(5) + 3.0 * half * self.gamma() * rho) / (3.0 * rho.powf(1.5)) * self.block_len()
++            + half / rho.sqrt()
++    }
++
++    /// Bits a fold round's `alpha` clears: `(2 L + a) / q`.
++    fn fold_bits(&self) -> f64 {
++        LOG_Q - (2.0 * self.list() + self.mca_numerator()).log2()
++    }
++
++    /// Bits the OOD point and pad weights entering the level clear: `C(L, 2) (mu + 1) / q <= L^2 (mu + 1) / (2 q)`.
++    fn ood_bits(&self, mu: usize) -> f64 {
++        LOG_Q - (self.list().powi(2) / 2.0 * (mu + 1) as f64).log2()
++    }
++
++    /// Bits a challenge clears whose error is `count` over `q` per list member.
++    fn list_bits(&self, count: f64) -> f64 {
++        LOG_Q - (count * self.list()).log2()
++    }
++
++    /// Bits `t` queries clear, the batching of `t + 2` claims over a list `next_list` (zero at the final level) in the
++    /// same message: `(1 - gamma)^t + (t + 1) next_list / q`.
++    fn query_bits(&self, t: usize, next_list: f64) -> f64 {
++        let queries = t as f64 * -(1.0 - self.gamma()).log2();
++        if next_list == 0.0 {
++            return queries;
++        }
++        let batching = LOG_Q - ((t + 1) as f64 * next_list).log2();
++        let (low, high) = (queries.min(batching), queries.max(batching));
++        low - (1.0 + (low - high).exp2()).log2()
++    }
++}
++
++/// One level of the ladder and the parameters its analysis found.
++pub(crate) struct WhirLevelConfig {
++    /// The level's folds, rate and lanes, the lanes for `level.queries` queries.
++    level: Level,
++    code: Code,
++    /// Variables of the committed message, the log of its length rounded up.
++    mu: usize,
++    /// Query count `t`, the least that clears the query message.
++    pub(crate) queries: usize,
++}
++
++/// The slack `eta = sqrt(rho) / m`, rounded up if necessary to keep `theta <= m`.
++fn eta_for_theta(level: &Level, m: usize) -> Code {
++    let mut code = Code {
++        log_block_len: level.log_domain(),
++        degree: level.lane_len() - 1,
++        eta: 0.0,
++    };
++    code.eta = code.rho().sqrt() / m as f64;
++    // The division may land just below the boundary.
++    while code.theta() > m {
++        code.eta = f64::from_bits(code.eta.to_bits() + 1);
++    }
++    code
++}
++
++/// The slack with the fewest queries before the next level's batching joins the query message, ties to the smallest
++/// `theta`, among those whose level-local entries (the fold rounds, the OOD point and the batching `epsilon`) clear the
++/// target.
++fn search_level(level: &Level, mu: usize, level0: bool) -> Option<(Code, usize)> {
++    let mut best: Option<(Code, usize)> = None;
++    let batch_numerator = if level0 { LEVEL0_BATCH_NUMERATOR } else { 1.0 };
++    for m in 3..=MAX_THETA {
++        let code = eta_for_theta(level, m);
++        if code.gamma() <= 0.0 {
++            continue;
++        }
++        // `a` and `L` grow with `theta`: once the fold rounds fail, every larger parameter does.
++        if !clears(code.fold_bits(), SECURITY_BITS) {
++            break;
++        }
++        let queries = (QUERY_BITS / -(1.0 - code.gamma()).log2()).ceil() as usize;
++        let local = clears(code.ood_bits(mu), SECURITY_BITS) && clears(code.list_bits(batch_numerator), SECURITY_BITS);
++        if local && queries as f64 <= code.block_len() && best.is_none_or(|(_, q)| queries < q) {
++            best = Some((code, queries));
++        }
++    }
++    best
++}
++
++/// The configurations of the levels of `ladder` over `2^log_n` words, the counts raised for the next level's batching.
++/// `None` when the search of a level fails or a count passes its block length.
++fn derive(log_n: usize, ladder: &[Level]) -> Option<Vec<WhirLevelConfig>> {
++    let mut levels = ladder
++        .iter()
++        .enumerate()
++        .map(|(i, &level)| {
++            // The OOD point covers the words at level 0, and the folded lane of the level before, without the pad,
++            // after.
++            let mu = if i == 0 { log_n } else { ladder[i - 1].log_lane_len() };
++            let (code, queries) = search_level(&level, mu, i == 0)?;
++            Some(WhirLevelConfig {
++                level,
++                code,
++                mu,
++                queries,
++            })
++        })
++        .collect::<Option<Vec<_>>>()?;
++    // A level's queries share their message with the next level's batching, over the next level's list.
++    for i in 0..levels.len() {
++        let next_list = levels.get(i + 1).map_or(0.0, |next| next.code.list());
++        let lv = &mut levels[i];
++        while !clears(lv.code.query_bits(lv.queries, next_list), QUERY_BITS) {
++            lv.queries += 1;
++            if lv.queries as f64 > lv.code.block_len() {
++                return None;
++            }
++        }
++    }
++    Some(levels)
++}
++
++/// The production levels of a shape in the window: iterates from one query per level until the counts reproduce
++/// themselves.
++pub(crate) fn levels(log_n: usize, log_inv_rate: usize) -> Vec<WhirLevelConfig> {
++    let mut queries = vec![1; MAX_VARIABLES];
++    loop {
++        let ladder = ladder_with_queries(log_n, log_inv_rate, &queries);
++        let levels = derive(log_n, &ladder)
++            .unwrap_or_else(|| panic!("rate {log_inv_rate}, log_n {log_n}: no config clears {SECURITY_BITS} bits"));
++        if levels.iter().all(|lv| lv.queries == lv.level.queries) {
++            return levels;
++        }
++        assert!(levels.iter().all(|lv| lv.queries >= lv.level.queries));
++        queries = levels.iter().map(|lv| lv.queries).collect();
++    }
++}
++
++/// Prints each level's query count and its fold, OOD, batching and query bounds in bits, from `WHIR_NUM_VARS` (default
++/// 22) and `WHIR_LOG_INV_RATE` (default 2):
++/// `cargo test --release -p lean_pcs_verifier --test whir_table print_whir_query_counts -- --ignored --nocapture`
++#[test]
++#[ignore = "manual parameter report; configure it through environment variables"]
++fn print_whir_query_counts() {
++    let env_usize = |name: &str, default: usize| {
++        std::env::var(name).map_or(default, |v| {
++            v.parse::<usize>()
++                .unwrap_or_else(|_| panic!("{name} must be a non-negative integer"))
++        })
++    };
++    let (log_inv_rate, num_vars) = (env_usize("WHIR_LOG_INV_RATE", 2), env_usize("WHIR_NUM_VARS", 22));
++    println!("num_vars={num_vars}, rate=1/{}", 1usize << log_inv_rate);
++    let levels = levels(num_vars, log_inv_rate);
++    for (i, lv) in levels.iter().enumerate() {
++        let next_list = levels.get(i + 1).map_or(0.0, |next| next.code.list());
++        let batching = lv.code.list_bits(if i == 0 { LEVEL0_BATCH_NUMERATOR } else { 1.0 });
++        let entry = format!("ood {:.2}, batching {batching:.2}", lv.code.ood_bits(lv.mu));
++        println!(
++            "L{i}: rate=1/{}, queries={}, theta={}, eta={:.6e}, list={:.1}, fold {:.4}, {entry}, query_bits {:.4} + {}",
++            1usize << lv.level.log_inv_rate,
++            lv.queries,
++            lv.code.theta(),
++            lv.code.eta,
++            lv.code.list(),
++            lv.code.fold_bits(),
++            lv.code.query_bits(lv.queries, next_list),
++            QUERY_GRINDING_BITS,
++        );
++    }
++}
+diff --git a/crates/stable_prover/pcs/src/lib.rs b/crates/stable_prover/pcs/src/lib.rs
+index e2c2abb06..c39e08b28 100644
+--- a/crates/stable_prover/pcs/src/lib.rs
++++ b/crates/stable_prover/pcs/src/lib.rs
+@@ -14,10 +14,13 @@ mod whir_lanes;
+ // Merkle leaves and the ring switch read words as their bytes, which are the little-endian ones the verifier hashes.
+ const _: () = assert!(cfg!(target_endian = "little"));
+ 
++pub use merkle::MerkleTree;
+ pub use stack_open::{Committed, RingSwitchOpen, StackClaim, commit, open};
++pub use whir::{Dense, dot_par, fold_rounds, sample_queries};
++pub use whir_induce::induce_prefix;
+ 
+ /// `len` values written by the pool `N` at a time, `chunk(k)` giving values `N k..N k + N`, those past `len` dropped.
+-fn collect_chunks<T: Send, const N: usize>(len: usize, chunk: impl Fn(usize) -> [T; N] + Sync) -> Vec<T> {
++pub fn collect_chunks<T: Send, const N: usize>(len: usize, chunk: impl Fn(usize) -> [T; N] + Sync) -> Vec<T> {
+     let mut v = parallel::map_collect(len.div_ceil(N), chunk).into_flattened();
+     v.truncate(len);
+     v
+diff --git a/crates/stable_prover/pcs/src/merkle.rs b/crates/stable_prover/pcs/src/merkle.rs
+index 45d67c7b9..1863b0360 100644
+--- a/crates/stable_prover/pcs/src/merkle.rs
++++ b/crates/stable_prover/pcs/src/merkle.rs
+@@ -44,13 +44,13 @@ impl LeafHasher {
+ }
+ 
+ /// A Merkle tree with every level kept, the leaf digests first and the root last.
+-pub(crate) struct MerkleTree {
++pub struct MerkleTree {
+     levels: Vec<Vec<Hash>>,
+ }
+ 
+ impl MerkleTree {
+     /// The tree over its leaf digests.
+-    pub(crate) fn from_leaves(leaves: Vec<Hash>) -> Self {
++    pub fn from_leaves(leaves: Vec<Hash>) -> Self {
+         assert!(leaves.len().is_power_of_two());
+         let mut levels = vec![leaves];
+         while let Some(children) = levels.last().filter(|level| level.len() > 1) {
+@@ -64,12 +64,12 @@ impl MerkleTree {
+         Self { levels }
+     }
+ 
+-    pub(crate) fn root(&self) -> Hash {
++    pub fn root(&self) -> Hash {
+         self.levels[self.levels.len() - 1][0]
+     }
+ 
+     /// The opening of `positions`, with `row(q)` the row at `q`.
+-    pub(crate) fn open<'a>(&self, positions: &[usize], row: impl Fn(usize) -> &'a [F64]) -> Vec<u8> {
++    pub fn open<'a>(&self, positions: &[usize], row: impl Fn(usize) -> &'a [F64]) -> Vec<u8> {
+         let node = |level: usize, i: usize| self.levels[level][i];
+         let row = |q| row(q).iter().map(|word| word.0);
+         fiat_shamir::merkle::open(self.levels[0].len(), positions, node, row)
+diff --git a/crates/stable_prover/pcs/src/ntt.rs b/crates/stable_prover/pcs/src/ntt.rs
+index b71dd0b92..f92de0b59 100644
+--- a/crates/stable_prover/pcs/src/ntt.rs
++++ b/crates/stable_prover/pcs/src/ntt.rs
+@@ -81,7 +81,8 @@ fn copy_cyclic(msg: &[F64], at: usize, mut out: &mut [F64]) {
+ 
+ /// A buffer of `len` words written once, by the pool, [`ITEM`] words at a time: `fill(w, out)` writes the words from
+ /// `w`, and may run past `len`. It saves the zero fill of a buffer then overwritten.
+-fn written(len: usize, fill: impl Fn(usize, &mut [F64]) + Sync) -> Vec<F64> {
++#[doc(hidden)]
++pub fn written(len: usize, fill: impl Fn(usize, &mut [F64]) + Sync) -> Vec<F64> {
+     crate::collect_chunks(len, |i| {
+         let mut out = [F64::ZERO; ITEM];
+         fill(i * ITEM, &mut out);
+@@ -130,7 +131,7 @@ impl AdditiveNttF64 {
+ 
+     /// Layers `start..log_d` over `data`, `2^log_d` rows of `num_ntts` words, handing `done` each block of finished
+     /// rows while it is still in cache, with the run of `out`, one element per row, at the same place.
+-    fn transform<O: Send>(
++    pub fn transform<O: Send>(
+         &self,
+         data: &mut [F64],
+         num_ntts: usize,
+diff --git a/crates/stable_prover/pcs/src/whir.rs b/crates/stable_prover/pcs/src/whir.rs
+index 631340ce4..48b237af3 100644
+--- a/crates/stable_prover/pcs/src/whir.rs
++++ b/crates/stable_prover/pcs/src/whir.rs
+@@ -53,7 +53,7 @@ fn fold_pairs(x: &[F192], r: F192) -> Vec<F192> {
+ }
+ 
+ /// [`dot`] with the pool.
+-fn dot_par(a: &[F192], b: &[F192]) -> F192 {
++pub fn dot_par(a: &[F192], b: &[F192]) -> F192 {
+     assert_eq!(a.len(), b.len());
+     let chunk = |t: usize| t * CHUNK..((t + 1) * CHUNK).min(a.len());
+     parallel::map_reduce(
+@@ -154,7 +154,7 @@ fn commit_ext(message: &[F192], log_msg_cols: usize, log_lanes: usize, log_inv_r
+ 
+ /// A level's fold rounds: round `j` binds lane variable `j`, pairing the lanes `2m` and `2m + 1`, which become
+ /// `(1 + alpha) v_2m + alpha v_(2m+1)`, and so does the weight.
+-pub(crate) trait FoldRounds {
++pub trait FoldRounds {
+     /// The round polynomial of the weight times the lanes, summed over the pairs: its value at zero and its coefficient
+     /// of `X^2`.
+     fn message(&mut self) -> [F192; 2];
+@@ -162,7 +162,7 @@ pub(crate) trait FoldRounds {
+ }
+ 
+ /// Level `level`'s `k` fold rounds: each round's polynomial, then its challenge.
+-fn fold_rounds(ps: &mut ProverState, lanes: &mut impl FoldRounds, level: usize, k: usize) {
++pub fn fold_rounds(ps: &mut ProverState, lanes: &mut impl FoldRounds, level: usize, k: usize) {
+     for round in 0..k {
+         let _span = tracing::info_span!("Fold round", level, round).entered();
+         let [zero, infinity] = lanes.message();
+@@ -173,9 +173,9 @@ fn fold_rounds(ps: &mut ProverState, lanes: &mut impl FoldRounds, level: usize,
+ 
+ /// A deeper level's polynomial and weight in the clear, a round's lanes their low index bits: a round's pair `q` is
+ /// `(f[2q], f[2q + 1])` under the weights `(w[2q], w[2q + 1])`.
+-pub(crate) struct Dense {
+-    pub(crate) f: Vec<F192>,
+-    pub(crate) w: Vec<F192>,
++pub struct Dense {
++    pub f: Vec<F192>,
++    pub w: Vec<F192>,
+ }
+ 
+ impl FoldRounds for Dense {
+@@ -205,7 +205,7 @@ impl FoldRounds for Dense {
+ /// `count` query positions in `0..block_len` in transcript order, duplicates kept: each challenge `c_0 + c_1 y +
+ /// c_2 y^2`, as the integer `c_0 + 2^64 c_1 + 2^128 c_2`, gives `floor(192 / log_2(block_len))` of them, its runs of
+ /// `log_2(block_len)` bits from the low end, as `verifier`'s `whir.rs` reads them.
+-fn sample_queries(ps: &mut ProverState, block_len: usize, count: usize) -> Vec<usize> {
++pub fn sample_queries(ps: &mut ProverState, block_len: usize, count: usize) -> Vec<usize> {
+     let d = block_len.trailing_zeros() as usize;
+     let mut out = Vec::with_capacity(count);
+     while out.len() < count {
+diff --git a/crates/stable_prover/pcs/src/whir_induce.rs b/crates/stable_prover/pcs/src/whir_induce.rs
+index 080fabc5b..8dc63f94b 100644
+--- a/crates/stable_prover/pcs/src/whir_induce.rs
++++ b/crates/stable_prover/pcs/src/whir_induce.rs
+@@ -15,6 +15,11 @@ use verifier::Subspace;
+ /// `X_j` is the product of `What_k` over the bits `k` of `j`, so it splits into a factor `L(j_lo)` on the low bits
+ /// and `H(j_hi)` on the high ones, and a run of coefficients that share `j_hi` is `sum_i (w_i H_i(j_hi)) L_i(j_lo)`.
+ pub(crate) fn induce_basis(log_msg_cols: usize, queries: &[usize], weights: &[F192]) -> Vec<F192> {
++    induce_prefix(log_msg_cols, 1 << log_msg_cols, queries, weights)
++}
++
++/// `induce_basis` over the first `len <= 2^log_msg_cols` coefficients.
++pub fn induce_prefix(log_msg_cols: usize, len: usize, queries: &[usize], weights: &[F192]) -> Vec<F192> {
+     assert_eq!(queries.len(), weights.len());
+     let lo = log_msg_cols / 2;
+     let subspace = Subspace::new(log_msg_cols);
+@@ -25,7 +30,7 @@ pub(crate) fn induce_basis(log_msg_cols: usize, queries: &[usize], weights: &[F1
+         low.resize(low.len().next_multiple_of(8), F64::ZERO);
+         (low, tensor(&what[lo..log_msg_cols]))
+     });
+-    let mut basis = parallel::filled(1 << log_msg_cols, F192::ZERO);
++    let mut basis = parallel::filled(len, F192::ZERO);
+     parallel::chunks_mut(&mut basis, 1 << lo, |j_hi, out| {
+         let mut acc = vec![Acc8::ZERO; out.len().div_ceil(8)];
+         for ((low, high), &w) in tables.iter().zip(weights) {
+diff --git a/crates/verifier/src/lib.rs b/crates/verifier/src/lib.rs
+index 2dcb4c9cd..5e245a16c 100644
+--- a/crates/verifier/src/lib.rs
++++ b/crates/verifier/src/lib.rs
+@@ -1,6 +1,6 @@
+ //! A self-contained verifier for leanVM execution proofs: single threaded, std only, plain integer arithmetic.
+ //!
+-//! Kept close enough to the Lean transcription (`formal/Statement/Verifier/`, a file per file of this crate, its constants in `formal/Statement/LeanVmVerifier.lean`) to read side by side: the same functions, in the same order, with the same constants.
++//! Kept close enough to the Lean transcription (`formal/Spec/Verifier/`, a file per file of this crate, its constants in `formal/Spec/Verifier/Parameters.lean`) to read side by side: the same functions, in the same order, with the same constants.
+ //!
+ //! What the transcription has no counterpart for sits in modules of its own: the prepared [`Bytecode`] and what the statement of an aggregate adds, [`da`].
+ //!
+@@ -66,18 +66,22 @@ pub use hash::Digest;
+ pub use multilinear::{Placement, stack_offsets};
+ pub use whir::{Subspace, WhirConfig, derive_config, subspace_roots};
+ 
++// What leanPCS reads of the protocol.
++pub use field::powers;
++pub use hash::keccak_hash;
++pub use multilinear::{dot, eq_eval, eq_kernel, multilinear_eval};
++pub use transcript::{Transcript, sumcheck};
++pub use whir::{ext_row, novel_eval, sample_queries};
++
+ use bus::{ColumnClaim, table_sumcheck, verify_bus_balance};
+-use field::powers;
+ use hash::{ROUNDS, STATE_LANES};
+ use keccak::{INPUT_WORDS, KeccakShape, LANE_BITS, OUTPUT_WORDS, verify_keccak};
+ use layout::{
+     GLOBAL_COLUMN_BASES, KECCAK_INW, KECCAK_OUT, MEMORY_0, MEMORY_1, MEMORY_2, N_TABLES, OP_KECCAK, QKECCAK,
+     build_layout,
+ };
+-use multilinear::{dot, eq_eval, eq_kernel, multilinear_eval};
+ use ring_switch::ring_switch;
+ use std::ops::Range;
+-use transcript::Transcript;
+ use whir::verify_whir;
+ 
+ /// Why a proof was rejected.
+@@ -152,7 +156,8 @@ impl std::fmt::Display for VerifierError {
+ 
+ impl std::error::Error for VerifierError {}
+ 
+-fn require(condition: bool, error: VerifierError) -> Result<(), VerifierError> {
++/// `Ok` if `condition` holds, or else `error`.
++pub fn require(condition: bool, error: VerifierError) -> Result<(), VerifierError> {
+     if condition { Ok(()) } else { Err(error) }
+ }
+ 
+diff --git a/crates/verifier/src/transcript.rs b/crates/verifier/src/transcript.rs
+index e15decba7..5b301ead3 100644
+--- a/crates/verifier/src/transcript.rs
++++ b/crates/verifier/src/transcript.rs
+@@ -262,6 +262,20 @@ impl<'a> Transcript<'a> {
+         queries: &[u64],
+         row_words: usize,
+         leaf_words: usize,
++    ) -> Result<Vec<Vec<K>>, VerifierError> {
++        self.merkle_with(root, height, queries, row_words, leaf_words, |_, _| ())
++    }
++
++    /// [`Self::merkle`], with `complete(q, leaf)` then appending to the leaf at `q` the words that the proof does not
++    /// carry.
++    pub fn merkle_with(
++        &mut self,
++        root: Digest,
++        height: usize,
++        queries: &[u64],
++        row_words: usize,
++        leaf_words: usize,
++        complete: impl Fn(u64, &mut Vec<K>),
+     ) -> Result<Vec<Vec<K>>, VerifierError> {
+         let mut positions = queries.to_vec();
+         positions.sort_unstable();
+@@ -271,6 +285,7 @@ impl<'a> Transcript<'a> {
+             let mut leaf = vec![K::ZERO; leaf_words - row_words];
+             let (row, _) = self.back(8 * row_words)?.as_chunks();
+             leaf.extend(row.iter().map(|&word| K(u64::from_le_bytes(word))));
++            complete(position, &mut leaf);
+             leaves.push((position, leaf));
+         }
+         // Level by level, ascending, every node the paths climb through beside its sibling, read where no path gives it.
+diff --git a/crates/verifier/src/whir.rs b/crates/verifier/src/whir.rs
+index 693a1d7f7..3644782c2 100644
+--- a/crates/verifier/src/whir.rs
++++ b/crates/verifier/src/whir.rs
+@@ -81,7 +81,7 @@ pub fn derive_config(log_n: usize, log_inv_rate: usize) -> Result<WhirConfig, Ve
+ }
+ 
+ /// Regroup a level's leaf words into the E values they encode, three per lane.
+-fn ext_row(words: &[K]) -> Vec<E> {
++pub fn ext_row(words: &[K]) -> Vec<E> {
+     words
+         .as_chunks()
+         .0
+@@ -91,7 +91,7 @@ fn ext_row(words: &[K]) -> Vec<E> {
+ }
+ 
+ /// `count` positions in a block of `2^depth` rows, `192 / depth` from each challenge.
+-fn sample_queries(transcript: &mut Transcript, depth: usize, count: usize) -> Vec<u64> {
++pub fn sample_queries(transcript: &mut Transcript, depth: usize, count: usize) -> Vec<u64> {
+     let per_word = 192 / depth;
+     let mut result = Vec::with_capacity(count);
+     while result.len() < count {
+@@ -165,7 +165,7 @@ fn novel_basis(what: &[K], count: usize) -> Vec<K> {
+ }
+ 
+ /// `P(x) = sum_c p_c X_c(x)`, `p` the coefficients in the novel basis.
+-fn novel_eval(coefficients: &[E], what: &[K]) -> E {
++pub fn novel_eval(coefficients: &[E], what: &[K]) -> E {
+     let basis = novel_basis(what, coefficients.len());
+     coefficients.iter().zip(basis).map(|(&p, b)| p * b).sum()
+ }
+-- 
+2.54.0
+

@@ -26,10 +26,10 @@
 use primitives::field::{F64, F192};
 
 /// The degree of `E` over F_2.
-pub(crate) const DEGREE_E: usize = 192;
+pub const DEGREE_E: usize = 192;
 
 /// The challenges of the batching map: `f_0..f_7`, then `g_0..g_7`.
-pub(crate) const MAP_CHALLENGES: usize = 16;
+pub const MAP_CHALLENGES: usize = 16;
 
 /// `Phi(b_w)` for every coordinate basis element `b_w = x^i y^j` of `E`, `w = 64 j + i` (the order of
 /// [`transpose_s_hat`]), where
@@ -45,7 +45,7 @@ pub(crate) const MAP_CHALLENGES: usize = 16;
 ///
 /// A nonzero error on the transposed slices survives the batched check with probability at most `2 / |E|` (Annex A,
 /// `rs:map`).
-pub(crate) fn coordinate_weights(challenges: &[F192; MAP_CHALLENGES]) -> [F192; DEGREE_E] {
+pub fn coordinate_weights(challenges: &[F192; MAP_CHALLENGES]) -> [F192; DEGREE_E] {
     std::array::from_fn(|w| apply_map(F192::unit(w), challenges))
 }
 
@@ -95,14 +95,14 @@ fn set_bits(value: F192) -> impl Iterator<Item = usize> {
 
 /// A ring claim's weight `Phi(eq(point, y))` over its suffix domain, `Phi` an F_2-linear map given by its images of
 /// the coordinate basis, the claim's batching scalar included.
-pub(crate) struct RingWeight {
-    pub(crate) phi: [F192; DEGREE_E],
-    pub(crate) point: Vec<F192>,
+pub struct RingWeight {
+    pub phi: [F192; DEGREE_E],
+    pub point: Vec<F192>,
 }
 
 impl RingWeight {
     /// `Phi(value)`.
-    pub(crate) fn apply(&self, value: F192) -> F192 {
+    pub fn apply(&self, value: F192) -> F192 {
         set_bits(value).map(|w| self.phi[w]).sum()
     }
 }

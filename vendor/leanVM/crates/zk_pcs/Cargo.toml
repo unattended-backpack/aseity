@@ -1,0 +1,21 @@
+[package]
+name = "zk_pcs"
+version = "0.1.0"
+edition.workspace = true
+publish = false
+
+[dependencies]
+lean_pcs_prover = { path = "../lean_pcs/prover" }
+lean_pcs_verifier = { path = "../lean_pcs/verifier" }
+primitives = { package = "stable_primitives", path = "../stable_prover/primitives" }
+rand.workspace = true
+verifier.workspace = true
+
+[dev-dependencies]
+aggregation.workspace = true
+isa.workspace = true
+lean_vm_core = { package = "stable_lean_vm_core", path = "../stable_prover/lean_vm_core" }
+zkdsl_compiler.workspace = true
+
+[lints]
+workspace = true

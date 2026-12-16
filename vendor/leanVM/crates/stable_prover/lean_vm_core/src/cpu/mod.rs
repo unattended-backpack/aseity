@@ -214,6 +214,116 @@ fn prove_execution(
     Ok((ps.into_proof(), stats))
 }
 
+/// A zero-knowledge proof's parts: the transcript, then leanPCS's opening of its one commitment, which travels apart
+/// from it (`zk::execution`).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ZkProof {
+    pub transcript: Vec<u8>,
+    pub opening: Vec<u8>,
+}
+
+/// [`prove`], zero knowledge (`zk::execution`, `docs/zk-deviations.md` "Zero knowledge on leanPCS"): the stack and
+/// the key slots committed in one leanPCS commitment with masks drawn from `rng`, the section from the bus through
+/// the ring switch's map sent under the keys, then the outer proof and the one opening (`zk::opening`).
+pub fn prove_zk(
+    program: &Program,
+    witness: &[(String, Vec<Vec<F192>>)],
+    public_input: [F192; 2],
+    log_inv_rate: usize,
+    rng: &mut impl rand::CryptoRng,
+) -> Result<(ZkProof, Stats), ProveError> {
+    if !(pcs::MIN_LOG_INV_RATE..=pcs::MAX_LOG_INV_RATE).contains(&log_inv_rate) {
+        return Err(ProveError::InvalidRate { log_inv_rate });
+    }
+    let exec =
+        crate::stage!("Execute program", || execute(program, witness, public_input)).map_err(ProveError::Execution)?;
+    if !exec.unconstrained_reads.is_empty() {
+        return Err(ProveError::UnconstrainedReads(exec.unconstrained_reads));
+    }
+    let log_mem = crate::log2_strict_usize(exec.mem.len());
+    let layout = layout_of(
+        crate::log2_strict_usize(program.prog.len()),
+        log_mem,
+        exec.trace.row_counts(),
+    );
+    if zk::opening::committed_log(layout.shape.mu) > zk::opening::MAX_COMMITTED_LOG {
+        return Err(ProveError::WitnessOutOfRange {
+            log_committed: zk::opening::committed_log(layout.shape.mu),
+        });
+    }
+    let stats = Stats {
+        cycles: exec.cycles,
+        table_heights: layout.rows,
+        total_committed: layout.committed_size(),
+        memory_used: exec.mem_used,
+    };
+    let mut w = crate::stage!("Build witness", || build(program, &exec, layout));
+    drop(exec);
+
+    let iv = zk::execution::transcript_iv(program.bytecode().fiat_shamir_iv());
+    let mut ps = ProverState::new(iv.words(), verifier::Digest(public_input_bytes(&public_input)).words());
+    announce_public(&mut ps, log_mem, w.layout.rows, log_inv_rate);
+    let opener = crate::stage!("Commit", || zk::opening::Opener::commit(
+        &mut ps,
+        &w.q,
+        w.layout.shape.mu,
+        zk::outer::draw_slots(zk::execution::N_KEY_SLOTS, rng),
+        log_inv_rate,
+        rng,
+    ));
+    ps.set_keys(zk::outer::pad(opener.slots()));
+    ps.set_hidden(true);
+
+    let (bus, table_claims) = {
+        let l = &w.layout;
+        let cols = w.columns();
+        let bus = crate::stage!("Prove bus", || {
+            leaf::prove_balance([&l.push, &l.pull, &l.count], &cols, program.stacked_bytecode(), &mut ps)
+        });
+        let table_claims = crate::stage!("Prove constraints", || {
+            let verifier_tables = verifier::layout::tables();
+            let xi = ps.sample();
+            constraints::prove(&airs(&l.taus, &bus, &cols, &verifier_tables, xi), &bus.point, &mut ps)
+        });
+        (bus, table_claims)
+    };
+    drop(std::mem::take(&mut w.virt));
+    let r_pi = ps.sample();
+    let output = crate::keccak::claims(&mut ps, &table_claims[verifier::layout::OP_KECCAK].chi);
+    drop(bus);
+    let (offset, n_vars) = w.layout.window(QKECCAK);
+    let opening = crate::stage!("Keccak reduction", || {
+        w.keccak_reduction
+            .prove(&mut ps, &w.q[offset..][..1 << n_vars], &output)
+    });
+    drop(w.q);
+    let _ = r_pi;
+    // The ring switch's map closes the hidden section; its weight joins the one opening.
+    let phi = ::pcs::ring_switch::coordinate_weights(&std::array::from_fn(|_| ps.sample()));
+    let ring_weight = ::pcs::ring_switch::RingWeight {
+        phi,
+        point: opening.point,
+    };
+    ps.set_hidden(false);
+
+    let snapshot = ps.proof_so_far();
+    let pi = public_input_bytes(&public_input);
+    let closed = zk::execution::record_closed(program.bytecode(), &pi, &snapshot, false)
+        .expect("the prover's own transcript records");
+    let opening = crate::stage!("Outer proof and opening", || opener.prove(
+        &mut ps,
+        &closed.record,
+        Some((closed.data_claims(), &ring_weight))
+    ));
+    Ok((
+        ZkProof {
+            transcript: ps.into_proof(),
+            opening,
+        },
+        stats,
+    ))
+}
+
 /// Everything the PCS has to open, in the order that feeds the batch's weights:
 /// the bus's framework claims, then the table sumcheck's per-table column claims (less the
 /// virtual `KECCAK` columns', which go to the Keccak reduction), then the three public-input limb

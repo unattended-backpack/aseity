@@ -60,6 +60,15 @@ pub use guest::unified_guest;
 pub use node::aggregate;
 pub use proof::AggregateProof;
 
+/// The guest's source and its placeholders, for programs built from its helpers (the zero-knowledge layer's guest
+/// pieces, `guests/zk.py`, and their tests).
+#[doc(hidden)]
+pub use child::execution_placement_hints;
+#[doc(hidden)]
+pub use guest::GUEST_SOURCE;
+#[doc(hidden)]
+pub use placeholders::{placeholder_map, placeholder_map_above_floor};
+
 /// The maximum number of child proofs one [`aggregate`] call can take.
 pub const MAX_RECURSIONS: usize = 16;
 
@@ -67,3 +76,13 @@ pub const MAX_RECURSIONS: usize = 16;
 pub const PROTOCOL_VERSION: u32 = 9;
 
 pub use verifier::{MAX_LOG_INV_RATE, MIN_LOG_INV_RATE};
+
+/// The guest's source, for a program of another crate that splices the guest's helpers before its own.
+#[doc(hidden)]
+pub const __GUEST_SOURCE: &str = guest::GUEST_SOURCE;
+
+/// The values of the guest's placeholders at the bytecode size `2^kbc`, for such a program.
+#[doc(hidden)]
+pub fn __placeholder_map(kbc: usize) -> std::collections::BTreeMap<String, String> {
+    placeholders::placeholder_map(kbc)
+}

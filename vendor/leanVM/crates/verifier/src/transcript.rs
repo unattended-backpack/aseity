@@ -159,6 +159,8 @@ pub struct Transcript<'a> {
     sponge: Sponge,
     read: Read,
     checked: bool, // false for a replay, which walks the proof and checks none of it
+    /// Whether the scalars read next were sent under one-time-pad keys.
+    hidden: bool,
 }
 
 impl<'a> Transcript<'a> {
@@ -168,7 +170,22 @@ impl<'a> Transcript<'a> {
             sponge: Sponge::new(fiat_shamir_iv, public_input),
             read: Read::default(),
             checked,
+            hidden: false,
         }
+    }
+
+    /// Mark the scalars read next as sent under one-time-pad keys, or not. A verifier of values reads a padded scalar
+    /// as it is: this only tracks the transcript's section, for a verifier that records a zero-knowledge proof's
+    /// checks (`crates/zk`, upstream's #620).
+    #[doc(hidden)]
+    pub fn set_hidden(&mut self, hidden: bool) {
+        self.hidden = hidden;
+    }
+
+    /// Whether the scalars read next were sent under one-time-pad keys.
+    #[doc(hidden)]
+    pub fn is_hidden(&self) -> bool {
+        self.hidden
     }
 
     /// Whether the proof's checks run. Every one a replay skips is behind this, and nothing else is but
@@ -263,6 +280,20 @@ impl<'a> Transcript<'a> {
         row_words: usize,
         leaf_words: usize,
     ) -> Result<Vec<Vec<K>>, VerifierError> {
+        self.merkle_with(root, height, queries, row_words, leaf_words, |_, _| ())
+    }
+
+    /// [`Self::merkle`], with `complete(q, leaf)` then appending to the leaf at `q` the words that the proof does not
+    /// carry.
+    pub fn merkle_with(
+        &mut self,
+        root: Digest,
+        height: usize,
+        queries: &[u64],
+        row_words: usize,
+        leaf_words: usize,
+        complete: impl Fn(u64, &mut Vec<K>),
+    ) -> Result<Vec<Vec<K>>, VerifierError> {
         let mut positions = queries.to_vec();
         positions.sort_unstable();
         positions.dedup();
@@ -271,6 +302,7 @@ impl<'a> Transcript<'a> {
             let mut leaf = vec![K::ZERO; leaf_words - row_words];
             let (row, _) = self.back(8 * row_words)?.as_chunks();
             leaf.extend(row.iter().map(|&word| K(u64::from_le_bytes(word))));
+            complete(position, &mut leaf);
             leaves.push((position, leaf));
         }
         // Level by level, ascending, every node the paths climb through beside its sibling, read where no path gives it.

@@ -1,6 +1,6 @@
 //! A self-contained verifier for leanVM execution proofs: single threaded, std only, plain integer arithmetic.
 //!
-//! Kept close enough to the Lean transcription (`formal/Statement/Verifier/`, a file per file of this crate, its constants in `formal/Statement/LeanVmVerifier.lean`) to read side by side: the same functions, in the same order, with the same constants.
+//! Kept close enough to the Lean transcription (`formal/Spec/Verifier/`, a file per file of this crate, its constants in `formal/Spec/Verifier/Parameters.lean`) to read side by side: the same functions, in the same order, with the same constants.
 //!
 //! What the transcription has no counterpart for sits in modules of its own: the prepared [`Bytecode`] and what the statement of an aggregate adds, [`da`].
 //!
@@ -30,7 +30,8 @@ macro_rules! stage {
     ($($arg:tt)*) => {};
 }
 
-mod bus;
+#[doc(hidden)]
+pub mod bus;
 mod bytecode;
 #[cfg(feature = "factored")]
 mod factored;
@@ -38,12 +39,15 @@ mod factored;
 pub mod count;
 pub mod da;
 mod field;
-mod hash;
+#[doc(hidden)]
+pub mod hash;
 pub mod keccak;
 pub mod layout;
 mod merkle;
-mod multilinear;
-mod ring_switch;
+#[doc(hidden)]
+pub mod multilinear;
+#[doc(hidden)]
+pub mod ring_switch;
 mod transcript;
 mod whir;
 
@@ -65,19 +69,26 @@ pub use bus::{N_TREES as N_BUS_TREES, n_xi_powers, xi_form_base, xi_offsets};
 pub use hash::Digest;
 pub use multilinear::{Placement, stack_offsets};
 pub use whir::{Subspace, WhirConfig, derive_config, subspace_roots};
+// What the zero-knowledge layer's second walk of the verifier reads (`crates/zk`).
+#[doc(hidden)]
+pub use transcript::Transcript;
+
+// What leanPCS reads of the protocol.
+pub use field::powers;
+pub use hash::keccak_hash;
+pub use multilinear::{dot, eq_eval, eq_kernel, multilinear_eval};
+pub use transcript::sumcheck;
+pub use whir::{ext_row, novel_eval, sample_queries};
 
 use bus::{ColumnClaim, table_sumcheck, verify_bus_balance};
-use field::powers;
 use hash::{ROUNDS, STATE_LANES};
 use keccak::{INPUT_WORDS, KeccakShape, LANE_BITS, OUTPUT_WORDS, verify_keccak};
 use layout::{
     GLOBAL_COLUMN_BASES, KECCAK_INW, KECCAK_OUT, MEMORY_0, MEMORY_1, MEMORY_2, N_TABLES, OP_KECCAK, QKECCAK,
     build_layout,
 };
-use multilinear::{dot, eq_eval, eq_kernel, multilinear_eval};
 use ring_switch::ring_switch;
 use std::ops::Range;
-use transcript::Transcript;
 use whir::verify_whir;
 
 /// Why a proof was rejected.
@@ -152,7 +163,8 @@ impl std::fmt::Display for VerifierError {
 
 impl std::error::Error for VerifierError {}
 
-fn require(condition: bool, error: VerifierError) -> Result<(), VerifierError> {
+/// `Ok` if `condition` holds, or else `error`.
+pub fn require(condition: bool, error: VerifierError) -> Result<(), VerifierError> {
     if condition { Ok(()) } else { Err(error) }
 }
 
@@ -161,11 +173,13 @@ fn require(condition: bool, error: VerifierError) -> Result<(), VerifierError> {
 pub const MAX_STACKED_CLAIMS: usize = 512;
 
 /// The weight a claim puts on the stack, and the value it claims for it.
-type StackClaim<'a> = (Box<dyn Fn(&[E]) -> E + 'a>, E);
+#[doc(hidden)]
+pub type StackClaim<'a> = (Box<dyn Fn(&[E]) -> E + 'a>, E);
 
 /// Discharge every claim on the committed stack in one opening: the same powers of one challenge
 /// batch the values into the target, and the weights into the basis WHIR evaluates at its terminal point.
-fn verify_stacked_opening(
+#[doc(hidden)]
+pub fn verify_stacked_opening(
     transcript: &mut Transcript,
     root: Digest,
     stack_log: usize,

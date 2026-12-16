@@ -21,7 +21,7 @@ use crate::multilinear::{dot, eq_eval, eq_kernel, log2_ceil, multilinear_eval, p
 use crate::transcript::{Transcript, sumcheck};
 use crate::{VerifierError, require};
 
-const PACK_BITS: usize = 4;
+pub const PACK_BITS: usize = 4;
 pub const PACK: usize = 1 << PACK_BITS;
 pub const EMBED_BITS: usize = 24;
 pub const PRODUCT_BITS: usize = 2 * EMBED_BITS - 1;
@@ -284,7 +284,7 @@ impl KeccakShape {
         ROUNDS / self.depth
     }
 
-    fn pack_bits(&self) -> usize {
+    pub fn pack_bits(&self) -> usize {
         self.log_steps - PACK_BITS
     }
 
@@ -333,7 +333,7 @@ pub fn linear_transpose<T: Copy + Default + Add<Output = T> + AddAssign>(w: &[T]
 }
 
 /// The instance weights of a claim made at the polynomial point `s`: each unit vector's embedding at `s`.
-fn instance_weights(s: E) -> Vec<E> {
+pub fn instance_weights(s: E) -> Vec<E> {
     let mut powers = [E::ONE; EMBED_BITS];
     for b in 1..EMBED_BITS {
         powers[b] = powers[b - 1] * s;

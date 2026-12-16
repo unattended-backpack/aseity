@@ -1,0 +1,23 @@
+[package]
+name = "zk"
+version.workspace = true
+edition.workspace = true
+publish = false
+description = "Zero knowledge for leanVM main: the recorder over the verifier's hidden section and the outer Spartan, its key opening a seam"
+
+[lints]
+workspace = true
+
+[dependencies]
+verifier.workspace = true
+primitives = { package = "stable_primitives", path = "../stable_prover/primitives" }
+rand.workspace = true
+zk_pcs = { path = "../zk_pcs" }
+pcs = { package = "stable_pcs", path = "../stable_prover/pcs" }
+
+[dev-dependencies]
+primitives = { package = "stable_primitives", path = "../stable_prover/primitives", features = ["test-util"] }
+lean_vm_core = { package = "stable_lean_vm_core", path = "../stable_prover/lean_vm_core" }
+isa.workspace = true
+zkdsl_compiler.workspace = true
+aggregation = { path = "../aggregation" }

@@ -79,15 +79,11 @@ pub(super) fn gen_verify(kbc: usize, summary: &verifier::Summary) -> Result<SubH
     let rows = std::array::from_fn(|t| summary.table_rows[t] as usize);
     let layout = layout_of(kbc, summary.log_memory, rows);
     let taus = layout.taus;
-    let sides = [layout.push, layout.pull, layout.count];
     // The guest's stream has a fixed capacity, so its constants do not depend on a child's shape. A child that
     // verifies fits it.
     if summary.read.scalars.len() > STREAM_CAP {
         return Err(AggregateError::InvalidChild);
     }
-    let column_offsets: Vec<usize> = (layout.placements.iter())
-        .map(|p| p.map_or(0, |p| p.index as usize))
-        .collect();
     let mu = layout.shape.mu;
     let mut stream: Vec<F192> = summary.read.scalars.iter().copied().map(from_scalar).collect();
     stream.resize(STREAM_CAP, F192::ZERO);
@@ -99,15 +95,41 @@ pub(super) fn gen_verify(kbc: usize, summary: &verifier::Summary) -> Result<SubH
         ("stream", stream),
         // The table sumcheck's round count, which the guest certifies is the largest of the taus.
         ("zc_tau_max", vec![count(rounds)]),
-        // Every table's log height, which the guest certifies against its row count.
-        ("table_logs", taus.iter().map(|&t| count(t)).collect()),
-        ("col_group_order", col_group_order(kbc, &column_offsets)),
-        ("block_group_order", block_group_order(kbc, &sides)),
     ];
+    hints.extend(placement_hints(kbc, &layout));
     let (config, _, depth) = whir_levels(mu, summary.log_inv_rate).ok_or(AggregateError::InvalidChild)?;
     let zeros = (1 << verifier::INITIAL_FOLDING_FACTOR) - layout.shape.n_lanes;
     hints.extend(merkle_hints(config.queries, &depth, zeros, &summary.read.openings));
     Ok(hints)
+}
+
+/// A layout's placement hints: every table's log height, which the guest certifies against its row count, then the
+/// committed columns' and the bus blocks' stacking orders.
+fn placement_hints(kbc: usize, layout: &lean_vm_core::cpu::Layout) -> SubHints {
+    let column_offsets: Vec<usize> = (layout.placements.iter())
+        .map(|p| p.map_or(0, |p| p.index as usize))
+        .collect();
+    let sides = [layout.push.clone(), layout.pull.clone(), layout.count.clone()];
+    vec![
+        ("table_logs", layout.taus.iter().map(|&t| count(t)).collect()),
+        ("col_group_order", col_group_order(kbc, &column_offsets)),
+        ("block_group_order", block_group_order(kbc, &sides)),
+    ]
+}
+
+/// [`placement_hints`] for an execution of a bytecode of log `kbc`, from its announced memory log and table rows, then
+/// the table sumcheck's round count: what a walk of an execution proof in the guest takes (the zero-knowledge layer's,
+/// `guests/zk.py`).
+#[doc(hidden)]
+pub fn execution_placement_hints(
+    kbc: usize,
+    log_memory: usize,
+    table_rows: [usize; lean_vm_core::tables::N_TABLES],
+) -> Vec<(&'static str, Vec<F192>)> {
+    let layout = layout_of(kbc, log_memory, table_rows);
+    let mut hints = placement_hints(kbc, &layout);
+    hints.push(("zc_tau_max", vec![count(*layout.taus.iter().max().unwrap())]));
+    hints
 }
 
 /// The committed columns in their stacking order (`column_offsets`, from `verifier::layout::stacked_placements`:

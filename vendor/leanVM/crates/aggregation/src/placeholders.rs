@@ -193,7 +193,21 @@ fn poly_factors(mut p: u64) -> Vec<u64> {
 
 /// The recursion program's placeholder map depends on table structure and bytecode
 /// size, so one compiled guest serves every proof layout.
-pub(super) fn placeholder_map(kbc: usize) -> BTreeMap<String, String> {
+pub fn placeholder_map(kbc: usize) -> BTreeMap<String, String> {
+    placeholder_map_from(kbc, verifier::min_execution_stacked_log(kbc))
+}
+
+/// [`placeholder_map`] for a program built from the guest's helpers that walks the execution proofs of a bytecode of
+/// log `kbc` too small for the guest's own (the zero-knowledge layer's hidden walk, `guests/zk.py`, on a test's
+/// program): the opening's candidate sizes start one above the PCS floor, which the guest's own executions always
+/// pass, whatever the least execution of `kbc` stacks to. Such a program never opens a stack with these tables.
+#[doc(hidden)]
+pub fn placeholder_map_above_floor(kbc: usize) -> BTreeMap<String, String> {
+    let least = verifier::min_execution_stacked_log(kbc).max(verifier::MIN_STACKED_LOG + 1);
+    placeholder_map_from(kbc, least)
+}
+
+fn placeholder_map_from(kbc: usize, least_stack_log: usize) -> BTreeMap<String, String> {
     // Only block and coordinate structure is used here; stand-in sizes let us derive it before the guest's
     // bytecode exists.
     let layout = layout_of(kbc, 20, [1 << 10; N_TABLES]);
@@ -210,7 +224,7 @@ pub(super) fn placeholder_map(kbc: usize) -> BTreeMap<String, String> {
     assert!(bus_min_mu > 2);
     ph.set("BUS_MIN_MU", bus_min_mu);
     field_placeholders(&mut ph);
-    opening_placeholders(&mut ph, kbc);
+    opening_placeholders(&mut ph, kbc, least_stack_log);
     bytecode_placeholders(&mut ph, &sides, kbc);
     da_placeholders(&mut ph);
     signature_placeholders(&mut ph);
@@ -734,9 +748,9 @@ impl OpeningShape {
 }
 
 /// The stacked opening's candidate tables, one per committed size and rate: every size the native verifier accepts of
-/// an execution of the guest's bytecode, `min_execution_stacked_log(kbc)..=MAX_STACKED_LOG`.
-fn opening_placeholders(ph: &mut Placeholders, kbc: usize) {
-    let (minm, maxm) = (verifier::min_execution_stacked_log(kbc), verifier::MAX_STACKED_LOG);
+/// an execution of the guest's bytecode, `min_execution_stacked_log(kbc)..=MAX_STACKED_LOG` (from `least_stack_log`).
+fn opening_placeholders(ph: &mut Placeholders, kbc: usize, least_stack_log: usize) {
+    let (minm, maxm) = (least_stack_log, verifier::MAX_STACKED_LOG);
     let n_log_sizes = maxm - minm + 1;
     // Every execution stacks above the PCS floor, so its placed words fill more than half the stack, and more than half
     // the level-0 lanes: the zero lanes a level-0 leaf leads with are fewer than half.
