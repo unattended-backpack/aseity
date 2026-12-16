@@ -32,7 +32,7 @@ export function readSecrets(plaintext: Uint8Array): Secrets {
   const hex32 = (s: unknown): boolean => typeof s === 'string' && /^0x[0-9a-f]{64}$/.test(s)
   // Version 1 is a keystore of the 143-bit leanSPHINCS. Its keys give other public keys under 160 bits, so other
   // vaults: it is refused, never opened as a vault it does not hold.
-  if (value.version === 1) {
+  if ((value.version as number | undefined) === 1) {
     throw new Error(`this keystore is for the 143-bit leanSPHINCS, which ${it()} no longer signs with: its vault cannot be opened here`)
   }
   if (

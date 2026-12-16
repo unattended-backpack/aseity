@@ -15,7 +15,7 @@ import { launchFirefox } from '../support/firefox'
 const here = dirname(fileURLToPath(import.meta.url))
 const pqsa = resolve(here, '../../../target/release/pqsa')
 const secret = '0x' + '5e'.repeat(32)
-const message = '0x' + '0123456789abcdef'.repeat(4) + 'deadbeef'
+const message = '0x' + '0123456789abcdef'.repeat(4) + 'deadbeefcafef00d'
 
 /** What the signer makes for `secret` and `message`. */
 function expected(): { publicKey: string; signature: string } {
@@ -42,7 +42,7 @@ for (const [name, launch] of [
         `globalThis.arkSelfTest(${JSON.stringify(secret)}, ${JSON.stringify(message)})`,
       )
       expect(got.publicKey).toBe(want.publicKey)
-      expect(got.signature.length).toBe(2 + 2 * 5646)
+      expect(got.signature.length).toBe(2 + 2 * 6772)
       expect(got.signature).toBe(want.signature)
     } finally {
       await background.close()
