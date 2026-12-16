@@ -4,8 +4,9 @@
 //! A loop is found by its witness: a stream one hint pops, long enough, is taken to be popped once per iteration at the
 //! iteration's first instruction. The run goes serially to the start of iteration 2, predicts every later iteration's
 //! start (frame, `next_free`, stream cursors, and the arguments the previous iteration wrote into its frame) as linear in
-//! its index, runs iterations `2..n-1` as one segment per pool thread, merges them in serial order, and goes on serially
-//! from iteration `n-1`. Only a loop whose frames were all reserved before it started is tried.
+//! its index, goes on serially to iteration [`FIRST`], each start on the way the predicted one, runs iterations
+//! `FIRST..n-1` as one segment per pool thread, merges them in serial order, and goes on serially from iteration `n-1`.
+//! Only a loop whose frames were all reserved before it started is tried.
 //!
 //! A segment owns its iterations' frames and heap at or above [`LOW`] and writes them in place. It reaches every other
 //! cell through its overlay, which starts from memory as the dispatch found it, from the predicted arguments, or unwritten
@@ -15,8 +16,9 @@
 //! `deref_cell` and `put`, and checks that no cell it saw unwritten had been written before its turn. Once every link is
 //! in place, a class of linked cells holds the one value any of its cells was given, in whatever order the links and
 //! stores came, so the image is the serial one; a segment gives up where its own decisions could depend on that order (a
-//! read of a cell it did not see written, a test of a linked own cell). Any failed check, fault, or touch of another
-//! segment's cells sends the whole run back to a serial rerun, which reports any error as the serial run does.
+//! read of a cell it did not see written, a test of a linked own cell or of a linked cell of the next segment's first
+//! frame). Any failed check, fault, or touch of another segment's cells sends the whole run back to a serial rerun,
+//! which reports any error as the serial run does.
 
 use std::ops::Range;
 
@@ -27,7 +29,7 @@ use super::hints::{GPow, MAX_CELLS};
 use super::trace::Table;
 use crate::keccak::Steps;
 use parallel::SendPtr;
-use primitives::field::{F64, F128};
+use primitives::field::{F64, F192};
 
 /// Cells a range check of a bound up to `2^16` reaches, which no segment owns. It decides how often segments merge,
 /// never what a run computes.
@@ -35,10 +37,18 @@ const LOW: u32 = 1 << 16;
 /// Fewest iterations per segment: fewer cost more to merge than they save.
 const MIN_ITERATIONS: usize = 8;
 
-/// Whether a stream of `entries` may be a loop's that runs as segments: the two iterations that predict the rest, the
-/// last, and two segments.
+/// The first iteration a segment runs. The serial run checks the predicted starts and arguments of iterations 3 to
+/// `FIRST`, each, before it dispatches. A loop whose iterations pop a varying number of entries, or grow the heap by a
+/// varying amount, mispredicts a later start, and a dispatch on it runs its segments only to throw them away and run
+/// the whole program again serially; each further check costs one iteration run serially and lets fewer such loops
+/// through. The check of iteration `FIRST` also starts the first segment where the serial run is
+/// (`detoured_start_is_not_dispatched`).
+const FIRST: usize = 5;
+
+/// Whether a stream of `entries` may be a loop's that runs as segments: the [`FIRST`] iterations before the segments,
+/// two segments, and the last.
 pub(super) fn may_be_loop(entries: usize) -> bool {
-    entries >= 3 + 2 * MIN_ITERATIONS
+    entries > FIRST + 2 * MIN_ITERATIONS
 }
 
 /// An iteration's start, at the loop's pc.
@@ -186,7 +196,7 @@ pub(super) fn run(
     run: &mut Run<'_>,
     step: &mut dyn Steps,
 ) -> Result<bool, ExecError> {
-    while walk(plan, m, run, step, Stop::First)? {
+    'loops: while walk(plan, m, run, step, Stop::First)? {
         let (pc, s) = (run.pc, plan.mark(run.pc).expect("a marked pc"));
         let (n, fp0, nf0) = (run.streams[s as usize].len(), run.fp, run.next_free);
         let stop = |pops| Stop::At { pc, stream: s, pops };
@@ -208,7 +218,7 @@ pub(super) fn run(
         let Some(pred) = predict(m, pc, s, at1, &frame1, start_of(run)) else {
             continue;
         };
-        let segments = ((n - 3) / MIN_ITERATIONS).min(parallel::num_threads());
+        let segments = ((n - 1 - FIRST) / MIN_ITERATIONS).min(parallel::num_threads());
         // Only a loop whose frames were all reserved before it started: an inner loop's stream, popped across many runs
         // of the loop, predicts frames past them. The segments write their own cells in place and read the shared
         // g-power table, so both have to reach the last iteration's heap before they start: only a heap that grew alike
@@ -219,7 +229,18 @@ pub(super) fn run(
         if segments < 2 || !reserved || pred.dnf != heap0 || reach >= u64::from(MAX_CELLS) {
             continue;
         }
-        let bounds: Vec<usize> = (0..=segments).map(|c| 2 + c * (n - 3) / segments).collect();
+        // The first segment starts from the prediction for iteration `FIRST`: its check is what makes that the serial
+        // run's state.
+        for k in 3..=FIRST {
+            if !walk(plan, m, run, step, stop(k))? {
+                break 'loops;
+            }
+            if start_of(run) != pred.start(k) || pred.args(k).iter().any(|(&c, arg)| m.cell(c) != *arg) {
+                continue 'loops;
+            }
+        }
+        // Memory as the segments find it, after the iterations the serial run checked.
+        let bounds: Vec<usize> = (0..=segments).map(|c| FIRST + c * (n - 1 - FIRST) / segments).collect();
         if !unseen_is_empty(m, &pred, &bounds) {
             continue;
         }
@@ -268,6 +289,10 @@ fn dispatch(
     bounds: &[usize],
 ) -> bool {
     let segments = bounds.len() - 1;
+    debug_assert!(
+        start_of(run) == pred.start(bounds[0]),
+        "the first segment starts where the run is"
+    );
     // Where the segments' own cells begin: below it, every cell is as the dispatch found it.
     let par_lo = pred
         .own(bounds[0], bounds[segments])
@@ -460,7 +485,7 @@ struct Over {
 /// What a segment did to an overlay cell that the merge replays, in the segment's order.
 enum Event {
     /// A store wrote it.
-    Put(u32, F128),
+    Put(u32, F192),
     /// A `DEREF` equated these two cells, one an overlay cell.
     Link(u32, u32),
     /// A hint or an instruction found it unwritten.
@@ -550,8 +575,10 @@ impl Segment<'_> {
         let cell = *self.slot(c);
         match (cell.state, own) {
             (State::Written, _) | (State::Unwritten, true) => {}
-            // Whether the serial run would find a value here depends on other iterations.
+            // Whether the serial run would find a value here depends on other iterations: also in the next segment's
+            // first frame, whose cells the merge of a segment but the last checks only as it leaves them.
             (State::Linked, true) => self.abandoned = true,
+            (State::Linked, false) if self.next.contains(&c) => self.abandoned = true,
             (_, false) => self.events.push(Event::Unwritten(c)),
         }
         cell
@@ -559,7 +586,7 @@ impl Segment<'_> {
 
     /// `put` on one cell; whether it was linked.
     #[inline(always)]
-    fn store(&mut self, cell: u32, v: F128) -> bool {
+    fn store(&mut self, cell: u32, v: F192) -> bool {
         let own = self.own(cell);
         let c = self.slot(cell);
         let s = c.state;
@@ -577,7 +604,7 @@ impl Segment<'_> {
     }
 
     #[cold]
-    fn spread(&mut self, cell: u32, v: F128) {
+    fn spread(&mut self, cell: u32, v: F192) {
         let mut todo = vec![cell];
         while let Some(c) = todo.pop() {
             for p in self.links.remove(&c).unwrap_or_default() {
@@ -610,11 +637,11 @@ impl Machine for Segment<'_> {
         self.observe(cell).state == State::Written
     }
     #[inline(always)]
-    fn get(&mut self, cell: u32) -> F128 {
+    fn get(&mut self, cell: u32) -> F192 {
         self.observe(cell).word
     }
     #[inline(always)]
-    fn read(&mut self, cell: u32) -> (F128, u32) {
+    fn read(&mut self, cell: u32) -> (F192, u32) {
         self.ensure(cell as usize);
         let c = *self.slot(cell);
         // An unconstrained read, which every proof refuses: the serial rerun reports it.
@@ -622,7 +649,7 @@ impl Machine for Segment<'_> {
         (c.word, self.bump(cell))
     }
     #[inline(always)]
-    fn put(&mut self, cell: u32, v: F128) -> Result<(), ExecError> {
+    fn put(&mut self, cell: u32, v: F192) -> Result<(), ExecError> {
         self.ensure(cell as usize);
         if self.store(cell, v) {
             self.spread(cell, v);

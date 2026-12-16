@@ -3,12 +3,13 @@
 use super::placeholders::placeholder_map;
 use fiat_shamir_prover::merkle::hash_to_scalars;
 use isa::{CompiledProgram, Program};
-use primitives::field::F128;
+use primitives::field::F192;
 use std::sync::OnceLock;
 use zkdsl_compiler::{compile, parse_with_replacements};
 
 /// The aggregation guest's zkDSL source.
-pub const GUEST_SOURCE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../guests/lean_ethereum.py"));
+pub(super) const GUEST_SOURCE: &str =
+    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../guests/lean_ethereum.py"));
 
 /// The aggregation bytecode, compiled to a fixed point on its own size: the one fixed program every node proves, and
 /// whose stacked bytecode every node's bytecode claims are about.
@@ -35,7 +36,7 @@ pub fn unified_guest() -> &'static Program {
 }
 
 /// The guest's Fiat-Shamir IV as the two words a statement carries it in.
-pub(super) fn fiat_shamir_iv_scalars() -> [F128; 2] {
+pub(super) fn fiat_shamir_iv_scalars() -> [F192; 2] {
     hash_to_scalars(&unified_guest().bytecode().fiat_shamir_iv())
 }
 

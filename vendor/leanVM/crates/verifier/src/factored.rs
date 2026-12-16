@@ -214,7 +214,7 @@ mod tests {
         }
 
         fn element(&mut self) -> E {
-            E::new(self.word(), self.word())
+            E::new(self.word(), self.word(), self.word())
         }
 
         fn elements(&mut self, n: usize) -> Vec<E> {
@@ -256,7 +256,7 @@ mod tests {
         }
         // At the corners of the cube the local point picks one position out.
         for position in [0, 1, 63, 64, 65, 64 * 24 + 63, 777] {
-            let local: Vec<E> = (0..11).map(|k| E::new(position as u64 >> k & 1, 0)).collect();
+            let local: Vec<E> = (0..11).map(|k| E::new(position as u64 >> k & 1, 0, 0)).collect();
             let eq_lane = eq_kernel(&local[6..]);
             assert_eq!(weights.at(&local[..6], &eq_lane), table[position], "position {position}");
         }
@@ -303,7 +303,7 @@ mod tests {
         let mut random = Random(4);
         for case in 0..25 {
             let lanes: [E; STATE_LANES] = std::array::from_fn(|lane| if lane == case { random.element() } else { E::ZERO });
-            let point: Vec<E> = (0..6).map(|k| E::new(case as u64 >> k & 1, 0)).collect();
+            let point: Vec<E> = (0..6).map(|k| E::new(case as u64 >> k & 1, 0, 0)).collect();
             let eq_z = eq_kernel(&point);
             let table = linear_transpose(&(0..BITS).map(|j| lanes[j / 64] * eq_z[j % 64]).collect::<Vec<E>>());
             check(&Weights::rounds(lanes, &point, eq_z), &table, &mut random);

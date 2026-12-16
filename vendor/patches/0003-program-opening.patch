@@ -1,3 +1,18 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tim Clancy <tim@rockhopper.us>
+Date: Sat, 12 Dec 2026 13:33:29 -0500
+Subject: [PATCH] pcs 0003-program-opening
+
+---
+ crates/fiat_shamir_prover/src/transcript.rs   |   8 ++
+ .../stable_prover/lean_vm_core/src/cpu/mod.rs |  23 +++-
+ crates/verifier/src/bytecode.rs               |  10 ++
+ crates/verifier/src/lib.rs                    | 108 ++++++++++++++++--
+ crates/verifier/src/ring_switch.rs            |   4 +-
+ 5 files changed, 139 insertions(+), 14 deletions(-)
+
+diff --git a/crates/fiat_shamir_prover/src/transcript.rs b/crates/fiat_shamir_prover/src/transcript.rs
+index dab5c9e7f..a46177f89 100644
 --- a/crates/fiat_shamir_prover/src/transcript.rs
 +++ b/crates/fiat_shamir_prover/src/transcript.rs
 @@ -36,6 +36,14 @@ impl<F: Scalar, S: Search> ProverState<F, S> {
@@ -15,11 +30,13 @@
      pub fn into_proof(mut self) -> Vec<u8> {
          self.proof.extend(self.openings.iter().rev().flatten());
          self.proof
+diff --git a/crates/stable_prover/lean_vm_core/src/cpu/mod.rs b/crates/stable_prover/lean_vm_core/src/cpu/mod.rs
+index b4a5e55f5..62a434fe7 100644
 --- a/crates/stable_prover/lean_vm_core/src/cpu/mod.rs
 +++ b/crates/stable_prover/lean_vm_core/src/cpu/mod.rs
-@@ -125,21 +125,35 @@ pub fn prove(
-     witness: &[(String, Vec<Vec<F128>>)],
-     public_input: [F128; 2],
+@@ -116,21 +116,35 @@ pub fn prove(
+     witness: &[(String, Vec<Vec<F192>>)],
+     public_input: [F192; 2],
      log_inv_rate: usize,
 +) -> Result<(Vec<u8>, Stats), ProveError> {
 +    prove_then(program, witness, public_input, log_inv_rate, |_| {})
@@ -30,8 +47,8 @@
 +/// `verifier::verify_execution_committed` reads after it).
 +pub fn prove_then(
 +    program: &Program,
-+    witness: &[(String, Vec<Vec<F128>>)],
-+    public_input: [F128; 2],
++    witness: &[(String, Vec<Vec<F192>>)],
++    public_input: [F192; 2],
 +    log_inv_rate: usize,
 +    then: impl FnOnce(&mut ProverState),
  ) -> Result<(Vec<u8>, Stats), ProveError> {
@@ -49,13 +66,13 @@
  fn prove_execution(
      program: &Program,
      exec: Execution,
-     public_input: [F128; 2],
+     public_input: [F192; 2],
      log_inv_rate: usize,
 +    then: impl FnOnce(&mut ProverState),
  ) -> Result<(Vec<u8>, Stats), ProveError> {
      // A value read before anything wrote it is the prover's to choose: the proof would be of a weaker statement than
      // the program's.
-@@ -205,6 +219,7 @@ fn prove_execution(
+@@ -196,6 +210,7 @@ fn prove_execution(
      });
      let ring = opening.into_pcs_claims(offset);
      crate::stage!("PCS open", || pcs::open(&mut ps, committed, w.q, &slots, &ring));
@@ -63,17 +80,17 @@
      Ok((ps.into_proof(), stats))
  }
  
-@@ -415,7 +430,7 @@ mod tests {
+@@ -419,7 +434,7 @@ mod tests {
          primitives::hash::keccak_f(&mut out);
-         exec.mem.cell_mut(60).word = F128::new(out[0], out[1]);
-         exec.mem.cell_mut(61).word = F128::new(out[2], out[3]);
+         exec.mem.cell_mut(60).word = F192::new(out[0], out[1], 0);
+         exec.mem.cell_mut(61).word = F192::new(out[2], out[3], 0);
 -        let (proof, _) = prove_execution(&program, exec, pi, crate::pcs::TEST_LOG_INV_RATE).unwrap();
 +        let (proof, _) = prove_execution(&program, exec, pi, crate::pcs::TEST_LOG_INV_RATE, |_| {}).unwrap();
          verify(&program, &pi, &proof).expect_err("a capacity off its cells verifies");
      }
  
-@@ -553,7 +568,7 @@ mod tests {
-         for (k, c) in cells_of(&at4).into_iter().enumerate() {
+@@ -577,7 +592,7 @@ mod tests {
+         for (k, c) in cells_of(&at6).into_iter().enumerate() {
              exec.mem.cell_mut(82 + k).word = c;
          }
 -        let (proof, _) = prove_execution(&program, exec, pi, crate::pcs::TEST_LOG_INV_RATE).unwrap();
@@ -81,6 +98,8 @@
          verify(&program, &pi, &proof).expect_err("a node off its slot verifies");
      }
  
+diff --git a/crates/verifier/src/bytecode.rs b/crates/verifier/src/bytecode.rs
+index 84a278e9d..80673f080 100644
 --- a/crates/verifier/src/bytecode.rs
 +++ b/crates/verifier/src/bytecode.rs
 @@ -66,6 +66,16 @@ impl Bytecode {
@@ -100,6 +119,8 @@
      pub fn len(&self) -> usize {
          self.len
      }
+diff --git a/crates/verifier/src/lib.rs b/crates/verifier/src/lib.rs
+index 8bad7c2f8..90d109123 100644
 --- a/crates/verifier/src/lib.rs
 +++ b/crates/verifier/src/lib.rs
 @@ -92,6 +92,10 @@ pub enum VerifierError {
@@ -113,7 +134,7 @@
      TableSumcheckTerminal,
      AnnouncedTableSizes,
      WhirShape,
-@@ -123,6 +127,8 @@ impl std::fmt::Display for VerifierError {
+@@ -122,6 +126,8 @@ impl std::fmt::Display for VerifierError {
              Self::BusCountZero => "a bus count is zero",
              Self::BytecodeShare => "bytecode sumcheck terminal mismatch",
              Self::BytecodeValue => "bytecode evaluation mismatch",
@@ -122,7 +143,7 @@
              Self::TableSumcheckTerminal => "table sumcheck terminal mismatch",
              Self::AnnouncedTableSizes => "invalid announced table sizes",
              Self::WhirShape => "invalid WHIR shape",
-@@ -215,14 +221,55 @@ pub struct Summary {
+@@ -210,14 +216,55 @@ pub struct Summary {
  
  /// Verify that `proof` shows an execution of `bytecode` (the stacked bytecode multilinear) on the 256-bit `public_input`.
  pub fn verify_execution(bytecode: &Bytecode, public_input: &[u8; 32], proof: &[u8]) -> Result<Summary, VerifierError> {
@@ -154,7 +175,7 @@
 +///
 +/// The opening continues the proof's transcript: first each of the caller's claims, its point and then its value,
 +/// which must be the ones in `claims`; then the stacked opening as every execution proof runs it: the commitment's
-+/// root (which must be `program.root`), its OOD sample, the batching grind and challenge, WHIR. No claim is
++/// root (which must be `program.root`), its OOD sample, the batching challenge, WHIR. No claim is
 +/// ring-switched, so the ring switch's map challenges are drawn and weigh nothing.
 +pub fn verify_execution_committed(
 +    program: &ProgramCommitment,
@@ -180,7 +201,7 @@
  }
  
  /// Exposed for the Keccak reduction's benchmark and tests: a batch of `2^log_steps` permutations proved alone, a state
-@@ -305,7 +352,13 @@ fn keccak_claims(transcript: &mut Transcript, out: &[E], input: &[E]) -> [(Vec<E
+@@ -289,7 +336,13 @@ fn keccak_claims(transcript: &mut Transcript, out: &[E], input: &[E]) -> [(Vec<E
      ]
  }
  
@@ -195,7 +216,7 @@
      let public_input = Digest(*public_input);
      let mut transcript = Transcript::new(proof, bytecode.fiat_shamir_iv, public_input, checked);
  
-@@ -427,13 +480,52 @@ fn walk(bytecode: &Bytecode, public_input: &[u8; 32], proof: &[u8], checked: boo
+@@ -410,13 +463,50 @@ fn walk(bytecode: &Bytecode, public_input: &[u8; 32], proof: &[u8], checked: boo
          &stack_claims,
      )?;
  
@@ -218,13 +239,11 @@
 +            let sent = transcript.next_scalars(vars + 1)?;
 +            require(sent[..vars] == point[..] && sent[vars] == *value, VerifierError::ProgramClaim)?;
 +        }
-+        let halves = transcript.next_scalars(2)?;
-+        let root = Digest::from_halves(halves[0], halves[1]);
++        let root = transcript.next_digest()?;
 +        require(root == Digest(program.root), VerifierError::ProgramRoot)?;
-+        let ood = read_ood(&mut transcript, vars, OOD_GRINDING_BITS)?;
-+        // The opening's one grind, then the ring switch's map challenges: nothing is ring-switched here, so they
-+        // weigh no claim, and are drawn so that the opening is the one every prover already runs.
-+        transcript.grind_check(BATCH_GRINDING_BITS)?;
++        let ood = read_ood(&mut transcript, vars)?;
++        // The ring switch's map challenges: nothing is ring-switched here, so they weigh no claim, and are drawn so
++        // that the opening is the one every prover already runs.
 +        transcript.samples(ring_switch::MAP_CHALLENGES);
 +        stage!("8b program opening");
 +        let own: ProgramClaim = (bus.bytecode_point.clone(), bus.bytecode_value);
@@ -254,9 +273,11 @@
      }
      stage!("9 finish");
      let read = transcript.finish()?;
+diff --git a/crates/verifier/src/ring_switch.rs b/crates/verifier/src/ring_switch.rs
+index 0e0e083ff..1cf55960a 100644
 --- a/crates/verifier/src/ring_switch.rs
 +++ b/crates/verifier/src/ring_switch.rs
-@@ -9,6 +9,8 @@ use crate::whir::BATCH_GRINDING_BITS;
+@@ -7,6 +7,8 @@ use crate::transcript::Transcript;
  
  /// Phi's challenges come in two rows of this many: `f_p` then `g_b`.
  const RING_MAP_WIDTH: usize = 8;
@@ -265,10 +286,10 @@
  
  /// `value^(2^(8 p))`.
  fn frobenius_8(value: E, p: usize) -> E {
-@@ -79,7 +81,7 @@ pub fn ring_switch(
-     transcript: &mut Transcript,
- ) -> Result<(E, impl Fn(&[E]) -> E + use<>), VerifierError> {
-     transcript.grind_check(BATCH_GRINDING_BITS)?;
+@@ -70,7 +72,7 @@ fn ring_weight(r: &[E], r_prime: &[E], coefficients: &[E]) -> E {
+ /// Draw Phi once they are fixed, then take the target `T = sum_i x^i Phi(s_i)` against the
+ /// MLE-friendly weight `W(u) = Phi(eq(point, u))`. Returns the target and W as a closure.
+ pub fn ring_switch(point: Vec<E>, s: &[E], transcript: &mut Transcript) -> (E, impl Fn(&[E]) -> E + use<>) {
 -    let challenges = transcript.samples(2 * RING_MAP_WIDTH);
 +    let challenges = transcript.samples(MAP_CHALLENGES);
      let (f, g) = challenges.split_at(RING_MAP_WIDTH);

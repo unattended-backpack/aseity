@@ -19,8 +19,8 @@
 //!
 //! A duplicate slot sits outside the prefix the digest hashes, so a claim in one is
 //! covered and not published. `aggregate`'s `OutputClaims::Only` rests on that. A slot holds
-//! five cells, the pubkey's and the message's 72 bytes, which a signature's check writes from
-//! the key and message it verifies.
+//! five cells, a claim's root, P and message, 80 bytes in all, which a signature's check
+//! writes from the key and message it verifies.
 //!
 //! The bytecode is compiled to a fixed point on its own size
 //! ([`unified_guest`]): the recursion placeholders depend on the inner bytecode
@@ -53,7 +53,6 @@ pub mod signers_cache;
 mod statement;
 #[cfg(test)]
 mod tests;
-pub mod zk_guest;
 
 pub use claims::{AggregateClaims, LeanSphincsClaim, LeanXmssClaim, OutputClaims};
 pub use error::AggregateError;
@@ -61,18 +60,10 @@ pub use guest::unified_guest;
 pub use node::aggregate;
 pub use proof::AggregateProof;
 
-#[doc(hidden)]
-pub use child::{execution_placement_hints, merkle_hints, whir_levels};
-/// The guest's source and its placeholders, for programs built from its helpers (the zero-knowledge verifier's).
-#[doc(hidden)]
-pub use guest::GUEST_SOURCE;
-#[doc(hidden)]
-pub use placeholders::{placeholder_map, placeholder_map_zk};
-
 /// The maximum number of child proofs one [`aggregate`] call can take.
 pub const MAX_RECURSIONS: usize = 16;
 
 /// Bumped when old proofs or signatures stop verifying.
-pub const PROTOCOL_VERSION: u32 = 6;
+pub const PROTOCOL_VERSION: u32 = 9;
 
 pub use verifier::{MAX_LOG_INV_RATE, MIN_LOG_INV_RATE};

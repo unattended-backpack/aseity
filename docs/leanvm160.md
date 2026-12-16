@@ -111,11 +111,15 @@ Options:
 2. **Keep the old WHIR for zero-knowledge proofs only.** A ZK proof would commit with the X-shifted fold (carried to
    the 192-bit field) while plain proofs use upstream's WHIR. The hiding argument then still holds, re-checked at
    the new field, but pcs carries a second PCS that upstream does not have, and the in-guest verifier carries both.
-3. **Shielded without zero knowledge for now.** Shielded's spend proof is the one that needs it (`coinsapp`'s
-   `prove_zk`). Shielded keeps working, but a spend proof would reveal its witness to anyone who reads it.
+3. **Plain proofs for now.** Every app proof the hub takes is zero knowledge today: `hubsettle` proves each machine's
+   app with `prove_zk` (facts, Coins' and Shielded's spends), and the hub's guest embeds `guests/zk.py` to verify
+   them. Plain proofs in their place would let every machine settle at once, but would reveal each proof's witness
+   (a spend's notes and keys) to anyone who reads it. Not acceptable past a demo.
 
-Until this is decided the branch moves everything else (the hub, Brainfuck, Coins, Ark, the page, the replicas) and
-leaves Shielded's spend proving where 0007 stops it.
+Every machine waits on this: with no `zk` crate, `shieldedapp`, `coinsapp`, `hub` and `hubsettle` do not build. What
+does not wait, and goes on meanwhile: Ark (its 160-bit signer, its on-chain leanSPHINCS verifier, the wallet core,
+the page's signer), the Solidity proof verifier's port to the 192-bit field and plain WHIR (which plain root proofs
+need whatever is chosen), and the coins leaf's verification of 160-bit signatures.
 
 ## Checks so far
 

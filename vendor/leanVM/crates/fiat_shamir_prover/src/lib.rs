@@ -3,40 +3,42 @@
 //! the verifier's is `verifier`'s transcript, which reads the bytes it writes.
 //!
 //! The state is a digest, 32 bytes. Absorbed scalars wait, up to four, and a step takes them all: it hashes the
-//! state, the waiting scalars (16 bytes each, low limb first) and their domain tags as four bytes, a zero for none,
-//! and its digest is the next state. A fifth scalar, or a challenge, takes a step; every challenge takes a step of
-//! its own and is the first two lanes of its digest. A grinding nonce waits like a scalar, and the challenge drawn
-//! next carries the proof of work in its digest's third lane, so a grind costs no step of its own. So sending a
-//! round's coefficients and drawing its challenge is one hash of at most 100 bytes, which a guest replays as one
-//! `KECCAK` instruction and the EVM as one `KECCAK256`.
+//! state, each waiting scalar as four little-endian lanes (its three limbs, then its domain tag) and a 4-byte suffix,
+//! the count of scalars, and its digest is the next state. A fifth scalar, or a challenge, takes a step; every
+//! challenge takes a step of its own and is its digest's halves read as words, `half_0 + y^2 half_1 =
+//! sum_(i < 4) lane_i y^i`. A grinding nonce waits like a scalar, and the challenge drawn next carries the proof of
+//! work in its digest's fourth lane, so a grind costs no step of its own. So sending a round's coefficients and
+//! drawing its challenge is one hash, of one block for at most three scalars and two for four, which a guest replays
+//! as one `KECCAK` instruction a block and the EVM as one `KECCAK256`; a scalar's four lanes are the two cells a guest
+//! carries it in.
 //!
-//! A step's message is `36 + 16k` bytes for `k` scalars: never the 64 bytes of a Merkle node nor the multiple of 8
-//! of a leaf. The seed is `iv || public input || ff 00 00 00`, whose tag word no step's is.
+//! A step's message is `36 + 32k` bytes for `k <= 3` scalars; four take 172, their first block ending with the count
+//! as an 8-byte word (`verifier::chain_hash`). Never the 64 bytes of a Merkle node nor the multiple of 8 of a leaf. The seed is `iv || public input || ff 00 00 00`, whose suffix no step's is.
 
 pub mod merkle;
 mod transcript;
 
 pub use transcript::ProverState;
-pub use verifier::{RATE_SCALARS, SECURITY_BITS, grinding_bits};
+pub use verifier::{RATE_SCALARS, SECURITY_BITS};
 
 use verifier::Digest;
 
 use keccak256::STATE_LANES;
 
-/// A field element of the challenge field `E`, as its two `K` limbs: what each prover's field implements to run on
+/// A field element of the challenge field `E`, as its three `K` limbs: what each prover's field implements to run on
 /// this transcript.
 pub trait Scalar: Copy {
-    fn to_limbs(self) -> [u64; 2];
-    fn from_limbs(limbs: [u64; 2]) -> Self;
+    fn to_limbs(self) -> [u64; 3];
+    fn from_limbs(limbs: [u64; 3]) -> Self;
 }
 
 impl Scalar for verifier::E {
-    fn to_limbs(self) -> [u64; 2] {
-        [self.c0, self.c1]
+    fn to_limbs(self) -> [u64; 3] {
+        [self.c0, self.c1, self.c2]
     }
 
-    fn from_limbs([c0, c1]: [u64; 2]) -> Self {
-        Self::new(c0, c1)
+    fn from_limbs([c0, c1, c2]: [u64; 3]) -> Self {
+        Self::new(c0, c1, c2)
     }
 }
 
@@ -54,35 +56,37 @@ impl Search for Sequential {
     }
 }
 
-// Domain tags, a byte a waiting scalar. Nonzero, so a scalar never reads as none, and distinct, so a grinding nonce
-// never reads as a sent scalar.
-const DS_OBSERVE: u8 = 1;
-const DS_POW_NONCE: u8 = 4;
-/// The seed's tag word: a byte no scalar's tag is.
+// Domain tags, the fourth lane of an absorbed scalar. Nonzero, so a scalar never reads as none, and distinct, so a
+// grinding nonce never reads as a sent scalar.
+const DS_OBSERVE: u64 = 1;
+const DS_POW_NONCE: u64 = 4;
+/// The seed's suffix word: no step's, whose suffix is its count of scalars.
 const DS_SEED: u64 = 0xff;
 /// The lanes of the state, which a step's block starts with.
 const STATE: usize = 4;
+
+/// The lanes a one-block step's message may take: the 17-lane rate less the suffix's.
+const ONE_BLOCK: usize = 16;
+
+/// Finish a one-block message of `lanes` whole lanes: its four suffix bytes, then Keccak-256's padding to the end of
+/// the 136-byte rate.
+fn finish(block: &mut [u64; STATE_LANES], lanes: usize, suffix: u64) {
+    debug_assert!(lanes <= ONE_BLOCK && suffix < 1 << 32);
+    block[lanes] = suffix | 1 << 32;
+    block[16] |= 0x80 << 56;
+}
 
 /// The shared Fiat-Shamir state (see the module docs). Protocol functions take
 /// `&mut FiatShamirState`; all proof DATA travels on separate transport channels (the
 /// callers'), so the state only ever absorbs and squeezes.
 #[derive(Clone)]
 pub struct FiatShamirState<F> {
-    /// The next step's block, but for its tags and padding: the state in lanes `0..4`, then the `n_pending` scalars
-    /// absorbed since, two lanes each, then zeros.
-    state: [u64; STATE_LANES],
-    tags: [u8; RATE_SCALARS],
+    /// The next step's message, but for its suffix: the state in lanes `0..4`, then the `n_pending` scalars absorbed
+    /// since, four lanes each, then zeros.
+    state: [u64; 4 + 4 * RATE_SCALARS],
     n_pending: usize,
-    /// The challenge a grind's step drew, which the next [`Self::sample`] returns.
+    /// The challenge a grind's permutation drew, which the next [`Self::sample`] returns.
     ground: Option<F>,
-}
-
-/// Finish a block whose message is `lanes` whole lanes: its four tag bytes, then Keccak-256's padding to the end of
-/// the 136-byte rate.
-fn finish(block: &mut [u64; STATE_LANES], lanes: usize, tags: u64) {
-    debug_assert!(lanes <= 12 && tags < 1 << 32);
-    block[lanes] = tags | 1 << 32;
-    block[16] |= 0x80 << 56;
 }
 
 impl<F: Scalar> FiatShamirState<F> {
@@ -91,17 +95,12 @@ impl<F: Scalar> FiatShamirState<F> {
     /// statement. The first hash takes both, so the whole statement is bound before anything is sampled; there
     /// is no mid-protocol "observe public data" step to get wrong (or forget).
     pub fn new(iv: [u64; 4], public_input: [u64; 4]) -> Self {
-        let mut block = [0; STATE_LANES];
-        block[..8].copy_from_slice([iv, public_input].as_flattened());
-        finish(&mut block, 8, DS_SEED);
-        keccak256::keccak_f(&mut block);
         let mut fs = Self {
-            state: [0; STATE_LANES],
-            tags: [0; RATE_SCALARS],
+            state: [0; 4 + 4 * RATE_SCALARS],
             n_pending: 0,
             ground: None,
         };
-        fs.state[..STATE].copy_from_slice(&block[..STATE]);
+        fs.state[..STATE].copy_from_slice(&verifier::chain_hash([iv, public_input].as_flattened(), DS_SEED));
         fs
     }
 
@@ -111,48 +110,41 @@ impl<F: Scalar> FiatShamirState<F> {
         Self::new(Digest(keccak256::hash(label)).words(), [0; 4])
     }
 
-    /// The next step's whole block: the state, the waiting scalars, their tags and the padding.
+    /// The lanes of the next step's message, but for its suffix.
+    fn lanes(&self) -> usize {
+        STATE + 4 * self.n_pending
+    }
+
+    /// The next step's one block, with its suffix and padding: for a step of at most three scalars.
     fn block(&self) -> [u64; STATE_LANES] {
-        let mut block = self.state;
-        let tags = u32::from_le_bytes(self.tags) as u64;
-        finish(&mut block, STATE + 2 * self.n_pending, tags);
+        let mut block = [0; STATE_LANES];
+        block[..self.lanes()].copy_from_slice(&self.state[..self.lanes()]);
+        finish(&mut block, self.lanes(), self.n_pending as u64);
         block
     }
 
-    /// Step, taking the waiting scalars, and return the digest's first two lanes.
+    /// Step, taking the waiting scalars, and return the challenge the digest gives, `sum_(i < 4) lane_i y^i`.
     fn duplex(&mut self) -> F {
-        let mut block = self.block();
-        keccak256::keccak_f(&mut block);
-        self.state = [0; STATE_LANES];
-        self.state[..STATE].copy_from_slice(&block[..STATE]);
-        self.tags = [0; RATE_SCALARS];
+        let digest = verifier::chain_hash(&self.state[..self.lanes()], self.n_pending as u64);
+        self.state = [0; 4 + 4 * RATE_SCALARS];
+        self.state[..STATE].copy_from_slice(&digest);
         self.n_pending = 0;
-        F::from_limbs([block[0], block[1]])
+        F::from_limbs([digest[0] ^ digest[3], digest[1] ^ digest[3], digest[2]])
     }
 
-    fn absorb(&mut self, x: F, tag: u8) {
+    fn absorb(&mut self, x: F, tag: u64) {
         assert!(self.ground.is_none(), "a grind is followed by a challenge");
         if self.n_pending == RATE_SCALARS {
             self.duplex();
         }
-        let i = STATE + 2 * self.n_pending;
-        self.state[i..i + 2].copy_from_slice(&x.to_limbs());
-        self.tags[self.n_pending] = tag;
+        let i = STATE + 4 * self.n_pending;
+        let [c0, c1, c2] = x.to_limbs();
+        self.state[i..i + 4].copy_from_slice(&[c0, c1, c2, tag]);
         self.n_pending += 1;
     }
 
-    /// The state as the five cells a guest carries it in: the digest in the first two, two lanes a cell, and
-    /// three it does not read. With nothing waiting, it is all a later step keeps, so it is what a guest
-    /// needs of a seeded state.
-    pub fn capacity_cells(&self) -> [F; 5] {
-        assert_eq!(self.n_pending, 0, "the state is the whole transcript only with nothing waiting");
-        std::array::from_fn(|c| match c {
-            0 | 1 => F::from_limbs([self.state[2 * c], self.state[2 * c + 1]]),
-            _ => F::from_limbs([0, 0]),
-        })
-    }
-
-    /// The state, as the 32 bytes a step hashes first.
+    /// The state as the 32 bytes a step hashes first. With nothing waiting it is all a later step keeps, so it is
+    /// what a guest needs of a seeded state.
     pub fn state(&self) -> [u8; 32] {
         let mut out = [0u8; 32];
         for (bytes, lane) in out.as_chunks_mut::<8>().0.iter_mut().zip(self.state) {
@@ -166,8 +158,8 @@ impl<F: Scalar> FiatShamirState<F> {
         self.absorb(x, DS_OBSERVE);
     }
 
-    /// Squeeze a challenge: a permutation of its own, taking whatever waits, whose
-    /// output's first two lanes are the challenge. In Fiat-Shamir everything is
+    /// Squeeze a challenge: a step of its own, taking whatever waits, whose
+    /// digest gives the challenge. In Fiat-Shamir everything is
     /// public; soundness comes from each challenge being a random-oracle image of
     /// the entire prior transcript.
     pub fn sample(&mut self) -> F {
@@ -180,106 +172,57 @@ impl<F: Scalar> FiatShamirState<F> {
     }
 
     /// Prover-side PoW grind: find the smallest `u64` nonce whose step, the one drawing the next challenge,
-    /// leaves the low `bits` bits of its digest's third lane zero; bind it, and keep that challenge for the next
+    /// leaves the low `bits` bits of its digest's fourth lane zero; bind it, and keep that challenge for the next
     /// [`Self::sample`]. `bits = 0` is no grind at all. A CONTIGUOUS low-bit window, so a recursive verifier
     /// re-checks it with one bit decomposition (`grind_check` in `guests/lean_ethereum.py`). A long search runs on
     /// `S`.
     pub fn grind<S: Search>(&mut self, bits: u32) -> Option<u64> {
-        self.grind_from::<S>(bits, 0)
-    }
-
-    /// [`Self::grind`] from the nonce `from` on: the smallest passing nonce at least `from`.
-    pub(crate) fn grind_from<S: Search>(&mut self, bits: u32, from: u64) -> Option<u64> {
         assert!(bits < 64, "the grinding window fits a lane");
         if bits == 0 {
             return None;
         }
-        #[cfg(feature = "test-util")]
-        if fault::fires() {
-            return Some(self.grind_failing(bits));
-        }
         // Every candidate's block is this one with a zero nonce absorbed, its nonce written into that scalar's
         // first lane.
-        let mut base = self.clone();
-        base.absorb(F::from_limbs([0, 0]), DS_POW_NONCE);
-        let (base, lane) = (base.block(), STATE + 2 * (base.n_pending - 1));
-        // The smallest passing nonce of batch `b`, the nonces `b * BATCH..(b + 1) * BATCH`.
+        let mut probe = self.clone();
+        probe.absorb(F::from_limbs([0, 0, 0]), DS_POW_NONCE);
+        let lane = STATE + 4 * (probe.n_pending - 1);
+        let mask = (1u64 << bits) - 1;
+        // The smallest passing nonce of batch `b`, the nonces `b * BATCH..(b + 1) * BATCH`: a one-block step's batches
+        // run together, a two-block one's (a nonce after three scalars) one hash at a time.
         const BATCH: u64 = 64;
-        let batch = |b: u64| {
-            keccak256::first_nonce(
-                &base,
-                lane,
-                (b * BATCH).max(from)..(b * BATCH).saturating_add(BATCH),
-                2,
-                (1 << bits) - 1,
-            )
+        // The permutation that tests a nonce, and the nonce's lane in it: a one-block step's whole block; for a
+        // two-block one (the nonce the fourth scalar, in the second block), the first block permuted once, then the
+        // second XORed in with a zero nonce, the nonce its first lane (`verifier::chain_hash`'s layout).
+        let (template, at) = if probe.lanes() <= ONE_BLOCK {
+            (probe.block(), lane)
+        } else {
+            let mut state = [0; STATE_LANES];
+            state[..ONE_BLOCK].copy_from_slice(&probe.state[..ONE_BLOCK]);
+            state[ONE_BLOCK] = probe.n_pending as u64;
+            keccak256::keccak_f(&mut state);
+            let second = &probe.state[ONE_BLOCK..probe.lanes()];
+            for (word, &lane) in state.iter_mut().zip(second) {
+                *word ^= lane;
+            }
+            state[second.len()] ^= probe.n_pending as u64 | 1 << 32;
+            state[16] ^= 0x80 << 56;
+            (state, lane - ONE_BLOCK)
         };
+        let batch = |b: u64| keccak256::first_nonce(&template, at, b * BATCH..(b + 1) * BATCH, 3, mask);
         // A short search, a few batches, is not worth a dispatch to the pool.
         let nonce = if bits < 10 {
-            (from / BATCH..).find_map(batch)
+            (0..).find_map(batch)
         } else {
             // Windows of a quarter of the expected search; the first window holding a hit holds the smallest.
             let window = (1u64 << (bits.min(26) - 2)).div_ceil(BATCH);
-            (from / BATCH..).step_by(window as usize).find_map(|w: u64| {
+            (0..).step_by(window as usize).find_map(|w: u64| {
                 S::find_first(window as usize, &|i| batch(w + i as u64).is_some()).and_then(|i| batch(w + i as u64))
             })
         };
         let nonce = nonce.expect("a nonce exists");
-        self.absorb(F::from_limbs([nonce, 0]), DS_POW_NONCE);
+        self.absorb(F::from_limbs([nonce, 0, 0]), DS_POW_NONCE);
         self.ground = Some(self.duplex());
         Some(nonce)
-    }
-}
-
-#[cfg(feature = "test-util")]
-impl<F: Scalar> FiatShamirState<F> {
-    /// A faulty grind: bind the smallest nonce that passes `bits - 1` bits and fails `bits`, so a check of too few
-    /// bits would accept it; keep its challenge as a passing one is kept.
-    fn grind_failing(&mut self, bits: u32) -> u64 {
-        let fails = |nonce: u64| {
-            let mut probe = self.clone();
-            probe.absorb(F::from_limbs([nonce, 0]), DS_POW_NONCE);
-            let mut block = probe.block();
-            keccak256::keccak_f(&mut block);
-            block[2] & ((1u64 << bits) - 1) == 1 << (bits - 1)
-        };
-        let nonce = (0..).find(|&n| fails(n)).expect("a failing nonce exists");
-        self.absorb(F::from_limbs([nonce, 0]), DS_POW_NONCE);
-        self.ground = Some(self.duplex());
-        nonce
-    }
-}
-
-/// A test-only grind fault: a prover that sends one failing nonce and is honest everywhere else, so the grind check
-/// alone stands between it and acceptance.
-#[cfg(feature = "test-util")]
-#[doc(hidden)]
-pub mod fault {
-    use std::cell::Cell;
-
-    thread_local! {
-        static GRIND: Cell<Option<usize>> = const { Cell::new(None) };
-    }
-
-    /// This thread's provers send a failing nonce at their `k`-th grind of nonzero bits, counted from 0; `None` clears
-    /// the fault.
-    pub fn fail_grind(k: Option<usize>) {
-        GRIND.set(k);
-    }
-
-    /// Whether this grind is the faulty one; counts it down.
-    pub(crate) fn fires() -> bool {
-        GRIND.with(|g| match g.get() {
-            Some(0) => {
-                g.set(None);
-                true
-            }
-            Some(k) => {
-                g.set(Some(k - 1));
-                false
-            }
-            None => false,
-        })
     }
 }
 
@@ -291,53 +234,11 @@ mod tests {
     type State = FiatShamirState<E>;
 
     fn f(k: u64) -> E {
-        E::new(k, k ^ 0x1234)
+        E::new(k, k ^ 0x1234, k ^ 0x5678)
     }
 
     fn pi(k: u64) -> [u64; 4] {
         std::array::from_fn(|i| k + i as u64)
-    }
-
-    /// The chain is Keccak-256 of the bytes the module states: the seed, a step at every count of waiting scalars,
-    /// and a grind's step, whose nonce is tagged as one.
-    #[test]
-    fn a_step_is_keccak256_of_its_message() {
-        let (iv, public_input) = (Digest(keccak256::hash(b"t")), Digest(keccak256::hash(b"u")));
-        let mut fs = State::new(iv.words(), public_input.words());
-        let mut state = keccak256::hash(&[&iv.0[..], &public_input.0[..], &[0xff, 0, 0, 0]].concat());
-        assert_eq!(fs.state(), state);
-        let lane = |digest: &[u8; 32], i: usize| u64::from_le_bytes(digest[8 * i..8 * i + 8].try_into().unwrap());
-        let bytes = |x: E| [x.c0.to_le_bytes(), x.c1.to_le_bytes()].concat();
-        for k in 0..=RATE_SCALARS {
-            let mut message = state.to_vec();
-            for i in 0..k {
-                fs.observe(f(i as u64 + 1));
-                message.extend(bytes(f(i as u64 + 1)));
-            }
-            message.extend(std::array::from_fn::<u8, 4, _>(|i| u8::from(i < k)));
-            assert_eq!(message.len(), 36 + 16 * k);
-            let challenge = fs.sample();
-            state = keccak256::hash(&message);
-            assert_eq!(fs.state(), state, "{k} scalars");
-            assert_eq!(challenge, E::new(lane(&state, 0), lane(&state, 1)));
-        }
-        // A fifth scalar steps the four before it, and joins the next step alone.
-        let mut message = state.to_vec();
-        for i in 0..5 {
-            fs.observe(f(i + 9));
-            if i < 4 {
-                message.extend(bytes(f(i + 9)));
-            }
-        }
-        message.extend([1, 1, 1, 1]);
-        let full = keccak256::hash(&message);
-        // A grind: the nonce waits after the fifth scalar, under its own tag.
-        let nonce = fs.grind::<Sequential>(6).expect("six bits send a nonce");
-        let message = [&full[..], &bytes(f(13)), &bytes(E::new(nonce, 0)), &[1, 4, 0, 0]].concat();
-        state = keccak256::hash(&message);
-        assert_eq!(fs.state(), state);
-        assert_eq!(lane(&state, 2) & 63, 0, "the proof of work is the digest's third lane");
-        assert_eq!(fs.sample(), E::new(lane(&state, 0), lane(&state, 1)));
     }
 
     #[test]
@@ -376,26 +277,82 @@ mod tests {
                 a.observe(f(k + 1));
                 b.observe(f(k + 1));
             }
-            b.observe(E::new(0, 0));
+            b.observe(E::ZERO);
             assert_ne!(a.sample(), b.sample(), "{n} scalars");
         }
     }
 
-    #[test]
-    fn grinding_bits_is_the_ceiling_log() {
-        assert_eq!(
-            [0, 1, 2, 8, 9, 31, 46, 64, 65, 1 << 20].map(grinding_bits),
-            [0, 0, 0, 0, 1, 2, 3, 3, 4, 17]
-        );
-    }
-
-    /// Whether `nonce` passes a `bits` grind from `state`, one permutation at a time.
+    /// Whether `nonce` passes a `bits` grind from `state`, one step at a time.
     fn pow_bits_ok(state: &State, nonce: u64, bits: u32) -> bool {
         let mut probe = state.clone();
-        probe.absorb(E::new(nonce, 0), DS_POW_NONCE);
-        let mut block = probe.block();
-        keccak256::keccak_f(&mut block);
-        block[2] & ((1u64 << bits) - 1) == 0
+        probe.absorb(E::new(nonce, 0, 0), DS_POW_NONCE);
+        verifier::chain_hash(&probe.state[..probe.lanes()], probe.n_pending as u64)[3] & ((1u64 << bits) - 1) == 0
+    }
+
+    /// The chain is Keccak-256 of the bytes the module states: the seed, a step at every count of waiting scalars,
+    /// and a grind's step, whose nonce is tagged as one.
+    #[test]
+    fn a_step_is_keccak256_of_its_message() {
+        let (iv, public_input) = (Digest(keccak256::hash(b"t")), Digest(keccak256::hash(b"u")));
+        let mut fs = State::new(iv.words(), public_input.words());
+        let mut state = keccak256::hash(&[&iv.0[..], &public_input.0[..], &[0xff, 0, 0, 0]].concat());
+        assert_eq!(fs.state(), state);
+        let lane = |digest: &[u8; 32], i: usize| u64::from_le_bytes(digest[8 * i..8 * i + 8].try_into().unwrap());
+        let challenge_of = |d: &[u8; 32]| E::new(lane(d, 0) ^ lane(d, 3), lane(d, 1) ^ lane(d, 3), lane(d, 2));
+        let bytes = |x: E, tag: u64| [x.c0.to_le_bytes(), x.c1.to_le_bytes(), x.c2.to_le_bytes(), tag.to_le_bytes()].concat();
+        for k in 0..=RATE_SCALARS {
+            let mut message = state.to_vec();
+            for i in 0..k {
+                fs.observe(f(i as u64 + 1));
+                message.extend(bytes(f(i as u64 + 1), DS_OBSERVE));
+            }
+            if k == 4 {
+                message.splice(128..128, 4u64.to_le_bytes());
+            }
+            message.extend((k as u32).to_le_bytes());
+            assert_eq!(message.len(), if k == 4 { 172 } else { 36 + 32 * k });
+            let challenge = fs.sample();
+            state = keccak256::hash(&message);
+            assert_eq!(fs.state(), state, "{k} scalars");
+            assert_eq!(challenge, challenge_of(&state));
+        }
+        // A fifth scalar steps the four before it, and joins the next step alone.
+        let mut message = state.to_vec();
+        for i in 0..5 {
+            fs.observe(f(i + 9));
+            if i < 4 {
+                message.extend(bytes(f(i + 9), DS_OBSERVE));
+            }
+        }
+        // Four scalars: the count as a word ends the first block, before the fourth.
+        message.splice(128..128, 4u64.to_le_bytes());
+        message.extend(4u32.to_le_bytes());
+        assert_eq!(message.len(), 172);
+        let full = keccak256::hash(&message);
+        // A grind: the nonce waits after the fifth scalar, under its own tag (a one-block step).
+        let nonce = fs.grind::<Sequential>(6).expect("six bits send a nonce");
+        let message = [&full[..], &bytes(f(13), DS_OBSERVE), &bytes(E::new(nonce, 0, 0), DS_POW_NONCE), &2u32.to_le_bytes()].concat();
+        state = keccak256::hash(&message);
+        assert_eq!(fs.state(), state);
+        assert_eq!(lane(&state, 3) & 63, 0, "the proof of work is the digest's fourth lane");
+        assert_eq!(fs.sample(), challenge_of(&state));
+        // A grind whose nonce is the fourth scalar: a two-block step.
+        for i in 0..3 {
+            fs.observe(f(i + 20));
+        }
+        let nonce = fs.grind::<Sequential>(6).expect("six bits send a nonce");
+        let mut message = state.to_vec();
+        for i in 0..3 {
+            message.extend(bytes(f(i + 20), DS_OBSERVE));
+        }
+        message.extend(4u64.to_le_bytes());
+        message.extend(bytes(E::new(nonce, 0, 0), DS_POW_NONCE));
+        message.extend(4u32.to_le_bytes());
+        assert_eq!(message.len(), 172);
+        state = keccak256::hash(&message);
+        assert_eq!(fs.state(), state);
+        assert_eq!(lane(&state, 3) & 63, 0);
+        assert_eq!(fs.sample(), challenge_of(&state));
     }
 
     #[test]
@@ -407,18 +364,9 @@ mod tests {
             let good = clone.grind::<Sequential>(bits).unwrap();
             let expected = (0..=good).find(|&n| pow_bits_ok(&sp, n, bits)).unwrap();
             assert_eq!(good, expected, "smallest nonce at {bits} bits");
-            // From inside a batch, as `grind_sample` resumes: the smallest passing nonce at least `from`.
-            for from in [good + 1, 63] {
-                let next = (from..).find(|&n| pow_bits_ok(&sp, n, bits)).unwrap();
-                assert_eq!(
-                    sp.clone().grind_from::<Sequential>(bits, from),
-                    Some(next),
-                    "from {from} at {bits} bits"
-                );
-            }
             // The grind's own permutation draws the next challenge, and the one after is fresh.
             let mut expected_state = sp.clone();
-            expected_state.absorb(E::new(good, 0), DS_POW_NONCE);
+            expected_state.absorb(E::new(good, 0, 0), DS_POW_NONCE);
             assert_eq!(clone.sample(), expected_state.sample());
             assert_eq!(clone.sample(), expected_state.sample());
         }

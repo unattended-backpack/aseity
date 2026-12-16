@@ -1,3 +1,18 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tim Clancy <tim@rockhopper.us>
+Date: Sat, 12 Dec 2026 13:51:11 -0500
+Subject: [PATCH] pcs 0005-keccak-factored-weights
+
+---
+ crates/verifier/Cargo.toml      |   4 +
+ crates/verifier/src/factored.rs | 312 ++++++++++++++++++++++++++++++++
+ crates/verifier/src/keccak.rs   |  68 +++++--
+ crates/verifier/src/lib.rs      |  14 +-
+ 4 files changed, 373 insertions(+), 25 deletions(-)
+ create mode 100644 crates/verifier/src/factored.rs
+
+diff --git a/crates/verifier/Cargo.toml b/crates/verifier/Cargo.toml
+index 2ff3055af..9b3674e7d 100644
 --- a/crates/verifier/Cargo.toml
 +++ b/crates/verifier/Cargo.toml
 @@ -13,3 +13,7 @@ workspace = true
@@ -8,6 +23,9 @@
 +# the same checks at a fraction of the field products, as the EVM port computes them. Off by default: the verifier is
 +# then unchanged.
 +factored = []
+diff --git a/crates/verifier/src/factored.rs b/crates/verifier/src/factored.rs
+new file mode 100644
+index 000000000..dfa52fa4f
 --- /dev/null
 +++ b/crates/verifier/src/factored.rs
 @@ -0,0 +1,312 @@
@@ -227,7 +245,7 @@
 +        }
 +
 +        fn element(&mut self) -> E {
-+            E::new(self.word(), self.word())
++            E::new(self.word(), self.word(), self.word())
 +        }
 +
 +        fn elements(&mut self, n: usize) -> Vec<E> {
@@ -269,7 +287,7 @@
 +        }
 +        // At the corners of the cube the local point picks one position out.
 +        for position in [0, 1, 63, 64, 65, 64 * 24 + 63, 777] {
-+            let local: Vec<E> = (0..11).map(|k| E::new(position as u64 >> k & 1, 0)).collect();
++            let local: Vec<E> = (0..11).map(|k| E::new(position as u64 >> k & 1, 0, 0)).collect();
 +            let eq_lane = eq_kernel(&local[6..]);
 +            assert_eq!(weights.at(&local[..6], &eq_lane), table[position], "position {position}");
 +        }
@@ -316,13 +334,15 @@
 +        let mut random = Random(4);
 +        for case in 0..25 {
 +            let lanes: [E; STATE_LANES] = std::array::from_fn(|lane| if lane == case { random.element() } else { E::ZERO });
-+            let point: Vec<E> = (0..6).map(|k| E::new(case as u64 >> k & 1, 0)).collect();
++            let point: Vec<E> = (0..6).map(|k| E::new(case as u64 >> k & 1, 0, 0)).collect();
 +            let eq_z = eq_kernel(&point);
 +            let table = linear_transpose(&(0..BITS).map(|j| lanes[j / 64] * eq_z[j % 64]).collect::<Vec<E>>());
 +            check(&Weights::rounds(lanes, &point, eq_z), &table, &mut random);
 +        }
 +    }
 +}
+diff --git a/crates/verifier/src/keccak.rs b/crates/verifier/src/keccak.rs
+index eb559bf8f..14655c0b4 100644
 --- a/crates/verifier/src/keccak.rs
 +++ b/crates/verifier/src/keccak.rs
 @@ -12,6 +12,8 @@ use std::ops::{Add, AddAssign};
@@ -331,10 +351,10 @@
  use crate::hash::{KECCAK_PI, KECCAK_RC, KECCAK_RHO, ROUNDS};
 +#[cfg(feature = "factored")]
 +use crate::factored::Weights;
- use crate::layout::{K_BITS, KECCAK_FILL1_COL, KECCAK_FLAG_COL, KECCAK_FLAGS, QKECCAK_SLOTS, QKECCAK_SPARE};
- use crate::multilinear::{dot, eq_eval, eq_kernel, log2_ceil, multilinear_eval, poly_eval};
- use crate::transcript::{Transcript, grinding_bits, sumcheck};
-@@ -278,7 +280,10 @@ struct Claim {
+ use crate::layout::{
+     K_BITS, KECCAK_FLAG_COL, KECCAK_FLAGS, KECCAK_PART_A_COL, KECCAK_PART_B_COL, QKECCAK_SLOTS, QKECCAK_SPARE,
+ };
+@@ -296,7 +298,10 @@ struct Claim {
      value: E,
      mu: Vec<E>,      // the weight of each instance of a pack
      point: Vec<E>,   // a pack index, then a segment index
@@ -345,7 +365,7 @@
  }
  
  /// The position `k` columns along from `j`, in the same row and slice.
-@@ -345,11 +350,14 @@ fn verify_layer(
+@@ -375,11 +380,14 @@ fn verify_layer(
          let mut iota = E::ZERO;
          for (segment, &weight) in segments.iter().enumerate().take(shape.segments()) {
              let constant = KECCAK_RC[shape.depth * (segment + 1) - step - 1];
@@ -365,7 +385,7 @@
          }
          require(
              projected + iota * claim.mu.iter().sum::<E>() == claim.value,
-@@ -375,6 +383,9 @@ fn verify_layer(
+@@ -403,6 +411,9 @@ fn verify_layer(
      // Position `j = 64 lane + z` splits the point in two, so `eq(local, j) = eq_z[z] * eq_lane[lane]`.
      let (eq_z, eq_lane) = (eq_kernel(&local[..6]), eq_kernel(&local[6..]));
      if transcript.checked() {
@@ -375,7 +395,7 @@
          let at_local = claim
              .weights
              .chunks(64)
-@@ -396,12 +407,15 @@ fn verify_layer(
+@@ -422,12 +433,15 @@ fn verify_layer(
          let shifted = |k| eq_lane[along(64 * lane, k) / 64];
          eq_lane[lane] + beta * (shifted(4) + beta * shifted(3))
      });
@@ -393,7 +413,7 @@
      })
  }
  
-@@ -410,16 +424,29 @@ fn verify_layer(
+@@ -436,16 +450,29 @@ fn verify_layer(
  /// `STATE_LANES * (first + m) + l`, for the first `count` segments.
  fn slot_row(shape: KeccakShape, claim: &Claim, first: usize, count: usize, slots: &[E]) -> [E; 64] {
      let segments = eq_kernel(&claim.point[shape.pack_bits()..]);
@@ -430,7 +450,7 @@
  }
  
  /// The weights per `64 slot + bit` of a claim combining by `words` the words of `windows`: bit `z` of a word weighs
-@@ -458,8 +485,8 @@ pub fn input_slice_weights(rho: &[E], slots: &[E]) -> [E; 64] {
+@@ -484,8 +511,8 @@ pub fn input_slice_weights(rho: &[E], slots: &[E]) -> [E; 64] {
  }
  
  /// The reduction: a claim on every segment's output at `instance`, `depth` layers down to the committed states, then
@@ -441,7 +461,7 @@
  /// committed. `inputs` weighs the input words ([`input_words`]) and `input_value` claims their weighted sum at
  /// `instance`, opened at bit level with the committed states. Returns the opening's point and its 64 slices, the bits
  /// of `q_keccak` there.
-@@ -467,14 +494,14 @@ pub(crate) fn verify_keccak(
+@@ -493,14 +520,14 @@ pub(crate) fn verify_keccak(
      transcript: &mut Transcript,
      shape: KeccakShape,
      instance: &[E],
@@ -458,7 +478,7 @@
              && inputs.len() <= INPUT_WORDS
              && shape.log_steps >= PACK_BITS,
          VerifierError::AnnouncedTableSizes,
-@@ -490,7 +517,10 @@ pub(crate) fn verify_keccak(
+@@ -514,7 +541,10 @@ pub(crate) fn verify_keccak(
          value: committed + eq_kernel(&segment)[shape.segments() - 1] * output_value,
          mu: eq_kernel(&instance[..PACK_BITS]),
          point,
@@ -470,6 +490,8 @@
      };
      let mut claim = verify_layer(transcript, shape, 0, &first)?;
      for step in 1..shape.depth {
+diff --git a/crates/verifier/src/lib.rs b/crates/verifier/src/lib.rs
+index 7677c1784..2dcb4c9cd 100644
 --- a/crates/verifier/src/lib.rs
 +++ b/crates/verifier/src/lib.rs
 @@ -32,6 +32,8 @@ macro_rules! stage {
@@ -481,16 +503,16 @@
  #[cfg(feature = "count")]
  pub mod count;
  pub mod da;
-@@ -68,7 +70,7 @@ pub use whir::{Subspace, WhirConfig, derive_config, subspace_roots};
- use bus::{ColumnClaim, N_TREES, table_sumcheck, verify_bus_balance};
+@@ -67,7 +69,7 @@ pub use whir::{Subspace, WhirConfig, derive_config, subspace_roots};
+ use bus::{ColumnClaim, table_sumcheck, verify_bus_balance};
  use field::powers;
  use hash::{ROUNDS, STATE_LANES};
 -use keccak::{INPUT_WORDS, KeccakShape, LANE_BITS, OUTPUT_WORDS, output_weights, verify_keccak};
 +use keccak::{INPUT_WORDS, KeccakShape, LANE_BITS, OUTPUT_WORDS, verify_keccak};
  use layout::{
-     GLOBAL_COLUMN_BASES, KECCAK_INW, KECCAK_OUT, MEMORY_0, MEMORY_1, N_TABLES, OP_KECCAK, QKECCAK, build_layout,
- };
-@@ -316,8 +318,8 @@ pub fn verify_keccak_batch(
+     GLOBAL_COLUMN_BASES, KECCAK_INW, KECCAK_OUT, MEMORY_0, MEMORY_1, MEMORY_2, N_TABLES, OP_KECCAK, QKECCAK,
+     build_layout,
+@@ -307,8 +309,8 @@ pub fn verify_keccak_batch(
      let instance = transcript.samples(log_steps);
      let lane_weights = eq_kernel(&transcript.samples(LANE_BITS));
      let output = transcript.next_scalar()?;
@@ -498,15 +520,15 @@
 -    let (point, slices) = verify_keccak(&mut transcript, shape, &instance, (&weights, output), (&[], E::ZERO))?;
 +    let (point, slices) =
 +        verify_keccak(&mut transcript, shape, &instance, (&lane_weights[..STATE_LANES], output), (&[], E::ZERO))?;
-     let (target, weight) = ring_switch(point, &slices, &mut transcript)?;
+     let (target, weight) = ring_switch(point, &slices, &mut transcript);
      let claims: Vec<StackClaim> = vec![(Box::new(weight), target), ood];
      // The commitment encodes the lanes the states fill, as an execution proof's does.
-@@ -341,13 +343,13 @@ const _: () = assert!(
- );
+@@ -325,13 +327,13 @@ pub const KECCAK_INPUT_BASE: usize = 48;
+ const _: () = assert!(OUTPUT_WORDS <= KECCAK_INPUT_BASE && KECCAK_INPUT_BASE + INPUT_WORDS <= 1 << KECCAK_WORD_BITS);
  
  /// The KECCAK table's claims at its point on the output words, `out`, and the input words, `input`, as one claim on the
--/// output's bits and one on the input words, batched by an `eq` table over [`KECCAK_WORD_BITS`] challenges (degree 7
--/// in them): what the Keccak reduction takes. Each is its weights, per bit and per word, and its value.
+-/// output's bits and one on the input words, batched by an `eq` table over [`KECCAK_WORD_BITS`] challenges: what the
+-/// Keccak reduction takes. Each is its weights, per bit and per word, and its value.
 +/// output words and one on the input words, batched by an `eq` table over [`KECCAK_WORD_BITS`] challenges (degree 7
 +/// in them): what the Keccak reduction takes. Each is its word weights and its value.
  fn keccak_claims(transcript: &mut Transcript, out: &[E], input: &[E]) -> [(Vec<E>, E); 2] {

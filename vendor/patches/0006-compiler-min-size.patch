@@ -1,6 +1,17 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tim Clancy <tim@rockhopper.us>
+Date: Sat, 12 Dec 2026 13:33:29 -0500
+Subject: [PATCH] pcs 0006-compiler-min-size
+
+---
+ crates/zkdsl_compiler/src/lib.rs | 13 ++++++++++---
+ 1 file changed, 10 insertions(+), 3 deletions(-)
+
+diff --git a/crates/zkdsl_compiler/src/lib.rs b/crates/zkdsl_compiler/src/lib.rs
+index 12593ffb6..f635af592 100644
 --- a/crates/zkdsl_compiler/src/lib.rs
 +++ b/crates/zkdsl_compiler/src/lib.rs
-@@ -48,9 +48,16 @@ pub use parser::{f128_literal, parse, parse_const, parse_with_constants, parse_w
+@@ -48,9 +48,16 @@ pub use parser::{parse, parse_const, parse_with_constants, parse_with_replacemen
  /// Compile an [`Ast`] to a provable [`CompiledProgram`]. Panics on a malformed program
  /// (unbound variable, missing `main`, address overflow).
  pub fn compile(ast: &Ast) -> CompiledProgram {
@@ -18,7 +29,7 @@
  }
  
  /// Lower every function, `main` first.
-@@ -106,7 +113,7 @@ fn lower_all(ast: &Ast) -> (Vec<Lowered>, JumpTables) {
+@@ -109,7 +116,7 @@ fn lower_all(ast: &Ast) -> (Vec<Lowered>, JumpTables) {
  }
  
  /// Lay out the lowered functions and the jump tables, and resolve them to a [`CompiledProgram`].
@@ -27,7 +38,7 @@
      // The tables sit past `main`'s own cells. At pc 0, in `main`'s frame (`fp = g^0`),
      // one `SET` per slot writes them, then falls through into `main`.
      let tables_base = lowered[0].frame_size;
-@@ -157,7 +164,7 @@ fn assemble(mut lowered: Vec<Lowered>, tables: JumpTables) -> CompiledProgram {
+@@ -160,7 +167,7 @@ fn assemble(mut lowered: Vec<Lowered>, tables: JumpTables) -> CompiledProgram {
      // The sentinel needs a slot of its own PAST all real code: pad from
      // total + 1, so a program of exactly 2^k instructions doesn't collide
      // its last instruction with the halt pc.

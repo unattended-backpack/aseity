@@ -13,7 +13,6 @@ members = [
     "crates/lean_da",
     "crates/claims",
     "crates/aggregation",
-    "crates/zk",
     "crates/lean_vm",
     "crates/stable_prover/*",
     "crates/experimental_prover/*",

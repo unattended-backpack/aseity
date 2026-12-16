@@ -36,6 +36,29 @@ impl F64 {
         self.0 == 0
     }
 
+    /// `self * g` with `g = x`: a shift, and a fold of bit 64 by `x^64 = x^4 + x^3 + x + 1`.
+    ///
+    /// `const`, so a table of `g^k` can be built at compile time.
+    #[inline]
+    #[must_use]
+    pub const fn mul_by_g(self) -> Self {
+        let carry = self.0 >> 63;
+        Self((self.0 << 1) ^ (R64 * carry))
+    }
+
+    /// `self / g` with `g = x`, the inverse of the product by `g`.
+    ///
+    /// Bit 0 says whether that product folded: if so, unfold it and set bit 63.
+    #[inline(always)]
+    #[must_use]
+    pub const fn div_by_g(self) -> Self {
+        Self(if self.0 & 1 == 1 {
+            (self.0 ^ R64) >> 1 | 1 << 63
+        } else {
+            self.0 >> 1
+        })
+    }
+
     /// Squaring, as a bit spread followed by one reduction.
     ///
     /// Cross terms vanish in characteristic 2, so the square moves bit `i` to bit `2i`.
@@ -504,19 +527,9 @@ pub mod x86_64 {
 }
 
 pub mod software {
-    /// Portable 64x64 carry-less product, used by fallback paths and as the reference.
-    pub const fn clmul(a: u64, b: u64) -> u128 {
-        let mut acc = 0u128;
-        let mut i = 0;
-        // Schoolbook: XOR in `b * x^i` for every set bit `i` of `a`.
-        while i < 64 {
-            if (a >> i) & 1 != 0 {
-                acc ^= (b as u128) << i;
-            }
-            i += 1;
-        }
-        acc
-    }
+    /// Portable 64x64 carry-less product, used by fallback paths and as the reference: the verifier's, by integer
+    /// multiplication.
+    pub use verifier::clmul;
 }
 
 #[cfg(test)]
@@ -536,7 +549,9 @@ mod tests {
 
     /// Reference product: schoolbook multiply, then bit-by-bit long division by the modulus.
     fn reference_mul(a: u64, b: u64) -> u64 {
-        let mut p = software::clmul(a, b);
+        let mut p = (0..64)
+            .filter(|i| (a >> i) & 1 != 0)
+            .fold(0u128, |p, i| p ^ (b as u128) << i);
         // Clear bits 127..64 from the top, each with one shifted copy of x^64 + 0x1B.
         for bit in (64..128).rev() {
             if (p >> bit) & 1 != 0 {
@@ -638,5 +653,17 @@ mod tests {
         }
         // The full order closes the cycle.
         assert_eq!(F64::G.pow(n), F64::ONE);
+    }
+
+    /// The shift by `g` is the product by `g`, and the shift back undoes it, on both sides of the fold.
+    #[test]
+    fn mul_by_g_is_the_product_and_div_by_g_inverts_it() {
+        let mut rng = StdRng::seed_from_u64(4);
+        let corners = [0, 1, u64::MAX, 1 << 63, (1 << 63) | 1, R64].map(F64);
+        for a in (0..200).map(|_| rng.random()).chain(corners) {
+            assert_eq!(a.mul_by_g(), a * F64::G, "{a:?}");
+            assert_eq!(a.mul_by_g().div_by_g(), a, "{a:?}");
+            assert_eq!(a.div_by_g().mul_by_g(), a, "{a:?}");
+        }
     }
 }
