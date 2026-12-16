@@ -272,7 +272,6 @@ contract StageKeccak is
         The public input's, the words' and the segment's challenges are one
         verifier message, under the segment's grind.
       */
-      T.grind(_t, T.grindingBits(SEGMENT_BITS));
       uint256 _segment = T.sample(_t);
       uint256[] memory x = new uint256[](
         _words + Tables.OUTPUT_WORDS + Tables.INPUT_WORDS
@@ -370,7 +369,6 @@ contract StageKeccak is
       }
 
       // The polynomial has degree PRODUCT_BITS - 1.
-      T.grind(_t, T.grindingBits(PRODUCT_BITS - 1));
       uint256 _point = T.sample(_t);
       {
 
@@ -462,7 +460,6 @@ contract StageKeccak is
         the position `5 - k` columns along, which moves the lane and keeps `z`.
         The next claim is quadratic in beta.
       */
-      T.grind(_t, T.grindingBits(2));
       uint256 _beta = T.sample(_t);
 
       /*
@@ -801,7 +798,6 @@ contract StageKeccak is
     T.Tr memory _t
   ) private pure {
     unchecked {
-      T.grind(_t, T.grindingBits(2));
       uint256 _gamma = T.sample(_t);
       uint256 _value = _s.head[Hd.CLAIM] ^ F.mul(
         _gamma, _s.head[Hd.C] ^ F.mul(_gamma, _s.head[Hd.D])

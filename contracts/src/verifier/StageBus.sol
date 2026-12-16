@@ -114,7 +114,6 @@ contract StageBus is
       if (_depth >= 64) {
         revert AnnouncedTableSizes();
       }
-      T.grind(_t, T.grindingBits(1 << _depth));
       _s.w = T.samples(_t, SLOTS + 1);
       uint256 _shared = T.scalar(_t);
       uint256 _count = T.scalar(_t);
@@ -144,7 +143,6 @@ contract StageBus is
       uint256 _width = 1 << _levels;
 
       // The combiner batches the trees' claims, degree N_TREES - 1 in it.
-      T.grind(_t, T.grindingBits(N_TREES - 1));
       uint256 _combiner = T.sample(_t);
       uint256 _claim = P.polyEval(_s.x, 0, N_TREES, _combiner);
       uint256[] memory x;
@@ -169,7 +167,6 @@ contract StageBus is
         are zeta's first coordinates, which the table sumcheck's zerocheck also
         reads, `levels` more.
       */
-      T.grind(_t, T.grindingBits(_layer == _levels ? _levels << 1 : _levels));
       uint256[] memory y = T.samples(_t, _levels);
       uint256[] memory _child = new uint256[](_width);
       for (uint256 _tree = 0; _tree < N_TREES; ++_tree) {

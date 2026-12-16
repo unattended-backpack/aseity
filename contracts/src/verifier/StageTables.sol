@@ -91,7 +91,6 @@ contract StageTables is
   ) private pure {
     unchecked {
       uint256[6] memory h = Lay.heights(_s.head);
-      T.grind(_t, T.grindingBits(N_CONSTRAINTS + N_TREES - 1));
       uint256 _xi = T.sample(_t);
       uint256 _target;
       {
