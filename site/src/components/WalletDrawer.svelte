@@ -14,7 +14,7 @@
   import { hub } from '../lib/hub.svelte';
   import { connection } from '../lib/connect.svelte';
   import { session } from '../lib/session.svelte';
-  import { ether, messageOf, short } from '../lib/format';
+  import { messageOf } from '../lib/format';
 
   let host: HTMLDivElement;
 
@@ -53,8 +53,7 @@
       showArk = true;
       ui?.takeOver(id);
     });
-    // The drawer's top is its own: the account picker and the lock. Ark's top bar (its name, its account, its lock and
-    // the theme, which is the page's here) would be a second.
+    // No top bar: the drawer opens straight onto Ark's views. The theme is the page's; the top right button shuts it.
     ui = mount(main, { topBar: false });
     return () => watch.disconnect();
   });
@@ -118,7 +117,6 @@
   const arkShown = $derived(!extension || showArk);
 
   let problem = $state<string | null>(null);
-  const current = $derived(wallets.list.find((a) => a.current));
   async function choose(work: () => Promise<unknown>) {
     problem = null;
     // A signer chosen here is the reader's choice to connect through it.
@@ -144,28 +142,6 @@
 <aside id="wallet-drawer" class="wallet-drawer" class:open={drawer.open} class:dragging style:width="{drawer.width}px" aria-label="Wallet" inert={!drawer.open}>
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -->
   <div class="grip" role="separator" aria-orientation="vertical" aria-label="Drag to resize the wallet" tabindex="0" onpointerdown={grab} onkeydown={nudge}></div>
-  <div class="drawer-bar">
-    <!-- The signer the page sends from, named as the page names it; the embedded signer's own accounts are its Accounts. -->
-    <div class="signer" id="signer">
-      <span class="name">{extension ? 'Injected Signer' : 'Embedded Signer'}</span>
-      {#if extension}
-        {#if account.using}<span class="soft mono">{short(account.using.address)}</span>{/if}
-      {:else if wallets.state?.stage === 'unlocked' && current?.account}
-        <span class="soft">{current.name}</span>
-        <span class="soft mono">{short(current.account)}</span>
-        {#if wallets.state.balance !== undefined}<span class="soft">{ether(BigInt(wallets.state.balance))}</span>{/if}
-      {/if}
-    </div>
-    {#if !extension && wallets.state?.opened}
-      <button type="button" class="link" id="drawer-accounts" onclick={() => { showArk = true; ui?.showAccounts(); }}>Accounts</button>
-    {/if}
-    {#if !extension && wallets.state?.opened}
-      <button type="button" class="icon lock" id="lock" title="Lock every account" aria-label="Lock every account" onclick={() => ui?.lock()}>
-        <svg aria-hidden="true" viewBox="0 0 20 20" fill="none"><path d="M6 9V6.5a4 4 0 1 1 8 0V9" stroke="currentColor" stroke-width="1.6"/><rect x="4" y="9" width="12" height="8.5" stroke="currentColor" stroke-width="1.6"/></svg>
-      </button>
-    {/if}
-    <button type="button" class="shut" aria-label="Close the wallet" title="Close" onclick={() => drawer.show(false)}>×</button>
-  </div>
   {#if problem}<p class="drawer-note bad">{problem}</p>{/if}
   {#if extension && !showArk}
     <section class="extension-card">

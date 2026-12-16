@@ -203,7 +203,7 @@ test('chrome: a reload reconnects; locked, or disconnected, the page shows the c
     await expect.poll(() => w.isClosed(), { timeout: 10_000 }).toBe(true)
     // The injected signer's Disconnect is in the drawer, which the top right button opens.
     if (!(await tab.locator('aside.wallet-drawer.open').count())) await tab.locator('#account').click()
-    await expect(tab.locator('#signer')).toContainText('Injected Signer')
+    await expect(tab.locator('.extension-card')).toContainText('Sending from the Ark extension')
     await tab.locator('#disconnect').click()
     await expect(tab.locator('#use-injected')).toBeVisible({ timeout: 10_000 })
     await tab.reload()

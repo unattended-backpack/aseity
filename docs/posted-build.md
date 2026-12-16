@@ -966,6 +966,17 @@ program opening and the in-guest rebuild; new deviations go there).
       Chrome's floor for the side panel, by dragging or by a narrow window.
     - Checked: Ark's e2e (13 passed, 3 skipped as before), its pcs page tests against the preview (3 passed), the
       page's tests (42 of 43, as before); the drawer seen headless at its narrowest.
+62. **No drawer bar; the drawer meets the window's edge (Tim, 2026-12-16).**
+    - The drawer's top bar (the signer's name, its account, Accounts, the lock, the close) is gone: the drawer opens
+      straight onto Ark's views, and the top right button shuts it. Item 61's heavier top rule goes with it. With it
+      went the embedded signer's only Lock and only way to its accounts view in the page; to be placed again as the
+      embedded signer's UI is worked on.
+    - The drawer and its rules stopped 8px short of the window's right edge: the window kept a gutter for its
+      scrollbar, and a fixed drawer sits inside it. The body is now the page's scroller (`html` does not scroll),
+      with its gutter and scrollbar beside the drawer; the body is focused on load, so the keys scroll it as they did
+      the window, and the page's two `scrollTo` calls scroll the body.
+    - Checked: headless, the drawer's right edge is the window's (1400 of 1400), wheel and PageDown scroll the page
+      before any click; Ark's pcs page tests against the preview (3 passed); the page's tests (42 of 43, as before).
 
 ### Step 6d, part 1: Brainfuck on posted batches (done)
 

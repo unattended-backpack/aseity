@@ -10,7 +10,7 @@ class Route {
   constructor() {
     addEventListener('hashchange', () => {
       this.#hash = location.hash;
-      scrollTo(0, 0);
+      document.body.scrollTo(0, 0);
     });
   }
 }

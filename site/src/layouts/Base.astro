@@ -26,7 +26,9 @@ const { title } = Astro.props;
       })();
     </script>
   </head>
-  <body>
+  <!-- The body is the page's scroller (site.css): focused, the keys scroll it as they would the window. -->
+  <body tabindex="-1">
+    <script is:inline>document.body.focus({ preventScroll: true });</script>
     <main><slot /></main>
     <footer>
       <div>

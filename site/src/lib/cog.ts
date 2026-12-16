@@ -4,7 +4,7 @@ export function setOperator() {
   setTimeout(() => {
     const cog = document.getElementById('settings');
     if (cog?.getAttribute('aria-expanded') !== 'true') cog?.click();
-    scrollTo({ top: 0 });
+    document.body.scrollTo({ top: 0 });
     setTimeout(() => document.querySelector<HTMLInputElement>('.panel .operator-address')?.focus());
   });
 }

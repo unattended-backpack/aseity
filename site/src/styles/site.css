@@ -52,8 +52,11 @@
   --red: #feb2b2; --red-bg: #822727; --alarm: #63171b;
 }
 * { box-sizing: border-box; border-radius: 0; }
-html { scrollbar-gutter: stable; background: var(--bg); }
-body { margin: 0; min-height: 100vh; display: flex; flex-direction: column; background: var(--bg); color: var(--ink);
+/* The body scrolls, not the window: its scrollbar is then beside the wallet drawer, and the drawer meets the window's
+   right edge. */
+html { height: 100%; overflow: hidden; background: var(--bg); }
+body:focus { outline: none; }
+body { margin: 0; height: 100%; overflow-y: auto; scrollbar-gutter: stable; display: flex; flex-direction: column; background: var(--bg); color: var(--ink);
   font: 400 14px/20px var(--face); text-rendering: geometricPrecision; font-variant-numeric: tabular-nums lining-nums;
   font-variant-ligatures: no-contextual; }
 ::selection { background: var(--selection); }
@@ -371,7 +374,7 @@ td a { white-space: nowrap; }
 
 /* The wallet drawer: Ark's views at the right edge, over nothing; the page makes room beside it and scrolls on its
    own. Its left edge is dragged to resize it. */
-body { padding-right: var(--wallet-drawer, 0px); transition: padding-right 160ms ease; }
+body { margin-right: var(--wallet-drawer, 0px); transition: margin-right 160ms ease; }
 .wallet-drawer { position: fixed; top: 0; right: 0; bottom: 0; z-index: 40; display: flex; flex-direction: column;
   min-width: 360px; background: var(--bg); border-left: 2px solid var(--line); transform: translateX(100%); transition: transform 160ms ease;
   box-shadow: -8px 0 24px rgba(0, 0, 0, 0.12); }
@@ -379,20 +382,14 @@ body { padding-right: var(--wallet-drawer, 0px); transition: padding-right 160ms
 .wallet-drawer.dragging, body:has(.wallet-drawer.dragging) { transition: none; user-select: none; }
 .wallet-drawer .grip { position: absolute; left: -5px; top: 0; bottom: 0; width: 10px; cursor: ew-resize; z-index: 1; }
 .wallet-drawer .grip:hover, .wallet-drawer .grip:focus-visible, .wallet-drawer.dragging .grip { background: linear-gradient(90deg, transparent 4px, var(--hover) 4px, var(--hover) 6px, transparent 6px); outline: none; }
-.wallet-drawer .signer { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 8px; flex: 1 1 auto; min-width: 0; }
-.wallet-drawer .signer .name { color: var(--ink); font-weight: 600; }
-.wallet-drawer .drawer-bar { display: flex; align-items: center; gap: 8px; padding: 8px 10px 8px 14px; border-bottom: 2px solid var(--line); margin-left: -2px; padding-left: 16px; font-size: 13px; }
 .wallet-drawer .drawer-note { margin: 6px 14px 0; font-size: 13px; }
 .wallet-drawer .extension-card { margin: 12px 14px; }
 .wallet-drawer .extension-card .mono { overflow-wrap: anywhere; }
 .wallet-drawer .ark.hidden { display: none; }
-.wallet-drawer .shut { border: 0; font-size: 20px; line-height: 20px; padding: 2px 6px; }
 .wallet-drawer .ark { flex: 1 1 auto; min-height: 0; }
-@media (max-width: 720px) { body { padding-right: 0; } .wallet-drawer { width: 100vw !important; } .wallet-drawer .grip { display: none; } }
+@media (max-width: 720px) { body { margin-right: 0; } .wallet-drawer { width: 100vw !important; } .wallet-drawer .grip { display: none; } }
 /* A first visit: nothing is asked of any node or operator until they are chosen in the wallet. */
 .welcome { max-width: 720px; }
 .welcome p { margin: 0 0 10px; }
 .welcome.signers { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
 .welcome.signers .note { flex-basis: 100%; }
-.wallet-drawer .lock { border: 0; padding: 4px; width: 30px; height: 30px; color: var(--link); }
-.wallet-drawer .lock svg { width: 20px; height: 20px; }
