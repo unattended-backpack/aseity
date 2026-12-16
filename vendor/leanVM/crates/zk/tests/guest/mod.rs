@@ -66,6 +66,8 @@ pub fn program(main: &str, slot_log: usize, aux_cap: usize, kbc: usize, extra: &
     let mut map = aggregation::placeholder_map_above_floor(kbc);
     map.extend(zk_pcs::guest::placeholders());
     zk_placeholders(&mut map, slot_log, aux_cap);
+    // The leanPCS shapes the full verifier accepts: one, which a program that never opens C never reaches.
+    aggregation::zk_guest::zk_shape_placeholders(&mut map, &[(16, 1)]);
     for (name, value) in extra {
         map.insert((*name).to_string(), value.clone());
     }

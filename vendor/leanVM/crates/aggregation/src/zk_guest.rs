@@ -81,20 +81,57 @@ pub fn zk_placeholders(map: &mut BTreeMap<String, String>, slot_log: usize, aux_
     }
 }
 
-/// The placeholders of a program over [`zk_prelude`] that verifies proofs of bytecode log `kbc`: this guest's (its
-/// opening candidates from above the PCS floor), the leanPCS verifier's, and the zero-knowledge verifier's.
-pub fn zk_placeholder_map(kbc: usize) -> BTreeMap<String, String> {
+/// A shape of the commitment `C` the verifier accepts: the stack's log, `16..=29` (`zk::opening::committed_log` at
+/// most its `MAX_COMMITTED_LOG`), and the rate exponent it is opened at.
+pub type ZkShape = (usize, usize);
+
+/// The accepted shapes' placeholders: `zk_verify_execution` instantiates leanPCS's verifier for these alone, and
+/// refuses a proof of any other.
+///
+/// # Panics
+///
+/// On no shape, a repeated one, or one outside the admitted stack logs and rates.
+pub fn zk_shape_placeholders(map: &mut BTreeMap<String, String>, shapes: &[ZkShape]) {
+    assert!(!shapes.is_empty(), "at least one shape");
+    for (i, &(stack_log, rate)) in shapes.iter().enumerate() {
+        assert!(
+            (16..=29).contains(&stack_log)
+                && (verifier::MIN_LOG_INV_RATE..=verifier::MAX_LOG_INV_RATE).contains(&rate)
+                && zk::opening::committed_log(stack_log) <= zk::opening::MAX_COMMITTED_LOG
+                && !shapes[..i].contains(&(stack_log, rate)),
+            "shape {:?}",
+            (stack_log, rate)
+        );
+    }
+    let list = |f: fn(&ZkShape) -> usize| {
+        format!("[{}]", shapes.iter().map(|s| f(s).to_string()).collect::<Vec<_>>().join(", "))
+    };
+    for (name, value) in [
+        ("ZK_PCS_SHAPES", shapes.len().to_string()),
+        ("ZK_PCS_STACK", list(|s| s.0)),
+        ("ZK_PCS_RATE", list(|s| s.1)),
+    ] {
+        assert!(map.insert(format!("{name}_PLACEHOLDER"), value).is_none());
+    }
+}
+
+/// The placeholders of a program over [`zk_prelude`] that verifies proofs of bytecode log `kbc` of the accepted
+/// `shapes`: this guest's (its opening candidates from above the PCS floor), the leanPCS verifier's, and the
+/// zero-knowledge verifier's.
+pub fn zk_placeholder_map(kbc: usize, shapes: &[ZkShape]) -> BTreeMap<String, String> {
     let mut map = super::placeholders::placeholder_map_above_floor(kbc);
     map.extend(zk_pcs::guest::placeholders());
     zk_placeholders(&mut map, ZK_SLOT_LOG, ZK_AUX_CAP);
+    zk_shape_placeholders(&mut map, shapes);
     map
 }
 
-/// The program [`zk_prelude`] then `main` make, verifying proofs of bytecode log `kbc`, each of `extra` an identifier
-/// replaced by its text.
-pub fn zk_program(main: &str, extra: &[(&str, String)], kbc: usize) -> Program {
+/// The program [`zk_prelude`] then `main` make, verifying proofs of bytecode log `kbc` of the accepted `shapes`, each
+/// of `extra` an identifier replaced by its text. The hub's apps prove at rate 1, so `[(m, 1)]` over the stack logs
+/// `m` its apps reach is its set.
+pub fn zk_program(main: &str, extra: &[(&str, String)], kbc: usize, shapes: &[ZkShape]) -> Program {
     let source = format!("{}{main}", zk_prelude());
-    let mut map = zk_placeholder_map(kbc);
+    let mut map = zk_placeholder_map(kbc, shapes);
     for (name, value) in extra {
         map.insert((*name).to_string(), value.clone());
     }
@@ -118,7 +155,8 @@ fn padded(values: &[E], len: usize) -> Vec<E> {
 
 /// The hint streams `zk_verify_execution` reads for a zero-knowledge proof of `bytecode` under `public_input`, its
 /// `transcript` and leanPCS's `opening`: the transcript's scalars and the outer proof's auxiliary values, padded to the
-/// guest's caps; the placement hints of its announced layout; the opening's streams. Nothing is checked here (the
+/// guest's caps; the placement hints of its announced layout; which of the accepted `shapes` the proof's is (the
+/// first, when none is: the guest refuses it); the opening's streams. Nothing is checked here (the
 /// guest checks it all): the proof is read as the native verifier reads it, so only a proof it cannot walk (sizes out
 /// of range, too short or too long) makes no hints.
 pub fn zk_hints(
@@ -126,6 +164,7 @@ pub fn zk_hints(
     public_input: &[u8; 32],
     transcript: &[u8],
     opening: &[u8],
+    shapes: &[ZkShape],
 ) -> Result<Vec<ZkHint>, VerifierError> {
     let zk::execution::Closed {
         record,
@@ -157,6 +196,10 @@ pub fn zk_hints(
     for (name, entry) in super::child::execution_placement_hints(layout.log_bytecode, layout.log_memory, rows) {
         hints.push((name.into(), vec![entry]));
     }
+    let shape = (shapes.iter())
+        .position(|&shape| shape == (layout.stack_log, log_inv_rate))
+        .unwrap_or(0);
+    hints.push(("zk_pcs_shape".into(), vec![vec![F192::from(verifier::layout::gpow(shape as u64))]]));
     for (name, entries) in zk_pcs::guest::hints(&claim, log_inv_rate, opening)? {
         hints.push((name, entries.iter().map(|e| words(e)).collect()));
     }

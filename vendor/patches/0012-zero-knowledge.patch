@@ -260,10 +260,10 @@ index a44ff9903..1593011c7 100644
      // the level-0 lanes: the zero lanes a level-0 leaf leads with are fewer than half.
 diff --git a/crates/aggregation/src/zk_guest.rs b/crates/aggregation/src/zk_guest.rs
 new file mode 100644
-index 000000000..6dcc76ed4
+index 000000000..19ac2f49c
 --- /dev/null
 +++ b/crates/aggregation/src/zk_guest.rs
-@@ -0,0 +1,164 @@
+@@ -0,0 +1,207 @@
 +//! The zero-knowledge execution verifier in the guest (`guests/zk.py`, spliced after this guest's helpers and the
 +//! leanPCS verifier's, `guests/lean_pcs.py`): its source, its placeholders, and the hints its `zk_verify_execution`
 +//! takes for one proof.
@@ -347,20 +347,57 @@ index 000000000..6dcc76ed4
 +    }
 +}
 +
-+/// The placeholders of a program over [`zk_prelude`] that verifies proofs of bytecode log `kbc`: this guest's (its
-+/// opening candidates from above the PCS floor), the leanPCS verifier's, and the zero-knowledge verifier's.
-+pub fn zk_placeholder_map(kbc: usize) -> BTreeMap<String, String> {
++/// A shape of the commitment `C` the verifier accepts: the stack's log, `16..=29` (`zk::opening::committed_log` at
++/// most its `MAX_COMMITTED_LOG`), and the rate exponent it is opened at.
++pub type ZkShape = (usize, usize);
++
++/// The accepted shapes' placeholders: `zk_verify_execution` instantiates leanPCS's verifier for these alone, and
++/// refuses a proof of any other.
++///
++/// # Panics
++///
++/// On no shape, a repeated one, or one outside the admitted stack logs and rates.
++pub fn zk_shape_placeholders(map: &mut BTreeMap<String, String>, shapes: &[ZkShape]) {
++    assert!(!shapes.is_empty(), "at least one shape");
++    for (i, &(stack_log, rate)) in shapes.iter().enumerate() {
++        assert!(
++            (16..=29).contains(&stack_log)
++                && (verifier::MIN_LOG_INV_RATE..=verifier::MAX_LOG_INV_RATE).contains(&rate)
++                && zk::opening::committed_log(stack_log) <= zk::opening::MAX_COMMITTED_LOG
++                && !shapes[..i].contains(&(stack_log, rate)),
++            "shape {:?}",
++            (stack_log, rate)
++        );
++    }
++    let list = |f: fn(&ZkShape) -> usize| {
++        format!("[{}]", shapes.iter().map(|s| f(s).to_string()).collect::<Vec<_>>().join(", "))
++    };
++    for (name, value) in [
++        ("ZK_PCS_SHAPES", shapes.len().to_string()),
++        ("ZK_PCS_STACK", list(|s| s.0)),
++        ("ZK_PCS_RATE", list(|s| s.1)),
++    ] {
++        assert!(map.insert(format!("{name}_PLACEHOLDER"), value).is_none());
++    }
++}
++
++/// The placeholders of a program over [`zk_prelude`] that verifies proofs of bytecode log `kbc` of the accepted
++/// `shapes`: this guest's (its opening candidates from above the PCS floor), the leanPCS verifier's, and the
++/// zero-knowledge verifier's.
++pub fn zk_placeholder_map(kbc: usize, shapes: &[ZkShape]) -> BTreeMap<String, String> {
 +    let mut map = super::placeholders::placeholder_map_above_floor(kbc);
 +    map.extend(zk_pcs::guest::placeholders());
 +    zk_placeholders(&mut map, ZK_SLOT_LOG, ZK_AUX_CAP);
++    zk_shape_placeholders(&mut map, shapes);
 +    map
 +}
 +
-+/// The program [`zk_prelude`] then `main` make, verifying proofs of bytecode log `kbc`, each of `extra` an identifier
-+/// replaced by its text.
-+pub fn zk_program(main: &str, extra: &[(&str, String)], kbc: usize) -> Program {
++/// The program [`zk_prelude`] then `main` make, verifying proofs of bytecode log `kbc` of the accepted `shapes`, each
++/// of `extra` an identifier replaced by its text. The hub's apps prove at rate 1, so `[(m, 1)]` over the stack logs
++/// `m` its apps reach is its set.
++pub fn zk_program(main: &str, extra: &[(&str, String)], kbc: usize, shapes: &[ZkShape]) -> Program {
 +    let source = format!("{}{main}", zk_prelude());
-+    let mut map = zk_placeholder_map(kbc);
++    let mut map = zk_placeholder_map(kbc, shapes);
 +    for (name, value) in extra {
 +        map.insert((*name).to_string(), value.clone());
 +    }
@@ -384,7 +421,8 @@ index 000000000..6dcc76ed4
 +
 +/// The hint streams `zk_verify_execution` reads for a zero-knowledge proof of `bytecode` under `public_input`, its
 +/// `transcript` and leanPCS's `opening`: the transcript's scalars and the outer proof's auxiliary values, padded to the
-+/// guest's caps; the placement hints of its announced layout; the opening's streams. Nothing is checked here (the
++/// guest's caps; the placement hints of its announced layout; which of the accepted `shapes` the proof's is (the
++/// first, when none is: the guest refuses it); the opening's streams. Nothing is checked here (the
 +/// guest checks it all): the proof is read as the native verifier reads it, so only a proof it cannot walk (sizes out
 +/// of range, too short or too long) makes no hints.
 +pub fn zk_hints(
@@ -392,6 +430,7 @@ index 000000000..6dcc76ed4
 +    public_input: &[u8; 32],
 +    transcript: &[u8],
 +    opening: &[u8],
++    shapes: &[ZkShape],
 +) -> Result<Vec<ZkHint>, VerifierError> {
 +    let zk::execution::Closed {
 +        record,
@@ -423,6 +462,10 @@ index 000000000..6dcc76ed4
 +    for (name, entry) in super::child::execution_placement_hints(layout.log_bytecode, layout.log_memory, rows) {
 +        hints.push((name.into(), vec![entry]));
 +    }
++    let shape = (shapes.iter())
++        .position(|&shape| shape == (layout.stack_log, log_inv_rate))
++        .unwrap_or(0);
++    hints.push(("zk_pcs_shape".into(), vec![vec![F192::from(verifier::layout::gpow(shape as u64))]]));
 +    for (name, entries) in zk_pcs::guest::hints(&claim, log_inv_rate, opening)? {
 +        hints.push((name, entries.iter().map(|e| words(e)).collect()));
 +    }
@@ -4580,10 +4623,10 @@ index 000000000..eb492370b
 +}
 diff --git a/crates/zk/tests/guest/mod.rs b/crates/zk/tests/guest/mod.rs
 new file mode 100644
-index 000000000..31bed47d2
+index 000000000..5e99c6116
 --- /dev/null
 +++ b/crates/zk/tests/guest/mod.rs
-@@ -0,0 +1,98 @@
+@@ -0,0 +1,100 @@
 +//! Programs built from the aggregation guest's helpers and the zero-knowledge layer's (`guests/zk.py`), under a
 +//! `main` of a test's own.
 +
@@ -4652,6 +4695,8 @@ index 000000000..31bed47d2
 +    let mut map = aggregation::placeholder_map_above_floor(kbc);
 +    map.extend(zk_pcs::guest::placeholders());
 +    zk_placeholders(&mut map, slot_log, aux_cap);
++    // The leanPCS shapes the full verifier accepts: one, which a program that never opens C never reaches.
++    aggregation::zk_guest::zk_shape_placeholders(&mut map, &[(16, 1)]);
 +    for (name, value) in extra {
 +        map.insert((*name).to_string(), value.clone());
 +    }
@@ -5262,10 +5307,10 @@ index 000000000..b58f32df8
 +}
 diff --git a/crates/zk/tests/walk_guest.rs b/crates/zk/tests/walk_guest.rs
 new file mode 100644
-index 000000000..df0533b34
+index 000000000..a05dbb598
 --- /dev/null
 +++ b/crates/zk/tests/walk_guest.rs
-@@ -0,0 +1,1592 @@
+@@ -0,0 +1,1646 @@
 +//! The guest's hidden walk (`guests/zk.py`, "the hidden walk") against the native recorder's, stage by stage: every
 +//! row's three sides, part and image, and the values a stage hands on.
 +//!
@@ -6374,7 +6419,8 @@ index 000000000..df0533b34
 +        "head = HeapBuf(12)",
 +        "pend = HeapBuf(8)",
 +        "eqbuf = HeapBuf(const(2 ** (ZK_LR_MIN + ZK_LR_ARMS)))",
-+        "pcs_pt = HeapBuf(const(ZK_PCS_MIN_N + ZK_PCS_SIZES))",
++        "pcs_pt = HeapBuf(ZK_PCS_POINT_CAP)",
++        "shape_h = HeapBuf(1)",
 +        "selpt = HeapBuf(const(4 * SEL_NIBBLES))",
 +        "selpt1 = HeapBuf(const(4 * SEL_NIBBLES))",
 +        "abv = HeapBuf(const(4 * SEL_NIBBLES + 1))",
@@ -6383,6 +6429,7 @@ index 000000000..df0533b34
 +        "tabs = g_squares * GEN ** WIN_TAB_AT",
 +        "hint_witness(stream[0:ZK_STREAM_CAP], \"stream\")",
 +        "hint_witness(auxc[0:ZK_AUX_CAP], \"aux\")",
++        "hint_witness(shape_h[0:1], \"zk_pcs_shape\")",
 +        // The statement seeds the sponge under the zero-knowledge IV.
 +        "iv0, iv1 = zk_transcript_iv(fsiv[GEN ** 0], fsiv[GEN])",
 +        "pi0 = pib[GEN ** 0]",
@@ -6422,8 +6469,7 @@ index 000000000..df0533b34
 +        "    kbase[GEN ** i] = kbs[i]",
 +        "g_total, col_offsets = certify_placement(kbase, g_squares)",
 +        "gmv = log2_ceil_in_the_exponent(g_total, g_squares, PCS_MIN_MU, SIZE_BITS)",
-+        "size_sel = gmv * INV_GEN ** (ZK_PCS_MIN_N - 3)",
-+        "assert log(size_sel) < ZK_PCS_SIZES",
++        "assert log(gmv * INV_GEN ** ZK_STACK_MIN) < ZK_STACK_LOGS",
 +        "root_0 = head[GEN ** 8]",
 +        "root_1 = head[GEN ** 9]",
 +        "ood_0 = head[GEN ** 10]",
@@ -6530,9 +6576,11 @@ index 000000000..df0533b34
 +        "assert (slots_at + data_at) * u * factor == last",
 +        "pcs_pt[xl_g] = alpha / (1 + alpha)",
 +        "pcs_pt[xl_g * GEN] = a2 / (1 + a2)",
-+        // leanPCS's opening of C, at its shape: n = stack_log + 3, the announced rate.
-+        "pcs_sel = rate_sel ** ZK_PCS_SIZES * size_sel",
-+        "done = match(log(pcs_sel), range(0, ZK_PCS_ARMS), lambda c: zk_pcs_at(root_0, root_1, ood_0, ood_1, pcs_pt, u, tabs, ZK_PCS_MIN_N + c % ZK_PCS_SIZES, 1 + c // ZK_PCS_SIZES))",
++        // leanPCS's opening of C at the accepted shape the host names, which must be the proof's: n = stack_log + 3,
++        // the announced rate. A proof of no accepted shape has none to name.
++        "shape_g = shape_h[GEN ** 0]",
++        "assert log(shape_g) < ZK_PCS_SHAPES",
++        "done = match(log(shape_g), range(0, ZK_PCS_SHAPES), lambda i: zk_pcs_at(root_0, root_1, ood_0, ood_1, pcs_pt, u, tabs, gmv, rate_sel, ZK_PCS_STACK[i], ZK_PCS_RATE[i]))",
 +        "return",
 +    ] {
 +        writeln!(w, "    {line}").unwrap();
@@ -6624,6 +6672,14 @@ index 000000000..df0533b34
 +/// The guest verifies the zero-knowledge proof of the case at `steps`, with `tamper` made; whether it accepts. The
 +/// native verifier's verdict is asserted alongside: it accepts exactly what the guest must.
 +fn run_full(steps: usize, tamper: Option<Tamper>) -> bool {
++    run_full_with(steps, tamper, SHAPES)
++}
++
++/// The leanPCS shapes the tests' guest accepts: rate 1, every stack log their proofs reach.
++const SHAPES: &[(usize, usize)] = &[(22, 1), (23, 1), (24, 1)];
++
++/// [`run_full`] with a guest that accepts `shapes`.
++fn run_full_with(steps: usize, tamper: Option<Tamper>, shapes: &[(usize, usize)]) -> bool {
 +    let f = case(steps);
 +    let bytecode = f.program.bytecode();
 +    let pi = &f.public_input_bytes;
@@ -6642,19 +6698,27 @@ index 000000000..df0533b34
 +    PROGRAMS.lock().unwrap().push(((4, steps, tamper.is_some()), text.clone()));
 +    held(VERIFY_BEGIN, VERIFY_END, VERIFY_COMMENT, VERIFY_SIGNATURE, &body);
 +    let program: &'static Program = {
-+        static COMPILED: Mutex<Vec<(usize, &'static Program)>> = Mutex::new(Vec::new());
++        type Compiled = ((usize, Vec<(usize, usize)>), &'static Program);
++        static COMPILED: Mutex<Vec<Compiled>> = Mutex::new(Vec::new());
 +        let mut compiled = COMPILED.lock().unwrap();
-+        match compiled.iter().find(|(kbc, _)| *kbc == layout.log_bytecode) {
++        let key = (layout.log_bytecode, shapes.to_vec());
++        match compiled.iter().find(|(k, _)| *k == key) {
 +            Some((_, program)) => program,
 +            None => {
-+                let program = &*Box::leak(Box::new(aggregation::zk_guest::zk_program(FULL_MAIN, &[], layout.log_bytecode)));
-+                compiled.push((layout.log_bytecode, program));
++                let program = &*Box::leak(Box::new(aggregation::zk_guest::zk_program(
++                    FULL_MAIN,
++                    &[],
++                    layout.log_bytecode,
++                    shapes,
++                )));
++                compiled.push((key, program));
 +                program
 +            }
 +        }
 +    };
-+    let mut hints =
-+        aggregation::zk_guest::zk_hints(bytecode, pi, &proof.transcript, &proof.opening).expect("hints from the proof");
++    eprintln!("FULL {steps}: stack log {}", layout.stack_log);
++    let mut hints = aggregation::zk_guest::zk_hints(bytecode, pi, &proof.transcript, &proof.opening, shapes)
++        .expect("hints from the proof");
 +    let entry = |hints: &mut Vec<(String, Vec<Vec<F192>>)>, name: &str| -> usize {
 +        hints.iter().position(|(n, _)| n == name).unwrap_or_else(|| panic!("{name}"))
 +    };
@@ -6707,8 +6771,11 @@ index 000000000..df0533b34
 +        }
 +        Err(e) => {
 +            let e = format!("{e:?}");
++            let accepted = shapes.contains(&(layout.stack_log, 1));
 +            match tamper {
-+                None => panic!("the honest proof refused: {e}"),
++                None if accepted => panic!("the honest proof refused: {e}"),
++                // Refused where the accepted shape the host named meets the proof's.
++                None => assert!(e.contains("site: \"zk_pcs_at"), "{e}"),
 +                Some(Tamper::Aux(_)) => {
 +                    let lines = full_lines("# an auxiliary value's word");
 +                    assert!(lines.iter().any(|l| e.contains(&format!("(line {l})"))), "{e}");
@@ -6857,6 +6924,38 @@ index 000000000..df0533b34
 +        .filter(|(_, l)| l.contains(text))
 +        .map(|(i, _)| i + 1)
 +        .collect()
++}
++
++/// A proof whose shape the guest does not accept is refused, at the shape's check: the fixture's (stack log 24, rate
++/// 1) under a guest of rate 1 and stack logs 16 to 22, and under one of the same stack log at rate 2.
++#[test]
++fn the_guest_refuses_a_shape_outside_its_set() {
++    for shapes in [(16..=22).map(|m| (m, 1)).collect::<Vec<_>>(), vec![(24, 2)]] {
++        assert!(!run_full_with(FIXTURE_STEPS, None, &shapes), "{shapes:?}");
++    }
++}
++
++/// The compiled verifier's size: its instructions, and its bytecode's log, for one shape and for rate 1 at stack logs
++/// 16 to 22 (`--nocapture` prints them).
++#[test]
++fn the_verifiers_size_by_shapes() {
++    let kbc = case(FIXTURE_STEPS).program.bytecode().len().trailing_zeros() as usize;
++    let mut sizes = Vec::new();
++    for shapes in [vec![(24, 1)], (16..=22).map(|m| (m, 1)).collect::<Vec<_>>()] {
++        let program = aggregation::zk_guest::zk_program(FULL_MAIN, &[], kbc, &shapes);
++        let pcs: u32 = (program.fn_ranges.iter())
++            .filter(|(name, _, _)| name.starts_with("pcs_") || name.starts_with("zk_pcs_at"))
++            .map(|&(_, _, len)| len)
++            .sum();
++        eprintln!(
++            "SIZE {} shapes: {} instructions (bytecode 2^{}), of which leanPCS's {pcs}",
++            shapes.len(),
++            program.code_len(),
++            program.prog.len().trailing_zeros()
++        );
++        sizes.push(program.code_len());
++    }
++    assert!(sizes[0] < sizes[1]);
 +}
 diff --git a/crates/zk_pcs/Cargo.toml b/crates/zk_pcs/Cargo.toml
 new file mode 100644
@@ -8663,10 +8762,10 @@ index 000000000..085fddffb
 +    return iv_0, iv_1
 diff --git a/guests/zk.py b/guests/zk.py
 new file mode 100644
-index 000000000..0a2c02ea1
+index 000000000..49f9804e5
 --- /dev/null
 +++ b/guests/zk.py
-@@ -0,0 +1,4954 @@
+@@ -0,0 +1,4964 @@
 +# The zero-knowledge layer's own guest pieces: zkDSL, spliced into the aggregation guest's
 +# helpers (lean_ethereum.py) by the host, its constants after theirs and its functions
 +# after theirs. It mirrors crates/zk:
@@ -8726,11 +8825,16 @@ index 000000000..0a2c02ea1
 +ZK_LR_MIN = 1
 +ZK_LR_ARMS = 13
 +ZK_OUTER_ARMS = 8 * ZK_LR_ARMS  # zk_outer_dispatch's arms: a row log, whether q is zero, r
-+# C's shapes zk_verify_execution opens (zk::opening): x_log + 2 = stack_log + 3 variables for a stack of 2^16 to 2^29
-+# words, at every rate.
-+ZK_PCS_MIN_N = 19
-+ZK_PCS_SIZES = 14
-+ZK_PCS_ARMS = 4 * ZK_PCS_SIZES
++# C's shapes zk_verify_execution accepts, the host's choice (aggregation's zk_guest): shape i is a stack of
++# 2^ZK_PCS_STACK[i] words, C of ZK_PCS_STACK[i] + 3 variables (zk::opening::committed_log), opened at the rate exponent
++# ZK_PCS_RATE[i]. leanPCS's verifier is instantiated for these alone; a proof of any other shape is refused.
++ZK_PCS_SHAPES = ZK_PCS_SHAPES_PLACEHOLDER
++ZK_PCS_STACK = ZK_PCS_STACK_PLACEHOLDER
++ZK_PCS_RATE = ZK_PCS_RATE_PLACEHOLDER
++# Every stack log zk::opening admits, 16 to 29, and C's point at the largest: x's stack_log + 1 coordinates, then two.
++ZK_STACK_MIN = 16
++ZK_STACK_LOGS = 14
++ZK_PCS_POINT_CAP = ZK_STACK_MIN + ZK_STACK_LOGS + 3
 +ZK_SLOT_BITS = 13  # zk::execution::N_KEY_SLOTS's log
 +ZK_STATE_CELLS = 18  # what zk_hidden_walk leaves in `state`
 +# The execution layout's fixed counts: the tables' xi powers (constraints and trees) and the columns, from crates/verifier.
@@ -10032,9 +10136,12 @@ index 000000000..0a2c02ea1
 +    return rl[GEN ** 0], rl[GEN ** 1], rl[GEN ** 2]
 +
 +
-+def zk_pcs_at(root_0, root_1, ood_0, ood_1, point, value, tabs, n: Const, rate: Const):
-+    # pcs_verify of C's claim at one shape: n = x_log + 2 variables, the rate exponent `rate`.
-+    iv_0, iv_1 = pcs_verify(root_0, root_1, ood_0, ood_1, point, value, tabs, n, rate)
++def zk_pcs_at(root_0, root_1, ood_0, ood_1, point, value, tabs, gmv, rate_sel, stack: Const, rate: Const):
++    # pcs_verify of C's claim at one accepted shape, which must be the proof's: its stack log (gmv = g^stack_log) and
++    # its rate exponent (rate_sel = g^(rate - 1)); C has stack + 3 variables.
++    assert gmv == GEN ** stack
++    assert rate_sel == GEN ** (rate - 1)
++    iv_0, iv_1 = pcs_verify(root_0, root_1, ood_0, ood_1, point, value, tabs, stack + 3, rate)
 +    return 0
 +
 +
@@ -12907,7 +13014,8 @@ index 000000000..0a2c02ea1
 +    head = HeapBuf(12)
 +    pend = HeapBuf(8)
 +    eqbuf = HeapBuf(const(2 ** (ZK_LR_MIN + ZK_LR_ARMS)))
-+    pcs_pt = HeapBuf(const(ZK_PCS_MIN_N + ZK_PCS_SIZES))
++    pcs_pt = HeapBuf(ZK_PCS_POINT_CAP)
++    shape_h = HeapBuf(1)
 +    selpt = HeapBuf(const(4 * SEL_NIBBLES))
 +    selpt1 = HeapBuf(const(4 * SEL_NIBBLES))
 +    abv = HeapBuf(const(4 * SEL_NIBBLES + 1))
@@ -12916,6 +13024,7 @@ index 000000000..0a2c02ea1
 +    tabs = g_squares * GEN ** WIN_TAB_AT
 +    hint_witness(stream[0:ZK_STREAM_CAP], "stream")
 +    hint_witness(auxc[0:ZK_AUX_CAP], "aux")
++    hint_witness(shape_h[0:1], "zk_pcs_shape")
 +    iv0, iv1 = zk_transcript_iv(fsiv[GEN ** 0], fsiv[GEN])
 +    pi0 = pib[GEN ** 0]
 +    pi1 = pib[GEN]
@@ -12946,8 +13055,7 @@ index 000000000..0a2c02ea1
 +        kbase[GEN ** i] = kbs[i]
 +    g_total, col_offsets = certify_placement(kbase, g_squares)
 +    gmv = log2_ceil_in_the_exponent(g_total, g_squares, PCS_MIN_MU, SIZE_BITS)
-+    size_sel = gmv * INV_GEN ** (ZK_PCS_MIN_N - 3)
-+    assert log(size_sel) < ZK_PCS_SIZES
++    assert log(gmv * INV_GEN ** ZK_STACK_MIN) < ZK_STACK_LOGS
 +    root_0 = head[GEN ** 8]
 +    root_1 = head[GEN ** 9]
 +    ood_0 = head[GEN ** 10]
@@ -13617,7 +13725,8 @@ index 000000000..0a2c02ea1
 +    assert (slots_at + data_at) * u * factor == last
 +    pcs_pt[xl_g] = alpha / (1 + alpha)
 +    pcs_pt[xl_g * GEN] = a2 / (1 + a2)
-+    pcs_sel = rate_sel ** ZK_PCS_SIZES * size_sel
-+    done = match(log(pcs_sel), range(0, ZK_PCS_ARMS), lambda c: zk_pcs_at(root_0, root_1, ood_0, ood_1, pcs_pt, u, tabs, ZK_PCS_MIN_N + c % ZK_PCS_SIZES, 1 + c // ZK_PCS_SIZES))
++    shape_g = shape_h[GEN ** 0]
++    assert log(shape_g) < ZK_PCS_SHAPES
++    done = match(log(shape_g), range(0, ZK_PCS_SHAPES), lambda i: zk_pcs_at(root_0, root_1, ood_0, ood_1, pcs_pt, u, tabs, gmv, rate_sel, ZK_PCS_STACK[i], ZK_PCS_RATE[i]))
 +    return
 +# ---- end of zk_verify_execution ----

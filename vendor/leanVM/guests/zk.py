@@ -57,11 +57,16 @@ ZK_ROWS_CAP = 2 ** 12
 ZK_LR_MIN = 1
 ZK_LR_ARMS = 13
 ZK_OUTER_ARMS = 8 * ZK_LR_ARMS  # zk_outer_dispatch's arms: a row log, whether q is zero, r
-# C's shapes zk_verify_execution opens (zk::opening): x_log + 2 = stack_log + 3 variables for a stack of 2^16 to 2^29
-# words, at every rate.
-ZK_PCS_MIN_N = 19
-ZK_PCS_SIZES = 14
-ZK_PCS_ARMS = 4 * ZK_PCS_SIZES
+# C's shapes zk_verify_execution accepts, the host's choice (aggregation's zk_guest): shape i is a stack of
+# 2^ZK_PCS_STACK[i] words, C of ZK_PCS_STACK[i] + 3 variables (zk::opening::committed_log), opened at the rate exponent
+# ZK_PCS_RATE[i]. leanPCS's verifier is instantiated for these alone; a proof of any other shape is refused.
+ZK_PCS_SHAPES = ZK_PCS_SHAPES_PLACEHOLDER
+ZK_PCS_STACK = ZK_PCS_STACK_PLACEHOLDER
+ZK_PCS_RATE = ZK_PCS_RATE_PLACEHOLDER
+# Every stack log zk::opening admits, 16 to 29, and C's point at the largest: x's stack_log + 1 coordinates, then two.
+ZK_STACK_MIN = 16
+ZK_STACK_LOGS = 14
+ZK_PCS_POINT_CAP = ZK_STACK_MIN + ZK_STACK_LOGS + 3
 ZK_SLOT_BITS = 13  # zk::execution::N_KEY_SLOTS's log
 ZK_STATE_CELLS = 18  # what zk_hidden_walk leaves in `state`
 # The execution layout's fixed counts: the tables' xi powers (constraints and trees) and the columns, from crates/verifier.
@@ -1363,9 +1368,12 @@ def zk_rounds(sp, cursor, claim, rho, n_g):
     return rl[GEN ** 0], rl[GEN ** 1], rl[GEN ** 2]
 
 
-def zk_pcs_at(root_0, root_1, ood_0, ood_1, point, value, tabs, n: Const, rate: Const):
-    # pcs_verify of C's claim at one shape: n = x_log + 2 variables, the rate exponent `rate`.
-    iv_0, iv_1 = pcs_verify(root_0, root_1, ood_0, ood_1, point, value, tabs, n, rate)
+def zk_pcs_at(root_0, root_1, ood_0, ood_1, point, value, tabs, gmv, rate_sel, stack: Const, rate: Const):
+    # pcs_verify of C's claim at one accepted shape, which must be the proof's: its stack log (gmv = g^stack_log) and
+    # its rate exponent (rate_sel = g^(rate - 1)); C has stack + 3 variables.
+    assert gmv == GEN ** stack
+    assert rate_sel == GEN ** (rate - 1)
+    iv_0, iv_1 = pcs_verify(root_0, root_1, ood_0, ood_1, point, value, tabs, stack + 3, rate)
     return 0
 
 
@@ -4238,7 +4246,8 @@ def zk_verify_execution(fsiv, pib, claim):
     head = HeapBuf(12)
     pend = HeapBuf(8)
     eqbuf = HeapBuf(const(2 ** (ZK_LR_MIN + ZK_LR_ARMS)))
-    pcs_pt = HeapBuf(const(ZK_PCS_MIN_N + ZK_PCS_SIZES))
+    pcs_pt = HeapBuf(ZK_PCS_POINT_CAP)
+    shape_h = HeapBuf(1)
     selpt = HeapBuf(const(4 * SEL_NIBBLES))
     selpt1 = HeapBuf(const(4 * SEL_NIBBLES))
     abv = HeapBuf(const(4 * SEL_NIBBLES + 1))
@@ -4247,6 +4256,7 @@ def zk_verify_execution(fsiv, pib, claim):
     tabs = g_squares * GEN ** WIN_TAB_AT
     hint_witness(stream[0:ZK_STREAM_CAP], "stream")
     hint_witness(auxc[0:ZK_AUX_CAP], "aux")
+    hint_witness(shape_h[0:1], "zk_pcs_shape")
     iv0, iv1 = zk_transcript_iv(fsiv[GEN ** 0], fsiv[GEN])
     pi0 = pib[GEN ** 0]
     pi1 = pib[GEN]
@@ -4277,8 +4287,7 @@ def zk_verify_execution(fsiv, pib, claim):
         kbase[GEN ** i] = kbs[i]
     g_total, col_offsets = certify_placement(kbase, g_squares)
     gmv = log2_ceil_in_the_exponent(g_total, g_squares, PCS_MIN_MU, SIZE_BITS)
-    size_sel = gmv * INV_GEN ** (ZK_PCS_MIN_N - 3)
-    assert log(size_sel) < ZK_PCS_SIZES
+    assert log(gmv * INV_GEN ** ZK_STACK_MIN) < ZK_STACK_LOGS
     root_0 = head[GEN ** 8]
     root_1 = head[GEN ** 9]
     ood_0 = head[GEN ** 10]
@@ -4948,7 +4957,8 @@ def zk_verify_execution(fsiv, pib, claim):
     assert (slots_at + data_at) * u * factor == last
     pcs_pt[xl_g] = alpha / (1 + alpha)
     pcs_pt[xl_g * GEN] = a2 / (1 + a2)
-    pcs_sel = rate_sel ** ZK_PCS_SIZES * size_sel
-    done = match(log(pcs_sel), range(0, ZK_PCS_ARMS), lambda c: zk_pcs_at(root_0, root_1, ood_0, ood_1, pcs_pt, u, tabs, ZK_PCS_MIN_N + c % ZK_PCS_SIZES, 1 + c // ZK_PCS_SIZES))
+    shape_g = shape_h[GEN ** 0]
+    assert log(shape_g) < ZK_PCS_SHAPES
+    done = match(log(shape_g), range(0, ZK_PCS_SHAPES), lambda i: zk_pcs_at(root_0, root_1, ood_0, ood_1, pcs_pt, u, tabs, gmv, rate_sel, ZK_PCS_STACK[i], ZK_PCS_RATE[i]))
     return
 # ---- end of zk_verify_execution ----
