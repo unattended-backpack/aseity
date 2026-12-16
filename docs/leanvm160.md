@@ -10,6 +10,33 @@ The work is on branch `leanvm160`, in the worktree `~/ef/pcs-leanvm160`, so that
 preview (`pcs-ark`, 18571 to 18574) stay as they were. leanVM's side is branch `hub-160` of a clone of upstream, one
 commit a patch, as `hub-144b` was; its patches so far are in `vendor/patches-160/`, until `vendor/leanVM` is replaced.
 
+## Measured: 144b, upstream's 160, and pcs's 160
+
+leanVM's own bench (`leanvm-bench`, stable prover, 4 threads, `log_inv_rate` 4, the settlement root's rate): an
+aggregation of 8 leanSPHINCS signatures, and a 2-to-1 recursion over children of 4.
+
+| | 144b with pcs's patches | upstream 160 (`8b49ee6b7`) | pcs's 160 (0001 to 0006, 0009) |
+|---|---|---|---|
+| Aggregation: proof | 120.8 KiB | 149.4 KiB | 148.2 KiB |
+| Aggregation: prove, verify | 0.57 s, 9 ms | 0.69 s, 10 ms | 0.72 s, 23 ms |
+| Recursion: proof | 134.2 KiB | 164.7 KiB | 167.0 KiB |
+| Recursion: cycles | 251,672 | 269,861 | 279,080 |
+| Recursion: KECCAK rows | 2^12.53 | 2^12.54 | 2^12.70 |
+| Recursion: XOR, SET | 2^15.70, 2^15.10 | 2^15.99, 2^14.81 | 2^16.07, 2^15.05 |
+| Recursion: committed | 2^22.73 | 2^22.91 | 2^23.12 |
+| Recursion: prove, peak memory | 1.7 s, 1.6 GiB | 1.4 to 1.9 s, 1.9 GiB | 2.9 to 3.3 s, 2.6 GiB |
+
+- **Proofs grow about 24% with upstream's protocol** (the 192-bit field, plain WHIR), at the same rate. pcs's patches
+  add 1.4% to the recursion's. A settlement root of 167 KiB is more than one `TX_BYTES` (128 KiB) transaction; the
+  posting already splits proofs into parts, so it costs calldata, not a rule. To check against the hub's real root.
+- **The chain transcript costs the recursion guest** 11% more KECCAK rows than upstream's duplex, and its XORs cross
+  2^16, which doubles that table: a step of four scalars is two `KECCAK`s and XORs its second block's cells, and every
+  step of three or four writes its constant lane-16 run. That threshold, not the hashing, is most of the doubled prove
+  time here; the hub's guests sit at other sizes. Ways to cut it, if it matters there: scalars packed at 24 bytes (four
+  in one block, at the price of splitting limbs in the guest), or one constant run per function.
+- A grind whose nonce is a step's fourth scalar now takes upstream's batched search (the first block permuted once):
+  the transcript's own test went from 32 s to 0.25 s.
+
 ## The 160-bit leanSPHINCS
 
 | | 143 bits (`ae93adc71`) | 160 bits (`8b49ee6b7`) |

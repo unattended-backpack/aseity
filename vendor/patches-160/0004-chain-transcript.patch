@@ -5,12 +5,12 @@ Subject: [PATCH] pcs 0004-chain-transcript
 
 ---
  crates/aggregation/src/tests.rs               |   3 +-
- crates/fiat_shamir_prover/src/lib.rs          | 205 ++++++++++++++----
+ crates/fiat_shamir_prover/src/lib.rs          | 210 ++++++++++++++----
  crates/verifier/src/lib.rs                    |   2 +-
  crates/verifier/src/transcript.rs             | 107 ++++++---
  .../tests/suite/transcript_helpers.rs         | 163 +++++++++++---
  guests/lean_ethereum.py                       |  95 ++++++--
- 6 files changed, 444 insertions(+), 131 deletions(-)
+ 6 files changed, 449 insertions(+), 131 deletions(-)
 
 diff --git a/crates/aggregation/src/tests.rs b/crates/aggregation/src/tests.rs
 index 71e2335d2..6bf6b560d 100644
@@ -27,7 +27,7 @@ index 71e2335d2..6bf6b560d 100644
      );
  }
 diff --git a/crates/fiat_shamir_prover/src/lib.rs b/crates/fiat_shamir_prover/src/lib.rs
-index 3f4baf6cd..51839f3d6 100644
+index 3f4baf6cd..bfda79be6 100644
 --- a/crates/fiat_shamir_prover/src/lib.rs
 +++ b/crates/fiat_shamir_prover/src/lib.rs
 @@ -1,16 +1,19 @@
@@ -203,7 +203,7 @@ index 3f4baf6cd..51839f3d6 100644
      /// [`Self::sample`]. `bits = 0` is no grind at all. A CONTIGUOUS low-bit window, so a recursive verifier
      /// re-checks it with one bit decomposition (`grind_check` in `guests/lean_ethereum.py`). A long search runs on
      /// `S`.
-@@ -146,14 +181,29 @@ impl<F: Scalar> FiatShamirState<F> {
+@@ -146,14 +181,34 @@ impl<F: Scalar> FiatShamirState<F> {
          if bits == 0 {
              return None;
          }
@@ -222,24 +222,29 @@ index 3f4baf6cd..51839f3d6 100644
 +        // run together, a two-block one's (a nonce after three scalars) one hash at a time.
          const BATCH: u64 = 64;
 -        let batch = |b: u64| keccak256::first_nonce(&base, lane, b * BATCH..(b + 1) * BATCH, 3, (1 << bits) - 1);
-+        let (n_lanes, suffix) = (probe.lanes(), probe.n_pending as u64);
-+        let base = if n_lanes <= ONE_BLOCK { probe.block() } else { [0; STATE_LANES] };
-+        let message = probe.state;
-+        let batch = |b: u64| {
-+            if n_lanes <= ONE_BLOCK {
-+                keccak256::first_nonce(&base, lane, b * BATCH..(b + 1) * BATCH, 3, mask)
-+            } else {
-+                (b * BATCH..(b + 1) * BATCH).find(|&nonce| {
-+                    let mut lanes = message;
-+                    lanes[lane] = nonce;
-+                    verifier::chain_hash(&lanes[..n_lanes], suffix)[3] & mask == 0
-+                })
++        // The permutation that tests a nonce, and the nonce's lane in it: a one-block step's whole block; for a
++        // two-block one (the nonce the fourth scalar, in the second block), the first block permuted once, then the
++        // second XORed in with a zero nonce, the nonce its first lane (`verifier::chain_hash`'s layout).
++        let (template, at) = if probe.lanes() <= ONE_BLOCK {
++            (probe.block(), lane)
++        } else {
++            let mut state = [0; STATE_LANES];
++            state[..ONE_BLOCK].copy_from_slice(&probe.state[..ONE_BLOCK]);
++            state[ONE_BLOCK] = probe.n_pending as u64;
++            keccak256::keccak_f(&mut state);
++            let second = &probe.state[ONE_BLOCK..probe.lanes()];
++            for (word, &lane) in state.iter_mut().zip(second) {
++                *word ^= lane;
 +            }
++            state[second.len()] ^= probe.n_pending as u64 | 1 << 32;
++            state[16] ^= 0x80 << 56;
++            (state, lane - ONE_BLOCK)
 +        };
++        let batch = |b: u64| keccak256::first_nonce(&template, at, b * BATCH..(b + 1) * BATCH, 3, mask);
          // A short search, a few batches, is not worth a dispatch to the pool.
          let nonce = if bits < 10 {
              (0..).find_map(batch)
-@@ -227,12 +277,77 @@ mod tests {
+@@ -227,12 +282,77 @@ mod tests {
          }
      }
  
