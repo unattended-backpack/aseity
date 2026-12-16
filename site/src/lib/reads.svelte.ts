@@ -11,9 +11,11 @@ import { suggestions } from './suggestions.svelte';
 
 /** The blocks one eth_getLogs spans, unless a suggestion says otherwise or a node refuses as many. */
 const LOG_RANGE = 2000;
-/** Requests a second: to a URL, unless its suggestion says otherwise; through a wallet, each of which asks its node more. */
-const URL_RATE = 10;
-const WALLET_RATE = 4;
+/**
+ * Requests a second, after a node first says to slow down: half what went before, and half again each time it says so.
+ * Until then the page asks as fast as the answers come (one at a time), unless the node's suggestion names a rate.
+ */
+const FIRST_LIMIT = 10;
 /** A node that says to slow down is asked again this many times, waiting twice as long each time from half a second. */
 const RETRIES = 5;
 
@@ -59,23 +61,27 @@ class Reads {
   }
   #ranges = new Map<string, number>();
 
-  /** When the next request may go. Requests are spaced to the rate, and a node that says to slow down is waited for. */
+  /** When the next request may go. Requests are spaced to the node's rate, if it has one, and a node that says to slow down is waited for. */
   #next = 0;
-  #rate(): number {
-    return this.url ? (suggestions.of(this.url)?.rate ?? URL_RATE) : WALLET_RATE;
+  /** The rate each node asked for by slowing the page down, by mark. */
+  #limits = new Map<string, number>();
+  #rate(): number | undefined {
+    return this.#limits.get(this.mark) ?? (this.url ? suggestions.of(this.url)?.rate : undefined);
   }
 
   async ask<T>(method: string, params: unknown[]): Promise<T> {
     for (let tries = 0; ; tries++) {
       // A turn is taken before waiting for it, so requests made at once are spaced as well.
+      const rate = this.#rate();
       const at = Math.max(Date.now(), this.#next);
-      this.#next = at + 1000 / this.#rate();
+      this.#next = rate ? at + 1000 / rate : at;
       if (at > Date.now()) await new Promise((done) => setTimeout(done, at - Date.now()));
       try {
         if (this.url) return await ask<T>(this.url, method, params);
         return (await account.read(method, params)) as T;
       } catch (error) {
         if (!slowDown(error) || tries >= RETRIES) throw error;
+        this.#limits.set(this.mark, Math.max(0.5, (this.#rate() ?? FIRST_LIMIT * 2) / 2));
         this.#next = Math.max(this.#next, Date.now() + 500 * 2 ** tries);
       }
     }

@@ -103,7 +103,7 @@
           Make a wallet in this page (Ark, kept in this browser under your password){#if account.ark}, or use the Ark
           extension{/if}; it then shows you the node and the operators this page suggests, none of them chosen.
         </p>
-        <div class="row"><button type="button" class="primary" id="connect" onclick={() => { session.connected = true; drawer.show(true); void connection.check(); }}>Choose how to connect</button></div>
+        <div class="row"><button type="button" class="primary" id="connect" onclick={() => { session.connected = true; drawer.show(true); void hub.tick(); void connection.check(); }}>Choose how to connect</button></div>
       </section>
     {:else if model}
       {#if at === null}

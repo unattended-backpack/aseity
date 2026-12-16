@@ -889,6 +889,13 @@ program opening and the in-guest rebuild; new deviations go there).
       answers a locked request's window: 2 passed), the pcs page test
       against the preview (2 passed), and headless on the preview (the declined alarm's "Open Ark" opens the drawer
       at the hub request; locked, the drawer shows neither address nor name, and its only button is Unlock).
+56. **Reads as fast as the node answers (2026-12-15).** Tim: after connecting, the page stayed blank a long while.
+    The page spaced its reads to a fixed rate (4 a second through a wallet, 10 to the page's own Ark's node), and a
+    first view takes some 40 reads: about 9 s on a local node whose answers take 5 ms. Reads now go one at a time as
+    fast as they are answered; a node that says to slow down sets a rate (10 a second, halved each time it says so
+    again), and a suggestion that names a rate keeps it. Pressing "Choose how to connect" reads at once, not at the
+    next one-second tick. Measured with the Ark extension on the preview: hub content 9 s after connecting before,
+    0.5 s after.
 
 ### Step 6d, part 1: Brainfuck on posted batches (done)
 
