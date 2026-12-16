@@ -79,3 +79,22 @@ is `limb_scale (z + alpha H)(rho) / (1 + alpha)`. Every message is a function of
 slots. The top four slots of `z` stay unused and uniform; given `z + alpha H`, the two out-of-domain values reveal a
 map of `z` that has rank six on them (`zk::slots::tests`). `B` doubles to `8 n_slots` words; leanPCS needs at least
 `2^16`, so at least `2^13` slots.
+
+**Superseded the same day: one commitment, one opening (Tim chose the merged layout, to stay close to upstream's one
+commitment, one opening).** The two commitments above, the hidden data reduction and the slot mask are gone
+(`zk::opening`). One leanPCS commitment holds four regions of `2^x_log` words: `x` (the stack in the lower half; the
+key slots, four words each, and a 16-word uniform pad in the upper half) and three uniform masks `H_0, H_1, H_2`.
+After the outer Spartan every claim is one linear claim `<W, x> = T`: the Spartan's on the slots, and the data's (the
+ring-switched claim and each column's), batched by powers of `beta`, their hidden values moved onto the keys as 0007
+did (`Record::weigh_with`), so `T` is public. The prover sends `S_j = <W, H_j>`, draws `alpha`, and a sumcheck on
+`<W, x + alpha H_0 + alpha^2 H_1 + alpha^3 H_2>` ends at one point of the commitment, the region coordinates
+`alpha / (1 + alpha)` and `alpha^2 / (1 + alpha^2)`.
+
+- Why three masks: the stack's words are in `K`, and `x_w + alpha H_w` with one `K`-valued mask reveals `x_w`. With
+  three, `H_0 + alpha H_1 + alpha^2 H_2` is uniform in `E` whenever `alpha` is not in `K` (probability `1 - 2^-128`).
+- What is revealed: every round message and the opened value are functions of the masked table, uniform whatever
+  `x`. Given `x` and the masked table the masks are fixed, so `S_j = <W, B_j(f)> + B_j(1) T` is public. The two
+  out-of-domain values reveal a map of `x` of rank six on the pad (`zk::opening::tests`).
+- Soundness: `x`, the masks and every `S_j` are fixed before `alpha`; the identity has degree 3 in `alpha`.
+- Cost at the fixture (stack `2^24`, rate 1/2): one opening of 322 KB against 299 KB and 125 KB; the commitment is
+  `2^(x_log + 2)` words, eight times the plain stack.
