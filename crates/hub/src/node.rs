@@ -99,10 +99,15 @@ fn check_rate(log_inv_rate: usize) -> Result<(), AggregateError> {
 }
 
 
-/// The hints the guest's zero-knowledge verifier is told to verify `proof` (framed as [`super::zk_proof_bytes`]) of
-/// `bytecode` on `public_input`, which the native verifier has accepted (once `aggregation::zk_guest::zk_hints`).
-fn zk_guest_hints(_bytecode: &verifier::Bytecode, _public_input: &[u8; 32], _proof: &[u8]) -> Vec<(String, Vec<Vec<F192>>)> {
-    todo!("zk guest: the hints of the in-guest verification of a zero-knowledge proof")
+/// The hints the guest's zero-knowledge verifier (`zk_verify_execution`) is told to verify `proof` (framed as
+/// [`super::zk_proof_bytes`]) of `bytecode` on `public_input`, which the native verifier has accepted.
+fn zk_guest_hints(
+    bytecode: &verifier::Bytecode,
+    public_input: &[u8; 32],
+    proof: &[u8],
+) -> Result<Vec<(String, Vec<Vec<F192>>)>, AggregateError> {
+    let (transcript, opening) = super::zkproof::zk_proof_parts(proof).ok_or(AggregateError::InvalidChild)?;
+    aggregation::zk_guest::zk_hints(bytecode, public_input, transcript, opening).map_err(|_| AggregateError::InvalidChild)
 }
 
 /// Prove a lift: `leaf` is a proof of `app`, so the node claims the leaf's span for the app's id.
@@ -229,7 +234,7 @@ pub(super) fn fact_witness(
         if !super::zkproof::verify_zk(proved.program().bytecode(), &proof.public_input(), &proof.proof) {
             return Err(AggregateError::InvalidChild);
         }
-        let verified = zk_guest_hints(proved.program().bytecode(), &proof.public_input(), &proof.proof);
+        let verified = zk_guest_hints(proved.program().bytecode(), &proof.public_input(), &proof.proof)?;
         for (name, entries) in verified {
             for entry in entries {
                 hints.push(&name, entry);
@@ -290,7 +295,7 @@ pub fn prove_message<P: Prover>(
     if !super::zkproof::verify_zk(app.program().bytecode(), &proof.public_input(), &proof.proof) {
         return Err(AggregateError::InvalidChild);
     }
-    let verified = zk_guest_hints(app.program().bytecode(), &proof.public_input(), &proof.proof);
+    let verified = zk_guest_hints(app.program().bytecode(), &proof.public_input(), &proof.proof)?;
     for (name, entries) in verified {
         for entry in entries {
             hints.push(&name, entry);
@@ -454,17 +459,17 @@ pub fn prove_batch_forged<P: Prover>(
 /// sibling count at each level.
 fn bind_hints(layout: &super::binding::Layout) -> Vec<(&'static str, Vec<F192>)> {
     const LANES: usize = 512;
-    let n = layout.front_cells;
     let t = layout.lanes.len();
-    let total = 2 * n + t;
+    // The file's lanes: the front's, then the back's.
+    let total = layout.front_lanes + t;
     let blocks = total.div_ceil(LANES);
     let tail = total - LANES * (blocks - 1);
-    let length = (16 * n + 8 * t) as u128;
+    let length = (8 * total) as u128;
     let shape = vec![
         count(t),
         count(t.div_ceil(LANES)),
-        count(t / 2),
-        F192::new((t % 2) as u64, 0, 0),
+        count(total / 2),
+        F192::new((total % 2) as u64, 0, 0),
         F192::new(length as u64, (length >> 64) as u64, 0),
         count(blocks),
         count(tail / 2 / 17),

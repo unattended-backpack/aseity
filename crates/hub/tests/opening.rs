@@ -13,8 +13,13 @@ fn hex(bytes: &[u8]) -> String {
     format!("0x{}", bytes.iter().map(|b| format!("{b:02x}")).collect::<String>())
 }
 
+/// One word, `c0 + c1 2^64 + c2 2^128`, as the contracts hold an element of E.
 fn pack(x: &verifier::E) -> String {
-    format!("0x{:x}", u128::from(x.c0) | (u128::from(x.c1) << 64))
+    let low = u128::from(x.c0) | (u128::from(x.c1) << 64);
+    match x.c2 {
+        0 => format!("0x{low:x}"),
+        c2 => format!("0x{c2:x}{low:032x}"),
+    }
 }
 
 #[test]

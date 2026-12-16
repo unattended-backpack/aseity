@@ -8,7 +8,7 @@ const SECRET: Word = [0x3c; 32];
 
 fn check(name: &str, node: &NodeProof) {
     let summary = verifier::replay_unchecked(unified_guest().bytecode(), &node.public_input(), &node.proof).expect("the proof walks");
-    let front = 16 * summary.read.scalars.len();
+    let front = binding::front_bytes(&summary.read);
     let native = binding::back_native(&summary.read, &node.proof).expect("a row width fits");
     let ties = binding::back_by_ties(&summary.read, &node.proof).expect("a row width fits");
     println!(

@@ -2,8 +2,8 @@
 //! the bytes of a node proof follow from what verifying it reads, so that a node which verified an aggregate can
 //! rebuild the exact bytes the hub fingerprinted.
 //!
-//! A proof is its front, every absorbed scalar in transcript order, then its back, the Merkle openings read from the
-//! end a token at a time. This module rebuilds the back from the verified paths two ways: [`back_native`], the native
+//! A proof is its front, every absorbed value in transcript order (a scalar 24 bytes, a Merkle root 32), then its
+//! back, the Merkle openings read from the end a token at a time. This module rebuilds the back from the verified paths two ways: [`back_native`], the native
 //! reader's order run forward, and [`back_by_ties`], the rule the guest's walk can apply path by path from the level
 //! at which each path parts from the one before it. Both are held to the proof's own bytes.
 
@@ -100,8 +100,14 @@ fn row_widths(read: &Read, back_len: usize, rule: fn(&[MerklePath], usize) -> Ve
     (widths[0] <= first[0].leaf.len()).then_some(widths)
 }
 
+/// The front's bytes: every scalar read is 24 bytes, but each opening's root, which the replay records as its two
+/// halves, is 32. An execution proof's roots are one an opening: the commitment's, then each later level's.
+pub fn front_bytes(read: &Read) -> usize {
+    24 * read.scalars.len() - 16 * read.openings.len()
+}
+
 fn back_with(read: &Read, proof: &[u8], rule: fn(&[MerklePath], usize) -> Vec<Token>) -> Option<Vec<u8>> {
-    let front = 16 * read.scalars.len();
+    let front = front_bytes(read);
     let widths = row_widths(read, proof.len().checked_sub(front)?, rule)?;
     Some(back_of(read.openings.iter().zip(widths).map(|(o, w)| rule(o, w)).collect()))
 }
@@ -121,10 +127,10 @@ pub fn counts(read: &Read) -> Vec<(usize, usize)> {
     read.openings.iter().map(|o| (distinct(o).len(), opening_by_ties(o, 0).len() - distinct(o).len())).collect()
 }
 
-/// What a batch node is told of the proof it binds (`guests/binding.py`, `bind_check`): the front's cells, the back
-/// as 8-byte lanes in file order, and each opening's sibling count at each level of its tree, by the tie rule.
+/// What a batch node is told of the proof it binds (`guests/binding.py`, `bind_check`): the front's 8-byte lanes, the
+/// back as lanes in file order, and each opening's sibling count at each level of its tree, by the tie rule.
 pub struct Layout {
-    pub front_cells: usize,
+    pub front_lanes: usize,
     pub lanes: Vec<u64>,
     pub levels: Vec<Vec<usize>>,
 }
@@ -152,11 +158,11 @@ const _: () = assert!(super::caps::PROOF_BYTES <= MAX_BOUND_BYTES);
 
 /// The layout of `proof`, whose replay is `read`, or `None` if its back is not the one the tie rule rebuilds.
 pub fn layout(read: &Read, proof: &[u8]) -> Option<Layout> {
-    let front = 16 * read.scalars.len();
+    let front = front_bytes(read);
     let back = back_by_ties(read, proof)?;
     (back == proof[front..] && back.len() % 8 == 0).then_some(())?;
     Some(Layout {
-        front_cells: read.scalars.len(),
+        front_lanes: front / 8,
         lanes: back.chunks(8).map(|lane| u64::from_le_bytes(lane.try_into().unwrap())).collect(),
         levels: read.openings.iter().map(|o| level_counts(o)).collect(),
     })

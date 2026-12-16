@@ -7,6 +7,9 @@
 #   - the back is read from the end: an opening's rows at its distinct positions, ascending, then level by level each
 #     sibling no path gives, left to right; the first opening's tokens are the last bytes;
 #   - a row is its leaf's words past the zeros the commitment leaves out, a sibling 32 bytes;
+#   - the front is the stream's values in order, a scalar its three limbs (24 bytes) and a Merkle root its two halves'
+#     low limbs (32 bytes): the roots are the commitment's, at a fixed place, and each later level's, where the walk
+#     read it (`REC_ROOT`);
 #   - a path's sibling at level l is given when l is below the level it parts from the path before it, unless the
 #     next path to part at l or above parts exactly at l; it is placed when that next path is walked (a pending
 #     table, a cell a level);
@@ -16,11 +19,12 @@
 # Every lane of the back is written by exactly one token at a place that follows from the walk, and every token's
 # lanes are held to what the walk verified (a row hashed to its leaf digest, a sibling equal to the one hashed), so
 # the hinted back is the proof's. Then the front's cells and the back's lanes, packed two a cell, are chained in
-# blocks of 4,096 bytes into the upload's fingerprint U (docs/posted-standard.md, "Upload").
+# blocks of 4,096 bytes into the upload's fingerprint U (docs/posted-standard.md, "Upload"). Every value here is a lane
+# of 8 bytes: the front's and the back's lanes are one run, two lanes a hashed cell.
 # What `verify_sub` records, at `bind`, of the proof it verified when `bind` is not 0 (the edits in
 # crates/hub/src/bind_patch.rs, applied to upstream's verifier as the join is assembled). Cell BIND_END holds g^n, n
-# the front's scalars; BIND_LEVELS g^ the openings; BIND_STREAM the front's cells; each opening's record of BIND_REC
-# cells from BIND_HEAD, its fields at the REC_* offsets.
+# the front's stream values; BIND_LEVELS g^ the openings; BIND_STREAM the front's values; each opening's record of
+# BIND_REC cells from BIND_HEAD, its fields at the REC_* offsets, REC_ROOT (past level 0) where its root was read.
 BIND_END = 0
 BIND_LEVELS = 1
 BIND_STREAM = 2
@@ -37,11 +41,15 @@ REC_BASE = 7
 REC_FOLDS = 8
 REC_LEAF = 9
 REC_ZEROS = 10
+REC_ROOT = 11
 BIND_BLOCK_LANES = 512
 BIND_BLOCK_CELLS = 256
 BIND_MAX_BLOCKS = 128
 BIND_PEND_STRIDE = 32
 BIND_L_BITS = 20
+# A deeper level's folds are below this, and its leaf's cells at most this.
+BIND_FOLDS_CAP = 7
+BIND_DEEP_CELLS = 96
 # "pcs/upld" as a cell's low limb.
 BIND_TAG_UPLD = 7236282349887120240
 
@@ -79,16 +87,26 @@ def bind_level0_leaf(B, gf, zeros, run):
     return
 
 
-def bind_deep_leaf(B, gf, run):
-    # A deeper row: 16 E words, its leaf whole, 32 lanes.
-    packed = StackBuf(16)
-    for k in unroll(0, 16):
+def bind_deep_leaf(B, gf, run, f: Const):
+    # A deeper row: 2^f E words, its leaf whole, three lanes a word, two lanes a hashed cell.
+    cells = const(3 * 2 ** f // 2)
+    packed = StackBuf(BIND_DEEP_CELLS)
+    for k in unroll(0, cells):
         packed[k] = bind_cell(B, gf * GEN ** (2 * k))
     digest = StackBuf(2)
-    keccak_cells(packed[0:16], digest[0:2])
+    keccak_cells(packed[0:cells], digest[0:2])
     assert digest[0] == run[GEN ** 0]
     assert digest[1] == run[GEN ** 1]
     return
+
+
+def bind_deep_rows(B, g_T, rows, links, after, f: Const):
+    # Every deeper row of an opening of 2^f-word rows, at the distinct positions in order. Returns 0, for the `match`.
+    for xp in mul_range(GEN, after):
+        r0 = rows[xp / GEN]
+        bind_deep_leaf(B, g_T / (r0 * GEN ** const(3 * 2 ** f)), links[xp], f)
+        rows[xp] = r0 * GEN ** const(3 * 2 ** f)
+    return 0
 
 
 def bind_opening(rec, B, g_T, gs, g_squares):
@@ -124,11 +142,10 @@ def bind_opening(rec, B, g_T, gs, g_squares):
             bind_level0_leaf(B, g_T / (r0 * width), zeros, links[xp])
             rows[xp] = r0 * width
     else:
-        assert rec[GEN ** REC_LEAF] == GEN ** 16
-        for xp in mul_range(GEN, after):
-            r0 = rows[xp / GEN]
-            bind_deep_leaf(B, g_T / (r0 * GEN ** 32), links[xp])
-            rows[xp] = r0 * GEN ** 32
+        g_f = rec[GEN ** REC_FOLDS]
+        assert log(g_f) < BIND_FOLDS_CAP
+        assert g_f != 1
+        done = match(log(g_f), range(0, BIND_FOLDS_CAP), lambda f: bind_deep_rows(B, g_T, rows, links, after, f))
 
     # ---- each level's siblings: their count hinted, their bases the counts' prefix sums ----
     bases[GEN ** 0] = rows[n_paths]
@@ -291,12 +308,59 @@ def bind_last_block(blk, q_g, r_g, half):
     return out[0], out[1]
 
 
+def bind_front(bind, A, g_n, stream, n_levels):
+    # The front's lanes into A from A[g^0]: each stream value its three limbs, but a Merkle root's two halves their two
+    # low limbs each, a root at the place the walk read it. Returns g^(the front's lanes).
+    roots = HeapBuf(n_levels * GEN)
+    at = HeapBuf(g_n * GEN)
+    lane = HeapBuf(g_n * GEN)
+    roots[GEN ** 0] = GEN ** (N_TABLES + 2)
+    for xl in mul_range(GEN, n_levels):
+        rec = bind * GEN ** BIND_HEAD * xl ** BIND_REC
+        roots[xl] = rec[GEN ** REC_ROOT] / stream
+    roots[n_levels] = g_n * GEN
+    at[GEN ** 0] = 1
+    lane[GEN ** 0] = 1
+    for xi in mul_range(1, g_n):
+        j = at[xi]
+        o = lane[xi]
+        p = roots[j]
+        x = stream[xi]
+        if xi == p:
+            lo, hi = split_limbs(x)
+            A[o] = lo
+            A[o * GEN] = hi
+            lane[xi * GEN] = o * GEN ** 2
+            at[xi * GEN] = j
+        elif xi == p * GEN:
+            lo, hi = split_limbs(x)
+            A[o] = lo
+            A[o * GEN] = hi
+            lane[xi * GEN] = o * GEN ** 2
+            at[xi * GEN] = j * GEN
+        else:
+            limbs = StackBuf(3)
+            hint_limbs(limbs, x)
+            assert_in_k(limbs[0], limbs[1])
+            assert_in_k(limbs[2], limbs[2])
+            assert x == limbs[0] + Y_TOWER * limbs[1] + Y_SQ * limbs[2]
+            A[o] = limbs[0]
+            A[o * GEN] = limbs[1]
+            A[o * GEN ** 2] = limbs[2]
+            lane[xi * GEN] = o * GEN ** 3
+            at[xi * GEN] = j
+    # Every root was passed, each whole.
+    assert at[g_n] == n_levels
+    return lane[g_n]
+
+
 def bind_check(bind, g_squares):
     # The whole binding: the back hinted and held to every opening, then U over the front and the back, returned.
     g_n = bind[GEN ** BIND_END]
     stream = bind[GEN ** BIND_STREAM]
-    # g^T (the back's lanes), its blocks of 512 lanes, g^(T // 2) and its parity, the length L as an integer word;
-    # then the hash's shape: the 4,096-byte blocks, and the last one's cells as 17 q + r, and its half lane.
+    # g^T (the back's lanes), its blocks of 512 lanes, g^(N // 2) and N's parity for the file's N lanes, the length L
+    # as an integer word; then the hash's shape: the 4,096-byte blocks, and the last one's cells as 17 q + r, and its
+    # half lane.
     shape = StackBuf(9)
     hint_witness(shape, "bind_shape")
     g_T = shape[0]
@@ -311,7 +375,9 @@ def bind_check(bind, g_squares):
     n_levels = bind[GEN ** BIND_LEVELS]
     B = HeapBuf(g_nb ** BIND_BLOCK_LANES * GEN)
     offsets = HeapBuf(n_levels * GEN)
-    cells = HeapBuf(g_n * g_half * GEN ** (BIND_BLOCK_CELLS + 1))
+    # The file's lanes: at most three a stream value, then the back's.
+    A = HeapBuf(g_n ** 3 * g_T * GEN)
+    cells = HeapBuf(g_half * GEN ** (BIND_BLOCK_CELLS + 1))
     chain = HeapBuf(g_blocks ** 2 * GEN ** 2)
     assert log(g_nb) < BIND_MAX_BLOCKS + 1
     assert log(g_half) < BIND_MAX_BLOCKS * BIND_BLOCK_CELLS + 1
@@ -322,7 +388,6 @@ def bind_check(bind, g_squares):
     assert log(room) < BIND_BLOCK_LANES + 1
     assert room != 1
     assert odd * odd == odd
-    assert g_half * g_half * (1 + odd * (1 + GEN)) == g_T
     for xb in mul_range(1, g_nb):
         blk = B * xb ** BIND_BLOCK_LANES
         hint_witness(blk[0:BIND_BLOCK_LANES], "bind_back")
@@ -334,24 +399,29 @@ def bind_check(bind, g_squares):
         offsets[xl * GEN] = bind_opening(rec, B, g_T, offsets[xl], g_squares)
     assert offsets[n_levels] == g_T
 
-    # ---- L = 16 n + 8 T ----
-    assert bind_word_power(length) == g_n ** 16 * g_T ** 8
+    # ---- the file's lanes: the front's, then the back's ----
+    g_F = bind_front(bind, A, g_n, stream, n_levels)
+    back = A * g_F
+    for xi in mul_range(1, g_T):
+        back[xi] = B[xi]
+    g_N = g_F * g_T
+    assert g_half * g_half * (1 + odd * (1 + GEN)) == g_N
 
-    # ---- the file's cells: the front, then the back two lanes a cell (the last half, if T is odd) ----
-    for xi in mul_range(1, g_n):
-        cells[xi] = stream[xi]
-    back = cells * g_n
+    # ---- L = 8 N ----
+    assert bind_word_power(length) == g_N ** 8
+
+    # ---- the file's cells, two lanes a cell (the last half, if N is odd) ----
     for xi in mul_range(1, g_half):
-        back[xi] = bind_cell(B, xi * xi)
+        cells[xi] = pack64x2(A[xi * xi], A[xi * xi * GEN])
     # An odd lane last: its cell's high lane is zero, as the hash takes only its low 8 bytes.
     if odd == 1:
-        back[g_half] = pack64x2(B[g_half * g_half], 0)
+        cells[g_half] = pack64x2(A[g_half * g_half], 0)
 
     # ---- the chain over 4,096-byte blocks: every one whole but the last ----
-    # 2n + T lanes in all: 512 (blocks - 1) + 2 (17 q + r) + half.
+    # N lanes in all: 512 (blocks - 1) + 2 (17 q + r) + half.
     assert tail_half * tail_half == tail_half
     tail_lanes = (g_q ** 17 * g_r) ** 2 * (1 + tail_half * (1 + GEN))
-    assert g_n ** 2 * g_T == g_blocks ** BIND_BLOCK_LANES / GEN ** BIND_BLOCK_LANES * tail_lanes
+    assert g_N == g_blocks ** BIND_BLOCK_LANES / GEN ** BIND_BLOCK_LANES * tail_lanes
     assert log(g_r) < 17
     assert log(g_q) < 16
     assert tail_lanes != 1

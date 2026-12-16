@@ -23,6 +23,9 @@ primitives = { package = "stable_primitives", path = "../../vendor/leanVM/crates
 tracing = "0.1"
 # The native verifier of zero-knowledge proofs (vendor patch 0012).
 zk = { path = "../../vendor/leanVM/crates/zk" }
+# The guest's verifier of them: its source, placeholders and hints (`aggregation::zk_guest`), and leanPCS's (`zk_pcs`).
+aggregation = { path = "../../vendor/leanVM/crates/aggregation" }
+zk_pcs = { path = "../../vendor/leanVM/crates/zk_pcs" }
 
 [dev-dependencies]
 serde_json = "1"

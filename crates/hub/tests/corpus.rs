@@ -111,10 +111,10 @@ fn read(n: usize) -> NodeProof {
     node_of(&bytes).expect("a node")
 }
 
-/// Where the cursors meet: the front's scalars, 16 bytes each.
+/// Where the cursors meet: the front's bytes, 24 a scalar and 32 a root.
 fn meeting(node: &NodeProof) -> usize {
     let summary = verifier::replay_unchecked(unified_guest().bytecode(), &node.public_input(), &node.proof).expect("a replay");
-    16 * summary.read.scalars.len()
+    binding::front_bytes(&summary.read)
 }
 
 fn cases(len: usize, meet: usize, header_cells: usize) -> Vec<(String, Op)> {

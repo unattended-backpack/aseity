@@ -3,9 +3,10 @@
 //! guest, and its pinned `PROTOCOL_VERSION`, are unchanged. Each edit replaces text that must stand exactly once.
 //!
 //! What they do: `verify_sub` takes a record `bind` (0 at every call but the batch node's) and leaves there where its
-//! front ends and the front's cells; `open_stacked` takes it, returns its end cursor and records how many openings
-//! it made; `level_queries` records each opening's links, shape and cap; `opening_queries` returns its links; a
-//! path's run (`walk_run`) keeps one more cell, the tie `walk_path` was hinted.
+//! front ends and the front's values; `open_stacked` takes it, returns its end cursor and records how many openings
+//! it made and where each later level's root was read in the stream (a root is 32 bytes of the front, a scalar 24);
+//! `level_queries` records each opening's links, shape and cap; `opening_queries` returns its links; a path's run
+//! (`walk_run`) keeps one more cell, the tie `walk_path` was hinted.
 
 /// The edits, each `(old, new)`, in order.
 pub(super) const EDITS: &[(&str, &str)] = &[
@@ -59,49 +60,27 @@ pub(super) const EDITS: &[(&str, &str)] = &[
     if const(path_depth == QW):"#,
     ),
     (
-        r#"        else:
-            link = loop_links * xi
-            opening_query(cap, flags, coefs, queries, link, tabs, n_last, 0, base, folds, leaf_cells, path_depth)
+        r#"            link = loop_links * xi
+            opening_query(cap, flags, eqw, queries, link, tabs, n_last, 0, base, folds, leaf_cells, path_depth)
     return
 
 
 def level_repeats(queries, repeats_g, n_last):"#,
-        r#"        else:
-            link = loop_links * xi
-            opening_query(cap, flags, coefs, queries, link, tabs, n_last, 0, base, folds, leaf_cells, path_depth)
+        r#"            link = loop_links * xi
+            opening_query(cap, flags, eqw, queries, link, tabs, n_last, 0, base, folds, leaf_cells, path_depth)
     return links
 
 
 def level_repeats(queries, repeats_g, n_last):"#,
     ),
     (
-        r#"    return last[GEN ** 0]
-
-
-def level_queries(lam, coefs, hs, queries, zeros, tabs, n_queries: Const, base: Const, folds: Const, leaf_cells: Const, depth: Const, cap_depth: Const, mu: Const, n_hs: Const, hs_bits: Const, final: Const):
-    # A level's Merkle cap, hinted and checked up to its root, the level's distinct query
-    # positions walked into it (`opening_queries`), and the queries that repeat one
-    # (`level_repeats`), which leaves every query's fold in its cell: for `level_residual`, or at"#,
-        r#"    return last[GEN ** 0]
-
-
-def level_queries(lam, coefs, hs, queries, zeros, tabs, rec, n_queries: Const, base: Const, folds: Const, leaf_cells: Const, depth: Const, cap_depth: Const, mu: Const, n_hs: Const, hs_bits: Const, final: Const):
-    # A level's Merkle cap, hinted and checked up to its root, the level's distinct query
-    # positions walked into it (`opening_queries`), and the queries that repeat one
-    # (`level_repeats`), which leaves every query's fold in its cell: for `level_residual`, or at"#,
+        r#"def level_queries(lam, alphas, hs, queries, zeros, tabs, n_queries: Const,"#,
+        r#"def level_queries(lam, alphas, hs, queries, zeros, tabs, rec, n_queries: Const,"#,
     ),
     (
-        r#"    assert log(counts[0]) < LIG_POS_CAP
-    root_0, root_1 = verify_merkle_cap(cap, flags, cap_depth)
-    # A cap leaf's cells and flag, offset past the levels above it.
-    opening_queries(cap * GEN ** (2 ** (cap_depth + 1)), flags * GEN ** (2 ** cap_depth), coefs, queries, tabs, counts[0], odd_g, GEN ** (n_queries - 1), zeros, base, folds, leaf_cells, depth - cap_depth)
-    level_repeats(queries, GEN ** n_queries / distinct_g, GEN ** (n_queries - 1))
-    if const(final == 1):
-        final_folds(queries, hs, GEN ** n_queries, mu, n_hs, hs_bits)"#,
-        r#"    assert log(counts[0]) < LIG_POS_CAP
-    root_0, root_1 = verify_merkle_cap(cap, flags, cap_depth)
-    # A cap leaf's cells and flag, offset past the levels above it.
-    links = opening_queries(cap * GEN ** (2 ** (cap_depth + 1)), flags * GEN ** (2 ** cap_depth), coefs, queries, tabs, counts[0], odd_g, GEN ** (n_queries - 1), zeros, base, folds, leaf_cells, depth - cap_depth)
+        r#"    opening_queries(cap * GEN ** (2 ** (cap_depth + 1)), flags * GEN ** (2 ** cap_depth), eqw, queries, tabs, counts[0], odd_g, GEN ** (n_queries - 1), zeros, base, folds, leaf_cells, depth - cap_depth)
+    level_repeats(queries, GEN ** n_queries / distinct_g, GEN ** (n_queries - 1))"#,
+        r#"    links = opening_queries(cap * GEN ** (2 ** (cap_depth + 1)), flags * GEN ** (2 ** cap_depth), eqw, queries, tabs, counts[0], odd_g, GEN ** (n_queries - 1), zeros, base, folds, leaf_cells, depth - cap_depth)
     # A batch node's binding reads the opening back (pcs deviation): the paths' runs, in position order from
     # links[g], their shape, and the cap.
     if rec != 0:
@@ -119,96 +98,49 @@ def level_queries(lam, coefs, hs, queries, zeros, tabs, rec, n_queries: Const, b
             rec[GEN ** REC_ZEROS] = zeros
         else:
             rec[GEN ** REC_ZEROS] = 1
-    level_repeats(queries, GEN ** n_queries / distinct_g, GEN ** (n_queries - 1))
-    if const(final == 1):
-        final_folds(queries, hs, GEN ** n_queries, mu, n_hs, hs_bits)"#,
+    level_repeats(queries, GEN ** n_queries / distinct_g, GEN ** (n_queries - 1))"#,
     ),
     (
-        r#"    return chain[n_g]
-
-
-def open_stacked(m_idx: Const, rate_sel, fs0, target, commit_root_0, commit_root_1, g_total, cursor, tabs, g_squares):
-    # The stacked WHIR opening, one specialization per committed log-size m_idx, the
-    # rate g^rate_sel dispatched per level by a `match` into `level_rate` (query positions'
-    # offsets, squeezes, query counts), `level_positions` and `level_queries` (tree and cap"#,
-        r#"    return chain[n_g]
-
-
-def open_stacked(m_idx: Const, rate_sel, fs0, target, commit_root_0, commit_root_1, g_total, cursor, tabs, g_squares, bind):
-    # The stacked WHIR opening, one specialization per committed log-size m_idx, the
-    # rate g^rate_sel dispatched per level by a `match` into `level_rate` (query positions'
-    # offsets, squeezes, query counts), `level_positions` and `level_queries` (tree and cap"#,
+        r#"def open_stacked(m_idx: Const, rate_sel, fs0, target, commit_root_0, commit_root_1, g_total, cursor, tabs, g_squares):"#,
+        r#"def open_stacked(m_idx: Const, rate_sel, fs0, target, commit_root_0, commit_root_1, g_total, cursor, tabs, g_squares, bind):"#,
     ),
     (
-        r#"                hs[GEN ** c] = sent[GEN ** (2 + c)] * sc
-
-        fin = (lvl + 1) // (last + 1)  # 1 at the final level, whose queries are checks
-        root_0, root_1, lam_pow = match(log(rate_sel), range(0, LIG_N_RATES), lambda r: level_queries(lam, round_coefs * GEN ** (2 * folds_off), hs, lvl_queries, zeros, tabs, LIG_QUERIES[ml + r * LIG_RATE_STRIDE], 1 // (lvl + 1), folds, LIG_LEAF_CELLS[ml], LIG_TREE_DEPTH[ml + r * LIG_RATE_STRIDE], LIG_CAP_DEPTH[ml + r * LIG_RATE_STRIDE], mu * fin, n_hs, hs_bits, fin))
-        level_roots[GEN ** (2 * lvl)] = root_0
-        level_roots[GEN ** (2 * lvl + 1)] = root_1
-"#,
-        r#"                hs[GEN ** c] = sent[GEN ** (2 + c)] * sc
-
-        fin = (lvl + 1) // (last + 1)  # 1 at the final level, whose queries are checks
-        rec = bind * GEN ** (BIND_HEAD + BIND_REC * lvl)
-        root_0, root_1, lam_pow = match(log(rate_sel), range(0, LIG_N_RATES), lambda r: level_queries(lam, round_coefs * GEN ** (2 * folds_off), hs, lvl_queries, zeros, tabs, rec, LIG_QUERIES[ml + r * LIG_RATE_STRIDE], 1 // (lvl + 1), folds, LIG_LEAF_CELLS[ml], LIG_TREE_DEPTH[ml + r * LIG_RATE_STRIDE], LIG_CAP_DEPTH[ml + r * LIG_RATE_STRIDE], mu * fin, n_hs, hs_bits, fin))
-        level_roots[GEN ** (2 * lvl)] = root_0
-        level_roots[GEN ** (2 * lvl + 1)] = root_1
-"#,
+        r#"            rate = StackBuf(8)
+            root_a, cursor = fs_next_cell(rate, 0, cursor)"#,
+        r#"            rate = StackBuf(8)
+            # Where the next level's root, a digest of 32 bytes, sits in the stream: a batch node's binding lays the
+            # front's bytes out by it (pcs deviation).
+            if bind != 0:
+                next_rec = bind * GEN ** (BIND_HEAD + BIND_REC * (lvl + 1))
+                next_rec[GEN ** REC_ROOT] = cursor
+            root_a, cursor = fs_next_cell(rate, 0, cursor)"#,
     ),
     (
-        r#"            scalar *= (1 + oz[GEN ** (z_folded + t)] + tail_challenges[GEN ** t])
-        ood_inner += scalar
-    total = inner_chain * GEN ** (2 * last)
+        r#"        root_0, root_1, lam_pow = match(log(rate_sel), range(0, LIG_N_RATES), lambda r: level_queries(lam, fold_challenges * GEN ** folds_off, hs, lvl_queries, zeros, tabs, LIG_QUERIES"#,
+        r#"        rec = bind * GEN ** (BIND_HEAD + BIND_REC * lvl)
+        root_0, root_1, lam_pow = match(log(rate_sel), range(0, LIG_N_RATES), lambda r: level_queries(lam, fold_challenges * GEN ** folds_off, hs, lvl_queries, zeros, tabs, rec, LIG_QUERIES"#,
+    ),
+    (
+        r#"    total = inner_chain * GEN ** (2 * last)
     return total[GEN ** 1], point, point1, total[GEN ** 0] + ood_inner, yr_at_tail
-
-
-# ============================== inner-proof verification ============================"#,
-        r#"            scalar *= (1 + oz[GEN ** (z_folded + t)] + tail_challenges[GEN ** t])
-        ood_inner += scalar
-    total = inner_chain * GEN ** (2 * last)
+"#,
+        r#"    total = inner_chain * GEN ** (2 * last)
     if bind != 0:
         bind[GEN ** BIND_LEVELS] = GEN ** n_levels
     return total[GEN ** 1], point, point1, total[GEN ** 0] + ood_inner, yr_at_tail, cursor
-
-
-# ============================== inner-proof verification ============================"#,
+"#,
     ),
     (
-        r#"    return 0
-
-
-def verify_sub(pi_0, pi_1, iv_0, iv_1, g_squares, defer_out):
-    # In-circuit verification of ONE inner proof for the statement (pi_0, pi_1),
-    # mirroring `crates/verifier` step for step; the `# ---- ... ----` headers below run
-    # in that order. All proof data is hinted HERE, so each call pops the next"#,
-        r#"    return 0
-
-
-def verify_sub(pi_0, pi_1, iv_0, iv_1, g_squares, defer_out, bind):
-    # In-circuit verification of ONE inner proof for the statement (pi_0, pi_1),
-    # mirroring `crates/verifier` step for step; the `# ---- ... ----` headers below run
-    # in that order. All proof data is hinted HERE, so each call pops the next"#,
+        r#"def verify_sub(pi_0, pi_1, iv_0, iv_1, g_squares, defer_out):"#,
+        r#"def verify_sub(pi_0, pi_1, iv_0, iv_1, g_squares, defer_out, bind):"#,
     ),
     (
-        r#"    # above, so a single compiled guest dispatches independently for every inner proof
-    # in a mixed-rate batch.
-    fs_out = fs_ptr(sp)
-    sumcheck_target, point, point1, inner_total, yr_at_tail = match(log(size_sel), range(0, LIG_N_LOG_SIZES), lambda m_idx: open_stacked(m_idx, rate_sel, fs_out, target, commit_root_0, commit_root_1, g_total, cursor, tabs, g_squares))
-    # `stream` is a fixed-capacity witness transport. The shape fixes the exact
-    # consumed prefix, whose every word is transcript-bound; the unused suffix
-    # is outside the recursively verified proof and intentionally unconstrained."#,
-        r#"    # above, so a single compiled guest dispatches independently for every inner proof
-    # in a mixed-rate batch.
-    fs_out = fs_ptr(sp)
-    sumcheck_target, point, point1, inner_total, yr_at_tail, end = match(log(size_sel), range(0, LIG_N_LOG_SIZES), lambda m_idx: open_stacked(m_idx, rate_sel, fs_out, target, commit_root_0, commit_root_1, g_total, cursor, tabs, g_squares, bind))
+        r#"    sumcheck_target, point, point1, inner_total, yr_at_tail = match(log(size_sel), range(0, LIG_N_LOG_SIZES), lambda m_idx: open_stacked(m_idx, rate_sel, fs_out, target, commit_root_0, commit_root_1, g_total, cursor, tabs, g_squares))"#,
+        r#"    sumcheck_target, point, point1, inner_total, yr_at_tail, end = match(log(size_sel), range(0, LIG_N_LOG_SIZES), lambda m_idx: open_stacked(m_idx, rate_sel, fs_out, target, commit_root_0, commit_root_1, g_total, cursor, tabs, g_squares, bind))
     # Where the front ends: what a batch node's binding hashes of it (pcs deviation).
     if bind != 0:
         bind[GEN ** BIND_END] = end / stream
-        bind[GEN ** BIND_STREAM] = stream
-    # `stream` is a fixed-capacity witness transport. The shape fixes the exact
-    # consumed prefix, whose every word is transcript-bound; the unused suffix
-    # is outside the recursively verified proof and intentionally unconstrained."#,
+        bind[GEN ** BIND_STREAM] = stream"#,
     ),
 ];
 

@@ -38,6 +38,27 @@ dependencies = [
 ]
 
 [[package]]
+name = "aggregation"
+version = "0.1.0"
+dependencies = [
+ "claims",
+ "fiat_shamir_prover",
+ "isa",
+ "keccak256",
+ "lean_da",
+ "lean_sphincs",
+ "lean_xmss",
+ "stable_lean_vm_core",
+ "stable_pcs",
+ "stable_primitives",
+ "tracing",
+ "verifier",
+ "zk",
+ "zk_pcs",
+ "zkdsl_compiler",
+]
+
+[[package]]
 name = "ahash"
 version = "0.8.16"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -359,6 +380,14 @@ dependencies = [
  "crypto-common 0.1.7",
  "inout",
  "zeroize",
+]
+
+[[package]]
+name = "claims"
+version = "0.1.0"
+dependencies = [
+ "lean_sphincs",
+ "lean_xmss",
 ]
 
 [[package]]
@@ -1181,6 +1210,7 @@ checksum = "df3b46402a9d5adb4c86a0cf463f42e19994e3ee891101b1841f30a545cb49a9"
 name = "hub"
 version = "0.0.0"
 dependencies = [
+ "aggregation",
  "aseity",
  "fiat_shamir_prover",
  "isa",
@@ -1196,6 +1226,7 @@ dependencies = [
  "tracing",
  "verifier",
  "zk",
+ "zk_pcs",
  "zkdsl_compiler",
 ]
 
@@ -4256,6 +4287,7 @@ name = "zk"
 version = "0.1.0"
 dependencies = [
  "rand 0.9.5",
+ "stable_parallel",
  "stable_pcs",
  "stable_primitives",
  "verifier",
