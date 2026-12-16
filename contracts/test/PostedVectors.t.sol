@@ -107,9 +107,11 @@ contract PostedVectorsTest is Test {
 
   function test_the_header_and_upload () public view {
     bytes memory _cells;
-    uint64[2][4] memory _scalars = [[uint64(1), 2], [uint64(3), 4], [uint64(5), 6], [uint64(7), 8]];
+    // Four words of 24 bytes, each its three limbs little-endian: 96 bytes, a whole number of 16-byte cells.
+    uint64[3][4] memory _scalars =
+      [[uint64(1), 2, 3], [uint64(4), 5, 6], [uint64(7), 8, 9], [uint64(10), 11, 12]];
     for (uint256 k = 0; k < 4; ++k) {
-      _cells = abi.encodePacked(_cells, le(_scalars[k][0]), le(_scalars[k][1]));
+      _cells = abi.encodePacked(_cells, le(_scalars[k][0]), le(_scalars[k][1]), le(_scalars[k][2]));
     }
     assertEq(keccak256(_cells), v("header_hash"));
     bytes memory _upload = new bytes(10000);
