@@ -80,7 +80,7 @@ pub fn stream_hints(stream: &[u8], lens: &mut Vec<Vec<E>>, chunks: &mut Vec<Vec<
                 .map(|cell| {
                     let low = u64::from_le_bytes(cell[..8].try_into().unwrap());
                     let high = u64::from_le_bytes(cell[8..].try_into().unwrap());
-                    E::new(low, high)
+                    E::new(low, high, 0)
                 })
                 .collect(),
         );
@@ -141,7 +141,7 @@ pub fn leaf_cut(machine: &mut Machine, n: u64, weight: u64, per_message: bool) -
         let Some(step) = machine.step() else { break };
         steps += 1;
         if let Some(what) = step.what {
-            whats.push(vec![E::new(what, 0)]);
+            whats.push(vec![E::new(what, 0, 0)]);
             if let Some((program, input)) = &step.message {
                 stream_hints(program, &mut lens, &mut chunks, &mut blocks);
                 stream_hints(input, &mut lens, &mut chunks, &mut blocks);

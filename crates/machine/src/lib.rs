@@ -58,7 +58,7 @@
 //! a leaf under it is only as good as the configuration.
 
 use std::collections::VecDeque;
-use verifier::{Digest, E, K};
+use verifier::K;
 
 pub mod witness;
 
@@ -93,7 +93,10 @@ pub fn gpow(n: u64) -> K {
 
 /// The word of the cells `(low, high)`, each in the 64-bit subfield.
 pub fn pair(low: K, high: K) -> Word {
-    Digest::from_halves(E::from(low), E::from(high)).0
+    let mut word = [0u8; 32];
+    word[..8].copy_from_slice(&low.to_bytes());
+    word[16..24].copy_from_slice(&high.to_bytes());
+    word
 }
 
 /// The word `(g^n, 0)`: a tape cell of value `n`, opcode `n`, input byte `n`.

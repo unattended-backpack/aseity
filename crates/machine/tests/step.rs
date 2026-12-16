@@ -975,7 +975,7 @@ fn lies_do_not_prove() {
     // does not climb to the program's root, nor the input's leaf to the other.
     let other = |streams: &mut Streams, block: usize, byte: u8| {
         let cell = &mut stream(streams, "bf_block")[block][0];
-        *cell = E::new(cell.c0 & !0xff | byte as u64, cell.c1);
+        *cell = E::new(cell.c0 & !0xff | byte as u64, cell.c1, cell.c2);
     };
     for (block, byte) in [(0, b'+'), (1, b'B')] {
         let streams = lie(&|streams| other(streams, block, byte));
