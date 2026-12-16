@@ -546,7 +546,7 @@ contract Verifier {
         revert ProgramClaim();
       }
       for (uint256 k = 0; k < _claim.length; ++k) {
-        if (_claim[k] >> 128 != 0) {
+        if (_claim[k] >> 192 != 0) {
           revert ProgramClaim();
         }
       }
