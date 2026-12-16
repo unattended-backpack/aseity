@@ -9,6 +9,8 @@
 //!
 //! `cargo run --release -p portgen`
 //!
+//! `cargo run --release -p portgen -- field` writes only `artifacts/phase1/field.json`, which needs no proof.
+//!
 //! `cargo run --release -p portgen -- tables [path]` writes only the tables, from the documented template
 //! `src/Tables.sol.in`: change the documentation there, not in the generated file.
 //!
@@ -38,7 +40,7 @@ fn encode_side(blocks: &[BusBlock]) -> Vec<u8> {
             let terms: Vec<_> = form.terms().filter(|(_, coefficient)| *coefficient != E::ZERO).collect();
             out.push(u8::try_from(terms.len()).unwrap());
             for (monomial, coefficient) in terms {
-                assert!(monomial.len() <= 2 && coefficient.c1 == 0);
+                assert!(monomial.len() <= 2 && coefficient.c1 == 0 && coefficient.c2 == 0);
                 out.push(monomial.len() as u8);
                 out.push(monomial.first().map_or(0, |&index| u8::try_from(index).unwrap()));
                 out.push(monomial.get(1).map_or(0, |&index| u8::try_from(index).unwrap()));
@@ -57,7 +59,7 @@ fn encode_columns(columns: usize) -> Vec<u8> {
     let mut out = Vec::new();
     for column in 0..columns {
         let source = match column {
-            layout::MEMORY_0 | layout::MEMORY_1 | layout::MEMORY_FINAL_COUNTERS => 0,
+            layout::MEMORY_0 | layout::MEMORY_1 | layout::MEMORY_2 | layout::MEMORY_FINAL_COUNTERS => 0,
             layout::BYTECODE_FINAL_COUNTERS => 1,
             layout::QKECCAK => 2,
             _ => 3 + (0..N_TABLES).rev().find(|&table| layout::GLOBAL_COLUMN_BASES[table] <= column).unwrap(),
@@ -94,7 +96,7 @@ fn write_tables(path: &Path, bytecode: &Bytecode) {
     let padding: Vec<u64> = tables[layout::OP_KECCAK].padding[layout::KECCAK_OUT..layout::KECCAK_INW]
         .iter()
         .map(|lane| {
-            assert_eq!(lane.c1, 0);
+            assert_eq!((lane.c1, lane.c2), (0, 0));
             lane.c0
         })
         .collect();
@@ -111,9 +113,9 @@ fn write_tables(path: &Path, bytecode: &Bytecode) {
         [
             layout::KECCAK_FLAG_IN_ODD,
             layout::KECCAK_FLAG_OUT_ODD,
-            layout::KECCAK_FLAG_OUT_TWO,
-            layout::KECCAK_FLAG_OUT_ALL,
             layout::KECCAK_FLAG_VAL,
+            layout::KECCAK_FLAG_STATE,
+            layout::KECCAK_FLAG_TWO,
             layout::KECCAK_FLAG_PLACE,
         ],
         [0, 1, 2, 3, 4, 5],
@@ -172,9 +174,6 @@ fn write_tables(path: &Path, bytecode: &Bytecode) {
         ("RS_DOMAIN_SUBSEQUENT_REDUCTION_FACTOR", verifier::RS_DOMAIN_SUBSEQUENT_REDUCTION_FACTOR.to_string()),
         ("RESIDUAL_MAX_LOG", verifier::RESIDUAL_MAX_LOG.to_string()),
         ("QUERY_GRINDING_BITS", verifier::QUERY_GRINDING_BITS.to_string()),
-        ("FOLD_GRINDING_BITS", verifier::FOLD_GRINDING_BITS.to_string()),
-        ("BATCH_GRINDING_BITS", verifier::BATCH_GRINDING_BITS.to_string()),
-        ("OOD_GRINDING_BITS", verifier::OOD_GRINDING_BITS.to_string()),
         ("SECURITY_BITS", verifier::SECURITY_BITS.to_string()),
         ("MAX_STACKED_CLAIMS", verifier::MAX_STACKED_CLAIMS.to_string()),
         ("TAG_TEXT", String::from_utf8_lossy(layout::TAG).into_owned()),
@@ -229,8 +228,9 @@ impl Rng {
     }
 }
 
+/// An element of E as one word: `c0` in bits 0..64, `c1` in 64..128, `c2` in 128..192.
 fn pack(value: E) -> String {
-    format!("\"0x{:x}\"", value.c0 as u128 | (value.c1 as u128) << 64)
+    format!("\"0x{:016x}{:016x}{:016x}\"", value.c2, value.c1, value.c0)
 }
 
 fn array(name: &str, values: &[String]) -> String {
@@ -242,8 +242,13 @@ fn write_field_vectors(path: &Path) {
     let edges = [0u64, 1, 2, 0x1B, 1 << 63, u64::MAX, 0x8000_0000_0000_001B];
     let mut words: Vec<u64> = edges.to_vec();
     words.extend((0..64).map(|_| rng.next()));
-    let mut elements: Vec<E> = edges.iter().flat_map(|&a| edges.iter().map(move |&b| E::new(a, b))).collect();
-    elements.extend((0..64).map(|_| E::new(rng.next(), rng.next())));
+    let mut elements: Vec<E> = Vec::new();
+    for &a in &edges {
+        for &b in &edges {
+            elements.extend(edges.iter().map(|&c| E::new(a, b, c)));
+        }
+    }
+    elements.extend((0..64).map(|_| E::new(rng.next(), rng.next(), rng.next())));
 
     let word = |value: u64| format!("\"0x{value:x}\"");
     let k_in: Vec<String> = words.iter().map(|&a| word(a)).collect();
@@ -257,8 +262,14 @@ fn write_field_vectors(path: &Path) {
     let scalars: Vec<u64> = (0..elements.len()).map(|i| if i < edges.len() { edges[i] } else { rng.next() }).collect();
     let e_times_k: Vec<String> = elements.iter().zip(&scalars).map(|(&a, &k)| pack(a * K(k))).collect();
     let gpow: Vec<String> = (0..40u64).map(|i| pack(layout::gpow((1 << i) - 1))).collect();
+    // Products: K times K over the words, E times E over pairs of elements, the edges' every pair among them.
+    let k_mul_a: Vec<u64> = words.iter().flat_map(|&a| words.iter().take(16).map(move |_| a)).collect();
+    let k_mul_b: Vec<u64> = words.iter().flat_map(|_| words.iter().take(16).copied()).collect();
+    let k_mul: Vec<String> = k_mul_a.iter().zip(&k_mul_b).map(|(&a, &b)| word((K(a) * K(b)).0)).collect();
+    let e_mul_b: Vec<E> = (0..elements.len()).map(|i| elements[(7 * i + 3) % elements.len()]).collect();
+    let e_mul: Vec<String> = elements.iter().zip(&e_mul_b).map(|(&a, &b)| pack(a * b)).collect();
 
-    // Byte order: a scalar's sixteen proof bytes and the element they carry; a digest and its two halves.
+    // Byte order: a scalar's 24 proof bytes and the element they carry; a digest and its two halves.
     let scalar_bytes: Vec<String> = elements.iter().take(8).map(|a| format!("\"0x{}\"", hex(&a.to_bytes()))).collect();
     let scalar_values: Vec<String> = elements.iter().take(8).map(|&a| pack(a)).collect();
     let digest: [u8; 32] = std::array::from_fn(|i| i as u8 + 1);
@@ -268,7 +279,12 @@ fn write_field_vectors(path: &Path) {
         array("k_in", &k_in),
         array("k_square", &k_square),
         array("k_inv", &k_inv),
+        array("k_mul_a", &k_mul_a.iter().map(|&a| word(a)).collect::<Vec<_>>()),
+        array("k_mul_b", &k_mul_b.iter().map(|&b| word(b)).collect::<Vec<_>>()),
+        array("k_mul", &k_mul),
         array("e_in", &e_in),
+        array("e_mul_b", &e_mul_b.iter().map(|&b| pack(b)).collect::<Vec<_>>()),
+        array("e_mul", &e_mul),
         array("e_square", &e_square),
         array("e_inv", &e_inv),
         array("pow_n", &exponents.iter().map(|&n| word(n)).collect::<Vec<_>>()),
@@ -329,7 +345,7 @@ fn write_proof_fixture(artifacts: &Path, out: &Path, guest: &str, rate: usize) {
     // Mutations, each a byte of the proof XORed with a mask and labelled with the error the verifier reports. One
     // flipped bit at offsets spread over the whole proof, denser where the transcript is denser. Then the announced
     // sizes, which the spread barely touches: in each of the eight scalars a low bit, a middle bit, the top bit of
-    // its low limb, a bit of its high limb, and in the low byte every bit, which walks a size across its caps.
+    // its low limb, a bit of each higher limb, and in the low byte every bit, which walks a size across its caps.
     let front = trace.last().unwrap().front as usize;
     let mut mutations: Vec<(usize, u8)> = Vec::new();
     let mut spread: Vec<usize> = (0..front).step_by(front / 48).collect();
@@ -339,14 +355,22 @@ fn write_proof_fixture(artifacts: &Path, out: &Path, guest: &str, rate: usize) {
     spread.dedup();
     mutations.extend(spread.iter().map(|&offset| (offset, 1u8 << (offset % 8))));
     for scalar in 0..2 + N_TABLES {
-        let base = 16 * scalar;
+        let base = 24 * scalar;
         mutations.extend((1..8).map(|bit| (base, 1u8 << bit)));
-        mutations.extend([(base, 0xff), (base + 3, 0x80), (base + 7, 0x80), (base + 8, 0x01), (base + 15, 0x80)]);
+        mutations.extend([
+            (base, 0xff),
+            (base + 3, 0x80),
+            (base + 7, 0x80),
+            (base + 8, 0x01),
+            (base + 15, 0x80),
+            (base + 16, 0x01),
+            (base + 23, 0x80),
+        ]);
     }
     // A memory of 2^30 cells, and a first table of 2^30 rows where it announced none: sizes each cap admits,
     // whose stack is past the PCS window.
     mutations.push((0, summary.log_memory as u8 ^ 30));
-    mutations.push((16 + 3, 0x40));
+    mutations.push((24 + 3, 0x40));
     let (mut at, mut masks, mut errors) = (Vec::new(), Vec::new(), Vec::new());
     let mut seen = std::collections::BTreeMap::<String, usize>::new();
     for &(offset, mask) in &mutations {
@@ -440,10 +464,13 @@ fn write_committed_fixture(dir: &Path, name: &str) {
     };
     let public_input = word("public_input");
     let claim: Vec<E> = bytes("claim")
-        .as_chunks::<16>()
+        .as_chunks::<24>()
         .0
         .iter()
-        .map(|b| E::new(u64::from_le_bytes(b[..8].try_into().unwrap()), u64::from_le_bytes(b[8..].try_into().unwrap())))
+        .map(|b| {
+            let limb = |i: usize| u64::from_le_bytes(b[8 * i..8 * i + 8].try_into().unwrap());
+            E::new(limb(0), limb(1), limb(2))
+        })
         .collect();
     let (value, point) = claim.split_last().unwrap();
     let claims = [(point.to_vec(), *value)];
@@ -490,8 +517,8 @@ fn write_committed_fixture(dir: &Path, name: &str) {
     spread.extend((opening..front).step_by(((front - opening) / 64).max(1)));
     spread.extend((front..front + (proof.len() - front) / 3).step_by((proof.len() - front) / 96));
     // Dense around where the opening starts, which is where `opening` points give or take a sponge block: the
-    // caller's claim, sixteen bytes a coordinate and its value, then the commitment's root, two scalars.
-    spread.extend((opening - 96..opening + 16 * (program.log_stacked + 1) + 128).step_by(7));
+    // caller's claim, 24 bytes a coordinate and its value, then the commitment's root, a 32-byte digest.
+    spread.extend((opening - 96..opening + 24 * (program.log_stacked + 1) + 128).step_by(7));
     spread.extend([front - 1, front, proof.len() - 1]);
     spread.sort_unstable();
     spread.dedup();
@@ -574,6 +601,12 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.get(1).map(String::as_str) == Some("committed") {
         write_committed_fixture(Path::new(&args[2]), &args[3]);
+        return;
+    }
+    if args.get(1).map(String::as_str) == Some("field") {
+        // Only the field vectors, which need no proof.
+        std::fs::create_dir_all("artifacts/phase1").unwrap();
+        write_field_vectors(Path::new("artifacts/phase1/field.json"));
         return;
     }
     if args.get(1).map(String::as_str) == Some("tables") {

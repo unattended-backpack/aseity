@@ -3,19 +3,20 @@ pragma solidity ^0.8.31;
 
 /**
   @custom:benediction DEVS BENEDICAT ET PROTEGAT CONTRACTVM MEVM
-  @title GF128
+  @title GF192
   @author Tim Clancy <tim-clancy.gwei>
   @custom:terry "Is this too much voodoo for the next ten centuries?"
 
   leanVM's fields on Fusaka, which has no carry-less multiply: `K =
-  GF(2)[x]/(x^64 + x^4 + x^3 + x + 1)` and `E = K[y]/(y^2 + x y + 1)`. An
-  element of E is one word, `c0` in bits 0..64 and `c1` in bits 64..128.
-  Addition is `XOR`. Transcribed from
-  `vendor/leanVM/crates/verifier/src/field.rs`.
+  GF(2)[x]/(x^64 + x^4 + x^3 + x + 1)` and `E = K[y]/(y^3 + y + 1)`. An
+  element of E is one word, `c0` in bits 0..64, `c1` in bits 64..128 and `c2`
+  in bits 128..192. Addition is `XOR`. Transcribed from
+  `vendor/leanVM/crates/verifier/src/field.rs`: the references `F` is tested
+  against, written as plainly as the Rust.
 
-  @custom:date December 9th, 2026.
+  @custom:date December 16th, 2026.
 */
-library GF128 {
+library GF192 {
 
   /**
     The low 64 bits of a word: one element of K, or the `c0` half of an element
@@ -200,8 +201,41 @@ library GF128 {
   }
 
   /**
-    Karatsuba: three base products, then `y^2 = x y + 1` folds `a1 b1 y^2` back,
-    the x a one-bit shift.
+    Karatsuba, as `field.rs` writes it: six base products into the
+    coefficients of `y^0` to `y^4`, then `y^3 = y + 1` folds them back into
+    three limbs.
+
+    @param _a The first element of E.
+    @param _b The second element of E.
+    @param _holes Whether the base products are `clmulHoles`'s, else
+      `clmulLoop`'s.
+
+    @return _ `a * b` in E.
+  */
+  function mulE (
+    uint256 _a,
+    uint256 _b,
+    bool _holes
+  ) private pure returns (uint256) {
+    function (uint256, uint256) pure returns (uint256) c = _holes ? clmulHoles
+      : clmulLoop;
+    (uint256 _a0, uint256 _a1, uint256 _a2) = (_a & MASK64, (_a >> 64) &
+    MASK64, (_a >> 128) & MASK64);
+    (uint256 _b0, uint256 _b1, uint256 _b2) = (_b & MASK64, (_b >> 64) &
+    MASK64, (_b >> 128) & MASK64);
+    (uint256 _p0, uint256 _p1, uint256 _p2) = (c(_a0, _b0), c(_a1, _b1), c(
+      _a2, _b2
+    ));
+    uint256 _e1 = c(_a0 ^ _a1, _b0 ^ _b1) ^ _p0 ^ _p1;
+    uint256 _e2 = c(_a0 ^ _a2, _b0 ^ _b2) ^ _p0 ^ _p2 ^ _p1;
+    uint256 _e3 = c(_a1 ^ _a2, _b1 ^ _b2) ^ _p1 ^ _p2;
+    return reduce(_p0 ^ _e3) | (reduce(_e1 ^ _e3 ^ _p2) << 64) | (
+      reduce(_e2 ^ _p2) << 128
+    );
+  }
+
+  /**
+    The product in E by the reference `clmulLoop`.
 
     @param _a The first element of E.
     @param _b The second element of E.
@@ -212,11 +246,7 @@ library GF128 {
     uint256 _a,
     uint256 _b
   ) internal pure returns (uint256) {
-    (uint256 _a0, uint256 _a1) = (_a & MASK64, _a >> 64);
-    (uint256 _b0, uint256 _b1) = (_b & MASK64, _b >> 64);
-    (uint256 _p0, uint256 _p1) = (clmulLoop(_a0, _b0), clmulLoop(_a1, _b1));
-    uint256 _middle = clmulLoop(_a0 ^ _a1, _b0 ^ _b1) ^ _p0 ^ _p1;
-    return reduce(_p0 ^ _p1) | reduce(_middle ^ (_p1 << 1)) << 64;
+    return mulE(_a, _b, false);
   }
 
   /**
@@ -232,11 +262,6 @@ library GF128 {
     uint256 _a,
     uint256 _b
   ) internal pure returns (uint256) {
-    (uint256 _a0, uint256 _a1) = (_a & MASK64, _a >> 64);
-    (uint256 _b0, uint256 _b1) = (_b & MASK64, _b >> 64);
-    (uint256 _p0, uint256 _p1) = (clmulHoles(_a0, _b0), clmulHoles(_a1, _b1));
-    uint256 _middle = clmulHoles(_a0 ^ _a1, _b0 ^ _b1) ^ _p0 ^ _p1;
-    return reduce(_p0 ^ _p1) | reduce(_middle ^ (_p1 << 1)) << 64;
+    return mulE(_a, _b, true);
   }
 }
-

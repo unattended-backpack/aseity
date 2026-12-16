@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-(SEPPUKU WITH VPL) WITH AGPL-3.0-only
 pragma solidity ^0.8.31;
 
-import { GF128 } from "../src/GF128.sol";
+import { GF192 } from "../src/GF192.sol";
 import { KeccakF } from "../src/KeccakF.sol";
 import { stdJson } from "forge-std/StdJson.sol";
 import { Test } from "forge-std/Test.sol";
@@ -41,12 +41,12 @@ contract PrimitivesTest is
     assertGt(a.length, 300);
     for (uint256 i = 0; i < a.length; ++i) {
       assertEq(
-        GF128.clmulLoop(a[i], b[i]), GF128.clmulHoles(a[i], b[i]),
+        GF192.clmulLoop(a[i], b[i]), GF192.clmulHoles(a[i], b[i]),
         "the two carry-less products differ"
       );
-      assertEq(GF128.mulKLoop(a[i], b[i]), c[i], "K product, bit loop");
+      assertEq(GF192.mulKLoop(a[i], b[i]), c[i], "K product, bit loop");
       assertEq(
-        GF128.mulKHoles(a[i], b[i]), c[i], "K product, integer multiplication"
+        GF192.mulKHoles(a[i], b[i]), c[i], "K product, integer multiplication"
       );
     }
   }
@@ -62,12 +62,12 @@ contract PrimitivesTest is
     uint256[] memory _squares = json.readUintArray(".esquare");
     assertGt(a.length, 300);
     for (uint256 i = 0; i < a.length; ++i) {
-      assertEq(GF128.mulELoop(a[i], b[i]), c[i], "E product, bit loop");
+      assertEq(GF192.mulELoop(a[i], b[i]), c[i], "E product, bit loop");
       assertEq(
-        GF128.mulEHoles(a[i], b[i]), c[i], "E product, integer multiplication"
+        GF192.mulEHoles(a[i], b[i]), c[i], "E product, integer multiplication"
       );
-      assertEq(GF128.mulEHoles(b[i], a[i]), c[i], "E product commutes");
-      assertEq(GF128.mulEHoles(a[i], a[i]), _squares[i], "E square");
+      assertEq(GF192.mulEHoles(b[i], a[i]), c[i], "E product commutes");
+      assertEq(GF192.mulEHoles(a[i], a[i]), _squares[i], "E square");
     }
   }
 
@@ -80,7 +80,7 @@ contract PrimitivesTest is
     uint256[] memory _inverses = json.readUintArray(".einv");
     for (uint256 i = 0; i < a.length; ++i) {
       assertEq(
-        GF128.mulEHoles(a[i], _inverses[i]), a[i] == 0 ? 0 : 1, "a * a^-1"
+        GF192.mulEHoles(a[i], _inverses[i]), a[i] == 0 ? 0 : 1, "a * a^-1"
       );
     }
   }
@@ -169,23 +169,23 @@ contract PrimitivesTest is
     for (uint256 i = 0; i < n; ++i) {
       (uint256 x, uint256 y) = (a[i], b[i]);
       uint256 _gas = gasleft();
-      _sink ^= GF128.mulELoop(x, y);
+      _sink ^= GF192.mulELoop(x, y);
       _gas -= gasleft();
       (_total[0], _worst[0]) = (_total[0] + _gas,
       _gas > _worst[0] ? _gas : _worst[0]);
       _gas = gasleft();
-      _sink ^= GF128.mulEHoles(x, y);
+      _sink ^= GF192.mulEHoles(x, y);
       _gas -= gasleft();
       (_total[1], _worst[1]) = (_total[1] + _gas,
       _gas > _worst[1] ? _gas : _worst[1]);
-      (x, y) = (x & GF128.MASK64, y & GF128.MASK64);
+      (x, y) = (x & GF192.MASK64, y & GF192.MASK64);
       _gas = gasleft();
-      _sink ^= GF128.mulKLoop(x, y);
+      _sink ^= GF192.mulKLoop(x, y);
       _gas -= gasleft();
       (_total[2], _worst[2]) = (_total[2] + _gas,
       _gas > _worst[2] ? _gas : _worst[2]);
       _gas = gasleft();
-      _sink ^= GF128.mulKHoles(x, y);
+      _sink ^= GF192.mulKHoles(x, y);
       _gas -= gasleft();
       (_total[3], _worst[3]) = (_total[3] + _gas,
       _gas > _worst[3] ? _gas : _worst[3]);

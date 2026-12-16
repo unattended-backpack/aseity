@@ -137,25 +137,13 @@ library Tables {
 
   /**
     Grinding before each level's query message: its positions and, below the
-    final level, the next level's lambda.
+    final level, the level's lambda. The one grind of the protocol.
   */
   uint256 internal constant QUERY_GRINDING_BITS = {{QUERY_GRINDING_BITS}};
 
-  /// Grinding before each fold round's `(alpha, beta)`.
-  uint256 internal constant FOLD_GRINDING_BITS = {{FOLD_GRINDING_BITS}};
-
   /**
-    Grinding before level 0's batching challenges: the stacked opening's map
-    challenges and lambda. Later levels' lambda rides the query message.
-  */
-  uint256 internal constant BATCH_GRINDING_BITS = {{BATCH_GRINDING_BITS}};
-
-  /// Grinding before every commitment's out-of-domain point.
-  uint256 internal constant OOD_GRINDING_BITS = {{OOD_GRINDING_BITS}};
-
-  /**
-    The round-by-round target in bits: every verifier message's error, after its
-    grind, is at most `2^-SECURITY_BITS`.
+    The round-by-round target in bits: every verifier message's error is at most
+    `2^-SECURITY_BITS`. Only WHIR's query messages grind.
   */
   uint256 internal constant SECURITY_BITS = {{SECURITY_BITS}};
 

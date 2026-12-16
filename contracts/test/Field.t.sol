@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-(SEPPUKU WITH VPL) WITH AGPL-3.0-only
 pragma solidity ^0.8.31;
 
-import { GF128 } from "../src/GF128.sol";
+import { GF192 } from "../src/GF192.sol";
 import { F } from "../src/verifier/F.sol";
 import { Test } from "forge-std/Test.sol";
 
@@ -28,8 +28,8 @@ contract FieldTest is
   */
   string constant PHASE1 = "../artifacts/phase1/field.json";
 
-  /// The low 128 bits: one element of E.
-  uint256 private constant M128 = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF;
+  /// The low 192 bits: one element of E.
+  uint256 private constant M192 = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF;
 
   /**
     Reads an array of words from a vector file.
@@ -65,11 +65,22 @@ contract FieldTest is
 
       // Bits above the field are masked off, not multiplied.
       assertEq(
-        F.mul(a[i] | (0xdead << 128), b[i] | (1 << 255)), c[i],
+        F.mul(a[i] | (0xdead << 192), b[i] | (1 << 255)), c[i],
         "E product of unmasked words"
       );
     }
+    a = vectors(PHASE1, ".k_mul_a");
+    b = vectors(PHASE1, ".k_mul_b");
+    c = vectors(PHASE1, ".k_mul");
+    for (uint256 i = 0; i < a.length; ++i) {
+      assertEq(F.kmul(a[i], b[i]), c[i], "K product, phase one");
+    }
     a = vectors(PHASE1, ".e_in");
+    b = vectors(PHASE1, ".e_mul_b");
+    c = vectors(PHASE1, ".e_mul");
+    for (uint256 i = 0; i < a.length; ++i) {
+      assertEq(F.mul(a[i], b[i]), c[i], "E product, phase one");
+    }
     b = vectors(PHASE1, ".times_k");
     c = vectors(PHASE1, ".e_times_k");
     for (uint256 i = 0; i < a.length; ++i) {
@@ -105,17 +116,19 @@ contract FieldTest is
   }
 
   /**
-    A scalar's sixteen transport bytes are its word little-endian, and a
-    digest's bytes are its two halves'.
+    A scalar's 24 transport bytes are its three limbs, each little-endian, and
+    a digest's bytes are its two halves'.
   */
   function test_byte_order () public view {
     string memory _json = vm.readFile(PHASE1);
     bytes[] memory _encoded = vm.parseJsonBytesArray(_json, ".scalar_bytes");
     uint256[] memory _values = vm.parseJsonUintArray(_json, ".scalar_values");
     for (uint256 i = 0; i < _encoded.length; ++i) {
-      assertEq(_encoded[i].length, 16);
+      assertEq(_encoded[i].length, 24);
+      assertEq(F.scalarOf(uint256(bytes32(_encoded[i]))), _values[i], "scalar");
       assertEq(
-        F.swap128(uint256(bytes32(_encoded[i])) >> 128), _values[i], "scalar"
+        F.scalarOf(uint256(bytes32(_encoded[i])) | F.M64), _values[i],
+        "scalar, the eight bytes after it ignored"
       );
     }
     bytes32 _digest = vm.parseJsonBytes32(_json, ".digest");
@@ -128,8 +141,8 @@ contract FieldTest is
 
   /**
     The packed product against two others that share none of its packing:
-    Karatsuba over three limb products by integer multiplication, and the bit
-    loop. Words with bits above the field are taken as their low 128.
+    Karatsuba over six limb products by integer multiplication, and the bit
+    loop. Words with bits above the field are taken as their low 192.
 
     @param _a The first factor, any word.
     @param _b The second factor, any word.
@@ -139,8 +152,8 @@ contract FieldTest is
     uint256 _b
   ) public pure {
     uint256 _got = F.mul(_a, _b);
-    assertEq(_got, GF128.mulEHoles(_a & M128, _b & M128), "Karatsuba");
-    assertEq(_got, GF128.mulELoop(_a & M128, _b & M128), "bit loop");
+    assertEq(_got, GF192.mulEHoles(_a & M192, _b & M192), "Karatsuba");
+    assertEq(_got, GF192.mulELoop(_a & M192, _b & M192), "bit loop");
   }
 
   /**
@@ -154,25 +167,28 @@ contract FieldTest is
     uint256 _k
   ) public pure {
     uint256 _got = F.mulK(_a, _k);
-    assertEq(_got, GF128.mulEHoles(_a & M128, _k & GF128.MASK64), "Karatsuba");
-    assertEq(_got, GF128.mulELoop(_a & M128, _k & GF128.MASK64), "bit loop");
+    assertEq(_got, GF192.mulEHoles(_a & M192, _k & GF192.MASK64), "Karatsuba");
+    assertEq(_got, GF192.mulELoop(_a & M192, _k & GF192.MASK64), "bit loop");
   }
 
-  /// Limbs that fill a class, empty it, or sit at an edge of a half.
+  /// Limbs that fill a class, empty it, or sit at an edge of a limb.
   function test_PackedProductAtTheEdges () public pure {
-    uint256[8] memory _edge =
+    uint256[11] memory _edge =
       [uint256(0), 1, type(uint256).max, 0xFFFFFFFFFFFFFFFF,
-      uint256(0xFFFFFFFFFFFFFFFF) << 64, 0x80000000000000008000000000000000,
-      0x84210842108421088421084210842108, 0x00000000000000010000000000000001];
-    for (uint256 i = 0; i < 8; ++i) {
-      for (uint256 j = 0; j < 8; ++j) {
+      uint256(0xFFFFFFFFFFFFFFFF) << 64, uint256(0xFFFFFFFFFFFFFFFF) << 128,
+      0x800000000000000080000000000000008000000000000000,
+      0x842108421084210884210842108421088421084210842108,
+      0x000000000000000100000000000000010000000000000001, M192,
+      0x108421084210842142108421084210840842108421084210];
+    for (uint256 i = 0; i < 11; ++i) {
+      for (uint256 j = 0; j < 11; ++j) {
         assertEq(
           F.mul(_edge[i], _edge[j]),
-          GF128.mulELoop(_edge[i] & M128, _edge[j] & M128), "E"
+          GF192.mulELoop(_edge[i] & M192, _edge[j] & M192), "E"
         );
         assertEq(
           F.mulK(_edge[i], _edge[j]),
-          GF128.mulELoop(_edge[i] & M128, _edge[j] & GF128.MASK64), "K"
+          GF192.mulELoop(_edge[i] & M192, _edge[j] & GF192.MASK64), "K"
         );
       }
     }
@@ -184,9 +200,9 @@ contract FieldTest is
   */
   function test_GasOfTheFieldRoutines () public {
     uint256 a =
-      0x9e3779b97f4a7c15f39cc0605cedc8341082276bf3a27251f86c6a11d0c18e95 & M128;
+      0x9e3779b97f4a7c15f39cc0605cedc8341082276bf3a27251f86c6a11d0c18e95 & M192;
     uint256 b =
-      0xbf58476d1ce4e5b994d049bb133111eb2545f4914f6cdd1d85ebca6b9e3779b9 & M128;
+      0xbf58476d1ce4e5b994d049bb133111eb2545f4914f6cdd1d85ebca6b9e3779b9 & M192;
     uint256[5] memory _spent;
     uint256 _sink;
     for (uint256 i = 0; i < 64; ++i) {
