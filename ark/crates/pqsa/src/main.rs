@@ -2,13 +2,13 @@
 //!
 //! The account is driven by leanSPHINCS signatures over ERC-4337 user operation hashes. This binary holds the one
 //! secret, a 32-byte leanSPHINCS `SK.seed`, in a file only its owner may read, and never takes it on the command
-//! line nor prints it. A leanSPHINCS message is 36 bytes; the account signs a 32-byte digest followed by four zero
-//! bytes, and this binary signs whatever 36 bytes it is given.
+//! line nor prints it. A leanSPHINCS message is 40 bytes; the account signs a 32-byte digest followed by eight zero
+//! bytes, and this binary signs whatever 40 bytes it is given.
 //!
 //! ```text
 //! pqsa keygen  <key-file>                 make a secret, print its public key
 //! pqsa pubkey  <key-file>                 print the public key of a secret
-//! pqsa sign    <key-file> <0x36-bytes>    print the signature of a 36-byte message
+//! pqsa sign    <key-file> <0x40-bytes>    print the signature of a 40-byte message
 //! pqsa verify  <0xpublic-key> <0xmessage> <0xsignature>
 //! pqsa vectors <tests-dir> <out-file>     write the verifier's test vectors as JSON
 //! ```
@@ -46,7 +46,7 @@ fn main() -> ExitCode {
 const USAGE: &str = "usage:
   pqsa keygen  <key-file>
   pqsa pubkey  <key-file>
-  pqsa sign    <key-file> <0x36-byte-message>
+  pqsa sign    <key-file> <0x40-byte-message>
   pqsa verify  <0xpublic-key> <0xmessage> <0xsignature>
   pqsa vectors <tests-dir> <out-file>";
 

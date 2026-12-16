@@ -28,8 +28,8 @@ abstract contract Base is
   /**
     A public key in the two words the verifier takes.
 
-    @param seed `PK.seed`, 18 bytes at the start of the word.
-    @param root `PK.root`, 18 bytes at the start of the word.
+    @param seed `PK.seed`, 20 bytes at the start of the word.
+    @param root `PK.root`, 20 bytes at the start of the word.
   */
   struct Key {
     bytes32 seed;
@@ -119,15 +119,15 @@ abstract contract Base is
       " pubkey $k"
     );
     bytes memory _publicKey = vm.ffi(_command);
-    assertEq(_publicKey.length, 36);
-    return Key(_split(_publicKey, 0), _split(_publicKey, 18));
+    assertEq(_publicKey.length, 40);
+    return Key(_split(_publicKey, 0), _split(_publicKey, 20));
   }
 
   /**
-    Eighteen bytes of a public key at the start of a word.
+    Twenty bytes of a public key at the start of a word.
 
-    @param _publicKey The 36-byte public key.
-    @param _from Where the eighteen bytes start.
+    @param _publicKey The 40-byte public key.
+    @param _from Where the twenty bytes start.
 
     @return _ The word.
   */
@@ -139,13 +139,13 @@ abstract contract Base is
     assembly {
       _wordOutput := mload(add(add(_publicKey, 0x20), _from))
     }
-    _wordOutput &= bytes32(~uint256(type(uint112).max));
+    _wordOutput &= bytes32(~uint256(type(uint96).max));
     return _wordOutput;
   }
 
   /**
     The named test key's signature of a digest, as the account signs it: the
-    36-byte message of the digest and four zero bytes.
+    40-byte message of the digest and eight zero bytes.
 
     @param _name The key's name.
     @param _digest The digest.
@@ -160,7 +160,7 @@ abstract contract Base is
     _command[0] = PQSA;
     _command[1] = "sign";
     _command[2] = string.concat("../artifacts/test/", _name, ".key");
-    _command[3] = vm.toString(abi.encodePacked(_digest, bytes4(0)));
+    _command[3] = vm.toString(abi.encodePacked(_digest, bytes8(0)));
     return vm.ffi(_command);
   }
 

@@ -8,8 +8,9 @@ solc_version = "0.8.39"
 optimizer = true
 optimizer_runs = 200
 evm_version = "prague"
-# The leanSPHINCS verifier is ethereum/lean-sphincs's, vendored unmodified, and
-# built as upstream builds it (evm/foundry.toml): via IR, a million optimizer
+# The leanSPHINCS verifier is generated for the 160-bit scheme by
+# script/lean-sphincs/gen.py (upstream's 143-bit one was ethereum/lean-sphincs's),
+# and built as upstream built its verifier (evm/foundry.toml): via IR, a million optimizer
 # runs, Cancun. Nothing imports it; scripts and tests load its artifact, so no
 # other file is pulled into its settings.
 additional_compiler_profiles = [
