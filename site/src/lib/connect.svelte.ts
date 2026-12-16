@@ -3,7 +3,8 @@
 // holds both, and asks the holder to choose them from what the page suggests (`pcs_connectHub`), none of them
 // ticked, before the page asks any of them anything. A first visitor has no wallet: setting one up, or connecting the
 // Ark extension, is how they choose.
-import { account } from './account.svelte';
+import { account, Declined } from './account.svelte';
+import { drawer } from './drawer.svelte';
 import { embedded } from './embedded/provider';
 import { wallets } from './embedded/wallets.svelte';
 import { messageOf } from './format';
@@ -15,6 +16,8 @@ class Connection {
   /** Whether the wallet is being asked, and why it last could not be. */
   asking = $state(false);
   problem = $state<string | null>(null);
+  /** Whether the holder declined, when the wallet was last asked; else what stood in the way was the wallet's own. */
+  declined = $state(false);
   /** Whether the operators for this hub were chosen in the wallet in use (none chosen is a choice). */
   decided = $state(false);
   /** The holder declined, for this wallet and hub: asked again only when they say so. */
@@ -54,6 +57,7 @@ class Connection {
           this.#declined.delete(mark);
         } catch (error) {
           this.#declined.add(mark);
+          this.declined = error instanceof Declined || (error as { code?: unknown })?.code === 4001;
           this.problem = messageOf(error);
           return;
         } finally {
@@ -62,10 +66,33 @@ class Connection {
         if (embeddedInUse) await wallets.look();
       }
       this.decided = true;
+      this.problem = null;
       link.useChosen(chosen);
     } catch (error) {
+      this.declined = error instanceof Declined;
       this.problem = messageOf(error);
     }
+  }
+
+  /**
+   * Opens the wallet, where what stands in the way is put right: the page's own Ark in its drawer; the Ark extension
+   * in its own window (`ark_open`), the page asking again once it closes. A request declined is simply asked again,
+   * which opens the wallet to answer it.
+   */
+  async openWallet() {
+    if (account.chosen === account.embeddedId) {
+      drawer.show(true);
+      return this.check(true);
+    }
+    if (!this.declined && account.chosen === account.arkId && account.using) {
+      try {
+        await account.open();
+      } catch (error) {
+        this.problem = messageOf(error);
+        return;
+      }
+    }
+    return this.check(true);
   }
 
   #none() {

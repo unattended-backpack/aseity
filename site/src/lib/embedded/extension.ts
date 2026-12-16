@@ -126,7 +126,11 @@ const runtime = {
   },
 };
 const windows = {
-  onRemoved: { addListener: (_listen: (windowId: number) => void): void => undefined },
+  onRemoved: {
+    addListener: (_listen: (windowId: number) => void): void => undefined,
+    removeListener: (_listen: (windowId: number) => void): void => undefined,
+  },
+  update: async (_id: number, _info: { focused?: boolean }): Promise<void> => undefined,
   create: async (_info: { url: string; type: string; width: number; height: number }): Promise<{ id?: number } | undefined> => undefined,
   remove: async (_id: number): Promise<void> => undefined,
 };

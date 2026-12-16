@@ -129,10 +129,10 @@
       problem = messageOf(error);
     }
   }
-  const useHere = (id: string) =>
+  const useHere = (id: string | null) =>
     choose(async () => {
       showArk = false;
-      if (!current || current.id !== id) await wallets.act({ type: 'ark:account-switch', id });
+      if (id !== null && (!current || current.id !== id)) await wallets.act({ type: 'ark:account-switch', id });
       await account.useEmbedded();
     });
   const addHere = () =>
@@ -162,6 +162,9 @@
         {#if extension}
           <span class="name">Ark extension</span>
           <span class="soft mono">{account.using ? short(account.using.address) : 'not connected'}</span>
+        {:else if wallets.state?.locked}
+          <span class="name">Ark</span>
+          <span class="soft">locked</span>
         {:else if current}
           <span class="name">{current.name}</span>
           <span class="soft mono">{current.account ? short(current.account) + (wallets.state?.stage === 'unlocked' ? '' : ' · locked') : 'no vault yet'}</span>
@@ -173,13 +176,20 @@
       {#if picking}
         <div class="menu" role="listbox" aria-label="The account the page sends from">
           <p class="group">In this page</p>
-          {#each wallets.list as a (a.id)}
-            <button type="button" role="option" aria-selected={!extension && a.current} class:on={!extension && a.current} onclick={() => void useHere(a.id)}>
-              <span class="name">{a.name}</span><span class="soft mono">{a.account ? short(a.account) : 'no vault yet'}</span>
+          {#if wallets.state?.locked}
+            <!-- Locked, the page's Ark shows nothing of its accounts and offers nothing but its password. -->
+            <button type="button" role="option" aria-selected={!extension} class:on={!extension} onclick={() => void useHere(null)}>
+              <span class="name">Ark</span><span class="soft">locked: unlock it to see its accounts</span>
             </button>
-          {/each}
-          <button type="button" class="more" onclick={() => void addHere()}>Add an account</button>
-          {#if wallets.list.length}<button type="button" class="more" onclick={() => void manage()}>Rename or remove accounts</button>{/if}
+          {:else}
+            {#each wallets.list as a (a.id)}
+              <button type="button" role="option" aria-selected={!extension && a.current} class:on={!extension && a.current} onclick={() => void useHere(a.id)}>
+                <span class="name">{a.name}</span><span class="soft mono">{a.account ? short(a.account) : 'no vault yet'}</span>
+              </button>
+            {/each}
+            <button type="button" class="more" onclick={() => void addHere()}>Add an account</button>
+            {#if wallets.list.length}<button type="button" class="more" onclick={() => void manage()}>Rename or remove accounts</button>{/if}
+          {/if}
           {#if account.ark}
             <p class="group">In the Ark extension</p>
             <button type="button" role="option" aria-selected={extension} class:on={extension} onclick={() => void useExtension()}>

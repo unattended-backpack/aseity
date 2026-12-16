@@ -335,6 +335,39 @@ async function hubRequest(origin: string, method: string, raw: unknown): Promise
   return { operators: ticked, node: hasNode || given !== null }
 }
 
+/** Ark's own window, opened for a page: one at a time, and its closing awaited. */
+let shownWindow: { id: number; closed: Promise<void> } | null = null
+
+/**
+ * Opens Ark for a connected page that asks (`ark_open`), where the holder can change what Ark holds: its node, its
+ * operators. Ark shows what it would anyway: locked, only the way back in. Answers when Ark's window closes; at once
+ * where a side panel shows Ark in the page's window, or where a page runs Ark itself.
+ */
+async function openArk(origin: string): Promise<boolean> {
+  if (!(await permitted(origin))) throw unauthorized()
+  if (presenter || panelFor(origin)) return true
+  if (shownWindow) {
+    await browser.windows.update(shownWindow.id, { focused: true }).catch(() => undefined)
+    await shownWindow.closed
+    return true
+  }
+  const opened = await browser.windows.create({ url: browser.runtime.getURL('/popup.html'), type: 'popup', width: 420, height: 640 })
+  if (opened?.id === undefined) return false
+  const id = opened.id
+  const closed = new Promise<void>((resolve) => {
+    const gone = (windowId: number) => {
+      if (windowId !== id) return
+      browser.windows.onRemoved.removeListener(gone)
+      shownWindow = null
+      resolve()
+    }
+    browser.windows.onRemoved.addListener(gone)
+  })
+  shownWindow = { id, closed }
+  await closed
+  return true
+}
+
 /** A page's request, from `origin`: through the extension's port, or from a page that runs Ark itself. */
 export async function request(origin: string, method: string, params: unknown): Promise<unknown> {
   return handle(origin, method, params)
@@ -511,6 +544,7 @@ async function handle(origin: string, method: string, params: unknown): Promise<
       throw new RpcError(4200, `Ark does not offer ${method}: its vault signs with leanSPHINCS, through the vault.`)
     default:
       if (method === 'pcs_operators' || method === 'pcs_connectHub') return hubRequest(origin, method, list(params)[0])
+      if (method === 'ark_open') return openArk(origin)
       if (method.startsWith('pcs_shielded')) {
         await connected(origin)
         return shielded.handle(origin, method, list(params)[0])

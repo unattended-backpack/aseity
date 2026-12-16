@@ -105,4 +105,9 @@ export interface State {
   accounts?: { id: string; name: string; account?: string; current: boolean; open: boolean; ownPassword: boolean }[]
   /** Whether Ark is unlocked: its one password's key is held, and every account sealed under it is open. */
   opened?: boolean
+  /**
+   * Ark is locked: it has a vault and its password's key is not held. Its pages are then told nothing of its accounts
+   * (not their names, their addresses, their balances or their history) and offer only the way back in.
+   */
+  locked?: boolean
 }

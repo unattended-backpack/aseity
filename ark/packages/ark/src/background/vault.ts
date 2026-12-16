@@ -244,7 +244,9 @@ export async function state(): Promise<State> {
   const vault = await kept()
   const ark = await core()
   const sites = (await readLocal<string[]>('permissions')) ?? []
-  const base = { settings: s, history: await history(s.chainId), fund: ark.relayFund(), sites, accounts: await accounts.views(), opened: await opened() }
+  const views = await accounts.views()
+  const isOpen = await opened()
+  const base = { settings: s, history: await history(s.chainId), fund: ark.relayFund(), sites, accounts: views, opened: isOpen, locked: !isOpen && views.some((v) => v.account) }
   if (!vault) return { ...base, stage: 'new', backedUp: false }
   const common = { ...base, account: vault.account, backedUp: vault.backedUp }
   const open = await unlocked()

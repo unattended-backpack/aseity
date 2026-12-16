@@ -869,6 +869,26 @@ program opening and the in-guest rebuild; new deviations go there).
       stays locked until it is opened once with that password, which seals it again under Ark's (`ark:account-adopt`);
       the accounts list says which. Checked in Ark's e2e (two accounts, one lock and one unlock for both) and in the
       page (a second account with no password, locked and unlocked once).
+55. **Locked, Ark offers only its password; the page's button opens Ark (Tim, 2026-12-15).**
+    - Ark locked (it has a vault and its password's key is not held: `State.locked`) shows its password and nothing
+      else: no accounts, no account chip, no address, no import or new account. Its pages are told nothing of its
+      accounts while locked: the background keeps the whole state for its own work, and what it answers its views
+      (in the extension and in a page) is cut to the stage, the settings and the error (`handler.ts`, `veiled`).
+    - A page's request while Ark is locked shows, in its window or in the drawer, the password and a Decline: not
+      the request, not the vault. Unlocked, the request is shown as before. Decline stays, so a request never waits
+      with no way to refuse it.
+    - The drawer's picker, while the page's Ark is locked, names no account: "Ark, locked", and its menu offers no
+      new account and no renaming (the Ark extension, the page's own choice, stays).
+    - The alarm "No operator is chosen for this hub" has "Open Ark" for Ark: the drawer for the page's own, and for
+      the extension a new request, `ark_open`, which opens Ark's own window for a connected page (one at a time;
+      refused to a page not connected; at once where Ark's side panel shows in the page's window) and answers when
+      the holder closes it; the page then asks again. A request the holder declined is asked again instead, which
+      opens the wallet to answer it. Other wallets keep "Choose in the wallet".
+    - Checked: Ark's e2e (the suite 12 passed, 2 skipped as before, with the accounts test now checking that locked
+      shows and tells no account; then the accounts file with a new test, which opens Ark from a page, locked, and
+      answers a locked request's window: 2 passed), the pcs page test
+      against the preview (2 passed), and headless on the preview (the declined alarm's "Open Ark" opens the drawer
+      at the hub request; locked, the drawer shows neither address nor name, and its only button is Unlock).
 
 ### Step 6d, part 1: Brainfuck on posted batches (done)
 

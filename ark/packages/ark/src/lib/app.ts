@@ -159,14 +159,19 @@ function render(): void {
   lockButton.hidden = state?.stage !== 'unlocked'
   const using = state?.accounts?.find((a) => a.current)
   accountButton.textContent = using ? using.name : 'Accounts'
-  accountButton.hidden = !state || !chip
+  accountButton.hidden = !state || !chip || state.locked === true
   if (!state) return app.replaceChildren(h('section', {}, h('p', { class: 'soft' }, 'Loading …')))
   if (busy) return app.replaceChildren(h('section', {}, h('p', { class: 'busy' }, busy)), noteLine())
+  // Locked, Ark offers one thing: its password. Nothing of its accounts, and nothing else to do.
+  if (state.locked) {
+    view = { name: 'home' }
+    return app.replaceChildren(...lockedView())
+  }
   if (view.name === 'accounts') return app.replaceChildren(...accountsView(state))
   if (view.name === 'rename') return app.replaceChildren(...renameView(view))
   if (view.name === 'remove') return app.replaceChildren(...removeView(view))
   const screens = {
-    new: () => (view.name === 'import' ? importView() : state!.opened ? another() : hasVaults(state!) ? lockedView() : welcome()),
+    new: () => (view.name === 'import' ? importView() : state!.opened ? another() : welcome()),
     locked: () => lockedView(),
     unlocked: () => unlockedView(state!),
   }
@@ -214,9 +219,6 @@ function rpcBox(s: State): HTMLElement {
 // ---------------------------------------------------------------------------
 // Onboarding and unlocking
 // ---------------------------------------------------------------------------
-
-/** Whether any account has a vault: Ark has a password, then. */
-const hasVaults = (s: State): boolean => (s.accounts ?? []).some((a) => a.account)
 
 /** Another account's vault, Ark unlocked: made here and sealed under Ark's one password, which is not asked again. */
 function another(): HTMLElement[] {

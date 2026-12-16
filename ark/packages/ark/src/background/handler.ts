@@ -3,6 +3,7 @@
 
 import { core } from '../lib/core'
 import type { Answer, CoreStatus, Request } from '../lib/messages'
+import type { State } from '../lib/types'
 import * as accounts from './accounts'
 import * as batch from './batch'
 import * as provider from './provider'
@@ -124,9 +125,19 @@ async function handle(request: Request): Promise<unknown> {
   }
 }
 
+/**
+ * What Ark's pages are told of its state: while Ark is locked, nothing of its accounts, only what unlocking needs
+ * (the background keeps the whole of it for its own work).
+ */
+function veiled(value: unknown): unknown {
+  const s = value as State | null
+  if (!s || typeof s !== 'object' || !('stage' in s) || !s.locked) return value
+  return { stage: s.stage, settings: s.settings, fund: s.fund, history: [], backedUp: false, opened: false, locked: true, ...(s.error ? { error: s.error } : {}), ...(s.notice ? { notice: s.notice } : {}) }
+}
+
 export async function answer(request: Request): Promise<Answer<unknown>> {
   try {
-    return { ok: true, value: await handle(request) }
+    return { ok: true, value: veiled(await handle(request)) }
   } catch (error) {
     return { ok: false, error: vault.message(error) }
   }

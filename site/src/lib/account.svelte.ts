@@ -124,6 +124,12 @@ class Account {
     if (reads.from === 'wallet') await this.arrive();
     void hub.tick();
   }
+  /** Open Ark, the extension, in its own window: answered when the holder closes it. */
+  async open() {
+    const using = this.using;
+    if (!using) throw new Error('no wallet is connected');
+    await this.#ask(using.provider, 'ark_open', []);
+  }
   /** Take the wallet to this page's chain. */
   async arrive() {
     if (this.using) await this.#here(this.using.provider, this.using.name);

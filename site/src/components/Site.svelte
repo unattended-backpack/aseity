@@ -85,8 +85,8 @@
 </div>
 {#if hub.cfg}<svelte:boundary onerror={failed}><WalletDrawer /></svelte:boundary>{/if}
 {#if !setup && hub.cfg && !connection.decided && connection.problem}
-  <div class="alarm">No operator is chosen for this hub: {connection.problem}. The page reads the chain and talks to no operator.
-    <button type="button" class="copy" onclick={() => void connection.check(true)}>Choose in the wallet</button></div>
+  <div class="alarm">No operator is chosen for this hub: {connection.problem.replace(/\.$/, "")}. The page reads the chain and talks to no operator.
+    <button type="button" class="copy" onclick={() => void connection.openWallet()}>{account.chosen === account.embeddedId || account.chosen === account.arkId ? 'Open Ark' : 'Choose in the wallet'}</button></div>
 {/if}
 {#if at !== null && !setup}<nav class="back"><a href="#/">← All machines</a></nav>{/if}
 <svelte:boundary onerror={failed}>

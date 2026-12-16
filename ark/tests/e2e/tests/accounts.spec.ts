@@ -49,17 +49,22 @@ test('chrome: two accounts, switched, renamed and one removed', async () => {
     await expect(page.locator('.fact span').first()).toHaveText(first)
 
     // One lock locks both; one password opens both.
+    // Locked, Ark shows nothing of its accounts and offers nothing but its password: no account chip, no address,
+    // no name, and its pages are told none of them.
     await page.click('#lock')
     await expect(page.getByText('Locked', { exact: true })).toBeVisible()
-    await page.click('#accounts')
-    await page.locator('.account-row:not(.current) button.use').click()
-    await expect(page.getByText('Locked', { exact: true })).toBeVisible({ timeout: 10_000 })
+    await expect(page.locator('#accounts')).toBeHidden()
+    await expect(page.locator('.fact')).toHaveCount(0)
+    const body = await page.locator('body').innerText()
+    expect(body).not.toContain(first.slice(2, 10))
+    expect(body).not.toContain('Account 1')
+    const told = await page.evaluate(() => (globalThis as unknown as { chrome: { runtime: { sendMessage: (m: unknown) => Promise<{ value: Record<string, unknown> }> } } }).chrome.runtime.sendMessage({ type: 'ark:state' }))
+    expect(told.value.locked).toBe(true)
+    expect(told.value.accounts).toBeUndefined()
+    expect(told.value.account).toBeUndefined()
     await page.fill('#password', FIRST)
     await page.click('#unlock')
-    await expect(page.locator('.fact span').first()).toHaveText(second, { timeout: 20_000 })
-    await page.click('#accounts')
-    await page.locator('.account-row:not(.current) button.use').click()
-    await expect(page.locator('.fact span').first()).toHaveText(first, { timeout: 10_000 })
+    await expect(page.locator('.fact span').first()).toHaveText(first, { timeout: 20_000 })
     await page.click('#accounts')
     await page.locator('.account-row:not(.current) button.use').click()
     await expect(page.locator('.fact span').first()).toHaveText(second, { timeout: 10_000 })
@@ -77,6 +82,56 @@ test('chrome: two accounts, switched, renamed and one removed', async () => {
     const after = await chrome.run<string[]>('chrome.storage.local.get(null).then((all) => Object.keys(all))')
     expect(after.filter((k) => k.startsWith('acct:'))).toHaveLength(0)
     expect(after).toContain('vault')
+  } finally {
+    await chrome.close()
+  }
+})
+
+// A connected page asks Ark to open (`ark_open`): Ark's own window, showing what Ark would anyway; locked, only its
+// password. The page is answered when the holder closes it. A page not connected is refused.
+test('chrome: a page opens Ark, locked, and is answered when it closes', async () => {
+  const chrome = await launchChrome()
+  const origin = 'http://127.0.0.1:9'
+  try {
+    await expect.poll(() => chrome.run<boolean>('typeof globalThis.arkTest === "object"'), { timeout: 15_000 }).toBe(true)
+    await chrome.run('globalThis.arkTest.reset()')
+    const created = await chrome.run<{ ok: boolean; value: { account: string } }>(`globalThis.arkTest.create(${JSON.stringify(FIRST)})`)
+    expect(created.ok).toBe(true)
+    const refused = await chrome.run<string>(`globalThis.arkTest.request(${JSON.stringify(origin)}, 'ark_open', []).then(() => 'opened', (e) => e.message)`)
+    expect(refused).toContain('Connect to Ark first')
+
+    // Connected, then locked.
+    await chrome.run(`(globalThis.connecting = globalThis.arkTest.request(${JSON.stringify(origin)}, 'eth_requestAccounts', []), true)`)
+    await expect.poll(() => chrome.run<number>('globalThis.arkTest.approvals().length'), { timeout: 10_000 }).toBe(1)
+    const [approval] = await chrome.run<{ id: string }[]>('globalThis.arkTest.approvals()')
+    await chrome.run(`globalThis.arkTest.decide(${JSON.stringify(approval!.id)}, true)`)
+    await chrome.run('globalThis.connecting')
+    await chrome.run(`globalThis.arkTest.handle({ type: 'ark:lock' })`)
+
+    const opening = chrome.context.waitForEvent('page', { predicate: (p) => p.url().endsWith('/popup.html') })
+    await chrome.run(`(globalThis.opened = 'waiting', globalThis.arkTest.request(${JSON.stringify(origin)}, 'ark_open', []).then((v) => (globalThis.opened = v)), true)`)
+    const ark = await opening
+    await expect(ark.getByText('Locked', { exact: true })).toBeVisible({ timeout: 10_000 })
+    await expect(ark.locator('#accounts')).toBeHidden()
+    expect(await ark.locator('body').innerText()).not.toContain(created.value.account.slice(2, 10))
+    expect(await chrome.run<string>('globalThis.opened')).toBe('waiting')
+    await ark.close()
+    await expect.poll(() => chrome.run<unknown>('globalThis.opened'), { timeout: 10_000 }).toBe(true)
+
+    // A request while Ark is locked: its window shows the password and nothing of the request or the vault.
+    const asking = chrome.context.waitForEvent('page', { predicate: (p) => p.url().includes('/approval.html') })
+    await chrome.run(`(globalThis.other = globalThis.arkTest.request('http://127.0.0.1:10', 'eth_requestAccounts', []).then(() => 'connected', (e) => e.message), true)`)
+    const window = await asking
+    await expect(window.getByText('Locked', { exact: true })).toBeVisible({ timeout: 10_000 })
+    const shown = await window.locator('body').innerText()
+    expect(shown).not.toContain(created.value.account.slice(2, 10))
+    expect(shown).not.toContain('127.0.0.1:10')
+    await expect(window.locator('#approve')).toHaveCount(0)
+    await window.fill('#password', FIRST)
+    await window.click('#unlock')
+    await expect(window.locator('#approve')).toBeVisible({ timeout: 20_000 })
+    await window.click('#decline')
+    await expect.poll(() => chrome.run<string>('globalThis.other'), { timeout: 10_000 }).toContain('declined')
   } finally {
     await chrome.close()
   }
