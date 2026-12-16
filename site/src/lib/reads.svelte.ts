@@ -44,7 +44,9 @@ class Reads {
 
   get from(): 'url' | 'wallet' | null {
     if (!session.connected) return null;
-    return this.url ? 'url' : account.using ? 'wallet' : null;
+    // The page's own Ark reads only through the node chosen in it; with none, the page is not connected.
+    if (account.chosen === account.embeddedId) return this.url ? 'url' : null;
+    return account.using ? 'wallet' : null;
   }
   /** The same for two reads of one node. */
   get mark() {

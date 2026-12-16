@@ -400,5 +400,7 @@ body { padding-right: var(--wallet-drawer, 0px); transition: padding-right 160ms
 /* A first visit: nothing is asked of any node or operator until they are chosen in the wallet. */
 .welcome { max-width: 720px; }
 .welcome p { margin: 0 0 10px; }
+.welcome.signers { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
+.welcome.signers .note { flex-basis: 100%; }
 .wallet-drawer .lock { border: 0; padding: 4px; width: 30px; height: 30px; color: var(--link); }
 .wallet-drawer .lock svg { width: 20px; height: 20px; }

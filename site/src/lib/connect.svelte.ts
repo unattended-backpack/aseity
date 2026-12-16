@@ -47,7 +47,8 @@ class Connection {
       } else return this.#none();
       if (chosen === undefined) {
         this.decided = false;
-        if (this.asking || (this.#declined.has(mark) && !ask)) return;
+        // Asked only after the reader acted on this visit: a reload asks the holder nothing, and opens nothing.
+        if (this.asking || ((this.#declined.has(mark) || !session.acted) && !ask)) return;
         this.asking = true;
         this.problem = null;
         try {
@@ -72,6 +73,28 @@ class Connection {
       this.declined = error instanceof Declined;
       this.problem = messageOf(error);
     }
+  }
+
+  /** The reader chose the page's own Ark: the drawer opens on it, and the hub's node and operators are asked for. */
+  async useEmbedded() {
+    session.connected = true;
+    drawer.show(true);
+    await account.useEmbedded();
+    void hub.tick();
+    return this.check(true);
+  }
+
+  /** The reader chose the browser's extension: it is asked for its account, which opens it, and then for the hub's. */
+  async useInjected() {
+    session.connected = true;
+    try {
+      await account.connect();
+    } catch (error) {
+      this.problem = messageOf(error);
+      return;
+    }
+    void hub.tick();
+    return this.check(true);
   }
 
   /**

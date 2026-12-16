@@ -122,11 +122,9 @@ test('chrome: the pcs page\'s own Connect and Post send through Ark', async () =
 
     const tab = await bg.context.newPage()
     await tab.goto(page + '/#/machine/' + bf)
-    // A first visit asks nothing of any node or operator: the reader chooses how to connect, in the wallet drawer,
-    // here the Ark extension; Ark asks which of the hub's operators to use, and the holder ticks them.
-    await tab.locator('#connect').click()
-    await tab.locator('#account-picker').click()
-    await tab.getByRole('option', { name: /Ark extension/ }).click()
+    // A first visit asks nothing of any node or operator: the reader chooses a signer, here the Ark extension (the
+    // injected signer); Ark asks which of the hub's operators to use, and the holder ticks them.
+    await tab.locator('#use-injected').click()
     const postButton = tab.getByRole('button', { name: 'Post to Machine Inbox' })
     await expect(postButton).toBeEnabled({ timeout: 30_000 })
     await tab.locator('#post-first').fill('++.')
@@ -177,15 +175,13 @@ test('chrome: a reload reconnects; locked, or disconnected, the page shows the c
     })()
     const tab = await bg.context.newPage()
     await tab.goto(page)
-    await tab.locator('#connect').click()
-    await tab.locator('#account-picker').click()
-    await tab.getByRole('option', { name: /Ark extension/ }).click()
+    await tab.locator('#use-injected').click()
     await expect(tab.locator('.card').first()).toBeVisible({ timeout: 20_000 })
     const t = Date.now()
     await tab.reload()
     let sawPrompt = false
     while (Date.now() - t < 20_000 && (await tab.locator('.card').count()) === 0) {
-      if (await tab.locator('#connect').count()) sawPrompt = true
+      if (await tab.locator('#use-injected').count()) sawPrompt = true
       await tab.waitForTimeout(50)
     }
     expect(await tab.locator('.card').count()).toBeGreaterThan(0)
@@ -194,11 +190,10 @@ test('chrome: a reload reconnects; locked, or disconnected, the page shows the c
     await bg.run(`globalThis.arkTest.handle({ type: 'ark:lock' })`)
     await tab.reload(); await tab.waitForTimeout(3000)
     // Ark locked shows the page no account: the page is not connected, and shows the one choice it shows a first visit.
-    await expect(tab.locator('#connect')).toBeVisible({ timeout: 10_000 })
-    await tab.locator('#connect').click()
+    await expect(tab.locator('#use-injected')).toBeVisible({ timeout: 10_000 })
+    await expect(tab.locator('aside.wallet-drawer.open')).toHaveCount(0)
     const asking = bg.context.waitForEvent('page', { predicate: (p) => p.url().includes('/approval.html'), timeout: 15_000 })
-    await tab.locator('#account-picker').click()
-    await tab.getByRole('option', { name: /Ark extension/ }).click()
+    await tab.locator('#use-injected').click()
     const w = await asking
     await w.locator('#password').fill('correct horse battery staple')
     await w.click('#unlock')
@@ -206,13 +201,13 @@ test('chrome: a reload reconnects; locked, or disconnected, the page shows the c
     await expect(tab.locator('.card').first()).toBeVisible({ timeout: 20_000 })
     expect(Date.now() - t2).toBeLessThan(10_000)
     await expect.poll(() => w.isClosed(), { timeout: 10_000 }).toBe(true)
-    // The drawer is open still, from choosing: Disconnect is in its picker.
-    if (!(await tab.locator('aside.wallet-drawer.open').count())) await tab.locator('header .tools button').last().click()
+    // Disconnect is in the drawer's picker; the top right button opens the drawer.
+    if (!(await tab.locator('aside.wallet-drawer.open').count())) await tab.locator('#account').click()
     await tab.locator('#account-picker').click()
     await tab.locator('#disconnect').click()
-    await expect(tab.locator('#connect')).toBeVisible({ timeout: 10_000 })
+    await expect(tab.locator('#use-injected')).toBeVisible({ timeout: 10_000 })
     await tab.reload()
-    await expect(tab.locator('#connect')).toBeVisible({ timeout: 10_000 })
+    await expect(tab.locator('#use-injected')).toBeVisible({ timeout: 10_000 })
     done = true
     await answering
   } finally {

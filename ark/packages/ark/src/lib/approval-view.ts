@@ -82,18 +82,17 @@ export async function showApproval(app: HTMLElement, id: string, done: () => voi
       }
       void draw()
     }
-    // Ark locked: the way back in, and nothing else. The request is shown once Ark is open; declining needs nothing.
+    // Ark locked: the way back in, and nothing else. The request is shown once Ark is open, to approve or decline.
     if (state.locked) {
       app.replaceChildren(
         h(
           'section',
           {},
           h('h2', {}, 'Locked'),
-          h('p', { class: 'soft small' }, 'Ark is locked. Its password opens every account; a page\'s request waits behind it.'),
+          h('p', { class: 'soft small' }, 'Ark is locked. Its password opens every account.'),
           h('form', { onsubmit: (e) => void unlock(e) }, h('label', { for: 'password' }, 'Ark\'s password'), password, h('div', { class: 'row' }, h('button', { type: 'submit', class: 'primary', id: 'unlock' }, 'Unlock'))),
         ),
         h('p', { class: 'note bad' }, note),
-        h('div', { class: 'row' }, h('button', { type: 'button', id: 'decline', onclick: () => answer(false) }, 'Decline')),
       )
       password.focus()
       return

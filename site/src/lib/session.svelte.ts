@@ -8,12 +8,18 @@ const kept = (): boolean => {
 };
 
 class Session {
+  /**
+   * Whether the reader acted, on this visit, to connect: chose a signer, or acted in the wallet. Until they do, the
+   * page asks the wallet nothing of its own accord, so a reload opens nothing and asks nothing.
+   */
+  acted = $state(false);
   #connected = $state(kept());
   get connected(): boolean {
     return this.#connected;
   }
   set connected(on: boolean) {
     this.#connected = on;
+    if (on) this.acted = true;
     try {
       if (on) localStorage.setItem(KEPT, '1');
       else localStorage.removeItem(KEPT);

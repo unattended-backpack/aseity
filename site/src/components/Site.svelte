@@ -95,18 +95,10 @@
     {#if setup && session.connected && (account.pending || (account.chosen === account.embeddedId && !wallets.state))}
       <!-- A moment while the wallet chosen last answers, or does not: then the hub, or the choice. -->
     {:else if setup}
-      <section class="welcome">
-        <h2>Connect to this hub</h2>
-        <p>
-          This page reads the hub's machines through an Ethereum node, and hands your payments to operators, services
-          outside the protocol. You choose both in your wallet, and the page asks nothing of either until you do: each
-          sees what you ask of it.
-        </p>
-        <p>
-          Make a wallet in this page (Ark, kept in this browser under your password){#if account.ark}, or use the Ark
-          extension{/if}; it then shows you the node and the operators this page suggests, none of them chosen.
-        </p>
-        <div class="row"><button type="button" class="primary" id="connect" onclick={() => { session.connected = true; drawer.show(true); void hub.tick(); void connection.check(); }}>Choose how to connect</button></div>
+      <section class="welcome signers">
+        <button type="button" class="primary" id="use-embedded" onclick={() => void connection.useEmbedded()}>Use Embedded Signer</button>
+        <button type="button" class="primary" id="use-injected" disabled={!account.ark} title={account.ark ? '' : 'No wallet extension in this browser'} onclick={() => void connection.useInjected()}>Use Injected Signer</button>
+        {#if connection.problem && !account.using}<p class="note bad">{connection.problem}</p>{/if}
       </section>
     {:else if model}
       {#if at === null}

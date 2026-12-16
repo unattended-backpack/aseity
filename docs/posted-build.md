@@ -924,6 +924,23 @@ program opening and the in-guest rebuild; new deviations go there).
       extension asks only for Ark's password), headless with the extension absent but remembered (the choice after
       2 s, nothing asked of any node or operator), and with the page's own Ark (a reload to the hub in 1.5 s with no
       flash of the choice; disconnected, the choice and nothing asked).
+59. **Two buttons; nothing asked on a reload (Tim, 2026-12-15).**
+    - The "Connect to this hub" box, its heading and its text, is gone: not connected, the page shows two buttons,
+      "Use Embedded Signer" (the page's own Ark: the drawer opens on it, and it is asked for the hub's node and
+      operators) and "Use Injected Signer" (the browser's extension: asked for its account, which opens it; disabled
+      where there is none). The top right button says "Connect" until an account is in use.
+    - A reload opened the drawer when the hub's node and operators had not been chosen (a request declined): the page
+      asked again on every load, and a request to the page's own Ark opens the drawer. The page now asks the wallet
+      nothing of its own accord until the reader acts on the visit (`session.acted`: a button, a choice in the
+      drawer's picker, or an act in Ark).
+    - Ark locked showed a request's Decline below its password: gone. Locked, Ark shows its password and nothing else;
+      the request, with Approve and Decline, once it is unlocked (closing Ark's window still declines).
+    - The page's own Ark reads only through the node chosen in it: unlocked with none, the page counted itself
+      connected through the wallet and showed nothing. It now shows the two buttons.
+    - Checked: Ark's pcs page tests against the preview (3 passed, through "Use Injected Signer") and its accounts
+      tests (2 passed); headless with the page's own Ark: after a declined request, reloads, unlocked and locked, show
+      the two buttons with the drawer shut; "Use Embedded Signer" opens it; with a node chosen, reloads show the hub
+      with the drawer shut; with no extension, "Use Injected Signer" is disabled.
 
 ### Step 6d, part 1: Brainfuck on posted batches (done)
 

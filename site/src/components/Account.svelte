@@ -16,7 +16,7 @@
       <img class="face" src={blo(using.address as `0x${string}`, 20)} alt="" width="20" height="20" />
       <span>{brief(using.address)}</span>
     {:else}
-      <span>Wallet</span>
+      <span>Connect</span>
     {/if}
   </button>
 </div>
