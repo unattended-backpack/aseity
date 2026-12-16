@@ -8,7 +8,7 @@ is written up here for review rather than dropped.
 
 The work is on branch `leanvm160`, in the worktree `~/ef/pcs-leanvm160`, so that the `drawer` checkout and its
 preview (`pcs-ark`, 18571 to 18574) stay as they were. leanVM's side is branch `hub-160` of a clone of upstream, one
-commit a patch, as `hub-144b` was.
+commit a patch, as `hub-144b` was; its patches so far are in `vendor/patches-160/`, until `vendor/leanVM` is replaced.
 
 ## The 160-bit leanSPHINCS
 
@@ -31,11 +31,11 @@ Each of pcs's nine patches, as it fared on the new base.
 | 0002 verifier port accessors | Carried | Applied cleanly. |
 | 0003 program opening | Carried, changed | Upstream dropped grinding from the ring switch and the OOD sample: the committed program's opening drops its batch grind and its OOD grind with them, and reads its root as one digest. Its prover half, in pcs's crates, must drop the same grind. |
 | 0004 chain transcript | Carried, re-derived | See below: the step's layout is re-derived for 192-bit scalars. Upstream's map from a permutation's output to a challenge, and its proof-of-work lane, are kept. |
-| 0005 Keccak factored weights | | |
-| 0006 compiler minimum size | | |
-| 0007 zero knowledge | | |
-| 0008 portable multiply | To check | Upstream's `bdd604575` makes the provers' portable carry-less product the verifier's: possibly no longer needed. |
-| 0009 wasm thread count | To check | Upstream's `0785ceebe` changed the pool's dispatch. |
+| 0005 Keccak factored weights | Carried | Upstream moved the expansion of output word weights to bit weights out of `verify_keccak` into its callers; the patch's form (`verify_keccak` takes the word weights and expands them inside, factored or not) is kept, which is the same arithmetic. The windows follow upstream's 20-byte values (a tenth output window, the placed write's fill split into `part_a` and `part_b`) through the tables `factored` reads. Real proofs verify under `factored`: the prover core's suite and the aggregation suite's 60. |
+| 0006 compiler minimum size | Carried | Applied cleanly. |
+| 0007 zero knowledge | In progress | Upstream has no zero knowledge of its own. Ported in three layers (the hiding commitment, `crates/zk`'s walk and opening, `guests/zk.py`), each gated by its own tests; every changed parameter goes to `docs/zk-deviations.md`. |
+| 0008 portable multiply | **Dropped, to review** | Upstream's `bdd604575` does what it did: the provers' portable carry-less product is now `verifier::clmul`, the integer-product method this patch had taken from the verifier. WebAssembly gets it without a patch. |
+| 0009 wasm thread count | Carried | Applied cleanly; upstream's pool still reads no thread count on WebAssembly (it has `set_num_threads`, which the page could call instead). |
 
 ## The chain transcript at 192 bits (0004)
 

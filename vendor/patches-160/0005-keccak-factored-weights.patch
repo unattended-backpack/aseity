@@ -1,0 +1,542 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Tim Clancy <tim@rockhopper.us>
+Date: Sat, 12 Dec 2026 13:51:11 -0500
+Subject: [PATCH] pcs 0005-keccak-factored-weights
+
+---
+ crates/verifier/Cargo.toml      |   4 +
+ crates/verifier/src/factored.rs | 312 ++++++++++++++++++++++++++++++++
+ crates/verifier/src/keccak.rs   |  68 +++++--
+ crates/verifier/src/lib.rs      |  14 +-
+ 4 files changed, 373 insertions(+), 25 deletions(-)
+ create mode 100644 crates/verifier/src/factored.rs
+
+diff --git a/crates/verifier/Cargo.toml b/crates/verifier/Cargo.toml
+index 2ff3055af..9b3674e7d 100644
+--- a/crates/verifier/Cargo.toml
++++ b/crates/verifier/Cargo.toml
+@@ -13,3 +13,7 @@ workspace = true
+ [features]
+ # Operation counts by stage (`src/count.rs`), for sizing a port. Off by default: the verifier is then unchanged.
+ count = []
++# The Keccak reduction's position weights held as their word weights, or lane weights and point (`src/factored.rs`):
++# the same checks at a fraction of the field products, as the EVM port computes them. Off by default: the verifier is
++# then unchanged.
++factored = []
+diff --git a/crates/verifier/src/factored.rs b/crates/verifier/src/factored.rs
+new file mode 100644
+index 000000000..dfa52fa4f
+--- /dev/null
++++ b/crates/verifier/src/factored.rs
+@@ -0,0 +1,312 @@
++//! The Keccak reduction's position weights, held as what they are made of.
++//!
++//! A claim weighs the 1600 bit positions of a state. [`crate::keccak`] holds those weights as a table, and sweeps it
++//! twice a layer: once to build it, and once a layer later to evaluate it at the next local point. The table is
++//! never arbitrary. The first claim's weighs the output words ([`crate::keccak::output_word_windows`]): bit `z` of a
++//! word's window weighs the word's weight times `x^(to + z - from)`. Every later one is the transpose of theta, rho and pi on
++//! `lanes[l] * eq(point, z)`: each of its lanes is a few rotations of the one vector `eq(point, .)`, scaled. This
++//! module keeps the word weights, or the 25 lane weights and the point, and answers from them the three questions the reduction asks of
++//! the table: its sum over a round constant's bits of lane 0, its value at the next local point, and its row
++//! against the slots' weights. Each answer is the table's own, at a fraction of the products; the tests hold them
++//! to the table [`crate::keccak::linear_transpose`] builds.
++//!
++//! For a verifier that pays for every product, as one in EVM bytecode does. With the feature `factored` the
++//! reduction takes this route; without it the crate is unchanged.
++
++use crate::field::{E, K};
++use crate::hash::{KECCAK_PI, KECCAK_RHO, STATE_LANES};
++use crate::keccak::{OUTPUT_WORDS, output_word_windows};
++use crate::multilinear::{dot, eq_kernel, index_mle};
++
++/// The variables of `z`, a bit's place in its lane.
++const Z_BITS: usize = 6;
++
++pub(crate) enum Weights {
++    /// The first claim's: the weight of each output word. Words below [`STATE_LANES`] are the lanes whole.
++    Words { words: Vec<E> },
++    /// A later claim's: the transpose of theta, rho and pi on `lanes[l] * eq(point, z)`. `eq_z` is that kernel.
++    Rounds { lanes: [E; STATE_LANES], point: [E; Z_BITS], eq_z: Vec<E> },
++}
++
++/// `c[k] = sum_z eq(fresh, z) * eq(held, (z + k) mod 64)`, for every rotation `k`.
++///
++/// Adding `k` to `z` is a carry chain over the six bits, low bit first. With `k`'s low bits fixed, `a` sums the
++/// terms whose chain carries nothing into the next bit and `b` those that carry one. At a bit, `e` weighs a `z` bit
++/// equal to the sum's bit, `p` a `z` bit of 0 under a sum bit of 1, and `q` a `z` bit of 1 under a sum bit of 0.
++/// The carry out of the last bit is dropped, which is the rotation.
++pub(crate) fn correlations(fresh: &[E], held: &[E]) -> [E; 64] {
++    assert!(fresh.len() == Z_BITS && held.len() == Z_BITS);
++    let mut a = [E::ZERO; 64];
++    let mut b = [E::ZERO; 64];
++    a[0] = E::ONE;
++    for bit in 0..Z_BITS {
++        let both = fresh[bit] * held[bit];
++        let e = E::ONE + fresh[bit] + held[bit];
++        let half = 1 << bit;
++        if bit + 1 < Z_BITS {
++            let (p, q) = (held[bit] + both, fresh[bit] + both);
++            for k in 0..half {
++                let (ak, bk) = (a[k], b[k]);
++                // `k`'s bit 0: no carry stays none, a carry stays one only under a `z` bit of 1.
++                a[k] = ak * e + bk * p;
++                b[k] = bk * q;
++                // `k`'s bit 1: no carry becomes one under a `z` bit of 1, a carry stays one.
++                a[half + k] = ak * p;
++                b[half + k] = ak * q + bk * e;
++            }
++        } else {
++            // The last bit: both carries out count, so `p` and `q` meet as their sum.
++            let unequal = fresh[bit] + held[bit];
++            for k in 0..half {
++                let (ak, bk) = (a[k], b[k]);
++                a[k] = ak * e + bk * unequal;
++                a[half + k] = ak * unequal + bk * e;
++            }
++        }
++    }
++    a
++}
++
++impl Weights {
++    pub(crate) fn words(words: &[E]) -> Self {
++        Self::Words {
++            words: words[..words.len().min(OUTPUT_WORDS)].to_vec(),
++        }
++    }
++
++    /// The word weights' windows past the whole lanes: each a weight and its window.
++    fn partial_windows(words: &[E]) -> impl Iterator<Item = (E, crate::keccak::Window)> + '_ {
++        words
++            .iter()
++            .enumerate()
++            .skip(STATE_LANES)
++            .flat_map(|(w, &weight)| output_word_windows(w).iter().map(move |&win| (weight, win)))
++    }
++
++    /// `eq_z` must be the kernel of `point`.
++    pub(crate) fn rounds(lanes: [E; STATE_LANES], point: &[E], eq_z: Vec<E>) -> Self {
++        assert!(point.len() == Z_BITS && eq_z.len() == 64);
++        Self::Rounds { lanes, point: std::array::from_fn(|k| point[k]), eq_z }
++    }
++
++    /// The sum of lane 0's weights over the bits of `constant`: what iota's flips of a round constant weigh.
++    pub(crate) fn constant_sum(&self, constant: u64) -> E {
++        match self {
++            // `sum_z x^z` over the constant's bits is the constant, read as an element of K; a window on lane 0 reads
++            // its run of the constant, placed at `to`.
++            Self::Words { words } => {
++                let mut sum = words[0] * K(constant);
++                for (weight, win) in Self::partial_windows(words).filter(|(_, win)| win.slot == 0) {
++                    let run = constant >> win.from;
++                    let run = if win.len < 64 { run & ((1 << win.len) - 1) } else { run };
++                    sum += weight * K(run << win.to);
++                }
++                sum
++            }
++            // Lane 0 of the transpose is its own rotation, the column one along, and the column four along a bit on.
++            Self::Rounds { lanes, eq_z, .. } => {
++                let mut sum = E::ZERO;
++                for lane in 0..STATE_LANES {
++                    let on = match lane % 5 {
++                        _ if lane == 0 => 0,
++                        1 => 0,
++                        4 => 1,
++                        _ => continue,
++                    };
++                    let rotation = KECCAK_RHO[lane] as usize + on;
++                    let bits = (0..64)
++                        .filter(|z| constant >> z & 1 == 1)
++                        .map(|z| eq_z[(z + rotation) % 64])
++                        .sum::<E>();
++                    sum += lanes[KECCAK_PI[lane]] * bits;
++                }
++                sum
++            }
++        }
++    }
++
++    /// `sum_{lane, z} eq_lane[lane] * eq(local_z, z) * weight[lane][z]`: the weights at the next local point.
++    pub(crate) fn at(&self, local_z: &[E], eq_lane: &[E]) -> E {
++        match self {
++            // `sum_z eq(local_z, z) x^z` is the multilinear extension of the powers of x; a window sums its run.
++            Self::Words { words } => {
++                let mut sum = dot(&eq_lane[..STATE_LANES], &words[..STATE_LANES]) * index_mle(local_z);
++                let eq_z = eq_kernel(local_z);
++                for (weight, win) in Self::partial_windows(words) {
++                    let run: E = (0..win.len).map(|z| eq_z[win.from + z] * K(1 << (win.to + z))).sum();
++                    sum += weight * eq_lane[win.slot] * run;
++                }
++                sum
++            }
++            Self::Rounds { lanes, point, .. } => {
++                let c = correlations(local_z, point);
++                let mut own = [E::ZERO; STATE_LANES];
++                let mut column = [E::ZERO; 5];
++                let mut column_on = [E::ZERO; 5];
++                for lane in 0..STATE_LANES {
++                    let (weight, rotation) = (lanes[KECCAK_PI[lane]], KECCAK_RHO[lane] as usize);
++                    own[lane] = weight * c[rotation];
++                    column[lane % 5] += own[lane];
++                    column_on[lane % 5] += weight * c[(rotation + 1) % 64];
++                }
++                (0..STATE_LANES)
++                    .map(|lane| eq_lane[lane] * (own[lane] + column[(lane % 5 + 1) % 5] + column_on[(lane % 5 + 4) % 5]))
++                    .sum()
++            }
++        }
++    }
++
++    /// `row[z] = sum_lane scale[lane] * weight[lane][z]`.
++    pub(crate) fn row(&self, scale: &[E; STATE_LANES]) -> [E; 64] {
++        match self {
++            Self::Words { words } => {
++                let sum = dot(scale, &words[..STATE_LANES]);
++                let mut row: [E; 64] = std::array::from_fn(|z| sum * K(1 << z));
++                for (weight, win) in Self::partial_windows(words) {
++                    let scaled = weight * scale[win.slot];
++                    for z in 0..win.len {
++                        row[win.from + z] += scaled * K(1 << (win.to + z));
++                    }
++                }
++                row
++            }
++            // A lane's rotation is read by its own lane and, through its column's sum, by the lanes of the column
++            // before; the same rotation a bit on, by the lanes of the column after. Rotations that meet share a sweep.
++            Self::Rounds { lanes, eq_z, .. } => {
++                let column: [E; 5] = std::array::from_fn(|x| (0..5).map(|y| scale[x + 5 * y]).sum());
++                let mut by_rotation = [E::ZERO; 64];
++                for lane in 0..STATE_LANES {
++                    let (weight, rotation) = (lanes[KECCAK_PI[lane]], KECCAK_RHO[lane] as usize);
++                    by_rotation[rotation] += weight * (scale[lane] + column[(lane % 5 + 4) % 5]);
++                    by_rotation[(rotation + 1) % 64] += weight * column[(lane % 5 + 1) % 5];
++                }
++                let mut row = [E::ZERO; 64];
++                for (rotation, &weight) in by_rotation.iter().enumerate() {
++                    if weight == E::ZERO {
++                        continue;
++                    }
++                    for (z, out) in row.iter_mut().enumerate() {
++                        *out += weight * eq_z[(z + rotation) % 64];
++                    }
++                }
++                row
++            }
++        }
++    }
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++    use crate::hash::KECCAK_RC;
++    use crate::keccak::{BITS, linear_transpose, output_weights};
++    use crate::multilinear::eq_kernel;
++
++    struct Random(u64);
++
++    impl Random {
++        fn word(&mut self) -> u64 {
++            self.0 = self.0.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
++            let mut x = self.0;
++            x ^= x >> 33;
++            x = x.wrapping_mul(0xff51afd7ed558ccd);
++            x ^ x >> 29
++        }
++
++        fn element(&mut self) -> E {
++            E::new(self.word(), self.word(), self.word())
++        }
++
++        fn elements(&mut self, n: usize) -> Vec<E> {
++            (0..n).map(|_| self.element()).collect()
++        }
++    }
++
++    /// The questions, asked of a table.
++    fn constant_sum(table: &[E], constant: u64) -> E {
++        (0..64).filter(|z| constant >> z & 1 == 1).map(|z| table[z]).sum()
++    }
++
++    fn at(table: &[E], eq_z: &[E], eq_lane: &[E]) -> E {
++        table.chunks(64).zip(eq_lane).map(|(lane, &e)| e * dot(eq_z, lane)).sum()
++    }
++
++    fn row(table: &[E], scale: &[E; STATE_LANES]) -> [E; 64] {
++        let mut row = [E::ZERO; 64];
++        for (lane, weights) in table.chunks(64).enumerate() {
++            for (out, &w) in row.iter_mut().zip(weights) {
++                *out += scale[lane] * w;
++            }
++        }
++        row
++    }
++
++    fn check(weights: &Weights, table: &[E], random: &mut Random) {
++        assert_eq!(table.len(), BITS);
++        for constant in KECCAK_RC.into_iter().chain([0, u64::MAX, 1 << 63]) {
++            assert_eq!(weights.constant_sum(constant), constant_sum(table, constant), "constant {constant:#x}");
++        }
++        for _ in 0..8 {
++            let local = random.elements(11);
++            let (eq_z, eq_lane) = (eq_kernel(&local[..6]), eq_kernel(&local[6..]));
++            assert_eq!(weights.at(&local[..6], &eq_lane), at(table, &eq_z, &eq_lane));
++            let scale: [E; STATE_LANES] = std::array::from_fn(|_| random.element());
++            let want = row(table, &scale);
++            assert_eq!(weights.row(&scale), want);
++        }
++        // At the corners of the cube the local point picks one position out.
++        for position in [0, 1, 63, 64, 65, 64 * 24 + 63, 777] {
++            let local: Vec<E> = (0..11).map(|k| E::new(position as u64 >> k & 1, 0, 0)).collect();
++            let eq_lane = eq_kernel(&local[6..]);
++            assert_eq!(weights.at(&local[..6], &eq_lane), table[position], "position {position}");
++        }
++    }
++
++    #[test]
++    fn the_rotation_sums_are_the_plain_ones() {
++        let mut random = Random(1);
++        for _ in 0..16 {
++            let (fresh, held) = (random.elements(6), random.elements(6));
++            let (left, right) = (eq_kernel(&fresh), eq_kernel(&held));
++            let c = correlations(&fresh, &held);
++            for k in 0..64 {
++                let plain: E = (0..64).map(|z| left[z] * right[(z + k) % 64]).sum();
++                assert_eq!(c[k], plain, "rotation {k}");
++            }
++        }
++    }
++
++    #[test]
++    fn the_first_claims_answers_are_its_tables() {
++        let mut random = Random(2);
++        for _ in 0..8 {
++            let words = random.elements(OUTPUT_WORDS);
++            check(&Weights::words(&words), &output_weights(&words), &mut random);
++        }
++    }
++
++    #[test]
++    fn a_later_claims_answers_are_its_tables() {
++        let mut random = Random(3);
++        for _ in 0..8 {
++            let lanes: [E; STATE_LANES] = std::array::from_fn(|_| random.element());
++            let point = random.elements(6);
++            let eq_z = eq_kernel(&point);
++            let table = linear_transpose(&(0..BITS).map(|j| lanes[j / 64] * eq_z[j % 64]).collect::<Vec<E>>());
++            check(&Weights::rounds(lanes, &point, eq_z), &table, &mut random);
++        }
++    }
++
++    /// A lane weight of zero, a point on the cube: the shapes a sweep could skip wrongly.
++    #[test]
++    fn sparse_weights_answer_as_their_tables() {
++        let mut random = Random(4);
++        for case in 0..25 {
++            let lanes: [E; STATE_LANES] = std::array::from_fn(|lane| if lane == case { random.element() } else { E::ZERO });
++            let point: Vec<E> = (0..6).map(|k| E::new(case as u64 >> k & 1, 0, 0)).collect();
++            let eq_z = eq_kernel(&point);
++            let table = linear_transpose(&(0..BITS).map(|j| lanes[j / 64] * eq_z[j % 64]).collect::<Vec<E>>());
++            check(&Weights::rounds(lanes, &point, eq_z), &table, &mut random);
++        }
++    }
++}
+diff --git a/crates/verifier/src/keccak.rs b/crates/verifier/src/keccak.rs
+index eb559bf8f..14655c0b4 100644
+--- a/crates/verifier/src/keccak.rs
++++ b/crates/verifier/src/keccak.rs
+@@ -12,6 +12,8 @@ use std::ops::{Add, AddAssign};
+ use crate::field::{E, K};
+ pub use crate::hash::STATE_LANES;
+ use crate::hash::{KECCAK_PI, KECCAK_RC, KECCAK_RHO, ROUNDS};
++#[cfg(feature = "factored")]
++use crate::factored::Weights;
+ use crate::layout::{
+     K_BITS, KECCAK_FLAG_COL, KECCAK_FLAGS, KECCAK_PART_A_COL, KECCAK_PART_B_COL, QKECCAK_SLOTS, QKECCAK_SPARE,
+ };
+@@ -296,7 +298,10 @@ struct Claim {
+     value: E,
+     mu: Vec<E>,      // the weight of each instance of a pack
+     point: Vec<E>,   // a pack index, then a segment index
++    #[cfg(not(feature = "factored"))]
+     weights: Vec<E>, // the weight of each bit position
++    #[cfg(feature = "factored")]
++    weights: Weights, // the same weights, as their word weights, or lane weights and point
+ }
+ 
+ /// The position `k` columns along from `j`, in the same row and slice.
+@@ -375,11 +380,14 @@ fn verify_layer(
+         let mut iota = E::ZERO;
+         for (segment, &weight) in segments.iter().enumerate().take(shape.segments()) {
+             let constant = KECCAK_RC[shape.depth * (segment + 1) - step - 1];
+-            iota += weight
+-                * (0..64)
+-                    .filter(|z| constant >> z & 1 == 1)
+-                    .map(|z| claim.weights[z])
+-                    .sum::<E>();
++            #[cfg(not(feature = "factored"))]
++            let flipped = (0..64)
++                .filter(|z| constant >> z & 1 == 1)
++                .map(|z| claim.weights[z])
++                .sum::<E>();
++            #[cfg(feature = "factored")]
++            let flipped = claim.weights.constant_sum(constant);
++            iota += weight * flipped;
+         }
+         require(
+             projected + iota * claim.mu.iter().sum::<E>() == claim.value,
+@@ -403,6 +411,9 @@ fn verify_layer(
+     // Position `j = 64 lane + z` splits the point in two, so `eq(local, j) = eq_z[z] * eq_lane[lane]`.
+     let (eq_z, eq_lane) = (eq_kernel(&local[..6]), eq_kernel(&local[6..]));
+     if transcript.checked() {
++        #[cfg(feature = "factored")]
++        let at_local = claim.weights.at(&local[..6], &eq_lane);
++        #[cfg(not(feature = "factored"))]
+         let at_local = claim
+             .weights
+             .chunks(64)
+@@ -422,12 +433,15 @@ fn verify_layer(
+         let shifted = |k| eq_lane[along(64 * lane, k) / 64];
+         eq_lane[lane] + beta * (shifted(4) + beta * shifted(3))
+     });
+-    let weights: Vec<E> = (0..BITS).map(|j| lane_weights[j / 64] * eq_z[j % 64]).collect();
++    #[cfg(not(feature = "factored"))]
++    let weights = linear_transpose(&(0..BITS).map(|j| lane_weights[j / 64] * eq_z[j % 64]).collect::<Vec<E>>());
++    #[cfg(feature = "factored")]
++    let weights = Weights::rounds(lane_weights, &local[..6], eq_z);
+     Ok(Claim {
+         value: t[0] + beta * (t[1] + beta * t[2]),
+         mu,
+         point,
+-        weights: linear_transpose(&weights),
++        weights,
+     })
+ }
+ 
+@@ -436,16 +450,29 @@ fn verify_layer(
+ /// `STATE_LANES * (first + m) + l`, for the first `count` segments.
+ fn slot_row(shape: KeccakShape, claim: &Claim, first: usize, count: usize, slots: &[E]) -> [E; 64] {
+     let segments = eq_kernel(&claim.point[shape.pack_bits()..]);
+-    let mut row = [E::ZERO; 64];
+-    for segment in 0..count {
+-        for (lane, weights) in claim.weights.chunks(64).enumerate() {
+-            let scale = segments[segment] * slots[STATE_LANES * (first + segment) + lane];
+-            for (out, &w) in row.iter_mut().zip(weights) {
+-                *out += scale * w;
++    #[cfg(not(feature = "factored"))]
++    {
++        let mut row = [E::ZERO; 64];
++        for segment in 0..count {
++            for (lane, weights) in claim.weights.chunks(64).enumerate() {
++                let scale = segments[segment] * slots[STATE_LANES * (first + segment) + lane];
++                for (out, &w) in row.iter_mut().zip(weights) {
++                    *out += scale * w;
++                }
+             }
+         }
++        row
++    }
++    // The weight each lane's positions scale by, summed over the segments, then the claim's weights applied once.
++    #[cfg(feature = "factored")]
++    {
++        let scale: [E; STATE_LANES] = std::array::from_fn(|lane| {
++            (0..count)
++                .map(|segment| segments[segment] * slots[STATE_LANES * (first + segment) + lane])
++                .sum()
++        });
++        claim.weights.row(&scale)
+     }
+-    row
+ }
+ 
+ /// The weights per `64 slot + bit` of a claim combining by `words` the words of `windows`: bit `z` of a word weighs
+@@ -484,8 +511,8 @@ pub fn input_slice_weights(rho: &[E], slots: &[E]) -> [E; 64] {
+ }
+ 
+ /// The reduction: a claim on every segment's output at `instance`, `depth` layers down to the committed states, then
+-/// one opening of them. The last segment's output is the permutation's: `output` weighs its bits (bit `j` is bit
+-/// `j % 64` of lane `j / 64`) and `output_value` claims the weighted sum at `instance`. The other segments' outputs are
++/// one opening of them. The last segment's output is the permutation's: `output_words` weighs its words
++/// ([`output_word_windows`], bit `z` of a window weighing `x^(to + z - from)`) and `output_value` claims the weighted sum at `instance`. The other segments' outputs are
+ /// committed. `inputs` weighs the input words ([`input_words`]) and `input_value` claims their weighted sum at
+ /// `instance`, opened at bit level with the committed states. Returns the opening's point and its 64 slices, the bits
+ /// of `q_keccak` there.
+@@ -493,14 +520,14 @@ pub(crate) fn verify_keccak(
+     transcript: &mut Transcript,
+     shape: KeccakShape,
+     instance: &[E],
+-    (output, output_value): (&[E], E),
++    (output_words, output_value): (&[E], E),
+     (inputs, input_value): (&[E], E),
+ ) -> Result<(Vec<E>, Vec<E>), VerifierError> {
+     // `replay_unchecked` reaches this with a child's announced shape, where the contract is an error and
+     // never a panic. The pack bound is what keeps `pack_bits` below from underflowing.
+     require(
+         instance.len() == shape.log_steps
+-            && output.len() == BITS
++            && output_words.len() <= OUTPUT_WORDS
+             && inputs.len() <= INPUT_WORDS
+             && shape.log_steps >= PACK_BITS,
+         VerifierError::AnnouncedTableSizes,
+@@ -514,7 +541,10 @@ pub(crate) fn verify_keccak(
+         value: committed + eq_kernel(&segment)[shape.segments() - 1] * output_value,
+         mu: eq_kernel(&instance[..PACK_BITS]),
+         point,
+-        weights: output.to_vec(),
++        #[cfg(not(feature = "factored"))]
++        weights: output_weights(output_words),
++        #[cfg(feature = "factored")]
++        weights: Weights::words(output_words),
+     };
+     let mut claim = verify_layer(transcript, shape, 0, &first)?;
+     for step in 1..shape.depth {
+diff --git a/crates/verifier/src/lib.rs b/crates/verifier/src/lib.rs
+index 7677c1784..2dcb4c9cd 100644
+--- a/crates/verifier/src/lib.rs
++++ b/crates/verifier/src/lib.rs
+@@ -32,6 +32,8 @@ macro_rules! stage {
+ 
+ mod bus;
+ mod bytecode;
++#[cfg(feature = "factored")]
++mod factored;
+ #[cfg(feature = "count")]
+ pub mod count;
+ pub mod da;
+@@ -67,7 +69,7 @@ pub use whir::{Subspace, WhirConfig, derive_config, subspace_roots};
+ use bus::{ColumnClaim, table_sumcheck, verify_bus_balance};
+ use field::powers;
+ use hash::{ROUNDS, STATE_LANES};
+-use keccak::{INPUT_WORDS, KeccakShape, LANE_BITS, OUTPUT_WORDS, output_weights, verify_keccak};
++use keccak::{INPUT_WORDS, KeccakShape, LANE_BITS, OUTPUT_WORDS, verify_keccak};
+ use layout::{
+     GLOBAL_COLUMN_BASES, KECCAK_INW, KECCAK_OUT, MEMORY_0, MEMORY_1, MEMORY_2, N_TABLES, OP_KECCAK, QKECCAK,
+     build_layout,
+@@ -307,8 +309,8 @@ pub fn verify_keccak_batch(
+     let instance = transcript.samples(log_steps);
+     let lane_weights = eq_kernel(&transcript.samples(LANE_BITS));
+     let output = transcript.next_scalar()?;
+-    let weights = output_weights(&lane_weights[..STATE_LANES]);
+-    let (point, slices) = verify_keccak(&mut transcript, shape, &instance, (&weights, output), (&[], E::ZERO))?;
++    let (point, slices) =
++        verify_keccak(&mut transcript, shape, &instance, (&lane_weights[..STATE_LANES], output), (&[], E::ZERO))?;
+     let (target, weight) = ring_switch(point, &slices, &mut transcript);
+     let claims: Vec<StackClaim> = vec![(Box::new(weight), target), ood];
+     // The commitment encodes the lanes the states fill, as an execution proof's does.
+@@ -325,13 +327,13 @@ pub const KECCAK_INPUT_BASE: usize = 48;
+ const _: () = assert!(OUTPUT_WORDS <= KECCAK_INPUT_BASE && KECCAK_INPUT_BASE + INPUT_WORDS <= 1 << KECCAK_WORD_BITS);
+ 
+ /// The KECCAK table's claims at its point on the output words, `out`, and the input words, `input`, as one claim on the
+-/// output's bits and one on the input words, batched by an `eq` table over [`KECCAK_WORD_BITS`] challenges: what the
+-/// Keccak reduction takes. Each is its weights, per bit and per word, and its value.
++/// output words and one on the input words, batched by an `eq` table over [`KECCAK_WORD_BITS`] challenges (degree 7
++/// in them): what the Keccak reduction takes. Each is its word weights and its value.
+ fn keccak_claims(transcript: &mut Transcript, out: &[E], input: &[E]) -> [(Vec<E>, E); 2] {
+     let weights = eq_kernel(&transcript.samples(KECCAK_WORD_BITS));
+     let (w_out, w_in) = (&weights[..OUTPUT_WORDS], &weights[KECCAK_INPUT_BASE..][..INPUT_WORDS]);
+     [
+-        (output_weights(w_out), dot(w_out, out)),
++        (w_out.to_vec(), dot(w_out, out)),
+         (w_in.to_vec(), dot(w_in, input)),
+     ]
+ }
