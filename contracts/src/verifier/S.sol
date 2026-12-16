@@ -61,7 +61,7 @@ struct State {
 
   The units, in the order the verifier runs them.
 
-  @custom:date December 9th, 2026.
+  @custom:date December 16th, 2026.
 */
 library Ph {
 
@@ -72,7 +72,7 @@ library Ph {
   uint256 internal constant ANNOUNCE = 0;
 
   /**
-    Bus: the grind and the fingerprint `(weights, beta)`, then the GKR's roots.
+    Bus: the fingerprint `(weights, beta)`, then the GKR's roots.
   */
   uint256 internal constant BUS_HEAD = 1;
 
@@ -136,8 +136,7 @@ library Ph {
   uint256 internal constant K_SLICES = 12;
 
   /**
-    Ring switch: the grind that covers the map's challenges and the batching
-    challenge.
+    Ring switch: the map's challenges.
   */
   uint256 internal constant RING_HEAD = 13;
 
@@ -214,7 +213,7 @@ library Ph {
   uint256 internal constant PROGRAM = 27;
 
   /**
-    The rest of it: the sample's value, the opening's grind and the batching
+    The rest of it: the sample's value, the map's challenges and the batching
     challenge.
   */
   uint256 internal constant PROGRAM_BATCH = 28;
@@ -228,7 +227,7 @@ library Ph {
 
   The named scalars of `State.head`.
 
-  @custom:date December 9th, 2026.
+  @custom:date December 16th, 2026.
 */
 library Hd {
 
@@ -335,28 +334,28 @@ library Hd {
   @author Tim Clancy <tim-clancy.gwei>
   @custom:terry "Is this too much voodoo for the next ten centuries?"
 
-  `State.vals`: the bus's four framework claims, every table column's evaluation
-  in global order, the public input's two claims, then the Keccak reduction's
-  claim on its committed outputs.
+  `State.vals`: the bus's five framework claims (the memory's three limbs, its
+  final counts, the bytecode's final counts), every table column's evaluation
+  in global order, then the public input's three claims, one per memory limb.
 
-  @custom:date December 9th, 2026.
+  @custom:date December 16th, 2026.
 */
 library Vl {
 
-  /// The bus's four framework claims, from here.
+  /// The bus's five framework claims, from here.
   uint256 internal constant FRAMEWORK = 0;
 
   /// Every table column's evaluation, in global order, from here.
-  uint256 internal constant TABLES = 4;
+  uint256 internal constant TABLES = 5;
 
   /**
-    The public input's two claims, after the table columns (every global
-    column but the five no table owns), from here.
+    The public input's three claims, after the table columns (every global
+    column but the six no table owns), from here.
   */
-  uint256 internal constant PUBLIC = TABLES + Tables.N_COLUMNS - 5;
+  uint256 internal constant PUBLIC = TABLES + Tables.N_COLUMNS - 6;
 
   /// The length of `State.vals`.
-  uint256 internal constant WORDS = PUBLIC + 2;
+  uint256 internal constant WORDS = PUBLIC + 3;
 }
 
 /**
@@ -368,7 +367,7 @@ library Vl {
   The layout the announced sizes fix. Ported from `layout.rs` (`build_layout`)
   and `multilinear.rs` (`stack_offsets`); the static part is `Tables`.
 
-  @custom:date December 9th, 2026.
+  @custom:date December 16th, 2026.
 */
 library Lay {
 
@@ -376,7 +375,7 @@ library Lay {
   uint256 internal constant N_TABLES = 6;
 
   /// The global column of q_keccak.
-  uint256 internal constant QKECCAK = 4;
+  uint256 internal constant QKECCAK = 5;
 
   /// The Keccak table's index.
   uint256 internal constant OP_KECCAK = 5;

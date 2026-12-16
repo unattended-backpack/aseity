@@ -80,9 +80,6 @@ error WhirShape ();
 */
 error QueryCountLadder ();
 
-/// The induced basis has the wrong dimensions.
-error InducedBasisDimensions ();
-
 /**
   At WHIR's final level, a queried row, folded at its point, is not the final
   polynomial's value there.

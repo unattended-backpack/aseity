@@ -73,6 +73,12 @@ contract StageKeccak is
   /// The variables of a lane's index.
   uint256 internal constant LANE_BITS = 5;
 
+  /// `x^61`, the first power of `x` of absolute trace one (`POINT_OFFSET`).
+  uint256 internal constant POINT_OFFSET = 1 << 61;
+
+  /// `1 / y = 1 + y^2` (`Y_INV`).
+  uint256 internal constant Y_INV = 1 | (1 << 128);
+
   /// A window of `Tables.OUTPUT_WINDOWS` or `Tables.INPUT_WINDOWS`: five bytes.
   uint256 internal constant WINDOW = 5;
 
@@ -268,10 +274,7 @@ contract StageKeccak is
         T.samples(_t, Tables.KECCAK_WORD_BITS), 0, Tables.KECCAK_WORD_BITS
       );
 
-      /*
-        The public input's, the words' and the segment's challenges are one
-        verifier message, under the segment's grind.
-      */
+      // The public input's, the words' and the segment's challenges.
       uint256 _segment = T.sample(_t);
       uint256[] memory x = new uint256[](
         _words + Tables.OUTPUT_WORDS + Tables.INPUT_WORDS
@@ -368,8 +371,12 @@ contract StageKeccak is
         }
       }
 
-      // The polynomial has degree PRODUCT_BITS - 1.
+      /*
+        The layer's point `s = (t^2 + t + x^61) / y` from its challenge `t`
+        (`layer_point`): `1 / y = 1 + y^2`.
+      */
       uint256 _point = T.sample(_t);
+      _point = F.mul(F.sq(_point) ^ _point ^ POINT_OFFSET, Y_INV);
       {
 
         /*

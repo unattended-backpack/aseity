@@ -23,8 +23,9 @@ library Tables {
   uint256 internal constant N_TABLES = {{N_TABLES}};
 
   /**
-    The global columns: the five no table owns, then every table's columns in
-    table order.
+    The global columns: the six no table owns (the memory's three limbs and its
+    final counts, the bytecode's final counts, q_keccak), then every table's
+    columns in table order.
   */
   uint256 internal constant N_COLUMNS = {{N_COLUMNS}};
 
@@ -32,8 +33,8 @@ library Tables {
   uint256 internal constant BUS_BITS = {{BUS_BITS}};
 
   /**
-    KECCAK's local column where its 25 input lanes start, after its sixteen head
-    columns (`pc` to `fill0`).
+    KECCAK's local column where its 25 input lanes start, after its eighteen head
+    columns (`pc` to `fill_a`).
   */
   uint256 internal constant KECCAK_IN = {{KECCAK_IN}};
 
@@ -45,7 +46,8 @@ library Tables {
 
   /**
     KECCAK's local column where its input words start, `KECCAK_OUT +
-    OUTPUT_WORDS`: the flags, the value words, then the low parts of `fill1`.
+    OUTPUT_WORDS`: the flags, the value words, then the low parts of `part_b`
+    and `part_a`.
   */
   uint256 internal constant KECCAK_INW = {{KECCAK_INW}};
 
@@ -262,7 +264,7 @@ library Tables {
   }
 
   /**
-    Each table's first global column: the five global columns come first, then
+    Each table's first global column: the six global columns come first, then
     each table's columns in table order.
 
     @return _ The six tables' first global columns, in table order.

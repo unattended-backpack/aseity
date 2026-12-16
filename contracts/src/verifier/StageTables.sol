@@ -17,13 +17,13 @@ import { T } from "./T.sol";
 
   Stages 4 and 5 of `walk`: the batched table sumcheck at the bus point
   (`bus.rs`, `table_sumcheck`), a table's row of evaluations a unit, then the
-  public input's two claims.
+  public input's three claims.
 
   It reads `State.w` as the bus stage left it. While it runs, `State.x` holds
   the six tables' weights and the terminal's running sum, and `Hd.A` the
   batching challenge xi.
 
-  @custom:date December 9th, 2026.
+  @custom:date December 16th, 2026.
 */
 contract StageTables is
   Stage {
@@ -200,15 +200,15 @@ contract StageTables is
       }
 
       /*
-        A line: numerator one, no grind. The public input's halves are its two
-        cells; limb `k` of the first is the line's value at 0, of the second its
-        value at 1.
+        A line. The public input's halves are its two cells; limb `k` of the
+        first is the line's value at 0, of the second its value at 1. A cell's
+        top limb is zero, so the third limb's claim is zero.
       */
       uint256 _challenge = T.sample(_t);
       (uint256 _first, uint256 _second) = F.halves(
         bytes32(_s.head[Hd.PUBLIC_INPUT])
       );
-      for (uint256 _limb = 0; _limb < 2; ++_limb) {
+      for (uint256 _limb = 0; _limb < 3; ++_limb) {
         uint256 _low = (_first >> (64 * _limb)) & F.M64;
         uint256 _high = (_second >> (64 * _limb)) & F.M64;
         _s.vals[Vl.PUBLIC + _limb] = _low ^ F.mulK(_challenge, _low ^ _high);

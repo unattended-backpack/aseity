@@ -58,8 +58,7 @@ contract StageRing is
   }
 
   /**
-    One grind covers the map's challenges and the stacked opening's batching
-    challenge, drawn next.
+    The map's challenges: two rows of `WIDTH`, `f_p` then `g_b`.
 
     @param _s The verifier's state, advanced in place.
     @param _t The transcript.
@@ -68,7 +67,6 @@ contract StageRing is
     State memory _s,
     T.Tr memory _t
   ) private pure {
-    T.grind(_t, Tables.BATCH_GRINDING_BITS);
     _s.w = T.samples(_t, 2 * WIDTH);
     _s.phase = Ph.RING_MAP;
   }
@@ -155,8 +153,7 @@ contract StageRing is
   }
 
   /**
-    The batching challenge, one verifier message with the map's under their one
-    grind. The ring-switched claim leads the batch, every column claim follows,
+    The batching challenge. The ring-switched claim leads the batch, every column claim follows,
     and the commitment's out-of-domain claim ends it.
 
     @param _s The verifier's state, advanced in place.

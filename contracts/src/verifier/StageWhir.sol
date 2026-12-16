@@ -26,9 +26,8 @@ import { T } from "./T.sol";
   read in the same order, the same values are computed, and a check that Rust
   makes after the root check is held back until the root has been checked.
 
-  While a level runs: `State.w` is its rounds' betas (the alphas end
-  `State.alphas`); `State.x` is the folded lane's high part, or the whole of it
-  at the final level; `State.y` is the distinct query positions, ascending, then
+  While a level runs: its fold challenges end `State.alphas`; `State.x` is, at
+  the final level, the folded polynomial the proof sends whole; `State.y` is the distinct query positions, ascending, then
   the hash of each one's leaf; `Hd.D` is the level's shape (`Shape`); `Hd.A` is
   the batched query sum, or at the final level whether a query failed; `Hd.B` is
   lambda and `Hd.C` the next level's root.
@@ -38,7 +37,7 @@ import { T } from "./T.sol";
   out-of-domain point (`mu` words), then per distinct position the position and
   the sum of its queries' powers of lambda.
 
-  @custom:date December 9th, 2026.
+  @custom:date December 16th, 2026.
 */
 contract StageWhir is
   Stage {
@@ -132,8 +131,9 @@ contract StageWhir is
   }
 
   /**
-    A level's fold rounds: the lanes fold by the affine combiner `G + (alpha +
-    beta X) F`, the claim carried by four scalars a round.
+    A level's fold rounds: each a degree-2 sumcheck round, its challenge
+    folding the next lane variable (`whir.rs`: `(1 + alpha) v_2m + alpha
+    v_(2m+1)`).
 
     @param _s The verifier's state, advanced in place.
     @param _t The transcript.
@@ -147,36 +147,26 @@ contract StageWhir is
         Lay.whirConfig(_s.oodz.length, _s.head[Hd.LOG_INV_RATE]);
       uint256 _rounds = _levels[_s.i] & 0xff;
       uint256 _before = _s.alphas.length;
+      (uint256[] memory _folds, uint256 _claim) = T.sumcheck(
+        _t, _s.head[Hd.CLAIM], 3, _rounds
+      );
       uint256[] memory _alphas = new uint256[](_before + _rounds);
       for (uint256 k = 0; k < _before; ++k) {
         _alphas[k] = _s.alphas[k];
       }
-      uint256[] memory _betas = new uint256[](_rounds);
-      uint256 _claim = _s.head[Hd.CLAIM];
-      for (uint256 _round = 0; _round < _rounds; ++_round) {
-        uint256 _u0 = T.scalar(_t);
-        uint256 w = T.scalar(_t);
-        uint256 _c0 = T.scalar(_t);
-        uint256 _c1 = T.scalar(_t);
-        T.grind(_t, Tables.FOLD_GRINDING_BITS);
-        uint256 _alpha = T.sample(_t);
-        uint256 _beta = T.sample(_t);
-        _claim = _u0 ^ F.mul(_beta, _c0) ^ F.mul(
-          _alpha, _u0 ^ _claim ^ F.mul(_alpha, w) ^ F.mul(_beta, _c0 ^ _c1)
-        );
-        _alphas[_before + _round] = _alpha;
-        _betas[_round] = _beta;
+      for (uint256 k = 0; k < _rounds; ++k) {
+        _alphas[_before + k] = _folds[k];
       }
       _s.alphas = _alphas;
-      _s.w = _betas;
       _s.head[Hd.CLAIM] = _claim;
       _s.phase = Ph.W_HEAD;
     }
   }
 
   /**
-    `count` positions in a domain of `2^depth`, as many to a challenge as fit in
-    its 128 bits.
+    `count` positions in a domain of `2^depth`, `192 / depth` to a challenge:
+    position `k` of a challenge is bits `k depth` to `(k + 1) depth` of the
+    192-bit integer its limbs make, `c0` lowest.
 
     @param _t The transcript the challenges are drawn from.
     @param _depth The log of the domain's size, the bits a position takes.
@@ -191,7 +181,7 @@ contract StageWhir is
   ) private pure returns (uint256[] memory) {
     uint256[] memory _outOutput;
     unchecked {
-      uint256 _perWord = 128 / _depth;
+      uint256 _perWord = 192 / _depth;
       uint256 _mask = (1 << _depth) - 1;
       _outOutput = new uint256[](_count);
       uint256 _filled;
@@ -278,9 +268,9 @@ contract StageWhir is
 
   /**
     A level, from its folds to its query positions. A non-final level commits
-    the folded lane's low part, sends its high part, and glues its out-of-domain
-    claim; the queries and lambda are one message. The final level sends the
-    whole folded lane.
+    the folded polynomial and glues its out-of-domain claim; the queries and
+    lambda are one message, under the query grind. The final level sends the
+    folded polynomial whole.
 
     @param _s The verifier's state, advanced in place.
     @param _t The transcript.
@@ -305,10 +295,10 @@ contract StageWhir is
 
         /*
           Level 0 committed the K witness, one leaf word per lane, the first
-          `lanes` of its lanes; every deeper level a folded E one, two words per
-          lane.
+          `lanes` of its lanes; every deeper level a folded E one, three words
+          per lane.
         */
-        _shape.leafWords = _level == 0 ? 1 << _shape.fold : 2 << _shape.fold;
+        _shape.leafWords = _level == 0 ? 1 << _shape.fold : 3 << _shape.fold;
         _shape.rowWords = _shape.leafWords;
         if (_level == 0) {
           (, _shape.rowWords) = Lay.stackShape(_s.head);
@@ -318,13 +308,11 @@ contract StageWhir is
       uint256[] memory z;
       uint256 _lambda;
       if (_shape.last) {
-        _s.x = T.scalars(_t, (1 << _shape.mu) + _shape.fold);
+        _s.x = T.scalars(_t, 1 << _shape.mu);
         T.grind(_t, Tables.QUERY_GRINDING_BITS);
         _queries = sampleQueries(_t, _shape.depth, _count);
       } else {
         _s.head[Hd.C] = uint256(T.digest(_t));
-        _s.x = T.scalars(_t, _shape.fold);
-        T.grind(_t, Tables.OOD_GRINDING_BITS);
         z = T.samples(_t, _shape.mu);
         uint256 _value = T.scalar(_t);
         T.grind(_t, Tables.QUERY_GRINDING_BITS);
@@ -462,11 +450,10 @@ contract StageWhir is
   }
 
   /**
-    One opened row: its leaf's hash, and the row folded at its domain point
-    round by round as the prover folds the lanes, `F` and `G` the lanes `2m` and
-    `2m + 1`. Below the final level the fold, less the high part, joins the
-    batched query sum; at the final level it must be the folded lane at the
-    point.
+    One opened row: its leaf's hash, and the row folded round by round as the
+    prover folds the lanes, lanes `2m` and `2m + 1` to `(1 + alpha) v_2m + alpha
+    v_(2m+1)`. Below the final level the fold joins the batched query sum; at
+    the final level it must be the folded polynomial at the row's domain point.
 
     @param _s The verifier's state, advanced in place.
     @param _t The transcript.
@@ -517,13 +504,14 @@ contract StageWhir is
             _values[_lane] = F.swap64(_raw);
           }
         } else {
+          // Three words a lane, `c0` first.
           for (uint256 _lane = 0; _lane < _lanes; ++_lane) {
             uint256 _raw;
-            uint256 _from = _token + 16 * _lane;
+            uint256 _from = _token + 24 * _lane;
             assembly ("memory-safe") {
-              _raw := shr(128, calldataload(_from))
+              _raw := calldataload(_from)
             }
-            _values[_lane] = F.swap128(_raw);
+            _values[_lane] = F.scalarOf(_raw);
           }
         }
       }
@@ -531,8 +519,7 @@ contract StageWhir is
         uint256 _first = _s.alphas.length - _shape.fold;
         uint256 _length = _lanes;
         for (uint256 _round = 0; _round < _shape.fold; ++_round) {
-          uint256 _affine =
-            _s.alphas[_first + _round] ^ F.mulK(_s.w[_round], _position);
+          uint256 _alpha = _s.alphas[_first + _round];
           _length >>= 1;
 
           /*
@@ -541,34 +528,26 @@ contract StageWhir is
           */
           if (_round == 0 && _s.i == 0) {
             for (uint256 k = 0; k < _length; ++k) {
-              _values[k] = _values[2 * k + 1] ^ F.mulK(_affine, _values[2 * k]);
+              uint256 _even = _values[2 * k];
+              _values[k] = _even ^ F.mulK(_alpha, _even ^ _values[2 * k + 1]);
             }
           } else {
             for (uint256 k = 0; k < _length; ++k) {
-              _values[k] = _values[2 * k + 1] ^ F.mul(_affine, _values[2 * k]);
+              uint256 _even = _values[2 * k];
+              _values[k] = _even ^ F.mul(_alpha, _even ^ _values[2 * k + 1]);
             }
           }
         }
       }
-      uint256[] memory _what = subspaceAt(_position, _shape.mu);
       if (_shape.last) {
-        if (
-          _values[0] != novelEval(_s.x, (1 << _shape.mu) + _shape.fold, _what)
-        ) {
+        uint256[] memory _what = subspaceAt(_position, _shape.mu);
+        if (_values[0] != novelEval(_s.x, 1 << _shape.mu, _what)) {
           _s.head[Hd.A] = 1;
         }
       } else {
-
-        /*
-          The row folds to the folded lane at its point; less the high part,
-          `What_mu(x) sum_j p_(2^mu + j) X_j(x)`, it is the low part's value
-          there.
-        */
-        uint256 _correction =
-          F.mulK(novelEval(_s.x, _shape.fold, _what), _what[_shape.mu]);
         uint256 _weight =
           _s.glue[_s.glue.length - 2 * _shape.queries + 2 * _index + 1];
-        _s.head[Hd.A] ^= F.mul(_weight, _values[0] ^ _correction);
+        _s.head[Hd.A] ^= F.mul(_weight, _values[0]);
       }
       _s.j = _index + 1;
       if (_index + 1 == _shape.queries) {
@@ -636,7 +615,6 @@ contract StageWhir is
         }
       }
       _s.y = new uint256[](0);
-      _s.w = new uint256[](0);
       _s.j = 0;
       if (_shape.last) {
         if (_s.head[Hd.A] != 0) {

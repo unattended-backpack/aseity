@@ -33,7 +33,7 @@ error WrongBytecode ();
   challenges then the sumcheck's; `Hd.A` is the weight so far; `Hd.B` is the
   final polynomial at the sumcheck's point.
 
-  @custom:date December 9th, 2026.
+  @custom:date December 16th, 2026.
 */
 contract StageEnd is
   Stage {
@@ -79,8 +79,8 @@ contract StageEnd is
   }
 
   /**
-    The final level closes with a sumcheck over the low part of the folded lane,
-    sent in clear.
+    The final level closes with a sumcheck over the folded polynomial, sent in
+    clear.
 
     @param _s The state, advanced in place.
     @param _t The transcript, over the chunk's slices.
@@ -102,14 +102,10 @@ contract StageEnd is
       for (uint256 k = 0; k < _mu; ++k) {
         _point[_folds + k] = _tail[k];
       }
-      uint256[] memory _low = new uint256[](1 << _mu);
-      for (uint256 k = 0; k < _low.length; ++k) {
-        _low[k] = _s.x[k];
-      }
       _s.alphas = _point;
       _s.head[Hd.CLAIM] = _claim;
       _s.head[Hd.A] = 0;
-      _s.head[Hd.B] = P.mlEval(_low, _tail, 0, _mu);
+      _s.head[Hd.B] = P.mlEval(_s.x, _tail, 0, _mu);
       _s.x = new uint256[](0);
 
       // Nothing is ring-switched on the program's commitment.
@@ -228,7 +224,7 @@ contract StageEnd is
         }
         uint256 _group;
         if (k < Vl.TABLES) {
-          _group = k < 3 ? 0 : 1;
+          _group = k < 4 ? 0 : 1;
         } else if (k < Vl.PUBLIC) {
           _group = 2 + Lay.N_TABLES - 1;
           while (_bases[_group - 2] > _column) --_group;
@@ -361,7 +357,6 @@ contract StageEnd is
       if (T.digest(_t) != bytes32(_s.head[Hd.PROGRAM_ROOT])) {
         revert ProgramRoot();
       }
-      T.grind(_t, Tables.OOD_GRINDING_BITS);
       _s.oodz = T.samples(_t, _vars);
       _s.phase = Ph.PROGRAM_BATCH;
     }
@@ -408,9 +403,8 @@ contract StageEnd is
   }
 
   /**
-    The rest: the out-of-domain value, the opening's one grind, the ring
-    switch's map challenges, which weigh nothing here, and the batching
-    challenge. The batch is the bus's claim, the caller's, then the
+    The rest: the out-of-domain value, the ring switch's map challenges, which
+    weigh nothing here, and the batching challenge. The batch is the bus's claim, the caller's, then the
     out-of-domain one.
 
     @param _s The state, advanced in place.
@@ -423,7 +417,6 @@ contract StageEnd is
     unchecked {
       uint256 _vars = Lay.programLog(_s.head);
       uint256 _oodValue = T.scalar(_t);
-      T.grind(_t, Tables.BATCH_GRINDING_BITS);
       T.samples(_t, MAP_CHALLENGES);
 
       // The bus's point is zeta's low coordinates then the slot point.
