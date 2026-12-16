@@ -17,6 +17,7 @@
   import { connection } from '../lib/connect.svelte';
   import { drawer } from '../lib/drawer.svelte';
   import { session } from '../lib/session.svelte';
+  import { wallets } from '../lib/embedded/wallets.svelte';
   import StatusBar from './StatusBar.svelte';
   import Theme from './Theme.svelte';
 
@@ -91,27 +92,8 @@
 {#if at !== null && !setup}<nav class="back"><a href="#/">← All machines</a></nav>{/if}
 <svelte:boundary onerror={failed}>
   <div id="view">
-    {#if setup && session.connected}
-      <!-- Connected before, in this browser: the wallet chosen then is the one, but it gives the page no way to read yet. -->
-      <section class="welcome">
-        {#if account.pending}
-          <p class="soft">Connecting to the Ark extension …</p>
-        {:else}
-          <h2>Waiting on the wallet</h2>
-          {#if account.chosen === account.arkId}
-            <p>
-              You connected with the Ark extension, which shows the page no account: it is locked, or no longer lets this
-              page connect. The page reads nothing until it does.
-            </p>
-          {:else}
-            <p>
-              You connected with Ark, in this page, which has no node chosen for this hub's chain: the page reads nothing
-              until you choose one in it.
-            </p>
-          {/if}
-          <div class="row"><button type="button" class="primary" onclick={() => void connection.openWallet()}>Open Ark</button></div>
-        {/if}
-      </section>
+    {#if setup && session.connected && (account.pending || (account.chosen === account.embeddedId && !wallets.state))}
+      <!-- A moment while the wallet chosen last answers, or does not: then the hub, or the choice. -->
     {:else if setup}
       <section class="welcome">
         <h2>Connect to this hub</h2>

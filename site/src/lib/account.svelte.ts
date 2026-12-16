@@ -82,7 +82,8 @@ class Account {
     if (!this.using && kept?.id === found.id) {
       found.provider.request({ method: 'eth_accounts' }).then((list) => {
         if (!this.using && Array.isArray(list) && isAddress(list[0])) this.#wallet(found, list[0]);
-      }, () => { /* it has none to show */ });
+        this.pending = false;
+      }, () => { this.pending = false; /* it has none to show */ });
     }
   }
 

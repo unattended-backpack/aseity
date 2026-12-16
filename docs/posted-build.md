@@ -913,6 +913,17 @@ program opening and the in-guest rebuild; new deviations go there).
       wallet", unlocks through "Open Ark", and disconnects to the prompt), and headless with the page's own Ark (a
       reload shows the hub in 1.4 s with no prompt and the drawer shut; locked, it still reads through its node;
       disconnected, the prompt, and nothing asked).
+58. **One state for not connected (Tim, 2026-12-15).** Tim disabled the extension and met "Waiting on the wallet":
+    a state that waits on a wallet that may never return. It is gone. The page is connected and reading, or it shows
+    the one choice a first visit shows, "Choose how to connect", whatever the cause: the wallet chosen last is gone,
+    locked, or gives no node. The choice remembered is a preference only: when its wallet answers on a later visit,
+    the page connects to it with no prompt; only Disconnect forgets it. While the wallet chosen last has yet to
+    answer (at most 1.5 s for the extension; the page's own Ark until its state is read) the view is empty, not the
+    choice, so a reload that will connect does not flash it.
+    - Checked: the pcs page tests against the preview (3 passed; locked, the reload shows the choice, and choosing the
+      extension asks only for Ark's password), headless with the extension absent but remembered (the choice after
+      2 s, nothing asked of any node or operator), and with the page's own Ark (a reload to the hub in 1.5 s with no
+      flash of the choice; disconnected, the choice and nothing asked).
 
 ### Step 6d, part 1: Brainfuck on posted batches (done)
 

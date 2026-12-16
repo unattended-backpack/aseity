@@ -151,8 +151,9 @@ test('chrome: the pcs page\'s own Connect and Post send through Ark', async () =
 })
 
 // A reload after connecting connects again, to the wallet chosen, with no prompt; Ark locked shows the page no account,
-// and "Open Ark" asks only for its password; Disconnect brings the prompt back.
-test('chrome: a reload reconnects; locked, the page waits for Ark; disconnected, it asks again', async () => {
+// so the page shows the choice, and choosing the extension asks only for Ark's password; Disconnect brings the choice
+// back for good.
+test('chrome: a reload reconnects; locked, or disconnected, the page shows the choice', async () => {
   test.setTimeout(120_000)
   const bg = await launchChrome()
   try {
@@ -192,9 +193,12 @@ test('chrome: a reload reconnects; locked, the page waits for Ark; disconnected,
     await expect(tab.locator('aside.wallet-drawer.open')).toHaveCount(0)
     await bg.run(`globalThis.arkTest.handle({ type: 'ark:lock' })`)
     await tab.reload(); await tab.waitForTimeout(3000)
-    await expect(tab.getByText('Waiting on the wallet')).toBeVisible({ timeout: 10_000 })
-    const asking = bg.context.waitForEvent('page', { predicate: (p) => p.url().includes('/approval.html') })
-    await tab.getByRole('button', { name: 'Open Ark' }).click()
+    // Ark locked shows the page no account: the page is not connected, and shows the one choice it shows a first visit.
+    await expect(tab.locator('#connect')).toBeVisible({ timeout: 10_000 })
+    await tab.locator('#connect').click()
+    const asking = bg.context.waitForEvent('page', { predicate: (p) => p.url().includes('/approval.html'), timeout: 15_000 })
+    await tab.locator('#account-picker').click()
+    await tab.getByRole('option', { name: /Ark extension/ }).click()
     const w = await asking
     await w.locator('#password').fill('correct horse battery staple')
     await w.click('#unlock')
@@ -202,7 +206,8 @@ test('chrome: a reload reconnects; locked, the page waits for Ark; disconnected,
     await expect(tab.locator('.card').first()).toBeVisible({ timeout: 20_000 })
     expect(Date.now() - t2).toBeLessThan(10_000)
     await expect.poll(() => w.isClosed(), { timeout: 10_000 }).toBe(true)
-    await tab.locator('header .tools button').last().click()
+    // The drawer is open still, from choosing: Disconnect is in its picker.
+    if (!(await tab.locator('aside.wallet-drawer.open').count())) await tab.locator('header .tools button').last().click()
     await tab.locator('#account-picker').click()
     await tab.locator('#disconnect').click()
     await expect(tab.locator('#connect')).toBeVisible({ timeout: 10_000 })
