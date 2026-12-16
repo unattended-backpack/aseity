@@ -28,7 +28,7 @@ and the page's checkbox), item 49 (Shielded's anchors at genesis and at each dep
 needed), item 50 (a deposit is two notes; the wallet's note policy) and item 52 (the wallet drawer and Ark's
 accounts, built while Tim was away: every call listed there).
 
-**Decisions for Tim's review:** items 1 to 53 below. Items 26, 29 to 31, 38, 39 and 42 are superseded by 46; their
+**Decisions for Tim's review:** items 1 to 54 below. Items 26, 29 to 31, 38, 39 and 42 are superseded by 46; their
 text stays as the record.
 
 **Not done yet.** The page is built, not published. Nothing is deployed. The colleague doc's and the deviations
@@ -849,6 +849,26 @@ program opening and the in-guest rebuild; new deviations go there).
       extension's account, which shows a card in place of Ark's views. Ark's account chip is off in the drawer.
     - Checked: Ark's e2e (12, Chrome and Firefox, a new test of the hub request), and Ark's pcs page test, which now
       connects the extension through the drawer and ticks the hub's operator.
+
+54. **Every visit starts at the choice; one password for Ark (Tim, 2026-12-15).** Tim's corrections to item 53:
+    - Every visit starts at "Choose how to connect", with its explanation, even with a wallet set up: the page reads
+      nothing and asks the wallet nothing until the reader presses it, or acts in the wallet (picks an account,
+      unlocks, makes or imports a vault). The drawer starts shut. The page's own Ark is given no node until then
+      (its choice is kept by chain and given back), so it reads no balance on load (checked: a reload asks nothing of
+      the node or the operator until the reader connects; then no request to answer, the choice being made).
+    - The drawer shows none of Ark's top bar (its name, the theme, which is the page's); its lock is in the drawer's
+      header beside the account picker, and locks every account.
+    - Suggestions are copied, not filled in: the hub request's node box starts empty, its operators are a list of
+      boxes the holder adds and removes, and what the page suggests is listed beside each with a Copy button. Ark's
+      settings add an operator to a hub's the same way.
+    - **One password for Ark.** Every account's keystore is sealed under the key Ark's one password derives (one
+      Argon2id header, `keyring`, kept once; the key in session storage while unlocked). The first vault's password
+      is Ark's; a vault made later is sealed under it with no password asked (`ark:vault-new`), and a backup imported
+      is opened with its own password and sealed again under Ark's. Unlocking derives the key once and opens every
+      account; locking (one idle alarm) locks them all. An account sealed under a password of its own, from before,
+      stays locked until it is opened once with that password, which seals it again under Ark's (`ark:account-adopt`);
+      the accounts list says which. Checked in Ark's e2e (two accounts, one lock and one unlock for both) and in the
+      page (a second account with no password, locked and unlocked once).
 
 ### Step 6d, part 1: Brainfuck on posted batches (done)
 

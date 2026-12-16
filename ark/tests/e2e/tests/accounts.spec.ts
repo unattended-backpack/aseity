@@ -1,12 +1,11 @@
 import { expect, test } from '@playwright/test'
 import { launchChrome } from '../support/chrome'
 
-// Ark's accounts, in Chrome's popup: a second vault beside the first, each under its own password; switching
-// between them; a rename; a removal. The first account keeps the keys Ark kept its one vault under before it held
-// several, so a vault made before is the first account, as it was.
+// Ark's accounts, in Chrome's popup: a second vault beside the first, under Ark's one password, asked once; switching
+// between them; one lock and one unlock for both; a rename; a removal. The first account keeps the keys Ark kept its
+// one vault under before it held several, so a vault made before is the first account, as it was.
 
 const FIRST = 'correct horse battery staple'
-const SECOND = 'another long password here'
 
 test('chrome: two accounts, switched, renamed and one removed', async () => {
   const chrome = await launchChrome()
@@ -26,13 +25,12 @@ test('chrome: two accounts, switched, renamed and one removed', async () => {
     await expect(page.locator('.fact span').first()).toHaveText(/^0x[0-9a-fA-F]{40}$/)
     const first = await address()
 
-    // A second account: the onboarding again, for a vault of its own.
+    // A second account: a vault of its own, sealed under Ark's password, which is not asked again.
     await page.click('#accounts')
     await page.click('#add-account')
     await expect(page.getByText('A new vault')).toBeVisible()
     await expect(page.locator('#accounts')).toHaveText('Account 2')
-    await page.fill('#password', SECOND)
-    await page.fill('#again', SECOND)
+    await expect(page.locator('#password')).toHaveCount(0)
     await page.click('#create')
     await expect(page.locator('.fact span').first()).toHaveText(/^0x[0-9a-fA-F]{40}$/, { timeout: 20_000 })
     const second = await address()
@@ -50,9 +48,18 @@ test('chrome: two accounts, switched, renamed and one removed', async () => {
     await expect(page.locator('#accounts')).toHaveText('Account 1', { timeout: 10_000 })
     await expect(page.locator('.fact span').first()).toHaveText(first)
 
-    // Locked, each locks alone: the second, switched to, is still open.
+    // One lock locks both; one password opens both.
     await page.click('#lock')
     await expect(page.getByText('Locked', { exact: true })).toBeVisible()
+    await page.click('#accounts')
+    await page.locator('.account-row:not(.current) button.use').click()
+    await expect(page.getByText('Locked', { exact: true })).toBeVisible({ timeout: 10_000 })
+    await page.fill('#password', FIRST)
+    await page.click('#unlock')
+    await expect(page.locator('.fact span').first()).toHaveText(second, { timeout: 20_000 })
+    await page.click('#accounts')
+    await page.locator('.account-row:not(.current) button.use').click()
+    await expect(page.locator('.fact span').first()).toHaveText(first, { timeout: 10_000 })
     await page.click('#accounts')
     await page.locator('.account-row:not(.current) button.use').click()
     await expect(page.locator('.fact span').first()).toHaveText(second, { timeout: 10_000 })

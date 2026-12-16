@@ -9,6 +9,7 @@ import { wallets } from './embedded/wallets.svelte';
 import { messageOf } from './format';
 import { hub } from './hub.svelte';
 import { link } from './link.svelte';
+import { session } from './session.svelte';
 
 class Connection {
   /** Whether the wallet is being asked, and why it last could not be. */
@@ -28,7 +29,7 @@ class Connection {
   /** Reads the operators chosen in the wallet for this hub, and asks the holder to choose if they have not. */
   async check(ask = false) {
     const cfg = hub.cfg;
-    if (!cfg) return;
+    if (!cfg || !session.connected) return;
     const embeddedInUse = account.chosen === account.embeddedId;
     const mark = (embeddedInUse ? 'embedded' : account.chosen) + ' ' + cfg.chain + ' ' + cfg.hub;
     try {

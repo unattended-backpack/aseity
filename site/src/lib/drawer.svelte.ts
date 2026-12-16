@@ -1,7 +1,6 @@
-// The wallet drawer: Ark's own views, at the page's right edge (WalletDrawer.svelte). Open or shut, and how wide,
-// kept for the next visit. The page beside it makes room for it, and scrolls on its own.
+// The wallet drawer: Ark's own views, at the page's right edge (WalletDrawer.svelte). Shut on every visit until the
+// reader opens it; how wide, kept for the next. The page beside it makes room for it, and scrolls on its own.
 
-const OPEN = 'wallet-drawer-open';
 const WIDTH = 'wallet-drawer-width';
 export const NARROWEST = 340;
 export const WIDEST = 760;
@@ -11,7 +10,7 @@ const kept = (key: string): string | null => {
 };
 
 class Drawer {
-  open = $state(kept(OPEN) === '1');
+  open = $state(false);
   width = $state(Math.min(WIDEST, Math.max(NARROWEST, Number(kept(WIDTH)) || 420)));
 
   toggle() {
@@ -19,7 +18,6 @@ class Drawer {
   }
   show(open = true) {
     this.open = open;
-    try { localStorage.setItem(OPEN, open ? '1' : '0'); } catch { /* for this visit */ }
   }
   /** As wide as asked, within what the window leaves the page. */
   resize(width: number) {

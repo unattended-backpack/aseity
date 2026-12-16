@@ -16,7 +16,7 @@ import { toHex } from '../lib/hex'
 import type { Call, Entry, Line, Plan, Secrets, Settings, State, Status } from '../lib/types'
 import { exclusive } from './exclusive'
 import { postPaced } from './node-pace'
-import { clearSessionOf, inUse, readLocal, readSession, writeLocal, writeSession } from './storage'
+import { clearSessionOf, readLocal, readLocalOf, readSession, writeLocal, writeSession, writeSessionOf } from './storage'
 import * as accounts from './accounts'
 
 /** What each relay pays over the base fee, as `pqsa-relay`'s RELAY_TIP: 0.1 gwei. */
@@ -86,6 +86,18 @@ export async function connectHub(chainId: number, hub: string, node: string | nu
     const nodes = { ...s.nodes, ...(node ? { [String(chainId)]: node } : {}) }
     const rpcUrl = node && chainId === s.chainId ? node : s.rpcUrl
     await writeLocal('settings', { ...s, rpcUrl, nodes, operators: { ...s.operators, [hubKey(chainId, hub)]: operators } })
+    return state()
+  })
+}
+
+/** Adds an operator to a hub's: an http(s) or ws(s) URL. */
+export async function addOperator(key: string, url: string): Promise<State> {
+  const given = url.trim()
+  if (!/^(https?|wss?):\/\/[^\s]+$/.test(given) || given.length > 256) throw new Error('An operator\'s address starts with wss://, ws://, https:// or http://.')
+  return exclusive(async () => {
+    const s = await settings()
+    const now = s.operators?.[key] ?? []
+    if (!now.includes(given)) await writeLocal('settings', { ...s, operators: { ...s.operators, [key]: [...now, given] } })
     return state()
   })
 }
@@ -167,15 +179,46 @@ async function need(): Promise<{ vault: Kept; open: Unlocked; s: Settings }> {
   return { vault, open, s: await settings() }
 }
 
-/** Puts off the automatic lock: an unlocked vault stays open for the settings' minutes after its last use. */
+/** Puts off the automatic lock: Ark stays open for the settings' minutes after its last use. */
 async function touch(): Promise<void> {
   const { lockMinutes } = await settings()
-  if (lockMinutes > 0) await browser.alarms.create(`ark-lock:${await inUse()}`, { delayInMinutes: lockMinutes })
+  if (lockMinutes > 0) await browser.alarms.create('ark-lock', { delayInMinutes: lockMinutes })
 }
 
-/** Locks account `id`, in use or not: its idle lock came. */
-export async function lockAccount(id: string): Promise<void> {
-  await clearSessionOf(id, 'unlocked')
+/** Ark's one password, opened: the key it derives and the keystores' header, while Ark is unlocked. */
+interface Keyring {
+  key: string
+  header: string
+}
+const keyring = (): Promise<Keyring | undefined> => readSession<Keyring>('keyring-key')
+/** Whether Ark is unlocked: its password's key is held. */
+export const opened = async (): Promise<boolean> => (await keyring()) !== undefined
+
+/** The secrets of a keystore sealed under `ring`, or none if it is sealed under another password. */
+async function openWith(ring: Keyring, sealed: string): Promise<Secrets | null> {
+  const ark = await core()
+  if (ark.keystoreHeader(sealed) !== ring.header) return null
+  try {
+    return readSecrets(ark.keystoreOpen(fromHex(ring.key), sealed))
+  } catch {
+    return null
+  }
+}
+
+/** The session's opened secrets of a keystore, with each key's public key. */
+async function unlockedOf(secrets: Secrets, ring: Keyring): Promise<Unlocked> {
+  const ark = await core()
+  return { secrets, key: ring.key, header: ring.header, publicKeys: secrets.keys.map((k) => toHex(ark.publicKey(fromHex(k)))) }
+}
+
+/** Locks Ark: every account, and the key that opens them. `_id`: the account whose alarm came, before one locked all. */
+export async function lockAccount(_id: string): Promise<void> {
+  await lockAll()
+}
+async function lockAll(): Promise<void> {
+  for (const a of await accounts.list()) await clearSessionOf(a.id, 'unlocked')
+  await writeSession('keyring-key', null)
+  await browser.alarms.clear('ark-lock')
 }
 
 /** Which key signs for the vault on this chain: the one it answers to, or before it exists, the first. */
@@ -201,7 +244,7 @@ export async function state(): Promise<State> {
   const vault = await kept()
   const ark = await core()
   const sites = (await readLocal<string[]>('permissions')) ?? []
-  const base = { settings: s, history: await history(s.chainId), fund: ark.relayFund(), sites, accounts: await accounts.views() }
+  const base = { settings: s, history: await history(s.chainId), fund: ark.relayFund(), sites, accounts: await accounts.views(), opened: await opened() }
   if (!vault) return { ...base, stage: 'new', backedUp: false }
   const common = { ...base, account: vault.account, backedUp: vault.backedUp }
   const open = await unlocked()
@@ -220,39 +263,88 @@ export async function state(): Promise<State> {
 
 export const message = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
-async function unlockWith(opened: Omit<Opened, 'sealed'>): Promise<void> {
-  const ark = await core()
-  const publicKeys = opened.secrets.keys.map((k) => toHex(ark.publicKey(fromHex(k))))
-  await writeSession('unlocked', { secrets: opened.secrets, key: opened.key, header: opened.header, publicKeys })
+/** Holds Ark's password's key, and opens every account's keystore sealed under it. */
+async function openAll(ring: Keyring): Promise<void> {
+  await writeSession('keyring-key', ring)
+  await writeLocal('keyring', { header: ring.header })
+  for (const a of await accounts.list()) {
+    const vault = await readLocalOf<Kept>(a.id, 'vault')
+    const secrets = vault && (await openWith(ring, vault.sealed))
+    if (secrets) await writeSessionOf(a.id, 'unlocked', await unlockedOf(secrets, ring))
+  }
   await touch()
 }
 
-/** Keeps a vault made, or imported, in a page. */
-export async function create(opened: Opened, imported: boolean): Promise<State> {
+/**
+ * Keeps a vault made, or imported, in a page, for the account in use. Ark has one password: once it has one, a vault
+ * made or imported is sealed again under it (an import opened with its backup's password), and Ark must be unlocked;
+ * the first vault's password is Ark's.
+ */
+export async function create(made: Opened, imported: boolean): Promise<State> {
   return exclusive(async () => {
     if (await kept()) throw new Error('This account has a vault already: add another account for another vault.')
-    const secrets = readSecrets(new TextEncoder().encode(JSON.stringify(opened.secrets)))
-    await writeLocal('vault', { sealed: opened.sealed, account: secrets.account, backedUp: imported })
-    await unlockWith({ ...opened, secrets })
+    const secrets = readSecrets(new TextEncoder().encode(JSON.stringify(made.secrets)))
+    let ring = await keyring()
+    if (!ring && (await readLocal<{ header: string }>('keyring'))) throw new Error('Unlock Ark first: a new vault is sealed under its password.')
+    ring ??= { key: made.key, header: made.header }
+    const sealed = ring.key === made.key ? made.sealed : await reseal(secrets, ring.key, ring.header)
+    await writeLocal('vault', { sealed, account: secrets.account, backedUp: imported && ring.key === made.key })
+    await openAll(ring)
     return state()
   })
 }
 
+/** A new vault for the account in use, made here and sealed under Ark's password: Ark must be unlocked. */
+export async function createHere(): Promise<State> {
+  return exclusive(async () => {
+    if (await kept()) throw new Error('This account has a vault already: add another account for another vault.')
+    const ring = await keyring()
+    if (!ring) throw new Error('Unlock Ark first: a new vault is sealed under its password.')
+    const ark = await core()
+    const secret = randomBytes(32)
+    const secrets: Secrets = { version: 1, account: ark.accountAddress(ark.publicKey(secret)), keys: [toHex(secret)], relaySeed: toHex(randomBytes(32)) }
+    await writeLocal('vault', { sealed: await reseal(secrets, ring.key, ring.header), account: secrets.account, backedUp: false })
+    await openAll(ring)
+    return state()
+  })
+}
+
+/**
+ * Unlocks Ark with the account in use's keystore, opened by the password typed: its key opens every account sealed
+ * under the same password. The first time, its header is Ark's password's.
+ */
 export async function unlock(opened: Omit<Opened, 'sealed'>): Promise<State> {
   return exclusive(async () => {
     const vault = await kept()
-    if (!vault) throw new Error('There is no vault here yet.')
-    if (opened.secrets.account.toLowerCase() !== vault.account.toLowerCase()) {
+    if (vault && opened.secrets.account.toLowerCase() !== vault.account.toLowerCase()) {
       throw new Error('That keystore is of another vault.')
     }
-    await unlockWith(opened)
+    const known = await readLocal<{ header: string }>('keyring')
+    if (known && known.header !== opened.header) throw new Error('That password opens a keystore sealed under another: adopt it from the accounts, once Ark is unlocked.')
+    await openAll({ key: opened.key, header: opened.header })
+    return state()
+  })
+}
+
+/**
+ * An account whose keystore is sealed under another password (made before Ark had one), opened with it: sealed again
+ * under Ark's, so Ark's one password opens it from now on. Ark must be unlocked.
+ */
+export async function adopt(opened: Omit<Opened, 'sealed'>): Promise<State> {
+  return exclusive(async () => {
+    const vault = await kept()
+    if (!vault) throw new Error('This account has no vault.')
+    if (opened.secrets.account.toLowerCase() !== vault.account.toLowerCase()) throw new Error('That keystore is of another vault.')
+    const ring = await keyring()
+    if (!ring) throw new Error('Unlock Ark first.')
+    await writeLocal('vault', { ...vault, sealed: await reseal(opened.secrets, ring.key, ring.header) })
+    await openAll(ring)
     return state()
   })
 }
 
 export async function lock(): Promise<State> {
-  await writeSession('unlocked', null)
-  await browser.alarms.clear(`ark-lock:${await inUse()}`)
+  await lockAll()
   return state()
 }
 
@@ -574,7 +666,7 @@ export async function saveSettings(given: Omit<Settings, 'rpcUrl'> & { rpcUrl?: 
     }
     const nodes = { ...before.nodes, ...(next.rpcUrl ? { [String(next.chainId)]: next.rpcUrl } : {}) }
     await writeLocal('settings', { ...before, chainId: next.chainId, rpcUrl: next.rpcUrl, lockMinutes: next.lockMinutes, nodes })
-    if (next.lockMinutes === 0) await browser.alarms.clear(`ark-lock:${await inUse()}`)
+    if (next.lockMinutes === 0) await browser.alarms.clear('ark-lock')
     else if (await unlocked()) await touch()
     if (before.chainId !== next.chainId) events.chainChanged(next.chainId)
     return state()

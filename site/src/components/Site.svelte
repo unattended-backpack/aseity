@@ -16,6 +16,7 @@
   import MachineView from './MachineView.svelte';
   import { connection } from '../lib/connect.svelte';
   import { drawer } from '../lib/drawer.svelte';
+  import { session } from '../lib/session.svelte';
   import StatusBar from './StatusBar.svelte';
   import Theme from './Theme.svelte';
 
@@ -27,7 +28,7 @@
 
   // Until a wallet gives the page a node to read through, the page asks nothing of any node or operator: it says how to
   // choose them, in the wallet.
-  const setup = $derived(!!hub.cfg && !reads.from && !account.pending);
+  const setup = $derived(!!hub.cfg && !reads.from);
 
   onMount(() => {
     void hub.start();
@@ -102,7 +103,7 @@
           Make a wallet in this page (Ark, kept in this browser under your password){#if account.ark}, or use the Ark
           extension{/if}; it then shows you the node and the operators this page suggests, none of them chosen.
         </p>
-        <div class="row"><button type="button" class="primary" id="connect" onclick={() => drawer.show(true)}>Choose how to connect</button></div>
+        <div class="row"><button type="button" class="primary" id="connect" onclick={() => { session.connected = true; drawer.show(true); void connection.check(); }}>Choose how to connect</button></div>
       </section>
     {:else if model}
       {#if at === null}

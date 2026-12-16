@@ -19,6 +19,8 @@ export interface Mounted {
   answered: (id: string) => void
   answeringNow: () => boolean
   refresh: () => void
+  /** Locks Ark: every account. */
+  lock: () => void
   /** Shows Ark's accounts: to rename, remove or add one. */
   showAccounts: () => void
 }
@@ -26,6 +28,8 @@ export interface Mounted {
 export interface MountOptions {
   /** The account in use beside Ark's name, which opens the accounts: off where the host shows its own. */
   accountChip?: boolean
+  /** Ark's top bar (its name, the account, the lock, the theme): off where the host has its own. */
+  topBar?: boolean
 }
 
 const LOCK_SVG = `<svg aria-hidden="true" viewBox="0 0 20 20" fill="none"><path d="M6 9V6.5a4 4 0 1 1 8 0V9" stroke="currentColor" stroke-width="1.6"/><rect x="4" y="9" width="12" height="8.5" stroke="currentColor" stroke-width="1.6"/></svg>`
@@ -37,7 +41,7 @@ const THEME_SVG = `<svg class="sun" aria-hidden="true" viewBox="0 0 20 20" fill=
  * own background (`lib/ask.ts`).
  */
 export function mount(host: HTMLElement, options: MountOptions = {}): Mounted {
-const chip = options.accountChip !== false
+const chip = options.accountChip !== false && options.topBar !== false
 apply()
 const lockButton = h('button', { type: 'button', class: 'icon', id: 'lock', title: 'Lock', 'aria-label': 'Lock', hidden: true })
 lockButton.innerHTML = LOCK_SVG
@@ -48,7 +52,7 @@ const accountButton = h('button', { type: 'button', class: 'account-chip', id: '
 lockButton.addEventListener('click', () => void act(() => ask({ type: 'ark:lock' })))
 const app = h('div', { id: 'app' })
 host.replaceChildren(
-  h('div', { class: 'top' }, h('h1', {}, 'Ark'), accountButton, h('span', { class: 'spacer' }), lockButton, themeButton),
+  ...(options.topBar === false ? [] : [h('div', { class: 'top' }, h('h1', {}, 'Ark'), accountButton, h('span', { class: 'spacer' }), lockButton, themeButton)]),
   app,
   h('p', { class: 'note verse' }, 'By faith Noah, being warned of God of things not seen as yet, moved with fear, prepared an ark to the saving of his house. Hebrews 11:7'),
 )
@@ -162,7 +166,7 @@ function render(): void {
   if (view.name === 'rename') return app.replaceChildren(...renameView(view))
   if (view.name === 'remove') return app.replaceChildren(...removeView(view))
   const screens = {
-    new: () => (view.name === 'import' ? importView() : welcome()),
+    new: () => (view.name === 'import' ? importView() : state!.opened ? another() : hasVaults(state!) ? lockedView() : welcome()),
     locked: () => lockedView(),
     unlocked: () => unlockedView(state!),
   }
@@ -211,6 +215,24 @@ function rpcBox(s: State): HTMLElement {
 // Onboarding and unlocking
 // ---------------------------------------------------------------------------
 
+/** Whether any account has a vault: Ark has a password, then. */
+const hasVaults = (s: State): boolean => (s.accounts ?? []).some((a) => a.account)
+
+/** Another account's vault, Ark unlocked: made here and sealed under Ark's one password, which is not asked again. */
+function another(): HTMLElement[] {
+  return [
+    h(
+      'section',
+      {},
+      h('h2', {}, 'A new vault'),
+      h('p', { class: 'soft' }, 'A smart account of its own, sealed under Ark\'s password, which opens every account: no other password.'),
+      h('div', { class: 'row' }, h('button', { type: 'button', class: 'primary', id: 'create', onclick: () => (working('Making a leanSPHINCS key and sealing it …'), void act(() => ask({ type: 'ark:vault-new' }))) }, 'Create the vault')),
+    ),
+    noteLine(),
+    h('section', {}, h('h2', {}, 'A vault you have'), h('p', { class: 'soft small' }, 'Opened with its backup\'s password, then sealed under Ark\'s.'), h('button', { type: 'button', onclick: () => go({ name: 'import' }) }, 'Import a backup')),
+  ]
+}
+
 function welcome(): HTMLElement[] {
   const password = h('input', { type: 'password', id: 'password', autocomplete: 'new-password' })
   const again = h('input', { type: 'password', id: 'again', autocomplete: 'new-password' })
@@ -232,11 +254,11 @@ function welcome(): HTMLElement[] {
       'section',
       {},
       h('h2', {}, 'A new vault'),
-      h('p', { class: 'soft' }, 'A smart account that answers only to a post-quantum key. The key and the relay chain\'s seed are sealed under your password, here, in this browser.'),
+      h('p', { class: 'soft' }, 'A smart account that answers only to a post-quantum key. The key and the relay chain\'s seed are sealed under your password, here, in this browser. It is Ark\'s password: it opens every account you add.'),
       h(
         'form',
         { onsubmit: (e) => void submit(e) },
-        h('label', { for: 'password' }, `Password (at least ${MIN_PASSWORD} characters)`),
+        h('label', { for: 'password' }, `Ark's password (at least ${MIN_PASSWORD} characters)`),
         password,
         h('label', { for: 'again' }, 'Again'),
         again,
@@ -280,14 +302,17 @@ function importView(): HTMLElement[] {
 }
 
 function lockedView(): HTMLElement[] {
+  // Ark unlocked and this account still locked: its keystore is sealed under a password of its own, from before Ark
+  // had one. Opened once with it, it is sealed again under Ark's.
+  const adopting = state?.opened === true
   const password = h('input', { type: 'password', id: 'password', autocomplete: 'current-password' })
   const submit = async (event: Event) => {
     event.preventDefault()
-    working('Unlocking …')
+    working(adopting ? 'Opening it, and sealing it under Ark\'s password …' : 'Unlocking …')
     await act(async () => {
       const { sealed } = await ask({ type: 'ark:sealed' })
       const { sealed: _, ...opened } = await open(sealed, password.value)
-      return ask({ type: 'ark:unlock', opened })
+      return ask(adopting ? { type: 'ark:account-adopt', opened } : { type: 'ark:unlock', opened })
     })
   }
   // Locked, Ark shows nothing of the vault: not its address, its balance or its history. Only the way back in.
@@ -296,14 +321,20 @@ function lockedView(): HTMLElement[] {
     h(
       'section',
       {},
-      h('h2', {}, 'Locked'),
-      h('p', { class: 'soft small' }, 'Ark is locked. Unlock it with your password to see and use the vault.'),
+      h('h2', {}, adopting ? 'Its own password' : 'Locked'),
+      h(
+        'p',
+        { class: 'soft small' },
+        adopting
+          ? 'This account was sealed under a password of its own, before Ark had one. Enter it once: the account is sealed again under Ark\'s password, which opens it from then on.'
+          : 'Ark is locked. Its password opens every account.',
+      ),
       h(
         'form',
         { onsubmit: (e) => void submit(e) },
-        h('label', { for: 'password' }, 'Password'),
+        h('label', { for: 'password' }, adopting ? 'This account\'s password' : 'Ark\'s password'),
         password,
-        h('div', { class: 'row' }, h('button', { type: 'submit', class: 'primary', id: 'unlock' }, 'Unlock')),
+        h('div', { class: 'row' }, h('button', { type: 'submit', class: 'primary', id: 'unlock' }, adopting ? 'Open and adopt' : 'Unlock')),
       ),
     ),
     noteLine(),
@@ -691,6 +722,10 @@ function operatorsSection(s: State): HTMLElement {
                   ),
                 )
               : [h('p', { class: 'soft small' }, 'None chosen.')]),
+            (() => {
+              const url = h('input', { type: 'text', placeholder: 'another operator: wss:// or https://', autocomplete: 'off', spellcheck: 'false' })
+              return h('form', { class: 'operator-row', onsubmit: (e) => (e.preventDefault(), void act(() => ask({ type: 'ark:operator-add', key, url: url.value }), { name: 'settings' })) }, url, h('button', { type: 'submit' }, 'Add'))
+            })(),
             h('button', { type: 'button', class: 'link', onclick: () => void act(() => ask({ type: 'ark:operator-remove', key }), { name: 'settings' }) }, 'Forget this hub: its page asks again'),
           )
         })
@@ -715,7 +750,12 @@ function accountsView(s: State): HTMLElement[] {
         h(
           'div',
           { class: `account-row${a.current ? ' current' : ''}` },
-          h('div', { class: 'who' }, h('b', {}, a.name), h('span', { class: 'soft small' }, a.account ? short(a.account) : 'no vault yet')),
+          h(
+            'div',
+            { class: 'who' },
+            h('b', {}, a.name),
+            h('span', { class: 'soft small' }, a.account ? short(a.account) + (a.ownPassword ? ' · its own password: use it to adopt' : a.open ? '' : ' · locked') : 'no vault yet'),
+          ),
           h(
             'div',
             { class: 'row' },
@@ -812,5 +852,6 @@ void start()
     answeringNow,
     refresh: () => void ask({ type: 'ark:state' }).then((s) => ((state = s), render()), () => undefined),
     showAccounts: () => go({ name: 'accounts' }),
+    lock: () => void act(() => ask({ type: 'ark:lock' })),
   }
 }

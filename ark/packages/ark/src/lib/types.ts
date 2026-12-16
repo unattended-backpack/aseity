@@ -102,5 +102,7 @@ export interface State {
   /** The pages the holder connected. */
   sites?: string[]
   /** Ark's accounts, each a vault of its own; the one in use is `current`. */
-  accounts?: { id: string; name: string; account?: string; current: boolean }[]
+  accounts?: { id: string; name: string; account?: string; current: boolean; open: boolean; ownPassword: boolean }[]
+  /** Whether Ark is unlocked: its one password's key is held, and every account sealed under it is open. */
+  opened?: boolean
 }

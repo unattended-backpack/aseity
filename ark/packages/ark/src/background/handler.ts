@@ -6,7 +6,7 @@ import type { Answer, CoreStatus, Request } from '../lib/messages'
 import * as accounts from './accounts'
 import * as batch from './batch'
 import * as provider from './provider'
-import { readLocal } from './storage'
+import { readLocal, readLocalOf } from './storage'
 import * as vault from './vault'
 
 /** After a vault is unlocked: what it was sending in sequence goes on. */
@@ -99,10 +99,21 @@ async function handle(request: Request): Promise<unknown> {
       await accounts.rename(request.id, request.name)
       return vault.state()
     case 'ark:sealed': {
+      // The account in use's keystore; for one with none yet, another's sealed under Ark's password, to unlock Ark.
       const kept = await readLocal<{ sealed: string }>('vault')
-      if (!kept) throw new Error('There is no vault here yet.')
-      return { sealed: kept.sealed }
+      if (kept) return { sealed: kept.sealed }
+      for (const a of await accounts.list()) {
+        const other = await readLocalOf<{ sealed: string }>(a.id, 'vault')
+        if (other) return { sealed: other.sealed }
+      }
+      throw new Error('There is no vault here yet.')
     }
+    case 'ark:vault-new':
+      return vault.createHere()
+    case 'ark:account-adopt':
+      return vault.adopt(request.opened)
+    case 'ark:operator-add':
+      return vault.addOperator(request.key, request.url)
     case 'ark:operator-remove':
       return vault.forgetOperator(request.key, request.url)
     case 'ark:account-remove':

@@ -12,6 +12,7 @@
   import { wallets } from '../lib/embedded/wallets.svelte';
   import { hub } from '../lib/hub.svelte';
   import { connection } from '../lib/connect.svelte';
+  import { session } from '../lib/session.svelte';
   import { ether, messageOf, short } from '../lib/format';
 
   let host: HTMLDivElement;
@@ -49,8 +50,9 @@
       showArk = true;
       ui?.takeOver(id);
     });
-    // The account picker is the drawer's own, at its top: Ark's beside its name would be a second.
-    ui = mount(main, { accountChip: false });
+    // The drawer's top is its own: the account picker and the lock. Ark's top bar (its name, its account, its lock and
+    // the theme, which is the page's here) would be a second.
+    ui = mount(main, { topBar: false });
     return () => watch.disconnect();
   });
 
@@ -65,6 +67,10 @@
   $effect(() => {
     void wallets.state;
     untrack(() => account.embeddedChanged());
+  });
+  // Connecting gives the page's Ark back its node: it read none before.
+  $effect(() => {
+    if (session.connected) untrack(() => void wallets.look());
   });
   // The hub's node and operators, as chosen in the wallet in use; asked for once if they were not.
   $effect(() => {
@@ -115,6 +121,8 @@
   async function choose(work: () => Promise<unknown>) {
     picking = false;
     problem = null;
+    // A wallet chosen here is the reader's choice to connect through it.
+    session.connected = true;
     try {
       await work();
     } catch (error) {
@@ -181,6 +189,11 @@
         </div>
       {/if}
     </div>
+    {#if !extension && wallets.state?.opened}
+      <button type="button" class="icon lock" id="lock" title="Lock every account" aria-label="Lock every account" onclick={() => ui?.lock()}>
+        <svg aria-hidden="true" viewBox="0 0 20 20" fill="none"><path d="M6 9V6.5a4 4 0 1 1 8 0V9" stroke="currentColor" stroke-width="1.6"/><rect x="4" y="9" width="12" height="8.5" stroke="currentColor" stroke-width="1.6"/></svg>
+      </button>
+    {/if}
     <button type="button" class="shut" aria-label="Close the wallet" title="Close" onclick={() => drawer.show(false)}>×</button>
   </div>
   {#if problem}<p class="drawer-note bad">{problem}</p>{/if}

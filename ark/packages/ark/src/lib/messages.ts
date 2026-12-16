@@ -54,8 +54,13 @@ export type Request =
   | { type: 'ark:account-remove'; id: string }
   /** The sealed keystore of the account in use: what a view opens with the password typed in it. */
   | { type: 'ark:sealed' }
+  /** A new vault for the account in use, sealed under Ark's password (Ark unlocked): no password asked. */
+  | { type: 'ark:vault-new' }
+  /** The account in use's keystore, sealed under a password of its own, opened with it: sealed again under Ark's. */
+  | { type: 'ark:account-adopt'; opened: Omit<Opened, 'sealed'> }
   /** Forget an operator of a hub's (`url`), or every choice for the hub. */
   | { type: 'ark:operator-remove'; key: string; url?: string }
+  | { type: 'ark:operator-add'; key: string; url: string }
 
 /** The core's own check, for the popup's first view and the tests. */
 export interface CoreStatus {
@@ -108,4 +113,7 @@ export type Answers = {
   'ark:account-remove': State
   'ark:sealed': { sealed: string }
   'ark:operator-remove': State
+  'ark:operator-add': State
+  'ark:vault-new': State
+  'ark:account-adopt': State
 }

@@ -4,17 +4,24 @@
 
 import { browser } from '#imports'
 import * as batch from './batch'
-import { inUse, MAIN, readLocal, readLocalOf, use } from './storage'
+import { core } from '../lib/core'
+import { inUse, MAIN, readLocal, readLocalOf, readSessionOf, use } from './storage'
 
 export interface Account {
   id: string
   name: string
 }
 
-/** An account as the views show it: with its vault's address, if it has one, and whether it is the one in use. */
+/**
+ * An account as the views show it: with its vault's address, if it has one; whether it is the one in use; whether it
+ * is open now; and whether its keystore is sealed under a password of its own (made before Ark had one), which Ark's
+ * does not open until it is adopted.
+ */
 export interface AccountView extends Account {
   account?: string
   current: boolean
+  open: boolean
+  ownPassword: boolean
 }
 
 /** The accounts, in the order made. Ark's one vault, before it held several, is the first. */
@@ -28,10 +35,14 @@ export async function list(): Promise<Account[]> {
 
 export async function views(): Promise<AccountView[]> {
   const current = await inUse()
+  const ring = (await browser.storage.local.get('keyring')).keyring as { header: string } | undefined
+  const ark = await core()
   const out: AccountView[] = []
   for (const a of await list()) {
-    const vault = await readLocalOf<{ account?: string }>(a.id, 'vault')
-    out.push({ ...a, ...(vault?.account ? { account: vault.account } : {}), current: a.id === current })
+    const vault = await readLocalOf<{ account?: string; sealed: string }>(a.id, 'vault')
+    const open = (await readSessionOf(a.id, 'unlocked')) !== undefined
+    const ownPassword = !!vault && !!ring && ark.keystoreHeader(vault.sealed) !== ring.header
+    out.push({ ...a, ...(vault?.account ? { account: vault.account } : {}), current: a.id === current, open, ownPassword })
   }
   return out
 }
@@ -84,7 +95,7 @@ export async function remove(id: string, waiting: boolean): Promise<void> {
   if (all.length === 1) throw new Error('Ark keeps one account at least.')
   if (id === (await inUse())) await switchTo(all.find((a) => a.id !== id)!.id, waiting)
   const mine = (key: string): boolean =>
-    id === MAIN ? !key.startsWith('acct:') && !['accounts', 'current', 'settings', 'permissions'].includes(key) : key.startsWith(`acct:${id}:`)
+    id === MAIN ? !key.startsWith('acct:') && !['accounts', 'current', 'settings', 'permissions', 'keyring', 'keyring-key'].includes(key) : key.startsWith(`acct:${id}:`)
   for (const area of [browser.storage.local, browser.storage.session]) {
     const kept = Object.keys((await area.get(null)) ?? {})
     const gone = kept.filter(mine)

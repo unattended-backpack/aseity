@@ -15,8 +15,12 @@ import { browser } from '#imports'
 
 /** The account Ark's one vault was before it held several: its keys stay where they were. */
 export const MAIN = 'main'
-/** What every account shares: the list of accounts, the one in use, the chain and its nodes, the sites connected. */
-const GLOBAL = new Set(['accounts', 'current', 'settings', 'permissions'])
+/**
+ * What every account shares: the list of accounts, the one in use, the chain and its nodes, the sites connected,
+ * and Ark's one password: its keystores' header (`keyring`, Argon2id's cost and salt, not secret) and, unlocked,
+ * the key it derives (`keyring-key`, in session storage), which opens every account's keystore.
+ */
+const GLOBAL = new Set(['accounts', 'current', 'settings', 'permissions', 'keyring', 'keyring-key'])
 
 /** The account in use, once read. */
 let scope: string | undefined
@@ -73,6 +77,11 @@ export async function readLocalOf<T>(id: string, key: string): Promise<T | undef
 export async function readSessionOf<T>(id: string, key: string): Promise<T | undefined> {
   const kept = keyOf(key, id)
   return (await browser.storage.session.get(kept))[kept] as T | undefined
+}
+
+/** Writes account `id`'s session key `key`, whichever account is in use. */
+export async function writeSessionOf(id: string, key: string, value: unknown): Promise<void> {
+  await browser.storage.session.set({ [keyOf(key, id)]: value })
 }
 
 /** Clears account `id`'s session key `key`, whichever account is in use. */

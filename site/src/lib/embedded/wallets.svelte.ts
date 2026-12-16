@@ -13,6 +13,7 @@ import type { Request } from '../../../../ark/packages/ark/src/lib/messages';
 import type { State } from '../../../../ark/packages/ark/src/lib/types';
 import { hub } from '../hub.svelte';
 import { browser } from './extension';
+import { session } from '../session.svelte';
 
 /** An account of Ark's, as the page names its signers. */
 export interface Embedded {
@@ -22,6 +23,9 @@ export interface Embedded {
   account?: string;
   current: boolean;
 }
+
+/** What, done in the drawer, is choosing the page's own Ark to connect through. */
+const CHOOSING = new Set(['ark:create', 'ark:unlock', 'ark:vault-new', 'ark:account-adopt', 'ark:account-switch']);
 
 /** How long an unlocked account stays open after its last use, in minutes. */
 const LOCK_MINUTES = 30;
@@ -60,6 +64,8 @@ class Wallets {
     this.#started = true;
     askWith(async (request: Request) => {
       const answered = await answer(request);
+      // Unlocking Ark, or making or importing a vault, in the drawer is choosing it: the page connects through it.
+      if (answered.ok && CHOOSING.has(request.type)) session.connected = true;
       if (answered.ok && request.type !== 'ark:ping' && request.type !== 'ark:status') void this.look();
       return answered;
     });
@@ -72,13 +78,17 @@ class Wallets {
 
   /**
    * Ark set to this page's chain, at the node chosen for it in Ark if one is (none is chosen for the holder: Ark asks
-   * which, with the operators, `pcs_connectHub`), and the page connected to it: the page is where it runs.
+   * which, with the operators, `pcs_connectHub`), and the page connected to it: the page is where it runs. Until the
+   * reader connects on this visit, Ark is given no node, so it asks none anything (a balance, a status), whatever was
+   * chosen before; the choice is kept, by chain, and given back on connecting.
    */
   async #settle() {
     const cfg = hub.cfg;
     if (cfg) {
       const kept = ((await browser.storage.local.get('settings')).settings ?? {}) as { chainId?: number; rpcUrl?: string; lockMinutes?: number; nodes?: Record<string, string> };
-      const rpcUrl = kept.nodes?.[String(cfg.chain)] ?? (kept.chainId === cfg.chain ? (kept.rpcUrl ?? '') : '');
+      const chosen = kept.nodes?.[String(cfg.chain)] ?? (kept.chainId === cfg.chain ? (kept.rpcUrl ?? '') : '');
+      const rpcUrl = session.connected ? chosen : '';
+      if (chosen && !kept.nodes?.[String(cfg.chain)]) kept.nodes = { ...kept.nodes, [String(cfg.chain)]: chosen };
       if (kept.chainId !== cfg.chain || (kept.rpcUrl ?? '') !== rpcUrl) {
         await browser.storage.local.set({ settings: { ...kept, chainId: cfg.chain, rpcUrl, lockMinutes: kept.lockMinutes ?? LOCK_MINUTES } });
       }
@@ -127,9 +137,10 @@ class Wallets {
     }
   }
 
-  /** The node chosen in Ark for chain `chainId`, or none. */
+  /** The node chosen in Ark for chain `chainId`, or none; none until the reader connects on this visit. */
   node(chainId: number): string {
     const s = this.state?.settings;
+    if (!session.connected) return '';
     return s?.nodes?.[String(chainId)] ?? (s?.chainId === chainId ? s.rpcUrl : '') ?? '';
   }
   /** The operators chosen in Ark for a hub, or none decided yet. */

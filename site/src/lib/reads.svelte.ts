@@ -3,6 +3,7 @@
 // no other: a node learns who asks it what, so the page asks none that was not chosen, in the wallet.
 import { account } from './account.svelte';
 import { wallets } from './embedded/wallets.svelte';
+import { session } from './session.svelte';
 import { hub } from './hub.svelte';
 import { slowDown } from './refusals';
 import { suggestions } from './suggestions.svelte';
@@ -40,6 +41,7 @@ class Reads {
   }
 
   get from(): 'url' | 'wallet' | null {
+    if (!session.connected) return null;
     return this.url ? 'url' : account.using ? 'wallet' : null;
   }
   /** The same for two reads of one node. */

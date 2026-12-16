@@ -24,16 +24,26 @@ export async function showApproval(app: HTMLElement, id: string, done: () => voi
     }
     const answer = (approve: boolean) =>
       void ask({ type: 'ark:approval', id, approve, ...(approve && approval.hub ? { choice: chosen() } : {}) }).finally(done)
-    // A hub's node and operators: what the page suggests, to choose from; nothing ticked until the holder ticks it.
+    // A hub's node and operators: the holder types or pastes them in; what the page suggests is listed beside, to copy.
     const hub = approval.hub
-    const nodeInput = hub?.node !== null && hub
-      ? h('input', { type: 'text', id: 'hub-node', value: hub.node ?? '', placeholder: 'https://', autocomplete: 'off', spellcheck: 'false' })
+    const copyButton = (text: string): HTMLElement =>
+      h('button', { type: 'button', class: 'link', onclick: (e) => (void navigator.clipboard.writeText(text), ((e.currentTarget as HTMLElement).textContent = 'Copied')) }, 'Copy')
+    const suggested = (urls: string[]): HTMLElement | false =>
+      urls.length ? h('div', { class: 'suggested' }, h('p', { class: 'soft small' }, 'The page suggests:'), ...urls.map((u) => h('div', {}, h('span', { class: 'mono' }, u), copyButton(u)))) : false
+    const nodeInput = hub && hub.node !== null
+      ? h('input', { type: 'text', id: 'hub-node', value: '', placeholder: 'https://', autocomplete: 'off', spellcheck: 'false' })
       : null
-    const ticks = (hub?.operators ?? []).map((url) => ({ url, box: h('input', { type: 'checkbox', value: url }) }))
-    const another = hub ? h('input', { type: 'text', id: 'hub-operator', placeholder: 'another operator: wss:// or https://', autocomplete: 'off', spellcheck: 'false' }) : null
+    // The operators chosen: a list of boxes, one added or removed at a time.
+    const list = h('div', { class: 'operator-list' })
+    const addRow = (value = '') => {
+      const input = h('input', { type: 'text', class: 'operator', value, placeholder: 'wss:// or https://', autocomplete: 'off', spellcheck: 'false' })
+      const row = h('div', { class: 'operator-row' }, input, h('button', { type: 'button', class: 'link', onclick: () => row.remove() }, 'Remove'))
+      list.append(row)
+      input.focus()
+    }
     const chosen = () => ({
       ...(nodeInput && nodeInput.value.trim() ? { node: nodeInput.value.trim() } : {}),
-      operators: [...ticks.filter((t) => t.box.checked).map((t) => t.url), ...(another?.value.trim() ? [another.value.trim()] : [])],
+      operators: [...list.querySelectorAll('input.operator')].map((i) => (i as HTMLInputElement).value.trim()).filter(Boolean),
     })
     const hubParts: (HTMLElement | false)[] = hub
       ? [
@@ -42,18 +52,19 @@ export async function showApproval(app: HTMLElement, id: string, done: () => voi
                 'section',
                 {},
                 h('h2', {}, `Node for ${chainName(hub.chainId)}`),
-                h('p', { class: 'soft small' }, 'Ark has none for this chain. The node sees every address and machine you ask about: use one you run or trust. The page suggests the one below; change it, or leave it empty for none.'),
+                h('p', { class: 'soft small' }, 'Ark has none for this chain. The node sees every address and machine you ask about: use one you run or trust. Paste its URL; empty, none.'),
                 nodeInput,
+                suggested(hub.node ? [hub.node] : []),
               )
             : false,
           h(
             'section',
             { class: 'operators' },
             h('h2', {}, 'Operators for this hub'),
-            h('p', { class: 'soft small' }, 'An operator sees the payments you hand it and the machines you watch, and posts nothing for you. Tick those you choose; none is ticked until you do, and none is asked anything until then.'),
-            ...ticks.map((t) => h('label', { class: 'tick' }, t.box, h('span', { class: 'mono' }, t.url))),
-            !ticks.length ? h('p', { class: 'soft small' }, 'The page suggests none.') : false,
-            another,
+            h('p', { class: 'soft small' }, 'An operator sees the payments you hand it and the machines you watch, and posts nothing for you. Add those you choose; none is asked anything until you do. None is a choice too.'),
+            list,
+            h('div', { class: 'row' }, h('button', { type: 'button', id: 'add-operator', onclick: () => addRow() }, 'Add an operator')),
+            suggested(hub.operators),
           ),
         ]
       : []

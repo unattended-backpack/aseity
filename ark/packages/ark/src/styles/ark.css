@@ -157,4 +157,7 @@ button.account-chip::after { content: " ▾"; }
 label.tick { display: flex; align-items: flex-start; gap: 8px; margin: 6px 0; overflow-wrap: anywhere; cursor: pointer; }
 label.tick input { margin-top: 3px; flex: none; }
 .operators input[type=text] { margin-top: 8px; }
-.operator-row { display: flex; justify-content: space-between; align-items: baseline; gap: 8px; margin: 4px 0; overflow-wrap: anywhere; }
+.operator-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 4px 0; overflow-wrap: anywhere; }
+.operator-row input { flex: 1 1 auto; }
+.operators .suggested div, section .suggested div { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; overflow-wrap: anywhere; }
+.operator-row button { flex: none; white-space: nowrap; }
