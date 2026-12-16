@@ -94,7 +94,7 @@ test('chrome: the popup, from onboarding to the lock', async () => {
     await page.fill('#to', to)
     await page.fill('#amount', '0.0025')
     await page.click('#review')
-    await expect(page.getByText('What you sign')).toBeVisible()
+    await expect(page.locator('#confirm')).toBeVisible()
     await expect(page.locator('.review .line').first()).toContainText('Send 0.0025 ETH to')
     await shot(page, '3-review')
     await page.click('#confirm')

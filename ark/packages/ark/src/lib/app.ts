@@ -1,4 +1,4 @@
-import { signer } from './name'
+import { it, its, signer } from './name'
 import { browser } from '#imports'
 import { ask } from './ask'
 import { showApproval } from './approval-view'
@@ -53,7 +53,7 @@ const accountButton = h('button', { type: 'button', class: 'account-chip', id: '
 lockButton.addEventListener('click', () => void act(() => ask({ type: 'ark:lock' })))
 const app = h('div', { id: 'app' })
 host.replaceChildren(
-  ...(options.topBar === false ? [] : [h('div', { class: 'top' }, h('h1', {}, `${signer.name}`), accountButton, h('span', { class: 'spacer' }), lockButton, themeButton)]),
+  ...(options.topBar === false ? [] : [h('div', { class: 'top' }, h('h1', {}, signer.name), accountButton, h('span', { class: 'spacer' }), lockButton, themeButton)]),
   app,
   h('p', { class: 'note verse' }, 'By faith Noah, being warned of God of things not seen as yet, moved with fear, prepared an ark to the saving of his house.'),
 )
@@ -201,13 +201,13 @@ function rpcBox(s: State): HTMLElement {
   return h(
     'section',
     { class: 'rpc' },
-    h('h2', {}, 'Ethereum RPC'),
-    h('p', { class: 'soft small' }, `${signer.name} reads ${chainName(s.settings.chainId)} only through an RPC URL that you give it. The node sees every address the vault asks about; until you give one, ${signer.name} asks nothing of any.`),
+    h('p', { class: 'soft' }, `${it(true)} reads ${chainName(s.settings.chainId)} only through an Ethereum RPC URL that you give it. The node sees every address the vault asks about; until you give one, ${it()} asks nothing of any.`),
     h(
       'form',
-      { class: 'field', onsubmit: (e) => (e.preventDefault(), void use(input.value)) },
+      { onsubmit: (e) => (e.preventDefault(), void use(input.value)) },
+      h('label', { for: 'rpc' }, 'RPC URL'),
       input,
-      button,
+      h('div', { class: 'stack' }, button),
     ),
     list.length ? h('div', { class: 'suggested' }, ...list.map((url) => h('div', {}, h('span', {}, url), copy(url, 'Copy')))) : false,
     h(
@@ -230,7 +230,7 @@ function another(): HTMLElement[] {
     h(
       'section',
       {},
-      h('p', { class: 'soft' }, `A smart account of its own, sealed under ${signer.name}'s password, which opens every account: no other password. A backup is opened with its own password, then sealed under ${signer.name}'s.`),
+      h('p', { class: 'soft' }, `A smart account of its own, sealed under ${its()} password, which opens every account: no other password. A backup is opened with its own password, then sealed under ${its()}.`),
       h('div', { class: 'stack' },
         h('button', { type: 'button', class: 'primary', id: 'create', onclick: () => (working('Making a leanSPHINCS key and sealing it …'), void act(() => ask({ type: 'ark:vault-new' }))) }, 'Create Account'),
         h('button', { type: 'button', id: 'import', onclick: () => go({ name: 'import' }) }, 'Import Backup'),
@@ -327,7 +327,7 @@ function lockedView(): HTMLElement[] {
   const password = h('input', { type: 'password', id: 'password', autocomplete: 'current-password' })
   const submit = async (event: Event) => {
     event.preventDefault()
-    working(adopting ? `Opening it, and sealing it under ${signer.name}'s password …` : 'Unlocking …')
+    working(adopting ? `Opening it, and sealing it under ${its()} password …` : 'Unlocking …')
     await act(async () => {
       const { sealed } = await ask({ type: 'ark:sealed' })
       const { sealed: _, ...opened } = await open(sealed, password.value)
@@ -340,20 +340,19 @@ function lockedView(): HTMLElement[] {
     h(
       'section',
       {},
-      h('h2', {}, adopting ? 'Its own password' : 'Locked'),
       h(
         'p',
-        { class: 'soft small' },
+        { class: 'soft' },
         adopting
-          ? `This account was sealed under a password of its own, before ${signer.name} had one. Enter it once: the account is sealed again under ${signer.name}'s password, which opens it from then on.`
-          : `${signer.name} is locked. Its password opens every account.`,
+          ? `This account was sealed under a password of its own, before ${it()} had one. Enter it once: the account is sealed again under ${its()} password, which opens it from then on.`
+          : signer.name ? `${signer.name} is locked. Its password opens every account.` : 'Locked. The password opens every account.',
       ),
       h(
         'form',
         { onsubmit: (e) => void submit(e) },
-        h('label', { for: 'password' }, adopting ? 'This account\'s password' : `${signer.name}'s password`),
+        h('label', { for: 'password' }, 'Password'),
         password,
-        h('div', { class: 'row' }, h('button', { type: 'submit', class: 'primary', id: 'unlock' }, adopting ? 'Open and adopt' : 'Unlock')),
+        h('div', { class: 'stack' }, h('button', { type: 'submit', class: 'primary', id: 'unlock' }, adopting ? 'Open and Adopt' : 'Unlock')),
       ),
     ),
     noteLine(),
@@ -389,16 +388,16 @@ function home(s: State): HTMLElement[] {
     h(
       'section',
       {},
-      h('h2', {}, `Vault · ${chainName(s.settings.chainId)}`),
       fact('Address', copy(s.account!)),
       s.settings.rpcUrl ? fact('Balance', st ? `${ether(st.balance)} ETH` : '…') : false,
-      st && !st.deployed ? h('p', { class: 'soft small' }, 'Not yet on this chain: your first send creates it, from what it holds.') : false,
+      fact('Chain', chainName(s.settings.chainId)),
+      st && !st.deployed ? h('p', { class: 'soft' }, 'Not yet on this chain: your first send creates it, from what it holds.') : false,
       s.keyCount && s.keyCount > 1 && s.liveKey !== undefined
-        ? h('p', { class: 'soft small' }, `Signs with key ${s.liveKey + 1} of ${s.keyCount} on this chain.`)
+        ? h('p', { class: 'soft' }, `Signs with key ${s.liveKey + 1} of ${s.keyCount} on this chain.`)
         : false,
       h(
         'div',
-        { class: 'row' },
+        { class: 'stack' },
         h('button', { type: 'button', class: 'primary', id: 'send', onclick: () => go({ name: 'send' }), disabled: !st }, 'Send'),
         h('button', { type: 'button', onclick: () => go({ name: 'receive' }) }, 'Receive'),
         h('button', { type: 'button', onclick: () => go({ name: 'history' }) }, 'History'),
@@ -422,9 +421,8 @@ function home(s: State): HTMLElement[] {
       ? h(
           'section',
           {},
-          h('h2', {}, 'Relay chain'),
-          fact(`Head, address ${st.headIndex}`, copy(st.head, short(st.head)), ` · ${ether(st.headBalance)} ETH`),
-          h('p', { class: 'soft small' }, 'An ordinary address that submits your next transaction and is never used again. It holds only what the vault paid it.'),
+          fact(`Relay chain head, address ${st.headIndex}`, copy(st.head, short(st.head)), ` · ${ether(st.headBalance)} ETH`),
+          h('p', { class: 'soft' }, 'An ordinary address that submits your next transaction and is never used again. It holds only what the vault paid it.'),
         )
       : false,
   ]
@@ -445,9 +443,8 @@ function pendingSection(s: State, canResign: boolean): HTMLElement | false {
   return h(
     'section',
     { class: 'pending' },
-    h('h2', {}, 'Pending'),
     ...pending.filter((e) => latest.has(e.hash)).map((e) => entryView(s, e, canResign)),
-    h('p', { class: 'soft small' }, `${signer.name} never raises a fee by itself. Until this lands, nothing else is sent from its relay address: wait, or sign it again at a higher fee.`),
+    h('p', { class: 'soft' }, `${it(true)} never raises a fee by itself. Until this lands, nothing else is sent from its relay address: wait, or sign it again at a higher fee.`),
   )
 }
 
@@ -462,7 +459,7 @@ function entryView(s: State, e: Entry, canResign: boolean): HTMLElement {
     ...e.lines.map((l) => h('p', { class: l.warning ? 'line warning' : 'line' }, l.text)),
     h(
       'p',
-      { class: 'soft small' },
+      { class: 'soft' },
       link ? h('a', { href: link, target: '_blank', rel: 'noreferrer' }, short(e.hash)) : copy(e.hash, short(e.hash)),
       ` · at most ${gwei(e.fee)} gwei per gas`,
       e.replaces ? ` · replaces ${short(e.replaces)}` : '',
@@ -489,7 +486,7 @@ function entryView(s: State, e: Entry, canResign: boolean): HTMLElement {
               )
             },
           },
-          'Sign again at a higher fee',
+          'Sign Again at a Higher Fee',
         )
       : false,
   )
@@ -528,7 +525,6 @@ function sendView(s: State, draft = { to: '', amount: '', data: '' }): HTMLEleme
     h(
       'section',
       {},
-      h('h2', {}, 'Send'),
       h(
         'form',
         { onsubmit: (e) => void submit(e) },
@@ -538,7 +534,7 @@ function sendView(s: State, draft = { to: '', amount: '', data: '' }): HTMLEleme
         amount,
         h('label', { for: 'data' }, 'Data, for a contract (optional)'),
         data,
-        h('div', { class: 'row' }, h('button', { type: 'submit', class: 'primary', id: 'review' }, 'Review')),
+        h('div', { class: 'stack' }, h('button', { type: 'submit', class: 'primary', id: 'review' }, 'Review')),
       ),
     ),
     noteLine(),
@@ -556,10 +552,9 @@ function reviewView(v: Extract<View, { name: 'review' }>): HTMLElement[] {
     h(
       'section',
       { class: 'review' },
-      h('h2', {}, 'What you sign'),
       ...v.lines.map((l) => h('p', { class: l.warning ? 'line warning' : 'line' }, l.warning ? '⚠ ' : '', l.text)),
-      h('p', { class: 'soft small' }, `Read by ${signer.name} from the calls themselves. The relay chain pays the gas; what it does not spend comes back to the vault.`),
-      h('div', { class: 'row' }, h('button', { type: 'button', class: 'primary', id: 'confirm', onclick: () => void confirm() }, 'Sign and send')),
+      h('p', { class: 'soft' }, `Read by ${it()} from the calls themselves. The relay chain pays the gas; what it does not spend comes back to the vault.`),
+      h('div', { class: 'stack' }, h('button', { type: 'button', class: 'primary', id: 'confirm', onclick: () => void confirm() }, 'Sign and Send')),
     ),
     noteLine(),
   ]
@@ -571,10 +566,9 @@ function receiveView(s: State): HTMLElement[] {
     h(
       'section',
       {},
-      h('h2', {}, 'Receive'),
       h('p', { class: 'address' }, s.account!),
-      h('div', { class: 'row' }, copy(s.account!, 'Copy the address')),
-      h('p', { class: 'soft small' }, `The same address on every chain ${signer.name} offers. Send only on ${chainName(s.settings.chainId)} while it is chosen here; on another chain, choose it first.`),
+      h('div', { class: 'stack' }, copy(s.account!, 'Copy Address')),
+      h('p', { class: 'soft' }, `The same address on every chain ${it()} offers. Send only on ${chainName(s.settings.chainId)} while it is chosen here; on another chain, choose it first.`),
     ),
   ]
 }
@@ -585,7 +579,7 @@ function historyView(s: State): HTMLElement[] {
     h(
       'section',
       {},
-      h('h2', {}, `History · ${chainName(s.settings.chainId)}`),
+      fact('Chain', chainName(s.settings.chainId)),
       ...(s.history.length ? s.history.map((e) => entryView(s, e, false)) : [h('p', { class: 'soft' }, 'Nothing sent yet.')]),
     ),
   ]
@@ -615,7 +609,6 @@ function resignView(s: State, v: Extract<View, { name: 'resign' }>): HTMLElement
     h(
       'section',
       {},
-      h('h2', {}, 'Sign again at a higher fee'),
       ...v.entry.lines.map((l) => h('p', { class: 'line' }, l.text)),
       fact('It pays at most', `${gwei(v.paid)} gwei per gas`),
       fact('A replacement pays at least', `${gwei(start)} gwei per gas`),
@@ -624,8 +617,8 @@ function resignView(s: State, v: Extract<View, { name: 'resign' }>): HTMLElement
         { onsubmit: (e) => void submit(e) },
         h('label', { for: 'fee' }, 'The new fee, in gwei per gas'),
         fee,
-        h('p', { class: 'soft small' }, 'The same calls and the same leanSPHINCS signature; only the relay address\'s fee changes. Whichever lands first counts, and the other cannot.'),
-        h('div', { class: 'row' }, h('button', { type: 'submit', class: 'primary', id: 'resign' }, 'Sign again')),
+        h('p', { class: 'soft' }, 'The same calls and the same leanSPHINCS signature; only the relay address\'s fee changes. Whichever lands first counts, and the other cannot.'),
+        h('div', { class: 'stack' }, h('button', { type: 'submit', class: 'primary', id: 'resign' }, 'Sign Again')),
       ),
     ),
     noteLine(),
@@ -669,7 +662,6 @@ function settingsView(s: State): HTMLElement[] {
     h(
       'section',
       {},
-      h('h2', {}, 'Chain and lock'),
       h(
         'form',
         { onsubmit: (e) => void save(e) },
@@ -677,7 +669,7 @@ function settingsView(s: State): HTMLElement[] {
         chain,
         h('label', { for: 'lock-minutes' }, 'Lock after this many idle minutes (0: when the browser closes)'),
         lock,
-        h('div', { class: 'row' }, h('button', { type: 'submit', class: 'primary', id: 'save' }, 'Save')),
+        h('div', { class: 'stack' }, h('button', { type: 'submit', class: 'primary', id: 'save' }, 'Save')),
       ),
     ),
     noteLine(),
@@ -685,7 +677,7 @@ function settingsView(s: State): HTMLElement[] {
     h(
       'section',
       {},
-      h('h2', {}, 'Connected pages'),
+      h('p', { class: 'soft' }, s.sites?.length ? 'Pages connected, each until you disconnect it:' : 'No page is connected. A page connects only when you approve it.'),
       ...(s.sites?.length
         ? s.sites.map((site) =>
             h(
@@ -695,23 +687,21 @@ function settingsView(s: State): HTMLElement[] {
               h('button', { type: 'button', class: 'link', onclick: () => void act(() => ask({ type: 'ark:revoke', origin: site }), { name: 'settings' }) }, 'Disconnect'),
             ),
           )
-        : [h('p', { class: 'soft small' }, 'None. A page connects only when you approve it.')]),
+        : []),
     ),
     operatorsSection(s),
     h(
       'section',
       {},
-      h('h2', {}, 'Backup'),
-      h('p', { class: 'soft small' }, 'The keystore as it is now, sealed under your password: every key and the relay chain\'s seed. A rotation adds a key; export again after one.'),
-      h('div', { class: 'row' }, h('button', { type: 'button', id: 'export', onclick: () => void backup() }, 'Export a backup')),
+      h('p', { class: 'soft' }, 'A backup is the keystore as it is now, sealed under your password: every key and the relay chain\'s seed. A rotation adds a key; export again after one.'),
+      h('div', { class: 'stack' }, h('button', { type: 'button', id: 'export', onclick: () => void backup() }, 'Export Backup')),
     ),
     h(
       'section',
       {},
-      h('h2', {}, 'Rotation'),
-      h('p', { class: 'soft small' }, 'Moves the vault on this chain to a new leanSPHINCS key. The address stays; the old key stops signing for it here. Both stay in the keystore.'),
-      h('div', { class: 'row' }, h('button', { type: 'button', id: 'rotate', onclick: () => void rotate(), disabled: !s.status?.deployed }, 'Rotate the key')),
-      !s.status?.deployed ? h('p', { class: 'soft small' }, 'The vault must exist on this chain first.') : false,
+      h('p', { class: 'soft' }, 'A rotation moves the vault on this chain to a new leanSPHINCS key. The address stays; the old key stops signing for it here. Both stay in the keystore.'),
+      h('div', { class: 'stack' }, h('button', { type: 'button', id: 'rotate', onclick: () => void rotate(), disabled: !s.status?.deployed }, 'Rotate Key')),
+      !s.status?.deployed ? h('p', { class: 'soft' }, 'The vault must exist on this chain first.') : false,
     ),
   ]
 }
@@ -722,8 +712,7 @@ function operatorsSection(s: State): HTMLElement {
   return h(
     'section',
     {},
-    h('h2', {}, 'Operators'),
-    h('p', { class: 'soft small' }, 'Services outside the protocol that a hub\'s page hands your payments to and reads its machines from. Each sees what you hand it and the machines you watch. A page asks you to choose them; it talks to none you did not choose.'),
+    h('p', { class: 'soft' }, 'Operators: services outside the protocol that a hub\'s page hands your payments to and reads its machines from. Each sees what you hand it and the machines you watch. A page asks you to choose them; it talks to none you did not choose.'),
     ...(hubs.length
       ? hubs.map(([key, urls]) => {
           const [chainId, hub] = key.split(':')
@@ -740,7 +729,7 @@ function operatorsSection(s: State): HTMLElement {
                     h('button', { type: 'button', class: 'link', onclick: () => void act(() => ask({ type: 'ark:operator-remove', key, url }), { name: 'settings' }) }, 'Remove'),
                   ),
                 )
-              : [h('p', { class: 'soft small' }, 'None chosen.')]),
+              : [h('p', { class: 'soft' }, 'None chosen.')]),
             (() => {
               const url = h('input', { type: 'text', placeholder: 'another operator: wss:// or https://', autocomplete: 'off', spellcheck: 'false' })
               return h('form', { class: 'operator-row', onsubmit: (e) => (e.preventDefault(), void act(() => ask({ type: 'ark:operator-add', key, url: url.value }), { name: 'settings' })) }, url, h('button', { type: 'submit' }, 'Add'))
@@ -748,7 +737,7 @@ function operatorsSection(s: State): HTMLElement {
             h('button', { type: 'button', class: 'link', onclick: () => void act(() => ask({ type: 'ark:operator-remove', key }), { name: 'settings' }) }, 'Forget this hub: its page asks again'),
           )
         })
-      : [h('p', { class: 'soft small' }, 'None. A pcs page asks you to choose its hub\'s.')]),
+      : [h('p', { class: 'soft' }, 'None. A pcs page asks you to choose its hub\'s.')]),
   )
 }
 
@@ -764,7 +753,6 @@ function accountsView(s: State): HTMLElement[] {
     h(
       'section',
       { class: 'accounts' },
-      h('h2', {}, 'Accounts'),
       ...all.map((a) =>
         h(
           'div',
@@ -773,21 +761,21 @@ function accountsView(s: State): HTMLElement[] {
             'div',
             { class: 'who' },
             h('b', {}, a.name),
-            h('span', { class: 'soft small' }, a.account ? short(a.account) + (a.ownPassword ? ' · its own password: use it to adopt' : a.open ? '' : ' · locked') : 'no vault yet'),
+            h('span', { class: 'soft' }, a.account ? short(a.account) + (a.ownPassword ? ' · its own password: use it to adopt' : a.open ? '' : ' · locked') : 'no vault yet'),
           ),
           h(
             'div',
             { class: 'row' },
             a.current
-              ? h('span', { class: 'soft small' }, 'in use')
+              ? h('span', { class: 'soft' }, 'in use')
               : h('button', { type: 'button', class: 'use', onclick: () => (working('Switching …'), void act(() => ask({ type: 'ark:account-switch', id: a.id }))) }, 'Use'),
             h('button', { type: 'button', class: 'link', onclick: () => go({ name: 'rename', id: a.id, was: a.name }) }, 'Rename'),
             all.length > 1 ? h('button', { type: 'button', class: 'link', onclick: () => go({ name: 'remove', id: a.id, was: a.name, ...(a.account ? { account: a.account } : {}) }) }, 'Remove') : false,
           ),
         ),
       ),
-      h('p', { class: 'soft small' }, 'Each account is a vault of its own, sealed under its own password. A connected page sees the one in use, and is told when it changes.'),
-      h('div', { class: 'row' }, h('button', { type: 'button', class: 'primary', id: 'add-account', onclick: () => (working('Adding an account …'), void act(() => ask({ type: 'ark:account-add' }))) }, 'Add an account')),
+      h('p', { class: 'soft' }, 'Each account is a vault of its own, sealed under its own password. A connected page sees the one in use, and is told when it changes.'),
+      h('div', { class: 'stack' }, h('button', { type: 'button', class: 'primary', id: 'add-account', onclick: () => (working('Adding an account …'), void act(() => ask({ type: 'ark:account-add' }))) }, 'Add Account')),
     ),
     noteLine(),
   ]
@@ -801,13 +789,12 @@ function renameView(v: Extract<View, { name: 'rename' }>): HTMLElement[] {
     h(
       'section',
       {},
-      h('h2', {}, 'Rename'),
       h(
         'form',
         { onsubmit: (e) => (e.preventDefault(), void act(() => ask({ type: 'ark:account-rename', id: v.id, name: name.value }), { name: 'accounts' })) },
         h('label', { for: 'account-name' }, 'Name'),
         name,
-        h('div', { class: 'row' }, h('button', { type: 'submit', class: 'primary' }, 'Save')),
+        h('div', { class: 'stack' }, h('button', { type: 'submit', class: 'primary' }, 'Save')),
       ),
     ),
     noteLine(),
@@ -820,12 +807,12 @@ function removeView(v: Extract<View, { name: 'remove' }>): HTMLElement[] {
     h(
       'section',
       {},
-      h('h2', {}, `Remove ${v.was}`),
+      fact('Account', v.was),
       v.account
-        ? h('p', { class: 'line warning' }, `⚠ ${signer.name} forgets this account: its sealed keystore, its history and its shielded notes in this browser. What its vault holds stays on the chain, and only its backup opens it again.`)
+        ? h('p', { class: 'line warning' }, `⚠ ${it()} forgets this account: its sealed keystore, its history and its shielded notes in this browser. What its vault holds stays on the chain, and only its backup opens it again.`)
         : h('p', { class: 'line' }, 'This account has no vault yet: nothing is lost.'),
       v.account ? fact('Vault', copy(v.account)) : false,
-      h('div', { class: 'row' }, h('button', { type: 'button', class: 'primary', id: 'remove-account', onclick: () => (working('Removing …'), void act(() => ask({ type: 'ark:account-remove', id: v.id }), { name: 'accounts' })) }, 'Remove')),
+      h('div', { class: 'stack' }, h('button', { type: 'button', class: 'primary', id: 'remove-account', onclick: () => (working('Removing …'), void act(() => ask({ type: 'ark:account-remove', id: v.id }), { name: 'accounts' })) }, 'Remove')),
     ),
     noteLine(),
   ]

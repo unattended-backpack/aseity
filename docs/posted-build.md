@@ -987,6 +987,23 @@ program opening and the in-guest rebuild; new deviations go there).
     - Checked: headless, the view's text is "← Back, Import File, Password, Import", a wrong file keeps its name on
       the button and shows the error; Ark's e2e (13 passed, 3 skipped as before), its unit tests (15), its pcs page
       tests against the preview (3 passed).
+64. **Every screen as plain as the welcome; the page's signer has no name (Tim, 2026-12-16).**
+    - No screen has a heading. What a heading told is kept in the screen: the chain is a fact on the home and the
+      history, the account a fact on Remove, the request's title the first line of an approval, the node's chain in
+      its text, and the settings' parts say what they are in their first sentence.
+    - Every form's and every screen's own actions are full-width buttons, one under another, named in title case
+      (Send, Receive, History, Settings, Review, Sign and Send, Copy Address, Save, Use, Export Backup, Rotate Key,
+      Add Account, Add Operator, Unlock, Use These, Decline). Rows in a list keep their links (an account's Use,
+      Rename and Remove; a page's Disconnect; an operator's Remove and Add).
+    - One size of text: labels 12px, fields 13px, all else 14px (the old 12px notes, the 15px address and the 16px
+      origin are 14px). Every password field is labelled "Password".
+    - A section's padding is 16px on every side, and nothing inside adds a margin at its top or bottom: the welcome's
+      text no longer sits lower than the box's sides.
+    - In the page the signer has no name (`signer.name` empty): its sentences say "the wallet" ("Locked. The password
+      opens every account."); the extension still says Ark (`it()` and `its()` in `lib/name.ts`).
+    - Checked: headless, nine screens of the drawer seen (welcome, import, the hub request, home, receive, history,
+      send, settings), none says Ark or Embedded Signer; Ark's e2e (13 passed, 3 skipped as before), its unit tests
+      (15), its pcs page tests against the preview (3 passed); the page's tests (42 of 43, as before).
 
 ### Step 6d, part 1: Brainfuck on posted batches (done)
 

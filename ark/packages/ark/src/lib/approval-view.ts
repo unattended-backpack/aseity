@@ -1,4 +1,4 @@
-import { signer } from './name'
+import { it, signer } from './name'
 import { ask } from './ask'
 import { chainName } from './chains'
 import { fact, h } from './dom'
@@ -30,7 +30,7 @@ export async function showApproval(app: HTMLElement, id: string, done: () => voi
     const copyButton = (text: string): HTMLElement =>
       h('button', { type: 'button', class: 'link', onclick: (e) => (void navigator.clipboard.writeText(text), ((e.currentTarget as HTMLElement).textContent = 'Copied')) }, 'Copy')
     const suggested = (urls: string[]): HTMLElement | false =>
-      urls.length ? h('div', { class: 'suggested' }, h('p', { class: 'soft small' }, 'The page suggests:'), ...urls.map((u) => h('div', {}, h('span', { class: 'mono' }, u), copyButton(u)))) : false
+      urls.length ? h('div', { class: 'suggested' }, h('p', { class: 'soft' }, 'The page suggests:'), ...urls.map((u) => h('div', {}, h('span', { class: 'mono' }, u), copyButton(u)))) : false
     const nodeInput = hub && hub.node !== null
       ? h('input', { type: 'text', id: 'hub-node', value: '', placeholder: 'https://', autocomplete: 'off', spellcheck: 'false' })
       : null
@@ -52,8 +52,8 @@ export async function showApproval(app: HTMLElement, id: string, done: () => voi
             ? h(
                 'section',
                 {},
-                h('h2', {}, `Node for ${chainName(hub.chainId)}`),
-                h('p', { class: 'soft small' }, `${signer.name} has none for this chain. The node sees every address and machine you ask about: use one you run or trust. Paste its URL; empty, none.`),
+                h('p', { class: 'soft' }, `${it(true)} has no node for ${chainName(hub.chainId)}. The node sees every address and machine you ask about: use one you run or trust. Paste its URL; empty, none.`),
+                h('label', { for: 'hub-node' }, 'Node URL'),
                 nodeInput,
                 suggested(hub.node ? [hub.node] : []),
               )
@@ -61,10 +61,9 @@ export async function showApproval(app: HTMLElement, id: string, done: () => voi
           h(
             'section',
             { class: 'operators' },
-            h('h2', {}, 'Operators for this hub'),
-            h('p', { class: 'soft small' }, 'An operator sees the payments you hand it and the machines you watch, and posts nothing for you. Add those you choose; none is asked anything until you do. None is a choice too.'),
+            h('p', { class: 'soft' }, 'Operators for this hub. An operator sees the payments you hand it and the machines you watch, and posts nothing for you. Add those you choose; none is asked anything until you do. None is a choice too.'),
             list,
-            h('div', { class: 'row' }, h('button', { type: 'button', id: 'add-operator', onclick: () => addRow() }, 'Add an operator')),
+            h('div', { class: 'stack' }, h('button', { type: 'button', id: 'add-operator', onclick: () => addRow() }, 'Add Operator')),
             suggested(hub.operators),
           ),
         ]
@@ -89,9 +88,8 @@ export async function showApproval(app: HTMLElement, id: string, done: () => voi
         h(
           'section',
           {},
-          h('h2', {}, 'Locked'),
-          h('p', { class: 'soft small' }, `${signer.name} is locked. Its password opens every account.`),
-          h('form', { onsubmit: (e) => void unlock(e) }, h('label', { for: 'password' }, `${signer.name}'s password`), password, h('div', { class: 'row' }, h('button', { type: 'submit', class: 'primary', id: 'unlock' }, 'Unlock'))),
+          h('p', { class: 'soft' }, signer.name ? `${signer.name} is locked. Its password opens every account.` : 'Locked. The password opens every account.'),
+          h('form', { onsubmit: (e) => void unlock(e) }, h('label', { for: 'password' }, 'Password'), password, h('div', { class: 'stack' }, h('button', { type: 'submit', class: 'primary', id: 'unlock' }, 'Unlock'))),
         ),
         h('p', { class: 'note bad' }, note),
       )
@@ -107,7 +105,7 @@ export async function showApproval(app: HTMLElement, id: string, done: () => voi
       h(
         'section',
         { class: 'review' },
-        h('h2', {}, approval.title),
+        h('p', { class: 'line' }, approval.title),
         h('p', { class: 'origin' }, approval.origin),
         fact('Chain', chainName(state.settings.chainId)),
         // Locked, nothing of the vault is shown until the holder unlocks it here.
@@ -123,15 +121,15 @@ export async function showApproval(app: HTMLElement, id: string, done: () => voi
         ? h(
             'section',
             {},
-            h('h2', {}, 'Unlock to answer'),
-            h('form', { onsubmit: (e) => void unlock(e) }, password, h('div', { class: 'row' }, h('button', { type: 'submit', class: 'primary' }, 'Unlock'))),
+            h('p', { class: 'soft' }, 'Unlock to answer.'),
+            h('form', { onsubmit: (e) => void unlock(e) }, h('label', { for: 'password' }, 'Password'), password, h('div', { class: 'stack' }, h('button', { type: 'submit', class: 'primary' }, 'Unlock'))),
           )
         : false,
       h('p', { class: 'note bad' }, note),
       h(
         'div',
-        { class: 'row' },
-        h('button', { type: 'button', class: 'primary', id: 'approve', disabled: locked && approval.kind !== 'connect' && approval.kind !== 'hub', onclick: () => answer(true) }, approval.kind === 'connect' ? 'Connect' : approval.kind === 'switch' ? 'Switch' : approval.kind === 'send' ? 'Sign and send' : approval.kind === 'shielded' ? 'Prove and hand over' : approval.kind === 'hub' ? 'Use these' : 'Sign'),
+        { class: 'stack' },
+        h('button', { type: 'button', class: 'primary', id: 'approve', disabled: locked && approval.kind !== 'connect' && approval.kind !== 'hub', onclick: () => answer(true) }, approval.kind === 'connect' ? 'Connect' : approval.kind === 'switch' ? 'Switch' : approval.kind === 'send' ? 'Sign and Send' : approval.kind === 'shielded' ? 'Prove and Hand Over' : approval.kind === 'hub' ? 'Use These' : 'Sign'),
         h('button', { type: 'button', id: 'decline', onclick: () => answer(false) }, 'Decline'),
       ),
     ]

@@ -44,8 +44,8 @@
     theme();
     const watch = new MutationObserver(theme);
     watch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
-    // The page's own Ark is its embedded signer, and says so: never "Ark".
-    signer.name = 'Embedded Signer';
+    // The page's own Ark has no name: it is a part of the page, and never says "Ark" or names itself.
+    signer.name = '';
     // Ark in the page first, so that the views' first question reaches it; then the views.
     wallets.start((id) => {
       drawer.show(true);
