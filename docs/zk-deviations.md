@@ -69,3 +69,13 @@ Tim's call.
 **Assumptions.** The Lean theorem covers one opening of one commitment; we use two independent commitments, each
 opened once, with fresh randomness. The values we reveal are covered by our pad argument above, not by upstream's
 theorem, which leaves them public by statement.
+
+**Amended the same day: the outer claim is a weighted sum, so `B` carries a mask.** The outer Spartan ends in a
+linear claim `sum_s w_s z_s = v` with dense weights (0007 opened it directly, skipping Spartan's second sumcheck).
+`B` now holds the slots `z` and as many uniform slots `H` (`zk::slots`). The prover sends `S = sum_s w_s H_s`, the
+verifier draws `alpha`, and a sumcheck of `log2(n_slots)` degree-2 rounds proves `sum_s w_s (z_s + alpha H_s) = v +
+alpha S`; it ends at one point of `B`, the limb point, then `rho`, then the half bit `alpha / (1 + alpha)`, where `B`
+is `limb_scale (z + alpha H)(rho) / (1 + alpha)`. Every message is a function of `z + alpha H`, a one-time pad on the
+slots. The top four slots of `z` stay unused and uniform; given `z + alpha H`, the two out-of-domain values reveal a
+map of `z` that has rank six on them (`zk::slots::tests`). `B` doubles to `8 n_slots` words; leanPCS needs at least
+`2^16`, so at least `2^13` slots.
