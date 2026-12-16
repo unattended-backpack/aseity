@@ -116,6 +116,7 @@ pub struct FactProof {
     pub fact: Word,
     /// Whether the proof is zero-knowledge.
     pub zk: bool,
+    /// The VM proof; a zero-knowledge one framed as [`super::zk_proof_bytes`] frames it.
     pub proof: Vec<u8>,
 }
 
@@ -144,7 +145,7 @@ impl FactProof {
             return true;
         }
         if self.zk {
-            aggregation::zk_guest::zk_hints(app.program().bytecode(), &self.public_input(), &self.proof).is_ok()
+            super::zkproof::verify_zk(app.program().bytecode(), &self.public_input(), &self.proof)
         } else {
             verifier::verify_execution(app.program.bytecode(), &self.public_input(), &self.proof).is_ok()
         }
@@ -168,6 +169,7 @@ pub struct CredentialProof {
     pub program: Word,
     /// The hash of the outputs.
     pub outputs: Word,
+    /// The zero-knowledge proof, framed as [`super::zk_proof_bytes`] frames it.
     pub proof: Vec<u8>,
 }
 
@@ -192,7 +194,7 @@ impl CredentialProof {
         self.program == app.id()
             && app.wrapper == Wrapper::Credential
             && (super::fake::passes(&self.proof)
-                || aggregation::zk_guest::zk_hints(app.program().bytecode(), &self.public_input(), &self.proof).is_ok())
+                || super::zkproof::verify_zk(app.program().bytecode(), &self.public_input(), &self.proof))
     }
 }
 

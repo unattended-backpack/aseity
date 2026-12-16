@@ -35,7 +35,10 @@ const UPSTREAM: &str = include_str!(concat!(
 const NODE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/guests/hub.py"));
 /// A batch node's byte binding (`guests/binding.py`): read by the node, so assembled before it.
 const BINDING: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/guests/binding.py"));
-const ZK: &str = aggregation::zk_guest::ZK_SOURCE;
+/// The zero-knowledge verifier's guest source, its constants then its functions (once `aggregation::zk_guest::ZK_SOURCE`).
+fn zk_source() -> &'static str {
+    todo!("zk guest: the zero-knowledge verifier's guest source (guests/zk.py and guests/lean_pcs.py, assembled)")
+}
 /// The prefix of the zero-knowledge verifier's copies: `zh_` on a function, `ZH_` on a table.
 const ZH_FUNCTION: &str = "zh_";
 const ZH_TABLE: &str = "ZH_";
@@ -196,7 +199,8 @@ pub(super) fn source() -> String {
     // The opening's tables, their copies, and the functions the zero-knowledge verifier needs copies of.
     let (tables, table_copies) = opening_tables(upstream_constants);
     constants.push_str(&table_copies);
-    let (zk_constants, zk_functions) = ZK.split_at(first_function(ZK));
+    let zk = zk_source();
+    let (zk_constants, zk_functions) = zk.split_at(first_function(zk));
     let ours = functions(&upstream_functions);
     let names: std::collections::BTreeSet<&str> = ours.iter().map(|(name, _)| name.as_str()).collect();
     let calls = |text: &str| -> std::collections::BTreeSet<String> {
@@ -317,16 +321,27 @@ pub(super) fn fiat_shamir_iv_scalars() -> [F192; 2] {
     hash_to_scalars(&unified_guest().bytecode().fiat_shamir_iv())
 }
 
+/// Upstream's placeholders for a guest that opens zero-knowledge stacks (once
+/// `aggregation::zk_guest::zk_placeholder_map`).
+fn zk_placeholder_map(_kbc: usize) -> std::collections::BTreeMap<String, String> {
+    todo!("zk guest: the placeholders of a guest that opens zero-knowledge stacks")
+}
+
+/// The zero-knowledge verifier's own placeholders, added to the guest's (once `aggregation::zk_guest::zk_placeholders`).
+fn zk_placeholders(_replacements: &mut std::collections::BTreeMap<String, String>) {
+    todo!("zk guest: the zero-knowledge verifier's own placeholders")
+}
+
 /// The guest's placeholders at inner bytecode log `kbc`: upstream's for the plain verifier, its zero-knowledge
 /// opening tables under `ZH_`, and the zero-knowledge verifier's own.
 pub(super) fn guest_replacements(kbc: usize) -> std::collections::BTreeMap<String, String> {
     let mut replacements = placeholder_map(kbc);
-    for (name, value) in aggregation::zk_guest::zk_placeholder_map(kbc) {
+    for (name, value) in zk_placeholder_map(kbc) {
         if name.starts_with("LIG_") {
             replacements.insert(format!("{ZH_TABLE}{name}"), value);
         }
     }
-    aggregation::zk_guest::zk_placeholders(&mut replacements);
+    zk_placeholders(&mut replacements);
     replacements
 }
 

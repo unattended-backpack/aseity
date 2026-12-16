@@ -252,8 +252,12 @@ pub fn verify_program_opening(
     if root != verifier::Digest(program.root) {
         return fail(VerifierError::ProgramRoot);
     }
-    let ood = verifier::read_ood(&mut transcript, vars)?;
-    transcript.samples(verifier::ring_switch::MAP_CHALLENGES);
+    // The OOD sample, as the verifier's own `read_ood` reads it: a point of the committed variables, then the
+    // committed multilinear there.
+    let z = transcript.samples(vars);
+    let ood: verifier::StackClaim = (Box::new(move |x| eq_eval(&z, x)), transcript.next_scalar()?);
+    // The ring switch's map challenges, two rows of its width: nothing is ring-switched here.
+    transcript.samples(2 * verifier::ring_switch::RING_MAP_WIDTH);
     let mut claims: Vec<verifier::StackClaim> = Vec::with_capacity(points.len() + 1);
     for (point, &value) in points.iter().zip(&values) {
         claims.push((Box::new(move |x| eq_eval(point, x)), value));

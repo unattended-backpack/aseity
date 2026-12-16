@@ -27,7 +27,7 @@ fn credential(app: &App, secret: &Word, seed: u64) -> CredentialProof {
     let mut rng = StdRng::seed_from_u64(seed);
     let (proof, _) = lean_vm_core::cpu::prove_zk(app.program(), &witness, made.public_input_scalars(), 1, &mut rng)
         .expect("the credential proves in zero knowledge");
-    CredentialProof { proof, ..made }
+    CredentialProof { proof: hub::zk_proof_bytes(&proof), ..made }
 }
 
 fn message(proof: &CredentialProof, machine: u64, kind: u64) -> NodeProof {
@@ -71,10 +71,10 @@ fn the_message_node_takes_only_a_credentials_zero_knowledge_proof() {
     let mut rng = StdRng::seed_from_u64(2);
     let (proof, _) = lean_vm_core::cpu::prove_zk(FACTS.program(), &witness, fact.public_input_scalars(), 1, &mut rng)
         .expect("the fact proves");
-    let posing = CredentialProof { program: FACTS.id(), outputs: fact.fact, proof: proof.clone() };
+    let posing = CredentialProof { program: FACTS.id(), outputs: fact.fact, proof: hub::zk_proof_bytes(&proof) };
     assert!(prove_message::<StableProver>(&FACTS, &posing, 3, 1, 1).is_err());
     // The fact program's proof claimed of the credential program: its tag is the fact's, so it does not verify.
-    let posing = CredentialProof { program: CRED.id(), outputs: fact.fact, proof };
+    let posing = CredentialProof { program: CRED.id(), outputs: fact.fact, proof: hub::zk_proof_bytes(&proof) };
     assert!(matches!(prove_message::<StableProver>(&CRED, &posing, 3, 1, 1), Err(HubError::InvalidChild)));
     // A credential's proof taken as a fact: the fact node refuses it.
     let as_fact = FactProof { program: CRED.id(), fact: good.outputs, zk: true, proof: good.proof.clone() };

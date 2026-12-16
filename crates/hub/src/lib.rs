@@ -43,6 +43,7 @@ pub mod posted;
 mod proof;
 mod shape;
 mod statement;
+mod zkproof;
 
 pub use app::{App, CredentialProof, FactProof, LeafProof, MAX_PAGES, PAGE_CHUNKS, PAGE_ROWS, STUB_FACT, STUB_LEAF, STUB_STANDARD};
 pub use error::AggregateError as HubError;
@@ -68,6 +69,7 @@ pub use statement::{
 pub const MAX_RECURSIONS: usize = 16;
 
 pub use verifier::{MAX_LOG_INV_RATE, MIN_LOG_INV_RATE};
+pub use zkproof::{verify_zk, zk_proof_bytes, zk_proof_parts};
 
 /// The join's assembled source, for reading a refusal's line number.
 #[doc(hidden)]

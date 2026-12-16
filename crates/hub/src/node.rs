@@ -98,6 +98,13 @@ fn check_rate(log_inv_rate: usize) -> Result<(), AggregateError> {
     }
 }
 
+
+/// The hints the guest's zero-knowledge verifier is told to verify `proof` (framed as [`super::zk_proof_bytes`]) of
+/// `bytecode` on `public_input`, which the native verifier has accepted (once `aggregation::zk_guest::zk_hints`).
+fn zk_guest_hints(_bytecode: &verifier::Bytecode, _public_input: &[u8; 32], _proof: &[u8]) -> Vec<(String, Vec<Vec<F192>>)> {
+    todo!("zk guest: the hints of the in-guest verification of a zero-knowledge proof")
+}
+
 /// Prove a lift: `leaf` is a proof of `app`, so the node claims the leaf's span for the app's id.
 ///
 /// The leaf must be valid (checked with [`LeafProof::verify`]): otherwise proving fails.
@@ -219,9 +226,10 @@ pub(super) fn fact_witness(
     }
     if proof.zk {
         // The zero-knowledge verifier's hints are made from the proof by verifying it natively.
-        let verified =
-            aggregation::zk_guest::zk_hints(proved.program().bytecode(), &proof.public_input(), &proof.proof)
-                .map_err(|_| AggregateError::InvalidChild)?;
+        if !super::zkproof::verify_zk(proved.program().bytecode(), &proof.public_input(), &proof.proof) {
+            return Err(AggregateError::InvalidChild);
+        }
+        let verified = zk_guest_hints(proved.program().bytecode(), &proof.public_input(), &proof.proof);
         for (name, entries) in verified {
             for entry in entries {
                 hints.push(&name, entry);
@@ -279,8 +287,10 @@ pub fn prove_message<P: Prover>(
     for block in app.blocks() {
         hints.push("app_block", block);
     }
-    let verified = aggregation::zk_guest::zk_hints(app.program().bytecode(), &proof.public_input(), &proof.proof)
-        .map_err(|_| AggregateError::InvalidChild)?;
+    if !super::zkproof::verify_zk(app.program().bytecode(), &proof.public_input(), &proof.proof) {
+        return Err(AggregateError::InvalidChild);
+    }
+    let verified = zk_guest_hints(app.program().bytecode(), &proof.public_input(), &proof.proof);
     for (name, entries) in verified {
         for entry in entries {
             hints.push(&name, entry);

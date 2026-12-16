@@ -158,6 +158,7 @@ fn a_shielded_reserve_is_a_fact_that_names_no_note() {
     floor.1[0][0] = verifier::E::new(
         u64::from_le_bytes(cell[..8].try_into().unwrap()),
         u64::from_le_bytes(cell[8..].try_into().unwrap()),
+        0,
     );
     let higher_fact =
         aseity::fact(&ledger.config(), &shielded::reserve_statement(&payload, ether + 1, &tag, &domain));

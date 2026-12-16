@@ -6,7 +6,6 @@ publish = false
 description = "The proof tree: leanVM's recursive aggregation, forked to carry the machine's chained statement, and the program commitment its root is settled against"
 
 [dependencies]
-aggregation = { path = "../../vendor/leanVM/crates/aggregation" }
 isa = { path = "../../vendor/leanVM/crates/isa" }
 verifier = { path = "../../vendor/leanVM/crates/verifier" }
 keccak256 = { path = "../../vendor/leanVM/crates/keccak256" }

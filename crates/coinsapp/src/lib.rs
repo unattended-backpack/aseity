@@ -133,7 +133,7 @@ pub fn prove_credential(
     witness.extend(streams.into_iter().map(|(name, entries)| (name, entries.into_iter().map(field).collect())));
     let (proof, _) =
         lean_vm_core::cpu::prove_zk(spend_program().program(), &witness, made.public_input_scalars(), LOG_INV_RATE, rng)?;
-    Ok(CredentialProof { proof, ..made })
+    Ok(CredentialProof { proof: hub::zk_proof_bytes(&proof), ..made })
 }
 
 #[cfg(test)]

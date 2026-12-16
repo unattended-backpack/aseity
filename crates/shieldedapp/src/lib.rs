@@ -296,7 +296,7 @@ fn prove_credential_of(
     witness.extend(streams);
     let (proof, _) =
         lean_vm_core::cpu::prove_zk(program.program(), &witness, made.public_input_scalars(), LOG_INV_RATE, rng)?;
-    Ok(CredentialProof { proof, ..made })
+    Ok(CredentialProof { proof: hub::zk_proof_bytes(&proof), ..made })
 }
 
 /// A reveal's credential: the transaction, the reveal it travels as, and the zero-knowledge proof of the reveal's

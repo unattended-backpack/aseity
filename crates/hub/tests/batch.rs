@@ -20,7 +20,7 @@ fn credential(secret: &Word, seed: u64) -> CredentialProof {
     let mut rng = StdRng::seed_from_u64(seed);
     let (proof, _) = lean_vm_core::cpu::prove_zk(CRED.program(), &witness, made.public_input_scalars(), 1, &mut rng)
         .expect("the credential proves in zero knowledge");
-    CredentialProof { proof, ..made }
+    CredentialProof { proof: hub::zk_proof_bytes(&proof), ..made }
 }
 
 /// An aggregate of `n` messages at the posted rate.

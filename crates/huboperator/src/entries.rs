@@ -190,12 +190,12 @@ pub fn parse(body: &Value) -> Option<(Entry, Vec<u8>)> {
 /// what a lander rebuilds from the chain. `None` if the header does not read.
 pub fn aggregate_of(proof: Vec<u8>, header: &[u8], words: &[Word]) -> Option<NodeProof> {
     // Words of 24 bytes, then zeros to a whole 16-byte cell (`hubsettle::header_cells`).
-    let words = header.len() / 24;
-    if words == 0 || header.len() != (24 * words).next_multiple_of(16) || header[24 * words..].iter().any(|&b| b != 0) {
+    let n = header.len() / 24;
+    if n == 0 || header.len() != (24 * n).next_multiple_of(16) || header[24 * n..].iter().any(|&b| b != 0) {
         return None;
     }
     let limb = |c: &[u8]| u64::from_le_bytes(c.try_into().unwrap());
-    let limbs: Vec<[u64; 3]> = header[..24 * words]
+    let limbs: Vec<[u64; 3]> = header[..24 * n]
         .chunks(24)
         .map(|c| [limb(&c[..8]), limb(&c[8..16]), limb(&c[16..])])
         .collect();
