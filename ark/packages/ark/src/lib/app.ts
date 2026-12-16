@@ -1,4 +1,5 @@
 import { it, its, signer } from './name'
+import { OPERATOR_HINT, operatorPart, rpcPart } from './endpoints'
 import { browser } from '#imports'
 import { ask } from './ask'
 import { showApproval } from './approval-view'
@@ -106,11 +107,15 @@ function takeOver(id: string): void {
 /** Whether a page's request is shown in place of the views. */
 const answeringNow = (): boolean => answering !== null
 
-/** The request `id` is answered: the views come back. */
+/** The request `id` is answered: the views come back, read again, since the answer may have changed what they show. */
 function answered(id: string): void {
   if (answering !== id) return
   answering = null
   render()
+  void ask({ type: 'ark:state' }).then(
+    (s) => ((state = s), render()),
+    () => undefined,
+  )
 }
 
 function go(next: View): void {
@@ -118,6 +123,17 @@ function go(next: View): void {
   chosen = null
   note = undefined
   render()
+  // A screen opened shows the state as it is now: a page's request may have changed it since the last read (a hub's
+  // node and operators are kept just after the request is answered). Drawn again only if nothing was typed meanwhile.
+  void ask({ type: 'ark:state' }).then(
+    (s) => {
+      const focused = (host.getRootNode() as Document | ShadowRoot).activeElement
+      const typing = focused instanceof HTMLInputElement || focused instanceof HTMLTextAreaElement || focused instanceof HTMLSelectElement
+      state = s
+      if (view === next && !busy && !typing) render()
+    },
+    () => undefined,
+  )
 }
 
 /** Runs a request that answers with the state, showing its error or notice. */
@@ -190,32 +206,30 @@ function render(): void {
 function rpcBox(s: State): HTMLElement {
   const here = s.settings.rpcUrl
   const good = Boolean(here) && !s.error
-  const input = h('input', { type: 'text', id: 'rpc', value: here, placeholder: 'wss:// or https://', 'aria-label': 'An Ethereum RPC URL', autocomplete: 'off', spellcheck: 'false' })
-  const button = h('button', { type: 'submit', id: 'use' }, 'Use')
+  const rpc = rpcPart({ id: 'rpc', value: here, suggestions: suggested[String(s.settings.chainId)] ?? [], lead: 'Suggested:' })
+  const button = h('button', { type: 'submit', class: 'primary', id: 'use' }, 'Use')
   const use = async (url: string) => {
     button.textContent = url ? 'Checking' : 'Forgetting'
     button.setAttribute('disabled', '')
     await act(() => ask({ type: 'ark:node', url }), view)
   }
-  const list = suggested[String(s.settings.chainId)] ?? []
+  // As in a hub's request: the description, the label and its box, what is suggested; then how the node answers.
   return h(
     'section',
     { class: 'rpc' },
-    h('p', { class: 'soft' }, `${it(true)} reads ${chainName(s.settings.chainId)} only through an Ethereum RPC URL that you give it. The node sees every address the vault asks about; until you give one, ${it()} asks nothing of any.`),
     h(
       'form',
-      { onsubmit: (e) => (e.preventDefault(), void use(input.value)) },
-      h('label', { for: 'rpc' }, 'RPC URL'),
-      input,
+      { onsubmit: (e) => (e.preventDefault(), void use(rpc.input.value)) },
+      ...rpc.parts,
+      h(
+        'p',
+        { class: 'standing' },
+        h('i', { class: `dot ${good ? 'ok' : 'bad'}` }),
+        h('span', { id: 'standing' }, good ? 'Connected.' : here ? 'Not answering.' : 'Not connected.'),
+        here ? h('button', { type: 'button', class: 'link', id: 'forget', onclick: () => void use('') }, 'Forget') : false,
+      ),
+      h('hr', { class: 'divide' }),
       h('div', { class: 'stack' }, button),
-    ),
-    list.length ? h('div', { class: 'suggested' }, ...list.map((url) => h('div', {}, h('span', {}, url), copy(url, 'Copy')))) : false,
-    h(
-      'p',
-      { class: 'standing small' },
-      h('i', { class: `dot ${good ? 'ok' : 'bad'}` }),
-      h('span', { id: 'standing' }, good ? 'Connected.' : here ? 'Not answering.' : 'Not connected.'),
-      here ? h('button', { type: 'button', class: 'link', id: 'forget', onclick: () => void use('') }, 'Forget') : false,
     ),
   )
 }
@@ -689,7 +703,7 @@ function settingsView(s: State): HTMLElement[] {
           )
         : []),
     ),
-    operatorsSection(s),
+    ...operatorsSection(s),
     h(
       'section',
       {},
@@ -707,38 +721,29 @@ function settingsView(s: State): HTMLElement[] {
 }
 
 /** The operators chosen for each hub: what a pcs page hands payments to and reads machines from, by hub. */
-function operatorsSection(s: State): HTMLElement {
+function operatorsSection(s: State): HTMLElement[] {
   const hubs = Object.entries(s.settings.operators ?? {})
-  return h(
-    'section',
-    {},
-    h('p', { class: 'soft' }, 'Operators: services outside the protocol that a hub\'s page hands your payments to and reads its machines from. Each sees what you hand it and the machines you watch. A page asks you to choose them; it talks to none you did not choose.'),
-    ...(hubs.length
-      ? hubs.map(([key, urls]) => {
-          const [chainId, hub] = key.split(':')
-          return h(
-            'div',
-            { class: 'hub-operators' },
-            h('p', { class: 'fact' }, h('b', {}, `Hub on ${chainName(Number(chainId))}`), h('span', {}, copy(hub ?? '', short(hub ?? '')))),
-            ...(urls.length
-              ? urls.map((url) =>
-                  h(
-                    'p',
-                    { class: 'operator-row' },
-                    h('span', { class: 'mono' }, url),
-                    h('button', { type: 'button', class: 'link', onclick: () => void act(() => ask({ type: 'ark:operator-remove', key, url }), { name: 'settings' }) }, 'Remove'),
-                  ),
-                )
-              : [h('p', { class: 'soft' }, 'None chosen.')]),
-            (() => {
-              const url = h('input', { type: 'text', placeholder: 'another operator: wss:// or https://', autocomplete: 'off', spellcheck: 'false' })
-              return h('form', { class: 'operator-row', onsubmit: (e) => (e.preventDefault(), void act(() => ask({ type: 'ark:operator-add', key, url: url.value }), { name: 'settings' })) }, url, h('button', { type: 'submit' }, 'Add'))
-            })(),
-            h('button', { type: 'button', class: 'link', onclick: () => void act(() => ask({ type: 'ark:operator-remove', key }), { name: 'settings' }) }, 'Forget this hub: its page asks again'),
-          )
-        })
-      : [h('p', { class: 'soft' }, 'None. A pcs page asks you to choose its hub\'s.')]),
-  )
+  if (hubs.length === 0) return [h('section', {}, h('p', { class: 'soft' }, OPERATOR_HINT), h('p', { class: 'soft' }, 'None yet: a pcs page asks you for its hub\'s.'))]
+  // Each hub's, as in its request: the description, the label, the numbered boxes; saved together, one at least.
+  return hubs.map(([key, urls]) => {
+    const [chainId, hub] = key.split(':')
+    const save = h('button', { type: 'submit', class: 'primary' }, 'Save Operators')
+    const part = operatorPart({ urls, suggestions: [], lead: '', changed: () => (save.disabled = part.values().length === 0) })
+    return h(
+      'section',
+      { class: 'hub-operators' },
+      fact(`Hub on ${chainName(Number(chainId))}`, copy(hub ?? '', short(hub ?? ''))),
+      h('hr', { class: 'divide' }),
+      h(
+        'form',
+        { onsubmit: (e) => (e.preventDefault(), void act(() => ask({ type: 'ark:operators-set', key, urls: part.values() }), { name: 'settings' })) },
+        ...part.parts,
+        h('hr', { class: 'divide' }),
+        h('div', { class: 'stack' }, save),
+      ),
+      h('p', { class: 'forget-hub' }, h('button', { type: 'button', class: 'link', onclick: () => void act(() => ask({ type: 'ark:operator-remove', key }), { name: 'settings' }) }, 'Forget this hub: its page asks again')),
+    )
+  })
 }
 
 // ---------------------------------------------------------------------------

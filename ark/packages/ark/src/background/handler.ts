@@ -117,6 +117,8 @@ async function handle(request: Request): Promise<unknown> {
       return vault.addOperator(request.key, request.url)
     case 'ark:operator-remove':
       return vault.forgetOperator(request.key, request.url)
+    case 'ark:operators-set':
+      return vault.setOperators(request.key, request.urls)
     case 'ark:account-remove':
       await accounts.remove(request.id, provider.pendingApprovals().length > 0)
       return switched()

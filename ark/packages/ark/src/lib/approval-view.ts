@@ -1,4 +1,5 @@
 import { it, signer } from './name'
+import { operatorPart, rpcPart } from './endpoints'
 import { ask } from './ask'
 import { chainName } from './chains'
 import { fact, h } from './dom'
@@ -11,9 +12,6 @@ import { ether } from './units'
 // in Ark's approval window, or in the side panel when one is open in the page's
 // window. The origin shown is the browser's account of the page; the lines are
 // the core's reading of the calls, or Ark's own. `done` runs once it is answered.
-
-const TRASH_SVG =
-  '<svg aria-hidden="true" viewBox="0 0 20 20" fill="none"><path d="M3.5 5.5h13M8 5.5V3.5h4v2M5.5 5.5l.8 11h7.4l.8-11M8.5 8.5v5.5M11.5 8.5v5.5" stroke="currentColor" stroke-width="1.6"/></svg>'
 
 export async function showApproval(app: HTMLElement, id: string, done: () => void): Promise<void> {
   let note = ''
@@ -28,54 +26,30 @@ export async function showApproval(app: HTMLElement, id: string, done: () => voi
     }
     const answer = (approve: boolean) =>
       void ask({ type: 'ark:approval', id, approve, ...(approve && approval.hub ? { choice: chosen() } : {}) }).finally(done)
-    // A hub's node and operators: the holder types or pastes them in; what the page suggests is listed beside, to copy.
+    // A hub's node and operators: the holder types or pastes them in; what the page suggests is listed under, to copy.
+    // Both are needed: Use These waits until the node (if the chain has none) and one operator at least are given.
     const hub = approval.hub
-    const copyButton = (text: string): HTMLElement =>
-      h('button', { type: 'button', class: 'link', onclick: (e) => (void navigator.clipboard.writeText(text), ((e.currentTarget as HTMLElement).textContent = 'Copied')) }, 'Copy')
-    const suggested = (urls: string[]): HTMLElement | false =>
-      urls.length ? h('div', { class: 'suggested' }, h('p', { class: 'soft' }, 'The page suggests:'), ...urls.map((u) => h('div', {}, h('span', { class: 'mono' }, u), copyButton(u)))) : false
-    const nodeInput = hub && hub.node !== null
-      ? h('input', { type: 'text', id: 'hub-node', value: '', placeholder: 'wss:// or https://', autocomplete: 'off', spellcheck: 'false' })
-      : null
-    // The operators chosen: a list of numbered boxes, one added or deleted at a time.
-    const list = h('div', { class: 'operator-list' })
-    const renumber = () => list.querySelectorAll('.number').forEach((n, i) => (n.textContent = String(i + 1)))
-    const addRow = (value = '', focus = true) => {
-      const input = h('input', { type: 'text', class: 'operator', value, placeholder: 'wss:// or https://', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Operator URL' })
-      const remove = h('button', { type: 'button', class: 'icon delete', title: 'Delete', 'aria-label': 'Delete this operator', onclick: () => (row.remove(), renumber()) })
-      remove.innerHTML = TRASH_SVG
-      const row = h('div', { class: 'operator-row numbered' }, h('span', { class: 'number', 'aria-hidden': 'true' }), input, remove)
-      list.append(row)
-      renumber()
-      if (focus) input.focus()
+    const ready = () => Boolean(hub) && (!rpc || rpc.input.value.trim() !== '') && operators!.values().length > 0
+    const changed = () => {
+      const approve = app.querySelector<HTMLButtonElement>('#approve')
+      if (approve && hub) approve.disabled = !ready()
     }
+    const rpc = hub && hub.node !== null ? rpcPart({ id: 'hub-node', suggestions: hub.node ? [hub.node] : [], lead: 'The page suggests:' }) : null
+    rpc?.input.addEventListener('input', changed)
+    const operators = hub ? operatorPart({ suggestions: hub.operators, lead: 'The page suggests:', changed }) : null
     const chosen = () => ({
-      ...(nodeInput && nodeInput.value.trim() ? { node: nodeInput.value.trim() } : {}),
-      operators: [...list.querySelectorAll('input.operator')].map((i) => (i as HTMLInputElement).value.trim()).filter(Boolean),
+      ...(rpc && rpc.input.value.trim() ? { node: rpc.input.value.trim() } : {}),
+      operators: operators?.values() ?? [],
     })
     // The hub's request is the node and the operators themselves: the boxes to fill, in the request's own box.
     const hubParts: (HTMLElement | false)[] = hub
       ? [
-          h('p', { class: 'soft' }, nodeInput ? 'This page requires you provide your Ethereum RPC URL and Operator URL.' : 'This page requires you provide your Operator URL.'),
-          ...(nodeInput
-            ? [
-                h('hr', { class: 'divide' }),
-                h('p', { class: 'soft' }, 'Provide an Ethereum node that you run and trust. Your security and privacy depend on it.'),
-                h('label', { for: 'hub-node' }, 'Ethereum RPC URL'),
-                nodeInput,
-                suggested(hub.node ? [hub.node] : []),
-              ]
-            : []),
+          h('p', { class: 'soft' }, rpc ? 'This page requires you provide your Ethereum RPC URL and Operator URL.' : 'This page requires you provide your Operator URL.'),
+          ...(rpc ? [h('hr', { class: 'divide' }), ...rpc.parts] : []),
           h('hr', { class: 'divide' }),
-          h('p', { class: 'soft' }, 'Operators form an offchain mempool of provers and relayers. Provide one you run and trust. Your privacy depends on it.'),
-          h('label', {}, 'Operator URLs'),
-          list,
-          h('div', { class: 'stack' }, h('button', { type: 'button', id: 'add-operator', onclick: () => addRow() }, 'Add Another Operator')),
-          suggested(hub.operators),
+          ...operators!.parts,
         ]
       : []
-    // One box to start: most hubs have one operator.
-    if (hub) addRow('', false)
     const locked = state.stage !== 'unlocked'
     const password = h('input', { type: 'password', id: 'password', autocomplete: 'current-password' })
     const unlock = async (event: Event) => {
@@ -134,7 +108,7 @@ export async function showApproval(app: HTMLElement, id: string, done: () => voi
         h(
           'div',
           { class: 'stack' },
-          h('button', { type: 'button', class: 'primary', id: 'approve', disabled: locked && approval.kind !== 'connect' && approval.kind !== 'hub', onclick: () => answer(true) }, approval.kind === 'connect' ? 'Connect' : approval.kind === 'switch' ? 'Switch' : approval.kind === 'send' ? 'Sign and Send' : approval.kind === 'shielded' ? 'Prove and Hand Over' : approval.kind === 'hub' ? 'Use These' : 'Sign'),
+          h('button', { type: 'button', class: 'primary', id: 'approve', disabled: hub ? !ready() : locked && approval.kind !== 'connect', onclick: () => answer(true) }, approval.kind === 'connect' ? 'Connect' : approval.kind === 'switch' ? 'Switch' : approval.kind === 'send' ? 'Sign and Send' : approval.kind === 'shielded' ? 'Prove and Hand Over' : approval.kind === 'hub' ? 'Use These' : 'Sign'),
           h('button', { type: 'button', id: 'decline', onclick: () => answer(false) }, 'Decline'),
         ),
       ),

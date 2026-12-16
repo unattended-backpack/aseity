@@ -184,3 +184,4 @@ hr.divide + .stack { margin-top: 0; }
   justify-content: center; font-size: 13px; color: var(--soft); border-right: 2px solid var(--line); pointer-events: none; }
 .operator-row.numbered input { padding-left: 40px; }
 .operator-row .icon.delete { padding: 6px; }
+.forget-hub { margin: 12px 0 0; }

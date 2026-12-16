@@ -1027,6 +1027,19 @@ program opening and the in-guest rebuild; new deviations go there).
     before the RPC part, before the operators' part, and before the answer (on every page's request). In each part the
     description comes first, then the label with its box. Checked: headless (the ws:// run of item 65 again, as before),
     Ark's chrome e2e for the provider, the operators and the accounts (4 passed), its pcs page tests (3 passed).
+67. **Use These needs both; the RPC and operator parts are the same everywhere (Tim, 2026-12-16).**
+    - A hub's request keeps Use These disabled until the Ethereum RPC URL (when the chain has no node yet) and one
+      operator at least are given; it follows every keystroke, add and delete.
+    - `lib/endpoints.ts` draws the Ethereum RPC URL's part and the operators' part (description, label, boxes,
+      suggestions); the hub's request, the settings and the home's node box all use it. The settings show each hub's
+      operators as the request does, numbered with their deletes, saved together by "Save Operators" (one at least:
+      `ark:operators-set`, new); "Forget this hub" stays.
+    - Fixed: after a hub's request was answered the views drew the state from before it (the node and operators are
+      kept just after the answer), until the next poll. A screen opened, and an answer, read the state again.
+    - Checked: headless, Use These is disabled empty, with only the RPC URL, with only an operator, and after the
+      last operator is deleted, and enabled with both; the settings show the hub's node and operators at once, save
+      two, and disable Save with none. Ark's e2e (13 passed, 3 skipped as before), its unit tests (15), its pcs page
+      tests (3 passed); the page's tests (42 of 43, as before).
 
 ### Step 6d, part 1: Brainfuck on posted batches (done)
 

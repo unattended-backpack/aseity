@@ -61,6 +61,8 @@ export type Request =
   /** Forget an operator of a hub's (`url`), or every choice for the hub. */
   | { type: 'ark:operator-remove'; key: string; url?: string }
   | { type: 'ark:operator-add'; key: string; url: string }
+  /** A hub's operators, the whole list at once (one at least), in its order. */
+  | { type: 'ark:operators-set'; key: string; urls: string[] }
 
 /** The core's own check, for the popup's first view and the tests. */
 export interface CoreStatus {
@@ -114,6 +116,7 @@ export type Answers = {
   'ark:sealed': { sealed: string }
   'ark:operator-remove': State
   'ark:operator-add': State
+  'ark:operators-set': State
   'ark:vault-new': State
   'ark:account-adopt': State
 }

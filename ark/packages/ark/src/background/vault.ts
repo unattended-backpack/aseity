@@ -108,6 +108,20 @@ export async function addOperator(key: string, url: string): Promise<State> {
   })
 }
 
+/** Sets a hub's operators to `urls`, in their order: one at least, each an http(s) or ws(s) URL, none twice. */
+export async function setOperators(key: string, urls: string[]): Promise<State> {
+  const given = [...new Set(urls.map((u) => u.trim()).filter(Boolean))]
+  if (given.length === 0) throw new Error('A hub has one operator at least. Forget the hub to choose none.')
+  for (const u of given) {
+    if (!/^(https?|wss?):\/\/[^\s]+$/.test(u) || u.length > 256) throw new Error('An operator\'s address starts with wss://, ws://, https:// or http://.')
+  }
+  return exclusive(async () => {
+    const s = await settings()
+    await writeLocal('settings', { ...s, operators: { ...s.operators, [key]: given } })
+    return state()
+  })
+}
+
 /** Forgets one operator of a hub's, or (`url` absent) every choice made for the hub. */
 export async function forgetOperator(key: string, url?: string): Promise<State> {
   return exclusive(async () => {
