@@ -126,14 +126,14 @@ pub fn prove_credential(
     outputs: &Word,
     streams: witness::Streams,
     rng: &mut impl rand::CryptoRng,
-) -> Result<CredentialProof, lean_vm_core::cpu::ProveError> {
+) -> Result<CredentialProof, hub::ZkProveError> {
     let made = CredentialProof { program: spend_program().id(), outputs: *outputs, proof: Vec::new() };
     let mut witness = spend_program().fact_head();
     let field = |cells: Vec<verifier::E>| cells.into_iter().map(|x| primitives::field::F192::new(x.c0, x.c1, x.c2)).collect();
     witness.extend(streams.into_iter().map(|(name, entries)| (name, entries.into_iter().map(field).collect())));
     let (proof, _) =
-        lean_vm_core::cpu::prove_zk(spend_program().program(), &witness, made.public_input_scalars(), LOG_INV_RATE, rng)?;
-    Ok(CredentialProof { proof: hub::zk_proof_bytes(&proof), ..made })
+        hub::prove_app_zk(spend_program().program(), &witness, made.public_input_scalars(), LOG_INV_RATE, rng)?;
+    Ok(CredentialProof { proof, ..made })
 }
 
 #[cfg(test)]

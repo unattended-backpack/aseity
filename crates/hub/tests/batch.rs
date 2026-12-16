@@ -18,9 +18,9 @@ fn credential(secret: &Word, seed: u64) -> CredentialProof {
     witness.push(("stub_secret".to_string(), vec![hash_to_scalars::<F192>(secret).to_vec()]));
     let made = CredentialProof { program: CRED.id(), outputs: keccak256::hash_pair(secret, secret), proof: Vec::new() };
     let mut rng = StdRng::seed_from_u64(seed);
-    let (proof, _) = lean_vm_core::cpu::prove_zk(CRED.program(), &witness, made.public_input_scalars(), 1, &mut rng)
+    let (proof, _) = hub::prove_app_zk(CRED.program(), &witness, made.public_input_scalars(), 1, &mut rng)
         .expect("the credential proves in zero knowledge");
-    CredentialProof { proof: hub::zk_proof_bytes(&proof), ..made }
+    CredentialProof { proof: proof, ..made }
 }
 
 /// An aggregate of `n` messages at the posted rate.

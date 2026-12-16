@@ -279,7 +279,7 @@ pub fn prove_credential(
     outputs: &Word,
     streams: Streams,
     rng: &mut impl rand::CryptoRng,
-) -> Result<CredentialProof, lean_vm_core::cpu::ProveError> {
+) -> Result<CredentialProof, hub::ZkProveError> {
     prove_credential_of(spend_program(), outputs, streams, rng)
 }
 
@@ -290,13 +290,13 @@ fn prove_credential_of(
     outputs: &Word,
     streams: Streams,
     rng: &mut impl rand::CryptoRng,
-) -> Result<CredentialProof, lean_vm_core::cpu::ProveError> {
+) -> Result<CredentialProof, hub::ZkProveError> {
     let made = CredentialProof { program: program.id(), outputs: *outputs, proof: Vec::new() };
     let mut witness = program.fact_head();
     witness.extend(streams);
     let (proof, _) =
-        lean_vm_core::cpu::prove_zk(program.program(), &witness, made.public_input_scalars(), LOG_INV_RATE, rng)?;
-    Ok(CredentialProof { proof: hub::zk_proof_bytes(&proof), ..made })
+        hub::prove_app_zk(program.program(), &witness, made.public_input_scalars(), LOG_INV_RATE, rng)?;
+    Ok(CredentialProof { proof, ..made })
 }
 
 /// A reveal's credential: the transaction, the reveal it travels as, and the zero-knowledge proof of the reveal's
@@ -347,7 +347,7 @@ pub fn prove_reveal_credential(
     outputs: &Word,
     streams: Streams,
     rng: &mut impl rand::CryptoRng,
-) -> Result<CredentialProof, lean_vm_core::cpu::ProveError> {
+) -> Result<CredentialProof, hub::ZkProveError> {
     prove_credential_of(reveal_program(), outputs, streams, rng)
 }
 

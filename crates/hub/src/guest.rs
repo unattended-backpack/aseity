@@ -294,7 +294,7 @@ pub(super) fn source() -> String {
 
 /// The log of the hub's bytecode size: what an app is padded to and what upstream's placeholders are built for, known
 /// without compiling the join. [`unified_guest`] checks it, so a join that changes size stops here until it is set.
-pub const JOIN_LOG: usize = 21;
+pub const JOIN_LOG: usize = 19;
 
 /// The hub's bytecode, compiled to a fixed point on its own size: the one fixed program every node proves, and whose
 /// stacked bytecode every node's bytecode claims are about.
@@ -329,10 +329,10 @@ pub(super) fn fiat_shamir_iv_scalars() -> [F192; 2] {
 /// Upstream's placeholders for the zero-knowledge verifier of proofs of bytecode log `kbc`: its opening's candidate
 /// tables from above the PCS floor, leanPCS's verifier's and the zero-knowledge verifier's own.
 fn zk_placeholder_map(kbc: usize) -> std::collections::BTreeMap<String, String> {
-    aggregation::zk_guest::zk_placeholder_map(kbc)
+    aggregation::zk_guest::zk_placeholder_map(kbc, super::zkproof::ZK_SHAPES)
 }
 
-/// The zero-knowledge verifier's own placeholders and leanPCS's verifier's, added to the guest's.
+/// The zero-knowledge verifier's own placeholders, leanPCS's verifier's and the accepted shapes', added to the guest's.
 fn zk_placeholders(replacements: &mut std::collections::BTreeMap<String, String>) {
     for (name, value) in zk_pcs::guest::placeholders() {
         assert!(replacements.insert(name, value).is_none(), "leanPCS's placeholders are its own");
@@ -342,6 +342,8 @@ fn zk_placeholders(replacements: &mut std::collections::BTreeMap<String, String>
         aggregation::zk_guest::ZK_SLOT_LOG,
         aggregation::zk_guest::ZK_AUX_CAP,
     );
+    // The shapes the guest's leanPCS verifier is instantiated for: the hub's (`ZK_SHAPES`), no other.
+    aggregation::zk_guest::zk_shape_placeholders(replacements, super::zkproof::ZK_SHAPES);
 }
 
 /// The guest's placeholders at inner bytecode log `kbc`: upstream's for the plain verifier, its zero-knowledge

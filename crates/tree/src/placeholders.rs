@@ -190,39 +190,6 @@ fn poly_factors(mut p: u64) -> Vec<u64> {
     factors
 }
 
-// The signature schemes' constants upstream's guest header declares, which this fork's guest never reads (its
-// statement carries no signature claims, and it splices in none of upstream's signature checks). Upstream computes them
-// in its `hints` and `statement`, beside the hints this fork drops, and no longer exports its placeholder map: these
-// are upstream's own definitions, copied (`vendor/leanVM/crates/aggregation/src/hints.rs`, `statement.rs`).
-const DIGIT_GROUP: usize = 4;
-const LX_WINDOW: usize = 8;
-const GRID0: usize = 5;
-const PREFIX_LEN: usize = lean_xmss::internals::PREFIX_LEN;
-const fn stream_last(values: usize) -> usize {
-    (PREFIX_LEN + values - 1) / 16
-}
-const LX_ENDS: usize = lean_xmss::internals::V * lean_xmss::internals::N;
-const LX_LAST: usize = stream_last(LX_ENDS);
-const WOTS_BLOCKS: usize = keccak256::permutations(PREFIX_LEN + LX_ENDS);
-const SP_ENDS: usize = lean_sphincs::internals::V * lean_sphincs::internals::N;
-const SP_FORS_ROOTS: usize = lean_sphincs::internals::FORS_TREES * lean_sphincs::internals::N;
-const SP_LAST: usize = stream_last(SP_ENDS);
-const SP_WOTS_BLOCKS: usize = keccak256::permutations(PREFIX_LEN + SP_ENDS);
-const SP_ROOTS_LAST: usize = stream_last(SP_FORS_ROOTS);
-const CLAIM_CELLS: usize = 5;
-const CLAIM_HINT: usize = 13;
-const _: () = assert!(PREFIX_LEN == lean_sphincs::internals::PREFIX_LEN && lean_xmss::internals::W * DIGIT_GROUP == 8);
-
-/// FRAME's first four bytes as the value of the high limb of the message digest's input cell 3, which holds them at
-/// its bit 32, and its bytes 4 to 20, the input's cell 4: the same for every claim of a scheme.
-fn frame_parts(frame: &[u8; 20]) -> (F192, F192) {
-    let first = u64::from(u32::from_le_bytes(frame[..4].try_into().unwrap())) << 32;
-    let lane = |at: usize| u64::from_le_bytes(frame[at..at + 8].try_into().unwrap());
-    (F192::new(first, 0, 0), F192::new(lane(4), lane(12), 0))
-}
-
-/// The recursion program's placeholder map depends on table structure and bytecode
-/// size, so one compiled guest serves every proof layout.
 pub(super) fn placeholder_map(kbc: usize) -> BTreeMap<String, String> {
     // Only block and coordinate structure is used here; stand-in sizes let us derive it before the guest's
     // bytecode exists.
@@ -244,6 +211,35 @@ pub(super) fn placeholder_map(kbc: usize) -> BTreeMap<String, String> {
     bytecode_placeholders(&mut ph, &sides, kbc);
     da_placeholders(&mut ph);
     signature_placeholders(&mut ph);
+    // The signature schemes' constants this fork no longer computes (its statement carries no signature claims, and
+    // their cells are upstream's statement's): upstream's own values for exactly these names. Any other name upstream
+    // adds, or this fork stops setting, fails here, so that no constant of the join is taken from upstream unseen.
+    const UPSTREAMS: [&str; 15] = [
+        "CLAIM_CELLS_PLACEHOLDER",
+        "CLAIM_HINT_PLACEHOLDER",
+        "DIGIT_GROUP_PLACEHOLDER",
+        "DIGIT_SUMS_PLACEHOLDER",
+        "GRID0_PLACEHOLDER",
+        "LX_FRAME0_PLACEHOLDER",
+        "LX_FRAME_PLACEHOLDER",
+        "LX_LAST_PLACEHOLDER",
+        "LX_WINDOW_PLACEHOLDER",
+        "SP_FRAME0_PLACEHOLDER",
+        "SP_FRAME_PLACEHOLDER",
+        "SP_LAST_PLACEHOLDER",
+        "SP_ROOTS_LAST_PLACEHOLDER",
+        "SP_WOTS_BLOCKS_PLACEHOLDER",
+        "WOTS_BLOCKS_PLACEHOLDER",
+    ];
+    for (name, value) in aggregation::placeholder_map(kbc) {
+        if !ph.0.contains_key(&name) {
+            assert!(UPSTREAMS.contains(&name.as_str()), "{name} would come from upstream's placeholder map");
+            ph.0.insert(name, value);
+        }
+    }
+    for name in UPSTREAMS {
+        assert!(ph.0.contains_key(name), "upstream no longer sets {name}");
+    }
     ph.0
 }
 
@@ -319,27 +315,17 @@ fn constants(ph: &mut Placeholders) {
         ("DA_LOG_MAX_ROWS", &DA_MAX_ROWS.ilog2()),
         // Both signature schemes and the coverage caps.
         ("W", &lx::W),
-        ("DIGIT_GROUP", &DIGIT_GROUP),
         ("V", &lx::V),
-        ("CLAIM_HINT", &CLAIM_HINT),
-        ("GRID0", &GRID0),
-        ("LX_LAST", &LX_LAST),
-        ("WOTS_BLOCKS", &WOTS_BLOCKS),
         ("LX_TARGET_SUM", &lx::TARGET_SUM),
         ("LX_HEIGHT", &lean_xmss::LOG_LIFETIME),
-        ("LX_WINDOW", &LX_WINDOW),
         ("CLAIM_GROUP", &CLAIM_GROUP),
-        ("CLAIM_CELLS", &CLAIM_CELLS),
         ("BIG_GROUPS", &BIG_GROUPS),
         ("MAX_RECURSIONS", &MAX_RECURSIONS),
         ("SP_TARGET_SUM", &sp::TARGET_SUM),
         ("SP_V", &sp::V),
         ("SP_CHAIN_STEPS", &(sp::CHAIN_LEN - 1)),
-        ("SP_LAST", &SP_LAST),
-        ("SP_WOTS_BLOCKS", &SP_WOTS_BLOCKS),
         ("SP_FORS_TREES", &sp::FORS_TREES),
         ("SP_FORS_HEIGHT", &sp::FORS_HEIGHT),
-        ("SP_ROOTS_LAST", &SP_ROOTS_LAST),
     ];
     for &(name, value) in constants {
         ph.set(name, value);
@@ -976,21 +962,7 @@ fn da_placeholders(ph: &mut Placeholders) {
 fn signature_placeholders(ph: &mut Placeholders) {
     use lean_sphincs::internals as sp;
     use lean_xmss::internals as lx;
-    // leanXMSS's WOTS+C: the digit sums of a dispatched group.
-    ph.list(
-        "DIGIT_SUMS",
-        (0..lx::CHAIN_LEN.pow(DIGIT_GROUP as u32)).map(|k| {
-            (0..DIGIT_GROUP)
-                .map(|r| k / lx::CHAIN_LEN.pow(r as u32) % lx::CHAIN_LEN)
-                .sum::<usize>()
-        }),
-    );
-    // Both schemes' FRAME as the message digest's input holds it (`frame_parts`).
-    for (name, frame) in [("LX", &lx::FRAME), ("SP", &sp::FRAME)] {
-        let (first, rest) = frame_parts(frame);
-        ph.set(&format!("{name}_FRAME0"), first);
-        ph.set(&format!("{name}_FRAME"), rest);
-    }
+    // leanXMSS's WOTS+C digit sums and both schemes' FRAME cells are upstream's (`placeholder_map`).
     // Each address type where a hash's cell 1 holds it, byte 13: its high limb's bit 40.
     let type_cell = |t: u8| F192::new(0, u64::from(t) << 40, 0);
     ph.set("LX_LEAF_TYPE", type_cell(lx::ADRS_WOTS_PK));

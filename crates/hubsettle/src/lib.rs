@@ -63,9 +63,9 @@ pub fn prove_credential(
     let mut witness = program.fact_head();
     let field = |cells: Vec<verifier::E>| cells.into_iter().map(|x| primitives::field::F192::new(x.c0, x.c1, x.c2)).collect();
     witness.extend(streams.into_iter().map(|(name, entries)| (name, entries.into_iter().map(field).collect())));
-    let (proof, _) = lean_vm_core::cpu::prove_zk(program.program(), &witness, made.public_input_scalars(), 1, rng)
+    let (proof, _) = hub::prove_app_zk(program.program(), &witness, made.public_input_scalars(), 1, rng)
         .map_err(|e| format!("the credential does not prove: {e:?}"))?;
-    Ok(hub::CredentialProof { proof: hub::zk_proof_bytes(&proof), ..made })
+    Ok(hub::CredentialProof { proof, ..made })
 }
 
 /// The hash lock, a fact program: whoever knows the secret states `hash(hash(secret, secret), payload)`.
@@ -120,9 +120,9 @@ pub fn fact_proof(app: &App, fact: Word, own: hub::Witness, zk: bool, plan: &Pla
         let made = FactProof { program: app.id(), fact, zk: true, proof: Vec::new() };
         let mut rng = rand::rng();
         let (proof, _) =
-            lean_vm_core::cpu::prove_zk(app.program(), &witness, made.public_input_scalars(), plan.inner_rate, &mut rng)
+            hub::prove_app_zk(app.program(), &witness, made.public_input_scalars(), plan.inner_rate, &mut rng)
                 .expect("the fact program proves in zero knowledge");
-        FactProof { proof: hub::zk_proof_bytes(&proof), ..made }
+        FactProof { proof, ..made }
     } else {
         app.prove_fact::<StableProver>(fact, own, plan.inner_rate).expect("the fact program proves").0
     };

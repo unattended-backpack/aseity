@@ -9,8 +9,8 @@
 //!
 //! - upstream's, unchanged: the in-guest verifier (`verify_sub` and everything it calls), the batching of deferred
 //!   bytecode claims (`aggregate_claims`) and the statement's packing of its words (`pack_pair`, `pack_last`), and
-//!   the host files `cells`, `child`, `claim_pool`, `deferred`, `placeholders` (which computes itself the signature
-//!   constants upstream's guest header declares) and the stream container in `hints`;
+//!   the host files `cells`, `child`, `claim_pool`, `deferred`, `placeholders` (which takes the signature constants
+//!   upstream's guest header declares from upstream's own map, those names alone) and the stream container in `hints`;
 //! - ours: the node (`guests/tree.py`), the statement, and this crate's `guest`, `node`, `proof` and `statement`.
 //!
 //! The stacked bytecode is too big to evaluate in a guest, so each node defers one claim on it and a join batches

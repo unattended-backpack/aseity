@@ -45,10 +45,10 @@ fn zk(app: &App, head_of: &App, secret: &Word) -> FactProof {
     let made = FactProof { program: head_of.id(), fact: fact_of(secret), zk: true, proof: Vec::new() };
     let mut rng = StdRng::seed_from_u64(7);
     let at = std::time::Instant::now();
-    let (proof, _) = lean_vm_core::cpu::prove_zk(app.program(), &witness, made.public_input_scalars(), 1, &mut rng)
+    let (proof, _) = hub::prove_app_zk(app.program(), &witness, made.public_input_scalars(), 1, &mut rng)
         .expect("the fact proves in zero knowledge");
-    println!("zero-knowledge fact proof: {} bytes, {:.2} s", proof.transcript.len() + proof.opening.len(), at.elapsed().as_secs_f64());
-    FactProof { proof: hub::zk_proof_bytes(&proof), ..made }
+    println!("zero-knowledge fact proof: {} bytes, {:.2} s", proof.len(), at.elapsed().as_secs_f64());
+    FactProof { proof: proof, ..made }
 }
 
 fn node(app: &App, proof: &FactProof) -> NodeProof {

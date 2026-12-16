@@ -27,9 +27,9 @@ fn message(k: u64) -> NodeProof {
     witness.push(("stub_secret".to_string(), vec![hash_to_scalars::<F192>(&secret).to_vec()]));
     let made = CredentialProof { program: CRED.id(), outputs: keccak256::hash_pair(&secret, &secret), proof: Vec::new() };
     let mut rng = StdRng::seed_from_u64(k);
-    let (proof, _) = lean_vm_core::cpu::prove_zk(CRED.program(), &witness, made.public_input_scalars(), 1, &mut rng)
+    let (proof, _) = hub::prove_app_zk(CRED.program(), &witness, made.public_input_scalars(), 1, &mut rng)
         .expect("the credential proves in zero knowledge");
-    let credential = CredentialProof { proof: hub::zk_proof_bytes(&proof), ..made };
+    let credential = CredentialProof { proof: proof, ..made };
     prove_message::<StableProver>(&CRED, &credential, 3, 1, 1).expect("the message node proves").0
 }
 

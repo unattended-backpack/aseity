@@ -107,7 +107,8 @@ fn zk_guest_hints(
     proof: &[u8],
 ) -> Result<Vec<(String, Vec<Vec<F192>>)>, AggregateError> {
     let (transcript, opening) = super::zkproof::zk_proof_parts(proof).ok_or(AggregateError::InvalidChild)?;
-    aggregation::zk_guest::zk_hints(bytecode, public_input, transcript, opening).map_err(|_| AggregateError::InvalidChild)
+    aggregation::zk_guest::zk_hints(bytecode, public_input, transcript, opening, super::zkproof::ZK_SHAPES)
+        .map_err(|_| AggregateError::InvalidChild)
 }
 
 /// Prove a lift: `leaf` is a proof of `app`, so the node claims the leaf's span for the app's id.

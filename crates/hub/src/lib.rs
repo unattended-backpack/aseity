@@ -69,7 +69,7 @@ pub use statement::{
 pub const MAX_RECURSIONS: usize = 16;
 
 pub use verifier::{MAX_LOG_INV_RATE, MIN_LOG_INV_RATE};
-pub use zkproof::{verify_zk, zk_proof_bytes, zk_proof_parts};
+pub use zkproof::{ZK_SHAPES, ZkProveError, ZkShape, prove_app_zk, verify_zk, zk_proof_bytes, zk_proof_parts, zk_shape};
 
 /// The join's assembled source, for reading a refusal's line number.
 #[doc(hidden)]

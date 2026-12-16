@@ -25,9 +25,9 @@ fn credential(app: &App, secret: &Word, seed: u64) -> CredentialProof {
     witness.push(("stub_secret".to_string(), vec![hash_to_scalars::<F192>(secret).to_vec()]));
     let made = CredentialProof { program: app.id(), outputs: outputs_of(secret), proof: Vec::new() };
     let mut rng = StdRng::seed_from_u64(seed);
-    let (proof, _) = lean_vm_core::cpu::prove_zk(app.program(), &witness, made.public_input_scalars(), 1, &mut rng)
+    let (proof, _) = hub::prove_app_zk(app.program(), &witness, made.public_input_scalars(), 1, &mut rng)
         .expect("the credential proves in zero knowledge");
-    CredentialProof { proof: hub::zk_proof_bytes(&proof), ..made }
+    CredentialProof { proof, ..made }
 }
 
 fn message(proof: &CredentialProof, machine: u64, kind: u64) -> NodeProof {
@@ -69,12 +69,12 @@ fn the_message_node_takes_only_a_credentials_zero_knowledge_proof() {
     witness.push(("stub_secret".to_string(), vec![hash_to_scalars::<F192>(&[9; 32]).to_vec()]));
     let fact = FactProof { program: FACTS.id(), fact: outputs_of(&[9; 32]), zk: true, proof: Vec::new() };
     let mut rng = StdRng::seed_from_u64(2);
-    let (proof, _) = lean_vm_core::cpu::prove_zk(FACTS.program(), &witness, fact.public_input_scalars(), 1, &mut rng)
+    let (proof, _) = hub::prove_app_zk(FACTS.program(), &witness, fact.public_input_scalars(), 1, &mut rng)
         .expect("the fact proves");
-    let posing = CredentialProof { program: FACTS.id(), outputs: fact.fact, proof: hub::zk_proof_bytes(&proof) };
+    let posing = CredentialProof { program: FACTS.id(), outputs: fact.fact, proof: proof.clone() };
     assert!(prove_message::<StableProver>(&FACTS, &posing, 3, 1, 1).is_err());
     // The fact program's proof claimed of the credential program: its tag is the fact's, so it does not verify.
-    let posing = CredentialProof { program: CRED.id(), outputs: fact.fact, proof: hub::zk_proof_bytes(&proof) };
+    let posing = CredentialProof { program: CRED.id(), outputs: fact.fact, proof };
     assert!(matches!(prove_message::<StableProver>(&CRED, &posing, 3, 1, 1), Err(HubError::InvalidChild)));
     // A credential's proof taken as a fact: the fact node refuses it.
     let as_fact = FactProof { program: CRED.id(), fact: good.outputs, zk: true, proof: good.proof.clone() };
