@@ -89,7 +89,13 @@ keeps that layout and upstream's four scalars a step, so that every call site of
 To review: the four-scalar layout (the count word mid-message) is the one choice of shape here that upstream did not
 make for us.
 
-## Zero knowledge on plain WHIR (0007): a decision for Tim
+## Zero knowledge on plain WHIR (0007)
+
+**Decided 2026-12-16: option 1, for maintenance with upstream.** Upstream already has the hiding commitment on plain
+WHIR: leanPCS (`origin/lean-pcs`, ZOOK Construction 11.1, its zero knowledge proved in Lean on
+`origin/lean-pcs-security`). It is vendored unmodified as patch 0010, and our proofs are fitted to its one-point
+opening with two commitments (`docs/zk-deviations.md`, "Zero knowledge on leanPCS"). The analysis below is kept as
+it was written.
 
 0007's hiding commitment (`stable_prover/pcs/src/hiding.rs`, its rank model `hiding_model.rs`, and level 0 of
 `whir.rs`) is built on the WHIR of `ae93adc71`. That WHIR folds two lanes `F`, `G` into `G + (alpha + beta X) F`, so
