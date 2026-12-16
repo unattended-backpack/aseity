@@ -39,10 +39,12 @@ pub fn entries_hash(machines: &[(u64, Word, u64)]) -> Word {
     keccak256::hash(&parts)
 }
 
-/// The hash of a header: the deferred claim's coordinates then its value, each a cell (`c0`, `c1` little-endian).
-pub fn header_hash(point: &[[u64; 2]], value: [u64; 2]) -> Word {
-    let cells: Vec<u8> = point.iter().chain([&value]).flat_map(|s| [s[0].to_le_bytes(), s[1].to_le_bytes()].concat()).collect();
-    keccak256::hash(&cells)
+/// The hash of a header: the deferred claim's coordinates then its value, each a word of 24 bytes (`c0`, `c1`, `c2`
+/// little-endian), then zeros to a whole 16-byte cell: as a node's statement packs the same words.
+pub fn header_hash(point: &[[u64; 3]], value: [u64; 3]) -> Word {
+    let mut bytes: Vec<u8> = point.iter().chain([&value]).flatten().flat_map(|limb| limb.to_le_bytes()).collect();
+    bytes.resize(bytes.len().next_multiple_of(16), 0);
+    keccak256::hash(&bytes)
 }
 
 /// An upload's id: `H(sender | nonce)`, `abi.encode`.

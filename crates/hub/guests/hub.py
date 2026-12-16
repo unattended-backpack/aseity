@@ -89,15 +89,18 @@ def hub_word(p_0, p_1, s_0, s_1):
 
 
 def hub_digest(iv_0, iv_1, w_0, w_1, defer):
-    # A node's public input. The preimage is fixed-length (STMT_HEADER header cells, then the DEFER_STMT_CELLS
-    # deferred cells), so a plain hash. A parent rebuilds a child's with this same call, over its own `iv`.
+    # A node's public input. The preimage is fixed-length (STMT_HEADER header cells, each a digest half, then the
+    # DEFER_STMT_CELLS deferred words, 24 bytes each, two to three cells as upstream's `statement_digest` packs them),
+    # so a plain hash. A parent rebuilds a child's with this same call, over its own `iv`.
     cells = StackBuf(STMT_CELLS)
     cells[0] = iv_0
     cells[1] = iv_1
     cells[2] = w_0
     cells[3] = w_1
-    for i in unroll(0, DEFER_STMT_CELLS):
-        cells[STMT_DEFER_OFF + i] = defer[GEN ** i]
+    for p in unroll(0, STMT_PAIRS):
+        pack_pair(cells, STMT_DEFER_OFF + 3 * p, defer[GEN ** (2 * p)], defer[GEN ** (2 * p + 1)])
+    if const(DEFER_STMT_CELLS % 2 == 1):
+        pack_last(cells, STMT_DEFER_OFF + 3 * STMT_PAIRS, defer[GEN ** (DEFER_STMT_CELLS - 1)])
     out = StackBuf(2)
     keccak_cells(cells, out)
     return out[0], out[1]
@@ -282,7 +285,7 @@ def hub_chain(n_children_g, iv_0, iv_1, word, defer_stmt):
         child_pi[pi] = pi_0
         child_pi[pi * GEN] = pi_1
         verify_sub(pi_0, pi_1, iv_0, iv_1, g_squares, child_fresh * xc ** DEFER_SIZE, 0)
-    aggregate_claims(n_children_g, child_pi, child_fresh, child_carried, defer_stmt, g_squares * GEN ** WIN_TAB_AT)
+    aggregate_claims(n_children_g, child_pi, child_fresh, child_carried, defer_stmt)
     last = ends * n_children_g ** HUB_END
     st_0, st_1 = hub_statement(meta[2], meta[3], ends[GEN ** 0], ends[GEN ** 1], last[GEN ** 0], last[GEN ** 1], last[GEN ** 2], last[GEN ** 3])
     w_0, w_1 = hub_word(meta[0], meta[1], st_0, st_1)
@@ -312,7 +315,7 @@ def hub_bundle(n_children_g, iv_0, iv_1, word, defer_stmt):
         child_pi[pi] = pi_0
         child_pi[pi * GEN] = pi_1
         verify_sub(pi_0, pi_1, iv_0, iv_1, g_squares, child_fresh * xc ** DEFER_SIZE, 0)
-    aggregate_claims(n_children_g, child_pi, child_fresh, child_carried, defer_stmt, g_squares * GEN ** WIN_TAB_AT)
+    aggregate_claims(n_children_g, child_pi, child_fresh, child_carried, defer_stmt)
     cells = StackBuf(HUB_LIST + 1)
     for k in unroll(0, HUB_LIST):
         cells[k] = lst[GEN ** k]
@@ -341,10 +344,16 @@ def hub_batch_node(iv_0, iv_1, word, defer_stmt):
     child_pi[GEN ** 0] = pi_0
     child_pi[GEN ** 1] = pi_1
     verify_sub(pi_0, pi_1, iv_0, iv_1, g_squares, child_fresh, bind)
-    aggregate_claims(GEN, child_pi, child_fresh, child_carried, defer_stmt, g_squares * GEN ** WIN_TAB_AT)
+    aggregate_claims(GEN, child_pi, child_fresh, child_carried, defer_stmt)
     u_0, u_1 = bind_check(bind, g_squares)
+    # The header: the carried words at 24 bytes each, packed as a statement packs them (`pack_pair`).
+    packed = StackBuf(STMT_CELLS - STMT_DEFER_OFF)
+    for p in unroll(0, STMT_PAIRS):
+        pack_pair(packed, 3 * p, child_carried[GEN ** (2 * p)], child_carried[GEN ** (2 * p + 1)])
+    if const(DEFER_STMT_CELLS % 2 == 1):
+        pack_last(packed, 3 * STMT_PAIRS, child_carried[GEN ** (DEFER_STMT_CELLS - 1)])
     header = StackBuf(2)
-    keccak_cells([child_carried[GEN ** k] for k in unroll(0, DEFER_STMT_CELLS)], header)
+    keccak_cells(packed[0:STMT_CELLS - STMT_DEFER_OFF], header)
     out = StackBuf(2)
     keccak_cells([batch[2], batch[3], u_0, u_1, header[0], header[1], batch[0], batch[1], HUB_TAG_BFCT, 0], out)
     word[1] = out[0]

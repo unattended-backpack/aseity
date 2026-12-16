@@ -1,5 +1,5 @@
 //! The shape of a posted aggregate (`docs/posted-batches.md`, "Caps"): what a node-form proof of the hub's own program
-//! announces in its first 128 bytes, and whether every judge can verify a proof of that shape.
+//! announces in its first 192 bytes, and whether every judge can verify a proof of that shape.
 //!
 //! The shape is never declared beside a proof. It is read from the proof's own announcement, the eight scalars stage 1
 //! of every verifier reads first (the memory's log size, each table's row count, the code rate), and the layout those
@@ -13,8 +13,8 @@ use super::proof::NodeProof;
 use verifier::bus::{bus_layout, framework_log_rows};
 use verifier::layout::{MAX_LOG_MEMORY, MAX_STACKED_LOG, N_TABLES, build_layout};
 
-/// The bytes a shape is read from: `2 + N_TABLES` scalars of 16 bytes, low limb first.
-pub const SHAPE_BYTES: usize = 16 * (2 + N_TABLES);
+/// The bytes a shape is read from: `2 + N_TABLES` scalars of 24 bytes, low limb first.
+pub const SHAPE_BYTES: usize = 24 * (2 + N_TABLES);
 
 /// The caps a posted aggregate's shape must meet.
 pub mod caps {
@@ -54,7 +54,7 @@ pub struct Shape {
 /// Why a proof is outside the caps.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum OutOfCaps {
-    /// Fewer than [`SHAPE_BYTES`] bytes, or a scalar with a high limb.
+    /// Fewer than [`SHAPE_BYTES`] bytes, or a scalar with a limb above its low one.
     Unreadable,
     /// The announced sizes give the hub's bytecode no layout.
     NoLayout,
@@ -71,8 +71,8 @@ pub fn shape_of(proof: &[u8]) -> Result<Shape, OutOfCaps> {
     let head = proof.get(..SHAPE_BYTES).ok_or(OutOfCaps::Unreadable)?;
     let mut values = [0u64; 2 + N_TABLES];
     for (k, value) in values.iter_mut().enumerate() {
-        let scalar = &head[16 * k..16 * (k + 1)];
-        if scalar[8..] != [0; 8] {
+        let scalar = &head[24 * k..24 * (k + 1)];
+        if scalar[8..] != [0; 16] {
             return Err(OutOfCaps::Unreadable);
         }
         *value = u64::from_le_bytes(scalar[..8].try_into().expect("8 bytes"));

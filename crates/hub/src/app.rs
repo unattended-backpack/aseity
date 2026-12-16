@@ -19,7 +19,7 @@ use super::{MAX_LOG_INV_RATE, MIN_LOG_INV_RATE, Witness};
 use fiat_shamir_prover::merkle::hash_to_scalars;
 use isa::{Program, Prover, Stats};
 use lean_vm_core::cpu::{public_input_bytes, to_scalar};
-use primitives::field::F128;
+use primitives::field::F192;
 use verifier::layout::{BUS_BITS, OP_SET};
 use zkdsl_compiler::{compile_at_least, parse, parse_with_replacements};
 
@@ -95,7 +95,7 @@ pub struct App {
     wrapper: Wrapper,
     pages: usize,
     /// [`PAGE_SPAN`] cells a page.
-    image: Vec<F128>,
+    image: Vec<F192>,
     id: Word,
 }
 
@@ -126,8 +126,8 @@ impl FactProof {
     }
 
     /// The word as the prover takes it.
-    pub fn public_input_scalars(&self) -> [F128; 2] {
-        hash_to_scalars::<F128>(&self.word())
+    pub fn public_input_scalars(&self) -> [F192; 2] {
+        hash_to_scalars::<F192>(&self.word())
     }
 
     /// The 32 bytes the VM proof is verified against.
@@ -152,10 +152,10 @@ impl FactProof {
 }
 
 /// `eq(point, i)` for every `i`, bit `j` of `i` against `point[j]`.
-fn eq_table(point: &[F128]) -> Vec<F128> {
-    let mut table = vec![F128::ONE];
+fn eq_table(point: &[F192]) -> Vec<F192> {
+    let mut table = vec![F192::ONE];
     for &r in point {
-        let (low, high): (Vec<F128>, Vec<F128>) = table.iter().map(|&w| (w * (F128::ONE + r), w * r)).unzip();
+        let (low, high): (Vec<F192>, Vec<F192>) = table.iter().map(|&w| (w * (F192::ONE + r), w * r)).unzip();
         table = low.into_iter().chain(high).collect();
     }
     table
@@ -178,8 +178,8 @@ impl CredentialProof {
     }
 
     /// The word as the prover takes it.
-    pub fn public_input_scalars(&self) -> [F128; 2] {
-        hash_to_scalars::<F128>(&self.word())
+    pub fn public_input_scalars(&self) -> [F192; 2] {
+        hash_to_scalars::<F192>(&self.word())
     }
 
     /// The 32 bytes the VM proof is verified against.
@@ -347,12 +347,12 @@ impl App {
         for page in 0..pages {
             for pc in page * PAGE_ROWS..(page + 1) * PAGE_ROWS {
                 let words = row(pc);
-                image.extend(words.chunks(2).map(|pair| F128::new(pair[0], pair.get(1).copied().unwrap_or(0))));
+                image.extend(words.chunks(2).map(|pair| F192::new(pair[0], pair.get(1).copied().unwrap_or(0), 0)));
             }
-            image.resize((page + 1) * PAGE_SPAN, F128::ZERO);
+            image.resize((page + 1) * PAGE_SPAN, F192::ZERO);
         }
         let mut bytes = cell_bytes(image.iter().copied());
-        bytes.extend(cell_bytes([count(pages), F128::new(TAG_PROGRAM, 0)]));
+        bytes.extend(cell_bytes([count(pages), F192::new(TAG_PROGRAM, 0, 0)]));
         let id = keccak256::hash(&bytes);
         Ok(Self {
             program,
@@ -391,29 +391,29 @@ impl App {
 
     /// The app's stacked bytecode at `point` (the pc's coordinates, low bit first, then the slot's), from the image
     /// alone: what a lift computes.
-    pub fn evaluate(&self, point: &[F128]) -> F128 {
+    pub fn evaluate(&self, point: &[F192]) -> F192 {
         let log_rows = self.program.prog.len().trailing_zeros() as usize;
         assert_eq!(point.len(), log_rows + BUS_BITS);
         let slots = eq_table(&point[log_rows..]);
         let lo = eq_table(&point[..PAGE_LOG]);
         let hi = eq_table(&point[PAGE_LOG..log_rows]);
-        let value = |words: &mut dyn Iterator<Item = F128>| -> F128 {
-            words.zip(&slots[OPCODE_SLOT..]).fold(F128::ZERO, |sum, (word, &weight)| sum + weight * word)
+        let value = |words: &mut dyn Iterator<Item = F192>| -> F192 {
+            words.zip(&slots[OPCODE_SLOT..]).fold(F192::ZERO, |sum, (word, &weight)| sum + weight * word)
         };
-        let (mut total, mut weight) = (F128::ZERO, F128::ZERO);
+        let (mut total, mut weight) = (F192::ZERO, F192::ZERO);
         for page in 0..self.pages {
             let cells = &self.image[page * PAGE_SPAN..];
-            let mut sum = F128::ZERO;
+            let mut sum = F192::ZERO;
             for row in 0..PAGE_ROWS {
                 let cells = &cells[row * ROW_CELLS..(row + 1) * ROW_CELLS];
-                let mut words = cells.iter().flat_map(|cell| [cell.c0, cell.c1]).map(|limb| F128::new(limb, 0));
+                let mut words = cells.iter().flat_map(|cell| [cell.c0, cell.c1]).map(|limb| F192::new(limb, 0, 0));
                 sum += lo[row] * value(&mut words);
             }
             total += hi[page] * sum;
             weight += hi[page];
         }
-        let pad = value(&mut Self::pad_row().into_iter().map(|limb| F128::new(limb, 0)));
-        total + pad * (F128::ONE + weight)
+        let pad = value(&mut Self::pad_row().into_iter().map(|limb| F192::new(limb, 0, 0)));
+        total + pad * (F192::ONE + weight)
     }
 
     /// Prove a leaf: the app's machine, of `domain`, goes from `ends.before` to `ends.after`. `leaf` is the witness
@@ -454,7 +454,7 @@ impl App {
         if super::fake::on() {
             return Ok((leaf, Stats::default()));
         }
-        let public_input = hash_to_scalars::<F128>(&leaf.published()).map(|x| to_scalar(&x));
+        let public_input = hash_to_scalars::<F192>(&leaf.published()).map(|x| to_scalar(&x));
         let (proof, stats) = P::prove(&self.program, &witness, public_input, log_inv_rate).map_err(|error| {
             tracing::debug!(%error, "proving failed");
             AggregateError::ProvingFailed
@@ -464,7 +464,7 @@ impl App {
 
     /// The witness's head: the program's id and the machine's domain.
     fn head(&self, id: &Word, domain: &Word) -> Witness {
-        let head: Vec<F128> = [hash_to_scalars::<F128>(id), hash_to_scalars::<F128>(domain)].concat();
+        let head: Vec<F192> = [hash_to_scalars::<F192>(id), hash_to_scalars::<F192>(domain)].concat();
         let mut hints = Hints::default();
         hints.push("app_head", head);
         hints.witness()
@@ -478,16 +478,16 @@ impl App {
     /// The head of a fact program's witness: the program's id. What a zero-knowledge proof of a fact takes ahead of
     /// the program's own `app_fact` streams (`lean_vm_core::cpu::prove_zk`, against
     /// [`FactProof::public_input_scalars`]); [`Self::prove_fact`] makes a plain one.
-    pub fn fact_head(&self) -> Vec<(String, Vec<Vec<F128>>)> {
+    pub fn fact_head(&self) -> Vec<(String, Vec<Vec<F192>>)> {
         self.fact_head_as(&self.id)
     }
 
     /// [`Self::fact_head`] with the id the program is told is its own: how a test makes one program's proof state a
     /// fact of another's.
     #[doc(hidden)]
-    pub fn fact_head_as(&self, id: &Word) -> Vec<(String, Vec<Vec<F128>>)> {
+    pub fn fact_head_as(&self, id: &Word) -> Vec<(String, Vec<Vec<F192>>)> {
         assert!(matches!(self.wrapper, Wrapper::Fact | Wrapper::Credential), "only a fact program states a fact");
-        vec![("app_head".to_string(), vec![hash_to_scalars::<F128>(id).to_vec()])]
+        vec![("app_head".to_string(), vec![hash_to_scalars::<F192>(id).to_vec()])]
     }
 
     /// Prove plainly that this fact program states `fact`, from the witness of its `app_fact`. A witness that does
@@ -511,7 +511,7 @@ impl App {
         }
         let public_input = made.public_input_scalars().map(|x| to_scalar(&x));
         let mut hints = Hints::default();
-        hints.push("app_head", hash_to_scalars::<F128>(&self.id).to_vec());
+        hints.push("app_head", hash_to_scalars::<F192>(&self.id).to_vec());
         let mut witness = hints.witness();
         witness.extend(own);
         let (proof, stats) = P::prove(&self.program, &witness, public_input, log_inv_rate).map_err(|error| {
@@ -530,17 +530,17 @@ impl App {
         let mut witness = self.head(&self.id, domain);
         witness.extend(leaf);
         let named = LeafProof { program: self.id, domain: *domain, ends, proof: Vec::new() };
-        let public_input = hash_to_scalars::<F128>(&named.published()).map(|x| to_scalar(&x));
+        let public_input = hash_to_scalars::<F192>(&named.published()).map(|x| to_scalar(&x));
         P::prove(&self.program, &witness, public_input, MIN_LOG_INV_RATE).err().map(|error| error.to_string())
     }
 
     /// The hints a lift reads the image from: a block of 17 cells an entry.
-    pub(super) fn blocks(&self) -> impl Iterator<Item = Vec<F128>> + '_ {
-        self.image.chunks(CHUNK_CELLS).map(<[F128]>::to_vec)
+    pub(super) fn blocks(&self) -> impl Iterator<Item = Vec<F192>> + '_ {
+        self.image.chunks(CHUNK_CELLS).map(<[F192]>::to_vec)
     }
 
     /// The app's IV, which upstream derives from the whole padded bytecode: a lift is told it.
-    pub(super) fn iv(&self) -> [F128; 2] {
+    pub(super) fn iv(&self) -> [F192; 2] {
         hash_to_scalars(&self.program.bytecode().fiat_shamir_iv())
     }
 }
@@ -558,7 +558,7 @@ impl LeafProof {
 
     /// The 32 bytes the VM proof is verified against.
     pub fn public_input(&self) -> [u8; 32] {
-        public_input_bytes(&hash_to_scalars::<F128>(&self.published()))
+        public_input_bytes(&hash_to_scalars::<F192>(&self.published()))
     }
 
     /// Whether this is a proof of `app`, the way upstream verifies an execution: with a pass over the bytecode.
@@ -578,13 +578,13 @@ mod tests {
     use super::*;
     use lean_vm_core::cpu::from_scalar;
 
-    fn point(seed: u64, len: usize) -> Vec<F128> {
+    fn point(seed: u64, len: usize) -> Vec<F192> {
         let mut state = seed;
         let mut next = || {
             state = state.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
             state
         };
-        (0..len).map(|_| F128::new(next(), next())).collect()
+        (0..len).map(|_| F192::new(next(), next(), next())).collect()
     }
 
     /// The image's evaluation is the verifier's pass over the whole padded bytecode, at random points and at the
@@ -595,7 +595,7 @@ mod tests {
         let vars = app.program.prog.len().trailing_zeros() as usize + BUS_BITS;
         println!("stand-in app: {} instructions, {} pages", app.program.code_len(), app.pages);
         assert!(app.pages >= 1);
-        let truth = |point: &[F128]| {
+        let truth = |point: &[F192]| {
             let scalars: Vec<_> = point.iter().map(to_scalar).collect();
             from_scalar(app.program.bytecode().evaluate(&scalars).expect("a point of the bytecode's variables"))
         };
@@ -603,8 +603,8 @@ mod tests {
             let point = point(seed, vars);
             assert_eq!(app.evaluate(&point), truth(&point), "seed {seed}");
         }
-        let corner = |index: usize| -> Vec<F128> {
-            (0..vars).map(|j| if index >> j & 1 == 1 { F128::ONE } else { F128::ZERO }).collect()
+        let corner = |index: usize| -> Vec<F192> {
+            (0..vars).map(|j| if index >> j & 1 == 1 { F192::ONE } else { F192::ZERO }).collect()
         };
         let rows = app.program.prog.len();
         for pc in [0, 1, PAGE_ROWS - 1, app.pages * PAGE_ROWS - 1, app.pages * PAGE_ROWS, rows - 1] {

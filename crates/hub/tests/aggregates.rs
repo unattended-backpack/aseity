@@ -8,7 +8,7 @@
 use fiat_shamir_prover::merkle::hash_to_scalars;
 use hub::*;
 use lean_vm_core::StableProver;
-use primitives::field::F128;
+use primitives::field::F192;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 use std::sync::LazyLock;
@@ -24,7 +24,7 @@ fn hex(bytes: &[u8]) -> String {
 fn message(k: u64) -> NodeProof {
     let secret = keccak256::hash(&k.to_le_bytes());
     let mut witness = CRED.fact_head();
-    witness.push(("stub_secret".to_string(), vec![hash_to_scalars::<F128>(&secret).to_vec()]));
+    witness.push(("stub_secret".to_string(), vec![hash_to_scalars::<F192>(&secret).to_vec()]));
     let made = CredentialProof { program: CRED.id(), outputs: keccak256::hash_pair(&secret, &secret), proof: Vec::new() };
     let mut rng = StdRng::seed_from_u64(k);
     let (proof, _) = lean_vm_core::cpu::prove_zk(CRED.program(), &witness, made.public_input_scalars(), 1, &mut rng)
@@ -52,10 +52,12 @@ fn write_aggregates() {
         };
         assert!(aggregate.verify(), "the aggregate verifies");
         assert_eq!(aggregate.claim.word(), posted::aggregate_word(&words), "the aggregate claims the hub's word");
-        let limbs = |s: &verifier::E| [s.c0, s.c1];
-        let point: Vec<[u64; 2]> = aggregate.defer_point().iter().map(limbs).collect();
+        let limbs = |s: &verifier::E| [s.c0, s.c1, s.c2];
+        let point: Vec<[u64; 3]> = aggregate.defer_point().iter().map(limbs).collect();
         let value = limbs(&aggregate.defer_value());
-        let cells: Vec<u8> = point.iter().chain([&value]).flat_map(|s| [s[0].to_le_bytes(), s[1].to_le_bytes()].concat()).collect();
+        // The header: each word's 24 bytes, then zeros to a whole 16-byte cell.
+        let mut cells: Vec<u8> = point.iter().chain([&value]).flatten().flat_map(|limb| limb.to_le_bytes()).collect();
+        cells.resize(cells.len().next_multiple_of(16), 0);
         assert_eq!(keccak256::hash(&cells), posted::header_hash(&point, value));
         let json = serde_json::json!({
             "messages": n,
@@ -94,10 +96,12 @@ fn aggregates_off_the_frozen_rate() {
         let _ = take_refusal();
         let guest = prove_batch::<StableProver>(&aggregate, [0x5b; 32], 1).map(|_| ()).map_err(|e| format!("{e:?}: {:?}", take_refusal()));
         println!("rate {rate}: {} bytes; native {native}; caps {capped:?}; guest {guest:?}", aggregate.proof.len());
-        let limbs = |s: &verifier::E| [s.c0, s.c1];
-        let point: Vec<[u64; 2]> = aggregate.defer_point().iter().map(limbs).collect();
+        let limbs = |s: &verifier::E| [s.c0, s.c1, s.c2];
+        let point: Vec<[u64; 3]> = aggregate.defer_point().iter().map(limbs).collect();
         let value = limbs(&aggregate.defer_value());
-        let cells: Vec<u8> = point.iter().chain([&value]).flat_map(|s| [s[0].to_le_bytes(), s[1].to_le_bytes()].concat()).collect();
+        // The header: each word's 24 bytes, then zeros to a whole 16-byte cell.
+        let mut cells: Vec<u8> = point.iter().chain([&value]).flatten().flat_map(|limb| limb.to_le_bytes()).collect();
+        cells.resize(cells.len().next_multiple_of(16), 0);
         let json = serde_json::json!({
             "messages": 1, "rate": rate,
             "words": words.iter().map(|w| hex(w)).collect::<Vec<_>>(),

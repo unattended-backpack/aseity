@@ -51,8 +51,9 @@ AS_TAG_CANCEL = 7810207551067480944
 AS_CHUNK = 17
 AS_STATE = 13
 AS_CHUNKS = 122
-# The tower element `y`: a cell is `c0 + y * c1` for its limbs.
+# The tower elements `y` and `y^2`: a cell is `c0 + y * c1 + y^2 * c2` for its limbs.
 AS_Y = 18446744073709551616
+AS_Y2 = 340282366920938463463374607431768211456
 # A marker's tag, "hub/bat", and a spent-tag leaf's, "pcs/tagl".
 AS_TAG_BAT = 32758171628107112
 AS_TAG_TAG_LEAF = 7811319230337606512
@@ -69,7 +70,8 @@ AS_TAG_HUB_TAG = 29099074240279912
 AS_TAG_HUB_DKEY = 8747515929272939880
 
 
-# The 128 bits of a cell, lowest first: every cell has exactly one such run, so this stops no proof.
+# The 128 bits of a cell, lowest first: every cell whose top limb is zero, as every word a hash reads is, has
+# exactly one such run, so this stops no proof of one. A cell with a nonzero top limb has none.
 @inline
 def as_cell_bits(cell):
     bits = StackBuf(128)
@@ -135,16 +137,20 @@ def as_sub(a0, a1, b0, b1):
     return r0, r1, borrow
 
 
-# 1 if the cell is zero, else 0: by its two limbs, which lie in the 64-bit subfield where a test may branch.
+# 1 if the cell is zero, else 0: by its three limbs, which lie in the 64-bit subfield where a test may branch.
 def as_zero(cell):
-    limbs = StackBuf(2)
-    hint_f128_limbs(limbs, cell)
+    limbs = StackBuf(3)
+    hint_limbs(limbs, cell)
     assert_in_k(limbs[0], limbs[1])
-    assert cell == limbs[0] + AS_Y * limbs[1]
+    assert_in_k(limbs[2], limbs[2])
+    assert cell == limbs[0] + AS_Y * limbs[1] + AS_Y2 * limbs[2]
     z = StackBuf(1)
     if limbs[0] == 0:
         if limbs[1] == 0:
-            z[0] = 1
+            if limbs[2] == 0:
+                z[0] = 1
+            else:
+                z[0] = 0
         else:
             z[0] = 0
     else:

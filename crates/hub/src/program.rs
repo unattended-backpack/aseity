@@ -19,7 +19,7 @@ use super::statement::statement_digest;
 use isa::Stats;
 use lean_vm_core::cpu::{from_scalar, public_input_bytes, to_scalar};
 use pcs::{RingSwitchOpen, StackClaim};
-use primitives::field::{F64, F128};
+use primitives::field::{F64, F192};
 use primitives::transcript::ProverState;
 use std::sync::{Mutex, OnceLock, PoisonError};
 use verifier::{MAX_LOG_INV_RATE, MIN_LOG_INV_RATE, ProgramCommitment};
@@ -109,7 +109,7 @@ fn prove_root(
     let guest = unified_guest();
     let public_input = statement_digest(&super::word_list(&words), &defer);
     let public_bytes = public_input_bytes(&public_input);
-    let witness: Vec<(String, Vec<Vec<F128>>)> = witness
+    let witness: Vec<(String, Vec<Vec<F192>>)> = witness
         .into_iter()
         .map(|(name, entries)| {
             let entries = entries.into_iter().map(|entry| entry.into_iter().map(from_scalar).collect());
@@ -123,10 +123,10 @@ fn prove_root(
         // verifier will.
         let summary = verifier::replay_unchecked(guest.bytecode(), &public_bytes, &ps.proof_so_far())
             .expect("the prover's own proof walks");
-        let own: Vec<F128> = summary.bytecode_point.into_iter().map(from_scalar).collect();
+        let own: Vec<F192> = summary.bytecode_point.into_iter().map(from_scalar).collect();
         // The deferred claim goes into the proof, its point and then its value, ahead of the commitment: the
         // verifier reads it there and holds it to the one in the statement.
-        let sent: Vec<F128> = deferred.iter().copied().chain([deferred_value]).collect();
+        let sent: Vec<F192> = deferred.iter().copied().chain([deferred_value]).collect();
         ps.add_scalars(&sent);
         let stack = stack();
         let committed = pcs::commit(ps, &stack, log_stacked(), program_log_inv_rate);
@@ -202,7 +202,7 @@ pub fn open_program_claiming(
     let iv = verifier::Digest(unified_guest().bytecode().fiat_shamir_iv()).words();
     let mut ps = ProverState::new(iv, verifier::Digest(*seed).words());
     for (point, value) in claims {
-        let sent: Vec<F128> = point.iter().chain([value]).map(|&x| from_scalar(x)).collect();
+        let sent: Vec<F192> = point.iter().chain([value]).map(|&x| from_scalar(x)).collect();
         ps.add_scalars(&sent);
     }
     let stack = stack();
@@ -248,14 +248,12 @@ pub fn verify_program_opening(
         }
         values.push(sent[vars]);
     }
-    let halves = transcript.next_scalars(2)?;
-    let root = verifier::Digest::from_halves(halves[0], halves[1]);
+    let root = transcript.next_digest()?;
     if root != verifier::Digest(program.root) {
         return fail(VerifierError::ProgramRoot);
     }
-    let ood = verifier::read_ood(&mut transcript, vars, verifier::OOD_GRINDING_BITS)?;
-    transcript.grind_check(verifier::BATCH_GRINDING_BITS)?;
-    transcript.samples(2 * verifier::ring_switch::RING_MAP_WIDTH);
+    let ood = verifier::read_ood(&mut transcript, vars)?;
+    transcript.samples(verifier::ring_switch::MAP_CHALLENGES);
     let mut claims: Vec<verifier::StackClaim> = Vec::with_capacity(points.len() + 1);
     for (point, &value) in points.iter().zip(&values) {
         claims.push((Box::new(move |x| eq_eval(point, x)), value));
@@ -268,7 +266,6 @@ pub fn verify_program_opening(
         1 << verifier::INITIAL_FOLDING_FACTOR,
         program.log_inv_rate,
         &claims,
-        false,
     )?;
     transcript.finish()?;
     Ok(values)

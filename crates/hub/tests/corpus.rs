@@ -24,7 +24,7 @@ enum Op {
     Truncate { len: usize },
     Append { bytes: Vec<u8> },
     Header { cell: usize, mask: u8 },
-    /// One of the eight scalars the proof announces first (16 bytes each), set to `value`.
+    /// One of the eight scalars the proof announces first (24 bytes each), its low 16 bytes set to `value`.
     Announce { scalar: usize, value: u128 },
 }
 
@@ -44,8 +44,8 @@ impl Op {
 
     /// The case's node: the aggregate's claim, its deferred claim (the header) and its proof, mutated.
     fn apply(&self, node: &NodeProof) -> Option<NodeProof> {
-        let limbs = |s: &verifier::E| [s.c0, s.c1];
-        let mut point: Vec<[u64; 2]> = node.defer_point().iter().map(limbs).collect();
+        let limbs = |s: &verifier::E| [s.c0, s.c1, s.c2];
+        let mut point: Vec<[u64; 3]> = node.defer_point().iter().map(limbs).collect();
         let mut value = limbs(&node.defer_value());
         let mut proof = node.proof.clone();
         match self {
@@ -63,8 +63,9 @@ impl Op {
                 c[0] ^= u64::from(*mask);
             }
             Op::Announce { scalar, value } => {
-                let at = 16 * scalar;
+                let at = 24 * scalar;
                 proof[at..at + 16].copy_from_slice(&value.to_le_bytes());
+                proof[at + 16..at + 24].fill(0);
             }
         }
         NodeProof::from_parts(node.claim.clone(), &point, value, proof)

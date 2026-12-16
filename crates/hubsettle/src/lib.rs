@@ -770,7 +770,7 @@ mod tests {
     #[test]
     fn a_batch_node_is_a_fact_leaf_under_the_batch_marker() {
         let claim = Claim::Batch { batch: [1; 32], upload: [2; 32], header: [3; 32], word: [4; 32] };
-        let node = (1..64).find_map(|n| NodeProof::from_parts(claim.clone(), &vec![[0, 0]; n], [0, 0], Vec::new()));
+        let node = (1..64).find_map(|n| NodeProof::from_parts(claim.clone(), &vec![[0, 0, 0]; n], [0, 0, 0], Vec::new()));
         let tree = Tree::Fact(node.expect("a point of some length"));
         assert_eq!(tree.facts(), vec![(hub::posted::BATCH_FACT, [1; 32])]);
         assert_eq!(tree.word(), hub::posted::batch_fact(&[1; 32], &[2; 32], &[3; 32], &[4; 32]));
@@ -799,7 +799,7 @@ mod tests {
         } else {
             Claim::One { program, domain: other, ends: Ends { before: other, after: program, inbox: other } }
         };
-        let node = (1..64).find_map(|n| NodeProof::from_parts(claim.clone(), &vec![[0, 0]; n], [0, 0], Vec::new()));
+        let node = (1..64).find_map(|n| NodeProof::from_parts(claim.clone(), &vec![[0, 0, 0]; n], [0, 0, 0], Vec::new()));
         let node = node.expect("a point of some length");
         if fact { Tree::Fact(node) } else { Tree::Step(node) }
     }

@@ -37,7 +37,7 @@ fn run(from: &Ledger, messages: &[Message]) -> (Ledger, Ends, Witness, Vec<bool>
     let mut made = Vec::new();
     for message in messages {
         hints.push("stub_digests", [cells(&message.first), cells(&message.second)].concat());
-        hints.push("stub_what", vec![verifier::E::new(0, 0)]);
+        hints.push("stub_what", vec![verifier::E::new(0, 0, 0)]);
         let taken = ledger.take(&message.entry, &message.first, &message.second, &mut hints);
         if message.first == flat(b"") || message.first == flat(CANCEL) {
             ledger.wei(&message.first, &message.second, &message.stream, &taken, false, &mut hints);
@@ -50,7 +50,7 @@ fn run(from: &Ledger, messages: &[Message]) -> (Ledger, Ends, Witness, Vec<bool>
         };
         hints.push(
             "stub_ask",
-            [vec![verifier::E::new(u64::from(want), 0)], cells(&to).to_vec(), cells(&value).to_vec()].concat(),
+            [vec![verifier::E::new(u64::from(want), 0, 0)], cells(&to).to_vec(), cells(&value).to_vec()].concat(),
         );
         made.push(ledger.exit(want, &to, &value, &mut hints));
     }
@@ -151,7 +151,7 @@ fn the_escrow_takes_commitments_and_pays_cancels() {
     let mut short = witness.clone();
     let lengths = short.iter_mut().find(|(name, _)| name == "as_length").expect("the cancels are read whole");
     let k = lengths.1.len() - 3;
-    lengths.1[k] = vec![verifier::E::new(32, 0)];
+    lengths.1[k] = vec![verifier::E::new(32, 0, 0)];
     assert!(KIND.leaf_refusal::<StableProver>(&DOMAIN, ends, short).is_some(), "the digest binds the length");
     // A claim of a cancelled entry finds none, and nor does one naming an entry under another commitment.
     let mut again = ledger.clone();

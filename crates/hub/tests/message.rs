@@ -7,7 +7,7 @@ use fiat_shamir_prover::merkle::hash_to_scalars;
 use hub::posted::{aggregate_word, message_word_of};
 use hub::*;
 use lean_vm_core::StableProver;
-use primitives::field::F128;
+use primitives::field::F192;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 use std::sync::LazyLock;
@@ -22,7 +22,7 @@ fn outputs_of(secret: &Word) -> Word {
 
 fn credential(app: &App, secret: &Word, seed: u64) -> CredentialProof {
     let mut witness = app.fact_head();
-    witness.push(("stub_secret".to_string(), vec![hash_to_scalars::<F128>(secret).to_vec()]));
+    witness.push(("stub_secret".to_string(), vec![hash_to_scalars::<F192>(secret).to_vec()]));
     let made = CredentialProof { program: app.id(), outputs: outputs_of(secret), proof: Vec::new() };
     let mut rng = StdRng::seed_from_u64(seed);
     let (proof, _) = lean_vm_core::cpu::prove_zk(app.program(), &witness, made.public_input_scalars(), 1, &mut rng)
@@ -66,7 +66,7 @@ fn the_message_node_takes_only_a_credentials_zero_knowledge_proof() {
     let good = credential(&CRED, &[9; 32], 1);
     // A fact program's proof of the same "outputs": refused, the program is no credential program.
     let mut witness = FACTS.fact_head();
-    witness.push(("stub_secret".to_string(), vec![hash_to_scalars::<F128>(&[9; 32]).to_vec()]));
+    witness.push(("stub_secret".to_string(), vec![hash_to_scalars::<F192>(&[9; 32]).to_vec()]));
     let fact = FactProof { program: FACTS.id(), fact: outputs_of(&[9; 32]), zk: true, proof: Vec::new() };
     let mut rng = StdRng::seed_from_u64(2);
     let (proof, _) = lean_vm_core::cpu::prove_zk(FACTS.program(), &witness, fact.public_input_scalars(), 1, &mut rng)

@@ -3,7 +3,8 @@
 //! The source is five pieces, joined here so that upstream's files are used as vendored, not copied:
 //!
 //! 1. upstream's guest from its first line through `verify_sub` (the constants, then the in-guest verifier);
-//! 2. upstream's `aggregate_claims`, the batching of deferred bytecode claims;
+//! 2. upstream's `pack_pair` and `pack_last`, which lay a statement's deferred words out as its hash reads them, and
+//!    `aggregate_claims`, the batching of deferred bytecode claims;
 //! 3. upstream's zero-knowledge verifier, `guests/zk.py` (`zk_verify_execution`), with its own copy of the opening;
 //! 4. a batch node's byte binding, `guests/binding.py`;
 //! 5. the hub's node, `guests/hub.py`, which holds `main`.
@@ -23,7 +24,7 @@
 use super::placeholders::placeholder_map;
 use fiat_shamir_prover::merkle::hash_to_scalars;
 use isa::{CompiledProgram, Program};
-use primitives::field::F128;
+use primitives::field::F192;
 use std::sync::OnceLock;
 use zkdsl_compiler::{compile, parse_with_replacements};
 
@@ -175,13 +176,21 @@ fn opening_tables(constants: &str) -> (std::collections::BTreeSet<String>, Strin
 /// The whole guest's source.
 pub(super) fn source() -> String {
     let verifier_end = UPSTREAM
-        .find("\n# ============================ a raw signature's claim cells")
+        .find("\n# ============================ a raw signature's claims")
         .expect("upstream's guest still marks where its signature schemes start");
+    let pack = UPSTREAM
+        .find("\n@inline\ndef pack_pair(")
+        .expect("upstream's guest still defines pack_pair");
+    let pack_end = pack
+        + UPSTREAM[pack..]
+            .find("\n# A declared claim list")
+            .expect("upstream's guest still follows pack_last with its claim lists");
+    assert!(UPSTREAM[pack..pack_end].contains("\ndef pack_last("), "upstream's guest defines pack_last beside pack_pair");
     let batch = UPSTREAM
         .find("\ndef aggregate_claims(")
         .expect("upstream's guest still defines aggregate_claims");
     let (upstream_constants, upstream_verifier) = UPSTREAM[..verifier_end].split_at(first_function(UPSTREAM));
-    let upstream_functions = format!("{upstream_verifier}\n\n{}\n", &UPSTREAM[batch..]);
+    let upstream_functions = format!("{upstream_verifier}\n{}\n\n{}\n", &UPSTREAM[pack..pack_end], &UPSTREAM[batch..]);
     let mut constants = upstream_constants.to_string();
 
     // The opening's tables, their copies, and the functions the zero-knowledge verifier needs copies of.
@@ -304,7 +313,7 @@ pub fn unified_guest() -> &'static Program {
 }
 
 /// The guest's Fiat-Shamir IV as the two words a statement carries it in.
-pub(super) fn fiat_shamir_iv_scalars() -> [F128; 2] {
+pub(super) fn fiat_shamir_iv_scalars() -> [F192; 2] {
     hash_to_scalars(&unified_guest().bytecode().fiat_shamir_iv())
 }
 

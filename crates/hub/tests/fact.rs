@@ -5,7 +5,7 @@
 use fiat_shamir_prover::merkle::hash_to_scalars;
 use hub::*;
 use lean_vm_core::StableProver;
-use primitives::field::F128;
+use primitives::field::F192;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 use std::sync::LazyLock;
@@ -41,7 +41,7 @@ fn plain(app: &App, secret: &Word) -> FactProof {
 /// A zero-knowledge proof of `app` stating the fact of `secret`, told it is `head_of`.
 fn zk(app: &App, head_of: &App, secret: &Word) -> FactProof {
     let mut witness = head_of.fact_head();
-    witness.push(("stub_secret".to_string(), vec![hash_to_scalars::<F128>(secret).to_vec()]));
+    witness.push(("stub_secret".to_string(), vec![hash_to_scalars::<F192>(secret).to_vec()]));
     let made = FactProof { program: head_of.id(), fact: fact_of(secret), zk: true, proof: Vec::new() };
     let mut rng = StdRng::seed_from_u64(7);
     let at = std::time::Instant::now();
@@ -124,7 +124,7 @@ fn a_fact_node_refuses_another_fact() {
     // Driven past the host's check, the guest refuses: the word it rebuilds is not what the proof was made under.
     let refused = prove_fact_as::<StableProver>(&FACTS, &FACTS, &open, 1, |hints| {
         let head = hints.entry_mut("lift_head", 0);
-        head[1] = F128::new(head[1].c0 ^ 1, head[1].c1);
+        head[1] = F192::new(head[1].c0 ^ 1, head[1].c1, 0);
     });
     assert!(refused.is_err());
     let why = last_refusal().expect("the node ran and was refused");

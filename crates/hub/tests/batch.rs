@@ -6,7 +6,7 @@ use fiat_shamir_prover::merkle::hash_to_scalars;
 use hub::posted::{batch_fact, fingerprint};
 use hub::*;
 use lean_vm_core::StableProver;
-use primitives::field::F128;
+use primitives::field::F192;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 use std::sync::LazyLock;
@@ -15,7 +15,7 @@ static CRED: LazyLock<App> = LazyLock::new(|| App::credential(STUB_FACT).expect(
 
 fn credential(secret: &Word, seed: u64) -> CredentialProof {
     let mut witness = CRED.fact_head();
-    witness.push(("stub_secret".to_string(), vec![hash_to_scalars::<F128>(secret).to_vec()]));
+    witness.push(("stub_secret".to_string(), vec![hash_to_scalars::<F192>(secret).to_vec()]));
     let made = CredentialProof { program: CRED.id(), outputs: keccak256::hash_pair(secret, secret), proof: Vec::new() };
     let mut rng = StdRng::seed_from_u64(seed);
     let (proof, _) = lean_vm_core::cpu::prove_zk(CRED.program(), &witness, made.public_input_scalars(), 1, &mut rng)
@@ -68,20 +68,20 @@ fn a_batch_node_binds_nothing_else() {
     };
     refused("a lane of the back changed", &|h| {
         let lane = &mut h.entry_mut("bind_back", 0)[3];
-        *lane += F128::ONE;
+        *lane += F192::ONE;
     });
     refused("a lane of the back's last row changed", &|h| {
         let n = h.stream_mut("bind_back").len();
         let lane = &mut h.entry_mut("bind_back", n - 1)[0];
-        *lane += F128::ONE;
+        *lane += F192::ONE;
     });
     refused("a length eight bytes longer", &|h| {
         let length = &mut h.entry_mut("bind_shape", 0)[4];
-        *length += F128::new(8, 0);
+        *length += F192::new(8, 0, 0);
     });
     refused("a level's count one more", &|h| {
         let count = &mut h.entry_mut("bind_count", 0)[0];
-        *count *= F128::from(primitives::field::g_pow(1));
+        *count *= F192::from(primitives::field::g_pow(1));
     });
 }
 

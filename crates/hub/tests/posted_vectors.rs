@@ -43,8 +43,8 @@ fn vectors() -> Value {
     let e3 = entries_step(&e3a, &entries[1].hash());
     let entries_word = entries_hash(&[(3, e3, 2), (5, e5, 1)]);
     let words: Vec<[u8; 32]> = (0..64u8).map(w).collect();
-    let point = [[1u64, 2], [3, 4], [5, 6]];
-    let header = header_hash(&point, [7, 8]);
+    let point = [[1u64, 2, 3], [4, 5, 6], [7, 8, 9]];
+    let header = header_hash(&point, [10, 11, 12]);
     let upload_bytes: Vec<u8> = (0..10_000u32).map(|k| (k * 7 % 251) as u8).collect();
     let upload = upload_id(&[0x22; 20], 42);
     let u = fingerprint(&upload_bytes);
@@ -136,7 +136,7 @@ def app_fact(out):
 
 fn cells(word: &[u8; 32]) -> [E; 2] {
     let limb = |b: &[u8]| u64::from_le_bytes(b.try_into().unwrap());
-    [E::new(limb(&word[..8]), limb(&word[8..16])), E::new(limb(&word[16..24]), limb(&word[24..]))]
+    [E::new(limb(&word[..8]), limb(&word[8..16]), 0), E::new(limb(&word[16..24]), limb(&word[24..]), 0)]
 }
 
 fn tag_value(text: &[u8]) -> String {

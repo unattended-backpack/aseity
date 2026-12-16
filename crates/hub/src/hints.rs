@@ -2,17 +2,17 @@
 //! signature witnesses are gone (the tree verifies no signature).
 
 use lean_vm_core::cpu::to_scalar;
-use primitives::field::F128;
+use primitives::field::F192;
 
 /// Named hint entries for a single sub-proof, ordered within each stream.
-pub(super) type SubHints = Vec<(&'static str, Vec<F128>)>;
+pub(super) type SubHints = Vec<(&'static str, Vec<F192>)>;
 
 /// The `hint_witness` streams of a run: each a name and its entries, in the order the guest pops them.
 #[derive(Default)]
-pub struct Hints(pub(super) Vec<(String, Vec<Vec<F128>>)>);
+pub struct Hints(pub(super) Vec<(String, Vec<Vec<F192>>)>);
 
 impl Hints {
-    pub(super) fn push(&mut self, name: &str, entry: Vec<F128>) {
+    pub(super) fn push(&mut self, name: &str, entry: Vec<F192>) {
         match self.0.iter_mut().find(|(n, _)| n == name) {
             Some((_, entries)) => entries.push(entry),
             None => self.0.push((name.to_string(), vec![entry])),
@@ -26,19 +26,19 @@ impl Hints {
     }
 
     /// Stream `name`'s entries, for a test to forge.
-    pub fn stream_mut(&mut self, name: &str) -> &mut Vec<Vec<F128>> {
+    pub fn stream_mut(&mut self, name: &str) -> &mut Vec<Vec<F192>> {
         let (_, entries) = self.0.iter_mut().find(|(n, _)| n == name).expect("a hinted stream");
         entries
     }
 
     /// Entry `i` of stream `name`, for a test to forge.
-    pub fn entry_mut(&mut self, name: &str, i: usize) -> &mut Vec<F128> {
+    pub fn entry_mut(&mut self, name: &str, i: usize) -> &mut Vec<F192> {
         &mut self.stream_mut(name)[i]
     }
 
     /// The streams as [`isa::Prover::prove`] takes them.
     pub(super) fn witness(self) -> Vec<(String, Vec<Vec<verifier::E>>)> {
-        let scalars = |entry: Vec<F128>| entry.iter().map(to_scalar).collect();
+        let scalars = |entry: Vec<F192>| entry.iter().map(to_scalar).collect();
         let streams = self.0.into_iter();
         streams
             .map(|(name, entries)| (name, entries.into_iter().map(scalars).collect()))

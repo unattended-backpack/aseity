@@ -136,8 +136,8 @@ fn an_app_lifts_chains_and_bundles() {
 /// An app that proves any span it is told.
 const EVIL_LEAF: &str = include_str!("../guests/evil_leaf.py");
 
-fn g(n: usize) -> primitives::field::F128 {
-    primitives::field::F128::from(primitives::field::g_pow(n))
+fn g(n: usize) -> primitives::field::F192 {
+    primitives::field::F192::from(primitives::field::g_pow(n))
 }
 
 #[test]
@@ -190,7 +190,7 @@ fn a_lift_answers_for_the_app_it_names() {
     });
     refuses("a page too many", &|hints| {
         hints.entry_mut("lift_head", 0)[0] = g(2);
-        let zeros = vec![primitives::field::F128::ZERO; 17];
+        let zeros = vec![primitives::field::F192::ZERO; 17];
         hints.stream_mut("app_block").extend(std::iter::repeat_n(zeros, PAGE_CHUNKS));
     });
     refuses("more pages than a lift reads", &|hints| hints.entry_mut("lift_head", 0)[0] = g(MAX_PAGES + 1));
