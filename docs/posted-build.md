@@ -1023,6 +1023,10 @@ program opening and the in-guest rebuild; new deviations go there).
       and Receive's addresses are on one line. Ark's e2e (13 passed, 3 skipped as before; once, a Firefox backup
       test timed out and passed alone), its unit tests (15), its pcs page tests against the preview (3 passed); the
       page's tests (42 of 43, as before).
+66. **The hub's request, divided (Tim, 2026-12-16).** A light rule, inside the box's padding with room either side,
+    before the RPC part, before the operators' part, and before the answer (on every page's request). In each part the
+    description comes first, then the label with its box. Checked: headless (the ws:// run of item 65 again, as before),
+    Ark's chrome e2e for the provider, the operators and the accounts (4 passed), its pcs page tests (3 passed).
 
 ### Step 6d, part 1: Brainfuck on posted batches (done)
 

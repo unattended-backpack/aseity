@@ -174,8 +174,10 @@ label.tick input { margin-top: 3px; flex: none; }
 .operator-row input { flex: 1 1 auto; }
 .operators .suggested div, section .suggested div { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; overflow-wrap: anywhere; }
 .operator-row button { flex: none; white-space: nowrap; align-self: center; }
-/* A field's hint, between its label and its box. */
-p.hint { margin: 0 0 6px; }
+/* A rule between the parts of a box: inside its padding, with room on both sides. */
+hr.divide { border: 0; border-top: 1px solid var(--rule); margin: 18px 0 16px; }
+hr.divide + p { margin-top: 0; }
+hr.divide + .stack { margin-top: 0; }
 /* The operators, numbered at the box's left edge, each with its delete. */
 .operator-row.numbered { position: relative; }
 .operator-row.numbered .number { position: absolute; left: 0; top: 0; bottom: 0; width: 30px; display: flex; align-items: center;

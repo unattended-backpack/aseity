@@ -59,14 +59,16 @@ export async function showApproval(app: HTMLElement, id: string, done: () => voi
           h('p', { class: 'soft' }, nodeInput ? 'This page requires you provide your Ethereum RPC URL and Operator URL.' : 'This page requires you provide your Operator URL.'),
           ...(nodeInput
             ? [
+                h('hr', { class: 'divide' }),
+                h('p', { class: 'soft' }, 'Provide an Ethereum node that you run and trust. Your security and privacy depend on it.'),
                 h('label', { for: 'hub-node' }, 'Ethereum RPC URL'),
-                h('p', { class: 'soft hint' }, 'Provide an Ethereum node that you run and trust. Your security and privacy depend on it.'),
                 nodeInput,
                 suggested(hub.node ? [hub.node] : []),
               ]
             : []),
+          h('hr', { class: 'divide' }),
+          h('p', { class: 'soft' }, 'Operators form an offchain mempool of provers and relayers. Provide one you run and trust. Your privacy depends on it.'),
           h('label', {}, 'Operator URLs'),
-          h('p', { class: 'soft hint' }, 'Operators form an offchain mempool of provers and relayers. Provide one you run and trust. Your privacy depends on it.'),
           list,
           h('div', { class: 'stack' }, h('button', { type: 'button', id: 'add-operator', onclick: () => addRow() }, 'Add Another Operator')),
           suggested(hub.operators),
@@ -128,6 +130,7 @@ export async function showApproval(app: HTMLElement, id: string, done: () => voi
                 : false,
             ] as (HTMLElement | false)[])),
         h('p', { class: 'note bad' }, note),
+        h('hr', { class: 'divide' }),
         h(
           'div',
           { class: 'stack' },
