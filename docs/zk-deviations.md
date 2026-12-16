@@ -25,3 +25,47 @@ A batch node rebuilds the posted aggregate from the uploaded bytes inside the gu
 landing names are exactly the ones its verifier walked (decision 6 of `docs/posted-batches.md`). The rebuild uses
 the vendored verifier's own walk; the witness builder walks the proof natively first and makes no witness for most
 content mutations, so the guest runs on 68 of the corpus's 332 cases (`TODO.md`, the corpus's guest leg).
+
+## Zero knowledge on leanPCS, 2026-12-16
+
+Tim chose upstream's own hiding commitment (option 1 of `docs/leanvm160.md`) for maintenance with upstream. The X-shifted
+fold, its padding and its rank model (0007's `hiding.rs`, `hiding_model.rs`) are gone. The hiding opening is now
+upstream's leanPCS (`crates/lean_pcs`, ZOOK Construction 11.1), vendored unmodified as patch 0010 from `origin/lean-pcs`
+at `72bc6402f`. That commit is a draft on a branch, not a release: it states that it gives the same proof bytes as
+`008c688d3`, the code the Lean theorem `zeroKnowledge_holds` (`origin/lean-pcs-security`) speaks about.
+
+leanPCS commits `2^n` words of `K` (`16 <= n <= 32`), opens once per commitment at one point of `E^n`, and hides the
+words from an honest verifier except the claimed value and the commitment's two out-of-domain values. Our proofs used
+one opening of a general weight over the data, the keys and the outer proof. We fit our side to leanPCS's interface
+rather than patching it:
+
+1. **Two commitments.** `A` holds the execution stack; `B` holds the key slots (dummies, the outer Spartan's mask,
+   the keys). Both are committed before the hidden section, as layout K1 committed its one stack. Each has a block of
+   uniform pad words at its end that no claim of ours weighs.
+2. **The data's claims reduced in the hidden section.** The ring-switched claim and every column's point claim (a
+   point claim on a placed column is a point claim on `A`: the placement's bits are coordinates) are batched by a
+   random combination into `sum_x W(x) A(x) = c`, then a sumcheck of `n` degree-2 rounds reduces it to `A(r)`. Its
+   messages and `c` are hidden scalars, so the outer proof checks them as it checks the rest of the walk. leanPCS
+   then opens `A` at `r`, and the revealed `A(r)` enters the outer system as a public constant.
+3. **The outer claim as one point.** A slot is an element of `E`, three words `c_0, c_1, c_2` and a zero word, at word
+   index `4s + l`. At `t = (y / (1 + y), y^2 / (1 + y^2))` the weights `eq(t, l)` are `lambda (1, y, y^2, y^3)` with
+   `lambda = 1 / ((1 + y)(1 + y^2))`, so `B(t, p) = lambda z(p)`: the outer Spartan's claim on the slots at `p` is one
+   point claim on `B`. (A nonzero fourth word only changes which element of `E` a slot is, `c_0 + c_1 y + c_2 y^2 +
+   c_3 y^3`, consistently in every claim, so soundness does not lean on it.)
+
+**What is revealed, and why it is hidden.** Per commitment, three elements of `E`, nine `K`-linear functionals of the
+words.
+
+- `B(t, p)` is the outer claim's value, which 0007 already made public; the outer proof's uniform dummy slots mask it,
+  as before.
+- `A(r)`, and both commitments' out-of-domain values, are each a `K`-linear map of the words. Their restriction to the
+  commitment's pad must have full rank (nine on `A`, six on `B`, whose claim does not weigh the pad). The words are
+  then uniform and independent of the data whatever the data. A test computes that rank at real points.
+
+**The cost.** Two leanPCS openings where 0007 had one, and the hub's guest verifies both. If that is too much, letting
+leanPCS open several point claims at once would merge `A` and `B`; that is a change to upstream's construction and
+Tim's call.
+
+**Assumptions.** The Lean theorem covers one opening of one commitment; we use two independent commitments, each
+opened once, with fresh randomness. The values we reveal are covered by our pad argument above, not by upstream's
+theorem, which leaves them public by statement.
