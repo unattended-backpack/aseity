@@ -173,8 +173,8 @@ With `SIGNER=docker`, operations and messages are signed by the signer's image (
 
 The verifier and the factory are deployed through [CreateX](https://github.com/pcaversaccio/createx), each at the address its salt in [`Addresses.sol`](./contracts/script/Addresses.sol) gives, the same on every chain:
 
-- `LeanSphincs`: `0x00000000504c1EB267e761dE9af42eAA3a1ba949`
-- `PQAccountFactory`: `0x0000000063a9c5AE0D5f1F24a389D17143b82007`
+- `LeanSphincs`: `0x0000000037C0099ec03Cb4C16968170062c90ad2`
+- `PQAccountFactory`: `0x000000000679e95F81F4a492806BE8A5877D2878`
 
 Neither is deployed on any public chain yet. Deploying both costs about 5.2 million gas; the verifier is upstream's fully unrolled code.
 

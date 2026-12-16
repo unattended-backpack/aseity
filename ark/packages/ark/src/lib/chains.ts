@@ -27,7 +27,7 @@ export const CHAINS: Chain[] = [
 export const txBytes = (id: number): number => CHAINS.find((c) => c.id === id)?.txBytes ?? TX_BYTES
 
 /** The vault factory: a node is used only once it is seen to hold it. */
-export const FACTORY = '0x0000000063a9c5AE0D5f1F24a389D17143b82007'
+export const FACTORY = '0x000000000679e95F81F4a492806BE8A5877D2878'
 
 export const chainName = (id: number): string => CHAINS.find((c) => c.id === id)?.name ?? `Chain ${id}`
 

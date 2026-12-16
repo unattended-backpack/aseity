@@ -56,7 +56,7 @@ unexport PCS_L1_RPC PCS_ADMIN_PRIVATE_KEY PCS_ETHERSCAN_API_KEY PCS_DEPLOY_WALLE
 # The signer
 #
 # `pqsa` holds the leanSPHINCS secret in a file only its owner may read and
-# signs 36-byte messages with it. It needs no network. SIGNER=docker runs it from
+# signs 40-byte messages with it. It needs no network. SIGNER=docker runs it from
 # its image (`make image`) with no network at all and the key's folder mounted
 # read-only.
 # ---------------------------------------------------------------------------
@@ -495,11 +495,11 @@ HOLDER_ENV = PQ_PUBLIC_KEY="$$($(PQSA) pubkey "$(PQSA_KEY)")" \
 	$(if $(MAX_PRIORITY_FEE),MAX_PRIORITY_FEE=$(MAX_PRIORITY_FEE)) $(if $(MAX_FEE),MAX_FEE=$(MAX_FEE)) \
 	$(if $(CALL_GAS),CALL_GAS=$(CALL_GAS)) $(if $(VERIFICATION_GAS),VERIFICATION_GAS=$(VERIFICATION_GAS))
 
-# The two words of the 36-byte public key in $$public, as the verifier takes
-# them: $$seed and $$root, each 18 bytes at the start of a word.
+# The two words of the 40-byte public key in $$public, as the verifier takes
+# them: $$seed and $$root, each 20 bytes at the start of a word.
 KEY_WORDS = key=$${public\#0x}; \
-	[ $${\#key} = 72 ] || { echo "Error: $$public is not a 36-byte public key." >&2; exit 1; }; \
-	seed=0x$${key:0:36}0000000000000000000000000000; root=0x$${key:36:36}0000000000000000000000000000
+	[ $${\#key} = 80 ] || { echo "Error: $$public is not a 40-byte public key." >&2; exit 1; }; \
+	seed=0x$${key:0:40}000000000000000000000000; root=0x$${key:40:40}000000000000000000000000
 
 KEY_THERE = [ -n "$(PQ_KEY_FILE)" ] && [ -f "$(PQ_KEY_FILE)" ] || { \
 		echo "Error: there is no leanSPHINCS key at '$(PQ_KEY_FILE)' (set PQ_KEY in .env, or make key)." >&2; exit 1; }
@@ -613,8 +613,8 @@ OP_SIGN = out=$$(cd contracts && env $(HOLDER_ENV) $$fund $${noncekey:+NONCE_KEY
 		echo "$$out" | tail -20 >&2; exit 1; }; \
 	echo "$$out" | sed -n 's/^ *\(account\|create\|prefund\|holds\|funds\|WARNING\)/  \1/p'; \
 	hash=$$(echo "$$out" | sed -n 's/^ *userOpHash \(0x[0-9a-f]\{64\}\)$$/\1/p'); \
-	message=$$(echo "$$out" | sed -n 's/^ *message \(0x[0-9a-f]\{72\}\)$$/\1/p'); \
-	[ -n "$$hash" ] && [ "$$message" = "$${hash}00000000" ] || { echo "Error: no operation hash." >&2; exit 1; }; \
+	message=$$(echo "$$out" | sed -n 's/^ *message \(0x[0-9a-f]\{80\}\)$$/\1/p'); \
+	[ -n "$$hash" ] && [ "$$message" = "$${hash}0000000000000000" ] || { echo "Error: no operation hash." >&2; exit 1; }; \
 	echo "Signing $$hash with leanSPHINCS ..."; \
 	sig=$$op.sig; $(PQSA) sign "$(PQSA_KEY)" "$$message" > "$$sig"; \
 	jq --rawfile s "$$sig" '.signature = ($$s | rtrimstr("\n"))' "$$op" > "$$op.tmp"; mv "$$op.tmp" "$$op"; rm -f "$$sig"
@@ -633,8 +633,8 @@ DIRECT_RUN = out=$$(cd contracts && env $(HOLDER_ENV) $$fund DIRECT_SUBMITTER=$$
 		echo "$$out" | tail -20 >&2; exit 1; }; \
 	echo "$$out" | sed -n 's/^ *\(account\|direct nonce\|funds\|WARNING\)/  \1/p'; \
 	digest=$$(echo "$$out" | sed -n 's/^ *digest \(0x[0-9a-f]\{64\}\)$$/\1/p'); \
-	message=$$(echo "$$out" | sed -n 's/^ *message \(0x[0-9a-f]\{72\}\)$$/\1/p'); \
-	[ -n "$$digest" ] && [ "$$message" = "$${digest}00000000" ] || { echo "Error: no direct digest." >&2; exit 1; }; \
+	message=$$(echo "$$out" | sed -n 's/^ *message \(0x[0-9a-f]\{80\}\)$$/\1/p'); \
+	[ -n "$$digest" ] && [ "$$message" = "$${digest}0000000000000000" ] || { echo "Error: no direct digest." >&2; exit 1; }; \
 	echo "Signing $$digest with leanSPHINCS ..."; \
 	sig=$$op.sig; $(PQSA) sign "$(PQSA_KEY)" "$$message" > "$$sig"; \
 	jq --rawfile s "$$sig" '.signature = ($$s | rtrimstr("\n"))' "$$op" > "$$op.tmp"; mv "$$op.tmp" "$$op"; rm -f "$$sig"; \
@@ -645,7 +645,7 @@ DIRECT_RUN = out=$$(cd contracts && env $(HOLDER_ENV) $$fund DIRECT_SUBMITTER=$$
 	$(PQSA_RELAY) direct "$(RELAY_SEED_FILE)" --index $$index --vault $$vault --data "$$op.data" --fund $(FUND_WEI) $(RELAY_ARGS)
 
 # One operation making $$calldata on the account: prepared by forge, its
-# message (its hash and four zero bytes) signed by the signer, the signature
+# message (its hash and eight zero bytes) signed by the signer, the signature
 # put in the operation's file, and the file relayed unless SUBMIT=0. Relayed
 # by the chain, it also pays the next head RELAY_FUND, and once the account
 # is deployed it takes the direct path (DIRECT_RUN) instead of the
@@ -725,7 +725,7 @@ rotate: build
 	public=$$($(PQSA_BIN) pubkey "$(NEW_PQ_KEY)"); \
 	$(KEY_WORDS); \
 	digest=$$(cast call "$$account" 'rotationDigest(address,bytes32,bytes32)(bytes32)' "$$verifier" "$$seed" "$$root"); \
-	proof=$$($(PQSA_BIN) sign "$(NEW_PQ_KEY)" "$${digest}00000000"); \
+	proof=$$($(PQSA_BIN) sign "$(NEW_PQ_KEY)" "$${digest}0000000000000000"); \
 	inner=$$(cast calldata 'rotate(address,bytes32,bytes32,bytes)' "$$verifier" "$$seed" "$$root" "$$proof"); \
 	calldata=$$(cast calldata 'execute(address,uint256,bytes)' "$$account" 0 "$$inner"); \
 	echo "Rotating $$account to the key $$public under the verifier $$verifier ..."; \
@@ -736,7 +736,7 @@ rotate: build
 	echo "The account now answers to the new key. Set PQ_KEY=$(NEW_PQ_KEY) and PQ_ACCOUNT=$$account in .env."
 
 # An ERC-1271 signature of an application's hash: the key signs the account's
-# messageDigest of it, and four zero bytes. Prints the signature.
+# messageDigest of it, and eight zero bytes. Prints the signature.
 #   make sign-message HASH=0x...
 .PHONY: sign-message
 sign-message: build
@@ -745,7 +745,7 @@ sign-message: build
 	@account=$$($(ACCOUNT_OF)); \
 	[ "$$(cast codesize "$$account")" != 0 ] || { echo "Error: the account $$account is not deployed yet; ERC-1271 needs its code." >&2; exit 1; }; \
 	digest=$$(cast call "$$account" 'messageDigest(bytes32)(bytes32)' "$(HASH)"); \
-	$(PQSA) sign "$(PQSA_KEY)" "$${digest}00000000"
+	$(PQSA) sign "$(PQSA_KEY)" "$${digest}0000000000000000"
 
 # Makes the relay chain's seed at RELAY_SEED, readable only by its owner.
 # Refuses to replace one. The seed holds no authority over any account; it

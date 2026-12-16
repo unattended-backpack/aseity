@@ -95,27 +95,27 @@ abstract contract Addresses is
 
   /// LeanSphincs's salt, written by `make salts`.
   bytes32 internal constant VERIFIER_SALT =
-    0x5168b661cf5ff900498794000000000000000000000000000000000000000000;
+    0x0bffeadd9e7044014912fb000000000000000000000000000000000000000000;
 
   /// The address LeanSphincs's salt gives.
   address internal constant VERIFIER =
-    0x00000000504c1EB267e761dE9af42eAA3a1ba949;
+    0x0000000037C0099ec03Cb4C16968170062c90ad2;
 
   /// The hash of the creation code LeanSphincs's salt was mined for.
   bytes32 internal constant VERIFIER_MINED =
-    0xbdcf263e33d80115072ee09d6aea5ae5e380baa1155619c6c25611f219537f6b;
+    0x9dbe0f0475386696ffd34685d8429a1e934233828332877e32552dd7a507ba88;
 
   /// PQAccountFactory's salt, written by `make salts`.
   bytes32 internal constant FACTORY_SALT =
-    0x4bc66d9c5701ca00d274e9000000000000000000000000000000000000000000;
+    0xb9a1db78edb87b01164a70000000000000000000000000000000000000000000;
 
   /// The address PQAccountFactory's salt gives.
   address internal constant FACTORY =
-    0x0000000063a9c5AE0D5f1F24a389D17143b82007;
+    0x000000000679e95F81F4a492806BE8A5877D2878;
 
   /// The hash of the creation code PQAccountFactory's salt was mined for.
   bytes32 internal constant FACTORY_MINED =
-    0xed86185a3f5b4bab8a12a0e22380a3c7a078f91f32f6382ca716c9f50ea91496;
+    0x4b1cd0c78bcbd701f4cb0dbff101366fac8ca2f6f39821e2a5792ea1db05f96e;
 
   /**
     The contracts this deployment makes, in order.

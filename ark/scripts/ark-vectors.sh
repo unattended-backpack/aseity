@@ -11,15 +11,15 @@ cd "$(dirname "$0")/.."
 export ETH_RPC_URL=$1 FOUNDRY_DISABLE_NIGHTLY_WARNING=1
 ACCOUNT=$2
 EP=0x433709009B8330FDa32311DF1C2AFA402eD8D009
-FACTORY=0x0000000063a9c5AE0D5f1F24a389D17143b82007
-VERIFIER=0x00000000504c1EB267e761dE9af42eAA3a1ba949
+FACTORY=0x000000000679e95F81F4a492806BE8A5877D2878
+VERIFIER=0x0000000037C0099ec03Cb4C16968170062c90ad2
 TO=0x90F79bf6EB2c4f870365E785982E1f101E93b906
 NEXT=0x4D9401E9be3e06016B4B06FFF93d16f7410a193A
 
 # A public key from a fixed secret, by the signer.
 KEY=$(mktemp); trap 'rm -f "$KEY"' EXIT; chmod 600 "$KEY"; echo 0x$(printf '5e%.0s' {1..32}) > "$KEY"
 PK=$(target/release/pqsa pubkey "$KEY")
-SEED=0x${PK:2:36}$(printf '0%.0s' {1..28}); ROOT=0x${PK:38:36}$(printf '0%.0s' {1..28})
+SEED=0x${PK:2:40}$(printf '0%.0s' {1..24}); ROOT=0x${PK:42:40}$(printf '0%.0s' {1..24})
 SENDER=$(cast call $FACTORY 'getAddress(address,bytes32,bytes32)(address)' $VERIFIER $SEED $ROOT)
 
 INIT=$FACTORY$(cast calldata 'createAccount(address,bytes32,bytes32)' $VERIFIER $SEED $ROOT | cut -c3-)
