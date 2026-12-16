@@ -436,7 +436,10 @@ contract LeanSphincsTest is
     _used = _before - gasleft();
   }
 
-  /// The gas of one verification of an account's message, and of the known answer.
+  /**
+    The gas of one verification: of an account's message, then of the known
+    answer.
+  */
   function test_gas () public view {
     string[2] memory _names = ["fresh/0/0", "upstream/known_answer"];
     for (uint256 i = 0; i < 2; i++) {
