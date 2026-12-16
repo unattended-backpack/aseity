@@ -55,7 +55,7 @@ const app = h('div', { id: 'app' })
 host.replaceChildren(
   ...(options.topBar === false ? [] : [h('div', { class: 'top' }, h('h1', {}, `${signer.name}`), accountButton, h('span', { class: 'spacer' }), lockButton, themeButton)]),
   app,
-  h('p', { class: 'note verse' }, 'By faith Noah, being warned of God of things not seen as yet, moved with fear, prepared an ark to the saving of his house. Hebrews 11:7'),
+  h('p', { class: 'note verse' }, 'By faith Noah, being warned of God of things not seen as yet, moved with fear, prepared an ark to the saving of his house.'),
 )
 
 /**
@@ -227,17 +227,18 @@ function another(): HTMLElement[] {
     h(
       'section',
       {},
-      h('h2', {}, 'A new vault'),
-      h('p', { class: 'soft' }, `A smart account of its own, sealed under ${signer.name}'s password, which opens every account: no other password.`),
-      h('div', { class: 'row' }, h('button', { type: 'button', class: 'primary', id: 'create', onclick: () => (working('Making a leanSPHINCS key and sealing it …'), void act(() => ask({ type: 'ark:vault-new' }))) }, 'Create the vault')),
+      h('p', { class: 'soft' }, `A smart account of its own, sealed under ${signer.name}'s password, which opens every account: no other password. A backup is opened with its own password, then sealed under ${signer.name}'s.`),
+      h('div', { class: 'stack' },
+        h('button', { type: 'button', class: 'primary', id: 'create', onclick: () => (working('Making a leanSPHINCS key and sealing it …'), void act(() => ask({ type: 'ark:vault-new' }))) }, 'Create Account'),
+        h('button', { type: 'button', id: 'import', onclick: () => go({ name: 'import' }) }, 'Import Backup'),
+      ),
     ),
     noteLine(),
-    h('section', {}, h('h2', {}, 'A vault you have'), h('p', { class: 'soft small' }, `Opened with its backup's password, then sealed under ${signer.name}'s.`), h('button', { type: 'button', onclick: () => go({ name: 'import' }) }, 'Import a backup')),
   ]
 }
 
 function welcome(): HTMLElement[] {
-  const password = h('input', { type: 'password', id: 'password', autocomplete: 'new-password' })
+  const password = h('input', { type: 'password', id: 'password', autocomplete: 'new-password', placeholder: `at least ${MIN_PASSWORD} characters` })
   const again = h('input', { type: 'password', id: 'again', autocomplete: 'new-password' })
   const submit = async (event: Event) => {
     event.preventDefault()
@@ -256,20 +257,21 @@ function welcome(): HTMLElement[] {
     h(
       'section',
       {},
-      h('h2', {}, 'A new vault'),
-      h('p', { class: 'soft' }, `A smart account that answers only to a post-quantum key. The key and the relay chain's seed are sealed under your password, here, in this browser. It is ${signer.name}'s password: it opens every account you add.`),
+      h('p', { class: 'soft' }, 'Create and manage an embedded post-quantum smart contract account signing with keys stored in the browser.'),
       h(
         'form',
         { onsubmit: (e) => void submit(e) },
-        h('label', { for: 'password' }, `${signer.name}'s password (at least ${MIN_PASSWORD} characters)`),
+        h('label', { for: 'password' }, 'Password'),
         password,
-        h('label', { for: 'again' }, 'Again'),
+        h('label', { for: 'again' }, 'Repeat'),
         again,
-        h('div', { class: 'row' }, h('button', { type: 'submit', class: 'primary', id: 'create' }, 'Create the vault')),
+        h('div', { class: 'stack' },
+          h('button', { type: 'submit', class: 'primary', id: 'create' }, 'Create Account'),
+          h('button', { type: 'button', id: 'import', onclick: () => go({ name: 'import' }) }, 'Import Backup'),
+        ),
       ),
     ),
     noteLine(),
-    h('section', {}, h('h2', {}, 'A vault you have'), h('button', { type: 'button', onclick: () => go({ name: 'import' }) }, 'Import a backup')),
   ]
 }
 

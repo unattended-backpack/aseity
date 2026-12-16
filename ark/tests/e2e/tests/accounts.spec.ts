@@ -28,7 +28,7 @@ test('chrome: two accounts, switched, renamed and one removed', async () => {
     // A second account: a vault of its own, sealed under Ark's password, which is not asked again.
     await page.click('#accounts')
     await page.click('#add-account')
-    await expect(page.getByText('A new vault')).toBeVisible()
+    await expect(page.locator('#create')).toHaveText('Create Account')
     await expect(page.locator('#accounts')).toHaveText('Account 2')
     await expect(page.locator('#password')).toHaveCount(0)
     await page.click('#create')

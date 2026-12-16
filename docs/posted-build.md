@@ -955,6 +955,17 @@ program opening and the in-guest rebuild; new deviations go there).
       button says "Open the Embedded Signer" or "Open the Injected Signer".
     - Checked: Ark's e2e (13 passed, 3 skipped as before), its unit tests (15), its pcs page tests against the
       preview (3 passed), the page's tests (42 of 43, as before).
+61. **The welcome box, the verse and the drawer's width (Tim, 2026-12-15).**
+    - The new vault box has no eyebrow; its text reads "Create and manage an embedded post-quantum smart contract
+      account signing with keys stored in the browser."; its fields are "Password" (the twelve-character floor is
+      its placeholder and its error) and "Repeat". "Create Account" and, under it, "Import Backup" are full-width
+      buttons in the one box; the separate "A vault you have" box is gone. Adding an account while unlocked has
+      the same two buttons.
+    - The verse has no citation: italic, centred, under a rule that runs across the view.
+    - The drawer's top rule is the weight of its left edge and meets it. The drawer is never narrower than 360px,
+      Chrome's floor for the side panel, by dragging or by a narrow window.
+    - Checked: Ark's e2e (13 passed, 3 skipped as before), its pcs page tests against the preview (3 passed), the
+      page's tests (42 of 43, as before); the drawer seen headless at its narrowest.
 
 ### Step 6d, part 1: Brainfuck on posted batches (done)
 

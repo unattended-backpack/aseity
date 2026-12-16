@@ -35,7 +35,7 @@ test('chrome: the popup, from onboarding to the lock', async () => {
     await page.setViewportSize({ width: 360, height: 540 })
     await page.goto(`chrome-extension://${chrome.extensionId}/popup.html`)
 
-    await expect(page.getByText('A new vault')).toBeVisible()
+    await expect(page.locator('#create')).toHaveText('Create Account')
     await shot(page, '1-welcome')
     await page.fill('#password', 'too short')
     await page.fill('#again', 'too short')

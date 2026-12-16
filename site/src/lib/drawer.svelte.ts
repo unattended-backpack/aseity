@@ -2,7 +2,8 @@
 // reader opens it; how wide, kept for the next. The page beside it makes room for it, and scrolls on its own.
 
 const WIDTH = 'wallet-drawer-width';
-export const NARROWEST = 340;
+// As narrow as Chrome lets its side panel be, where the extension's Ark shows the same views.
+export const NARROWEST = 360;
 export const WIDEST = 760;
 
 const kept = (key: string): string | null => {

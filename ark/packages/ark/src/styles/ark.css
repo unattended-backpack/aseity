@@ -122,7 +122,11 @@ button.copy[data-copied]::after { content: " · copied"; color: var(--soft); }
 select { width: 100%; font: 13px/20px var(--face); color: var(--ink); background: var(--well); border: 2px solid var(--line); padding: 6px 8px; }
 input[type=file] { font: 12px var(--face); color: var(--soft); margin-bottom: 6px; }
 textarea { resize: vertical; }
-.verse { margin-top: auto; padding-top: 8px; }
+/* The verse: at the foot, centred under a rule that runs from edge to edge of the view. */
+.verse { margin: auto -14px 0; padding: 12px 14px 0; border-top: 1px solid var(--rule); text-align: center; font-style: italic; }
+/* Buttons one under another, each as wide as its box. */
+.stack { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+.stack button { width: 100%; }
 
 /* The approval window. */
 body.window { min-height: 100vh; display: flex; flex-direction: column; }
