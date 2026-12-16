@@ -196,3 +196,19 @@ transaction is 11.8M (was 9.9M), under the 16.8M transaction cap. The rise is th
   over real child proofs) among them; the step test (`fiat_shamir_prover`, a step at every count and a grind of one
   and two blocks is Keccak-256 of its stated bytes); the guest's steps against the prover's, from a stack state and
   from a heap pointer (`zkdsl_compiler` `transcript_helpers`, 4).
+
+## Status, 2026-12-16 evening
+
+- **leanVM** (`vendor/leanVM`, patches 0001 to 0006, 0009 to 0012): upstream's leanPCS vendored unmodified (0010,
+  0011), zero knowledge on one leanPCS commitment and opening (0012, `docs/zk-deviations.md`). The workspace's 586
+  tests pass; the guest's zero-knowledge verifier agrees with the native one on honest and tampered proofs (21 tests),
+  and is built only for the shapes its host accepts.
+- **pcs**: every crate on the 192-bit field; the hub accepts one zero-knowledge shape, `(20, 1)`, the one every app
+  proof reaches, and refuses to prove any other; the hub's program is back to `2^19` instructions. 171 pcs tests and
+  124 of 124 `forge` tests pass on regenerated fixtures.
+- **L1**, against the 143-bit branch: a batch's resolution about 158M to 167M gas (session 1 113.6M to 123.4M, session
+  2 44.2M) against about 148M; the posted header 576 bytes; `settle` 145,047 gas, `land` 50,647. Zero-knowledge proofs
+  never reach L1: message nodes verify them in the guest.
+- **Ark**: done at 160 bits (above).
+- **Left**: the WebAssembly prover and replica, the page and Ark builds against the new tree, the end-to-end suites,
+  then the preview on separate ports.
