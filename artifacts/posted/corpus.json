@@ -5,7 +5,7 @@
       "case": "delete 1 byte at the meeting point",
       "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
       "mutation": {
-        "at": 56056,
+        "at": 54856,
         "len": 1,
         "op": "delete"
       },
@@ -16,7 +16,7 @@
       "case": "delete 16 bytes at the meeting point",
       "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
       "mutation": {
-        "at": 56056,
+        "at": 54856,
         "len": 16,
         "op": "delete"
       },
@@ -27,7 +27,7 @@
       "case": "delete 32 bytes at the meeting point",
       "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
       "mutation": {
-        "at": 56056,
+        "at": 54856,
         "len": 32,
         "op": "delete"
       },
@@ -38,7 +38,7 @@
       "case": "insert 1 byte at the meeting point",
       "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
       "mutation": {
-        "at": 56056,
+        "at": 54856,
         "bytes": "0x00",
         "op": "insert"
       },
@@ -49,7 +49,7 @@
       "case": "insert 16 bytes at the meeting point",
       "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
       "mutation": {
-        "at": 56056,
+        "at": 54856,
         "bytes": "0x00000000000000000000000000000000",
         "op": "insert"
       },
@@ -60,7 +60,7 @@
       "case": "insert 32 bytes at the meeting point",
       "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
       "mutation": {
-        "at": 56056,
+        "at": 54856,
         "bytes": "0xabababababababababababababababababababababababababababababababab",
         "op": "insert"
       },
@@ -71,7 +71,7 @@
       "case": "delete 1 byte at a scalar before the meeting point",
       "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
       "mutation": {
-        "at": 56040,
+        "at": 54840,
         "len": 1,
         "op": "delete"
       },
@@ -82,7 +82,7 @@
       "case": "delete 16 bytes at a scalar before the meeting point",
       "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
       "mutation": {
-        "at": 56040,
+        "at": 54840,
         "len": 16,
         "op": "delete"
       },
@@ -93,7 +93,7 @@
       "case": "delete 32 bytes at a scalar before the meeting point",
       "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
       "mutation": {
-        "at": 56040,
+        "at": 54840,
         "len": 32,
         "op": "delete"
       },
@@ -104,7 +104,7 @@
       "case": "insert 1 byte at a scalar before the meeting point",
       "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
       "mutation": {
-        "at": 56040,
+        "at": 54840,
         "bytes": "0x00",
         "op": "insert"
       },
@@ -115,7 +115,7 @@
       "case": "insert 16 bytes at a scalar before the meeting point",
       "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
       "mutation": {
-        "at": 56040,
+        "at": 54840,
         "bytes": "0x00000000000000000000000000000000",
         "op": "insert"
       },
@@ -126,7 +126,7 @@
       "case": "insert 32 bytes at a scalar before the meeting point",
       "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
       "mutation": {
-        "at": 56040,
+        "at": 54840,
         "bytes": "0xabababababababababababababababababababababababababababababababab",
         "op": "insert"
       },
@@ -137,7 +137,7 @@
       "case": "delete 1 byte at a hash past it",
       "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
       "mutation": {
-        "at": 56088,
+        "at": 54888,
         "len": 1,
         "op": "delete"
       },
@@ -148,7 +148,7 @@
       "case": "delete 16 bytes at a hash past it",
       "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
       "mutation": {
-        "at": 56088,
+        "at": 54888,
         "len": 16,
         "op": "delete"
       },
@@ -159,7 +159,7 @@
       "case": "delete 32 bytes at a hash past it",
       "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
       "mutation": {
-        "at": 56088,
+        "at": 54888,
         "len": 32,
         "op": "delete"
       },
@@ -170,7 +170,7 @@
       "case": "insert 1 byte at a hash past it",
       "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
       "mutation": {
-        "at": 56088,
+        "at": 54888,
         "bytes": "0x00",
         "op": "insert"
       },
@@ -181,7 +181,7 @@
       "case": "insert 16 bytes at a hash past it",
       "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
       "mutation": {
-        "at": 56088,
+        "at": 54888,
         "bytes": "0x00000000000000000000000000000000",
         "op": "insert"
       },
@@ -192,7 +192,7 @@
       "case": "insert 32 bytes at a hash past it",
       "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
       "mutation": {
-        "at": 56088,
+        "at": 54888,
         "bytes": "0xabababababababababababababababababababababababababababababababab",
         "op": "insert"
       },
@@ -225,7 +225,7 @@
       "case": "delete the last byte",
       "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
       "mutation": {
-        "at": 175735,
+        "at": 172455,
         "len": 1,
         "op": "delete"
       },
@@ -236,7 +236,7 @@
       "case": "delete the last 32 bytes",
       "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
       "mutation": {
-        "at": 175704,
+        "at": 172424,
         "len": 32,
         "op": "delete"
       },
@@ -274,30 +274,30 @@
     },
     {
       "aggregate": 1,
-      "case": "truncate to 87868 bytes",
+      "case": "truncate to 86228 bytes",
       "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
       "mutation": {
-        "len": 87868,
+        "len": 86228,
         "op": "truncate"
       },
       "native": "ProofExhausted"
     },
     {
       "aggregate": 1,
-      "case": "truncate to 56056 bytes",
+      "case": "truncate to 54856 bytes",
       "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
       "mutation": {
-        "len": 56056,
+        "len": 54856,
         "op": "truncate"
       },
       "native": "ProofExhausted"
     },
     {
       "aggregate": 1,
-      "case": "truncate to 56055 bytes",
+      "case": "truncate to 54855 bytes",
       "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
       "mutation": {
-        "len": 56055,
+        "len": 54855,
         "op": "truncate"
       },
       "native": "ProofExhausted"
@@ -381,29 +381,29 @@
         "mask": 1,
         "op": "header"
       },
-      "native": "GkrLayer(22)"
+      "native": "GkrLayer(20)"
     },
     {
       "aggregate": 1,
-      "case": "flip header cell 13",
+      "case": "flip header cell 12",
       "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
       "mutation": {
-        "cell": 13,
+        "cell": 12,
         "mask": 1,
         "op": "header"
       },
-      "native": "GkrLayer(22)"
+      "native": "GkrLayer(20)"
     },
     {
       "aggregate": 1,
-      "case": "flip header cell 25",
+      "case": "flip header cell 23",
       "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
       "mutation": {
-        "cell": 25,
+        "cell": 23,
         "mask": 1,
         "op": "header"
       },
-      "native": "GkrLayer(22)"
+      "native": "GkrLayer(20)"
     },
     {
       "aggregate": 1,
@@ -425,7 +425,7 @@
         "scalar": 0,
         "value": "1"
       },
-      "native": "GkrLayer(22)"
+      "native": "GkrLayer(20)"
     },
     {
       "aggregate": 1,
@@ -524,7 +524,7 @@
         "scalar": 1,
         "value": "0"
       },
-      "native": "GkrLayer(22)"
+      "native": "GkrLayer(20)"
     },
     {
       "aggregate": 1,
@@ -535,7 +535,7 @@
         "scalar": 1,
         "value": "1"
       },
-      "native": "GkrLayer(22)"
+      "native": "GkrLayer(20)"
     },
     {
       "aggregate": 1,
@@ -546,7 +546,7 @@
         "scalar": 1,
         "value": "31"
       },
-      "native": "GkrLayer(22)"
+      "native": "GkrLayer(20)"
     },
     {
       "aggregate": 1,
@@ -557,7 +557,7 @@
         "scalar": 1,
         "value": "32"
       },
-      "native": "GkrLayer(22)"
+      "native": "GkrLayer(20)"
     },
     {
       "aggregate": 1,
@@ -634,7 +634,7 @@
         "scalar": 2,
         "value": "0"
       },
-      "native": "GkrLayer(22)"
+      "native": "GkrLayer(20)"
     },
     {
       "aggregate": 1,
@@ -645,7 +645,7 @@
         "scalar": 2,
         "value": "1"
       },
-      "native": "GkrLayer(22)"
+      "native": "GkrLayer(20)"
     },
     {
       "aggregate": 1,
@@ -656,7 +656,7 @@
         "scalar": 2,
         "value": "31"
       },
-      "native": "GkrLayer(22)"
+      "native": "GkrLayer(20)"
     },
     {
       "aggregate": 1,
@@ -667,7 +667,7 @@
         "scalar": 2,
         "value": "32"
       },
-      "native": "GkrLayer(22)"
+      "native": "GkrLayer(20)"
     },
     {
       "aggregate": 1,
@@ -738,35 +738,35 @@
     {
       "aggregate": 1,
       "case": "announce 0 as scalar 3",
-      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
       "mutation": {
         "op": "announce",
         "scalar": 3,
         "value": "0"
       },
-      "native": "GkrLayer(22)"
+      "native": "GkrLayer(20)"
     },
     {
       "aggregate": 1,
       "case": "announce 1 as scalar 3",
-      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
       "mutation": {
         "op": "announce",
         "scalar": 3,
         "value": "1"
       },
-      "native": "GkrLayer(22)"
+      "native": "GkrLayer(20)"
     },
     {
       "aggregate": 1,
       "case": "announce 31 as scalar 3",
-      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
       "mutation": {
         "op": "announce",
         "scalar": 3,
         "value": "31"
       },
-      "native": "GkrLayer(22)"
+      "native": "GkrLayer(20)"
     },
     {
       "aggregate": 1,
@@ -777,7 +777,7 @@
         "scalar": 3,
         "value": "32"
       },
-      "native": "GkrLayer(22)"
+      "native": "GkrLayer(20)"
     },
     {
       "aggregate": 1,
@@ -848,13 +848,13 @@
     {
       "aggregate": 1,
       "case": "announce 0 as scalar 4",
-      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
       "mutation": {
         "op": "announce",
         "scalar": 4,
         "value": "0"
       },
-      "native": "GkrLayer(22)"
+      "native": "GkrLayer(20)"
     },
     {
       "aggregate": 1,
@@ -865,7 +865,7 @@
         "scalar": 4,
         "value": "1"
       },
-      "native": "GkrLayer(22)"
+      "native": "GkrLayer(20)"
     },
     {
       "aggregate": 1,
@@ -876,7 +876,7 @@
         "scalar": 4,
         "value": "31"
       },
-      "native": "GkrLayer(22)"
+      "native": "GkrLayer(20)"
     },
     {
       "aggregate": 1,
@@ -887,7 +887,7 @@
         "scalar": 4,
         "value": "32"
       },
-      "native": "GkrLayer(22)"
+      "native": "GkrLayer(20)"
     },
     {
       "aggregate": 1,
@@ -964,18 +964,18 @@
         "scalar": 5,
         "value": "0"
       },
-      "native": "GkrLayer(22)"
+      "native": "GkrLayer(20)"
     },
     {
       "aggregate": 1,
       "case": "announce 1 as scalar 5",
-      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
       "mutation": {
         "op": "announce",
         "scalar": 5,
         "value": "1"
       },
-      "native": "GkrLayer(22)"
+      "native": "GkrLayer(20)"
     },
     {
       "aggregate": 1,
@@ -986,18 +986,18 @@
         "scalar": 5,
         "value": "31"
       },
-      "native": "GkrLayer(22)"
+      "native": "GkrLayer(20)"
     },
     {
       "aggregate": 1,
       "case": "announce 32 as scalar 5",
-      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
       "mutation": {
         "op": "announce",
         "scalar": 5,
         "value": "32"
       },
-      "native": "GkrLayer(22)"
+      "native": "GkrLayer(20)"
     },
     {
       "aggregate": 1,
@@ -1074,7 +1074,7 @@
         "scalar": 6,
         "value": "0"
       },
-      "native": "GkrLayer(22)"
+      "native": "GkrLayer(20)"
     },
     {
       "aggregate": 1,
@@ -1085,7 +1085,7 @@
         "scalar": 6,
         "value": "1"
       },
-      "native": "GkrLayer(22)"
+      "native": "GkrLayer(20)"
     },
     {
       "aggregate": 1,
@@ -1096,7 +1096,7 @@
         "scalar": 6,
         "value": "31"
       },
-      "native": "GkrLayer(22)"
+      "native": "GkrLayer(20)"
     },
     {
       "aggregate": 1,
@@ -1107,7 +1107,7 @@
         "scalar": 6,
         "value": "32"
       },
-      "native": "GkrLayer(22)"
+      "native": "GkrLayer(20)"
     },
     {
       "aggregate": 1,
@@ -1195,7 +1195,7 @@
         "scalar": 7,
         "value": "1"
       },
-      "native": "GkrLayer(22)"
+      "native": "GkrLayer(20)"
     },
     {
       "aggregate": 1,
@@ -1294,7 +1294,7 @@
         "mask": 1,
         "op": "flip"
       },
-      "native": "GkrLayer(22)"
+      "native": "GkrLayer(20)"
     },
     {
       "aggregate": 1,
@@ -1309,10 +1309,10 @@
     },
     {
       "aggregate": 1,
-      "case": "flip bit 0 at 3668",
-      "guest": "the guest refused: write-once conflict at cell 26873: had b7dd19fa47f40944:27a4017ae44d7de4:2a77850cfc729d2b, new ef9c87271a5e7086:bfe99f90d0b674b5:1569082e010c25d3 at pc 250170 (in gkr_layer__L0_L1 (line 2498))",
+      "case": "flip bit 0 at 3599",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
       "mutation": {
-        "at": 3668,
+        "at": 3599,
         "mask": 1,
         "op": "flip"
       },
@@ -1320,10 +1320,10 @@
     },
     {
       "aggregate": 1,
-      "case": "mask 0xff at 3668",
+      "case": "mask 0xff at 3599",
       "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
       "mutation": {
-        "at": 3668,
+        "at": 3599,
         "mask": 255,
         "op": "flip"
       },
@@ -1331,10 +1331,10 @@
     },
     {
       "aggregate": 1,
-      "case": "flip bit 0 at 7336",
+      "case": "flip bit 0 at 7199",
       "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
       "mutation": {
-        "at": 7336,
+        "at": 7199,
         "mask": 1,
         "op": "flip"
       },
@@ -1342,10 +1342,10 @@
     },
     {
       "aggregate": 1,
-      "case": "mask 0xff at 7336",
-      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "case": "mask 0xff at 7199",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
       "mutation": {
-        "at": 7336,
+        "at": 7199,
         "mask": 255,
         "op": "flip"
       },
@@ -1353,10 +1353,10 @@
     },
     {
       "aggregate": 1,
-      "case": "flip bit 0 at 11004",
-      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "case": "flip bit 0 at 10799",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
       "mutation": {
-        "at": 11004,
+        "at": 10799,
         "mask": 1,
         "op": "flip"
       },
@@ -1364,10 +1364,10 @@
     },
     {
       "aggregate": 1,
-      "case": "mask 0xff at 11004",
+      "case": "mask 0xff at 10799",
       "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
       "mutation": {
-        "at": 11004,
+        "at": 10799,
         "mask": 255,
         "op": "flip"
       },
@@ -1375,32 +1375,10 @@
     },
     {
       "aggregate": 1,
-      "case": "flip bit 0 at 14672",
+      "case": "flip bit 0 at 14399",
       "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
       "mutation": {
-        "at": 14672,
-        "mask": 1,
-        "op": "flip"
-      },
-      "native": "GkrLayer(2)"
-    },
-    {
-      "aggregate": 1,
-      "case": "mask 0xff at 14672",
-      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
-      "mutation": {
-        "at": 14672,
-        "mask": 255,
-        "op": "flip"
-      },
-      "native": "GkrLayer(2)"
-    },
-    {
-      "aggregate": 1,
-      "case": "flip bit 0 at 18340",
-      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
-      "mutation": {
-        "at": 18340,
+        "at": 14399,
         "mask": 1,
         "op": "flip"
       },
@@ -1408,10 +1386,10 @@
     },
     {
       "aggregate": 1,
-      "case": "mask 0xff at 18340",
+      "case": "mask 0xff at 14399",
       "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
       "mutation": {
-        "at": 18340,
+        "at": 14399,
         "mask": 255,
         "op": "flip"
       },
@@ -1419,219 +1397,241 @@
     },
     {
       "aggregate": 1,
-      "case": "flip bit 0 at 22009",
+      "case": "flip bit 0 at 17999",
       "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
       "mutation": {
-        "at": 22009,
+        "at": 17999,
         "mask": 1,
         "op": "flip"
       },
-      "native": "KeccakProduct"
+      "native": "TableSumcheckTerminal"
     },
     {
       "aggregate": 1,
-      "case": "mask 0xff at 22009",
-      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
-      "mutation": {
-        "at": 22009,
-        "mask": 255,
-        "op": "flip"
-      },
-      "native": "KeccakProduct"
-    },
-    {
-      "aggregate": 1,
-      "case": "flip bit 0 at 25677",
-      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
-      "mutation": {
-        "at": 25677,
-        "mask": 1,
-        "op": "flip"
-      },
-      "native": "KeccakLayer"
-    },
-    {
-      "aggregate": 1,
-      "case": "mask 0xff at 25677",
-      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
-      "mutation": {
-        "at": 25677,
-        "mask": 255,
-        "op": "flip"
-      },
-      "native": "KeccakLayer"
-    },
-    {
-      "aggregate": 1,
-      "case": "flip bit 0 at 29345",
-      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
-      "mutation": {
-        "at": 29345,
-        "mask": 1,
-        "op": "flip"
-      },
-      "native": "KeccakProduct"
-    },
-    {
-      "aggregate": 1,
-      "case": "mask 0xff at 29345",
-      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
-      "mutation": {
-        "at": 29345,
-        "mask": 255,
-        "op": "flip"
-      },
-      "native": "KeccakProduct"
-    },
-    {
-      "aggregate": 1,
-      "case": "flip bit 0 at 33013",
-      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
-      "mutation": {
-        "at": 33013,
-        "mask": 1,
-        "op": "flip"
-      },
-      "native": "KeccakLayer"
-    },
-    {
-      "aggregate": 1,
-      "case": "mask 0xff at 33013",
-      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
-      "mutation": {
-        "at": 33013,
-        "mask": 255,
-        "op": "flip"
-      },
-      "native": "KeccakLayer"
-    },
-    {
-      "aggregate": 1,
-      "case": "flip bit 0 at 36681",
-      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
-      "mutation": {
-        "at": 36681,
-        "mask": 1,
-        "op": "flip"
-      },
-      "native": "KeccakLayer"
-    },
-    {
-      "aggregate": 1,
-      "case": "mask 0xff at 36681",
-      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
-      "mutation": {
-        "at": 36681,
-        "mask": 255,
-        "op": "flip"
-      },
-      "native": "KeccakLayer"
-    },
-    {
-      "aggregate": 1,
-      "case": "flip bit 0 at 40349",
-      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
-      "mutation": {
-        "at": 40349,
-        "mask": 1,
-        "op": "flip"
-      },
-      "native": "KeccakProduct"
-    },
-    {
-      "aggregate": 1,
-      "case": "mask 0xff at 40349",
-      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
-      "mutation": {
-        "at": 40349,
-        "mask": 255,
-        "op": "flip"
-      },
-      "native": "KeccakProduct"
-    },
-    {
-      "aggregate": 1,
-      "case": "flip bit 0 at 44018",
-      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
-      "mutation": {
-        "at": 44018,
-        "mask": 1,
-        "op": "flip"
-      },
-      "native": "KeccakLayer"
-    },
-    {
-      "aggregate": 1,
-      "case": "mask 0xff at 44018",
-      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
-      "mutation": {
-        "at": 44018,
-        "mask": 255,
-        "op": "flip"
-      },
-      "native": "KeccakLayer"
-    },
-    {
-      "aggregate": 1,
-      "case": "flip bit 0 at 47686",
-      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
-      "mutation": {
-        "at": 47686,
-        "mask": 1,
-        "op": "flip"
-      },
-      "native": "KeccakProduct"
-    },
-    {
-      "aggregate": 1,
-      "case": "mask 0xff at 47686",
-      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
-      "mutation": {
-        "at": 47686,
-        "mask": 255,
-        "op": "flip"
-      },
-      "native": "KeccakProduct"
-    },
-    {
-      "aggregate": 1,
-      "case": "flip bit 0 at 51354",
-      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
-      "mutation": {
-        "at": 51354,
-        "mask": 1,
-        "op": "flip"
-      },
-      "native": "KeccakLayer"
-    },
-    {
-      "aggregate": 1,
-      "case": "mask 0xff at 51354",
-      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
-      "mutation": {
-        "at": 51354,
-        "mask": 255,
-        "op": "flip"
-      },
-      "native": "KeccakLayer"
-    },
-    {
-      "aggregate": 1,
-      "case": "flip bit 0 at 55022",
-      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
-      "mutation": {
-        "at": 55022,
-        "mask": 1,
-        "op": "flip"
-      },
-      "native": "GrindingNonce"
-    },
-    {
-      "aggregate": 1,
-      "case": "mask 0xff at 55022",
+      "case": "mask 0xff at 17999",
       "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
       "mutation": {
-        "at": 55022,
+        "at": 17999,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "TableSumcheckTerminal"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 21599",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "at": 21599,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "KeccakProduct"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 21599",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "at": 21599,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "KeccakProduct"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 25198",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 25198,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "KeccakLayer"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 25198",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 25198,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "KeccakLayer"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 28798",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 28798,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "KeccakProduct"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 28798",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 28798,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "KeccakProduct"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 32398",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 32398,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "KeccakLayer"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 32398",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "at": 32398,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "KeccakLayer"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 35998",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 35998,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "KeccakProduct"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 35998",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 35998,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "KeccakProduct"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 39598",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 39598,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "KeccakLayer"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 39598",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 39598,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "KeccakLayer"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 43198",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "at": 43198,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "KeccakLayer"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 43198",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "at": 43198,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "KeccakLayer"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 46797",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "at": 46797,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "KeccakProduct"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 46797",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 46797,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "KeccakProduct"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 50397",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "at": 50397,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "KeccakLayer"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 50397",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "mutation": {
+        "at": 50397,
+        "mask": 255,
+        "op": "flip"
+      },
+      "native": "KeccakLayer"
+    },
+    {
+      "aggregate": 1,
+      "case": "flip bit 0 at 53997",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "mutation": {
+        "at": 53997,
+        "mask": 1,
+        "op": "flip"
+      },
+      "native": "GrindingNonce"
+    },
+    {
+      "aggregate": 1,
+      "case": "mask 0xff at 53997",
+      "guest": "the guest refused: write-once conflict at cell 108082: had 0:0:84dce202e7577d40, new 0:0:84dce202e7560000 at pc 125619 (in open_stacked__L4 (line 1368))",
+      "mutation": {
+        "at": 53997,
         "mask": 255,
         "op": "flip"
       },
@@ -1639,10 +1639,10 @@
     },
     {
       "aggregate": 1,
-      "case": "flip bit 0 at 58690",
-      "guest": "the guest refused: write-once conflict at cell 110817: had 0:2b82d6317284359:50860dbd0d04e4e7, new 0:e10700840131ceef:3c4f22aef8588231 at pc 134857 (in open_stacked__L2 (line 2333))",
+      "case": "flip bit 0 at 57597",
+      "guest": "the guest refused: write-once conflict at cell 108464: had 0:5305279082d322f3:d7cbb536765ed13c, new 0:1c32bf01595f4c8a:7a2dbea166570b0a at pc 126067 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 58690,
+        "at": 57597,
         "mask": 1,
         "op": "flip"
       },
@@ -1650,10 +1650,10 @@
     },
     {
       "aggregate": 1,
-      "case": "mask 0xff at 58690",
-      "guest": "the guest refused: write-once conflict at cell 110817: had 0:999277bd67376669:f8f58f1a73daaaa7, new 0:e10700840131ceef:3c4f22aef8588231 at pc 134857 (in open_stacked__L2 (line 2333))",
+      "case": "mask 0xff at 57597",
+      "guest": "the guest refused: write-once conflict at cell 108464: had 0:bd84ce4554d5bccc:44ee98692d2449bd, new 0:1c32bf01595f4c8a:7a2dbea166570b0a at pc 126067 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 58690,
+        "at": 57597,
         "mask": 255,
         "op": "flip"
       },
@@ -1661,10 +1661,10 @@
     },
     {
       "aggregate": 1,
-      "case": "flip bit 0 at 62358",
-      "guest": "the guest refused: write-once conflict at cell 176480: had 355f018c39df90ba:c353894a4ef0354b:adc31c4fb5c36710, new 4cc1e9a136435552:8fa30d1a1f4a1e84:2e044e43271daa01 at pc 452508 (in __loop0_final_folds__L2 (line 2009))",
+      "case": "flip bit 0 at 61197",
+      "guest": "the guest refused: write-once conflict at cell 172756: had dfb1a6ec2b439a8c:bac5b7880fee4c64:6e1dce5e3359e427, new 1264f1bca167c4d:e4b47f435f7bf421:c2c16326d9383e3a at pc 291897 (in __loop0_final_folds__L2 (line 2014))",
       "mutation": {
-        "at": 62358,
+        "at": 61197,
         "mask": 1,
         "op": "flip"
       },
@@ -1672,10 +1672,10 @@
     },
     {
       "aggregate": 1,
-      "case": "mask 0xff at 62358",
-      "guest": "the guest refused: write-once conflict at cell 176480: had 355f018c39df90ba:c353894a4ef0354b:adc31c4fb5c36710, new 978d429248e8885a:577fc54ae87f6b2b:6e4fd63a71cdd78d at pc 452508 (in __loop0_final_folds__L2 (line 2009))",
+      "case": "mask 0xff at 61197",
+      "guest": "the guest refused: write-once conflict at cell 172756: had dfb1a6ec2b439a8c:bac5b7880fee4c64:6e1dce5e3359e427, new e764531e472d7e1d:5fad49014cf51a00:41cd7d2fb5cf5ce0 at pc 291897 (in __loop0_final_folds__L2 (line 2014))",
       "mutation": {
-        "at": 62358,
+        "at": 61197,
         "mask": 255,
         "op": "flip"
       },
@@ -1683,10 +1683,10 @@
     },
     {
       "aggregate": 1,
-      "case": "flip bit 0 at 66027",
-      "guest": "the guest refused: write-once conflict at cell 176399: had 3e82730490e2677b:c11bf558f48da326:9810dc30dfa3264, new dd3c09650baa1f06:43d051886fa8f17:1ecfeb1496974c3a at pc 452508 (in __loop0_final_folds__L2 (line 2009))",
+      "case": "flip bit 0 at 64797",
+      "guest": "the guest refused: write-once conflict at cell 172783: had a394c91f17502101:d738554919f6ee0b:917dc3830454a6da, new 4d6f95d1e8992ac9:fdbe9f77c9bd4197:77e7e566453fea9 at pc 291897 (in __loop0_final_folds__L2 (line 2014))",
       "mutation": {
-        "at": 66027,
+        "at": 64797,
         "mask": 1,
         "op": "flip"
       },
@@ -1694,10 +1694,10 @@
     },
     {
       "aggregate": 1,
-      "case": "mask 0xff at 66027",
-      "guest": "the guest refused: write-once conflict at cell 176399: had 3e82730490e2677b:c11bf558f48da326:9810dc30dfa3264, new f5c185ad21f263a2:9fa99ab6f7bb5124:3ee6e2f8a00b2d01 at pc 452508 (in __loop0_final_folds__L2 (line 2009))",
+      "case": "mask 0xff at 64797",
+      "guest": "the guest refused: write-once conflict at cell 172783: had a394c91f17502101:d738554919f6ee0b:917dc3830454a6da, new af09b8f005119827:4cfc06ec90aafe0c:e217e410269e442d at pc 291897 (in __loop0_final_folds__L2 (line 2014))",
       "mutation": {
-        "at": 66027,
+        "at": 64797,
         "mask": 255,
         "op": "flip"
       },
@@ -1705,10 +1705,10 @@
     },
     {
       "aggregate": 1,
-      "case": "flip bit 0 at 69695",
-      "guest": "the guest refused: write-once conflict at cell 110715: had 0:c1c751ea98b26313:efcf10fdd52944e9, new 0:8dab2958abf3d3f7:5f7768f8ca1f0e9 at pc 134681 (in open_stacked__L2 (line 2333))",
+      "case": "flip bit 0 at 68396",
+      "guest": "the guest refused: write-once conflict at cell 108362: had 0:53ceced9cebc5a18:ed91d5403157a6fa, new 0:9f8c1ce0c323c9f2:e765b040302a6b94 at pc 125891 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 69695,
+        "at": 68396,
         "mask": 1,
         "op": "flip"
       },
@@ -1716,10 +1716,10 @@
     },
     {
       "aggregate": 1,
-      "case": "mask 0xff at 69695",
-      "guest": "the guest refused: write-once conflict at cell 110715: had 0:81c2b16cad75f65b:60791b816f3a0ec0, new 0:8dab2958abf3d3f7:5f7768f8ca1f0e9 at pc 134681 (in open_stacked__L2 (line 2333))",
+      "case": "mask 0xff at 68396",
+      "guest": "the guest refused: write-once conflict at cell 108362: had 0:1eb18666dfad3e4a:c6403f61433c9018, new 0:9f8c1ce0c323c9f2:e765b040302a6b94 at pc 125891 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 69695,
+        "at": 68396,
         "mask": 255,
         "op": "flip"
       },
@@ -1727,10 +1727,10 @@
     },
     {
       "aggregate": 1,
-      "case": "flip bit 0 at 73363",
-      "guest": "the guest refused: write-once conflict at cell 110715: had 0:495132b345542c7:a4a8c81d87f16a6, new 0:8dab2958abf3d3f7:5f7768f8ca1f0e9 at pc 134681 (in open_stacked__L2 (line 2333))",
+      "case": "flip bit 0 at 71996",
+      "guest": "the guest refused: write-once conflict at cell 108362: had 0:3d1a4a79c70b164:d504d337f4d4a125, new 0:9f8c1ce0c323c9f2:e765b040302a6b94 at pc 125891 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 73363,
+        "at": 71996,
         "mask": 1,
         "op": "flip"
       },
@@ -1738,10 +1738,10 @@
     },
     {
       "aggregate": 1,
-      "case": "mask 0xff at 73363",
-      "guest": "the guest refused: write-once conflict at cell 110715: had 0:85e801d4c8f3ad39:cc9964502f9ee3ba, new 0:8dab2958abf3d3f7:5f7768f8ca1f0e9 at pc 134681 (in open_stacked__L2 (line 2333))",
+      "case": "mask 0xff at 71996",
+      "guest": "the guest refused: write-once conflict at cell 108362: had 0:579fc50dea2f213a:736512abe01e11f9, new 0:9f8c1ce0c323c9f2:e765b040302a6b94 at pc 125891 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 73363,
+        "at": 71996,
         "mask": 255,
         "op": "flip"
       },
@@ -1749,10 +1749,10 @@
     },
     {
       "aggregate": 1,
-      "case": "flip bit 0 at 77031",
-      "guest": "the guest refused: write-once conflict at cell 110715: had 0:aa1d7c1ef819c5de:cb238a649528866e, new 0:8dab2958abf3d3f7:5f7768f8ca1f0e9 at pc 134681 (in open_stacked__L2 (line 2333))",
+      "case": "flip bit 0 at 75596",
+      "guest": "the guest refused: write-once conflict at cell 108362: had 0:b66cbcb3a227f208:9276e644f5962eec, new 0:9f8c1ce0c323c9f2:e765b040302a6b94 at pc 125891 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 77031,
+        "at": 75596,
         "mask": 1,
         "op": "flip"
       },
@@ -1760,10 +1760,10 @@
     },
     {
       "aggregate": 1,
-      "case": "mask 0xff at 77031",
-      "guest": "the guest refused: write-once conflict at cell 110715: had 0:c3db548a0a03f194:f772fa98fcc07408, new 0:8dab2958abf3d3f7:5f7768f8ca1f0e9 at pc 134681 (in open_stacked__L2 (line 2333))",
+      "case": "mask 0xff at 75596",
+      "guest": "the guest refused: write-once conflict at cell 108362: had 0:7cf81606b4605cf5:dda488cd74f73cf6, new 0:9f8c1ce0c323c9f2:e765b040302a6b94 at pc 125891 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 77031,
+        "at": 75596,
         "mask": 255,
         "op": "flip"
       },
@@ -1771,10 +1771,10 @@
     },
     {
       "aggregate": 1,
-      "case": "flip bit 0 at 80699",
-      "guest": "the guest refused: write-once conflict at cell 110715: had 0:e022309f28dacb16:118e2719ec471b24, new 0:8dab2958abf3d3f7:5f7768f8ca1f0e9 at pc 134681 (in open_stacked__L2 (line 2333))",
+      "case": "flip bit 0 at 79196",
+      "guest": "the guest refused: write-once conflict at cell 108362: had 0:84fd026df5b0a1f3:306e07cc76fefa47, new 0:9f8c1ce0c323c9f2:e765b040302a6b94 at pc 125891 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 80699,
+        "at": 79196,
         "mask": 1,
         "op": "flip"
       },
@@ -1782,10 +1782,10 @@
     },
     {
       "aggregate": 1,
-      "case": "mask 0xff at 80699",
-      "guest": "the guest refused: write-once conflict at cell 110715: had 0:89939ec8ca393ac2:84a1a84668133ef9, new 0:8dab2958abf3d3f7:5f7768f8ca1f0e9 at pc 134681 (in open_stacked__L2 (line 2333))",
+      "case": "mask 0xff at 79196",
+      "guest": "the guest refused: write-once conflict at cell 108362: had 0:fa0c7c63080d5208:419edfe217d5d0f7, new 0:9f8c1ce0c323c9f2:e765b040302a6b94 at pc 125891 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 80699,
+        "at": 79196,
         "mask": 255,
         "op": "flip"
       },
@@ -1793,10 +1793,10 @@
     },
     {
       "aggregate": 1,
-      "case": "flip bit 0 at 84367",
-      "guest": "the guest refused: write-once conflict at cell 110514: had 0:95d56a624142ef7:a1e896b4f6f1e01b, new 0:53684fe932069917:1c3bcfbde25e7c73 at pc 134453 (in open_stacked__L2 (line 2333))",
+      "case": "flip bit 0 at 82796",
+      "guest": "the guest refused: write-once conflict at cell 108161: had 0:827de1bde6ab9a08:6aed402f10c00b1e, new 0:85eb1b388db9abe5:ea99a32e1b94c365 at pc 125663 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 84367,
+        "at": 82796,
         "mask": 1,
         "op": "flip"
       },
@@ -1804,10 +1804,10 @@
     },
     {
       "aggregate": 1,
-      "case": "mask 0xff at 84367",
-      "guest": "the guest refused: write-once conflict at cell 110514: had 0:3627b3ab5acbe51f:b6a90d9d781402f6, new 0:53684fe932069917:1c3bcfbde25e7c73 at pc 134453 (in open_stacked__L2 (line 2333))",
+      "case": "mask 0xff at 82796",
+      "guest": "the guest refused: write-once conflict at cell 108161: had 0:2a48dceb575f7e81:54ae50f45ff3496d, new 0:85eb1b388db9abe5:ea99a32e1b94c365 at pc 125663 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 84367,
+        "at": 82796,
         "mask": 255,
         "op": "flip"
       },
@@ -1815,10 +1815,10 @@
     },
     {
       "aggregate": 1,
-      "case": "flip bit 0 at 88036",
-      "guest": "the guest refused: write-once conflict at cell 110514: had 0:666a6dd418e01086:f981758dd16fbf84, new 0:53684fe932069917:1c3bcfbde25e7c73 at pc 134453 (in open_stacked__L2 (line 2333))",
+      "case": "flip bit 0 at 86396",
+      "guest": "the guest refused: write-once conflict at cell 108161: had 0:5320834c3ef80025:18a0b810c06c57cf, new 0:85eb1b388db9abe5:ea99a32e1b94c365 at pc 125663 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 88036,
+        "at": 86396,
         "mask": 1,
         "op": "flip"
       },
@@ -1826,10 +1826,10 @@
     },
     {
       "aggregate": 1,
-      "case": "mask 0xff at 88036",
-      "guest": "the guest refused: write-once conflict at cell 110514: had 0:b4cbbde1fd8aaa82:fafa2d84b0927f3b, new 0:53684fe932069917:1c3bcfbde25e7c73 at pc 134453 (in open_stacked__L2 (line 2333))",
+      "case": "mask 0xff at 86396",
+      "guest": "the guest refused: write-once conflict at cell 108161: had 0:ba251244218e0657:e415eb2f09788806, new 0:85eb1b388db9abe5:ea99a32e1b94c365 at pc 125663 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 88036,
+        "at": 86396,
         "mask": 255,
         "op": "flip"
       },
@@ -1837,10 +1837,10 @@
     },
     {
       "aggregate": 1,
-      "case": "flip bit 0 at 91704",
-      "guest": "the guest refused: write-once conflict at cell 110514: had 0:a2897a75bdceb050:83396f79f45499e0, new 0:53684fe932069917:1c3bcfbde25e7c73 at pc 134453 (in open_stacked__L2 (line 2333))",
+      "case": "flip bit 0 at 89995",
+      "guest": "the guest refused: write-once conflict at cell 108161: had 0:8e11d3eebc228a26:6eb6097a495a9592, new 0:85eb1b388db9abe5:ea99a32e1b94c365 at pc 125663 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 91704,
+        "at": 89995,
         "mask": 1,
         "op": "flip"
       },
@@ -1848,10 +1848,10 @@
     },
     {
       "aggregate": 1,
-      "case": "mask 0xff at 91704",
-      "guest": "the guest refused: write-once conflict at cell 110514: had 0:c1ea94bcc5917ea8:1a9bb5e567e2e5c1, new 0:53684fe932069917:1c3bcfbde25e7c73 at pc 134453 (in open_stacked__L2 (line 2333))",
+      "case": "mask 0xff at 89995",
+      "guest": "the guest refused: write-once conflict at cell 108161: had 0:23e6cc5753e98b73:6fdc4cdf96d3610f, new 0:85eb1b388db9abe5:ea99a32e1b94c365 at pc 125663 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 91704,
+        "at": 89995,
         "mask": 255,
         "op": "flip"
       },
@@ -1859,10 +1859,10 @@
     },
     {
       "aggregate": 1,
-      "case": "flip bit 0 at 95372",
-      "guest": "the guest refused: write-once conflict at cell 110514: had 0:adf544601d8a0936:b894d67361d60da6, new 0:53684fe932069917:1c3bcfbde25e7c73 at pc 134453 (in open_stacked__L2 (line 2333))",
+      "case": "flip bit 0 at 93595",
+      "guest": "the guest refused: write-once conflict at cell 108161: had 0:4c39acf0b12005f6:6937b412509ffb71, new 0:85eb1b388db9abe5:ea99a32e1b94c365 at pc 125663 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 95372,
+        "at": 93595,
         "mask": 1,
         "op": "flip"
       },
@@ -1870,10 +1870,10 @@
     },
     {
       "aggregate": 1,
-      "case": "mask 0xff at 95372",
-      "guest": "the guest refused: write-once conflict at cell 110514: had 0:340278d6c08cf7ec:38b45df202b8dd87, new 0:53684fe932069917:1c3bcfbde25e7c73 at pc 134453 (in open_stacked__L2 (line 2333))",
+      "case": "mask 0xff at 93595",
+      "guest": "the guest refused: write-once conflict at cell 108161: had 0:8aeef76add831213:2fae0854f24a6f9a, new 0:85eb1b388db9abe5:ea99a32e1b94c365 at pc 125663 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 95372,
+        "at": 93595,
         "mask": 255,
         "op": "flip"
       },
@@ -1881,10 +1881,10 @@
     },
     {
       "aggregate": 1,
-      "case": "flip bit 0 at 99040",
-      "guest": "the guest refused: write-once conflict at cell 110514: had 0:3c228ea1001b2734:bd8dac665ea55077, new 0:53684fe932069917:1c3bcfbde25e7c73 at pc 134453 (in open_stacked__L2 (line 2333))",
+      "case": "flip bit 0 at 97195",
+      "guest": "the guest refused: write-once conflict at cell 108161: had 0:1d52cda0d8f8c01:98badda09df277fd, new 0:85eb1b388db9abe5:ea99a32e1b94c365 at pc 125663 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 99040,
+        "at": 97195,
         "mask": 1,
         "op": "flip"
       },
@@ -1892,10 +1892,10 @@
     },
     {
       "aggregate": 1,
-      "case": "mask 0xff at 99040",
-      "guest": "the guest refused: write-once conflict at cell 110514: had 0:157a248ae5f11800:1a726fbc0a8d1234, new 0:53684fe932069917:1c3bcfbde25e7c73 at pc 134453 (in open_stacked__L2 (line 2333))",
+      "case": "mask 0xff at 97195",
+      "guest": "the guest refused: write-once conflict at cell 108161: had 0:1acdc97463e126eb:68dda4cc393f666a, new 0:85eb1b388db9abe5:ea99a32e1b94c365 at pc 125663 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 99040,
+        "at": 97195,
         "mask": 255,
         "op": "flip"
       },
@@ -1903,10 +1903,10 @@
     },
     {
       "aggregate": 1,
-      "case": "flip bit 0 at 102708",
-      "guest": "the guest refused: write-once conflict at cell 110312: had 0:7051cb42a401698b:349e54d43b99bfba, new 0:7072300536df4010:7415f062415d1728 at pc 134229 (in open_stacked__L2 (line 2333))",
+      "case": "flip bit 0 at 100795",
+      "guest": "the guest refused: write-once conflict at cell 107959: had 0:617600418b8c5c2b:5441eb1277901fb0, new 0:5da9aecf6f642db2:e0fd9011c8278bfe at pc 125439 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 102708,
+        "at": 100795,
         "mask": 1,
         "op": "flip"
       },
@@ -1914,10 +1914,10 @@
     },
     {
       "aggregate": 1,
-      "case": "mask 0xff at 102708",
-      "guest": "the guest refused: write-once conflict at cell 110312: had 0:5f7d4b7a8990e48c:605d45806d9f0678, new 0:7072300536df4010:7415f062415d1728 at pc 134229 (in open_stacked__L2 (line 2333))",
+      "case": "mask 0xff at 100795",
+      "guest": "the guest refused: write-once conflict at cell 107959: had 0:9ce92e1d46d39c2b:e60160bb1c7082a6, new 0:5da9aecf6f642db2:e0fd9011c8278bfe at pc 125439 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 102708,
+        "at": 100795,
         "mask": 255,
         "op": "flip"
       },
@@ -1925,10 +1925,10 @@
     },
     {
       "aggregate": 1,
-      "case": "flip bit 0 at 106376",
-      "guest": "the guest refused: write-once conflict at cell 110312: had 0:7ba9b9472e4e815e:b5a0785baedd4ff5, new 0:7072300536df4010:7415f062415d1728 at pc 134229 (in open_stacked__L2 (line 2333))",
+      "case": "flip bit 0 at 104395",
+      "guest": "the guest refused: write-once conflict at cell 107959: had 0:6cdc39b101ce84e3:c8acc3748cbf05f0, new 0:5da9aecf6f642db2:e0fd9011c8278bfe at pc 125439 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 106376,
+        "at": 104395,
         "mask": 1,
         "op": "flip"
       },
@@ -1936,10 +1936,10 @@
     },
     {
       "aggregate": 1,
-      "case": "mask 0xff at 106376",
-      "guest": "the guest refused: write-once conflict at cell 110312: had 0:1349e808df50ea1f:899650e8bcc2bbd5, new 0:7072300536df4010:7415f062415d1728 at pc 134229 (in open_stacked__L2 (line 2333))",
+      "case": "mask 0xff at 104395",
+      "guest": "the guest refused: write-once conflict at cell 107959: had 0:1a3405392ab6140e:12502247f563198b, new 0:5da9aecf6f642db2:e0fd9011c8278bfe at pc 125439 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 106376,
+        "at": 104395,
         "mask": 255,
         "op": "flip"
       },
@@ -1947,10 +1947,10 @@
     },
     {
       "aggregate": 1,
-      "case": "flip bit 0 at 110045",
-      "guest": "the guest refused: write-once conflict at cell 110312: had 0:43d2fb3a50ddbc3b:717813808c7edd12, new 0:7072300536df4010:7415f062415d1728 at pc 134229 (in open_stacked__L2 (line 2333))",
+      "case": "flip bit 0 at 107995",
+      "guest": "the guest refused: write-once conflict at cell 107959: had 0:d970e878ac4b4738:f7c12310aab01722, new 0:5da9aecf6f642db2:e0fd9011c8278bfe at pc 125439 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 110045,
+        "at": 107995,
         "mask": 1,
         "op": "flip"
       },
@@ -1958,10 +1958,10 @@
     },
     {
       "aggregate": 1,
-      "case": "mask 0xff at 110045",
-      "guest": "the guest refused: write-once conflict at cell 110312: had 0:3953f7446e3b63e8:bcfe8045fe65fa70, new 0:7072300536df4010:7415f062415d1728 at pc 134229 (in open_stacked__L2 (line 2333))",
+      "case": "mask 0xff at 107995",
+      "guest": "the guest refused: write-once conflict at cell 107959: had 0:4515a41e5d969707:963408eae027915e, new 0:5da9aecf6f642db2:e0fd9011c8278bfe at pc 125439 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 110045,
+        "at": 107995,
         "mask": 255,
         "op": "flip"
       },
@@ -1969,10 +1969,10 @@
     },
     {
       "aggregate": 1,
-      "case": "flip bit 0 at 113713",
-      "guest": "the guest refused: write-once conflict at cell 110312: had 0:f0a889c1bdba6cc3:3161381a606ed085, new 0:7072300536df4010:7415f062415d1728 at pc 134229 (in open_stacked__L2 (line 2333))",
+      "case": "flip bit 0 at 111594",
+      "guest": "the guest refused: write-once conflict at cell 107959: had 0:5da6cd5cd91c9bc0:7aa31f1933343fae, new 0:5da9aecf6f642db2:e0fd9011c8278bfe at pc 125439 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 113713,
+        "at": 111594,
         "mask": 1,
         "op": "flip"
       },
@@ -1980,10 +1980,10 @@
     },
     {
       "aggregate": 1,
-      "case": "mask 0xff at 113713",
-      "guest": "the guest refused: write-once conflict at cell 110312: had 0:ddd8d90730395f19:d651b7ee575c89e6, new 0:7072300536df4010:7415f062415d1728 at pc 134229 (in open_stacked__L2 (line 2333))",
+      "case": "mask 0xff at 111594",
+      "guest": "the guest refused: write-once conflict at cell 107959: had 0:546f6f323dd76429:5a97a6726f29a107, new 0:5da9aecf6f642db2:e0fd9011c8278bfe at pc 125439 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 113713,
+        "at": 111594,
         "mask": 255,
         "op": "flip"
       },
@@ -1991,10 +1991,10 @@
     },
     {
       "aggregate": 1,
-      "case": "flip bit 0 at 117381",
-      "guest": "the guest refused: write-once conflict at cell 110312: had 0:a2a833b8a50f7d8b:79128a0f19ab2d41, new 0:7072300536df4010:7415f062415d1728 at pc 134229 (in open_stacked__L2 (line 2333))",
+      "case": "flip bit 0 at 115194",
+      "guest": "the guest refused: write-once conflict at cell 107959: had 0:e7ed967bb140d93:cbf76ef98e50c6fc, new 0:5da9aecf6f642db2:e0fd9011c8278bfe at pc 125439 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 117381,
+        "at": 115194,
         "mask": 1,
         "op": "flip"
       },
@@ -2002,10 +2002,10 @@
     },
     {
       "aggregate": 1,
-      "case": "mask 0xff at 117381",
-      "guest": "the guest refused: write-once conflict at cell 110312: had 0:747b7312afe9e407:27a1440cdc380d1f, new 0:7072300536df4010:7415f062415d1728 at pc 134229 (in open_stacked__L2 (line 2333))",
+      "case": "mask 0xff at 115194",
+      "guest": "the guest refused: write-once conflict at cell 107959: had 0:9664775131f04d8a:9e37644ae123472, new 0:5da9aecf6f642db2:e0fd9011c8278bfe at pc 125439 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 117381,
+        "at": 115194,
         "mask": 255,
         "op": "flip"
       },
@@ -2013,10 +2013,10 @@
     },
     {
       "aggregate": 1,
-      "case": "flip bit 0 at 121049",
-      "guest": "the guest refused: write-once conflict at cell 110312: had 0:bcae83d0c048b37e:f21686d0f0ce0647, new 0:7072300536df4010:7415f062415d1728 at pc 134229 (in open_stacked__L2 (line 2333))",
+      "case": "flip bit 0 at 118794",
+      "guest": "the guest refused: write-once conflict at cell 107959: had 0:6313af20f9974db3:36338cc9f3f3c7cc, new 0:5da9aecf6f642db2:e0fd9011c8278bfe at pc 125439 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 121049,
+        "at": 118794,
         "mask": 1,
         "op": "flip"
       },
@@ -2024,10 +2024,10 @@
     },
     {
       "aggregate": 1,
-      "case": "mask 0xff at 121049",
-      "guest": "the guest refused: write-once conflict at cell 110312: had 0:ca667d6a451bff11:7269b1380283ba82, new 0:7072300536df4010:7415f062415d1728 at pc 134229 (in open_stacked__L2 (line 2333))",
+      "case": "mask 0xff at 118794",
+      "guest": "the guest refused: write-once conflict at cell 107959: had 0:6e8354a1fd1b4546:69a00f753f883a5f, new 0:5da9aecf6f642db2:e0fd9011c8278bfe at pc 125439 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 121049,
+        "at": 118794,
         "mask": 255,
         "op": "flip"
       },
@@ -2035,10 +2035,10 @@
     },
     {
       "aggregate": 1,
-      "case": "flip bit 0 at 124717",
-      "guest": "the guest refused: write-once conflict at cell 110312: had 0:f2c8bdef410362b0:34efa9be7956ca2d, new 0:7072300536df4010:7415f062415d1728 at pc 134229 (in open_stacked__L2 (line 2333))",
+      "case": "flip bit 0 at 122394",
+      "guest": "the guest refused: write-once conflict at cell 107959: had 0:7db8c6fc06fe5eca:454164d1f9d02db9, new 0:5da9aecf6f642db2:e0fd9011c8278bfe at pc 125439 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 124717,
+        "at": 122394,
         "mask": 1,
         "op": "flip"
       },
@@ -2046,10 +2046,10 @@
     },
     {
       "aggregate": 1,
-      "case": "mask 0xff at 124717",
-      "guest": "the guest refused: write-once conflict at cell 110312: had 0:62d36ddb105c5106:86233bd40f27fc20, new 0:7072300536df4010:7415f062415d1728 at pc 134229 (in open_stacked__L2 (line 2333))",
+      "case": "mask 0xff at 122394",
+      "guest": "the guest refused: write-once conflict at cell 107959: had 0:da441762dd9ec8f6:f2005acee9150f30, new 0:5da9aecf6f642db2:e0fd9011c8278bfe at pc 125439 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 124717,
+        "at": 122394,
         "mask": 255,
         "op": "flip"
       },
@@ -2057,10 +2057,10 @@
     },
     {
       "aggregate": 1,
-      "case": "flip bit 0 at 128385",
-      "guest": "the guest refused: write-once conflict at cell 110312: had 0:5888b8978929544f:fb5c8f3deb406e3f, new 0:7072300536df4010:7415f062415d1728 at pc 134229 (in open_stacked__L2 (line 2333))",
+      "case": "flip bit 0 at 125994",
+      "guest": "the guest refused: write-once conflict at cell 107959: had 0:dcd3dbbf03203e66:455ad66d4f817c85, new 0:5da9aecf6f642db2:e0fd9011c8278bfe at pc 125439 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 128385,
+        "at": 125994,
         "mask": 1,
         "op": "flip"
       },
@@ -2068,10 +2068,10 @@
     },
     {
       "aggregate": 1,
-      "case": "mask 0xff at 128385",
-      "guest": "the guest refused: write-once conflict at cell 110312: had 0:fbf0405d9602c5c4:e96db6cb9453aefb, new 0:7072300536df4010:7415f062415d1728 at pc 134229 (in open_stacked__L2 (line 2333))",
+      "case": "mask 0xff at 125994",
+      "guest": "the guest refused: write-once conflict at cell 107959: had 0:e97eceb096df11a:3a6ec7d17609aa5f, new 0:5da9aecf6f642db2:e0fd9011c8278bfe at pc 125439 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 128385,
+        "at": 125994,
         "mask": 255,
         "op": "flip"
       },
@@ -2079,10 +2079,10 @@
     },
     {
       "aggregate": 1,
-      "case": "flip bit 0 at 132054",
-      "guest": "the guest refused: write-once conflict at cell 110111: had 0:1e6a1f35daad0cf8:c23a38288b4e7326, new 0:e377459eaade8a5e:1c2b94cd67fa879f at pc 134001 (in open_stacked__L2 (line 2333))",
+      "case": "flip bit 0 at 129594",
+      "guest": "the guest refused: write-once conflict at cell 107758: had 0:b45ed449bd5251be:9ff14e7e9eaaf9ba, new 0:a7e4b167ce51bf21:ed20e5638f37a870 at pc 125211 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 132054,
+        "at": 129594,
         "mask": 1,
         "op": "flip"
       },
@@ -2090,10 +2090,10 @@
     },
     {
       "aggregate": 1,
-      "case": "mask 0xff at 132054",
-      "guest": "the guest refused: write-once conflict at cell 110111: had 0:5475cf88ecfaee8c:b5e27d5d5beffa6c, new 0:e377459eaade8a5e:1c2b94cd67fa879f at pc 134001 (in open_stacked__L2 (line 2333))",
+      "case": "mask 0xff at 129594",
+      "guest": "the guest refused: write-once conflict at cell 107758: had 0:1105093cb8505ddd:a7c2d1f9acfa6bd7, new 0:a7e4b167ce51bf21:ed20e5638f37a870 at pc 125211 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 132054,
+        "at": 129594,
         "mask": 255,
         "op": "flip"
       },
@@ -2101,10 +2101,10 @@
     },
     {
       "aggregate": 1,
-      "case": "flip bit 0 at 135722",
-      "guest": "the guest refused: write-once conflict at cell 110111: had 0:eb9ccc2e1662be36:62f322ad03c592b2, new 0:e377459eaade8a5e:1c2b94cd67fa879f at pc 134001 (in open_stacked__L2 (line 2333))",
+      "case": "flip bit 0 at 133193",
+      "guest": "the guest refused: write-once conflict at cell 107758: had 0:5a73ff0351d7f8:2232cfc724488b41, new 0:a7e4b167ce51bf21:ed20e5638f37a870 at pc 125211 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 135722,
+        "at": 133193,
         "mask": 1,
         "op": "flip"
       },
@@ -2112,10 +2112,10 @@
     },
     {
       "aggregate": 1,
-      "case": "mask 0xff at 135722",
-      "guest": "the guest refused: write-once conflict at cell 110111: had 0:a52bbdab2428dac3:bf547a214069bfbd, new 0:e377459eaade8a5e:1c2b94cd67fa879f at pc 134001 (in open_stacked__L2 (line 2333))",
+      "case": "mask 0xff at 133193",
+      "guest": "the guest refused: write-once conflict at cell 107758: had 0:314d594ae64e96b3:5fabf0ce1c9a9df0, new 0:a7e4b167ce51bf21:ed20e5638f37a870 at pc 125211 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 135722,
+        "at": 133193,
         "mask": 255,
         "op": "flip"
       },
@@ -2123,10 +2123,10 @@
     },
     {
       "aggregate": 1,
-      "case": "flip bit 0 at 139390",
-      "guest": "the guest refused: write-once conflict at cell 110111: had 0:f8d3d921395faf06:aded11fd4f1db4d6, new 0:e377459eaade8a5e:1c2b94cd67fa879f at pc 134001 (in open_stacked__L2 (line 2333))",
+      "case": "flip bit 0 at 136793",
+      "guest": "the guest refused: write-once conflict at cell 107758: had 0:5c653506f2d5398b:a6fce0720849c4bf, new 0:a7e4b167ce51bf21:ed20e5638f37a870 at pc 125211 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 139390,
+        "at": 136793,
         "mask": 1,
         "op": "flip"
       },
@@ -2134,10 +2134,10 @@
     },
     {
       "aggregate": 1,
-      "case": "mask 0xff at 139390",
-      "guest": "the guest refused: write-once conflict at cell 110111: had 0:3b61ad38d52e5623:b6d18bd695554fd, new 0:e377459eaade8a5e:1c2b94cd67fa879f at pc 134001 (in open_stacked__L2 (line 2333))",
+      "case": "mask 0xff at 136793",
+      "guest": "the guest refused: write-once conflict at cell 107758: had 0:8f8746cfb3c91cb0:cff04acecc193e82, new 0:a7e4b167ce51bf21:ed20e5638f37a870 at pc 125211 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 139390,
+        "at": 136793,
         "mask": 255,
         "op": "flip"
       },
@@ -2145,10 +2145,10 @@
     },
     {
       "aggregate": 1,
-      "case": "flip bit 0 at 143058",
-      "guest": "the guest refused: write-once conflict at cell 110111: had 0:4b923fd2f455aa43:720069973356851a, new 0:e377459eaade8a5e:1c2b94cd67fa879f at pc 134001 (in open_stacked__L2 (line 2333))",
+      "case": "flip bit 0 at 140393",
+      "guest": "the guest refused: write-once conflict at cell 107758: had 0:847a5e7cb18b7001:1bd18145883935b7, new 0:a7e4b167ce51bf21:ed20e5638f37a870 at pc 125211 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 143058,
+        "at": 140393,
         "mask": 1,
         "op": "flip"
       },
@@ -2156,10 +2156,10 @@
     },
     {
       "aggregate": 1,
-      "case": "mask 0xff at 143058",
-      "guest": "the guest refused: write-once conflict at cell 110111: had 0:bd35e6431f9f9c54:d40114f3917b0867, new 0:e377459eaade8a5e:1c2b94cd67fa879f at pc 134001 (in open_stacked__L2 (line 2333))",
+      "case": "mask 0xff at 140393",
+      "guest": "the guest refused: write-once conflict at cell 107758: had 0:e1de0666be8688b1:385b6950d8364e77, new 0:a7e4b167ce51bf21:ed20e5638f37a870 at pc 125211 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 143058,
+        "at": 140393,
         "mask": 255,
         "op": "flip"
       },
@@ -2167,10 +2167,10 @@
     },
     {
       "aggregate": 1,
-      "case": "flip bit 0 at 146726",
-      "guest": "the guest refused: write-once conflict at cell 110111: had 0:14e2c94ba1bd40fb:ae30f35983b0ba02, new 0:e377459eaade8a5e:1c2b94cd67fa879f at pc 134001 (in open_stacked__L2 (line 2333))",
+      "case": "flip bit 0 at 143993",
+      "guest": "the guest refused: write-once conflict at cell 107758: had 0:eda629d56d2ab2d6:16c3a13f36a269e, new 0:a7e4b167ce51bf21:ed20e5638f37a870 at pc 125211 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 146726,
+        "at": 143993,
         "mask": 1,
         "op": "flip"
       },
@@ -2178,10 +2178,10 @@
     },
     {
       "aggregate": 1,
-      "case": "mask 0xff at 146726",
-      "guest": "the guest refused: write-once conflict at cell 110111: had 0:981209d370477bdd:bb615284df21af16, new 0:e377459eaade8a5e:1c2b94cd67fa879f at pc 134001 (in open_stacked__L2 (line 2333))",
+      "case": "mask 0xff at 143993",
+      "guest": "the guest refused: write-once conflict at cell 107758: had 0:e468d338d5468e86:65f7939832fad035, new 0:a7e4b167ce51bf21:ed20e5638f37a870 at pc 125211 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 146726,
+        "at": 143993,
         "mask": 255,
         "op": "flip"
       },
@@ -2189,10 +2189,10 @@
     },
     {
       "aggregate": 1,
-      "case": "flip bit 0 at 150394",
-      "guest": "the guest refused: write-once conflict at cell 110111: had 0:3d11ea2118021276:9d6c63bc46f8753e, new 0:e377459eaade8a5e:1c2b94cd67fa879f at pc 134001 (in open_stacked__L2 (line 2333))",
+      "case": "flip bit 0 at 147593",
+      "guest": "the guest refused: write-once conflict at cell 107758: had 0:46b3eb095f1070a7:99cb4e7597003cf3, new 0:a7e4b167ce51bf21:ed20e5638f37a870 at pc 125211 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 150394,
+        "at": 147593,
         "mask": 1,
         "op": "flip"
       },
@@ -2200,10 +2200,10 @@
     },
     {
       "aggregate": 1,
-      "case": "mask 0xff at 150394",
-      "guest": "the guest refused: write-once conflict at cell 110111: had 0:24810bfa6399894:c6041a087622a974, new 0:e377459eaade8a5e:1c2b94cd67fa879f at pc 134001 (in open_stacked__L2 (line 2333))",
+      "case": "mask 0xff at 147593",
+      "guest": "the guest refused: write-once conflict at cell 107758: had 0:269d76d868f1357b:3de835130003a87, new 0:a7e4b167ce51bf21:ed20e5638f37a870 at pc 125211 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 150394,
+        "at": 147593,
         "mask": 255,
         "op": "flip"
       },
@@ -2211,10 +2211,10 @@
     },
     {
       "aggregate": 1,
-      "case": "flip bit 0 at 154063",
-      "guest": "the guest refused: write-once conflict at cell 110111: had 0:5285ef67b7fb6162:3305a2f7e0ad1c94, new 0:e377459eaade8a5e:1c2b94cd67fa879f at pc 134001 (in open_stacked__L2 (line 2333))",
+      "case": "flip bit 0 at 151193",
+      "guest": "the guest refused: write-once conflict at cell 107758: had 0:62fd03da52b375e2:2df0002df58f3345, new 0:a7e4b167ce51bf21:ed20e5638f37a870 at pc 125211 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 154063,
+        "at": 151193,
         "mask": 1,
         "op": "flip"
       },
@@ -2222,10 +2222,10 @@
     },
     {
       "aggregate": 1,
-      "case": "mask 0xff at 154063",
-      "guest": "the guest refused: write-once conflict at cell 110111: had 0:959ef67f5fb34c4c:71850ad5954b7e98, new 0:e377459eaade8a5e:1c2b94cd67fa879f at pc 134001 (in open_stacked__L2 (line 2333))",
+      "case": "mask 0xff at 151193",
+      "guest": "the guest refused: write-once conflict at cell 107758: had 0:b2e7fb158ad64944:6607d8795b59ba93, new 0:a7e4b167ce51bf21:ed20e5638f37a870 at pc 125211 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 154063,
+        "at": 151193,
         "mask": 255,
         "op": "flip"
       },
@@ -2233,10 +2233,10 @@
     },
     {
       "aggregate": 1,
-      "case": "flip bit 0 at 157731",
-      "guest": "the guest refused: write-once conflict at cell 110111: had 0:2823f4615cdfb9a6:ef4ba6d33ce8257b, new 0:e377459eaade8a5e:1c2b94cd67fa879f at pc 134001 (in open_stacked__L2 (line 2333))",
+      "case": "flip bit 0 at 154792",
+      "guest": "the guest refused: write-once conflict at cell 107758: had 0:168533ccd0fc5a27:5774fed626999f69, new 0:a7e4b167ce51bf21:ed20e5638f37a870 at pc 125211 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 157731,
+        "at": 154792,
         "mask": 1,
         "op": "flip"
       },
@@ -2244,10 +2244,10 @@
     },
     {
       "aggregate": 1,
-      "case": "mask 0xff at 157731",
-      "guest": "the guest refused: write-once conflict at cell 110111: had 0:b58a41cc4996b2f5:a097542502caa553, new 0:e377459eaade8a5e:1c2b94cd67fa879f at pc 134001 (in open_stacked__L2 (line 2333))",
+      "case": "mask 0xff at 154792",
+      "guest": "the guest refused: write-once conflict at cell 107758: had 0:9e8a90566788819:f9de86db23a760fc, new 0:a7e4b167ce51bf21:ed20e5638f37a870 at pc 125211 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 157731,
+        "at": 154792,
         "mask": 255,
         "op": "flip"
       },
@@ -2255,10 +2255,10 @@
     },
     {
       "aggregate": 1,
-      "case": "flip bit 0 at 161399",
-      "guest": "the guest refused: write-once conflict at cell 110111: had 0:721f038996011e9b:d133b798fb6d592, new 0:e377459eaade8a5e:1c2b94cd67fa879f at pc 134001 (in open_stacked__L2 (line 2333))",
+      "case": "flip bit 0 at 158392",
+      "guest": "the guest refused: write-once conflict at cell 107758: had 0:9523a3d3ea1a59d8:99a654493cb02b5, new 0:a7e4b167ce51bf21:ed20e5638f37a870 at pc 125211 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 161399,
+        "at": 158392,
         "mask": 1,
         "op": "flip"
       },
@@ -2266,10 +2266,10 @@
     },
     {
       "aggregate": 1,
-      "case": "mask 0xff at 161399",
-      "guest": "the guest refused: write-once conflict at cell 110111: had 0:cca53157214b6913:a426f3489b122605, new 0:e377459eaade8a5e:1c2b94cd67fa879f at pc 134001 (in open_stacked__L2 (line 2333))",
+      "case": "mask 0xff at 158392",
+      "guest": "the guest refused: write-once conflict at cell 107758: had 0:22521fe3be31f620:b2071b7b92afd653, new 0:a7e4b167ce51bf21:ed20e5638f37a870 at pc 125211 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 161399,
+        "at": 158392,
         "mask": 255,
         "op": "flip"
       },
@@ -2277,10 +2277,10 @@
     },
     {
       "aggregate": 1,
-      "case": "flip bit 0 at 165067",
-      "guest": "the guest refused: write-once conflict at cell 110111: had 0:ed470f8509a8218b:493e46dbf7bc740e, new 0:e377459eaade8a5e:1c2b94cd67fa879f at pc 134001 (in open_stacked__L2 (line 2333))",
+      "case": "flip bit 0 at 161992",
+      "guest": "the guest refused: write-once conflict at cell 107758: had 0:2b80d5aa216fc9a:da5e40fdf4999ac7, new 0:a7e4b167ce51bf21:ed20e5638f37a870 at pc 125211 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 165067,
+        "at": 161992,
         "mask": 1,
         "op": "flip"
       },
@@ -2288,10 +2288,10 @@
     },
     {
       "aggregate": 1,
-      "case": "mask 0xff at 165067",
-      "guest": "the guest refused: write-once conflict at cell 110111: had 0:1a60a668ea75f09c:64f274988487c6a2, new 0:e377459eaade8a5e:1c2b94cd67fa879f at pc 134001 (in open_stacked__L2 (line 2333))",
+      "case": "mask 0xff at 161992",
+      "guest": "the guest refused: write-once conflict at cell 107758: had 0:d2e726300d2c4ad7:f9237c3a6fad344b, new 0:a7e4b167ce51bf21:ed20e5638f37a870 at pc 125211 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 165067,
+        "at": 161992,
         "mask": 255,
         "op": "flip"
       },
@@ -2299,10 +2299,10 @@
     },
     {
       "aggregate": 1,
-      "case": "flip bit 0 at 168735",
-      "guest": "the guest refused: write-once conflict at cell 110111: had 0:1bdc993e7cec3997:79eeb7d8d3f535c7, new 0:e377459eaade8a5e:1c2b94cd67fa879f at pc 134001 (in open_stacked__L2 (line 2333))",
+      "case": "flip bit 0 at 165592",
+      "guest": "the guest refused: write-once conflict at cell 107758: had 0:4d94b7653703125a:f4e5908ae22b984b, new 0:a7e4b167ce51bf21:ed20e5638f37a870 at pc 125211 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 168735,
+        "at": 165592,
         "mask": 1,
         "op": "flip"
       },
@@ -2310,10 +2310,10 @@
     },
     {
       "aggregate": 1,
-      "case": "mask 0xff at 168735",
-      "guest": "the guest refused: write-once conflict at cell 110111: had 0:56976bf801989961:f6f5b773f0c22fea, new 0:e377459eaade8a5e:1c2b94cd67fa879f at pc 134001 (in open_stacked__L2 (line 2333))",
+      "case": "mask 0xff at 165592",
+      "guest": "the guest refused: write-once conflict at cell 107758: had 0:94a3e783fceae1c:c9e5761da3eedfe4, new 0:a7e4b167ce51bf21:ed20e5638f37a870 at pc 125211 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 168735,
+        "at": 165592,
         "mask": 255,
         "op": "flip"
       },
@@ -2321,10 +2321,10 @@
     },
     {
       "aggregate": 1,
-      "case": "flip bit 0 at 172403",
-      "guest": "the guest refused: write-once conflict at cell 110111: had 0:935bf1c81bd1dc60:65b91a07afd02b2a, new 0:e377459eaade8a5e:1c2b94cd67fa879f at pc 134001 (in open_stacked__L2 (line 2333))",
+      "case": "flip bit 0 at 169192",
+      "guest": "the guest refused: write-once conflict at cell 107758: had 0:2585281cac4c47f1:ed9d2d0fdc96c093, new 0:a7e4b167ce51bf21:ed20e5638f37a870 at pc 125211 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 172403,
+        "at": 169192,
         "mask": 1,
         "op": "flip"
       },
@@ -2332,10 +2332,10 @@
     },
     {
       "aggregate": 1,
-      "case": "mask 0xff at 172403",
-      "guest": "the guest refused: write-once conflict at cell 110111: had 0:33d43a32b188c3a6:7b8acd60abcf3730, new 0:e377459eaade8a5e:1c2b94cd67fa879f at pc 134001 (in open_stacked__L2 (line 2333))",
+      "case": "mask 0xff at 169192",
+      "guest": "the guest refused: write-once conflict at cell 107758: had 0:d0b2be7c1b3dec0d:deeabae5d3101e74, new 0:a7e4b167ce51bf21:ed20e5638f37a870 at pc 125211 (in open_stacked__L4 (line 2338))",
       "mutation": {
-        "at": 172403,
+        "at": 169192,
         "mask": 255,
         "op": "flip"
       },
@@ -2566,7 +2566,7 @@
       "case": "delete the last byte",
       "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
       "mutation": {
-        "at": 179071,
+        "at": 178207,
         "len": 1,
         "op": "delete"
       },
@@ -2577,7 +2577,7 @@
       "case": "delete the last 32 bytes",
       "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
       "mutation": {
-        "at": 179040,
+        "at": 178176,
         "len": 32,
         "op": "delete"
       },
@@ -2615,10 +2615,10 @@
     },
     {
       "aggregate": 17,
-      "case": "truncate to 89536 bytes",
+      "case": "truncate to 89104 bytes",
       "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
       "mutation": {
-        "len": 89536,
+        "len": 89104,
         "op": "truncate"
       },
       "native": "ProofExhausted"
@@ -2716,7 +2716,7 @@
     {
       "aggregate": 17,
       "case": "flip header cell 0",
-      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
       "mutation": {
         "cell": 0,
         "mask": 1,
@@ -2726,10 +2726,10 @@
     },
     {
       "aggregate": 17,
-      "case": "flip header cell 13",
+      "case": "flip header cell 12",
       "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
       "mutation": {
-        "cell": 13,
+        "cell": 12,
         "mask": 1,
         "op": "header"
       },
@@ -2737,10 +2737,10 @@
     },
     {
       "aggregate": 17,
-      "case": "flip header cell 25",
+      "case": "flip header cell 23",
       "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
       "mutation": {
-        "cell": 25,
+        "cell": 23,
         "mask": 1,
         "op": "header"
       },
@@ -3079,7 +3079,7 @@
     {
       "aggregate": 17,
       "case": "announce 0 as scalar 3",
-      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
       "mutation": {
         "op": "announce",
         "scalar": 3,
@@ -3090,7 +3090,7 @@
     {
       "aggregate": 17,
       "case": "announce 1 as scalar 3",
-      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
       "mutation": {
         "op": "announce",
         "scalar": 3,
@@ -3101,7 +3101,7 @@
     {
       "aggregate": 17,
       "case": "announce 31 as scalar 3",
-      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
       "mutation": {
         "op": "announce",
         "scalar": 3,
@@ -3112,7 +3112,7 @@
     {
       "aggregate": 17,
       "case": "announce 32 as scalar 3",
-      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
       "mutation": {
         "op": "announce",
         "scalar": 3,
@@ -3299,7 +3299,7 @@
     {
       "aggregate": 17,
       "case": "announce 0 as scalar 5",
-      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
       "mutation": {
         "op": "announce",
         "scalar": 5,
@@ -3310,7 +3310,7 @@
     {
       "aggregate": 17,
       "case": "announce 1 as scalar 5",
-      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
       "mutation": {
         "op": "announce",
         "scalar": 5,
@@ -3321,7 +3321,7 @@
     {
       "aggregate": 17,
       "case": "announce 31 as scalar 5",
-      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
       "mutation": {
         "op": "announce",
         "scalar": 5,
@@ -3332,7 +3332,7 @@
     {
       "aggregate": 17,
       "case": "announce 32 as scalar 5",
-      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
+      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
       "mutation": {
         "op": "announce",
         "scalar": 5,
@@ -3409,7 +3409,7 @@
     {
       "aggregate": 17,
       "case": "announce 0 as scalar 6",
-      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
       "mutation": {
         "op": "announce",
         "scalar": 6,
@@ -3420,7 +3420,7 @@
     {
       "aggregate": 17,
       "case": "announce 1 as scalar 6",
-      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
       "mutation": {
         "op": "announce",
         "scalar": 6,
@@ -3431,7 +3431,7 @@
     {
       "aggregate": 17,
       "case": "announce 31 as scalar 6",
-      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
       "mutation": {
         "op": "announce",
         "scalar": 6,
@@ -3442,7 +3442,7 @@
     {
       "aggregate": 17,
       "case": "announce 32 as scalar 6",
-      "guest": "no witness (InvalidChild): the walk failed with ProofExhausted",
+      "guest": "no witness (InvalidChild): the walk failed with ProofNotConsumed",
       "mutation": {
         "op": "announce",
         "scalar": 6,
