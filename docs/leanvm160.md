@@ -60,7 +60,7 @@ Each of pcs's nine patches, as it fared on the new base.
 | 0004 chain transcript | Carried, re-derived | See below: the step's layout is re-derived for 192-bit scalars. Upstream's map from a permutation's output to a challenge, and its proof-of-work lane, are kept. |
 | 0005 Keccak factored weights | Carried | Upstream moved the expansion of output word weights to bit weights out of `verify_keccak` into its callers; the patch's form (`verify_keccak` takes the word weights and expands them inside, factored or not) is kept, which is the same arithmetic. The windows follow upstream's 20-byte values (a tenth output window, the placed write's fill split into `part_a` and `part_b`) through the tables `factored` reads. Real proofs verify under `factored`: the prover core's suite and the aggregation suite's 60. |
 | 0006 compiler minimum size | Carried | Applied cleanly. |
-| 0007 zero knowledge | In progress | Upstream has no zero knowledge of its own. Ported in three layers (the hiding commitment, `crates/zk`'s walk and opening, `guests/zk.py`), each gated by its own tests; every changed parameter goes to `docs/zk-deviations.md`. |
+| 0007 zero knowledge | **Blocked: Tim's decision** | Upstream has no zero knowledge of its own, and the hiding commitment cannot be carried onto plain WHIR as it stands: see "Zero knowledge on plain WHIR". |
 | 0008 portable multiply | **Dropped, to review** | Upstream's `bdd604575` does what it did: the provers' portable carry-less product is now `verifier::clmul`, the integer-product method this patch had taken from the verifier. WebAssembly gets it without a patch. |
 | 0009 wasm thread count | Carried | Applied cleanly; upstream's pool still reads no thread count on WebAssembly (it has `set_num_threads`, which the page could call instead). |
 
@@ -88,6 +88,34 @@ keeps that layout and upstream's four scalars a step, so that every call site of
 
 To review: the four-scalar layout (the count word mid-message) is the one choice of shape here that upstream did not
 make for us.
+
+## Zero knowledge on plain WHIR (0007): a decision for Tim
+
+0007's hiding commitment (`stable_prover/pcs/src/hiding.rs`, its rank model `hiding_model.rs`, and level 0 of
+`whir.rs`) is built on the WHIR of `ae93adc71`. That WHIR folds two lanes `F`, `G` into `G + (alpha + beta X) F`, so
+every round lengthens a lane by one coefficient, and a round sends four values (`v_G`, `v_F`, `t_0`, `t_1`). The
+hiding layer puts each lane's padding in the coefficients past `2^mu`, as `What_mu(X + s) (X + s)^6 S_u(X)`, encodes at
+one rate bit less onto the same domain, and its rank model shows that the openings reveal nothing past what the
+padding covers.
+
+Upstream's plain WHIR (`c2ca69cba`) folds lanes linearly, `(1 + alpha) v_2m + alpha v_2m+1`, with degree-2 round
+polynomials and no `X` term: no lane grows and there is no high part. The padding has nowhere to live, and the rank
+model's argument does not apply. Carrying 0007 over is therefore a new construction, not a port. The other layers
+(`crates/zk`'s record, Spartan outer proof and walk; `guests/zk.py`) sit on top of the hiding commitment and follow it.
+
+Options:
+
+1. **A new hiding commitment for plain WHIR.** The usual route masks the committed polynomial with a random one of
+   the same degree (WHIR's zero-knowledge variant, or a sum-check mask) and opens a random combination. It needs its
+   own security argument, a new rank model and tests, then `crates/zk` and `guests/zk.py` rebuilt on it.
+2. **Keep the old WHIR for zero-knowledge proofs only.** A ZK proof would commit with the X-shifted fold (carried to
+   the 192-bit field) while plain proofs use upstream's WHIR. The hiding argument then still holds, re-checked at
+   the new field, but pcs carries a second PCS that upstream does not have, and the in-guest verifier carries both.
+3. **Shielded without zero knowledge for now.** Shielded's spend proof is the one that needs it (`coinsapp`'s
+   `prove_zk`). Shielded keeps working, but a spend proof would reveal its witness to anyone who reads it.
+
+Until this is decided the branch moves everything else (the hub, Brainfuck, Coins, Ark, the page, the replicas) and
+leaves Shielded's spend proving where 0007 stops it.
 
 ## Checks so far
 
