@@ -19,7 +19,8 @@ export interface Settings {
 
 /** What the password seals: every key the vault has had, and the relay chain's seed. */
 export interface Secrets {
-  version: 1
+  /** 2: keys of leanSPHINCS at 160 bits. A keystore of version 1 (143 bits) is refused (`lib/keystore.ts`). */
+  version: 2
   /** The vault's address, fixed by its first key. */
   account: string
   /** The leanSPHINCS secrets, oldest first: on each chain the vault answers to one of them. */

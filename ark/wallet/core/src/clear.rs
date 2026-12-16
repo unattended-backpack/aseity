@@ -108,9 +108,9 @@ pub fn describe(account: &Address, call: &Call) -> Line {
                 let verifier = address_at(arguments, 0).ok()?;
                 let seed = word_at(arguments, 32).ok()?;
                 let root = word_at(arguments, 64).ok()?;
-                let mut key = [0u8; 36];
-                key[..18].copy_from_slice(&seed[..18]);
-                key[18..].copy_from_slice(&root[..18]);
+                let mut key: crate::account::PublicKey = [0u8; 40];
+                key[..20].copy_from_slice(&seed[..20]);
+                key[20..].copy_from_slice(&root[..20]);
                 if key_words(&key) != (seed, root) {
                     return None;
                 }
@@ -188,7 +188,7 @@ mod tests {
 
     #[test]
     fn rotation_and_the_unknown() {
-        let key = [7u8; 36];
+        let key = [7u8; 40];
         let shown = of(VAULT, 0, rotate(&VERIFIER, &key, &[1, 2, 3]));
         assert!(shown.warning && shown.text.contains(&hex(&key)) && shown.text.contains("leanSPHINCS"));
         let shown = of([0x33; 20], 5, vec![0xde, 0xad, 0xbe, 0xef, 1, 2]);

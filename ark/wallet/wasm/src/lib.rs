@@ -35,14 +35,14 @@ fn fail(error: String) -> JsError {
     JsError::new(&error)
 }
 
-/// The public key of a 32-byte secret: 36 bytes.
+/// The public key of a 32-byte secret: 40 bytes.
 #[wasm_bindgen(js_name = publicKey)]
 pub fn public_key(secret: &[u8]) -> Result<Vec<u8>, JsError> {
     let secret = Zeroizing::new(fixed::<SECRET_KEY_LEN>(secret, "a secret")?);
     Ok(lean_sphincs::key_gen(&secret).to_bytes().to_vec())
 }
 
-/// The signature of a 36-byte message under a 32-byte secret: 5,646 bytes.
+/// The signature of a 40-byte message under a 32-byte secret: 6,772 bytes.
 #[wasm_bindgen]
 pub fn sign(secret: &[u8], message: &[u8]) -> Result<Vec<u8>, JsError> {
     let secret = Zeroizing::new(fixed::<SECRET_KEY_LEN>(secret, "a secret")?);
@@ -92,7 +92,7 @@ pub fn rotation(chain_id: u64, vault: &str, new_secret: &[u8]) -> Result<String,
     Ok(call_json(&rotation_call(&vault, &new_key, &adoption)).to_string())
 }
 
-/// What the vault's key signs for an application's hash (ERC-1271), and the 36-byte message of it.
+/// What the vault's key signs for an application's hash (ERC-1271), and the 40-byte message of it.
 #[wasm_bindgen(js_name = messageDigest)]
 pub fn message_digest(chain_id: u64, vault: &str, hash: &str) -> Result<Vec<u8>, JsError> {
     let vault: Address = unhex_fixed(vault).map_err(fail)?;
@@ -283,7 +283,7 @@ pub async fn wallet_send(
     let secret = Zeroizing::new(fixed::<SECRET_KEY_LEN>(&secret, "a secret")?);
     let public_key = lean_sphincs::key_gen(&secret).to_bytes();
     let calls = calls_of(&calls).map_err(fail)?;
-    let sign = |message: &[u8; 36]| Ok(lean_sphincs::sign(&secret, message).to_bytes().to_vec());
+    let sign = |message: &[u8; 40]| Ok(lean_sphincs::sign(&secret, message).to_bytes().to_vec());
     with_wallet!(config, host, store, seed, |wallet| {
         wallet.send(&public_key, calls, &sign).await.map(|outcome| match outcome {
             Outcome::Sent { call, sweep } => json!({

@@ -326,7 +326,7 @@ export async function createHere(): Promise<State> {
     if (!ring) throw new Error(`Unlock ${it()} first: a new vault is sealed under its password.`)
     const ark = await core()
     const secret = randomBytes(32)
-    const secrets: Secrets = { version: 1, account: ark.accountAddress(ark.publicKey(secret)), keys: [toHex(secret)], relaySeed: toHex(randomBytes(32)) }
+    const secrets: Secrets = { version: 2, account: ark.accountAddress(ark.publicKey(secret)), keys: [toHex(secret)], relaySeed: toHex(randomBytes(32)) }
     await writeLocal('vault', { sealed: await reseal(secrets, ring.key, ring.header), account: secrets.account, backedUp: false })
     await openAll(ring)
     return state()

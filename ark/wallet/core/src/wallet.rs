@@ -19,8 +19,8 @@ use crate::relay::{Plan, Relay, Sending, Sent, Settlement, Value, replacement_fe
 /// What each relay pays the next address of the chain, as `pqsa-relay` does: 0.01 ether.
 pub const RELAY_FUND: u128 = 10_000_000_000_000_000;
 
-/// The leanSPHINCS key's signature of a 36-byte message.
-pub type Signer<'s> = &'s dyn Fn(&[u8; 36]) -> Result<Vec<u8>>;
+/// The leanSPHINCS key's signature of a 40-byte message.
+pub type Signer<'s> = &'s dyn Fn(&crate::account::Message) -> Result<Vec<u8>>;
 
 /// A vault and its relay chain on one chain.
 pub struct Wallet<'a, N: Node, S: Store> {
@@ -378,7 +378,7 @@ mod tests {
 
     const VAULT: Address = [7; 20];
 
-    fn sign(_: &[u8; 36]) -> Result<Vec<u8>> {
+    fn sign(_: &crate::account::Message) -> Result<Vec<u8>> {
         Ok(vec![0; account::SIGNATURE_LENGTH])
     }
 
@@ -397,12 +397,12 @@ mod tests {
         let (node, chain, store) = setup();
         let wallet = vault(&node, &chain, &store);
         node.0.borrow_mut().next_send = Some(SendError::Unknown("the node did not answer: a timeout".into()));
-        let error = block_on(wallet.send(&[0; 36], pay(), &sign)).unwrap_err();
+        let error = block_on(wallet.send(&[0; 40], pay(), &sign)).unwrap_err();
         assert!(error.contains("may or may not have been sent") && error.contains("signed again"), "{error}");
         let (hash, plan) = store.plans.borrow().last().cloned().unwrap();
         assert_eq!(block_on(store.records()).unwrap()[0].hash, hash);
         assert_eq!(plan.kind, "direct");
-        let refused = block_on(wallet.send(&[0; 36], pay(), &sign)).unwrap_err();
+        let refused = block_on(wallet.send(&[0; 40], pay(), &sign)).unwrap_err();
         assert!(refused.contains("has not landed yet"), "{refused}");
         let (least, _) = block_on(wallet.least_fee(&plan)).unwrap();
         let again = block_on(wallet.resign(plan, least)).unwrap();
@@ -429,7 +429,7 @@ mod tests {
         }
         let stalled = Record { from: behind, nonce: 1, price: 1, tip: 0, hash: [5; 32], kind: "sweep".into(), sent: 1 };
         block_on(store.add(stalled)).unwrap();
-        let outcome = block_on(wallet.send(&[0; 36], pay(), &sign)).unwrap();
+        let outcome = block_on(wallet.send(&[0; 40], pay(), &sign)).unwrap();
         let Outcome::Sent { call, sweep } = outcome else { panic!("expected the holder's call") };
         assert_eq!(call.sent.from, head);
         assert!(sweep.is_none(), "the stalled transfer is not sent again");
@@ -440,7 +440,7 @@ mod tests {
         node.0.borrow_mut().pool.insert((chain.address(0), 1), [5; 32]);
         let stalled = Record { from: chain.address(0), nonce: 1, price: 1, tip: 0, hash: [5; 32], kind: "sweep".into(), sent: 1 };
         block_on(store.add(stalled)).unwrap();
-        let error = block_on(wallet.send(&[0; 36], pay(), &sign)).unwrap_err();
+        let error = block_on(wallet.send(&[0; 40], pay(), &sign)).unwrap_err();
         assert!(error.contains("move of its balance to the head"), "{error}");
     }
 }

@@ -3,7 +3,7 @@
 import type { Call } from './types'
 
 /** A leanSPHINCS signature's bytes (`wallet/core/src/account.rs`, `SIGNATURE_LENGTH`). */
-const SIGNATURE_BYTES = 5646
+const SIGNATURE_BYTES = 6772
 /** A transaction's envelope (nonce, fees, gas, to, value, chain, signature) at most, and room for the first send's
  *  path, a UserOp that creates the vault. */
 const ENVELOPE_BYTES = 256

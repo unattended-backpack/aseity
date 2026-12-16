@@ -23,12 +23,20 @@ export interface Opened {
 
 const encode = (secrets: Secrets): Uint8Array => new TextEncoder().encode(JSON.stringify(secrets))
 
+/** The keystore's version: 2, the keys of leanSPHINCS at 160 bits. */
+const KEYSTORE_VERSION = 2
+
 /** Checks what a keystore holds: Ark's secrets, each of the right size. */
 export function readSecrets(plaintext: Uint8Array): Secrets {
   const value = JSON.parse(new TextDecoder().decode(plaintext)) as Partial<Secrets>
   const hex32 = (s: unknown): boolean => typeof s === 'string' && /^0x[0-9a-f]{64}$/.test(s)
+  // Version 1 is a keystore of the 143-bit leanSPHINCS. Its keys give other public keys under 160 bits, so other
+  // vaults: it is refused, never opened as a vault it does not hold.
+  if (value.version === 1) {
+    throw new Error(`this keystore is for the 143-bit leanSPHINCS, which ${it()} no longer signs with: its vault cannot be opened here`)
+  }
   if (
-    value.version !== 1 ||
+    value.version !== KEYSTORE_VERSION ||
     typeof value.account !== 'string' ||
     !/^0x[0-9a-fA-F]{40}$/.test(value.account) ||
     !Array.isArray(value.keys) ||
@@ -46,7 +54,7 @@ export async function create(password: string): Promise<Opened> {
   const ark = await core()
   const secret = randomBytes(32)
   const secrets: Secrets = {
-    version: 1,
+    version: KEYSTORE_VERSION,
     account: ark.accountAddress(ark.publicKey(secret)),
     keys: [toHex(secret)],
     relaySeed: toHex(randomBytes(32)),

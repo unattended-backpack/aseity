@@ -29,7 +29,7 @@ async function coreStatus(): Promise<CoreStatus> {
   try {
     const ark = await core()
     const secret = new Uint8Array(32).fill(5)
-    const message = new Uint8Array(36).fill(7)
+    const message = new Uint8Array(40).fill(7)
     const start = performance.now()
     const signature = ark.sign(secret, message)
     const signMs = Math.round(performance.now() - start)

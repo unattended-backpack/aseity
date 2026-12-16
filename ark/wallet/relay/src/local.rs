@@ -37,7 +37,7 @@ impl Key {
         Key { secret, public: lean_sphincs::key_gen(&secret).to_bytes() }
     }
 
-    fn sign(&self, message: &[u8; 36]) -> Result<Vec<u8>> {
+    fn sign(&self, message: &[u8; 40]) -> Result<Vec<u8>> {
         Ok(lean_sphincs::sign(&self.secret, message).to_bytes().to_vec())
     }
 }
