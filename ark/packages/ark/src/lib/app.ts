@@ -91,6 +91,8 @@ type View =
 let state: State | undefined
 let view: View = { name: 'home' }
 let note: { text: string; bad: boolean } | undefined
+/** The backup file chosen in the import view: kept while the view is drawn again, as after a wrong password. */
+let chosen: { name: string; text: string } | null = null
 let busy = ''
 /** A page's request shown in place of the views: in the side panel, which takes it over from the approval window. */
 let answering: string | null = null
@@ -113,6 +115,7 @@ function answered(id: string): void {
 
 function go(next: View): void {
   view = next
+  chosen = null
   note = undefined
   render()
 }
@@ -276,30 +279,41 @@ function welcome(): HTMLElement[] {
 }
 
 function importView(): HTMLElement[] {
-  const text = h('textarea', { id: 'backup', rows: '6', placeholder: '{"ark":"keystore", …}' })
-  const file = h('input', { type: 'file', accept: '.json,application/json' })
-  file.addEventListener('change', () => void file.files?.[0]?.text().then((t) => (text.value = t)))
+  // The backup is a file: chosen with the button, read here, and named on the button once chosen.
+  const file = h('input', { type: 'file', accept: '.json,application/json', hidden: true })
+  const pick = h('button', { type: 'button', id: 'import-file', onclick: () => file.click() }, chosen?.name ?? 'Import File')
+  file.addEventListener('change', () => {
+    const picked = file.files?.[0]
+    if (!picked) return
+    void picked.text().then((text) => {
+      chosen = { name: picked.name, text }
+      pick.textContent = picked.name
+    })
+  })
   const password = h('input', { type: 'password', id: 'password', autocomplete: 'current-password' })
   const submit = async (event: Event) => {
     event.preventDefault()
+    const backup = chosen
+    if (!backup) {
+      note = { text: 'Choose the backup file first.', bad: true }
+      return render()
+    }
     working('Opening the backup …')
-    await act(async () => ask({ type: 'ark:create', opened: await open(text.value.trim(), password.value), imported: true }))
+    await act(async () => ask({ type: 'ark:create', opened: await open(backup.text.trim(), password.value), imported: true }))
   }
   return [
     back(),
     h(
       'section',
       {},
-      h('h2', {}, 'Import a backup'),
       h(
         'form',
         { onsubmit: (e) => void submit(e) },
-        h('label', { for: 'backup' }, 'The backup file, or its text'),
         file,
-        text,
-        h('label', { for: 'password' }, 'Its password'),
+        h('div', { class: 'stack first' }, pick),
+        h('label', { for: 'password' }, 'Password'),
         password,
-        h('div', { class: 'row' }, h('button', { type: 'submit', class: 'primary' }, 'Import')),
+        h('div', { class: 'stack' }, h('button', { type: 'submit', class: 'primary', id: 'import' }, 'Import')),
       ),
     ),
     noteLine(),

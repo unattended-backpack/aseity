@@ -9,6 +9,7 @@ import { core } from './core'
 import { fromHex, toHex } from './hex'
 import { randomBytes } from './random'
 import type { Secrets } from './types'
+import { signer } from './name'
 
 /** The secrets opened, and what seals them again without the password. */
 export interface Opened {
@@ -35,7 +36,7 @@ export function readSecrets(plaintext: Uint8Array): Secrets {
     !value.keys.every(hex32) ||
     !hex32(value.relaySeed)
   ) {
-    throw new Error('the keystore opened, but does not hold an Ark vault')
+    throw new Error(`the keystore opened, but does not hold ${signer.name}'s vault`)
   }
   return value as Secrets
 }
@@ -59,10 +60,16 @@ export async function create(password: string): Promise<Opened> {
 /** Opens a keystore with its password. */
 export async function open(sealed: string, password: string): Promise<Opened> {
   const ark = await core()
-  const header = ark.keystoreHeader(sealed)
-  const key = ark.keystoreDerive(new TextEncoder().encode(password), header)
-  const secrets = readSecrets(ark.keystoreOpen(key, sealed))
-  return { secrets, key: toHex(key), header, sealed }
+  try {
+    const header = ark.keystoreHeader(sealed)
+    const key = ark.keystoreDerive(new TextEncoder().encode(password), header)
+    const secrets = readSecrets(ark.keystoreOpen(key, sealed))
+    return { secrets, key: toHex(key), header, sealed }
+  } catch (error) {
+    // The core names the format Ark's; the holder knows it by the signer's name.
+    const text = error instanceof Error ? error.message : String(error)
+    throw new Error(text.replace('an Ark keystore', `${/^[AEIOU]/i.test(signer.name) ? 'an' : 'a'} ${signer.name} backup`))
+  }
 }
 
 /** Seals changed secrets again, under the key already derived: no password, and no Argon2id. */

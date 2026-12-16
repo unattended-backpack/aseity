@@ -977,6 +977,16 @@ program opening and the in-guest rebuild; new deviations go there).
       the window, and the page's two `scrollTo` calls scroll the body.
     - Checked: headless, the drawer's right edge is the window's (1400 of 1400), wheel and PageDown scroll the page
       before any click; Ark's pcs page tests against the preview (3 passed); the page's tests (42 of 43, as before).
+63. **The import view, as plain as the welcome (Tim, 2026-12-16).**
+    - No heading and no text box: an "Import File" button opens the file picker and then names the file chosen; a
+      "Password" field; a full-width "Import". Labels, fields and buttons are the welcome's sizes (12px labels, 13px
+      fields, 14px buttons). The chosen file is kept when the view is drawn again, as after a wrong password; Import
+      with no file chosen says so.
+    - The keystore's errors name the backup by the signer's name ("this is not an Embedded Signer backup" in the
+      page, "an Ark backup" in the extension), renamed where the TypeScript passes on the core's message.
+    - Checked: headless, the view's text is "← Back, Import File, Password, Import", a wrong file keeps its name on
+      the button and shows the error; Ark's e2e (13 passed, 3 skipped as before), its unit tests (15), its pcs page
+      tests against the preview (3 passed).
 
 ### Step 6d, part 1: Brainfuck on posted batches (done)
 

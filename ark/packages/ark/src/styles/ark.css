@@ -127,6 +127,7 @@ textarea { resize: vertical; }
 /* Buttons one under another, each as wide as its box. */
 .stack { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
 .stack button { width: 100%; }
+.stack.first { margin-top: 0; }
 
 /* The approval window. */
 body.window { min-height: 100vh; display: flex; flex-direction: column; }
