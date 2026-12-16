@@ -1,0 +1,71 @@
+# leanVM at 160 bits: the move, and what to review
+
+Tim's decision (2026-12-16): take leanVM's `main` whole, at the release `bindings-v0.24.0` (`8b49ee6b7`), in place
+of `ae93adc71` (branch `144b-signatures`). It brings leanSPHINCS and leanXMSS at 160 bits (`f8e8dad18`, #1182) and,
+before them, a 192-bit field with plain WHIR at 128 bits of security (`c2ca69cba`, #1160). Every machine keeps
+working as it does now: Brainfuck, Coins and Shielded. Any pcs patch that no longer applies, or is no longer needed,
+is written up here for review rather than dropped.
+
+The work is on branch `leanvm160`, in the worktree `~/ef/pcs-leanvm160`, so that the `drawer` checkout and its
+preview (`pcs-ark`, 18571 to 18574) stay as they were. leanVM's side is branch `hub-160` of a clone of upstream, one
+commit a patch, as `hub-144b` was.
+
+## The 160-bit leanSPHINCS
+
+| | 143 bits (`ae93adc71`) | 160 bits (`8b49ee6b7`) |
+|---|---|---|
+| Hash value | 18 bytes | 20 bytes |
+| Public key, message | 36 bytes each | 40 bytes each |
+| Layers (bottom first) | 5, 5, 18 | 5, 5, 20 |
+| FORS | 16 trees of height 10 | 17 trees of height 10 |
+| WOTS+C | w = 16, 36 chains, target sum 340 | w = 4 (chains of 16), 40 chains, target sum 375 |
+| Context | | `leanSPHINCS:160-v1` |
+
+## The patches
+
+Each of pcs's nine patches, as it fared on the new base.
+
+| Patch | Fate | Notes |
+|---|---|---|
+| 0001 verifier count feature | Carried | Upstream rewrote the field (three limbs) and WHIR; the 30 tallies and stage marks sit where they did. |
+| 0002 verifier port accessors | Carried | Applied cleanly. |
+| 0003 program opening | Carried, changed | Upstream dropped grinding from the ring switch and the OOD sample: the committed program's opening drops its batch grind and its OOD grind with them, and reads its root as one digest. Its prover half, in pcs's crates, must drop the same grind. |
+| 0004 chain transcript | Carried, re-derived | See below: the step's layout is re-derived for 192-bit scalars. Upstream's map from a permutation's output to a challenge, and its proof-of-work lane, are kept. |
+| 0005 Keccak factored weights | | |
+| 0006 compiler minimum size | | |
+| 0007 zero knowledge | | |
+| 0008 portable multiply | To check | Upstream's `bdd604575` makes the provers' portable carry-less product the verifier's: possibly no longer needed. |
+| 0009 wasm thread count | To check | Upstream's `0785ceebe` changed the pool's dispatch. |
+
+## The chain transcript at 192 bits (0004)
+
+Upstream's sponge writes a waiting scalar as four lanes, its three limbs and then its tag, and a guest carries it as
+two 128-bit KECCAK cells, `[c0, c1]` and `[c2, tag]` (a KECCAK cell is a word whose top limb is zero). The chain
+keeps that layout and upstream's four scalars a step, so that every call site of the guest stays as upstream wrote it
+(they fill and permute in fours, with `% 4` counts throughout).
+
+- A step hashes the state (32 bytes), each waiting scalar as its 32 bytes, and a 4-byte suffix, the count of
+  scalars: `36 + 32k` bytes, one block for `k <= 3`. Four scalars are two blocks: the first is the state, three
+  scalars and the count as an 8-byte word (136 bytes), the second the fourth scalar and the 4-byte count, 172 bytes
+  in all (`verifier::chain_hash`). Every length is 4 more than a multiple of 8: never a Merkle node's (64 bytes) nor
+  a leaf's (a multiple of 8). The seed is `iv || public input || ff 00 00 00`, whose suffix no step's is.
+- A challenge is the digest's four lanes as upstream reads a permutation's first four, `lane_0 + lane_3`,
+  `lane_1 + lane_3`, `lane_2`, and a grind's proof of work is the fourth lane, as upstream's.
+- Why the count word in a four-scalar step: a guest names a state that may lie behind a heap pointer only as a
+  `keccak` operand slice, never word by word. So three scalars are one bare permutation (`keccak(..., state=)`)
+  whose lane 16, the suffix and padding, is a constant run; four are the same permutation with the count as lane
+  16, continued by `keccak_cells(..., state=)` over the fourth scalar's cells and the suffix. No cell is split.
+- Cost: a step of at most three scalars is one hash, as before; a step of four is two, where the duplex took one.
+  The EVM pays it in one `KECCAK256` of 172 bytes.
+- The aggregation guest's IV is pcs's own: `41aba596...e955`.
+
+To review: the four-scalar layout (the count word mid-message) is the one choice of shape here that upstream did not
+make for us.
+
+## Checks so far
+
+- `hub-160` with 0001 to 0003: the whole leanVM workspace builds, tests included (Rust 1.100.1, pcs's pin).
+- `hub-160` with 0001 to 0004: `cargo test --release --workspace`, 62 suites ok; the aggregation suite's 60 (recursion
+  over real child proofs) among them; the step test (`fiat_shamir_prover`, a step at every count and a grind of one
+  and two blocks is Keccak-256 of its stated bytes); the guest's steps against the prover's, from a stack state and
+  from a heap pointer (`zkdsl_compiler` `transcript_helpers`, 4).
