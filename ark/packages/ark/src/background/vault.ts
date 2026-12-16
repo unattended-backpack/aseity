@@ -6,6 +6,7 @@
 // pending, and nothing else is sent at its nonce, until it lands or the holder
 // signs it again at a fee they chose (`resign`). The core refuses the rest.
 
+import { signer } from '../lib/name'
 import { browser } from '#imports'
 import { core } from '../lib/core'
 import { fromHex } from '../lib/hex'
@@ -60,7 +61,7 @@ interface Submitted {
  */
 export async function firstSecret(): Promise<string> {
   const open = await readSession<Unlocked>('unlocked')
-  if (!open) throw new Error('Unlock Ark first.')
+  if (!open) throw new Error(`Unlock ${signer.name} first.`)
   return open.secrets.keys[0]!
 }
 
@@ -139,12 +140,12 @@ const CHECK_TIMEOUT_MS = 10_000
  * "unauthorized", which the provider gives the page.
  */
 async function awake(): Promise<void> {
-  if (!(await unlocked())) throw Object.assign(new Error('Ark is locked: it asks nothing of the node until you unlock it.'), { code: 4100 })
+  if (!(await unlocked())) throw Object.assign(new Error(`${signer.name} is locked: it asks nothing of the node until you unlock it.`), { code: 4100 })
 }
 
 /** The node at the settings' URL, for the core. Its errors never quote the URL, which may hold a key. */
 function host(s: Settings) {
-  if (!s.rpcUrl) throw new Error(`Ark has no RPC URL for ${chainName(s.chainId)}: give it one in Ark's popup.`)
+  if (!s.rpcUrl) throw new Error(`${signer.name} has no RPC URL for ${chainName(s.chainId)}: give it one in ${signer.name}'s popup.`)
   return {
     // Paced to the node's rate, and asked again when it says to slow down (node-pace.ts).
     post: (body: string): Promise<[number, string]> => postPaced(s.rpcUrl, body, NODE_TIMEOUT_MS, awake),
@@ -289,7 +290,7 @@ export async function create(made: Opened, imported: boolean): Promise<State> {
     if (await kept()) throw new Error('This account has a vault already: add another account for another vault.')
     const secrets = readSecrets(new TextEncoder().encode(JSON.stringify(made.secrets)))
     let ring = await keyring()
-    if (!ring && (await readLocal<{ header: string }>('keyring'))) throw new Error('Unlock Ark first: a new vault is sealed under its password.')
+    if (!ring && (await readLocal<{ header: string }>('keyring'))) throw new Error(`Unlock ${signer.name} first: a new vault is sealed under its password.`)
     ring ??= { key: made.key, header: made.header }
     const sealed = ring.key === made.key ? made.sealed : await reseal(secrets, ring.key, ring.header)
     await writeLocal('vault', { sealed, account: secrets.account, backedUp: imported && ring.key === made.key })
@@ -303,7 +304,7 @@ export async function createHere(): Promise<State> {
   return exclusive(async () => {
     if (await kept()) throw new Error('This account has a vault already: add another account for another vault.')
     const ring = await keyring()
-    if (!ring) throw new Error('Unlock Ark first: a new vault is sealed under its password.')
+    if (!ring) throw new Error(`Unlock ${signer.name} first: a new vault is sealed under its password.`)
     const ark = await core()
     const secret = randomBytes(32)
     const secrets: Secrets = { version: 1, account: ark.accountAddress(ark.publicKey(secret)), keys: [toHex(secret)], relaySeed: toHex(randomBytes(32)) }
@@ -324,7 +325,7 @@ export async function unlock(opened: Omit<Opened, 'sealed'>): Promise<State> {
       throw new Error('That keystore is of another vault.')
     }
     const known = await readLocal<{ header: string }>('keyring')
-    if (known && known.header !== opened.header) throw new Error('That password opens a keystore sealed under another: adopt it from the accounts, once Ark is unlocked.')
+    if (known && known.header !== opened.header) throw new Error(`That password opens a keystore sealed under another: adopt it from the accounts, once ${signer.name} is unlocked.`)
     await openAll({ key: opened.key, header: opened.header })
     return state()
   })
@@ -340,7 +341,7 @@ export async function adopt(opened: Omit<Opened, 'sealed'>): Promise<State> {
     if (!vault) throw new Error('This account has no vault.')
     if (opened.secrets.account.toLowerCase() !== vault.account.toLowerCase()) throw new Error('That keystore is of another vault.')
     const ring = await keyring()
-    if (!ring) throw new Error('Unlock Ark first.')
+    if (!ring) throw new Error(`Unlock ${signer.name} first.`)
     await writeLocal('vault', { ...vault, sealed: await reseal(opened.secrets, ring.key, ring.header) })
     await openAll(ring)
     return state()
@@ -443,7 +444,7 @@ async function reconcile(chainId: number, account: string): Promise<void> {
     const submitted: Submitted = { sent: { hash: record.hash, from: record.from, nonce: record.nonce, fee: { price: record.price } }, plan, calls: fromIntent ? intent.calls : earlier?.calls ?? [] }
     const lines: Line[] = record.kind === 'sweep'
       ? sweepLines(submitted, account)
-      : fromIntent ? intent.lines : earlier?.lines ?? [{ text: `A ${record.kind} transaction whose calls Ark did not keep`, warning: true }]
+      : fromIntent ? intent.lines : earlier?.lines ?? [{ text: `A ${record.kind} transaction whose calls ${signer.name} did not keep`, warning: true }]
     entries.unshift({
       ...entry(submitted, lines, fromIntent ? intent.origin : earlier?.origin),
       sent: record.sent,
@@ -719,8 +720,8 @@ export async function useNode(typed: string): Promise<State> {
       }
       throw new Error(`No answer from ${url.host}, or it answers no extensions.`)
     }
-    if (id !== before.chainId) throw new Error(`${url.host} is on ${chainName(id)} (${id}). Ark is set to ${chain} (${before.chainId}).`)
-    if (!code || code === '0x') throw new Error(`Ark's contracts are not on ${chain} as ${url.host} sees it.`)
+    if (id !== before.chainId) throw new Error(`${url.host} is on ${chainName(id)} (${id}). ${signer.name} is set to ${chain} (${before.chainId}).`)
+    if (!code || code === '0x') throw new Error(`${signer.name}'s contracts are not on ${chain} as ${url.host} sees it.`)
   }
   return exclusive(async () => {
     const s = await settings()

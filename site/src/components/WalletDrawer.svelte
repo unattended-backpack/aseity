@@ -7,6 +7,7 @@
   import { onMount, untrack } from 'svelte';
   import arkCss from '../../../ark/packages/ark/src/styles/ark.css?raw';
   import { mount } from '../../../ark/packages/ark/src/lib/app';
+  import { signer } from '../../../ark/packages/ark/src/lib/name';
   import { account } from '../lib/account.svelte';
   import { drawer } from '../lib/drawer.svelte';
   import { wallets } from '../lib/embedded/wallets.svelte';
@@ -43,6 +44,8 @@
     theme();
     const watch = new MutationObserver(theme);
     watch.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
+    // The page's own Ark is its embedded signer, and says so: never "Ark".
+    signer.name = 'Embedded Signer';
     // Ark in the page first, so that the views' first question reaches it; then the views.
     wallets.start((id) => {
       drawer.show(true);
@@ -114,14 +117,11 @@
   let showArk = $state(false);
   const arkShown = $derived(!extension || showArk);
 
-  // The account picker: every account the page can send from, by where it is kept.
-  let picking = $state(false);
   let problem = $state<string | null>(null);
   const current = $derived(wallets.list.find((a) => a.current));
   async function choose(work: () => Promise<unknown>) {
-    picking = false;
     problem = null;
-    // A wallet chosen here is the reader's choice to connect through it.
+    // A signer chosen here is the reader's choice to connect through it.
     session.connected = true;
     try {
       await work();
@@ -129,24 +129,7 @@
       problem = messageOf(error);
     }
   }
-  const useHere = (id: string | null) =>
-    choose(async () => {
-      showArk = false;
-      if (id !== null && (!current || current.id !== id)) await wallets.act({ type: 'ark:account-switch', id });
-      await account.useEmbedded();
-    });
-  const addHere = () =>
-    choose(async () => {
-      showArk = false;
-      await wallets.act({ type: 'ark:account-add' });
-      await account.useEmbedded();
-    });
-  const manage = () =>
-    choose(async () => {
-      showArk = true;
-      ui?.showAccounts();
-    });
-  /** The page forgets that it connected: it reads nothing and asks nothing until the reader chooses again. */
+  /** The page forgets the injected signer: it reads nothing and asks nothing until the reader chooses again. */
   function disconnect() {
     session.connected = false;
     location.reload();
@@ -162,51 +145,20 @@
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -->
   <div class="grip" role="separator" aria-orientation="vertical" aria-label="Drag to resize the wallet" tabindex="0" onpointerdown={grab} onkeydown={nudge}></div>
   <div class="drawer-bar">
-    <div class="picker">
-      <button type="button" id="account-picker" class="picked" aria-haspopup="listbox" aria-expanded={picking} onclick={() => (picking = !picking)}>
-        {#if extension}
-          <span class="name">Ark extension</span>
-          <span class="soft mono">{account.using ? short(account.using.address) : 'not connected'}</span>
-        {:else if wallets.state?.locked}
-          <span class="name">Ark</span>
-          <span class="soft">locked</span>
-        {:else if current}
-          <span class="name">{current.name}</span>
-          <span class="soft mono">{current.account ? short(current.account) + (wallets.state?.stage === 'unlocked' ? '' : ' · locked') : 'no vault yet'}</span>
-          {#if wallets.state?.stage === 'unlocked' && wallets.state.balance !== undefined}<span class="soft">{ether(BigInt(wallets.state.balance))}</span>{/if}
-        {:else}
-          <span class="name">No account yet</span>
-        {/if}
-      </button>
-      {#if picking}
-        <div class="menu" role="listbox" aria-label="The account the page sends from">
-          <p class="group">In this page</p>
-          {#if wallets.state?.locked}
-            <!-- Locked, the page's Ark shows nothing of its accounts and offers nothing but its password. -->
-            <button type="button" role="option" aria-selected={!extension} class:on={!extension} onclick={() => void useHere(null)}>
-              <span class="name">Ark</span><span class="soft">locked: unlock it to see its accounts</span>
-            </button>
-          {:else}
-            {#each wallets.list as a (a.id)}
-              <button type="button" role="option" aria-selected={!extension && a.current} class:on={!extension && a.current} onclick={() => void useHere(a.id)}>
-                <span class="name">{a.name}</span><span class="soft mono">{a.account ? short(a.account) : 'no vault yet'}</span>
-              </button>
-            {/each}
-            <button type="button" class="more" onclick={() => void addHere()}>Add an account</button>
-            {#if wallets.list.length}<button type="button" class="more" onclick={() => void manage()}>Rename or remove accounts</button>{/if}
-          {/if}
-          {#if account.ark}
-            <p class="group">In the Ark extension</p>
-            <button type="button" role="option" aria-selected={extension} class:on={extension} onclick={() => void useExtension()}>
-              <span class="name">Ark extension</span><span class="soft mono">{extension && account.using ? short(account.using.address) : 'its account in use'}</span>
-            </button>
-          {/if}
-          {#if session.connected}
-            <button type="button" class="more" id="disconnect" onclick={disconnect}>Disconnect this page</button>
-          {/if}
-        </div>
+    <!-- The signer the page sends from, named as the page names it; the embedded signer's own accounts are its Accounts. -->
+    <div class="signer" id="signer">
+      <span class="name">{extension ? 'Injected Signer' : 'Embedded Signer'}</span>
+      {#if extension}
+        {#if account.using}<span class="soft mono">{short(account.using.address)}</span>{/if}
+      {:else if wallets.state?.stage === 'unlocked' && current?.account}
+        <span class="soft">{current.name}</span>
+        <span class="soft mono">{short(current.account)}</span>
+        {#if wallets.state.balance !== undefined}<span class="soft">{ether(BigInt(wallets.state.balance))}</span>{/if}
       {/if}
     </div>
+    {#if !extension && wallets.state?.opened}
+      <button type="button" class="link" id="drawer-accounts" onclick={() => { showArk = true; ui?.showAccounts(); }}>Accounts</button>
+    {/if}
     {#if !extension && wallets.state?.opened}
       <button type="button" class="icon lock" id="lock" title="Lock every account" aria-label="Lock every account" onclick={() => ui?.lock()}>
         <svg aria-hidden="true" viewBox="0 0 20 20" fill="none"><path d="M6 9V6.5a4 4 0 1 1 8 0V9" stroke="currentColor" stroke-width="1.6"/><rect x="4" y="9" width="12" height="8.5" stroke="currentColor" stroke-width="1.6"/></svg>
@@ -225,6 +177,7 @@
         <p class="soft">Ark asks you, in its own window, to connect this page. Once you do, the page sends from its account in use.</p>
         <div class="row"><button type="button" onclick={() => void useExtension()}>Connect again</button></div>
       {/if}
+      <div class="row"><button type="button" id="disconnect" onclick={disconnect}>Disconnect</button></div>
     </section>
   {/if}
   <div class="ark" class:hidden={!arkShown} bind:this={host}></div>

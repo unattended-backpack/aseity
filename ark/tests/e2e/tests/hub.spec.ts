@@ -201,9 +201,9 @@ test('chrome: a reload reconnects; locked, or disconnected, the page shows the c
     await expect(tab.locator('.card').first()).toBeVisible({ timeout: 20_000 })
     expect(Date.now() - t2).toBeLessThan(10_000)
     await expect.poll(() => w.isClosed(), { timeout: 10_000 }).toBe(true)
-    // Disconnect is in the drawer's picker; the top right button opens the drawer.
+    // The injected signer's Disconnect is in the drawer, which the top right button opens.
     if (!(await tab.locator('aside.wallet-drawer.open').count())) await tab.locator('#account').click()
-    await tab.locator('#account-picker').click()
+    await expect(tab.locator('#signer')).toContainText('Injected Signer')
     await tab.locator('#disconnect').click()
     await expect(tab.locator('#use-injected')).toBeVisible({ timeout: 10_000 })
     await tab.reload()

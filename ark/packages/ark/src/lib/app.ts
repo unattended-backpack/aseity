@@ -1,3 +1,4 @@
+import { signer } from './name'
 import { browser } from '#imports'
 import { ask } from './ask'
 import { showApproval } from './approval-view'
@@ -52,7 +53,7 @@ const accountButton = h('button', { type: 'button', class: 'account-chip', id: '
 lockButton.addEventListener('click', () => void act(() => ask({ type: 'ark:lock' })))
 const app = h('div', { id: 'app' })
 host.replaceChildren(
-  ...(options.topBar === false ? [] : [h('div', { class: 'top' }, h('h1', {}, 'Ark'), accountButton, h('span', { class: 'spacer' }), lockButton, themeButton)]),
+  ...(options.topBar === false ? [] : [h('div', { class: 'top' }, h('h1', {}, `${signer.name}`), accountButton, h('span', { class: 'spacer' }), lockButton, themeButton)]),
   app,
   h('p', { class: 'note verse' }, 'By faith Noah, being warned of God of things not seen as yet, moved with fear, prepared an ark to the saving of his house. Hebrews 11:7'),
 )
@@ -198,7 +199,7 @@ function rpcBox(s: State): HTMLElement {
     'section',
     { class: 'rpc' },
     h('h2', {}, 'Ethereum RPC'),
-    h('p', { class: 'soft small' }, `Ark reads ${chainName(s.settings.chainId)} only through an RPC URL that you give it. The node sees every address the vault asks about; until you give one, Ark asks nothing of any.`),
+    h('p', { class: 'soft small' }, `${signer.name} reads ${chainName(s.settings.chainId)} only through an RPC URL that you give it. The node sees every address the vault asks about; until you give one, ${signer.name} asks nothing of any.`),
     h(
       'form',
       { class: 'field', onsubmit: (e) => (e.preventDefault(), void use(input.value)) },
@@ -227,11 +228,11 @@ function another(): HTMLElement[] {
       'section',
       {},
       h('h2', {}, 'A new vault'),
-      h('p', { class: 'soft' }, 'A smart account of its own, sealed under Ark\'s password, which opens every account: no other password.'),
+      h('p', { class: 'soft' }, `A smart account of its own, sealed under ${signer.name}'s password, which opens every account: no other password.`),
       h('div', { class: 'row' }, h('button', { type: 'button', class: 'primary', id: 'create', onclick: () => (working('Making a leanSPHINCS key and sealing it …'), void act(() => ask({ type: 'ark:vault-new' }))) }, 'Create the vault')),
     ),
     noteLine(),
-    h('section', {}, h('h2', {}, 'A vault you have'), h('p', { class: 'soft small' }, 'Opened with its backup\'s password, then sealed under Ark\'s.'), h('button', { type: 'button', onclick: () => go({ name: 'import' }) }, 'Import a backup')),
+    h('section', {}, h('h2', {}, 'A vault you have'), h('p', { class: 'soft small' }, `Opened with its backup's password, then sealed under ${signer.name}'s.`), h('button', { type: 'button', onclick: () => go({ name: 'import' }) }, 'Import a backup')),
   ]
 }
 
@@ -256,11 +257,11 @@ function welcome(): HTMLElement[] {
       'section',
       {},
       h('h2', {}, 'A new vault'),
-      h('p', { class: 'soft' }, 'A smart account that answers only to a post-quantum key. The key and the relay chain\'s seed are sealed under your password, here, in this browser. It is Ark\'s password: it opens every account you add.'),
+      h('p', { class: 'soft' }, `A smart account that answers only to a post-quantum key. The key and the relay chain's seed are sealed under your password, here, in this browser. It is ${signer.name}'s password: it opens every account you add.`),
       h(
         'form',
         { onsubmit: (e) => void submit(e) },
-        h('label', { for: 'password' }, `Ark's password (at least ${MIN_PASSWORD} characters)`),
+        h('label', { for: 'password' }, `${signer.name}'s password (at least ${MIN_PASSWORD} characters)`),
         password,
         h('label', { for: 'again' }, 'Again'),
         again,
@@ -310,7 +311,7 @@ function lockedView(): HTMLElement[] {
   const password = h('input', { type: 'password', id: 'password', autocomplete: 'current-password' })
   const submit = async (event: Event) => {
     event.preventDefault()
-    working(adopting ? 'Opening it, and sealing it under Ark\'s password …' : 'Unlocking …')
+    working(adopting ? `Opening it, and sealing it under ${signer.name}'s password …` : 'Unlocking …')
     await act(async () => {
       const { sealed } = await ask({ type: 'ark:sealed' })
       const { sealed: _, ...opened } = await open(sealed, password.value)
@@ -328,13 +329,13 @@ function lockedView(): HTMLElement[] {
         'p',
         { class: 'soft small' },
         adopting
-          ? 'This account was sealed under a password of its own, before Ark had one. Enter it once: the account is sealed again under Ark\'s password, which opens it from then on.'
-          : 'Ark is locked. Its password opens every account.',
+          ? `This account was sealed under a password of its own, before ${signer.name} had one. Enter it once: the account is sealed again under ${signer.name}'s password, which opens it from then on.`
+          : `${signer.name} is locked. Its password opens every account.`,
       ),
       h(
         'form',
         { onsubmit: (e) => void submit(e) },
-        h('label', { for: 'password' }, adopting ? 'This account\'s password' : 'Ark\'s password'),
+        h('label', { for: 'password' }, adopting ? 'This account\'s password' : `${signer.name}'s password`),
         password,
         h('div', { class: 'row' }, h('button', { type: 'submit', class: 'primary', id: 'unlock' }, adopting ? 'Open and adopt' : 'Unlock')),
       ),
@@ -430,7 +431,7 @@ function pendingSection(s: State, canResign: boolean): HTMLElement | false {
     { class: 'pending' },
     h('h2', {}, 'Pending'),
     ...pending.filter((e) => latest.has(e.hash)).map((e) => entryView(s, e, canResign)),
-    h('p', { class: 'soft small' }, 'Ark never raises a fee by itself. Until this lands, nothing else is sent from its relay address: wait, or sign it again at a higher fee.'),
+    h('p', { class: 'soft small' }, `${signer.name} never raises a fee by itself. Until this lands, nothing else is sent from its relay address: wait, or sign it again at a higher fee.`),
   )
 }
 
@@ -541,7 +542,7 @@ function reviewView(v: Extract<View, { name: 'review' }>): HTMLElement[] {
       { class: 'review' },
       h('h2', {}, 'What you sign'),
       ...v.lines.map((l) => h('p', { class: l.warning ? 'line warning' : 'line' }, l.warning ? '⚠ ' : '', l.text)),
-      h('p', { class: 'soft small' }, 'Read by Ark from the calls themselves. The relay chain pays the gas; what it does not spend comes back to the vault.'),
+      h('p', { class: 'soft small' }, `Read by ${signer.name} from the calls themselves. The relay chain pays the gas; what it does not spend comes back to the vault.`),
       h('div', { class: 'row' }, h('button', { type: 'button', class: 'primary', id: 'confirm', onclick: () => void confirm() }, 'Sign and send')),
     ),
     noteLine(),
@@ -557,7 +558,7 @@ function receiveView(s: State): HTMLElement[] {
       h('h2', {}, 'Receive'),
       h('p', { class: 'address' }, s.account!),
       h('div', { class: 'row' }, copy(s.account!, 'Copy the address')),
-      h('p', { class: 'soft small' }, `The same address on every chain Ark offers. Send only on ${chainName(s.settings.chainId)} while it is chosen here; on another chain, choose it first.`),
+      h('p', { class: 'soft small' }, `The same address on every chain ${signer.name} offers. Send only on ${chainName(s.settings.chainId)} while it is chosen here; on another chain, choose it first.`),
     ),
   ]
 }
@@ -805,7 +806,7 @@ function removeView(v: Extract<View, { name: 'remove' }>): HTMLElement[] {
       {},
       h('h2', {}, `Remove ${v.was}`),
       v.account
-        ? h('p', { class: 'line warning' }, '⚠ Ark forgets this account: its sealed keystore, its history and its shielded notes in this browser. What its vault holds stays on the chain, and only its backup opens it again.')
+        ? h('p', { class: 'line warning' }, `⚠ ${signer.name} forgets this account: its sealed keystore, its history and its shielded notes in this browser. What its vault holds stays on the chain, and only its backup opens it again.`)
         : h('p', { class: 'line' }, 'This account has no vault yet: nothing is lost.'),
       v.account ? fact('Vault', copy(v.account)) : false,
       h('div', { class: 'row' }, h('button', { type: 'button', class: 'primary', id: 'remove-account', onclick: () => (working('Removing …'), void act(() => ask({ type: 'ark:account-remove', id: v.id }), { name: 'accounts' })) }, 'Remove')),

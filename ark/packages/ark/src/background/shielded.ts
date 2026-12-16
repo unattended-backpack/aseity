@@ -14,6 +14,7 @@
 // poster's account for a cancel if it never is. The wallet's state is written
 // before anything it made leaves the background.
 
+import { signer } from '../lib/name'
 import { browser } from '#imports'
 import { chainName } from '../lib/chains'
 import type { Call, Line } from '../lib/types'
@@ -211,7 +212,7 @@ export function handle(origin: string, method: string, raw: unknown): Promise<un
                 : [{ text: 'That account is not this vault.', warning: true }]),
             ]
           : [{ text: `Pay ${wei(a.amount)} from your shielded notes on machine ${a.machine} to ${shortAddress(a.to.trim())}, on ${chain}.`, warning: false }]
-        lines.push({ text: 'Ark proves it here and gives the page the transaction to hand to its operator. Nothing goes to the chain now.', warning: false })
+        lines.push({ text: `${signer.name} proves it here and gives the page the transaction to hand to its operator. Nothing goes to the chain now.`, warning: false })
         await approveShielded(origin, out ? 'A page asks for a shielded withdrawal' : 'A page asks for a shielded payment', lines)
         const made = await walletCall<{ handover: unknown }>(w, out ? 'withdraw' : 'send', a, { to: a.to.trim(), amount: a.amount })
         return made.handover
@@ -268,7 +269,7 @@ export function handle(origin: string, method: string, raw: unknown): Promise<un
         return answer
       }
       default:
-        throw new RpcError(4200, `Ark does not offer ${method}.`)
+        throw new RpcError(4200, `${signer.name} does not offer ${method}.`)
     }
   })
 }

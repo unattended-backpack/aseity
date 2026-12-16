@@ -941,6 +941,20 @@ program opening and the in-guest rebuild; new deviations go there).
       tests (2 passed); headless with the page's own Ark: after a declined request, reloads, unlocked and locked, show
       the two buttons with the drawer shut; "Use Embedded Signer" opens it; with a node chosen, reloads show the hub
       with the drawer shut; with no extension, "Use Injected Signer" is disabled.
+60. **The embedded signer is not Ark, and has no picker (Tim, 2026-12-15).**
+    - The drawer's account picker is gone, and with it "In this page", "Ark locked" and "Disconnect this page". Its
+      bar names the signer, "Embedded Signer" or "Injected Signer", with the account in use and its balance while
+      unlocked; for the embedded signer, "Accounts" (Ark's own accounts view: add, switch, rename, remove) and the
+      lock while unlocked. Locked, the bar is the name and the close.
+    - The embedded signer cannot disconnect; the injected signer's Disconnect is in its card in the drawer. With
+      the picker gone, the drawer offers no way to move from one signer to the other: the two buttons do, while the
+      page is not connected.
+    - Ark calls itself by a name the host sets (`lib/name.ts`, `signer.name`, "Ark" in the extension): its views,
+      its requests and its errors. The page sets "Embedded Signer", so the drawer never says Ark (checked headless on
+      a new vault, the hub request, unlocked, a second account and locked). The extension still says Ark. The alarm's
+      button says "Open the Embedded Signer" or "Open the Injected Signer".
+    - Checked: Ark's e2e (13 passed, 3 skipped as before), its unit tests (15), its pcs page tests against the
+      preview (3 passed), the page's tests (42 of 43, as before).
 
 ### Step 6d, part 1: Brainfuck on posted batches (done)
 

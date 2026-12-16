@@ -4,6 +4,7 @@
 // them; and nothing is signed until the holder approves it in Ark's own window,
 // which shows what the core read the request to do.
 
+import { signer as own } from '../lib/name'
 import { browser } from '#imports'
 import { CHAINS, chainName, txBytes } from '../lib/chains'
 import { packOf } from '../lib/pack'
@@ -30,7 +31,7 @@ export class RpcError extends Error {
 }
 
 const rejected = () => new RpcError(4001, 'The holder declined the request.')
-const unauthorized = () => new RpcError(4100, 'Connect to Ark first: eth_requestAccounts.')
+const unauthorized = () => new RpcError(4100, `Connect to ${own.name} first: eth_requestAccounts.`)
 
 // ---------------------------------------------------------------------------
 // Origins, and their leave
@@ -191,9 +192,9 @@ function call(raw: unknown, account: string): Call {
   if (typeof raw !== 'object' || raw === null) throw new RpcError(-32602, 'a call is not an object')
   const c = raw as Record<string, unknown>
   if (c.from !== undefined && (!isAddress(c.from) || c.from.toLowerCase() !== account.toLowerCase())) {
-    throw new RpcError(4100, 'Ark signs only for its own vault.')
+    throw new RpcError(4100, `${own.name} signs only for its own vault.`)
   }
-  if (!isAddress(c.to)) throw new RpcError(-32602, 'Ark makes calls to an address; it does not create contracts.')
+  if (!isAddress(c.to)) throw new RpcError(-32602, `${own.name} makes calls to an address; it does not create contracts.`)
   const data = c.data ?? c.input ?? '0x'
   if (!isHex(data) || data.length > 2 + 2 * 256 * 1024) throw new RpcError(-32602, 'the data is not hex, or too long')
   return { to: c.to, value: quantity(c.value, 'value').toString(), data: data.toLowerCase() }
@@ -222,7 +223,7 @@ async function chainIdHex(): Promise<string> {
 
 async function account(): Promise<string> {
   const state = await vault.state()
-  if (!state.account) throw new RpcError(4100, 'Ark has no vault yet: open Ark to make one.')
+  if (!state.account) throw new RpcError(4100, `${own.name} has no vault yet: open ${own.name} to make one.`)
   return state.account
 }
 
@@ -233,7 +234,7 @@ async function connected(origin: string): Promise<string> {
 
 /** Sends calls once the holder approves, with `lead`, Ark's own account of them, before the core's reading. */
 export async function sendCalls(origin: string, calls: Call[], lead: Line[] = [], title = 'A page asks the vault to send'): Promise<string> {
-  if (calls.length === 0 || calls.length > 16) throw new RpcError(-32602, 'Ark sends one to sixteen calls at a time.')
+  if (calls.length === 0 || calls.length > 16) throw new RpcError(-32602, `${own.name} sends one to sixteen calls at a time.`)
   const ark = await core()
   const { account: vaultAddress, status } = await vault.state()
   // While locked the relay chain's next address is unknown, but not its fund.
@@ -257,14 +258,14 @@ const SEQUENCE_MOST = 64
  * what a page asks with `atomicRequired: false`, for calls no single transaction could hold.
  */
 async function approveSequence(origin: string, calls: Call[], groups?: number[], lead: Line[] = []): Promise<void> {
-  if (calls.length > SEQUENCE_MOST) throw new RpcError(-32602, `Ark sends at most ${SEQUENCE_MOST} calls one after another.`)
+  if (calls.length > SEQUENCE_MOST) throw new RpcError(-32602, `${own.name} sends at most ${SEQUENCE_MOST} calls one after another.`)
   const ark = await core()
   const { account: vaultAddress } = await vault.state()
   const count = groups?.length ?? calls.length
   const lines: Line[] = [
     ...lead,
     { text: groups ? `${calls.length} calls in ${count} transactions, sent one after another: each once the one before it has landed.` : `${calls.length} transactions, sent one after another: each once the one before it has landed.`, warning: false },
-    { text: 'Ark stops at the first that fails, and sends none after it.', warning: false },
+    { text: `${own.name} stops at the first that fails, and sends none after it.`, warning: false },
     { text: `Each funds the relay chain's next address with ${ether(ark.relayFund())} ETH, or all the vault has left if less, and pays its own gas.`, warning: false },
   ]
   calls.forEach((c, k) => {
@@ -323,7 +324,7 @@ async function hubRequest(origin: string, method: string, raw: unknown): Promise
     title: 'A page asks which node and operators to use for its hub',
     lines: [
       { text: `The hub ${hub} on ${chainName(chainId)}.`, warning: false },
-      ...(hasNode ? [{ text: `Ark reads ${chainName(chainId)} through the node you gave it.`, warning: false }] : []),
+      ...(hasNode ? [{ text: `${own.name} reads ${chainName(chainId)} through the node you gave it.`, warning: false }] : []),
       { text: 'Nothing is asked of any of these until you choose it here.', warning: false },
     ],
     hub: { chainId, hub, node, operators: offered },
@@ -417,8 +418,8 @@ async function handle(origin: string, method: string, params: unknown): Promise<
       if (id === s.chainId) return null
       const known = CHAINS.find((c) => c.id === id)
       const node = s.nodes?.[String(id)]
-      if (!known) throw new RpcError(4902, `Ark does not offer chain ${id}.`)
-      if (!node) throw new RpcError(4902, `Ark has no RPC URL for ${known.name} yet: give it one in Ark's settings first.`)
+      if (!known) throw new RpcError(4902, `${own.name} does not offer chain ${id}.`)
+      if (!node) throw new RpcError(4902, `${own.name} has no RPC URL for ${known.name} yet: give it one in ${own.name}'s settings first.`)
       await connected(origin)
       const approved = await ask({
         origin,
@@ -446,11 +447,11 @@ async function handle(origin: string, method: string, params: unknown): Promise<
         throw new RpcError(5710, 'Those calls are for another chain.')
       }
       if (request.from !== undefined && (!isAddress(request.from) || request.from.toLowerCase() !== address.toLowerCase())) {
-        throw new RpcError(4100, 'Ark signs only for its own vault.')
+        throw new RpcError(4100, `${own.name} signs only for its own vault.`)
       }
       const capabilities = (request.capabilities ?? {}) as Record<string, { optional?: boolean }>
       for (const [name, capability] of Object.entries(capabilities)) {
-        if (name !== 'ark.pack' && capability?.optional !== true) throw new RpcError(5700, `Ark does not offer the ${name} capability.`)
+        if (name !== 'ark.pack' && capability?.optional !== true) throw new RpcError(5700, `${own.name} does not offer the ${name} capability.`)
       }
       const calls = request.calls.map((c) => call(c, address))
       const chainId = (await vault.settings()).chainId
@@ -485,10 +486,10 @@ async function handle(origin: string, method: string, params: unknown): Promise<
       const id = list(params)[0]
       if (typeof id !== 'string' || !/^0x[0-9a-f]{64}$/.test(id)) throw new RpcError(-32602, 'not a calls id')
       const kept = await readLocal<{ chainId: number; hash: string; origin: string; batch?: true }>(`calls:${id}`)
-      if (!kept || kept.origin !== origin) throw new RpcError(5730, 'Ark knows no such calls.')
+      if (!kept || kept.origin !== origin) throw new RpcError(5730, `${own.name} knows no such calls.`)
       if (kept.batch) {
         const b = await batch.read(id)
-        if (!b) throw new RpcError(5730, 'Ark knows no such calls.')
+        if (!b) throw new RpcError(5730, `${own.name} knows no such calls.`)
         return batch.status(id, b)
       }
       const status = (await vault.callsStatus(id, kept.chainId, kept.hash)) as { status: number }
@@ -509,7 +510,7 @@ async function handle(origin: string, method: string, params: unknown): Promise<
       const address = await connected(origin)
       const [message, signer] = list(params)
       if (!isHex(message) || message.length > 2 + 2 * 64 * 1024) throw new RpcError(-32602, 'the message is not hex, or too long')
-      if (!isAddress(signer) || signer.toLowerCase() !== address.toLowerCase()) throw new RpcError(4100, 'Ark signs only for its own vault.')
+      if (!isAddress(signer) || signer.toLowerCase() !== address.toLowerCase()) throw new RpcError(4100, `${own.name} signs only for its own vault.`)
       const bytes = fromHex(message)
       const shown = text(bytes)
       return signFor(origin, 'A page asks for a signature of a message', shown || message, ark.personalHash(bytes), [
@@ -519,7 +520,7 @@ async function handle(origin: string, method: string, params: unknown): Promise<
     case 'eth_signTypedData_v4': {
       const address = await connected(origin)
       const [signer, document] = list(params)
-      if (!isAddress(signer) || signer.toLowerCase() !== address.toLowerCase()) throw new RpcError(4100, 'Ark signs only for its own vault.')
+      if (!isAddress(signer) || signer.toLowerCase() !== address.toLowerCase()) throw new RpcError(4100, `${own.name} signs only for its own vault.`)
       const json = typeof document === 'string' ? document : JSON.stringify(document)
       if (json.length > 256 * 1024) throw new RpcError(-32602, 'the typed data is too long')
       let hash: string
@@ -544,7 +545,7 @@ async function handle(origin: string, method: string, params: unknown): Promise<
       // hub through the EntryPoint, so its entries are in no transaction's input. Only the call tracer, which reads.
       const [hash, options] = list(params) as [unknown, { tracer?: unknown; tracerConfig?: unknown } | undefined]
       if (typeof hash !== 'string' || !/^0x[0-9a-fA-F]{64}$/.test(hash)) throw new RpcError(-32602, 'a transaction hash is 32 bytes in hex')
-      if (options?.tracer !== 'callTracer') throw new RpcError(4200, 'Ark passes only the call tracer to the node.')
+      if (options?.tracer !== 'callTracer') throw new RpcError(4200, `${own.name} passes only the call tracer to the node.`)
       const config = options.tracerConfig as { onlyTopCall?: unknown } | undefined
       const tracerConfig = typeof config?.onlyTopCall === 'boolean' ? { tracerConfig: { onlyTopCall: config.onlyTopCall } } : {}
       return vault.passthrough(method, [hash, { tracer: 'callTracer', ...tracerConfig }])
@@ -552,7 +553,7 @@ async function handle(origin: string, method: string, params: unknown): Promise<
     case 'eth_sign':
     case 'eth_signTransaction':
     case 'eth_sendRawTransaction':
-      throw new RpcError(4200, `Ark does not offer ${method}: its vault signs with leanSPHINCS, through the vault.`)
+      throw new RpcError(4200, `${own.name} does not offer ${method}: its vault signs with leanSPHINCS, through the vault.`)
     default:
       if (method === 'pcs_operators' || method === 'pcs_connectHub') return hubRequest(origin, method, list(params)[0])
       if (method === 'ark_open') return openArk(origin)
@@ -564,7 +565,7 @@ async function handle(origin: string, method: string, params: unknown): Promise<
         if (!Array.isArray(params)) throw new RpcError(-32602, 'params is a list')
         return vault.passthrough(method, params)
       }
-      throw new RpcError(4200, `Ark does not offer ${method}.`)
+      throw new RpcError(4200, `${own.name} does not offer ${method}.`)
   }
 }
 

@@ -1,3 +1,4 @@
+import { signer } from './name'
 import { ask } from './ask'
 import { chainName } from './chains'
 import { fact, h } from './dom'
@@ -52,7 +53,7 @@ export async function showApproval(app: HTMLElement, id: string, done: () => voi
                 'section',
                 {},
                 h('h2', {}, `Node for ${chainName(hub.chainId)}`),
-                h('p', { class: 'soft small' }, 'Ark has none for this chain. The node sees every address and machine you ask about: use one you run or trust. Paste its URL; empty, none.'),
+                h('p', { class: 'soft small' }, `${signer.name} has none for this chain. The node sees every address and machine you ask about: use one you run or trust. Paste its URL; empty, none.`),
                 nodeInput,
                 suggested(hub.node ? [hub.node] : []),
               )
@@ -89,8 +90,8 @@ export async function showApproval(app: HTMLElement, id: string, done: () => voi
           'section',
           {},
           h('h2', {}, 'Locked'),
-          h('p', { class: 'soft small' }, 'Ark is locked. Its password opens every account.'),
-          h('form', { onsubmit: (e) => void unlock(e) }, h('label', { for: 'password' }, 'Ark\'s password'), password, h('div', { class: 'row' }, h('button', { type: 'submit', class: 'primary', id: 'unlock' }, 'Unlock'))),
+          h('p', { class: 'soft small' }, `${signer.name} is locked. Its password opens every account.`),
+          h('form', { onsubmit: (e) => void unlock(e) }, h('label', { for: 'password' }, `${signer.name}'s password`), password, h('div', { class: 'row' }, h('button', { type: 'submit', class: 'primary', id: 'unlock' }, 'Unlock'))),
         ),
         h('p', { class: 'note bad' }, note),
       )

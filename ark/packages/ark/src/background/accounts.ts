@@ -2,6 +2,7 @@
 // kept in the clear and holds nothing secret: names, and each vault's address once it has one. An account with no
 // vault yet is one being made: Ark shows it the onboarding, as it showed Ark's first.
 
+import { signer } from '../lib/name'
 import { browser } from '#imports'
 import * as batch from './batch'
 import { core } from '../lib/core'
@@ -57,7 +58,7 @@ async function busy(): Promise<string | null> {
 /** Makes account `id` the one in use. Refused while the one in use sends in sequence, or a request waits (`waiting`). */
 export async function switchTo(id: string, waiting: boolean): Promise<void> {
   const all = await list()
-  if (!all.some((a) => a.id === id)) throw new Error('Ark has no such account.')
+  if (!all.some((a) => a.id === id)) throw new Error(`${signer.name} has no such account.`)
   if (id === (await inUse())) return
   if (waiting) throw new Error('A page has a request waiting for an answer: answer it first.')
   const why = await busy()
@@ -80,7 +81,7 @@ export async function rename(id: string, name: string): Promise<void> {
   const trimmed = name.trim().slice(0, 40)
   if (!trimmed) throw new Error('An account has a name.')
   const all = await list()
-  if (!all.some((a) => a.id === id)) throw new Error('Ark has no such account.')
+  if (!all.some((a) => a.id === id)) throw new Error(`${signer.name} has no such account.`)
   await browser.storage.local.set({ accounts: all.map((a) => (a.id === id ? { ...a, name: trimmed } : a)) })
 }
 
@@ -91,8 +92,8 @@ export async function rename(id: string, name: string): Promise<void> {
  */
 export async function remove(id: string, waiting: boolean): Promise<void> {
   const all = await list()
-  if (!all.some((a) => a.id === id)) throw new Error('Ark has no such account.')
-  if (all.length === 1) throw new Error('Ark keeps one account at least.')
+  if (!all.some((a) => a.id === id)) throw new Error(`${signer.name} has no such account.`)
+  if (all.length === 1) throw new Error(`${signer.name} keeps one account at least.`)
   if (id === (await inUse())) await switchTo(all.find((a) => a.id !== id)!.id, waiting)
   const mine = (key: string): boolean =>
     id === MAIN ? !key.startsWith('acct:') && !['accounts', 'current', 'settings', 'permissions', 'keyring', 'keyring-key'].includes(key) : key.startsWith(`acct:${id}:`)
