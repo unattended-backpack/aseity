@@ -24,7 +24,10 @@ use primitives::field::F192;
 use rand::{Rng, SeedableRng, rngs::StdRng};
 use verifier::bus::{BusLayout, bus_layout, framework_log_rows};
 use verifier::keccak::{INPUT_WORDS, OUTPUT_WORDS};
-use verifier::layout::{BUS_BITS, BusBlock, KECCAK_INW, KECCAK_OUT, Layout, N_TABLES, OP_KECCAK, SEP_BYTECODE, SEP_MEM, SEP_STATE};
+use verifier::layout::{
+    BUS_BITS, BusBlock, GLOBAL_COLUMN_BASES, KECCAK_INW, KECCAK_OUT, Layout, N_TABLES, OP_KECCAK, SEP_BYTECODE, SEP_MEM,
+    SEP_STATE,
+};
 use verifier::ring_switch::{RING_MAP_WIDTH, frobenius_8};
 use verifier::{Digest, E, Transcript};
 use zk::ops::{Ops, Plain};
@@ -146,17 +149,17 @@ const WALK_END: &str = "# ---- end of zk_hidden_walk ----\n";
 const WALK_SIGNATURE: &str =
     "def zk_hidden_walk(f0, cursor, w0, g_bus_mu, g_log_mem, dims, trows, kbase, g_squares, tabs, auxc, tape, rows, kdef, state, claim):\n";
 
-/// Holds `guests/zk.py`'s `zk_hidden_walk` to the Ring stage's generated walk, `body`: the generator is the walk's
-/// spec, the guest file its deployed form. With `ZW_BLESS` set, rewrites the file's copy and stops the run.
-fn held_walk(body: &str) {
-    let block = format!(
-        "{WALK_BEGIN}{}{WALK_SIGNATURE}{body}{WALK_END}",
-        "# The hidden section's walk, the bus through the ring switch, after the commitments' read (the seam): it leaves\n\
-         # the sponge, the cursor and the counts nn, nr, na, nk, then the ring switch's target's part and reference, in\n\
-         # `state`, and the fresh bytecode claim, its point then its value, in `claim`.\n"
-    );
-    let (before, rest) = guest::ZK_SOURCE.split_once(WALK_BEGIN).unwrap_or((guest::ZK_SOURCE, ""));
-    let after = rest.split_once(WALK_END).map_or("", |(_, after)| after);
+/// The comment `zk_hidden_walk` is written under.
+const WALK_COMMENT: &str = "# The hidden section's walk, the bus through the ring switch, after the commitments' read (the seam): it leaves\n\
+     # the sponge, the cursor and the counts nn, nr, na, nk, then the ring switch's target's part and reference, in\n\
+     # `state`, and the fresh bytecode claim, its point then its value, in `claim`.\n";
+
+/// Holds a generated function of `guests/zk.py`, between `begin` and `end`, to `body`: the generator is its spec, the
+/// guest file its deployed form. With `ZW_BLESS` set, rewrites the file's copy and stops the run.
+fn held(begin: &str, end: &str, comment: &str, signature: &str, body: &str) {
+    let block = format!("{begin}{comment}{signature}{body}{end}");
+    let (before, rest) = guest::ZK_SOURCE.split_once(begin).unwrap_or((guest::ZK_SOURCE, ""));
+    let after = rest.split_once(end).map_or("", |(_, after)| after);
     if guest::ZK_SOURCE.contains(&block) {
         return;
     }
@@ -168,9 +171,14 @@ fn held_walk(body: &str) {
             before.to_string()
         };
         std::fs::write(path, format!("{before}{block}{after}")).unwrap();
-        panic!("guests/zk.py's zk_hidden_walk rewritten: rebuild and rerun");
+        panic!("guests/zk.py's generated function rewritten: rebuild and rerun");
     }
-    panic!("guests/zk.py's zk_hidden_walk is not the generated walk: rerun with ZW_BLESS=1 to rewrite it");
+    panic!("guests/zk.py's generated function is not the generator's: rerun with ZW_BLESS=1 to rewrite it");
+}
+
+/// Holds `zk_hidden_walk` to the Ring stage's generated walk.
+fn held_walk(body: &str) {
+    held(WALK_BEGIN, WALK_END, WALK_COMMENT, WALK_SIGNATURE, body);
 }
 
 /// `values` then zeros, to `len`.
@@ -271,6 +279,15 @@ fn native(stage: Stage, f: &'static Case) -> Native {
     }
 }
 
+/// What `zk_hidden_walk` leaves in `state`, cell by cell: what the outer proof goes on from (the sponge, the cursor,
+/// the counts, the ring switch's target), then what the opening's data weight and linear terms read (the bus's point,
+/// the tables' point, the public challenge, the tables' round count, the Keccak opening's point, the ring map, the
+/// columns' parts and their keys' base, the bus's memory parts and their keys' base).
+const STATE: [&str; 18] = [
+    "f0", "cursor", "nn", "nr", "na", "nk", "rt_c", "rt_r", "bp", "chi", "pubc", "g_zc_n", "z_vals", "mapc", "cols", "kc",
+    "mm", "km",
+];
+
 /// What `main` writes before the walk: its buffers, the statement's seed, the announcement certified as `verify_sub`
 /// certifies it, and the stand-in for the commitments' read, the plain commitment's root and OOD sample, which leaves
 /// the first fingerprint weight `w0`.
@@ -283,7 +300,7 @@ fn preamble(w: &mut String) {
         "img = HeapBuf(const(ZK_NODE0 + ZK_NODES_CAP))",
         "outs = HeapBuf(const(2 * ZW_OUTS))",
         "kdef = HeapBuf(4)",
-        "state = HeapBuf(8)",
+        "state = HeapBuf(ZK_STATE_CELLS)",
         "claim = HeapBuf(const(BYTECODE_VARS + 1))",
         "head = HeapBuf(10)",
         "oodz = HeapBuf(MAX_STACK_LOG)",
@@ -539,7 +556,7 @@ fn walk_body(n: &Native, stage: Stage) -> String {
     if stage >= Stage::Ring {
         ring_section(w);
         // What the commitments' reduction and the outer proof go on from, and the fresh bytecode claim.
-        for (k, v) in ["f0", "cursor", "nn", "nr", "na", "nk", "rt_c", "rt_r"].iter().enumerate() {
+        for (k, v) in STATE.iter().enumerate() {
             writeln!(w, "    state[GEN ** {k}] = {v}").unwrap();
         }
         writeln!(w, "    for k in unroll(0, BYTECODE_LOG):").unwrap();
@@ -1058,4 +1075,518 @@ fn the_bus_selectors_are_verify_tables_own() {
         );
         at += found.unwrap() + 1;
     }
+}
+
+/// The markers around `zk_verify_execution` in `guests/zk.py`.
+const VERIFY_BEGIN: &str =
+    "# ---- zk_verify_execution: written by crates/zk/tests/walk_guest.rs (ZW_BLESS=1), held to it ----\n";
+const VERIFY_END: &str = "# ---- end of zk_verify_execution ----\n";
+const VERIFY_SIGNATURE: &str = "def zk_verify_execution(fsiv, pib, claim):\n";
+const VERIFY_COMMENT: &str = "# The zero-knowledge execution verifier (zk::execution::verify_execution): the program's IV and the public\n\
+     # input, two cells each, as a node's statement carries them; the proof from the hint streams (aggregation's\n\
+     # zk_guest::zk_hints). It writes the fresh bytecode claim, its point then its value, into `claim`.\n";
+
+/// `zk_verify_execution`'s body: the announcement and the commitment `C` read in the clear, `zk_hidden_walk`, the
+/// outer proof to lambda (`zk_outer_dispatch`), then the merged opening (`zk::opening::Opening::verify`): beta, the
+/// masks' sums and alpha, the data's claims moved onto the keys as linear terms, the sumcheck over `x`, `u`, the
+/// terminal check, and leanPCS's opening of `C`. `claims` are the data's claims in the opening's order; only their
+/// columns and whether each is public enter the text.
+fn full_body(claims: &[(usize, Vec<E>, Value)]) -> String {
+    assert_eq!(GLOBAL_COLUMN_BASES[0], verifier::layout::NUM_GLOBAL_COLUMNS);
+    let mut m = String::new();
+    let w = &mut m;
+    for line in [
+        "stream = HeapBuf(ZK_STREAM_CAP)",
+        "auxc = HeapBuf(ZK_AUX_CAP)",
+        "tape = HeapBuf(const(ZK_NODES_CAP * ZK_NODE_CELLS))",
+        "rows = HeapBuf(const(ZK_ROWS_CAP * ZK_ROW_CELLS))",
+        "img = HeapBuf(const(ZK_NODE0 + ZK_NODES_CAP))",
+        "kdef = HeapBuf(4)",
+        "state = HeapBuf(ZK_STATE_CELLS)",
+        "head = HeapBuf(12)",
+        "pend = HeapBuf(8)",
+        "eqbuf = HeapBuf(const(2 ** (ZK_LR_MIN + ZK_LR_ARMS)))",
+        "pcs_pt = HeapBuf(const(ZK_PCS_MIN_N + ZK_PCS_SIZES))",
+        "selpt = HeapBuf(const(4 * SEL_NIBBLES))",
+        "selpt1 = HeapBuf(const(4 * SEL_NIBBLES))",
+        "abv = HeapBuf(const(4 * SEL_NIBBLES + 1))",
+        "c_table = HeapBuf(BASE_FIELD_BITS)",
+        "g_squares = exponent_tables()",
+        "tabs = g_squares * GEN ** WIN_TAB_AT",
+        "hint_witness(stream[0:ZK_STREAM_CAP], \"stream\")",
+        "hint_witness(auxc[0:ZK_AUX_CAP], \"aux\")",
+        // The statement seeds the sponge under the zero-knowledge IV.
+        "iv0, iv1 = zk_transcript_iv(fsiv[GEN ** 0], fsiv[GEN])",
+        "pi0 = pib[GEN ** 0]",
+        "pi1 = pib[GEN]",
+        "sp = StackBuf(KECCAK_STATE)",
+        "keccak([iv0, iv1], [pi0, pi1], sp[0:2], tail=[DS_SEED, 0, 0, 0], len=68)",
+        // The announced sizes, then C: its root's halves and its two out-of-domain values; their step draws the first
+        // fingerprint weight.
+        "w0, pw, f0, cursor = opening_message(fs_ptr(sp), stream, head, 12, 0)",
+        "g_log_mem = g_power_of_word(head[GEN ** 0])",
+        "assert log(g_log_mem) < MAX_LOG_MEM + 1",
+        "assert log(g_log_mem / GEN ** MIN_LOG_MEM) < COUNT_BITS",
+    ] {
+        writeln!(w, "    {line}").unwrap();
+    }
+    writeln!(w, "    rate_sel = g_power_of_word(head[GEN ** {}]) / GEN", 1 + N_TABLES).unwrap();
+    for line in [
+        "assert log(rate_sel) < LIG_N_RATES",
+        "dims = HeapBuf(const(N_TABLES + 1))",
+        "dims[GEN ** 0] = g_log_mem",
+        "hint_witness(dims[1:1 + N_TABLES], \"table_logs\")",
+        "trows = HeapBuf(N_TABLES)",
+        "kbs = StackBuf(N_TABLES + 2)",
+        "kbs[0] = 1",
+        "for t in unroll(0, N_TABLES + 1):",
+        "    kbs[1 + t] = dims[GEN ** t]",
+        "for t in unroll(0, N_TABLES):",
+        "    trows[GEN ** t] = head[GEN ** (1 + t)]",
+        "push_total = GEN ** 0",
+        "for b in unroll(SIDE_BLOCK_START[PUSH_SIDE], SIDE_BLOCK_START[PUSH_SIDE + 1]):",
+        "    push_total *= g_squares[kbs[BLOCK_KAPPA_SRC[b]] * GEN ** BLOCK_KAPPA_ADJ[b]]",
+        "g_bus_mu = log2_ceil_in_the_exponent(push_total, g_squares, 0, SIZE_BITS)",
+        // The columns' placement, certified as verify_sub certifies it, and the stack's log: C's x holds a stack of
+        // 2^16 to 2^29 words (zk::opening::committed_log at most MAX_COMMITTED_LOG).
+        "kbase = HeapBuf(N_TABLES + 2)",
+        "for i in unroll(0, N_TABLES + 2):",
+        "    kbase[GEN ** i] = kbs[i]",
+        "g_total, col_offsets = certify_placement(kbase, g_squares)",
+        "gmv = log2_ceil_in_the_exponent(g_total, g_squares, PCS_MIN_MU, SIZE_BITS)",
+        "size_sel = gmv * INV_GEN ** (ZK_PCS_MIN_N - 3)",
+        "assert log(size_sel) < ZK_PCS_SIZES",
+        "root_0 = head[GEN ** 8]",
+        "root_1 = head[GEN ** 9]",
+        "ood_0 = head[GEN ** 10]",
+        "ood_1 = head[GEN ** 11]",
+        // The hidden walk, through the ring switch's map.
+        "zk_hidden_walk(f0, cursor, w0, g_bus_mu, g_log_mem, dims, trows, kbase, g_squares, tabs, auxc, tape, rows, kdef, state, claim)",
+    ] {
+        writeln!(w, "    {line}").unwrap();
+    }
+    for (k, v) in STATE.iter().enumerate() {
+        writeln!(w, "    {v} = state[GEN ** {k}]").unwrap();
+    }
+    for line in [
+        // The outer proof to lambda, nothing waiting before it.
+        "f0, cursor, rows_value, gamma, mask, lam, opt, lr_g = zk_outer_dispatch(f0, pend, cursor, auxc, na, nr, g_squares, 0)",
+        // beta; the masks' sums S_0, S_1, S_2; alpha.
+        "no_rate = StackBuf(8)",
+        "sp, beta = squeeze(f0, no_rate, 0)",
+        "srate = StackBuf(8)",
+        "s0, cursor = fs_next(srate, 0, cursor)",
+        "s1, cursor = fs_next(srate, 1, cursor)",
+        "s2, cursor = fs_next(srate, 2, cursor)",
+        "sp, alpha = squeeze(sp, srate, 3)",
+        // The data's claims, moved onto the keys: the ring's at beta, column claim i's at beta^(i + 2), each its weight
+        // and its part, its reference after the forward pass. The public input's claims are its limbs' lines at the
+        // public challenge.
+        "lo0, hi0 = split_limbs(pi0)",
+        "lo1, hi1 = split_limbs(pi1)",
+        "lc = beta * rt_c",
+        "lw = beta",
+    ] {
+        writeln!(w, "    {line}").unwrap();
+    }
+    writeln!(w, "    lin = HeapBuf({})", 2 * claims.len()).unwrap();
+    for (i, (column, _, value)) in claims.iter().enumerate() {
+        let (part, reference) = match value {
+            Value::Public(_) => (
+                match column {
+                    0 => "lo0 + pubc * (lo0 + lo1)".to_string(),
+                    1 => "hi0 + pubc * (hi0 + hi1)".to_string(),
+                    2 => "0".to_string(),
+                    _ => panic!("a public claim on a memory limb"),
+                },
+                "GEN ** ZK_ZERO".to_string(),
+            ),
+            Value::Hidden(_) if *column < GLOBAL_COLUMN_BASES[0] => {
+                (format!("mm[GEN ** {column}]"), format!("km * GEN ** {column}"))
+            }
+            Value::Hidden(_) => {
+                let c = column - GLOBAL_COLUMN_BASES[0];
+                (format!("cols[GEN ** {c}]"), format!("kc * GEN ** {c}"))
+            }
+        };
+        writeln!(w, "    lw = lw * beta").unwrap();
+        writeln!(w, "    lc = lc + lw * ({part})").unwrap();
+        writeln!(w, "    lin[GEN ** {}] = lw", 2 * i).unwrap();
+        writeln!(w, "    lin[GEN ** {}] = {reference}", 2 * i + 1).unwrap();
+    }
+    for line in [
+        // The claim: the Spartan's on the slots, every key zero, and the data's; then the masks' sums by alpha's powers.
+        "eqr = zk_eq_table(opt, eqbuf, lr_g, g_squares)",
+        "value = rows_value + lam * mask + zk_rows_constant(rows, eqr, gamma, nr) + lc",
+        "target = value + alpha * (s0 + alpha * (s1 + alpha * s2))",
+        // The sumcheck over x's x_log = stack_log + 1 variables, then u.
+        "xl_g = gmv * GEN",
+        "f0, cursor, last = zk_rounds(fs_ptr(sp), cursor, target, pcs_pt, xl_g)",
+        "urate = StackBuf(8)",
+        "u, cursor = fs_next(urate, 0, cursor)",
+        // The slots' images at rho: eq over the slot bits, rho's 2 to 15, then the limbs' weight at rho's 0 and 1 and
+        // x's upper half, slots at its start.
+        "zk_slot_images(img, pcs_pt * GEN ** 2)",
+        "zk_aux_images(img, nk, na)",
+        "zk_keccak_defer(img, kdef)",
+        "zk_forward(img, tape, nn)",
+        "rows_image = zk_rows_image(rows, img, eqr, gamma, nr)",
+        "image = zk_outer_image_rt(img, eqr, gamma, lam, opt, rows_image, nr, lr_g) + beta * img[rt_r]",
+    ] {
+        writeln!(w, "    {line}").unwrap();
+    }
+    writeln!(w, "    for i in unroll(0, {}):", claims.len()).unwrap();
+    for line in [
+        "    image += lin[GEN ** (2 * i)] * img[lin[GEN ** (2 * i + 1)]]",
+        "r0 = pcs_pt[GEN ** 0]",
+        "r1 = pcs_pt[GEN]",
+        "limbs = (1 + r0) * (1 + r1) + Y_TOWER * (r0 * (1 + r1)) + Y_SQ * ((1 + r0) * r1)",
+        "abv[GEN ** const(2 + ZK_SLOT_BITS)] = 1",
+        "for xk in mul_range(GEN ** const(2 + ZK_SLOT_BITS), gmv):",
+        "    abv[xk * GEN] = abv[xk] * (1 + pcs_pt[xk])",
+        "slots_at = image * limbs * abv[gmv] * pcs_pt[gmv]",
+        // The data's weight at rho, zero past x's coordinates: check_opening_terminal's at lam_cl = beta, times beta.
+        "for xk in mul_range(1, xl_g):",
+        "    selpt[xk] = pcs_pt[xk]",
+        "sel_tail = selpt * xl_g",
+        "tail_g = GEN ** const(4 * SEL_NIBBLES) / xl_g",
+        "for xk in mul_range(1, tail_g):",
+        "    sel_tail[xk] = 0",
+        "for k in unroll(0, 4 * SEL_NIBBLES):",
+        "    selpt1[GEN ** k] = 1 + selpt[GEN ** k]",
+        "zk_c_table(mapc, c_table)",
+        "data_at = beta * zk_data_weight(g_squares, bp, chi, pubc, g_bus_mu, g_zc_n, g_log_mem, kbase[GEN ** (2 + TABLE_KECCAK)], kbase, beta, col_offsets, z_vals * GEN ** QKECCAK_VARS_CAP, c_table, selpt, selpt1, 0)",
+        // C at (rho, b_0, b_1) is f~(rho) / ((1 + alpha)(1 + alpha^2)).
+        "a2 = alpha * alpha",
+        "factor = (1 + alpha) * (1 + a2)",
+        "assert (slots_at + data_at) * u * factor == last",
+        "pcs_pt[xl_g] = alpha / (1 + alpha)",
+        "pcs_pt[xl_g * GEN] = a2 / (1 + a2)",
+        // leanPCS's opening of C, at its shape: n = stack_log + 3, the announced rate.
+        "pcs_sel = rate_sel ** ZK_PCS_SIZES * size_sel",
+        "done = match(log(pcs_sel), range(0, ZK_PCS_ARMS), lambda c: zk_pcs_at(root_0, root_1, ood_0, ood_1, pcs_pt, u, tabs, ZK_PCS_MIN_N + c % ZK_PCS_SIZES, 1 + c // ZK_PCS_SIZES))",
+        "return",
+    ] {
+        writeln!(w, "    {line}").unwrap();
+    }
+    m
+}
+
+/// The full stage's `main`: the program's IV and the public input hinted, as a node's statement carries them, the
+/// verifier, and the claim it leaves met by the host's evaluation of the bytecode.
+const FULL_MAIN: &str = "    fsiv = HeapBuf(2)
+    hint_witness(fsiv[0:2], \"fiat_shamir_iv\")
+    pib = HeapBuf(2)
+    hint_witness(pib[0:2], \"public_input\")
+    claim = HeapBuf(const(BYTECODE_VARS + 1))
+    zk_verify_execution(fsiv, pib, claim)
+    expected = HeapBuf(const(BYTECODE_VARS + 1))
+    hint_witness(expected[0:BYTECODE_VARS + 1], \"bytecode_claim\")
+    for k in unroll(0, BYTECODE_VARS + 1):
+        assert claim[GEN ** k] == expected[GEN ** k]
+    return
+";
+
+/// The fixture's program with its never-taken branch changed: the same run, sizes and public output, another
+/// bytecode.
+fn other_program(steps: usize) -> Program {
+    let dead = "    if tag == 0:\n        return value\n";
+    assert_eq!(fixture_source().matches(dead).count(), 1);
+    let source = fixture_source().replace(dead, "    if tag == 0:\n        return value * GEN\n");
+    let replacements = BTreeMap::from([("LOOP_STEPS_PLACEHOLDER".to_string(), steps.to_string())]);
+    Program::from(zkdsl_compiler::compile(
+        &zkdsl_compiler::parse_with_replacements(&source, &replacements).unwrap(),
+    ))
+}
+
+/// A perturbation of a full run.
+#[derive(Clone, Copy, Debug)]
+enum Tamper {
+    /// The announcement's `k`-th word changed.
+    Announce(usize),
+    /// A transcript scalar counted back from its end: `u`, the sumcheck over `x`, the masks' sums.
+    Back(usize),
+    /// The leanPCS opening's `k`-th scalar.
+    PcsScalar(usize),
+    /// A queried leaf's first word, the `k`-th query's.
+    PcsLeaf(usize),
+    /// A Merkle path's bottom sibling, the `k`-th query's.
+    PcsSibling(usize),
+    /// A proof of [`other_program`] under this program's IV: honest everywhere but the bytecode claim.
+    OtherProgram,
+    /// The `k`-th hidden scalar padded by a key other than the committed one (`prove_zk_lying`).
+    Lie(usize),
+    /// The walk's `k`-th auxiliary hint changed, the proof honest.
+    Aux(usize),
+    /// The parent's copy of the fresh bytecode claim, its `k`-th word changed.
+    Claim(usize),
+}
+
+/// A zero-knowledge proof of the case at `steps`, with the tamper that needs another prover.
+fn zk_proof(steps: usize, tamper: Option<Tamper>) -> &'static lean_vm_core::cpu::ZkProof {
+    type Key = (usize, Option<usize>);
+    static PROOFS: OnceLock<Mutex<HashMap<Key, &'static lean_vm_core::cpu::ZkProof>>> = OnceLock::new();
+    let key = match tamper {
+        Some(Tamper::OtherProgram) => (steps, Some(usize::MAX)),
+        Some(Tamper::Lie(k)) => (steps, Some(k)),
+        _ => (steps, None),
+    };
+    let mut proofs = PROOFS.get_or_init(Default::default).lock().unwrap();
+    proofs.entry(key).or_insert_with(|| {
+        let f = case(steps);
+        let plain = steps & !(KECCAK_HEAVY | PADDED);
+        let (_, public_input) = chain(plain);
+        let mut rng = StdRng::seed_from_u64(0x5A);
+        let proof = match tamper {
+            Some(Tamper::OtherProgram) => lean_vm_core::cpu::prove_zk_under_iv(
+                &other_program(plain),
+                &[],
+                public_input,
+                1,
+                &mut rng,
+                f.program.bytecode().fiat_shamir_iv(),
+            ),
+            Some(Tamper::Lie(k)) => lean_vm_core::cpu::prove_zk_lying(&f.program, &[], public_input, 1, &mut rng, k),
+            _ => lean_vm_core::cpu::prove_zk(&f.program, &[], public_input, 1, &mut rng),
+        };
+        Box::leak(Box::new(proof.unwrap().0))
+    })
+}
+
+/// The guest verifies the zero-knowledge proof of the case at `steps`, with `tamper` made; whether it accepts. The
+/// native verifier's verdict is asserted alongside: it accepts exactly what the guest must.
+fn run_full(steps: usize, tamper: Option<Tamper>) -> bool {
+    let f = case(steps);
+    let bytecode = f.program.bytecode();
+    let pi = &f.public_input_bytes;
+    let proof = zk_proof(steps, tamper);
+    let native = zk::execution::verify_execution(bytecode, pi, &proof.transcript, &proof.opening);
+    match tamper {
+        None | Some(Tamper::Aux(_) | Tamper::Claim(_)) => assert_eq!(native, Ok(()), "the native verdict"),
+        Some(Tamper::OtherProgram) => assert_eq!(native, Err(verifier::VerifierError::BytecodeValue)),
+        Some(Tamper::Lie(_)) => assert!(native.is_err()),
+        _ => {}
+    }
+    let closed = zk::execution::record_closed(bytecode, pi, &proof.transcript, false).unwrap();
+    let layout = &closed.layout;
+    let body = full_body(&closed.claims);
+    let text = format!("{body}\nlog_bytecode {}", layout.log_bytecode);
+    PROGRAMS.lock().unwrap().push(((4, steps, tamper.is_some()), text.clone()));
+    held(VERIFY_BEGIN, VERIFY_END, VERIFY_COMMENT, VERIFY_SIGNATURE, &body);
+    let program: &'static Program = {
+        static COMPILED: Mutex<Vec<(usize, &'static Program)>> = Mutex::new(Vec::new());
+        let mut compiled = COMPILED.lock().unwrap();
+        match compiled.iter().find(|(kbc, _)| *kbc == layout.log_bytecode) {
+            Some((_, program)) => program,
+            None => {
+                let program = &*Box::leak(Box::new(aggregation::zk_guest::zk_program(FULL_MAIN, &[], layout.log_bytecode)));
+                compiled.push((layout.log_bytecode, program));
+                program
+            }
+        }
+    };
+    let mut hints =
+        aggregation::zk_guest::zk_hints(bytecode, pi, &proof.transcript, &proof.opening).expect("hints from the proof");
+    let entry = |hints: &mut Vec<(String, Vec<Vec<F192>>)>, name: &str| -> usize {
+        hints.iter().position(|(n, _)| n == name).unwrap_or_else(|| panic!("{name}"))
+    };
+    // The transcript's scalars: 24 bytes each, but the root's 32, which the read counts as two.
+    let n_scalars = (proof.transcript.len() - 32) / 24 + 2;
+    match tamper {
+        Some(Tamper::Announce(k)) => {
+            let i = entry(&mut hints, "stream");
+            hints[i].1[0][k] += F192::ONE;
+        }
+        Some(Tamper::Back(k)) => {
+            let i = entry(&mut hints, "stream");
+            hints[i].1[0][n_scalars - 1 - k] += F192::ONE;
+        }
+        Some(Tamper::PcsScalar(k)) => {
+            let i = entry(&mut hints, zk_pcs::guest::STREAM);
+            hints[i].1[0][k] += F192::ONE;
+        }
+        Some(Tamper::PcsLeaf(k)) => {
+            let i = entry(&mut hints, zk_pcs::guest::LEAVES);
+            hints[i].1[k][0] += F192::ONE;
+        }
+        Some(Tamper::PcsSibling(k)) => {
+            let i = entry(&mut hints, zk_pcs::guest::SIBLINGS);
+            hints[i].1[k][0] += F192::ONE;
+        }
+        Some(Tamper::Aux(k)) => {
+            let i = entry(&mut hints, "aux");
+            hints[i].1[0][k] += F192::ONE;
+        }
+        _ => {}
+    }
+    let (pi0, pi1) = Digest(*pi).halves();
+    let (iv0, iv1) = Digest(bytecode.fiat_shamir_iv()).halves();
+    hints.push(("public_input".into(), vec![words(&[pi0, pi1])]));
+    hints.push(("fiat_shamir_iv".into(), vec![words(&[iv0, iv1])]));
+    // The fresh bytecode claim as the parent would hold it: the point the proof reached, the program's bytecode
+    // evaluated there.
+    let mut claim = closed_bytecode_point(bytecode, pi, &proof.transcript);
+    claim.push(layout.bytecode.evaluate(&claim).unwrap());
+    if let Some(Tamper::Claim(k)) = tamper {
+        claim[k] += E::ONE;
+    }
+    hints.push(("bytecode_claim".into(), vec![words(&claim)]));
+    let execution = execute(program, &hints, [F192::ZERO; 2]);
+    match &execution {
+        Ok(run) => {
+            assert!(run.unconstrained_reads.is_empty());
+            eprintln!("FULL {steps}: {} cycles, bytecode 2^{}", run.cycles, program.prog.len().trailing_zeros());
+        }
+        Err(e) => {
+            let e = format!("{e:?}");
+            match tamper {
+                None => panic!("the honest proof refused: {e}"),
+                Some(Tamper::Aux(_)) => {
+                    let lines = full_lines("# an auxiliary value's word");
+                    assert!(lines.iter().any(|l| e.contains(&format!("(line {l})"))), "{e}");
+                }
+                Some(Tamper::Claim(_) | Tamper::OtherProgram) => {
+                    let at = FULL_MAIN
+                        .lines()
+                        .position(|l| l.contains("assert claim[GEN ** k] == expected[GEN ** k]"))
+                        .unwrap();
+                    let line = aggregation::zk_guest::zk_prelude().matches('\n').count() + 1 + at;
+                    assert!(e.contains(&format!("main (line {line})")), "{e}");
+                }
+                _ => {}
+            }
+        }
+    }
+    execution.is_ok()
+}
+
+/// The bytecode point a proof's bus reached, read off its transcript.
+fn closed_bytecode_point(bytecode: &verifier::Bytecode, pi: &[u8; 32], transcript: &[u8]) -> Vec<E> {
+    let iv = zk::execution::transcript_iv(bytecode.fiat_shamir_iv());
+    let mut plain = Plain {
+        transcript: Transcript::new(transcript, iv, Digest(*pi), false),
+    };
+    let (layout, _) = zk::walk::announced(&mut plain, bytecode).unwrap();
+    plain.transcript.next_digest().unwrap();
+    plain.transcript.next_scalars(2).unwrap();
+    let mut o = Recorder::new(plain.transcript);
+    o.set_hidden(true);
+    zk::walk::bus(&mut o, &layout).unwrap().bytecode_point
+}
+
+/// The guest verifies the fixture's zero-knowledge execution proof: the hidden walk, the outer proof, the merged
+/// opening and leanPCS's opening of the one commitment.
+#[test]
+fn the_guest_verifies_a_zero_knowledge_execution_proof() {
+    assert!(run_full(FIXTURE_STEPS, None));
+}
+
+/// A second size: a quarter of the fixture's loop steps, smaller tables and stack, the same guest.
+#[test]
+fn the_guest_verifies_a_smaller_execution_proof() {
+    assert!(run_full(FIXTURE_STEPS / 4, None));
+}
+
+/// One guest for every program of the fixture's bytecode log, its verifier's text one: the fixture's at 16,384 and
+/// 17,000 steps, at 4,096, and the Keccak-heavy program; then the fixture padded to bytecode log 18.
+#[test]
+fn the_guest_verifier_is_one_program_per_bytecode_log() {
+    let sizes = [FIXTURE_STEPS, 17_000, FIXTURE_STEPS / 4, KECCAK_HEAVY | (FIXTURE_STEPS / 4)];
+    for steps in sizes {
+        assert!(run_full(steps, None), "{steps} steps");
+    }
+    assert!(run_full(PADDED | (FIXTURE_STEPS / 4), None));
+    let programs = PROGRAMS.lock().unwrap();
+    let source = |steps: usize| programs.iter().rev().find(|(key, _)| *key == (4, steps, false)).unwrap().1.clone();
+    for steps in &sizes[1..] {
+        assert!(source(FIXTURE_STEPS) == source(*steps), "{steps} steps generate another verifier");
+    }
+}
+
+/// The guest refuses the proof with an announced word changed: the memory's log, a table's row count, the rate.
+#[test]
+fn the_guest_refuses_a_changed_announcement() {
+    for k in [0, 3, 1 + N_TABLES] {
+        assert!(!run_full(FIXTURE_STEPS / 4, Some(Tamper::Announce(k))), "word {k}");
+    }
+}
+
+/// A tampered opening fails: `u`, a round of the sumcheck over x, a mask's sum; leanPCS's scalars, a queried leaf, a
+/// path's sibling.
+#[test]
+fn the_guest_refuses_a_tampered_opening() {
+    for tamper in [
+        Tamper::Back(0),
+        Tamper::Back(3),
+        Tamper::Back(40),
+        Tamper::PcsScalar(0),
+        Tamper::PcsScalar(25),
+        Tamper::PcsLeaf(2),
+        Tamper::PcsSibling(5),
+    ] {
+        assert!(!run_full(FIXTURE_STEPS / 4, Some(tamper)), "{tamper:?}");
+    }
+}
+
+/// A proof of another program under this one's IV: the native verifier refuses it at the bytecode's evaluation, the
+/// guest at the bytecode claim it exports.
+#[test]
+fn the_guest_refuses_another_programs_proof() {
+    assert!(!run_full(FIXTURE_STEPS / 4, Some(Tamper::OtherProgram)));
+}
+
+/// A hidden value off by one, the transcript consistent around it: only the outer proof catches it, in the guest as
+/// natively. The first hidden scalar, one mid-walk, and the last.
+#[test]
+fn the_guest_refuses_a_lying_hidden_value() {
+    for k in [0, 1000, 2000] {
+        assert!(!run_full(FIXTURE_STEPS / 4, Some(Tamper::Lie(k))), "key {k}");
+    }
+}
+
+/// The walk's auxiliary hints are bound to the values the outer proof sends: the first or a later one changed is
+/// refused there.
+#[test]
+fn the_guest_binds_the_auxiliary_hints() {
+    for k in [0, 500] {
+        assert!(!run_full(FIXTURE_STEPS / 4, Some(Tamper::Aux(k))), "aux {k}");
+    }
+}
+
+/// The guest exports the fresh bytecode claim: a parent's copy changed in any word is refused at the export.
+#[test]
+fn the_guest_exports_the_fresh_bytecode_claim() {
+    for k in [0, 5] {
+        assert!(!run_full(FIXTURE_STEPS / 4, Some(Tamper::Claim(k))), "word {k}");
+    }
+}
+
+/// `zk_data_weight` is `check_opening_terminal`'s weight, copied: every line of it through the ring-switched claim's
+/// appears in the copy in order.
+#[test]
+fn the_data_weight_is_check_opening_terminals_own() {
+    let section = |source: &'static str, from: &str, end: &str| -> Vec<&'static str> {
+        // The body, after the signature's line.
+        let body = &source[source.find(from).unwrap() + 1..];
+        let body = &body[body.find('\n').unwrap() + 1..];
+        let body = &body[..body.find(end).unwrap() + end.len()];
+        body.lines()
+            .filter(|l| !l.trim_start().starts_with('#') && !l.trim().is_empty())
+            .collect()
+    };
+    let end = "    inner_sum += ring_switch_weight(z_vals, point1, c_table, qkeccakv_g) * selectors[QKECCAK_COMMITTED_COL]";
+    let plain = section(aggregation::GUEST_SOURCE, "\ndef check_opening_terminal(", end);
+    let copy = section(guest::ZK_SOURCE, "\ndef zk_data_weight(", end);
+    assert_eq!(plain, copy);
+}
+
+/// The lines of the full program's prelude (`aggregation::zk_guest::zk_prelude`) holding `text`.
+fn full_lines(text: &str) -> Vec<usize> {
+    let prelude = aggregation::zk_guest::zk_prelude();
+    prelude
+        .lines()
+        .enumerate()
+        .filter(|(_, l)| l.contains(text))
+        .map(|(i, _)| i + 1)
+        .collect()
 }

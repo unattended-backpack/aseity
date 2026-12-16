@@ -57,6 +57,13 @@ ZK_ROWS_CAP = 2 ** 12
 ZK_LR_MIN = 1
 ZK_LR_ARMS = 13
 ZK_OUTER_ARMS = 8 * ZK_LR_ARMS  # zk_outer_dispatch's arms: a row log, whether q is zero, r
+# C's shapes zk_verify_execution opens (zk::opening): x_log + 2 = stack_log + 3 variables for a stack of 2^16 to 2^29
+# words, at every rate.
+ZK_PCS_MIN_N = 19
+ZK_PCS_SIZES = 14
+ZK_PCS_ARMS = 4 * ZK_PCS_SIZES
+ZK_SLOT_BITS = 13  # zk::execution::N_KEY_SLOTS's log
+ZK_STATE_CELLS = 18  # what zk_hidden_walk leaves in `state`
 # The execution layout's fixed counts: the tables' xi powers (constraints and trees) and the columns, from crates/verifier.
 ZK_POWERS = ZK_POWERS_PLACEHOLDER
 ZK_COLS = ZK_COLS_PLACEHOLDER
@@ -1209,6 +1216,157 @@ def zk_bus_selectors(zeta, zeta1, g_bus_mu, dims_g, table_rows, g_squares, block
         sums[GEN ** s] = selector_sum
         sums[GEN ** (N_GKR_SIDES + s)] = public_eq
     return
+
+
+
+
+def zk_data_weight(g_squares, zeta, chi, rm, g_bus_mu, g_zc_n, g_log_mem, tau_keccak_g, kappa_base, lam_cl, col_offsets, z_vals, c_table, point, point1, inner_total):
+    # check_opening_terminal's weight of the data's claims, copied (the aggregation guest's bytecode is pinned, and a
+    # test holds this to it line for line), without its OOD claim and its check: the ring-switched claim at lam_cl^0,
+    # pool claim j at lam_cl^(j + 1), at `point`, zero past the stack's coordinates but for x's upper half. Returns the
+    # weighted sum, inner_total added. zk::opening's data weight is lam_cl = beta times it.
+    # Evaluate each transparent weight at the complete point in witness order.
+    # A claim is its low point followed by the certified column's selector bits;
+    # a q_keccak lane puts its slot's bits between the two.
+    # point1 = 1 + point holds each coordinate's eq factor against a zero bit.
+    zeta_eq_chain = HeapBuf(SIZE_BITS + 1)
+    eq_prefix_chain(zeta_eq_chain, 1, zeta, point1, g_bus_mu)
+    chi_eq_chain = HeapBuf(SIZE_BITS + 1)
+    eq_prefix_chain(chi_eq_chain, 1, chi, point1, g_zc_n)
+    slot_point = point * tau_keccak_g
+    slot_point1 = point1 * tau_keccak_g
+    pi_chain = HeapBuf(SIZE_BITS + 1)
+    pi_chain[GEN ** 0] = 1
+    pi_chain[GEN ** 1] = rm + point1[GEN ** 0]
+    for xk in mul_range(GEN, g_log_mem):
+        pi_chain[xk * GEN] = pi_chain[xk] * point1[xk]
+    pi_eq = pi_chain[g_log_mem]
+
+    # Every low dimension here is a certified log at a baked kappa source, as
+    # certify_placement derives the columns'.
+    kb = StackBuf(N_TABLES + 2)
+    for i in unroll(0, N_TABLES + 2):
+        kb[i] = kappa_base[GEN ** i]
+    sel_eq = selector_tables(point, point1)
+    sel_g = g_squares * GEN ** SIZE_BITS  # exponent_tables' constant nibble shares
+    selectors = StackBuf(N_COMMITTED_COLS)
+    for c in unroll(0, N_COMMITTED_COLS):
+        offset = col_offsets[GEN ** c]
+        kappa_g = kb[COL_KAPPA_SRC[c]] * GEN ** COL_KAPPA_ADJ[c]
+        selectors[c] = match(log(kappa_g), range(0, N_COLUMN_LOGS), lambda kappa: column_selector(offset, sel_eq, sel_g, kappa))
+
+    inner_sum = inner_total
+    lam_pow = lam_cl  # the pool's powers, as verify_sub batched it
+    for j in unroll(0, N_CLAIMS):
+        if CLAIM_POINT_BUF[j] != POINT_BUF_KECCAK_OUT:
+            col = CLAIM_COMMITTED_COL[j]
+            cplen_g = kb[CLAIM_KAPPA_SRC[j]] * GEN ** CLAIM_KAPPA_ADJ[j]
+            nlow_adj = CLAIM_KAPPA_ADJ[j]
+            if CLAIM_POINT_BUF[j] == POINT_BUF_PI:
+                low_eq = pi_eq
+            if CLAIM_POINT_BUF[j] == POINT_BUF_ZETA:
+                low_eq = zeta_eq_chain[cplen_g]
+            if CLAIM_POINT_BUF[j] == POINT_BUF_RHO:
+                low_eq = chi_eq_chain[cplen_g]
+            if CLAIM_POINT_BUF[j] == POINT_BUF_QKECCAK_RHO:
+                # Top bit first, so claims sharing high slot bits share partial products.
+                slot_eq = GEN ** 0
+                for kk in unroll(0, QKECCAK_SLOT_LOG):
+                    k = QKECCAK_SLOT_LOG - 1 - kk
+                    if CLAIM_QKECCAK_SLOT_BITS[QKECCAK_SLOT_LOG * j + k] == 1:
+                        slot_factor = slot_point[GEN ** k]
+                    else:
+                        slot_factor = slot_point1[GEN ** k]
+                    if kk == 0:
+                        slot_eq = slot_factor
+                    else:
+                        slot_eq *= slot_factor
+                low_eq = slot_eq * chi_eq_chain[cplen_g]
+                nlow_adj = CLAIM_KAPPA_ADJ[j] + QKECCAK_SLOT_LOG
+            # The claim's low dimension is its column's kappa: by construction when
+            # the two share a kappa source, else checked.
+            if const(CLAIM_KAPPA_SRC[j] != COL_KAPPA_SRC[col]):
+                assert kb[CLAIM_KAPPA_SRC[j]] * GEN ** nlow_adj == kb[COL_KAPPA_SRC[col]] * GEN ** COL_KAPPA_ADJ[col]
+            else:
+                if const(nlow_adj != COL_KAPPA_ADJ[col]):
+                    assert kb[CLAIM_KAPPA_SRC[j]] * GEN ** nlow_adj == kb[COL_KAPPA_SRC[col]] * GEN ** COL_KAPPA_ADJ[col]
+            inner_sum += lam_pow * low_eq * selectors[col]
+            lam_pow *= lam_cl
+    lam_out = lam_pow
+
+    # The Keccak reduction's claim on q_keccak, over the whole column and
+    # ring-switched: it leads the batch at lam_cl^0.
+    # A lane claim's low point is tau_keccak long, the kappa check above holding it
+    # to this column.
+    qkeccakv_g = tau_keccak_g * GEN ** QKECCAK_SLOT_LOG
+    if const(COL_KAPPA_SRC[QKECCAK_COMMITTED_COL] != TABLE_KECCAK + 2):
+        assert qkeccakv_g == kb[COL_KAPPA_SRC[QKECCAK_COMMITTED_COL]] * GEN ** COL_KAPPA_ADJ[QKECCAK_COMMITTED_COL]
+    else:
+        if const(COL_KAPPA_ADJ[QKECCAK_COMMITTED_COL] != QKECCAK_SLOT_LOG):
+            assert qkeccakv_g == kb[COL_KAPPA_SRC[QKECCAK_COMMITTED_COL]] * GEN ** COL_KAPPA_ADJ[QKECCAK_COMMITTED_COL]
+    inner_sum += ring_switch_weight(z_vals, point1, c_table, qkeccakv_g) * selectors[QKECCAK_COMMITTED_COL]
+    return inner_sum
+
+
+# ================================== the merged opening ==================================
+# zk::opening::Opening::verify after the outer proof: beta, the masks' sums and alpha, the sumcheck over x, u, the
+# terminal check, then leanPCS's opening of C (guests/lean_pcs.py, spliced before this file's functions).
+
+
+def zk_c_table(mapc, c_table):
+    # The ring map as a Frobenius sum (verify_sub's c_table): c_(8p+b) = f_p g_b^(2^(8p)), f the map's first
+    # RING_MAP_WIDTH challenges and g its last.
+    for b in unroll(0, RING_MAP_WIDTH):
+        power = mapc[GEN ** (RING_MAP_WIDTH + b)]
+        for p in unroll(0, RING_MAP_WIDTH):
+            c_table[GEN ** (RING_MAP_WIDTH * p + b)] = mapc[GEN ** p] * power
+            if const(p + 1 != RING_MAP_WIDTH):
+                for t in unroll(0, RING_MAP_WIDTH):
+                    power = power * power
+    return
+
+
+def zk_outer_image_rt(img, eqr, gamma, lam, pt, rows_image, n_rows_g, lr_g):
+    # zk_outer_image at a runtime row log, lr_g = g^lr: the rows', the dummy rows' and lambda times the mask's images.
+    dummies = eqr * n_rows_g
+    gamma2 = gamma * gamma
+    image = rows_image
+    for d in unroll(0, 2):
+        e = dummies[GEN ** d]
+        image += e * (img[GEN ** (3 * d)] + gamma * img[GEN ** (3 * d + 1)] + gamma2 * img[GEN ** (3 * d + 2)])
+    chain = HeapBuf(lr_g * GEN)
+    chain[GEN ** 0] = img[GEN ** ZK_MASK_SLOT]
+    mask1 = img * GEN ** (ZK_MASK_SLOT + 1)
+    for xi in mul_range(1, lr_g):
+        ri = pt[xi]
+        coef = mask1 * xi * xi
+        chain[xi * GEN] = chain[xi] + ri * (coef[GEN ** 0] + ri * coef[GEN])
+    return image + lam * chain[lr_g]
+
+
+def zk_rounds(sp, cursor, claim, rho, n_g):
+    # log(n_g) plain degree-2 rounds (zk::opening's sumcheck over x): the challenges to rho. Returns the sponge's
+    # pointer, the cursor and the claim left.
+    recs = HeapBuf((n_g * GEN) ** 3)
+    recs[GEN ** 0] = sp
+    recs[GEN ** 1] = cursor
+    recs[GEN ** 2] = claim
+    for xr in mul_range(1, n_g):
+        rin = recs * xr ** 3
+        f0, cur, nxt, r = plain_round(rin[GEN ** 0], rin[GEN ** 1], rin[GEN ** 2])
+        rho[xr] = r
+        rout = rin * GEN ** 3
+        rout[GEN ** 0] = f0
+        rout[GEN ** 1] = cur
+        rout[GEN ** 2] = nxt
+    rl = recs * n_g ** 3
+    return rl[GEN ** 0], rl[GEN ** 1], rl[GEN ** 2]
+
+
+def zk_pcs_at(root_0, root_1, ood_0, ood_1, point, value, tabs, n: Const, rate: Const):
+    # pcs_verify of C's claim at one shape: n = x_log + 2 variables, the rate exponent `rate`.
+    iv_0, iv_1 = pcs_verify(root_0, root_1, ood_0, ood_1, point, value, tabs, n, rate)
+    return 0
 
 
 # ---- zk_hidden_walk: written by crates/zk/tests/walk_guest.rs (ZW_BLESS=1), held to it ----
@@ -4046,6 +4204,16 @@ def zk_hidden_walk(f0, cursor, w0, g_bus_mu, g_log_mem, dims, trows, kbase, g_sq
     state[GEN ** 5] = nk
     state[GEN ** 6] = rt_c
     state[GEN ** 7] = rt_r
+    state[GEN ** 8] = bp
+    state[GEN ** 9] = chi
+    state[GEN ** 10] = pubc
+    state[GEN ** 11] = g_zc_n
+    state[GEN ** 12] = z_vals
+    state[GEN ** 13] = mapc
+    state[GEN ** 14] = cols
+    state[GEN ** 15] = kc
+    state[GEN ** 16] = mm
+    state[GEN ** 17] = km
     for k in unroll(0, BYTECODE_LOG):
         claim[GEN ** k] = bp[GEN ** k]
     for k in unroll(0, 4):
@@ -4053,3 +4221,734 @@ def zk_hidden_walk(f0, cursor, w0, g_bus_mu, g_log_mem, dims, trows, kbase, g_sq
     claim[GEN ** BYTECODE_VARS] = bcv
     return
 # ---- end of zk_hidden_walk ----
+
+
+# ---- zk_verify_execution: written by crates/zk/tests/walk_guest.rs (ZW_BLESS=1), held to it ----
+# The zero-knowledge execution verifier (zk::execution::verify_execution): the program's IV and the public
+# input, two cells each, as a node's statement carries them; the proof from the hint streams (aggregation's
+# zk_guest::zk_hints). It writes the fresh bytecode claim, its point then its value, into `claim`.
+def zk_verify_execution(fsiv, pib, claim):
+    stream = HeapBuf(ZK_STREAM_CAP)
+    auxc = HeapBuf(ZK_AUX_CAP)
+    tape = HeapBuf(const(ZK_NODES_CAP * ZK_NODE_CELLS))
+    rows = HeapBuf(const(ZK_ROWS_CAP * ZK_ROW_CELLS))
+    img = HeapBuf(const(ZK_NODE0 + ZK_NODES_CAP))
+    kdef = HeapBuf(4)
+    state = HeapBuf(ZK_STATE_CELLS)
+    head = HeapBuf(12)
+    pend = HeapBuf(8)
+    eqbuf = HeapBuf(const(2 ** (ZK_LR_MIN + ZK_LR_ARMS)))
+    pcs_pt = HeapBuf(const(ZK_PCS_MIN_N + ZK_PCS_SIZES))
+    selpt = HeapBuf(const(4 * SEL_NIBBLES))
+    selpt1 = HeapBuf(const(4 * SEL_NIBBLES))
+    abv = HeapBuf(const(4 * SEL_NIBBLES + 1))
+    c_table = HeapBuf(BASE_FIELD_BITS)
+    g_squares = exponent_tables()
+    tabs = g_squares * GEN ** WIN_TAB_AT
+    hint_witness(stream[0:ZK_STREAM_CAP], "stream")
+    hint_witness(auxc[0:ZK_AUX_CAP], "aux")
+    iv0, iv1 = zk_transcript_iv(fsiv[GEN ** 0], fsiv[GEN])
+    pi0 = pib[GEN ** 0]
+    pi1 = pib[GEN]
+    sp = StackBuf(KECCAK_STATE)
+    keccak([iv0, iv1], [pi0, pi1], sp[0:2], tail=[DS_SEED, 0, 0, 0], len=68)
+    w0, pw, f0, cursor = opening_message(fs_ptr(sp), stream, head, 12, 0)
+    g_log_mem = g_power_of_word(head[GEN ** 0])
+    assert log(g_log_mem) < MAX_LOG_MEM + 1
+    assert log(g_log_mem / GEN ** MIN_LOG_MEM) < COUNT_BITS
+    rate_sel = g_power_of_word(head[GEN ** 7]) / GEN
+    assert log(rate_sel) < LIG_N_RATES
+    dims = HeapBuf(const(N_TABLES + 1))
+    dims[GEN ** 0] = g_log_mem
+    hint_witness(dims[1:1 + N_TABLES], "table_logs")
+    trows = HeapBuf(N_TABLES)
+    kbs = StackBuf(N_TABLES + 2)
+    kbs[0] = 1
+    for t in unroll(0, N_TABLES + 1):
+        kbs[1 + t] = dims[GEN ** t]
+    for t in unroll(0, N_TABLES):
+        trows[GEN ** t] = head[GEN ** (1 + t)]
+    push_total = GEN ** 0
+    for b in unroll(SIDE_BLOCK_START[PUSH_SIDE], SIDE_BLOCK_START[PUSH_SIDE + 1]):
+        push_total *= g_squares[kbs[BLOCK_KAPPA_SRC[b]] * GEN ** BLOCK_KAPPA_ADJ[b]]
+    g_bus_mu = log2_ceil_in_the_exponent(push_total, g_squares, 0, SIZE_BITS)
+    kbase = HeapBuf(N_TABLES + 2)
+    for i in unroll(0, N_TABLES + 2):
+        kbase[GEN ** i] = kbs[i]
+    g_total, col_offsets = certify_placement(kbase, g_squares)
+    gmv = log2_ceil_in_the_exponent(g_total, g_squares, PCS_MIN_MU, SIZE_BITS)
+    size_sel = gmv * INV_GEN ** (ZK_PCS_MIN_N - 3)
+    assert log(size_sel) < ZK_PCS_SIZES
+    root_0 = head[GEN ** 8]
+    root_1 = head[GEN ** 9]
+    ood_0 = head[GEN ** 10]
+    ood_1 = head[GEN ** 11]
+    zk_hidden_walk(f0, cursor, w0, g_bus_mu, g_log_mem, dims, trows, kbase, g_squares, tabs, auxc, tape, rows, kdef, state, claim)
+    f0 = state[GEN ** 0]
+    cursor = state[GEN ** 1]
+    nn = state[GEN ** 2]
+    nr = state[GEN ** 3]
+    na = state[GEN ** 4]
+    nk = state[GEN ** 5]
+    rt_c = state[GEN ** 6]
+    rt_r = state[GEN ** 7]
+    bp = state[GEN ** 8]
+    chi = state[GEN ** 9]
+    pubc = state[GEN ** 10]
+    g_zc_n = state[GEN ** 11]
+    z_vals = state[GEN ** 12]
+    mapc = state[GEN ** 13]
+    cols = state[GEN ** 14]
+    kc = state[GEN ** 15]
+    mm = state[GEN ** 16]
+    km = state[GEN ** 17]
+    f0, cursor, rows_value, gamma, mask, lam, opt, lr_g = zk_outer_dispatch(f0, pend, cursor, auxc, na, nr, g_squares, 0)
+    no_rate = StackBuf(8)
+    sp, beta = squeeze(f0, no_rate, 0)
+    srate = StackBuf(8)
+    s0, cursor = fs_next(srate, 0, cursor)
+    s1, cursor = fs_next(srate, 1, cursor)
+    s2, cursor = fs_next(srate, 2, cursor)
+    sp, alpha = squeeze(sp, srate, 3)
+    lo0, hi0 = split_limbs(pi0)
+    lo1, hi1 = split_limbs(pi1)
+    lc = beta * rt_c
+    lw = beta
+    lin = HeapBuf(298)
+    lw = lw * beta
+    lc = lc + lw * (mm[GEN ** 0])
+    lin[GEN ** 0] = lw
+    lin[GEN ** 1] = km * GEN ** 0
+    lw = lw * beta
+    lc = lc + lw * (mm[GEN ** 1])
+    lin[GEN ** 2] = lw
+    lin[GEN ** 3] = km * GEN ** 1
+    lw = lw * beta
+    lc = lc + lw * (mm[GEN ** 2])
+    lin[GEN ** 4] = lw
+    lin[GEN ** 5] = km * GEN ** 2
+    lw = lw * beta
+    lc = lc + lw * (mm[GEN ** 3])
+    lin[GEN ** 6] = lw
+    lin[GEN ** 7] = km * GEN ** 3
+    lw = lw * beta
+    lc = lc + lw * (mm[GEN ** 4])
+    lin[GEN ** 8] = lw
+    lin[GEN ** 9] = km * GEN ** 4
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 0])
+    lin[GEN ** 10] = lw
+    lin[GEN ** 11] = kc * GEN ** 0
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 1])
+    lin[GEN ** 12] = lw
+    lin[GEN ** 13] = kc * GEN ** 1
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 2])
+    lin[GEN ** 14] = lw
+    lin[GEN ** 15] = kc * GEN ** 2
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 3])
+    lin[GEN ** 16] = lw
+    lin[GEN ** 17] = kc * GEN ** 3
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 4])
+    lin[GEN ** 18] = lw
+    lin[GEN ** 19] = kc * GEN ** 4
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 5])
+    lin[GEN ** 20] = lw
+    lin[GEN ** 21] = kc * GEN ** 5
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 6])
+    lin[GEN ** 22] = lw
+    lin[GEN ** 23] = kc * GEN ** 6
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 7])
+    lin[GEN ** 24] = lw
+    lin[GEN ** 25] = kc * GEN ** 7
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 8])
+    lin[GEN ** 26] = lw
+    lin[GEN ** 27] = kc * GEN ** 8
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 9])
+    lin[GEN ** 28] = lw
+    lin[GEN ** 29] = kc * GEN ** 9
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 10])
+    lin[GEN ** 30] = lw
+    lin[GEN ** 31] = kc * GEN ** 10
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 11])
+    lin[GEN ** 32] = lw
+    lin[GEN ** 33] = kc * GEN ** 11
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 12])
+    lin[GEN ** 34] = lw
+    lin[GEN ** 35] = kc * GEN ** 12
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 13])
+    lin[GEN ** 36] = lw
+    lin[GEN ** 37] = kc * GEN ** 13
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 14])
+    lin[GEN ** 38] = lw
+    lin[GEN ** 39] = kc * GEN ** 14
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 15])
+    lin[GEN ** 40] = lw
+    lin[GEN ** 41] = kc * GEN ** 15
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 16])
+    lin[GEN ** 42] = lw
+    lin[GEN ** 43] = kc * GEN ** 16
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 17])
+    lin[GEN ** 44] = lw
+    lin[GEN ** 45] = kc * GEN ** 17
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 18])
+    lin[GEN ** 46] = lw
+    lin[GEN ** 47] = kc * GEN ** 18
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 19])
+    lin[GEN ** 48] = lw
+    lin[GEN ** 49] = kc * GEN ** 19
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 20])
+    lin[GEN ** 50] = lw
+    lin[GEN ** 51] = kc * GEN ** 20
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 21])
+    lin[GEN ** 52] = lw
+    lin[GEN ** 53] = kc * GEN ** 21
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 22])
+    lin[GEN ** 54] = lw
+    lin[GEN ** 55] = kc * GEN ** 22
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 23])
+    lin[GEN ** 56] = lw
+    lin[GEN ** 57] = kc * GEN ** 23
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 24])
+    lin[GEN ** 58] = lw
+    lin[GEN ** 59] = kc * GEN ** 24
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 25])
+    lin[GEN ** 60] = lw
+    lin[GEN ** 61] = kc * GEN ** 25
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 26])
+    lin[GEN ** 62] = lw
+    lin[GEN ** 63] = kc * GEN ** 26
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 27])
+    lin[GEN ** 64] = lw
+    lin[GEN ** 65] = kc * GEN ** 27
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 28])
+    lin[GEN ** 66] = lw
+    lin[GEN ** 67] = kc * GEN ** 28
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 29])
+    lin[GEN ** 68] = lw
+    lin[GEN ** 69] = kc * GEN ** 29
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 30])
+    lin[GEN ** 70] = lw
+    lin[GEN ** 71] = kc * GEN ** 30
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 31])
+    lin[GEN ** 72] = lw
+    lin[GEN ** 73] = kc * GEN ** 31
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 32])
+    lin[GEN ** 74] = lw
+    lin[GEN ** 75] = kc * GEN ** 32
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 33])
+    lin[GEN ** 76] = lw
+    lin[GEN ** 77] = kc * GEN ** 33
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 34])
+    lin[GEN ** 78] = lw
+    lin[GEN ** 79] = kc * GEN ** 34
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 35])
+    lin[GEN ** 80] = lw
+    lin[GEN ** 81] = kc * GEN ** 35
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 36])
+    lin[GEN ** 82] = lw
+    lin[GEN ** 83] = kc * GEN ** 36
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 37])
+    lin[GEN ** 84] = lw
+    lin[GEN ** 85] = kc * GEN ** 37
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 38])
+    lin[GEN ** 86] = lw
+    lin[GEN ** 87] = kc * GEN ** 38
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 39])
+    lin[GEN ** 88] = lw
+    lin[GEN ** 89] = kc * GEN ** 39
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 40])
+    lin[GEN ** 90] = lw
+    lin[GEN ** 91] = kc * GEN ** 40
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 41])
+    lin[GEN ** 92] = lw
+    lin[GEN ** 93] = kc * GEN ** 41
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 42])
+    lin[GEN ** 94] = lw
+    lin[GEN ** 95] = kc * GEN ** 42
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 43])
+    lin[GEN ** 96] = lw
+    lin[GEN ** 97] = kc * GEN ** 43
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 44])
+    lin[GEN ** 98] = lw
+    lin[GEN ** 99] = kc * GEN ** 44
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 45])
+    lin[GEN ** 100] = lw
+    lin[GEN ** 101] = kc * GEN ** 45
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 46])
+    lin[GEN ** 102] = lw
+    lin[GEN ** 103] = kc * GEN ** 46
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 47])
+    lin[GEN ** 104] = lw
+    lin[GEN ** 105] = kc * GEN ** 47
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 48])
+    lin[GEN ** 106] = lw
+    lin[GEN ** 107] = kc * GEN ** 48
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 49])
+    lin[GEN ** 108] = lw
+    lin[GEN ** 109] = kc * GEN ** 49
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 50])
+    lin[GEN ** 110] = lw
+    lin[GEN ** 111] = kc * GEN ** 50
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 51])
+    lin[GEN ** 112] = lw
+    lin[GEN ** 113] = kc * GEN ** 51
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 52])
+    lin[GEN ** 114] = lw
+    lin[GEN ** 115] = kc * GEN ** 52
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 53])
+    lin[GEN ** 116] = lw
+    lin[GEN ** 117] = kc * GEN ** 53
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 54])
+    lin[GEN ** 118] = lw
+    lin[GEN ** 119] = kc * GEN ** 54
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 55])
+    lin[GEN ** 120] = lw
+    lin[GEN ** 121] = kc * GEN ** 55
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 56])
+    lin[GEN ** 122] = lw
+    lin[GEN ** 123] = kc * GEN ** 56
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 57])
+    lin[GEN ** 124] = lw
+    lin[GEN ** 125] = kc * GEN ** 57
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 58])
+    lin[GEN ** 126] = lw
+    lin[GEN ** 127] = kc * GEN ** 58
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 59])
+    lin[GEN ** 128] = lw
+    lin[GEN ** 129] = kc * GEN ** 59
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 60])
+    lin[GEN ** 130] = lw
+    lin[GEN ** 131] = kc * GEN ** 60
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 61])
+    lin[GEN ** 132] = lw
+    lin[GEN ** 133] = kc * GEN ** 61
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 62])
+    lin[GEN ** 134] = lw
+    lin[GEN ** 135] = kc * GEN ** 62
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 63])
+    lin[GEN ** 136] = lw
+    lin[GEN ** 137] = kc * GEN ** 63
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 64])
+    lin[GEN ** 138] = lw
+    lin[GEN ** 139] = kc * GEN ** 64
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 65])
+    lin[GEN ** 140] = lw
+    lin[GEN ** 141] = kc * GEN ** 65
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 66])
+    lin[GEN ** 142] = lw
+    lin[GEN ** 143] = kc * GEN ** 66
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 67])
+    lin[GEN ** 144] = lw
+    lin[GEN ** 145] = kc * GEN ** 67
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 68])
+    lin[GEN ** 146] = lw
+    lin[GEN ** 147] = kc * GEN ** 68
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 69])
+    lin[GEN ** 148] = lw
+    lin[GEN ** 149] = kc * GEN ** 69
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 70])
+    lin[GEN ** 150] = lw
+    lin[GEN ** 151] = kc * GEN ** 70
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 71])
+    lin[GEN ** 152] = lw
+    lin[GEN ** 153] = kc * GEN ** 71
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 72])
+    lin[GEN ** 154] = lw
+    lin[GEN ** 155] = kc * GEN ** 72
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 73])
+    lin[GEN ** 156] = lw
+    lin[GEN ** 157] = kc * GEN ** 73
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 74])
+    lin[GEN ** 158] = lw
+    lin[GEN ** 159] = kc * GEN ** 74
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 75])
+    lin[GEN ** 160] = lw
+    lin[GEN ** 161] = kc * GEN ** 75
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 76])
+    lin[GEN ** 162] = lw
+    lin[GEN ** 163] = kc * GEN ** 76
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 77])
+    lin[GEN ** 164] = lw
+    lin[GEN ** 165] = kc * GEN ** 77
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 78])
+    lin[GEN ** 166] = lw
+    lin[GEN ** 167] = kc * GEN ** 78
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 79])
+    lin[GEN ** 168] = lw
+    lin[GEN ** 169] = kc * GEN ** 79
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 80])
+    lin[GEN ** 170] = lw
+    lin[GEN ** 171] = kc * GEN ** 80
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 81])
+    lin[GEN ** 172] = lw
+    lin[GEN ** 173] = kc * GEN ** 81
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 82])
+    lin[GEN ** 174] = lw
+    lin[GEN ** 175] = kc * GEN ** 82
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 83])
+    lin[GEN ** 176] = lw
+    lin[GEN ** 177] = kc * GEN ** 83
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 84])
+    lin[GEN ** 178] = lw
+    lin[GEN ** 179] = kc * GEN ** 84
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 85])
+    lin[GEN ** 180] = lw
+    lin[GEN ** 181] = kc * GEN ** 85
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 86])
+    lin[GEN ** 182] = lw
+    lin[GEN ** 183] = kc * GEN ** 86
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 87])
+    lin[GEN ** 184] = lw
+    lin[GEN ** 185] = kc * GEN ** 87
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 88])
+    lin[GEN ** 186] = lw
+    lin[GEN ** 187] = kc * GEN ** 88
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 89])
+    lin[GEN ** 188] = lw
+    lin[GEN ** 189] = kc * GEN ** 89
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 90])
+    lin[GEN ** 190] = lw
+    lin[GEN ** 191] = kc * GEN ** 90
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 91])
+    lin[GEN ** 192] = lw
+    lin[GEN ** 193] = kc * GEN ** 91
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 92])
+    lin[GEN ** 194] = lw
+    lin[GEN ** 195] = kc * GEN ** 92
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 93])
+    lin[GEN ** 196] = lw
+    lin[GEN ** 197] = kc * GEN ** 93
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 94])
+    lin[GEN ** 198] = lw
+    lin[GEN ** 199] = kc * GEN ** 94
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 95])
+    lin[GEN ** 200] = lw
+    lin[GEN ** 201] = kc * GEN ** 95
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 96])
+    lin[GEN ** 202] = lw
+    lin[GEN ** 203] = kc * GEN ** 96
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 97])
+    lin[GEN ** 204] = lw
+    lin[GEN ** 205] = kc * GEN ** 97
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 98])
+    lin[GEN ** 206] = lw
+    lin[GEN ** 207] = kc * GEN ** 98
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 99])
+    lin[GEN ** 208] = lw
+    lin[GEN ** 209] = kc * GEN ** 99
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 100])
+    lin[GEN ** 210] = lw
+    lin[GEN ** 211] = kc * GEN ** 100
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 101])
+    lin[GEN ** 212] = lw
+    lin[GEN ** 213] = kc * GEN ** 101
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 102])
+    lin[GEN ** 214] = lw
+    lin[GEN ** 215] = kc * GEN ** 102
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 103])
+    lin[GEN ** 216] = lw
+    lin[GEN ** 217] = kc * GEN ** 103
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 104])
+    lin[GEN ** 218] = lw
+    lin[GEN ** 219] = kc * GEN ** 104
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 105])
+    lin[GEN ** 220] = lw
+    lin[GEN ** 221] = kc * GEN ** 105
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 106])
+    lin[GEN ** 222] = lw
+    lin[GEN ** 223] = kc * GEN ** 106
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 107])
+    lin[GEN ** 224] = lw
+    lin[GEN ** 225] = kc * GEN ** 107
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 108])
+    lin[GEN ** 226] = lw
+    lin[GEN ** 227] = kc * GEN ** 108
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 109])
+    lin[GEN ** 228] = lw
+    lin[GEN ** 229] = kc * GEN ** 109
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 173])
+    lin[GEN ** 230] = lw
+    lin[GEN ** 231] = kc * GEN ** 173
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 174])
+    lin[GEN ** 232] = lw
+    lin[GEN ** 233] = kc * GEN ** 174
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 175])
+    lin[GEN ** 234] = lw
+    lin[GEN ** 235] = kc * GEN ** 175
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 176])
+    lin[GEN ** 236] = lw
+    lin[GEN ** 237] = kc * GEN ** 176
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 177])
+    lin[GEN ** 238] = lw
+    lin[GEN ** 239] = kc * GEN ** 177
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 178])
+    lin[GEN ** 240] = lw
+    lin[GEN ** 241] = kc * GEN ** 178
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 179])
+    lin[GEN ** 242] = lw
+    lin[GEN ** 243] = kc * GEN ** 179
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 180])
+    lin[GEN ** 244] = lw
+    lin[GEN ** 245] = kc * GEN ** 180
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 181])
+    lin[GEN ** 246] = lw
+    lin[GEN ** 247] = kc * GEN ** 181
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 182])
+    lin[GEN ** 248] = lw
+    lin[GEN ** 249] = kc * GEN ** 182
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 183])
+    lin[GEN ** 250] = lw
+    lin[GEN ** 251] = kc * GEN ** 183
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 184])
+    lin[GEN ** 252] = lw
+    lin[GEN ** 253] = kc * GEN ** 184
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 185])
+    lin[GEN ** 254] = lw
+    lin[GEN ** 255] = kc * GEN ** 185
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 186])
+    lin[GEN ** 256] = lw
+    lin[GEN ** 257] = kc * GEN ** 186
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 187])
+    lin[GEN ** 258] = lw
+    lin[GEN ** 259] = kc * GEN ** 187
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 188])
+    lin[GEN ** 260] = lw
+    lin[GEN ** 261] = kc * GEN ** 188
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 189])
+    lin[GEN ** 262] = lw
+    lin[GEN ** 263] = kc * GEN ** 189
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 190])
+    lin[GEN ** 264] = lw
+    lin[GEN ** 265] = kc * GEN ** 190
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 191])
+    lin[GEN ** 266] = lw
+    lin[GEN ** 267] = kc * GEN ** 191
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 192])
+    lin[GEN ** 268] = lw
+    lin[GEN ** 269] = kc * GEN ** 192
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 193])
+    lin[GEN ** 270] = lw
+    lin[GEN ** 271] = kc * GEN ** 193
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 194])
+    lin[GEN ** 272] = lw
+    lin[GEN ** 273] = kc * GEN ** 194
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 195])
+    lin[GEN ** 274] = lw
+    lin[GEN ** 275] = kc * GEN ** 195
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 196])
+    lin[GEN ** 276] = lw
+    lin[GEN ** 277] = kc * GEN ** 196
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 197])
+    lin[GEN ** 278] = lw
+    lin[GEN ** 279] = kc * GEN ** 197
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 198])
+    lin[GEN ** 280] = lw
+    lin[GEN ** 281] = kc * GEN ** 198
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 199])
+    lin[GEN ** 282] = lw
+    lin[GEN ** 283] = kc * GEN ** 199
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 200])
+    lin[GEN ** 284] = lw
+    lin[GEN ** 285] = kc * GEN ** 200
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 201])
+    lin[GEN ** 286] = lw
+    lin[GEN ** 287] = kc * GEN ** 201
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 202])
+    lin[GEN ** 288] = lw
+    lin[GEN ** 289] = kc * GEN ** 202
+    lw = lw * beta
+    lc = lc + lw * (cols[GEN ** 203])
+    lin[GEN ** 290] = lw
+    lin[GEN ** 291] = kc * GEN ** 203
+    lw = lw * beta
+    lc = lc + lw * (lo0 + pubc * (lo0 + lo1))
+    lin[GEN ** 292] = lw
+    lin[GEN ** 293] = GEN ** ZK_ZERO
+    lw = lw * beta
+    lc = lc + lw * (hi0 + pubc * (hi0 + hi1))
+    lin[GEN ** 294] = lw
+    lin[GEN ** 295] = GEN ** ZK_ZERO
+    lw = lw * beta
+    lc = lc + lw * (0)
+    lin[GEN ** 296] = lw
+    lin[GEN ** 297] = GEN ** ZK_ZERO
+    eqr = zk_eq_table(opt, eqbuf, lr_g, g_squares)
+    value = rows_value + lam * mask + zk_rows_constant(rows, eqr, gamma, nr) + lc
+    target = value + alpha * (s0 + alpha * (s1 + alpha * s2))
+    xl_g = gmv * GEN
+    f0, cursor, last = zk_rounds(fs_ptr(sp), cursor, target, pcs_pt, xl_g)
+    urate = StackBuf(8)
+    u, cursor = fs_next(urate, 0, cursor)
+    zk_slot_images(img, pcs_pt * GEN ** 2)
+    zk_aux_images(img, nk, na)
+    zk_keccak_defer(img, kdef)
+    zk_forward(img, tape, nn)
+    rows_image = zk_rows_image(rows, img, eqr, gamma, nr)
+    image = zk_outer_image_rt(img, eqr, gamma, lam, opt, rows_image, nr, lr_g) + beta * img[rt_r]
+    for i in unroll(0, 149):
+        image += lin[GEN ** (2 * i)] * img[lin[GEN ** (2 * i + 1)]]
+    r0 = pcs_pt[GEN ** 0]
+    r1 = pcs_pt[GEN]
+    limbs = (1 + r0) * (1 + r1) + Y_TOWER * (r0 * (1 + r1)) + Y_SQ * ((1 + r0) * r1)
+    abv[GEN ** const(2 + ZK_SLOT_BITS)] = 1
+    for xk in mul_range(GEN ** const(2 + ZK_SLOT_BITS), gmv):
+        abv[xk * GEN] = abv[xk] * (1 + pcs_pt[xk])
+    slots_at = image * limbs * abv[gmv] * pcs_pt[gmv]
+    for xk in mul_range(1, xl_g):
+        selpt[xk] = pcs_pt[xk]
+    sel_tail = selpt * xl_g
+    tail_g = GEN ** const(4 * SEL_NIBBLES) / xl_g
+    for xk in mul_range(1, tail_g):
+        sel_tail[xk] = 0
+    for k in unroll(0, 4 * SEL_NIBBLES):
+        selpt1[GEN ** k] = 1 + selpt[GEN ** k]
+    zk_c_table(mapc, c_table)
+    data_at = beta * zk_data_weight(g_squares, bp, chi, pubc, g_bus_mu, g_zc_n, g_log_mem, kbase[GEN ** (2 + TABLE_KECCAK)], kbase, beta, col_offsets, z_vals * GEN ** QKECCAK_VARS_CAP, c_table, selpt, selpt1, 0)
+    a2 = alpha * alpha
+    factor = (1 + alpha) * (1 + a2)
+    assert (slots_at + data_at) * u * factor == last
+    pcs_pt[xl_g] = alpha / (1 + alpha)
+    pcs_pt[xl_g * GEN] = a2 / (1 + a2)
+    pcs_sel = rate_sel ** ZK_PCS_SIZES * size_sel
+    done = match(log(pcs_sel), range(0, ZK_PCS_ARMS), lambda c: zk_pcs_at(root_0, root_1, ood_0, ood_1, pcs_pt, u, tabs, ZK_PCS_MIN_N + c % ZK_PCS_SIZES, 1 + c // ZK_PCS_SIZES))
+    return
+# ---- end of zk_verify_execution ----

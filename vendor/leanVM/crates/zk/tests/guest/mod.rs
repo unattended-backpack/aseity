@@ -44,13 +44,18 @@ pub fn literal(e: E) -> String {
     zkdsl_compiler::word_literal(e)
 }
 
-/// The guest's source before `main`'s body: the aggregation guest's helpers, then `guests/zk.py`'s.
+/// The guest's source before `main`'s body: the aggregation guest's helpers, then the leanPCS verifier's
+/// (`guests/lean_pcs.py`), then `guests/zk.py`'s, constants first.
 fn prelude() -> String {
     let (helpers, _) = aggregation::GUEST_SOURCE.split_once("\ndef main():").unwrap();
     let (guest_constants, guest_functions) = split(helpers);
+    let (pcs_constants, pcs_functions) = split(zk_pcs::guest::SOURCE);
     let (zk_constants, zk_functions) = split(ZK_SOURCE);
+    let pcs_constants = pcs_constants.replace("from snark_lib import *\n", "");
     let zk_constants = zk_constants.replace("from snark_lib import *\n", "");
-    format!("{guest_constants}\n{zk_constants}\n{guest_functions}\n{zk_functions}\n\ndef main():\n")
+    format!(
+        "{guest_constants}\n{pcs_constants}\n{zk_constants}\n{guest_functions}\n{pcs_functions}\n{zk_functions}\n\ndef main():\n"
+    )
 }
 
 /// The guest's helpers and the zero-knowledge pieces under `main` (its body, indented four spaces), for slots of
@@ -59,6 +64,7 @@ fn prelude() -> String {
 pub fn program(main: &str, slot_log: usize, aux_cap: usize, kbc: usize, extra: &[(&str, String)]) -> Program {
     let source = format!("{}{main}", prelude());
     let mut map = aggregation::placeholder_map_above_floor(kbc);
+    map.extend(zk_pcs::guest::placeholders());
     zk_placeholders(&mut map, slot_log, aux_cap);
     for (name, value) in extra {
         map.insert((*name).to_string(), value.clone());

@@ -53,6 +53,7 @@ pub mod signers_cache;
 mod statement;
 #[cfg(test)]
 mod tests;
+pub mod zk_guest;
 
 pub use claims::{AggregateClaims, LeanSphincsClaim, LeanXmssClaim, OutputClaims};
 pub use error::AggregateError;

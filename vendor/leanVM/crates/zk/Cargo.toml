@@ -14,6 +14,7 @@ primitives = { package = "stable_primitives", path = "../stable_prover/primitive
 rand.workspace = true
 zk_pcs = { path = "../zk_pcs" }
 pcs = { package = "stable_pcs", path = "../stable_prover/pcs" }
+parallel = { package = "stable_parallel", path = "../stable_prover/parallel" }
 
 [dev-dependencies]
 primitives = { package = "stable_primitives", path = "../stable_prover/primitives", features = ["test-util"] }

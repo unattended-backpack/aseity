@@ -232,6 +232,55 @@ pub fn prove_zk(
     log_inv_rate: usize,
     rng: &mut impl rand::CryptoRng,
 ) -> Result<(ZkProof, Stats), ProveError> {
+    prove_zk_with(program, witness, public_input, log_inv_rate, rng, None)
+}
+
+/// A test's fault in a zero-knowledge proof.
+#[derive(Clone, Copy)]
+enum ZkFault {
+    /// The `i`-th hidden scalar padded by a key other than the committed one.
+    Key(usize),
+    /// Another bytecode's Fiat-Shamir IV.
+    Iv([u8; 32]),
+}
+
+/// [`prove_zk`] with the `lie`-th hidden scalar padded by a key other than the committed one: a consistent transcript
+/// whose hidden value is off by one, which only the outer proof can catch. For tests.
+#[doc(hidden)]
+pub fn prove_zk_lying(
+    program: &Program,
+    witness: &[(String, Vec<Vec<F192>>)],
+    public_input: [F192; 2],
+    log_inv_rate: usize,
+    rng: &mut impl rand::CryptoRng,
+    lie: usize,
+) -> Result<(ZkProof, Stats), ProveError> {
+    prove_zk_with(program, witness, public_input, log_inv_rate, rng, Some(ZkFault::Key(lie)))
+}
+
+/// [`prove_zk`] of `program` under the Fiat-Shamir IV of the bytecode `iv` names: a proof of one program presented as
+/// another's, consistent everywhere but the bytecode claim, which only the bytecode's own evaluation can catch. For
+/// tests.
+#[doc(hidden)]
+pub fn prove_zk_under_iv(
+    program: &Program,
+    witness: &[(String, Vec<Vec<F192>>)],
+    public_input: [F192; 2],
+    log_inv_rate: usize,
+    rng: &mut impl rand::CryptoRng,
+    iv: [u8; 32],
+) -> Result<(ZkProof, Stats), ProveError> {
+    prove_zk_with(program, witness, public_input, log_inv_rate, rng, Some(ZkFault::Iv(iv)))
+}
+
+fn prove_zk_with(
+    program: &Program,
+    witness: &[(String, Vec<Vec<F192>>)],
+    public_input: [F192; 2],
+    log_inv_rate: usize,
+    rng: &mut impl rand::CryptoRng,
+    fault: Option<ZkFault>,
+) -> Result<(ZkProof, Stats), ProveError> {
     if !(pcs::MIN_LOG_INV_RATE..=pcs::MAX_LOG_INV_RATE).contains(&log_inv_rate) {
         return Err(ProveError::InvalidRate { log_inv_rate });
     }
@@ -260,7 +309,11 @@ pub fn prove_zk(
     let mut w = crate::stage!("Build witness", || build(program, &exec, layout));
     drop(exec);
 
-    let iv = zk::execution::transcript_iv(program.bytecode().fiat_shamir_iv());
+    let iv = match fault {
+        Some(ZkFault::Iv(other)) => other,
+        _ => program.bytecode().fiat_shamir_iv(),
+    };
+    let iv = zk::execution::transcript_iv(iv);
     let mut ps = ProverState::new(iv.words(), verifier::Digest(public_input_bytes(&public_input)).words());
     announce_public(&mut ps, log_mem, w.layout.rows, log_inv_rate);
     let opener = crate::stage!("Commit", || zk::opening::Opener::commit(
@@ -271,7 +324,11 @@ pub fn prove_zk(
         log_inv_rate,
         rng,
     ));
-    ps.set_keys(zk::outer::pad(opener.slots()));
+    let mut pad = zk::outer::pad(opener.slots());
+    if let Some(ZkFault::Key(i)) = fault {
+        pad[i] += F192::ONE;
+    }
+    ps.set_keys(pad);
     ps.set_hidden(true);
 
     let (bus, table_claims) = {
@@ -308,7 +365,11 @@ pub fn prove_zk(
 
     let snapshot = ps.proof_so_far();
     let pi = public_input_bytes(&public_input);
-    let closed = zk::execution::record_closed(program.bytecode(), &pi, &snapshot, false)
+    let replay_iv = match fault {
+        Some(ZkFault::Iv(other)) => other,
+        _ => program.bytecode().fiat_shamir_iv(),
+    };
+    let closed = zk::execution::record_closed_under(program.bytecode(), replay_iv, &pi, &snapshot, false)
         .expect("the prover's own transcript records");
     let opening = crate::stage!("Outer proof and opening", || opener.prove(
         &mut ps,

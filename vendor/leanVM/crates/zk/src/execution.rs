@@ -136,7 +136,21 @@ pub fn record_closed<'p, 'b>(
     transcript: &'p [u8],
     checked: bool,
 ) -> Result<Closed<'p, 'b>, VerifierError> {
-    let hidden = record(bytecode, public_input, transcript, checked, read_commitment)?;
+    record_closed_under(bytecode, bytecode.fiat_shamir_iv(), public_input, transcript, checked)
+}
+
+/// [`record_closed`] with the transcript seeded from another program's IV, `iv`: what a test's prover of one program
+/// presented as another's replays.
+#[doc(hidden)]
+pub fn record_closed_under<'p, 'b>(
+    bytecode: &'b Bytecode,
+    iv: [u8; 32],
+    public_input: &[u8; 32],
+    transcript: &'p [u8],
+    checked: bool,
+) -> Result<Closed<'p, 'b>, VerifierError> {
+    let seeded = Transcript::new(transcript, transcript_iv(iv), Digest(*public_input), checked);
+    let hidden = record_transcript(seeded, bytecode, public_input, read_commitment)?;
     let (record, transcript) = close(hidden.recorder);
     Ok(Closed {
         record,

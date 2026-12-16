@@ -21,6 +21,9 @@ lean_da.workspace = true
 lean_vm_core = { package = "stable_lean_vm_core", path = "../stable_prover/lean_vm_core" }
 pcs = { package = "stable_pcs", path = "../stable_prover/pcs" }
 primitives = { package = "stable_primitives", path = "../stable_prover/primitives" }
+# The zero-knowledge verifier in the guest (`zk_guest`): its walk's record and its opening's hints.
+zk = { path = "../zk" }
+zk_pcs = { path = "../zk_pcs" }
 rand = { workspace = true, optional = true }
 tracing.workspace = true
 

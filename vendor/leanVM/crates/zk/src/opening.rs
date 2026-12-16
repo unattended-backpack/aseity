@@ -42,6 +42,7 @@
 //! that has rank six on the pad ([`tests`]).
 
 use pcs::ring_switch::RingWeight;
+use pcs::{Dense, FoldRounds};
 use primitives::field::{F64, F192};
 use primitives::transcript::ProverState;
 use rand::rngs::StdRng;
@@ -74,6 +75,9 @@ pub const fn committed_log(stack_log: usize) -> usize {
 
 /// The most variables leanPCS commits.
 pub const MAX_COMMITTED_LOG: usize = 32;
+
+/// Words a task of the pool reduces at once.
+const CHUNK: usize = 1 << 12;
 
 /// The point of the region coordinate with weights `1, alpha, alpha^2, alpha^3`, and the factor between `C` there and
 /// `f~`: `(b_0, b_1)` and `(1 + alpha)(1 + alpha^2)`.
@@ -241,30 +245,38 @@ impl Opener {
                 w[slot_offset + SLOT_WORDS * s + l] = weight * limb;
             }
         }
-        let sums: [E; 3] =
-            std::array::from_fn(|j| w.iter().zip(&self.masks[j]).map(|(&w, &h)| w * E::new(h.0, 0, 0)).sum());
+        let w: Vec<F192> = parallel::map_collect(w.len(), |i| to_f(w[i]));
+        let sums: [E; 3] = std::array::from_fn(|j| {
+            let mask = &self.masks[j];
+            to_e(parallel::map_reduce(
+                w.len().div_ceil(CHUNK),
+                || F192::ZERO,
+                |t| {
+                    (t * CHUNK..((t + 1) * CHUNK).min(w.len()))
+                        .map(|i| w[i] * F192::from(mask[i]))
+                        .sum()
+                },
+                |a, b| a + b,
+            ))
+        });
         ps.add_scalars(&sums.map(to_f));
-        let alpha = to_e(ps.sample());
+        let alpha = ps.sample();
         let (a1, a2, a3) = (alpha, alpha * alpha, alpha * alpha * alpha);
-        let mut f: Vec<E> = (0..1 << x_log)
-            .map(|i| {
-                let k = |v: &[F64]| E::new(v[i].0, 0, 0);
-                k(&self.x) + a1 * k(&self.masks[0]) + a2 * k(&self.masks[1]) + a3 * k(&self.masks[2])
-            })
-            .collect();
+        let (x, masks) = (&self.x, &self.masks);
+        let f: Vec<F192> = parallel::map_collect(1 << x_log, |i| {
+            F192::from(x[i]) + a1 * F192::from(masks[0][i]) + a2 * F192::from(masks[1][i]) + a3 * F192::from(masks[2][i])
+        });
+        let alpha = to_e(alpha);
+        let mut dense = Dense { f, w };
         let mut rho = Vec::with_capacity(x_log);
-        while f.len() > 1 {
-            let (mut zero, mut square) = (E::ZERO, E::ZERO);
-            for (fp, wp) in f.as_chunks::<2>().0.iter().zip(w.as_chunks::<2>().0) {
-                zero += wp[0] * fp[0];
-                square += (wp[0] + wp[1]) * (fp[0] + fp[1]);
-            }
-            ps.add_round_poly(&[to_f(zero), F192::ZERO, to_f(square)], false);
-            let r = to_e(ps.sample());
-            fold(&mut f, r);
-            fold(&mut w, r);
-            rho.push(r);
+        for _ in 0..x_log {
+            let [zero, square] = dense.message();
+            ps.add_round_poly(&[zero, F192::ZERO, square], false);
+            let r = ps.sample();
+            dense.fold(r);
+            rho.push(to_e(r));
         }
+        let f = [to_e(dense.f[0])];
         let (region, factor) = region_point(alpha);
         let u = f[0] * factor.inv();
         ps.add_scalar(to_f(u));
@@ -273,14 +285,6 @@ impl Opener {
         debug_assert_eq!(pcs_claim.value, u, "the opened value is the folded one's");
         proof
     }
-}
-
-fn fold(table: &mut Vec<E>, r: E) {
-    let half = table.len() / 2;
-    for k in 0..half {
-        table[k] = table[2 * k] + r * (table[2 * k] + table[2 * k + 1]);
-    }
-    table.truncate(half);
 }
 
 /// The verifier's commitment, as read.
@@ -333,6 +337,18 @@ impl Opening {
         data: Option<DataClaims>,
         opening: &[u8],
     ) -> Result<(), VerifierError> {
+        let (claim, log_inv_rate) = self.claim(t, record, data)?;
+        verify_at_rate(&claim, log_inv_rate, opening).map(drop)
+    }
+
+    /// [`Opening::verify`] but for leanPCS's opening: every check of the transcript, then the point claim on `C` it
+    /// leaves and the rate it is opened at. What an in-guest verifier's hints are read from.
+    pub fn claim(
+        self,
+        t: &mut Transcript,
+        record: &Record,
+        data: Option<DataClaims>,
+    ) -> Result<(PcsClaim, usize), VerifierError> {
         if !crate::outer::fits_slots(record, self.n_slots) {
             return Err(VerifierError::CommittedSize);
         }
@@ -357,7 +373,7 @@ impl Opening {
         let data_at = data.as_ref().map_or(E::ZERO, |d| d.weight_at(beta, &rho));
         let u = t.next_scalar()?;
         let (region, factor) = region_point(alpha);
-        if (slots_at + data_at) * u * factor != last {
+        if t.checked() && (slots_at + data_at) * u * factor != last {
             return Err(VerifierError::StackedClaims);
         }
         let claim = PcsClaim {
@@ -365,7 +381,7 @@ impl Opening {
             point: [&rho[..], &region[..]].concat(),
             value: u,
         };
-        verify_at_rate(&claim, self.log_inv_rate, opening).map(drop)
+        Ok((claim, self.log_inv_rate))
     }
 }
 
