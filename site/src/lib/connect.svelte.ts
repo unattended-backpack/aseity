@@ -84,7 +84,15 @@ class Connection {
       drawer.show(true);
       return this.check(true);
     }
-    if (!this.declined && account.chosen === account.arkId && account.using) {
+    if (account.chosen === account.arkId && !account.using) {
+      // The extension shows the page no account (locked, or not connected): asking for one opens it.
+      try {
+        await account.connect();
+      } catch (error) {
+        this.problem = messageOf(error);
+        return;
+      }
+    } else if (!this.declined && account.chosen === account.arkId && account.using) {
       try {
         await account.open();
       } catch (error) {

@@ -91,7 +91,28 @@
 {#if at !== null && !setup}<nav class="back"><a href="#/">← All machines</a></nav>{/if}
 <svelte:boundary onerror={failed}>
   <div id="view">
-    {#if setup}
+    {#if setup && session.connected}
+      <!-- Connected before, in this browser: the wallet chosen then is the one, but it gives the page no way to read yet. -->
+      <section class="welcome">
+        {#if account.pending}
+          <p class="soft">Connecting to the Ark extension …</p>
+        {:else}
+          <h2>Waiting on the wallet</h2>
+          {#if account.chosen === account.arkId}
+            <p>
+              You connected with the Ark extension, which shows the page no account: it is locked, or no longer lets this
+              page connect. The page reads nothing until it does.
+            </p>
+          {:else}
+            <p>
+              You connected with Ark, in this page, which has no node chosen for this hub's chain: the page reads nothing
+              until you choose one in it.
+            </p>
+          {/if}
+          <div class="row"><button type="button" class="primary" onclick={() => void connection.openWallet()}>Open Ark</button></div>
+        {/if}
+      </section>
+    {:else if setup}
       <section class="welcome">
         <h2>Connect to this hub</h2>
         <p>

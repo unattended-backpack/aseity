@@ -381,10 +381,21 @@ async function handle(origin: string, method: string, params: unknown): Promise<
     case 'net_version':
       return String((await vault.settings()).chainId)
     case 'eth_accounts':
-      return (await permitted(origin)) && (await vault.state()).account ? [await account()] : []
+    {
+      // Locked, Ark shows a page no account, as it shows its own pages none.
+      if (!(await permitted(origin))) return []
+      const s = await vault.state()
+      return s.account && s.stage === 'unlocked' ? [s.account] : []
+    }
     case 'eth_requestAccounts': {
       const address = await account()
-      if (await permitted(origin)) return [address]
+      if (await permitted(origin)) {
+        // Connected before, and Ark locked: the holder is asked only to unlock it, and the page told the account then.
+        if ((await vault.state()).stage === 'unlocked') return [address]
+        const unlocked = await ask({ origin, kind: 'unlock', title: 'A page asks for the vault', lines: [] })
+        if (!unlocked || (await vault.state()).stage !== 'unlocked') throw rejected()
+        return [address]
+      }
       const approved = await ask({
         origin,
         kind: 'connect',

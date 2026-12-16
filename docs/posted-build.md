@@ -896,6 +896,23 @@ program opening and the in-guest rebuild; new deviations go there).
     again), and a suggestion that names a rate keeps it. Pressing "Choose how to connect" reads at once, not at the
     next one-second tick. Measured with the Ark extension on the preview: hub content 9 s after connecting before,
     0.5 s after.
+57. **A reload reconnects; the prompt is for a first visit (Tim, 2026-12-15).** Item 54's "every visit starts at the
+    choice" misread Tim: the prompt is for a reader who has given no wallet. The page now keeps, in this browser, that
+    the reader connected (`session.connected`, in localStorage), and a reload connects to the wallet chosen then with
+    no prompt; "Disconnect this page", in the drawer's picker, forgets it and brings the prompt back. Before the first
+    connection nothing is asked of any node or operator, as before.
+    - Connected, but the wallet gives the page nothing to read through (the extension locked; the page's Ark with no
+      node for the chain), the page says so, "Waiting on the wallet", with "Open Ark".
+    - Ark locked now shows connected pages no account: `eth_accounts` answers none, and lock and unlock are told as
+      `accountsChanged` (`vault.events.lockChanged`). A connected page's `eth_requestAccounts` while locked asks the
+      holder only to unlock (approval kind `unlock`, answered by unlocking). Before, a locked Ark gave the page its
+      account and then refused its reads, which the page took for "another chain under the number 1337": the error
+      Tim saw.
+    - Checked: Ark's e2e (13 passed, the 3 pcs page tests skipped without the preview), the pcs page tests against
+      the preview (3 passed; the new one reloads to the hub with no prompt, reloads locked to "Waiting on the
+      wallet", unlocks through "Open Ark", and disconnects to the prompt), and headless with the page's own Ark (a
+      reload shows the hub in 1.4 s with no prompt and the drawer shut; locked, it still reads through its node;
+      disconnected, the prompt, and nothing asked).
 
 ### Step 6d, part 1: Brainfuck on posted batches (done)
 

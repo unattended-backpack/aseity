@@ -137,6 +137,9 @@ export default defineBackground({
     })
     togglePanel()
     vault.events.chainChanged = (chainId) => provider.broadcast('chainChanged', '0x' + chainId.toString(16))
+    // Locked, Ark shows connected pages no account; unlocked, the account in use again.
+    vault.events.lockChanged = () =>
+      void vault.state().then((s) => provider.accountsChanged(s.account && s.stage === 'unlocked' ? s.account : null))
 
     browser.alarms.onAlarm.addListener((alarm) => {
       // Each account's idle lock (`ark-lock:<id>`; `ark-lock` before Ark held several accounts).

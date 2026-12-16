@@ -309,7 +309,12 @@ class Account {
     // Two chains may go by one number (a wallet comes with a 1337 of its own): the hub is only on this one.
     const mark = cfg.chain + ' ' + cfg.hub;
     if (this.#sure.get(provider) === mark) return;
-    const there = async () => ((await this.#ask(provider, 'eth_getCode', [cfg.hub, 'latest']).catch(() => '0x')) as string)?.length > 2;
+    // A wallet that will not read (Ark locked: 4100) says so; it is not taken for one without the hub.
+    const there = async () =>
+      ((await this.#ask(provider, 'eth_getCode', [cfg.hub, 'latest']).catch((error) => {
+        if (codeOf(error) === 4100) throw error;
+        return '0x';
+      })) as string)?.length > 2;
     if (!(await there())) {
       await add().catch((error) => { if (error instanceof Declined) throw error; });
       if (!(await there())) throw new Error(name + ' has another chain under the number ' + cfg.chain + ', where this hub is not.' + (node ? ' Give it this chain’s address: ' + node : ''));

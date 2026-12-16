@@ -146,6 +146,11 @@
       showArk = true;
       ui?.showAccounts();
     });
+  /** The page forgets that it connected: it reads nothing and asks nothing until the reader chooses again. */
+  function disconnect() {
+    session.connected = false;
+    location.reload();
+  }
   const useExtension = () =>
     choose(async () => {
       showArk = false;
@@ -195,6 +200,9 @@
             <button type="button" role="option" aria-selected={extension} class:on={extension} onclick={() => void useExtension()}>
               <span class="name">Ark extension</span><span class="soft mono">{extension && account.using ? short(account.using.address) : 'its account in use'}</span>
             </button>
+          {/if}
+          {#if session.connected}
+            <button type="button" class="more" id="disconnect" onclick={disconnect}>Disconnect this page</button>
           {/if}
         </div>
       {/if}

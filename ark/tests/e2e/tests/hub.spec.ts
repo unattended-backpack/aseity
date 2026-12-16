@@ -149,3 +149,68 @@ test('chrome: the pcs page\'s own Connect and Post send through Ark', async () =
     await bg.close()
   }
 })
+
+// A reload after connecting connects again, to the wallet chosen, with no prompt; Ark locked shows the page no account,
+// and "Open Ark" asks only for its password; Disconnect brings the prompt back.
+test('chrome: a reload reconnects; locked, the page waits for Ark; disconnected, it asks again', async () => {
+  test.setTimeout(120_000)
+  const bg = await launchChrome()
+  try {
+    await expect.poll(() => bg.run<boolean>('typeof globalThis.arkTest === "object"'), { timeout: 15_000 }).toBe(true)
+    await bg.run('globalThis.arkTest.reset()')
+    await bg.run(`globalThis.arkTest.handle(${JSON.stringify({ type: 'ark:settings', settings: { chainId: 1337, rpcUrl: node, lockMinutes: 30 } })})`)
+    await bg.run(`globalThis.arkTest.create("correct horse battery staple")`)
+    let done = false
+    const answering = (async () => {
+      const seen = new Set<string>()
+      while (!done) {
+        for (const a of await bg.run<{ id: string; kind: string; hub?: { operators: string[] } }[]>('globalThis.arkTest.approvals()')) {
+          if (seen.has(a.id)) continue
+          seen.add(a.id)
+                    if (a.kind === 'unlock') continue
+          const choice = a.kind === 'hub' ? `, ${JSON.stringify({ operators: a.hub?.operators ?? [] })}` : ''
+          await bg.run(`globalThis.arkTest.decide(${JSON.stringify(a.id)}, true${choice})`)
+        }
+        await new Promise((r) => setTimeout(r, 200))
+      }
+    })()
+    const tab = await bg.context.newPage()
+    await tab.goto(page)
+    await tab.locator('#connect').click()
+    await tab.locator('#account-picker').click()
+    await tab.getByRole('option', { name: /Ark extension/ }).click()
+    await expect(tab.locator('.card').first()).toBeVisible({ timeout: 20_000 })
+    const t = Date.now()
+    await tab.reload()
+    let sawPrompt = false
+    while (Date.now() - t < 20_000 && (await tab.locator('.card').count()) === 0) {
+      if (await tab.locator('#connect').count()) sawPrompt = true
+      await tab.waitForTimeout(50)
+    }
+    expect(await tab.locator('.card').count()).toBeGreaterThan(0)
+    expect(sawPrompt).toBe(false)
+    await expect(tab.locator('aside.wallet-drawer.open')).toHaveCount(0)
+    await bg.run(`globalThis.arkTest.handle({ type: 'ark:lock' })`)
+    await tab.reload(); await tab.waitForTimeout(3000)
+    await expect(tab.getByText('Waiting on the wallet')).toBeVisible({ timeout: 10_000 })
+    const asking = bg.context.waitForEvent('page', { predicate: (p) => p.url().includes('/approval.html') })
+    await tab.getByRole('button', { name: 'Open Ark' }).click()
+    const w = await asking
+    await w.locator('#password').fill('correct horse battery staple')
+    await w.click('#unlock')
+    const t2 = Date.now()
+    await expect(tab.locator('.card').first()).toBeVisible({ timeout: 20_000 })
+    expect(Date.now() - t2).toBeLessThan(10_000)
+    await expect.poll(() => w.isClosed(), { timeout: 10_000 }).toBe(true)
+    await tab.locator('header .tools button').last().click()
+    await tab.locator('#account-picker').click()
+    await tab.locator('#disconnect').click()
+    await expect(tab.locator('#connect')).toBeVisible({ timeout: 10_000 })
+    await tab.reload()
+    await expect(tab.locator('#connect')).toBeVisible({ timeout: 10_000 })
+    done = true
+    await answering
+  } finally {
+    await bg.close()
+  }
+})

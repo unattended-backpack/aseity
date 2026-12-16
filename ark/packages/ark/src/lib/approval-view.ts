@@ -98,6 +98,11 @@ export async function showApproval(app: HTMLElement, id: string, done: () => voi
       password.focus()
       return
     }
+    // A page asked only that Ark be unlocked: unlocked, that is the answer.
+    if (approval.kind === 'unlock') {
+      answer(true)
+      return
+    }
     const parts: (HTMLElement | false)[] = [
       h(
         'section',

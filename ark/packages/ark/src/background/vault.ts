@@ -219,6 +219,7 @@ async function lockAll(): Promise<void> {
   for (const a of await accounts.list()) await clearSessionOf(a.id, 'unlocked')
   await writeSession('keyring-key', null)
   await browser.alarms.clear('ark-lock')
+  events.lockChanged()
 }
 
 /** Which key signs for the vault on this chain: the one it answers to, or before it exists, the first. */
@@ -275,6 +276,7 @@ async function openAll(ring: Keyring): Promise<void> {
     if (secrets) await writeSessionOf(a.id, 'unlocked', await unlockedOf(secrets, ring))
   }
   await touch()
+  events.lockChanged()
 }
 
 /**
@@ -651,7 +653,8 @@ export async function rotate(): Promise<State> {
 }
 
 /** Who hears of a change of chain: the provider, which tells the pages. */
-export const events = { chainChanged: (_chainId: number): void => undefined }
+/** What the pages connected are told of: the chain changed; Ark locked or unlocked (its account shown, or none). */
+export const events = { chainChanged: (_chainId: number): void => undefined, lockChanged: (): void => undefined }
 
 /**
  * The chain and the lock. The node is the one last given for the chain, or none;
