@@ -28,7 +28,7 @@ import { F } from "./F.sol";
   absorbed value in transcript order (a scalar 24 bytes, a digest 32), and
   `back`, read from its end, the Merkle openings.
 
-  @custom:date December 16th, 2026.
+  @custom:date December 9th, 2026.
 */
 library T {
 

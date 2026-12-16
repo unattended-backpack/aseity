@@ -61,7 +61,7 @@ struct State {
 
   The units, in the order the verifier runs them.
 
-  @custom:date December 16th, 2026.
+  @custom:date December 9th, 2026.
 */
 library Ph {
 
@@ -227,7 +227,7 @@ library Ph {
 
   The named scalars of `State.head`.
 
-  @custom:date December 16th, 2026.
+  @custom:date December 9th, 2026.
 */
 library Hd {
 
@@ -338,7 +338,7 @@ library Hd {
   final counts, the bytecode's final counts), every table column's evaluation
   in global order, then the public input's three claims, one per memory limb.
 
-  @custom:date December 16th, 2026.
+  @custom:date December 9th, 2026.
 */
 library Vl {
 
@@ -367,7 +367,7 @@ library Vl {
   The layout the announced sizes fix. Ported from `layout.rs` (`build_layout`)
   and `multilinear.rs` (`stack_offsets`); the static part is `Tables`.
 
-  @custom:date December 16th, 2026.
+  @custom:date December 9th, 2026.
 */
 library Lay {
 

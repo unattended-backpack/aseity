@@ -37,7 +37,7 @@ import { T } from "./T.sol";
   out-of-domain point (`mu` words), then per distinct position the position and
   the sum of its queries' powers of lambda.
 
-  @custom:date December 16th, 2026.
+  @custom:date December 9th, 2026.
 */
 contract StageWhir is
   Stage {

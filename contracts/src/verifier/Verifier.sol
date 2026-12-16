@@ -63,7 +63,7 @@ error ChunksMismatch ();
   pinned with the bytes, since a unit that reads no bytes could otherwise be
   left off, and the chunk after it would then fit no stage.
 
-  @custom:date December 16th, 2026.
+  @custom:date December 9th, 2026.
 */
 contract Verifier {
 

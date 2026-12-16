@@ -24,7 +24,7 @@ import { T } from "./T.sol";
   beta, what the tables owe each tree, then every table block's selector at
   zeta, the push side's, the pull side's, the count side's.
 
-  @custom:date December 16th, 2026.
+  @custom:date December 9th, 2026.
 */
 contract StageBus is
   Stage {

@@ -14,7 +14,7 @@ pragma solidity ^0.8.31;
   `vendor/leanVM/crates/verifier/src/field.rs`: the references `F` is tested
   against, written as plainly as the Rust.
 
-  @custom:date December 16th, 2026.
+  @custom:date December 9th, 2026.
 */
 library GF192 {
 

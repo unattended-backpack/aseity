@@ -13,7 +13,7 @@ pragma solidity ^0.8.31;
   `vendor/leanVM/crates/verifier/src/field.rs`. Every function masks its
   operands to their field, so a word with bits above it never reaches a product.
 
-  @custom:date December 16th, 2026.
+  @custom:date December 9th, 2026.
 */
 library F {
 

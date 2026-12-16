@@ -18,7 +18,7 @@ import { Test, console } from "forge-std/Test.sol";
   and a grind. Then the opening of a real proof against the Rust verifier's
   trace of its sponge (`crates/portgen`).
 
-  @custom:date December 16th, 2026.
+  @custom:date December 9th, 2026.
 */
 contract TranscriptTest is
   Test {

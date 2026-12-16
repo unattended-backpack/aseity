@@ -23,7 +23,7 @@ import { T } from "./T.sol";
   the six tables' weights and the terminal's running sum, and `Hd.A` the
   batching challenge xi.
 
-  @custom:date December 16th, 2026.
+  @custom:date December 9th, 2026.
 */
 contract StageTables is
   Stage {

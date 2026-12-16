@@ -33,7 +33,7 @@ error WrongBytecode ();
   challenges then the sumcheck's; `Hd.A` is the weight so far; `Hd.B` is the
   final polynomial at the sumcheck's point.
 
-  @custom:date December 16th, 2026.
+  @custom:date December 9th, 2026.
 */
 contract StageEnd is
   Stage {
