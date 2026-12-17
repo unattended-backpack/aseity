@@ -54,7 +54,7 @@
     if (model) untrack(() => proofs.tidy(model));
   });
 
-  // A fault in drawing shows at the top and goes to the console, and what failed is drawn again at the next turn.
+  // A fault in drawing shows at the foot of the window and goes to the console, and what failed is drawn again at the next turn.
   let drawing = $state<string | null>(null);
   let again: (() => void)[] = [];
   function failed(error: unknown, reset: () => void) {
@@ -90,7 +90,8 @@
   });
   const kind = $derived(at === null ? null : machineShape(shape, at));
   $effect(() => {
-    if (!ready || !model) return;
+    // Kept once the wallet has read its accounts too: the coin keys' rows are theirs.
+    if (!ready || !model || wallets.state === null) return;
     const cards = [...model.machines].sort((a, b) => b.posted - a.posted || b.index - a.index).slice(0, CAP.cards)
       .map((m) => model.machines.length > 6 && !m.messages.length);
     keepShape(shapeOf(model, cards, model.machines.length > CAP.cards, coins.list.length));
