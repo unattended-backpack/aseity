@@ -52,9 +52,9 @@ type Requests =
   | { type: 'ark:rotate' }
   /** A node to use: checked, and its chain, the one it answers, is the one in use; empty forgets it. */
   | { type: 'ark:node'; url: string }
-  /** Use the node kept for chain `chainId`, and so that chain. */
-  | { type: 'ark:chain'; chainId: number }
   | { type: 'ark:export' }
+  /** The backup `sealed` was saved by the holder: no warning until the keystore changes. */
+  | { type: 'ark:backed-up'; sealed: string }
   | { type: 'ark:approval'; id: string; approve: boolean; choice?: Choice }
   | { type: 'ark:pending-approval'; id: string }
   | { type: 'ark:revoke'; origin: string }
@@ -115,8 +115,8 @@ export type Answers = {
   'ark:rotate-preview': Preview
   'ark:rotate': State
   'ark:node': State
-  'ark:chain': State
   'ark:export': Backup
+  'ark:backed-up': State
   'ark:approval': State
   'ark:pending-approval': Approval
   'ark:revoke': State

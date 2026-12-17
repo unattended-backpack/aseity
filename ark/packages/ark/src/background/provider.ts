@@ -6,7 +6,7 @@
 
 import { it, its } from '../lib/name'
 import { browser } from '#imports'
-import { NO_CHAIN, chainLabel, chainName, txBytes } from '../lib/chains'
+import { NO_CHAIN, chainName, txBytes } from '../lib/chains'
 import { packOf } from '../lib/pack'
 import { core } from '../lib/core'
 import { fromHex } from '../lib/hex'
@@ -368,12 +368,12 @@ async function hubRequest(origin: string, method: string, raw: unknown): Promise
     kind: 'hub',
     title: 'A page asks which node and operators to use for its hub',
     lines: [
-      { text: `The hub ${hub} on ${chainLabel(chainId)}.`, warning: false },
+      { text: `The hub ${hub} on ${chainName(chainId)}.`, warning: false },
       ...(hasNode
         ? [{ text: `${it(true)} reads ${chainName(chainId)} through the node you gave it.`, warning: false }]
-        : [{ text: `The node you give must answer ${chainLabel(chainId)}: ${it()} checks it before it keeps it.`, warning: false }]),
+        : [{ text: `The node you give must answer ${chainName(chainId)}: ${it()} checks it before it keeps it.`, warning: false }]),
       ...(s.chainId !== NO_CHAIN && s.chainId !== chainId
-        ? [{ text: `${it(true)} stays on ${chainLabel(s.chainId)}: the page asks to switch when it needs ${chainName(chainId)}.`, warning: false }]
+        ? [{ text: `${it(true)} stays on ${chainName(s.chainId)}: the page asks to switch when it needs ${chainName(chainId)}.`, warning: false }]
         : []),
       { text: 'Nothing is asked of any of these until you choose it here.', warning: false },
     ],
@@ -465,13 +465,13 @@ async function handle(origin: string, method: string, params: unknown): Promise<
       const s = await vault.settings()
       if (s.chainId !== NO_CHAIN && id === s.chainId) return null
       // Only a chain the holder gave a node for: its node's answer is what makes it that chain.
-      if (!s.nodes?.[String(id)]) throw new RpcError(4902, `${it(true)} has no node for ${chainLabel(id)}: give it one in ${its()} settings first.`)
+      if (!s.nodes?.[String(id)]) throw new RpcError(4902, `${it(true)} has no node for ${chainName(id)}: give it one in ${its()} settings first.`)
       await connected(origin)
       const approved = await ask({
         origin,
         kind: 'switch',
         title: 'A page asks to switch chains',
-        lines: [{ text: s.chainId === NO_CHAIN ? `To ${chainLabel(id)}, through the node you gave for it, for every page.` : `From ${chainLabel(s.chainId)} to ${chainLabel(id)}, through the node you gave for it, for every page.`, warning: false }],
+        lines: [{ text: s.chainId === NO_CHAIN ? `To ${chainName(id)}, through the node you gave for it, for every page.` : `From ${chainName(s.chainId)} to ${chainName(id)}, through the node you gave for it, for every page.`, warning: false }],
       })
       if (!approved) throw rejected()
       await vault.useChain(id)

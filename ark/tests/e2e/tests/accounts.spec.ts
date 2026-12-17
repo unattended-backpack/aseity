@@ -16,13 +16,13 @@ test('chrome: two accounts, switched, renamed and one removed', async () => {
     await page.bringToFront()
     await page.setViewportSize({ width: 380, height: 600 })
     await page.goto(`chrome-extension://${chrome.extensionId}/popup.html`)
-    const address = async () => (await page.locator('.fact span').first().innerText()).trim()
+    const address = async () => (await page.locator('.fact > span').first().innerText()).trim()
 
     await page.fill('#password', FIRST)
     await page.fill('#again', FIRST)
     await page.click('#create')
     await expect(page.locator('#accounts')).toHaveText('Account 1', { timeout: 20_000 })
-    await expect(page.locator('.fact span').first()).toHaveText(/^0x[0-9a-fA-F]{40}$/)
+    await expect(page.locator('.fact > span').first()).toHaveText(/^0x[0-9a-fA-F]{40}$/)
     const first = await address()
 
     // A second account: a vault of its own, sealed under Ark's password, which is not asked again.
@@ -32,7 +32,7 @@ test('chrome: two accounts, switched, renamed and one removed', async () => {
     await expect(page.locator('#accounts')).toHaveText('Account 2')
     await expect(page.locator('#password')).toHaveCount(0)
     await page.click('#create')
-    await expect(page.locator('.fact span').first()).toHaveText(/^0x[0-9a-fA-F]{40}$/, { timeout: 20_000 })
+    await expect(page.locator('.fact > span').first()).toHaveText(/^0x[0-9a-fA-F]{40}$/, { timeout: 20_000 })
     const second = await address()
     expect(second).not.toBe(first)
 
@@ -46,7 +46,7 @@ test('chrome: two accounts, switched, renamed and one removed', async () => {
     await page.click('#accounts')
     await page.locator('.account-row:not(.current) button.use').click()
     await expect(page.locator('#accounts')).toHaveText('Account 1', { timeout: 10_000 })
-    await expect(page.locator('.fact span').first()).toHaveText(first)
+    await expect(page.locator('.fact > span').first()).toHaveText(first)
 
     // One lock locks both; one password opens both.
     // Locked, Ark shows nothing of its accounts and offers nothing but its password: no account chip, no address,
@@ -64,10 +64,10 @@ test('chrome: two accounts, switched, renamed and one removed', async () => {
     expect(told.value.account).toBeUndefined()
     await page.fill('#password', FIRST)
     await page.click('#unlock')
-    await expect(page.locator('.fact span').first()).toHaveText(first, { timeout: 20_000 })
+    await expect(page.locator('.fact > span').first()).toHaveText(first, { timeout: 20_000 })
     await page.click('#accounts')
     await page.locator('.account-row:not(.current) button.use').click()
-    await expect(page.locator('.fact span').first()).toHaveText(second, { timeout: 10_000 })
+    await expect(page.locator('.fact > span').first()).toHaveText(second, { timeout: 10_000 })
 
     // Renamed, then removed; the first, locked, is the one in use again.
     await page.click('#accounts')

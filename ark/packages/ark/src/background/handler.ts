@@ -75,10 +75,10 @@ async function handle(request: Request): Promise<unknown> {
       return vault.rotate()
     case 'ark:node':
       return vault.useNode(request.url)
-    case 'ark:chain':
-      return vault.useChain(request.chainId)
     case 'ark:export':
       return vault.exportBackup()
+    case 'ark:backed-up':
+      return vault.backedUp(request.sealed)
     case 'ark:approval':
       // Answered once what it chose is kept (a hub's node and operators): the state told after is the one it made.
       await provider.decide(request.id, request.approve, request.choice)

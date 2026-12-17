@@ -45,7 +45,7 @@ Building needs Rust (the toolchain the repository pins), `wasm-pack`, Node 22 an
 ## First Use
 
 1. Open Ark and make a vault with a password of at least twelve characters. It alone guards the keystore.
-2. Give Ark an RPC URL in the box the vault shows, after choosing the chain in the settings if it is not Sepolia. The node sees every address the vault asks about: choose it as you would choose who reads your mail.
+2. Give Ark an RPC URL in the box the vault shows. The chain is the one the node answers. The node sees every address the vault asks about: choose it as you would choose who reads your mail.
 3. Export a backup. It is the keystore, sealed under the same password; keep the two apart. A rotation adds a key: export again after one.
 4. Send the vault ether from any wallet or faucet; it need not exist yet. Send the relay chain's head, which Ark shows, 0.01 ether once; the vault funds every head after it.
 5. Send. The first send creates the vault.

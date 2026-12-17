@@ -3,8 +3,9 @@ import { OPERATOR_HINT, operatorPart, rpcPart } from './endpoints'
 import { browser } from '#imports'
 import { ask } from './ask'
 import { showApproval } from './approval-view'
-import { NO_CHAIN, chainLabel, chainName, explorerTx } from './chains'
+import { chainId, chainName, explorerTx } from './chains'
 import { fact, h, patch, short, skeleton, tip } from './dom'
+import { saveFile } from './file'
 import { create, open } from './keystore'
 import { apply, toggle } from './theme'
 import type { Call, Entry, Line, State } from './types'
@@ -84,7 +85,8 @@ type View =
   | { name: 'review'; calls: Call[]; lines: Line[]; rotation?: boolean }
   | { name: 'history' }
   | { name: 'resign'; entry: Entry; least: string; paid: string }
-  | { name: 'settings' }
+  /** `at`: the box a link led to, brought to the middle of the view and marked (`reveal`). */
+  | { name: 'settings'; at?: 'backup' }
   | { name: 'import' }
   | { name: 'accounts' }
   | { name: 'rename'; id: string; was: string }
@@ -213,7 +215,7 @@ function release(): void {
  * Runs a request that answers with the state, its button at work meanwhile; then the view it leads to, drawn at once,
  * the node's part filled in after. Its error or notice is the view's note.
  */
-async function act(work: () => Promise<State>, then: View = { name: 'home' }, event?: Event, what = ''): Promise<void> {
+async function act(work: () => Promise<State>, then: View = { name: 'home' }, event?: Event, what = ''): Promise<boolean> {
   press(event, what)
   await painted()
   let done = false
@@ -229,6 +231,7 @@ async function act(work: () => Promise<State>, then: View = { name: 'home' }, ev
   release()
   render(done)
   if (done && state?.reading) void read()
+  return done
 }
 
 /** Says `text` in the view's note line, in place. */
@@ -288,8 +291,28 @@ function render(all = false): void {
   else {
     app.replaceChildren(...parts)
     drawn = key
+    if (view.name === 'settings' && view.at) reveal(view.at)
   }
   remember()
+}
+
+/**
+ * Brings the box a link led to as near the middle of the view as its scrolling allows; the box is marked where it is
+ * drawn (`linked`). Only Ark's own scroller moves, never the page a drawer of it stands on.
+ */
+function reveal(at: string): void {
+  const box = app.querySelector<HTMLElement>(`[data-box="${at}"]`)
+  const above = (e: Element): Element | null => e.parentElement ?? (e.getRootNode() instanceof ShadowRoot ? (e.getRootNode() as ShadowRoot).host : null)
+  for (let e = box && above(box); box && e; e = above(e)) {
+    const style = getComputedStyle(e)
+    if (e === document.scrollingElement || (/auto|scroll/.test(style.overflowY) && e.scrollHeight > e.clientHeight)) {
+      const [inner, outer] = [box.getBoundingClientRect(), e.getBoundingClientRect()]
+      const top = e === document.scrollingElement ? 0 : outer.top
+      e.scrollTop += inner.top + inner.height / 2 - (top + e.clientHeight / 2)
+      return
+    }
+    if (style.position === 'fixed') return
+  }
 }
 
 function views(s: State): HTMLElement[] {
@@ -385,8 +408,8 @@ function sketch(): HTMLElement[] {
       h(
         'section',
         { 'aria-busy': 'true' },
-        fact('Address', skeleton('0x0000000000000000000000000000000000000000', 'hex')),
-        last.node ? fact('Balance', skeleton('0.000000 Ether')) : false,
+        fact(h('span', {}, 'Account Address ', tip(ACCOUNT_EXPLAINED)), skeleton(ADDRESS_SAMPLE, 'hex')),
+        last.node ? fact('Account Balance', skeleton('0.000000 Ether')) : false,
         last.node ? fact(h('span', {}, 'Relay Address ', skeleton('0'), ' ', tip(RELAY_EXPLAINED)), skeleton(ADDRESS_SAMPLE, 'hex')) : false,
         last.node ? fact('Relay Balance', skeleton('0.000000 Ether')) : false,
         last.keys ? h('p', { class: 'soft' }, skeleton('Signs with key 1 of 2 on this chain.')) : false,
@@ -419,6 +442,7 @@ function rpcBox(s: State): HTMLElement {
       'form',
       { onsubmit: (e) => (e.preventDefault(), use(rpc.input.value, e)) },
       ...rpc.parts,
+      fact('Chain', chainId(s.settings.chainId)),
       h(
         'p',
         { class: 'standing' },
@@ -428,32 +452,6 @@ function rpcBox(s: State): HTMLElement {
       ),
       h('hr', { class: 'divide' }),
       h('div', { class: 'stack' }, button),
-    ),
-  )
-}
-
-/**
- * The chain: the node's, read-only, as it answered when it was given; and the other chains the holder gave a node
- * for, each to use again. No chain is chosen here: a node given is its chain.
- */
-function chainBox(s: State): HTMLElement {
-  const id = s.settings.chainId
-  const others = Object.keys(s.settings.nodes ?? {})
-    .map(Number)
-    .filter((n) => Number.isSafeInteger(n) && n > 0 && n !== id)
-    .sort((a, b) => a - b)
-  return h(
-    'section',
-    { class: 'chain' },
-    fact('Chain', id === NO_CHAIN ? 'None until a node is given' : `${chainLabel(id)}, from this node`),
-    others.length ? h('p', { class: 'soft' }, 'Other chains you gave a node for:') : false,
-    ...others.map((other) =>
-      h(
-        'p',
-        { class: 'site', 'data-key': `chain:${other}` },
-        h('span', {}, chainLabel(other)),
-        h('button', { type: 'button', class: 'link', onclick: (e) => void act(() => ask({ type: 'ark:chain', chainId: other, quick: true }), { name: 'settings' }, e, 'Switching') }, 'Use'),
-      ),
     ),
   )
 }
@@ -626,8 +624,10 @@ const told = <T>(s: State, value: T | undefined, show: (value: T) => string | HT
 
 const ADDRESS_SAMPLE = '0x0000000000000000000000000000000000000000'
 
+const ACCOUNT_EXPLAINED = 'The address of your smart contract account.'
 const RELAY_EXPLAINED = 'An account that broadcasts your next transaction and is never used again.'
 const UNFUNDED = 'The relay account must be funded with gas.'
+const UNDEPLOYED = 'Your account has not been deployed yet.'
 
 function home(s: State): HTMLElement[] {
   const st = s.status
@@ -636,8 +636,8 @@ function home(s: State): HTMLElement[] {
     h(
       'section',
       {},
-      fact('Address', copy(s.account!)),
-      node ? fact('Balance', told(s, st, (v) => `${ether(v.balance)} Ether`, '0.000000 Ether')) : false,
+      fact(h('span', {}, 'Account Address ', tip(ACCOUNT_EXPLAINED)), copy(s.account!)),
+      node ? fact('Account Balance', told(s, st, (v) => `${ether(v.balance)} Ether`, '0.000000 Ether')) : false,
       node
         ? fact(
             h('span', {}, 'Relay Address ', told(s, st, (v) => String(v.headIndex), '0'), ' ', tip(RELAY_EXPLAINED)),
@@ -661,7 +661,7 @@ function home(s: State): HTMLElement[] {
       ),
     ),
     !node ? rpcBox(s) : false,
-    !s.backedUp ? h('div', { class: 'alarm' }, 'You have no backup. ', h('button', { type: 'button', class: 'link', onclick: () => go({ name: 'settings' }) }, 'Export one.')) : false,
+    !s.backedUp ? h('div', { class: 'alarm' }, 'You have no backup. ', h('button', { type: 'button', class: 'link', onclick: () => go({ name: 'settings', at: 'backup' }) }, 'Export one.')) : false,
     pendingSection(s, true),
     // At the foot: a note of any length, coming late (the node's error), moves nothing above it.
     noteLine(),
@@ -781,13 +781,11 @@ function sendView(s: State, draft = { to: '', amount: '', data: '' }): HTMLEleme
 
 /** The clear-signing view: what the core read the calls to do. Nothing here comes from the page that asked. */
 function reviewView(v: Extract<View, { name: 'review' }>): HTMLElement[] {
-  const confirm = (event: Event) =>
-    void act(
-      () => (v.rotation ? ask({ type: 'ark:rotate', quick: true }) : ask({ type: 'ark:send', calls: v.calls, quick: true })),
-      { name: 'home' },
-      event,
-      v.rotation ? 'Sealing the new key, then signing the rotation' : 'Signing with leanSPHINCS and sending',
-    )
+  const confirm = async (event: Event) => {
+    if (!v.rotation) return void act(() => ask({ type: 'ark:send', calls: v.calls, quick: true }), { name: 'home' }, event, 'Signing with leanSPHINCS and sending')
+    // The old backup does not hold the new key: the backup's box is shown, marked, and its file offered at once.
+    if (await act(() => ask({ type: 'ark:rotate', quick: true }), { name: 'settings', at: 'backup' }, event, 'Sealing the new key, then signing the rotation')) await saveBackup()
+  }
   return [
     back(v.rotation ? { name: 'settings' } : { name: 'send' }),
     h(
@@ -795,7 +793,7 @@ function reviewView(v: Extract<View, { name: 'review' }>): HTMLElement[] {
       { class: 'review' },
       ...v.lines.map((l) => h('p', { class: l.warning ? 'line warning' : 'line' }, l.warning ? '⚠ ' : '', l.text)),
       h('p', { class: 'soft' }, `Read by ${it()} from the calls themselves. The relay chain pays the gas; what it does not spend comes back to the vault.`),
-      h('div', { class: 'stack' }, h('button', { type: 'button', class: 'primary', id: 'confirm', onclick: confirm }, 'Sign and Send')),
+      h('div', { class: 'stack' }, h('button', { type: 'button', class: 'primary', id: 'confirm', onclick: (e) => void confirm(e) }, 'Sign and Send')),
     ),
     noteLine(),
   ]
@@ -807,7 +805,7 @@ function historyView(s: State): HTMLElement[] {
     h(
       'section',
       {},
-      fact('Chain', chainLabel(s.settings.chainId)),
+      fact('Chain', chainId(s.settings.chainId)),
       ...(s.history.length ? s.history.map((e) => entryView(s, e, false)) : [h('p', { class: 'soft' }, 'Nothing sent yet.')]),
     ),
   ]
@@ -851,22 +849,29 @@ function resignView(s: State, v: Extract<View, { name: 'resign' }>): HTMLElement
   ]
 }
 
-function settingsView(s: State): HTMLElement[] {
-  const backup = async (event: Event) => {
-    press(event)
-    try {
-      const { sealed, account } = await ask({ type: 'ark:export' })
-      const link = h('a', { href: URL.createObjectURL(new Blob([sealed], { type: 'application/json' })), download: `ark-backup-${account.slice(0, 10)}.json` })
-      link.click()
-      given(await ask({ type: 'ark:state', quick: true }))
+/**
+ * Exports the backup into a file the holder chooses. It counts as a backup only once saved: the file not saved, the
+ * home goes on warning that there is none.
+ */
+async function saveBackup(event?: Event): Promise<void> {
+  press(event)
+  try {
+    const { sealed, account } = await ask({ type: 'ark:export' })
+    const saved = await saveFile(`ark-backup-${account.slice(0, 10)}.json`, sealed)
+    if (saved === true) {
+      given(await ask({ type: 'ark:backed-up', sealed, quick: true }))
+      if (view.name === 'settings') view = { name: 'settings' }
       note = { text: 'Saved. The backup opens with this password; keep it apart from the password.', bad: false }
-    } catch (error) {
-      note = { text: error instanceof Error ? error.message : String(error), bad: true }
-    }
-    release()
-    render()
-    if (state?.reading) void read()
+    } else note = { text: saved === 'blocked' ? 'Press Export Backup to save your new backup.' : 'No backup was saved.', bad: true }
+  } catch (error) {
+    note = { text: error instanceof Error ? error.message : String(error), bad: true }
   }
+  release()
+  render()
+  if (state?.reading) void read()
+}
+
+function settingsView(s: State): HTMLElement[] {
   const rotate = async (event: Event) => {
     press(event, 'Making a new key')
     try {
@@ -878,12 +883,16 @@ function settingsView(s: State): HTMLElement[] {
       say(error instanceof Error ? error.message : String(error))
     }
   }
-  // Whether the vault is on this chain, as the node tells it; while it is read, as the last read found it.
-  const onChain = !notDeployed(s) && (s.reading || Boolean(s.status))
+  // Why the key cannot be rotated now, if it cannot: while the node is read, as the last read found it.
+  const off = !s.settings.rpcUrl
+    ? 'Provide an Ethereum RPC URL first.'
+    : notDeployed(s)
+      ? UNDEPLOYED
+      : !s.reading && !s.status
+        ? 'Your Ethereum node is not answering.'
+        : ''
   return [
     back(),
-    chainBox(s),
-    rpcBox(s),
     h(
       'section',
       {},
@@ -899,19 +908,25 @@ function settingsView(s: State): HTMLElement[] {
           )
         : []),
     ),
+    rpcBox(s),
     ...operatorsSection(s),
     h(
       'section',
-      {},
-      h('p', { class: 'soft' }, 'A backup is the keystore as it is now, sealed under your password: every key and the relay chain\'s seed. A rotation adds a key; export again after one.'),
-      h('div', { class: 'stack' }, h('button', { type: 'button', id: 'export', onclick: (e) => void backup(e) }, 'Export Backup')),
+      { 'data-key': 'rotate' },
+      h('p', { class: 'soft' }, 'Rotate your account to a new leanSPHINCS signing key. You will need to create a new backup.'),
+      h(
+        'div',
+        { class: 'stack' },
+        off
+          ? tip(off, 'bad', h('button', { type: 'button', id: 'rotate', disabled: true }, 'Rotate Key'))
+          : h('button', { type: 'button', id: 'rotate', onclick: (e) => void rotate(e) }, 'Rotate Key'),
+      ),
     ),
     h(
       'section',
-      {},
-      h('p', { class: 'soft' }, 'A rotation moves the vault on this chain to a new leanSPHINCS key. The address stays; the old key stops signing for it here. Both stay in the keystore.'),
-      h('div', { class: 'stack' }, h('button', { type: 'button', id: 'rotate', onclick: (e) => void rotate(e), disabled: !onChain }, 'Rotate Key')),
-      !onChain ? h('p', { class: 'soft' }, 'The vault must exist on this chain first.') : false,
+      { 'data-key': 'backup', 'data-box': 'backup', class: view.name === 'settings' && view.at === 'backup' ? 'linked' : undefined },
+      h('p', { class: 'soft' }, `Export a password-protected backup of ${signer.name || 'this embedded signer'}.`),
+      h('div', { class: 'stack' }, h('button', { type: 'button', id: 'export', onclick: (e) => void saveBackup(e) }, 'Export Backup')),
     ),
     // At the foot: a note of any length, coming late (a backup saved, a node's error), moves nothing above it.
     noteLine(),
@@ -924,13 +939,13 @@ function operatorsSection(s: State): HTMLElement[] {
   if (hubs.length === 0) return [h('section', {}, h('p', { class: 'soft' }, OPERATOR_HINT), h('p', { class: 'soft' }, 'None yet: a pcs page asks you for its hub\'s.'))]
   // Each hub's, as in its request: the description, the label, the numbered boxes; saved together, one at least.
   return hubs.map(([key, urls]) => {
-    const [chainId, hub] = key.split(':')
+    const [chain, hub] = key.split(':')
     const save = h('button', { type: 'submit', class: 'primary' }, 'Save Operators')
     const part = operatorPart({ urls, suggestions: [], lead: '', changed: () => (save.disabled = part.values().length === 0) })
     return h(
       'section',
       { class: 'hub-operators', 'data-key': key },
-      fact(`Hub on ${chainName(Number(chainId))}`, copy(hub ?? '', short(hub ?? ''))),
+      fact(`Hub on ${chainName(Number(chain))}`, copy(hub ?? '', short(hub ?? ''))),
       h('hr', { class: 'divide' }),
       h(
         'form',

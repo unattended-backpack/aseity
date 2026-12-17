@@ -141,6 +141,10 @@ textarea { resize: vertical; }
 .verse { margin: auto -14px 0; padding: 12px 14px 0; border-top: 1px solid var(--rule); text-align: center; font-style: italic; }
 /* Buttons one under another, each as wide as its box. */
 .stack { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+/* The box a link led to: ringed, pulsing three times as it is shown, the ring kept while it is. It takes no room. */
+section.linked { outline: 2px solid var(--accent); animation: linked 0.8s ease-in-out 3; }
+@keyframes linked { 50% { box-shadow: 0 0 0 8px var(--hover); } }
+@media (prefers-reduced-motion: reduce) { section.linked { animation: none; } }
 /* A note on hover or press (`tip`): a small "i", or a disabled button saying why it is off. It floats: nothing moves. */
 .tip { position: relative; display: inline-block; }
 .tip.host { display: block; }
@@ -175,6 +179,7 @@ pre.detail { font: 12px/17px var(--face); background: var(--well); border: 1px s
 .suggested span { overflow-wrap: anywhere; min-width: 0; }
 .suggested button.copy { margin-left: auto; color: var(--link); }
 .standing { display: flex; align-items: center; }
+.rpc .fact { margin-top: 12px; }
 .standing button { margin-left: auto; }
 
 /* An address is never wrapped: 42 characters of a monospace face, about 0.6em each, in the width left inside the

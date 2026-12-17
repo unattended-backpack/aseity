@@ -14,7 +14,7 @@ import { core } from '../lib/core'
 import { fromHex } from '../lib/hex'
 import { readSecrets, reseal, type Opened } from '../lib/keystore'
 import { randomBytes } from '../lib/random'
-import { FACTORY, NO_CHAIN, chainLabel, chainName } from '../lib/chains'
+import { FACTORY, NO_CHAIN, chainName } from '../lib/chains'
 import { toHex } from '../lib/hex'
 import type { Call, Entry, Line, Plan, Secrets, Settings, Shape, State, Status } from '../lib/types'
 import { exclusive } from './exclusive'
@@ -113,7 +113,7 @@ export async function connectHub(chainId: number, hub: string, node: string | nu
   const given = node?.trim() ?? ''
   if (given) {
     const { host, id } = await checkNode(given)
-    if (id !== chainId) throw new Error(`${host} is on ${chainLabel(id)}, and this hub is on ${chainLabel(chainId)}. Give a node of ${chainName(chainId)}.`)
+    if (id !== chainId) throw new Error(`${host} is on ${chainName(id)}, and this hub is on ${chainName(chainId)}. Give a node of ${chainName(chainId)}.`)
   }
   return exclusive(async () => {
     const s = await settings()
@@ -752,7 +752,7 @@ async function checkNode(given: string): Promise<{ host: string; id: number }> {
     throw new Error(`No answer from ${url.host}, or it answers no extensions.`)
   }
   if (!Number.isSafeInteger(id) || id <= 0) throw new Error(`${url.host} answers no chain id ${it()} can use.`)
-  if (!code || code === '0x') throw new Error(`${its(true)} contracts are not on ${chainLabel(id)} as ${url.host} sees it.`)
+  if (!code || code === '0x') throw new Error(`${its(true)} contracts are not on ${chainName(id)} as ${url.host} sees it.`)
   return { host: url.host, id }
 }
 
@@ -779,19 +779,29 @@ export async function useChain(id: number): Promise<State> {
   return exclusive(async () => {
     const s = await settings()
     const node = s.nodes?.[String(id)]
-    if (!node) throw new Error(`${it(true)} has no node for ${chainLabel(id)}: give it one.`)
+    if (!node) throw new Error(`${it(true)} has no node for ${chainName(id)}: give it one.`)
     await writeLocal('settings', { ...s, chainId: id, rpcUrl: node })
     if (id !== s.chainId) events.chainChanged(id)
     return state({ node: false })
   })
 }
 
-/** The sealed keystore, as the backup: the same password opens it. */
+/** The sealed keystore, as the backup: the same password opens it. It is a backup once saved (`backedUp`). */
 export async function exportBackup(): Promise<{ sealed: string; account: string }> {
   const vault = await kept()
   if (!vault) throw new Error('There is no vault here yet.')
-  await writeLocal('vault', { ...vault, backedUp: true })
   return { sealed: vault.sealed, account: vault.account }
+}
+
+/** The holder saved the backup `sealed`: the keystore has one, unless it changed since it was exported. */
+export async function backedUp(sealed: string): Promise<State> {
+  return exclusive(async () => {
+    const vault = await kept()
+    if (!vault) throw new Error('There is no vault here yet.')
+    if (vault.sealed !== sealed) throw new Error('The account changed while its backup was saved. Export it again.')
+    await writeLocal('vault', { ...vault, backedUp: true })
+    return state({ node: false })
+  })
 }
 
 /** A read a page asked for, passed to the node; the node's error, if it gave one, is the page's. */
