@@ -2,7 +2,7 @@ import { it, signer } from './name'
 import { operatorPart, rpcPart } from './endpoints'
 import { ask } from './ask'
 import { chainName } from './chains'
-import { fact, h } from './dom'
+import { fact, h, patch, skeleton } from './dom'
 import { open } from './keystore'
 import type { Approval } from './messages'
 import type { State } from './types'
@@ -11,23 +11,72 @@ import { ether } from './units'
 // One page's request, as the background read it, and the holder's answer: drawn
 // in Ark's approval window, or in the side panel when one is open in the page's
 // window. The origin shown is the browser's account of the page; the lines are
-// the core's reading of the calls, or Ark's own. `done` runs once it is answered.
+// the core's reading of the calls, or Ark's own. `done` runs once it is answered,
+// with the state the answer made.
+//
+// It is drawn at once from the state read without the node, the vault's balance
+// and whether it is on the chain as skeletons; the node's answer fills them in
+// place (`patch`). A button pressed is at work in the same frame, the request
+// inert, until its answer is told.
 
-export async function showApproval(app: HTMLElement, id: string, done: () => void): Promise<void> {
+/** Gives the browser a frame to show a button pressed, before work that holds the page (Argon2id). */
+const painted = (): Promise<void> =>
+  new Promise((resolve) => {
+    requestAnimationFrame(() => setTimeout(resolve, 0))
+    setTimeout(resolve, 60)
+  })
+
+export async function showApproval(app: HTMLElement, id: string, done: (after?: State) => void): Promise<void> {
   let note = ''
+  /** Which of the request's views `app` shows: locked (its password) or open (the request). */
+  let drawn = ''
+  const press = (event?: Event) => {
+    const button = event ? ((event as SubmitEvent).submitter ?? event.currentTarget) : null
+    if (button instanceof HTMLButtonElement) {
+      button.classList.add('pending')
+      button.setAttribute('aria-busy', 'true')
+    }
+    app.inert = true
+  }
+  const release = () => {
+    app.inert = false
+    for (const button of app.querySelectorAll('.pending')) {
+      button.classList.remove('pending')
+      button.removeAttribute('aria-busy')
+    }
+  }
   const draw = async (): Promise<void> => {
     let approval: Approval
     let state: State
     try {
-      ;[approval, state] = await Promise.all([ask({ type: 'ark:pending-approval', id }), ask({ type: 'ark:state' })])
+      ;[approval, state] = await Promise.all([ask({ type: 'ark:pending-approval', id }), ask({ type: 'ark:state', quick: true })])
     } catch (error) {
-      app.replaceChildren(h('section', {}, h('p', { class: 'note bad' }, error instanceof Error ? error.message : String(error))))
+      release()
+      app.replaceChildren(h('section', {}, h('p', { class: 'note bad', role: 'status' }, error instanceof Error ? error.message : String(error))))
+      drawn = 'error'
       return
     }
-    // Answered once: the buttons go off at once, and the request stays until the views come back (`done`).
-    const answer = (approve: boolean) => {
-      for (const button of app.querySelectorAll<HTMLButtonElement>('.review button')) button.disabled = true
-      void ask({ type: 'ark:approval', id, approve, ...(approve && approval.hub ? { choice: chosen() } : {}) }).finally(done)
+    release()
+    show(approval, state)
+    // A hub's request shows nothing the node tells; any other, the vault's balance and whether it is on the chain.
+    if (state.reading && !approval.hub) {
+      const shown = drawn
+      void ask({ type: 'ark:state' }).then(
+        (full) => {
+          if (drawn === shown && !app.inert) show(approval, full)
+        },
+        () => undefined,
+      )
+    }
+  }
+  const show = (approval: Approval, state: State): void => {
+    // Answered once: the button pressed at work at once, the request inert, until the views come back (`done`).
+    const answer = (approve: boolean, event?: Event) => {
+      press(event)
+      void ask({ type: 'ark:approval', id, approve, quick: true, ...(approve && approval.hub ? { choice: chosen() } : {}) }).then(
+        (after) => done(after),
+        () => done(),
+      )
     }
     // A hub's node and operators: the holder types or pastes them in; what the page suggests is listed under, to copy.
     // Both are needed: Use These waits until the node (if the chain has none) and one operator at least are given.
@@ -57,29 +106,32 @@ export async function showApproval(app: HTMLElement, id: string, done: () => voi
     const password = h('input', { type: 'password', id: 'password', autocomplete: 'current-password' })
     const unlock = async (event: Event) => {
       event.preventDefault()
+      press(event)
+      await painted()
       try {
         const { sealed } = await ask({ type: 'ark:sealed' })
         const { sealed: _, ...opened } = await open(sealed, password.value)
-        await ask({ type: 'ark:unlock', opened })
+        await ask({ type: 'ark:unlock', opened, quick: true })
         note = ''
       } catch (error) {
         note = error instanceof Error ? error.message : String(error)
+        // Wrong, the same view says so in place: the password as typed, to correct.
+        release()
+        return show(approval, state)
       }
       void draw()
     }
     // Ark locked: the way back in, and nothing else. The request is shown once Ark is open, to approve or decline.
     if (state.locked) {
-      app.replaceChildren(
+      return put('locked', [
         h(
           'section',
           {},
           h('p', { class: 'soft' }, signer.name ? `${signer.name} is locked. Its password opens every account.` : 'Locked. The password opens every account.'),
           h('form', { onsubmit: (e) => void unlock(e) }, h('label', { for: 'password' }, 'Password'), password, h('div', { class: 'stack' }, h('button', { type: 'submit', class: 'primary', id: 'unlock' }, 'Unlock'))),
         ),
-        h('p', { class: 'note bad' }, note),
-      )
-      password.focus()
-      return
+        h('p', { class: 'note bad', role: 'status' }, note),
+      ], password)
     }
     // A page asked only that Ark be unlocked: unlocked, that is the answer.
     if (approval.kind === 'unlock') {
@@ -98,21 +150,24 @@ export async function showApproval(app: HTMLElement, id: string, done: () => voi
           : ([
               h('p', { class: 'line' }, approval.title),
               fact('Chain', chainName(state.settings.chainId)),
-              // Locked, nothing of the vault is shown until the holder unlocks it here.
-              !locked && state.account ? fact('Vault', state.account, state.balance ? ` · ${ether(state.balance)} ETH` : '') : false,
+              // Locked, nothing of the vault is shown until the holder unlocks it here. Its balance as the node tells it.
+              !locked && state.account
+                ? fact('Vault', state.account, state.reading ? h('span', {}, ' · ', skeleton('0.000000 ETH')) : state.balance ? ` · ${ether(state.balance)} ETH` : '')
+                : false,
               ...approval.lines.map((l) => h('p', { class: l.warning ? 'line warning' : 'line' }, l.warning ? '⚠ ' : '', l.text)),
               approval.detail ? h('pre', { class: 'detail' }, approval.detail) : false,
-              approval.needsVault && state.status && !state.status.deployed
+              // While the node is read, as the last read on this chain found it.
+              approval.needsVault && (state.reading ? !(state.shape?.deployed ?? false) : state.status ? !state.status.deployed : false)
                 ? h('p', { class: 'line warning' }, '⚠ The vault does not exist on this chain yet; nothing could check this signature.')
                 : false,
             ] as (HTMLElement | false)[])),
-        h('p', { class: 'note bad' }, note),
+        h('p', { class: 'note bad', role: 'status' }, note),
         h('hr', { class: 'divide' }),
         h(
           'div',
           { class: 'stack' },
-          h('button', { type: 'button', class: 'primary', id: 'approve', disabled: hub ? !ready() : locked && approval.kind !== 'connect', onclick: () => answer(true) }, approval.kind === 'connect' ? 'Connect' : approval.kind === 'switch' ? 'Switch' : approval.kind === 'send' ? 'Sign and Send' : approval.kind === 'shielded' ? 'Prove and Hand Over' : approval.kind === 'hub' ? 'Use These' : 'Sign'),
-          h('button', { type: 'button', id: 'decline', onclick: () => answer(false) }, 'Decline'),
+          h('button', { type: 'button', class: 'primary', id: 'approve', disabled: hub ? !ready() : locked && approval.kind !== 'connect', onclick: (e) => answer(true, e) }, approval.kind === 'connect' ? 'Connect' : approval.kind === 'switch' ? 'Switch' : approval.kind === 'send' ? 'Sign and Send' : approval.kind === 'shielded' ? 'Prove and Hand Over' : approval.kind === 'hub' ? 'Use These' : 'Sign'),
+          h('button', { type: 'button', id: 'decline', onclick: (e) => answer(false, e) }, 'Decline'),
         ),
       ),
       locked && approval.kind !== 'hub'
@@ -124,8 +179,14 @@ export async function showApproval(app: HTMLElement, id: string, done: () => voi
           )
         : false,
     ]
-    app.replaceChildren(...parts.filter((p): p is HTMLElement => p !== false))
-    if (locked && approval.kind !== 'hub') password.focus()
+    put(locked ? 'open-locked' : 'open', parts.filter((p): p is HTMLElement => p !== false), locked && approval.kind !== 'hub' ? password : null)
+  }
+  /** The same view as drawn is changed in place, a field as typed; another replaces it, its field focused. */
+  const put = (key: string, parts: HTMLElement[], focus: HTMLElement | null): void => {
+    if (key === drawn) return patch(app, parts)
+    app.replaceChildren(...parts)
+    drawn = key
+    focus?.focus()
   }
   await draw()
 }
