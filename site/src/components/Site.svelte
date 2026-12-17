@@ -20,12 +20,17 @@
   import { wallets } from '../lib/embedded/wallets.svelte';
   import StatusBar from './StatusBar.svelte';
   import Theme from './Theme.svelte';
+  import Loading from './loading/Loading.svelte';
+  import Skeleton from './Skeleton.svelte';
+  import { appOf } from '../apps';
+  import { known } from '../lib/known.svelte';
+  import { CAP, keepShape, lastShape, machineShape, shapeOf } from '../lib/shape';
+  import { wallets as coins } from '../lib/wallets.svelte';
 
   const model = $derived(hub.model);
   const at = $derived(route.machine);
   const machine = $derived(at === null ? null : (model?.machines[at] ?? null));
   const title = $derived(at === null ? 'Aseity' : 'Machine ' + at + (machine ? ': ' + machine.name : ''));
-  const about = $derived(at === null ? 'ontological execution' : machine?.app.about);
 
   // Until a wallet gives the page a node to read through, the page asks nothing of any node or operator: it says how to
   // choose them, in the wallet.
@@ -65,42 +70,82 @@
     for (const reset of resets) reset();
   });
   const fault = $derived(hub.fault ?? drawing);
+
+  // What the view is. The first visit's choice once the page knows its hub, and its skeleton until then; once the reader
+  // has connected, the hub's view or a machine's, in skeleton until the chain is read and the operator chosen has
+  // answered (or has had four seconds to), then drawn whole; the shape it had kept for the next visit's skeleton.
+  const shape = lastShape();
+  const welcome = $derived(setup && known.wallet);
+  const welcomeSoon = $derived(!session.connected && !hub.cfg && !hub.failed && !hub.trouble);
+  let patient = $state(false);
+  $effect(() => {
+    if (!model || patient) return;
+    const wait = setTimeout(() => (patient = true), 4000);
+    return () => clearTimeout(wait);
+  });
+  let drawn = false;
+  const ready = $derived.by(() => {
+    if (model && !setup && (known.operator || patient)) drawn = true;
+    return drawn && !!model && !setup;
+  });
+  const kind = $derived(at === null ? null : machineShape(shape, at));
+  $effect(() => {
+    if (!ready || !model) return;
+    const cards = [...model.machines].sort((a, b) => b.posted - a.posted || b.index - a.index).slice(0, CAP.cards)
+      .map((m) => model.machines.length > 6 && !m.messages.length);
+    keepShape(shapeOf(model, cards, model.machines.length > CAP.cards, coins.list.length));
+  });
+  // The choice pressed, at work until the wallet answers.
+  let choosing = $state<'embedded' | 'injected' | null>(null);
+  const choose = async (which: 'embedded' | 'injected') => {
+    choosing = which;
+    try {
+      await (which === 'embedded' ? connection.useEmbedded() : connection.useInjected());
+    } finally {
+      choosing = null;
+    }
+  };
+  let opening = $state(false);
+  const openWallet = async () => {
+    opening = true;
+    try {
+      await connection.openWallet();
+    } finally {
+      opening = false;
+    }
+  };
 </script>
 
 <svelte:head><title>{at === null ? 'Aseity' : title}</title></svelte:head>
 
 <header class="top">
-  <h1 id="title">{title}{#if about}<small>{about}</small>{/if}</h1>
+  <!-- A machine's name is read from the chain: until then it is skeleton, and what its app is, the app it ran last time. -->
+  <h1 id="title">
+    {#if at === null}Aseity<small>ontological execution</small>
+    {:else if ready}{title}{#if machine}<small>{machine.app.about}</small>{/if}
+    {:else}Machine {at}: <Skeleton chars={10} /><small>{appOf(kind?.kind ?? null).about}</small>{/if}
+  </h1>
   <div class="tools">
     <Theme />
     <svelte:boundary onerror={failed}><Account /></svelte:boundary>
   </div>
 </header>
 <svelte:boundary onerror={failed}>
-  <StatusBar {machine} />
-  <Alarms {machine} />
+  <StatusBar {machine} chips={!ready && at !== null ? (kind?.chips ?? 1) : 0} />
 </svelte:boundary>
-<div id="fault">
-  {#if hub.failed}<div class="alarm">The page could not start: {hub.failed}. Reloading it may help.</div>{/if}
-  {#if fault}<div class="alarm">This page could not draw what it read: {fault}. What it shows may be stale.</div>{/if}
-</div>
 {#if hub.cfg}<svelte:boundary onerror={failed}><WalletDrawer /></svelte:boundary>{/if}
-{#if !setup && hub.cfg && !connection.decided && connection.problem}
-  <div class="alarm">No operator is chosen for this hub: {connection.problem.replace(/\.$/, "")}. The page reads the chain and talks to no operator.
-    <button type="button" class="copy" onclick={() => void connection.openWallet()}>{account.chosen === account.embeddedId ? 'Open the Embedded Signer' : account.chosen === account.arkId ? 'Open the Injected Signer' : 'Choose in the wallet'}</button></div>
-{/if}
-{#if at !== null && !setup}<nav class="back"><a href="#/">← All machines</a></nav>{/if}
+{#if at !== null && !welcome && !welcomeSoon}<nav class="back"><a href="#/">← All machines</a></nav>{/if}
 <svelte:boundary onerror={failed}>
   <div id="view">
-    {#if setup && session.connected && (account.pending || (account.chosen === account.embeddedId && !wallets.state))}
-      <!-- A moment while the wallet chosen last answers, or does not: then the hub, or the choice. -->
-    {:else if setup}
+    {#if welcome}
       <section class="welcome signers">
-        <button type="button" class="primary" id="use-embedded" onclick={() => void connection.useEmbedded()}>Use Embedded Signer</button>
-        <button type="button" class="primary" id="use-injected" disabled={!account.ark} title={account.ark ? '' : 'No wallet extension in this browser'} onclick={() => void connection.useInjected()}>Use Injected Signer</button>
-        {#if connection.problem && !account.using}<p class="note bad">{connection.problem}</p>{/if}
+        <button type="button" class="primary" id="use-embedded" class:busy={choosing === 'embedded'} disabled={choosing !== null} onclick={() => void choose('embedded')}>Use Embedded Signer</button>
+        <button type="button" class="primary" id="use-injected" class:busy={choosing === 'injected'} disabled={!account.ark || choosing !== null} title={account.ark ? '' : 'No wallet extension in this browser'} onclick={() => void choose('injected')}>Use Injected Signer</button>
+        <p class="note slot bad">{connection.problem && !account.using ? connection.problem : ''}</p>
       </section>
-    {:else if model}
+    {:else if welcomeSoon}
+      <Loading at="welcome" {shape} />
+    {:else if ready && model}
       {#if at === null}
         <HubView {model} />
       {:else if machine}
@@ -108,6 +153,21 @@
       {:else}
         <section><span class="soft">This hub has no machine of that number yet. If one is created it will show up here.</span> <a href="#/">All machines</a></section>
       {/if}
+    {:else if !hub.failed}
+      <Loading at={at === null ? 'hub' : 'machine'} {shape} machine={kind ?? undefined} />
     {/if}
   </div>
 </svelte:boundary>
+<!-- What is wrong, and what the page cannot do now: held to the foot of the window, over the page and not in it, so
+     that one said or gone moves nothing. At the end of the page it stands in its own place, over nothing. -->
+<div class="alarms">
+  <div id="fault">
+    {#if hub.failed}<div class="alarm">The page could not start: {hub.failed}. Reloading it may help.</div>{/if}
+    {#if fault}<div class="alarm">This page could not draw what it read: {fault}. What it shows may be stale.</div>{/if}
+  </div>
+  <svelte:boundary onerror={failed}><Alarms {machine} /></svelte:boundary>
+  {#if !setup && hub.cfg && !connection.decided && connection.problem}
+    <div class="alarm">No operator is chosen for this hub: {connection.problem.replace(/\.$/, "")}. The page reads the chain and talks to no operator.
+      <button type="button" class="copy" class:busy={opening} onclick={() => void openWallet()}>{account.chosen === account.embeddedId ? 'Open the Embedded Signer' : account.chosen === account.arkId ? 'Open the Injected Signer' : 'Choose in the wallet'}</button></div>
+  {/if}
+</div>

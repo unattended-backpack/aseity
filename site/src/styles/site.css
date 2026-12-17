@@ -278,21 +278,21 @@ h1 a { color: inherit; }
 .lead span { font-size: 12px; color: var(--soft); }
 .lead .search { margin-left: auto; width: min(320px, 100%); padding: 4px 10px; }
 .more-machines { display: flex; justify-content: center; margin-top: 12px; }
-.card .pulse { display: flex; align-items: center; gap: 12px; }
-.card .use { border: 2px solid var(--line); padding: 2px 10px; font-size: 12.5px; color: var(--link); white-space: nowrap; transition: border-color 0.15s; }
+.card .pulse, .card-sk .pulse { display: flex; align-items: center; gap: 12px; }
+.card .use, .card-sk .use { border: 2px solid var(--line); padding: 2px 10px; font-size: 12.5px; color: var(--link); white-space: nowrap; transition: border-color 0.15s; }
 a.card:hover .use { border-color: var(--hover); }
 .cards { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
 .cards > :last-child:nth-child(odd) { grid-column: 1 / -1; }
 @media (max-width: 900px) { .cards { grid-template-columns: minmax(0, 1fr); } }
-a.card { display: flex; flex-direction: column; gap: 12px; background: var(--panel); border: 1px solid var(--rule); padding: 14px 18px; color: inherit; min-width: 0; transition: border-color 0.15s; }
+a.card, .card-sk { display: flex; flex-direction: column; gap: 12px; background: var(--panel); border: 1px solid var(--rule); padding: 14px 18px; color: inherit; min-width: 0; transition: border-color 0.15s; }
 a.card:hover { border-color: var(--hover); text-decoration: none; }
-.card h3 { font-size: 16px; line-height: 24px; font-weight: 400; margin: 0; white-space: nowrap; }
+.card h3, .card-sk h3 { font-size: 16px; line-height: 24px; font-weight: 400; margin: 0; white-space: nowrap; }
 .card h3 .badge { margin-left: 10px; vertical-align: 1px; }
-.card .line { display: flex; align-items: center; justify-content: space-between; gap: 4px 16px; min-width: 0; }
-.card .line.top-line { flex-wrap: wrap; margin: 0; }
-.card .line.low { margin-top: auto; font-size: 12px; color: var(--soft); }
-.card .line.low > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.card .line.low > :last-child { flex: none; }
+.card .line, .card-sk .line { display: flex; align-items: center; justify-content: space-between; gap: 4px 16px; min-width: 0; }
+.card .line.top-line, .card-sk .line.top-line { flex-wrap: wrap; margin: 0; }
+.card .line.low, .card-sk .line.low { margin-top: auto; font-size: 12px; color: var(--soft); }
+.card .line.low > :first-child, .card-sk .line.low > :first-child { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.card .line.low > :last-child, .card-sk .line.low > :last-child { flex: none; }
 .card .low b { font-weight: 400; color: var(--ink); }
 .pulse { display: flex; align-items: center; gap: 4px 12px; flex-wrap: wrap; font-size: 12.5px; color: var(--soft); }
 .pulse > span { display: inline-flex; gap: 5px; align-items: center; }
@@ -386,7 +386,7 @@ body { margin-right: var(--wallet-drawer, 0px); transition: margin-right 160ms e
 .wallet-drawer.dragging, body:has(.wallet-drawer.dragging) { transition: none; user-select: none; }
 .wallet-drawer .grip { position: absolute; left: -5px; top: 0; bottom: 0; width: 10px; cursor: ew-resize; z-index: 1; }
 .wallet-drawer .grip:hover, .wallet-drawer .grip:focus-visible, .wallet-drawer.dragging .grip { background: linear-gradient(90deg, transparent 4px, var(--hover) 4px, var(--hover) 6px, transparent 6px); outline: none; }
-.wallet-drawer .drawer-note { margin: 6px 14px 0; font-size: 13px; }
+.wallet-drawer .drawer-note { flex: none; margin: 6px 14px 10px; font-size: 13px; color: var(--red); }
 .wallet-drawer .extension-card { margin: 12px 14px; }
 .wallet-drawer .extension-card .mono { overflow-wrap: anywhere; }
 .wallet-drawer .ark.hidden { display: none; }
@@ -418,3 +418,28 @@ button.busy:disabled { opacity: 1; }
 .note.slot { min-height: 20px; }
 .note.slot:empty { display: block; }
 .note.slot2 { min-height: 40px; }
+.note.slot3 { min-height: 60px; }
+.note.tx.slot { min-height: 24px; }
+.note .bad { color: var(--red); }
+/* A settlement's sending bar has its place before any is sent. */
+.bar.idle { visibility: hidden; }
+/* Buttons whose words change keep the width of their longest. */
+button.settle { min-width: calc(27ch + 36px); }
+button.post-pool { min-width: calc(30ch + 36px); }
+button.pin { min-width: calc(23ch + 28px); }
+/* A copy icon's box (Copy.svelte), not there yet. */
+span.sk.icon-sk { width: 24px; height: 24px; vertical-align: middle; }
+button.deposit { min-width: calc(20ch + 28px); }
+.shielded-wallet .address { min-height: 24px; }
+/* A shielded machine's counts (apps/shielded/View.svelte). */
+.facts-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px 20px; margin-bottom: 4px; }
+/* The page as it loads (index.astro) holds a skeleton of every view: the one the address names shows. */
+:root:not([data-at=welcome]) [data-sk-at=welcome], :root:not([data-at=hub]) [data-sk-at=hub], :root:not([data-at=machine]) [data-sk-at=machine],
+:root:not([data-kind=brainfuck]) [data-sk-kind=brainfuck], :root:not([data-kind=coins]) [data-sk-kind=coins],
+:root:not([data-kind=shielded]) [data-sk-kind=shielded], :root:not([data-kind=other]) [data-sk-kind=other] { display: none !important; }
+/* What is wrong, held to the foot of the window over the page (Site.svelte): said or gone, it moves nothing. */
+.alarms { position: sticky; bottom: 0; z-index: 20; margin-top: 16px; }
+.alarms .alarm, .alarms .notice { margin: 8px 0 0; box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.12); }
+.alarms .notice { background: var(--bg); }
+/* The chain's word in the status line keeps the width of its longest. */
+.status .said { display: inline-block; min-width: 14ch; }

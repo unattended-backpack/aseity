@@ -33,8 +33,7 @@ export interface Balance {
   most?: string;
 }
 
-/** How many notes a wallet that keeps notes ready keeps: as many payments can go at once, in one batch. */
-export const KEEP_READY = 4;
+export { KEEP_READY } from './keep';
 
 interface Body {
   /** A spend or a reveal: the posted entry and its credential's proof. */
@@ -122,6 +121,9 @@ export class ShieldedWallet {
     this.doing = '';
   }
 
+  /** The wallet has answered, or failed to, at least once: until then what it holds is not known, and shows as a skeleton. */
+  asked = $state(false);
+
   /** The address and the notes, from the wallet. */
   async refresh(quiet = false) {
     try {
@@ -130,6 +132,7 @@ export class ShieldedWallet {
     } catch (error) {
       if (!quiet) this.say(messageOf(error), 'bad');
     }
+    this.asked = true;
   }
 
   async #mined(hash: Hex, what: string) {

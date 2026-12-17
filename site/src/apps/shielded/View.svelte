@@ -38,7 +38,3 @@
     <Settle {model} />
   </div>
 </div>
-
-<style>
-  .facts-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 10px 20px; margin-bottom: 4px; }
-</style>

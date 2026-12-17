@@ -1,15 +1,72 @@
 ---
-// The whole site is this page: what it shows is found on the chain as it runs, so it is drawn in the browser.
+// The whole site is this page: what it shows is found on the chain as it runs, so it is drawn in the browser. Until its
+// script runs, the page stands as that script will first draw it: in skeleton, the view the address names, shaped as it
+// was when last drawn in this browser (lib/shape.ts).
+import { APPS, appOf } from '../apps';
 import Site from '../components/Site.svelte';
+import Loading from '../components/loading/Loading.svelte';
+import LoadingTop from '../components/loading/LoadingTop.svelte';
 import Base from '../layouts/Base.astro';
+import { DEFAULT, DEFAULT_MACHINE, SHAPE } from '../lib/shape';
+
+const abouts = Object.fromEntries(Object.entries(APPS).map(([kind, app]) => [kind, app.about]));
+const strange = appOf(null).about;
 ---
 
 <Base title="Aseity">
   <Site client:only="svelte">
     <div slot="fallback">
-      <header class="top"><h1>Aseity<small>ontological execution</small></h1></header>
-      <div class="status"><span class="chain"><span><span class="dot"></span>loading</span></span></div>
+      <script is:inline define:vars={{ SHAPE, DEFAULT, DEFAULT_MACHINE }}>
+        // Which view the page will draw first: the first visit's choice until the reader has connected here, else the
+        // view the address names, and a machine's as the app it ran when last drawn (site.css, `[data-sk-at]`).
+        (() => {
+          let shape = null;
+          let connected = false;
+          try {
+            connected = localStorage.getItem('connected') === '1';
+            shape = JSON.parse(localStorage.getItem(SHAPE) || 'null');
+          } catch { /* nothing kept */ }
+          if (!shape || !Array.isArray(shape.cards) || typeof shape.machines !== 'object') shape = DEFAULT;
+          const found = /^#\/machine\/(\d{1,9})$/.exec(location.hash);
+          const root = document.documentElement;
+          root.dataset.at = !connected ? 'welcome' : found ? 'machine' : 'hub';
+          const machine = found ? (shape.machines[found[1]] ?? DEFAULT_MACHINE) : null;
+          root.dataset.kind = machine?.kind && ['brainfuck', 'coins', 'shielded'].includes(machine.kind) ? machine.kind : 'other';
+          window.__shape = { shape: { ...DEFAULT, ...shape }, machine, index: found?.[1] ?? null };
+        })();
+      </script>
+      <LoadingTop />
       <noscript><div class="notice">This page reads the chain in your browser, which needs JavaScript.</div></noscript>
+      <div><Loading at="every" shape={DEFAULT} /></div>
+      <script is:inline define:vars={{ abouts, strange }}>
+        // Each list cut to the length it had, each alternative chosen, and a machine's title: before anything is drawn.
+        (() => {
+          const { shape, machine, index } = window.__shape;
+          delete window.__shape;
+          const at = document.documentElement.dataset.at;
+          if (at === 'welcome') return;
+          const counts = at === 'hub'
+            ? { cards: shape.cards.length, rows: shape.rows, settlements: shape.settlements, more: shape.more ? 1 : 0 }
+            : { chips: machine.chips, rows: machine.rows, settlements: machine.settlements, exits: machine.exits, holders: machine.holders,
+                keys: shape.keys, tip: machine.tip ? 1 : 0 };
+          const scope = document.currentScript.parentElement;
+          const shown = (node) => !node.closest('[data-sk-at]') || node.closest('[data-sk-at]').dataset.skAt === at;
+          for (const list of scope.querySelectorAll('[data-sk-list]')) {
+            if (!shown(list)) continue;
+            const items = [...list.children].filter((node) => node.hasAttribute('data-sk-item'));
+            items.slice(counts[list.dataset.skList] ?? items.length).forEach((node) => node.remove());
+            if (list.dataset.skList === 'cards') items.forEach((card, i) => shape.cards[i] && card.querySelector('[data-sk-glance]')?.remove());
+          }
+          for (const node of scope.querySelectorAll('[data-sk-if]')) if (shown(node) && !counts[node.dataset.skIf]) node.remove();
+          for (const node of scope.querySelectorAll('[data-sk-unless]')) if (shown(node) && counts[node.dataset.skUnless]) node.remove();
+          if (index !== null) {
+            const title = document.getElementById('title-sk');
+            const about = machine.kind && abouts[machine.kind] ? abouts[machine.kind] : strange;
+            title.replaceChildren('Machine ' + index + ': ', Object.assign(document.createElement('span'), { className: 'sk', textContent: ' ' }), Object.assign(document.createElement('small'), { textContent: about }));
+            title.querySelector('.sk').style.width = '10ch';
+          }
+        })();
+      </script>
     </div>
   </Site>
 </Base>

@@ -45,7 +45,8 @@
 <div class="lead">
   <h2>Machines</h2>
   <span>{model.machines.length ? (words.trim() ? number(found.length) + ' of ' + plural(model.machines.length, 'machine') : plural(model.machines.length, 'machine')) + " found in the hub's logs; a new one shows up here by itself" : ''}</span>
-  {#if model.machines.length > 1}<input type="text" class="search" placeholder="search by name, number or type" aria-label="Search the machines" spellcheck="false" autocomplete="off" bind:value={words} oninput={() => (shown = PAGE)} />{/if}
+  <!-- Always there, so that the line keeps its height: with one machine or none there is nothing to search. -->
+  <input type="text" class="search" placeholder="search by name, number or type" aria-label="Search the machines" spellcheck="false" autocomplete="off" disabled={model.machines.length < 2} bind:value={words} oninput={() => (shown = PAGE)} />
 </div>
 <div class="cards" id="machines">
   {#each page as machine (machine.index)}
