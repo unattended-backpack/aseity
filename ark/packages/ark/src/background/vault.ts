@@ -16,7 +16,7 @@ import { readSecrets, reseal, type Opened } from '../lib/keystore'
 import { randomBytes } from '../lib/random'
 import { FACTORY, chainName } from '../lib/chains'
 import { toHex } from '../lib/hex'
-import type { Call, Entry, Line, Plan, Secrets, Settings, State, Status } from '../lib/types'
+import type { Call, Entry, Line, Plan, Secrets, Settings, Shape, State, Status } from '../lib/types'
 import { exclusive } from './exclusive'
 import { postPaced } from './node-pace'
 import { clearSessionOf, readLocal, readLocalOf, readSession, writeLocal, writeSession, writeSessionOf } from './storage'
@@ -92,7 +92,7 @@ export async function connectHub(chainId: number, hub: string, node: string | nu
     const nodes = { ...s.nodes, ...(node ? { [String(chainId)]: node } : {}) }
     const rpcUrl = node && chainId === s.chainId ? node : s.rpcUrl
     await writeLocal('settings', { ...s, rpcUrl, nodes, operators: { ...s.operators, [hubKey(chainId, hub)]: operators } })
-    return state()
+    return state({ node: false })
   })
 }
 
@@ -104,7 +104,7 @@ export async function addOperator(key: string, url: string): Promise<State> {
     const s = await settings()
     const now = s.operators?.[key] ?? []
     if (!now.includes(given)) await writeLocal('settings', { ...s, operators: { ...s.operators, [key]: [...now, given] } })
-    return state()
+    return state({ node: false })
   })
 }
 
@@ -118,7 +118,7 @@ export async function setOperators(key: string, urls: string[]): Promise<State> 
   return exclusive(async () => {
     const s = await settings()
     await writeLocal('settings', { ...s, operators: { ...s.operators, [key]: given } })
-    return state()
+    return state({ node: false })
   })
 }
 
@@ -130,7 +130,7 @@ export async function forgetOperator(key: string, url?: string): Promise<State> 
     if (url === undefined) delete operators[key]
     else operators[key] = (operators[key] ?? []).filter((u) => u !== url)
     await writeLocal('settings', { ...s, operators })
-    return state()
+    return state({ node: false })
   })
 }
 
@@ -260,7 +260,11 @@ async function status(s: Settings, vault: Kept, open: Unlocked): Promise<Status>
   return JSON.parse(text) as Status
 }
 
-export async function state(): Promise<State> {
+/**
+ * Everything a page shows. `node: false` asks the node nothing: what it tells is left out, `reading` set where a full
+ * read would ask it, with the shape the last full read found (`shapeOf`), so that a page draws the next view at once.
+ */
+export async function state(options: { node?: boolean } = {}): Promise<State> {
   const s = await settings()
   const vault = await kept()
   const ark = await core()
@@ -275,13 +279,27 @@ export async function state(): Promise<State> {
   if (!s.rpcUrl) return open ? { ...common, stage: 'unlocked', keyCount: open.secrets.keys.length } : { ...common, stage: 'locked' }
   // Locked, nothing of the vault is read from the node, and the extension's pages show nothing of it.
   if (!open) return { ...common, stage: 'locked' }
+  if (options.node === false) {
+    const last = (await readLocal<Record<string, Shape>>('shape'))?.[String(s.chainId)]
+    return { ...common, stage: 'unlocked', keyCount: open.secrets.keys.length, reading: true, ...(last ? { shape: last } : {}) }
+  }
   try {
     const st = await status(s, vault, open)
     const live = liveKey(open, st, (pk) => ark.keyWords(fromHex(pk)))
+    await keepShape(s.chainId, st)
     return { ...common, stage: 'unlocked', status: st, balance: st.balance, liveKey: live, keyCount: open.secrets.keys.length }
   } catch (error) {
     return { ...common, stage: 'unlocked', keyCount: open.secrets.keys.length, error: message(error) }
   }
+}
+
+/** Keeps what this read found of the views' shape on this chain, when it changed. */
+async function keepShape(chainId: number, st: Status): Promise<void> {
+  const shape: Shape = { deployed: st.deployed, headEmpty: BigInt(st.headBalance) === 0n && BigInt(st.priorBalance) === 0n }
+  const kept = (await readLocal<Record<string, Shape>>('shape')) ?? {}
+  const was = kept[String(chainId)]
+  if (was && was.deployed === shape.deployed && was.headEmpty === shape.headEmpty) return
+  await writeLocal('shape', { ...kept, [String(chainId)]: shape })
 }
 
 export const message = (error: unknown): string => (error instanceof Error ? error.message : String(error))
@@ -314,7 +332,7 @@ export async function create(made: Opened, imported: boolean): Promise<State> {
     const sealed = ring.key === made.key ? made.sealed : await reseal(secrets, ring.key, ring.header)
     await writeLocal('vault', { sealed, account: secrets.account, backedUp: imported && ring.key === made.key })
     await openAll(ring)
-    return state()
+    return state({ node: false })
   })
 }
 
@@ -329,7 +347,7 @@ export async function createHere(): Promise<State> {
     const secrets: Secrets = { version: 2, account: ark.accountAddress(ark.publicKey(secret)), keys: [toHex(secret)], relaySeed: toHex(randomBytes(32)) }
     await writeLocal('vault', { sealed: await reseal(secrets, ring.key, ring.header), account: secrets.account, backedUp: false })
     await openAll(ring)
-    return state()
+    return state({ node: false })
   })
 }
 
@@ -346,7 +364,7 @@ export async function unlock(opened: Omit<Opened, 'sealed'>): Promise<State> {
     const known = await readLocal<{ header: string }>('keyring')
     if (known && known.header !== opened.header) throw new Error(`That password opens a keystore sealed under another: adopt it from the accounts, once ${it()} is unlocked.`)
     await openAll({ key: opened.key, header: opened.header })
-    return state()
+    return state({ node: false })
   })
 }
 
@@ -363,7 +381,7 @@ export async function adopt(opened: Omit<Opened, 'sealed'>): Promise<State> {
     if (!ring) throw new Error(`Unlock ${it()} first.`)
     await writeLocal('vault', { ...vault, sealed: await reseal(opened.secrets, ring.key, ring.header) })
     await openAll(ring)
-    return state()
+    return state({ node: false })
   })
 }
 
@@ -694,7 +712,7 @@ export async function saveSettings(given: Omit<Settings, 'rpcUrl'> & { rpcUrl?: 
     if (next.lockMinutes === 0) await browser.alarms.clear('ark-lock')
     else if (await unlocked()) await touch()
     if (before.chainId !== next.chainId) events.chainChanged(next.chainId)
-    return state()
+    return state({ node: false })
   })
 }
 

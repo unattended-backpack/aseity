@@ -80,20 +80,35 @@ import type { Approval, Choice } from '../lib/messages'
 interface Answered {
   approved: boolean
   choice?: Choice
+  /** Why what the answer changes could not be kept. */
+  failed?: string
 }
 
-const approvals = new Map<string, { approval: Approval; resolve: (answer: Answered) => void; windowId?: number; panel?: Port }>()
+/** `keep`: what the answer changes in Ark, kept before the answer is told (`decide`), so a view drawn after sees it. */
+const approvals = new Map<
+  string,
+  { approval: Approval; resolve: (answer: Answered) => void; keep?: (answer: Answered) => Promise<void>; windowId?: number; panel?: Port }
+>()
 
 export const pendingApprovals = (): Approval[] => [...approvals.values()].map((a) => a.approval)
 
 export const approvalById = (id: string): Approval | undefined => approvals.get(id)?.approval
 
-/** Settles an approval, from its window or a test, and closes its window. */
-export function decide(id: string, approved: boolean, choice?: Choice): void {
+/**
+ * Settles an approval, from its window or a test, and closes its window. Settled once what the answer changes is kept:
+ * the views drawn when it is told read the state it made. A failure to keep it is the page's error.
+ */
+export async function decide(id: string, approved: boolean, choice?: Choice): Promise<void> {
   const pending = approvals.get(id)
   if (!pending) return
   approvals.delete(id)
-  pending.resolve({ approved, ...(choice ? { choice } : {}) })
+  const answer: Answered = { approved, ...(choice ? { choice } : {}) }
+  try {
+    await pending.keep?.(answer)
+  } catch (error) {
+    answer.failed = error instanceof Error ? error.message : String(error)
+  }
+  pending.resolve(answer)
   if (pending.windowId !== undefined) void browser.windows.remove(pending.windowId).catch(() => undefined)
   if (pending.panel) {
     try {
@@ -105,7 +120,7 @@ export function decide(id: string, approved: boolean, choice?: Choice): void {
 }
 
 browser.windows?.onRemoved.addListener((windowId) => {
-  for (const [id, pending] of approvals) if (pending.windowId === windowId) decide(id, false)
+  for (const [id, pending] of approvals) if (pending.windowId === windowId) void decide(id, false)
 })
 
 /**
@@ -138,12 +153,12 @@ async function ask(approval: Omit<Approval, 'id'>): Promise<boolean> {
 }
 
 /** Asks the holder, as `ask` does: the whole answer, with what was chosen. */
-async function asking(approval: Omit<Approval, 'id'>): Promise<Answered> {
+async function asking(approval: Omit<Approval, 'id'>, keep?: (answer: Answered) => Promise<void>): Promise<Answered> {
   if ([...approvals.values()].filter((a) => a.approval.origin === approval.origin).length >= 4) {
     throw new RpcError(-32002, 'This page already has requests waiting for the holder.')
   }
   const id = crypto.randomUUID()
-  const answer = new Promise<Answered>((resolve) => approvals.set(id, { approval: { ...approval, id }, resolve }))
+  const answer = new Promise<Answered>((resolve) => approvals.set(id, { approval: { ...approval, id }, resolve, ...(keep ? { keep } : {}) }))
   if (presenter) {
     presenter(id)
     return answer
@@ -153,7 +168,7 @@ async function asking(approval: Omit<Approval, 'id'>): Promise<Answered> {
     try {
       panel.postMessage({ ark: 'approval', id })
       approvals.get(id)!.panel = panel
-      panel.onDisconnect.addListener(() => decide(id, false))
+      panel.onDisconnect.addListener(() => void decide(id, false))
       return answer
     } catch {
       // The panel closed as it was asked: a window, then.
@@ -318,6 +333,16 @@ async function hubRequest(origin: string, method: string, raw: unknown): Promise
   const s = await vault.settings()
   const hasNode = Boolean(s.nodes?.[String(chainId)] || (chainId === s.chainId && s.rpcUrl))
   const node = !hasNode && isService(a.node) ? a.node : null
+  // What the holder chose: the operators ticked, and the node given if Ark had none for the chain.
+  const chosenOf = (answer: Answered) => ({
+    ticked: (answer.choice?.operators ?? []).filter((u) => offered.includes(u) || isService(u)),
+    given: !hasNode && isService(answer.choice?.node) ? answer.choice!.node! : null,
+  })
+  const keep = async (answer: Answered) => {
+    if (!answer.approved) return
+    const { ticked, given } = chosenOf(answer)
+    await vault.connectHub(chainId, hub, given, ticked)
+  }
   const answer = await asking({
     origin,
     kind: 'hub',
@@ -328,11 +353,10 @@ async function hubRequest(origin: string, method: string, raw: unknown): Promise
       { text: 'Nothing is asked of any of these until you choose it here.', warning: false },
     ],
     hub: { chainId, hub, node, operators: offered },
-  })
+  }, keep)
   if (!answer.approved) throw rejected()
-  const ticked = (answer.choice?.operators ?? []).filter((u) => offered.includes(u) || isService(u))
-  const given = !hasNode && isService(answer.choice?.node) ? answer.choice!.node! : null
-  await vault.connectHub(chainId, hub, given, ticked)
+  if (answer.failed) throw new RpcError(-32603, answer.failed)
+  const { ticked, given } = chosenOf(answer)
   return { operators: ticked, node: hasNode || given !== null }
 }
 

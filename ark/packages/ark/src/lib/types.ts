@@ -111,4 +111,18 @@ export interface State {
    * (not their names, their addresses, their balances or their history) and offer only the way back in.
    */
   locked?: boolean
+  /**
+   * Read without the node (`ark:state` with `quick`): what the node tells (`status`, `balance`, `liveKey`, `error`) is
+   * still coming, and the pages draw it as skeletons until a full read fills them in.
+   */
+  reading?: boolean
+  /** What the last full read on this chain found, for drawing the most likely shape while the node is read again. */
+  shape?: Shape
+}
+
+/** The parts of the views that come and go with what the node tells, as last read for this account on this chain. */
+export interface Shape {
+  deployed: boolean
+  /** The relay chain's head and the address before it hold nothing: the holder is asked to fund the head. */
+  headEmpty: boolean
 }

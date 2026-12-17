@@ -18,7 +18,7 @@ async function resumed<T>(state: T): Promise<T> {
 
 /** After the account in use changed: the pages connected are told its vault, and what it sends in sequence goes on. */
 async function switched() {
-  const state = await vault.state()
+  const state = await vault.state({ node: false })
   await provider.accountsChanged(state.account && state.stage === 'unlocked' ? state.account : null)
   void batch.resume()
   return state
@@ -48,7 +48,7 @@ async function handle(request: Request): Promise<unknown> {
     case 'ark:status':
       return coreStatus()
     case 'ark:state':
-      return vault.state()
+      return vault.state({ node: !request.quick })
     case 'ark:create':
       return vault.create(request.opened, request.imported === true)
     case 'ark:ping':
@@ -80,8 +80,9 @@ async function handle(request: Request): Promise<unknown> {
     case 'ark:export':
       return vault.exportBackup()
     case 'ark:approval':
-      provider.decide(request.id, request.approve, request.choice)
-      return null
+      // Answered once what it chose is kept (a hub's node and operators): the state told after is the one it made.
+      await provider.decide(request.id, request.approve, request.choice)
+      return vault.state({ node: false })
     case 'ark:pending-approval': {
       const approval = provider.approvalById(request.id)
       if (!approval) throw new Error('That request was answered, or its page closed.')
@@ -89,7 +90,7 @@ async function handle(request: Request): Promise<unknown> {
     }
     case 'ark:revoke':
       await provider.revoke(request.origin)
-      return vault.state()
+      return vault.state({ node: false })
     case 'ark:account-switch':
       await accounts.switchTo(request.id, provider.pendingApprovals().length > 0)
       return switched()
@@ -98,7 +99,7 @@ async function handle(request: Request): Promise<unknown> {
       return switched()
     case 'ark:account-rename':
       await accounts.rename(request.id, request.name)
-      return vault.state()
+      return vault.state({ node: false })
     case 'ark:sealed': {
       // The account in use's keystore; for one with none yet, another's sealed under Ark's password, to unlock Ark.
       const kept = await readLocal<{ sealed: string }>('vault')
@@ -137,9 +138,19 @@ function veiled(value: unknown): unknown {
   return { stage: s.stage, settings: s.settings, fund: s.fund, history: [], backedUp: false, opened: false, locked: true, ...(s.error ? { error: s.error } : {}), ...(s.notice ? { notice: s.notice } : {}) }
 }
 
+/**
+ * A state answered without the node (`reading`), made whole for a request that did not ask `quick`: the node read
+ * after what was done, as every request but Ark's own views' expects. What the request noted is kept.
+ */
+async function whole(value: unknown, request: Request): Promise<unknown> {
+  const s = value as State | null
+  if (request.quick || !s || typeof s !== 'object' || !('stage' in s) || !s.reading) return value
+  return { ...(await vault.state()), ...(s.notice ? { notice: s.notice } : {}) }
+}
+
 export async function answer(request: Request): Promise<Answer<unknown>> {
   try {
-    return { ok: true, value: veiled(await handle(request)) }
+    return { ok: true, value: veiled(await whole(await handle(request), request)) }
   } catch (error) {
     return { ok: false, error: vault.message(error) }
   }

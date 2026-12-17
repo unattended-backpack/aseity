@@ -26,7 +26,13 @@ export interface Choice {
   operators?: string[]
 }
 
-export type Request =
+/**
+ * A request of the extension's own pages. `quick`: a request that answers with the state answers without asking the
+ * node (`State.reading`), and the page asks `ark:state` for the rest; Ark's views ask so, to draw the next view at once.
+ */
+export type Request = Requests & { quick?: boolean }
+
+type Requests =
   | { type: 'ark:status' }
   | { type: 'ark:state' }
   /** A new vault, or one imported from a backup, opened in the page. */
@@ -106,7 +112,7 @@ export type Answers = {
   'ark:settings': State
   'ark:node': State
   'ark:export': Backup
-  'ark:approval': null
+  'ark:approval': State
   'ark:pending-approval': Approval
   'ark:revoke': State
   'ark:account-switch': State

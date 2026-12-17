@@ -39,7 +39,8 @@ const testHooks = {
   },
   async import(sealed: string, password: string) {
     try {
-      return { ok: true, value: await vault.create(await openKeystore(sealed, password), true) }
+      await vault.create(await openKeystore(sealed, password), true)
+      return { ok: true, value: await vault.state() }
     } catch (error) {
       return { ok: false, error: vault.message(error) }
     }
@@ -49,15 +50,16 @@ const testHooks = {
       const kept = await readLocal<{ sealed: string }>('vault')
       if (!kept) throw new Error('There is no vault here yet.')
       const { sealed: _, ...opened } = await openKeystore(kept.sealed, password)
-      return { ok: true, value: await vault.unlock(opened).then(resumed) }
+      await vault.unlock(opened)
+      return { ok: true, value: resumed(await vault.state()) }
     } catch (error) {
       return { ok: false, error: vault.message(error) }
     }
   },
   /** The requests waiting for the holder, and the holder's answer to one, as the approval window gives it. */
   approvals: () => provider.pendingApprovals(),
-  decide(id: string, approve: boolean, choice?: Choice) {
-    provider.decide(id, approve, choice)
+  async decide(id: string, approve: boolean, choice?: Choice) {
+    await provider.decide(id, approve, choice)
     return true
   },
   /** A page's request, as from `origin`, answered by the provider: kept, to be awaited while the test answers. */
