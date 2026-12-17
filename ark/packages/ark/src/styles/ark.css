@@ -168,6 +168,12 @@ body.window { min-height: 100vh; display: flex; flex-direction: column; }
 .origin { font-weight: 600; color: var(--accent); margin: 0 0 12px; overflow-wrap: anywhere; }
 pre.detail { font: 12px/17px var(--face); background: var(--well); border: 1px solid var(--line); padding: 8px 10px;
   max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0 0; }
+/* The connected pages: a heading that folds them, and a list of a steady height that scrolls in its own box. */
+button.fold { display: flex; justify-content: space-between; width: 100%; border: 0; padding: 0; text-align: left; }
+button.fold:hover { color: var(--link); }
+.pages input { margin-top: 12px; }
+.page-list { margin-top: 10px; padding-right: 8px; overflow-y: auto; min-height: min(calc(var(--rows) * 26px), 320px); max-height: 320px; }
+.site button { flex: none; align-self: flex-start; }
 .site { display: flex; justify-content: space-between; gap: 8px; margin: 0 0 6px; overflow-wrap: anywhere; }
 
 /* The node: a URL box, what to copy into it, and whether it answers. As in Sigil's pages. */

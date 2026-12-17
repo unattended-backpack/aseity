@@ -58,6 +58,10 @@ type Requests =
   | { type: 'ark:approval'; id: string; approve: boolean; choice?: Choice }
   | { type: 'ark:pending-approval'; id: string }
   | { type: 'ark:revoke'; origin: string }
+  | { type: 'ark:revoke-all' }
+  /** The website open in a window's active tab, if any; and to connect it, as the holder was shown it. */
+  | { type: 'ark:page'; windowId: number }
+  | { type: 'ark:connect'; origin: string; windowId: number }
   /** Ark's accounts: use another, make one (it gets the onboarding), rename one, forget one. */
   | { type: 'ark:account-switch'; id: string }
   | { type: 'ark:account-add' }
@@ -120,6 +124,9 @@ export type Answers = {
   'ark:approval': State
   'ark:pending-approval': Approval
   'ark:revoke': State
+  'ark:revoke-all': State
+  'ark:page': string | null
+  'ark:connect': State
   'ark:account-switch': State
   'ark:account-add': State
   'ark:account-rename': State

@@ -83,7 +83,7 @@ const session = {
 
 type Port = {
   name: string;
-  sender?: { id?: string; url?: string; tab?: { windowId?: number } };
+  sender?: { id?: string; url?: string; tab?: { id?: number; windowId?: number } };
   postMessage(message: unknown): void;
   disconnect(): void;
   onMessage: { addListener(listen: (message: never) => void): void };
@@ -113,7 +113,13 @@ const windows = {
   remove: async (_id: number): Promise<void> => undefined,
 };
 
-export const browser = { storage: { local, session }, runtime, windows };
+/** No other page reaches a page's own Ark, so none is ever in a tab beside it. */
+const tabs = {
+  query: async (_which: { active: boolean; windowId: number }): Promise<{ id?: number }[]> => [],
+  sendMessage: async (_id: number, _message: unknown): Promise<unknown> => undefined,
+};
+
+export const browser = { storage: { local, session }, runtime, tabs, windows };
 
 /**
  * The page's embedded wallets as they were kept before Ark held several accounts, each its own store

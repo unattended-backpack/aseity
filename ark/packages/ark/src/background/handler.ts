@@ -91,6 +91,14 @@ async function handle(request: Request): Promise<unknown> {
     case 'ark:revoke':
       await provider.revoke(request.origin)
       return vault.state({ node: false })
+    case 'ark:revoke-all':
+      await provider.revokeAll()
+      return vault.state({ node: false })
+    case 'ark:page':
+      return provider.pageIn(request.windowId)
+    case 'ark:connect':
+      await provider.connectPage(request.origin, request.windowId)
+      return { ...(await vault.state({ node: false })), notice: 'Connected. If the page still shows no account, press its own connect button.' }
     case 'ark:account-switch':
       await accounts.switchTo(request.id, provider.pendingApprovals().length > 0)
       return switched()

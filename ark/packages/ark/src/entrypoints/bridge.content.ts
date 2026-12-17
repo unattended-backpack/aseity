@@ -42,6 +42,13 @@ export default defineContentScript({
       }
       ;(port ?? connect()).postMessage({ ark: 'request', id: data.id, method: data.method, params: data.params ?? [] })
     })
+    // Asked by the background, which lost its ports when the browser stopped it: which page this is, its port says.
+    browser.runtime.onMessage.addListener((message: { ark?: string } | undefined, _sender, sendResponse: (answer: unknown) => void) => {
+      if (message?.ark !== 'connect') return false
+      if (!port) connect()
+      sendResponse(true)
+      return false
+    })
     // Connected at once, so that the page hears of a change of chain or account.
     connect()
   },

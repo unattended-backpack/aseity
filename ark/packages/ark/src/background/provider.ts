@@ -50,7 +50,44 @@ export async function revoke(origin: string): Promise<void> {
   broadcast('accountsChanged', [], origin)
 }
 
+/** Disconnects every page at once. */
+export async function revokeAll(): Promise<void> {
+  const all = await sites()
+  await writeLocal('permissions', [])
+  for (const origin of all) broadcast('accountsChanged', [], origin)
+}
+
 const ports = new Map<Port, string>()
+
+/**
+ * The website open in window `windowId`'s active tab, or null: an extension's page, a browser's own, or a page opened
+ * before Ark was installed. As the browser tells it of the page's own port, never the page's word. A page whose port
+ * closed (Chrome stops an idle worker, and with it every port) is asked for another first.
+ */
+export async function pageIn(windowId: number): Promise<string | null> {
+  const [tab] = await browser.tabs.query({ active: true, windowId })
+  if (tab?.id === undefined) return null
+  const here = (): string | null => [...ports].filter(([port]) => port.sender?.tab?.id === tab.id).at(-1)?.[1] ?? null
+  if (here()) return here()
+  try {
+    await browser.tabs.sendMessage(tab.id, { ark: 'connect' })
+  } catch {
+    return null
+  }
+  for (let i = 0; i < 20 && !here(); i++) await new Promise((resolve) => setTimeout(resolve, 10))
+  return here()
+}
+
+/**
+ * Connects `origin`, the page the holder was shown and pressed Connect for, without its asking: refused if window
+ * `windowId` shows another by now. The page is told the account, as when it asks.
+ */
+export async function connectPage(origin: string, windowId: number): Promise<void> {
+  if ((await pageIn(windowId)) !== origin) throw new Error('This tab shows another page now. Nothing was connected.')
+  const address = await account()
+  if (!(await permitted(origin))) await writeLocal('permissions', [...(await sites()), origin])
+  if ((await vault.state({ node: false })).stage === 'unlocked') broadcast('accountsChanged', [address], origin)
+}
 
 /** Tells each connected site the account now in use: its vault, or none while it has none or is locked. */
 export async function accountsChanged(account: string | null): Promise<void> {

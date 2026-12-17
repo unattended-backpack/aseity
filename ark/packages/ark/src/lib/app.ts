@@ -29,7 +29,19 @@ export interface Mounted {
   showAccounts: () => void
 }
 
+/** The browser window's websites, where Ark's views stand beside them. */
+export interface Pages {
+  windowId: Promise<number>
+  /** Tells the website open in the active tab, or null for none, now and whenever it changes. */
+  follow: (changed: (origin: string | null) => void) => void
+}
+
 export interface MountOptions {
+  /**
+   * The websites Ark connects to: the current one on the home, the connected ones in the settings. Left out where a
+   * page runs Ark itself: no other page reaches it there.
+   */
+  pages?: Pages
   /** The account in use beside Ark's name, which opens the accounts: off where the host shows its own. */
   accountChip?: boolean
   /** Ark's top bar (its name, the account, the lock, the theme): off where the host has its own. */
@@ -93,6 +105,11 @@ type View =
   | { name: 'remove'; id: string; was: string; account?: string }
 
 let state: State | undefined
+/** The website open in the active tab: null for none, undefined until it is known. */
+let page: string | null | undefined
+/** The connected pages' list, in the settings: shown or not, and what is searched in it. */
+let listed = false
+let search = ''
 let view: View = { name: 'home' }
 /** The view's note: a notice, an error, or (`node`) what the node said when it was last read. */
 let note: { text: string; bad: boolean; node?: boolean } | undefined
@@ -162,6 +179,8 @@ function taken(full: State): void {
 }
 
 function go(next: View): void {
+  listed = false
+  search = ''
   view = next
   chosen = null
   note = undefined
@@ -415,6 +434,7 @@ function sketch(): HTMLElement[] {
         last.keys ? h('p', { class: 'soft' }, skeleton('Signs with key 1 of 2 on this chain.')) : false,
         h('div', { class: 'stack' }, ...['Send', 'History', 'Settings'].map((label, i) => hidden(h('button', { type: 'button', class: i === 0 ? 'primary' : undefined, tabindex: '-1' }, label)))),
       ),
+      options.pages ? pageBox([]) : false,
       last.unsaved ? h('div', { class: 'alarm' }, 'You have no backup. ', h('button', { type: 'button', class: 'link', tabindex: '-1' }, 'Export one.')) : false,
       noteLine(),
     ].filter((p): p is HTMLElement => p !== false)
@@ -660,6 +680,7 @@ function home(s: State): HTMLElement[] {
         h('button', { type: 'button', onclick: () => go({ name: 'settings' }) }, 'Settings'),
       ),
     ),
+    options.pages ? pageBox(s.sites ?? []) : false,
     !node ? rpcBox(s) : false,
     !s.backedUp ? h('div', { class: 'alarm' }, 'You have no backup. ', h('button', { type: 'button', class: 'link', onclick: () => go({ name: 'settings', at: 'backup' }) }, 'Export one.')) : false,
     pendingSection(s, true),
@@ -667,6 +688,77 @@ function home(s: State): HTMLElement[] {
     noteLine(),
   ]
   return sections.filter(Boolean) as HTMLElement[]
+}
+
+/** The website in the active tab, and whether it is connected: connected or disconnected here, without its asking. */
+function pageBox(sites: string[]): HTMLElement {
+  const connected = Boolean(page) && sites.includes(page!)
+  const press = (event: Event, origin: string) =>
+    void act(
+      async () => (connected ? ask({ type: 'ark:revoke', origin, quick: true }) : ask({ type: 'ark:connect', origin, windowId: await options.pages!.windowId, quick: true })),
+      view,
+      event,
+    )
+  return h(
+    'section',
+    { class: 'page', 'data-key': 'page' },
+    fact(
+      page ? `Current Page, ${connected ? 'Connected' : 'Not Connected'}` : 'Current Page',
+      page === undefined ? skeleton('https://example.com') : (page ?? 'No website is open in this tab.'),
+    ),
+    h(
+      'div',
+      { class: 'stack' },
+      // Keyed by what it does, and to which page: a button drawn for one is never pressed for another.
+      h('button', { type: 'button', id: 'connect', 'data-key': `${connected}:${page ?? ''}`, disabled: !page, onclick: (e) => page && press(e, page) }, connected ? 'Disconnect' : 'Connect'),
+    ),
+  )
+}
+
+/** A site's name, as the list is sorted and read: its host, without `www.`. */
+const siteName = (origin: string): string => origin.replace(/^https?:\/\//, '').replace(/^www\./, '')
+
+/** Every page connected, by name, folded away until asked for: searched, and disconnected one by one or all at once. */
+function connectedPages(s: State): HTMLElement {
+  const sites = [...(s.sites ?? [])].sort((a, b) => siteName(a).localeCompare(siteName(b)) || a.localeCompare(b))
+  const found = sites.filter((site) => site.toLowerCase().includes(search.trim().toLowerCase()))
+  const typed = h('input', { type: 'text', id: 'find-page', placeholder: 'Search', 'aria-label': 'Search the connected pages', autocomplete: 'off', spellcheck: 'false' })
+  typed.addEventListener('input', () => {
+    search = typed.value
+    render()
+  })
+  return h(
+    'section',
+    { class: 'pages', 'data-key': 'pages' },
+    h(
+      'button',
+      { type: 'button', class: 'fold', id: 'pages', 'aria-expanded': String(listed), onclick: () => ((listed = !listed), (search = ''), render()) },
+      h('span', {}, `Connected Pages (${sites.length})`),
+      h('span', { 'aria-hidden': 'true' }, listed ? '▾' : '▸'),
+    ),
+    ...(listed
+      ? sites.length
+        ? [
+            typed,
+            // As tall as the whole list, up to its most, whatever is searched: finding a page moves nothing.
+            h(
+              'div',
+              { class: 'page-list', style: `--rows: ${sites.length}` },
+              ...found.map((site) =>
+                h(
+                  'p',
+                  { class: 'site', 'data-key': site },
+                  h('span', {}, site),
+                  h('button', { type: 'button', class: 'link', onclick: (e) => void act(() => ask({ type: 'ark:revoke', origin: site, quick: true }), view, e) }, 'Disconnect'),
+                ),
+              ),
+              found.length ? false : h('p', { class: 'soft' }, 'No connected page matches.'),
+            ),
+            h('div', { class: 'stack' }, h('button', { type: 'button', id: 'disconnect-all', onclick: (e) => void act(() => ask({ type: 'ark:revoke-all', quick: true }), view, e) }, 'Disconnect All')),
+          ]
+        : [h('p', { class: 'soft' }, 'No page is connected. A page connects only when you approve it.')]
+      : []),
+  )
 }
 
 /** The transactions not yet landed, newest first: only the last signed at each nonce can be signed again. */
@@ -893,21 +985,6 @@ function settingsView(s: State): HTMLElement[] {
         : ''
   return [
     back(),
-    h(
-      'section',
-      {},
-      h('p', { class: 'soft' }, s.sites?.length ? 'Pages connected, each until you disconnect it:' : 'No page is connected. A page connects only when you approve it.'),
-      ...(s.sites?.length
-        ? s.sites.map((site) =>
-            h(
-              'p',
-              { class: 'site', 'data-key': site },
-              h('span', {}, site),
-              h('button', { type: 'button', class: 'link', onclick: (e) => void act(() => ask({ type: 'ark:revoke', origin: site, quick: true }), { name: 'settings' }, e) }, 'Disconnect'),
-            ),
-          )
-        : []),
-    ),
     rpcBox(s),
     ...operatorsSection(s),
     h(
@@ -928,6 +1005,7 @@ function settingsView(s: State): HTMLElement[] {
       h('p', { class: 'soft' }, `Export a password-protected backup of ${signer.name || 'this embedded signer'}.`),
       h('div', { class: 'stack' }, h('button', { type: 'button', id: 'export', onclick: (e) => void saveBackup(e) }, 'Export Backup')),
     ),
+    ...(options.pages ? [connectedPages(s)] : []),
     // At the foot: a note of any length, coming late (a backup saved, a node's error), moves nothing above it.
     noteLine(),
   ]
@@ -1072,6 +1150,11 @@ async function poll(): Promise<void> {
 }
 
 void start()
+  options.pages?.follow((origin) => {
+    if (origin === page) return
+    page = origin
+    if (!pending) render()
+  })
   return {
     takeOver,
     answered,
