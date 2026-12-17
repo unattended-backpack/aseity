@@ -41,6 +41,8 @@ const KEPT = 'hub-account';
 export const ARK = 'box.sigil.ark';
 /** The embedded wallet's name as the page keeps its choice (once `embedded:<id>`, one wallet of several). */
 const EMBEDDED = 'embedded';
+/** EIP-1193's "disconnected": the wallet has no node, so no chain (Ark before one is given). */
+const DISCONNECTED = 4900;
 const codeOf = (error: unknown) => (typeof error === 'object' && error !== null ? ((error as { code?: unknown }).code ?? null) : null);
 const isAddress = (x: unknown): x is Hex => typeof x === 'string' && /^0x[0-9a-fA-F]{40}$/.test(x);
 
@@ -131,9 +133,17 @@ class Account {
     if (!using) throw new Error('no wallet is connected');
     await this.#ask(using.provider, 'ark_open', []);
   }
-  /** Take the wallet to this page's chain. */
+  /**
+   * Take the wallet to this page's chain. A wallet with no node yet (Ark before one is given: EIP-1193's 4900, its
+   * chain none) is left as it is: the hub's request gives it the node, and its chain with it.
+   */
   async arrive() {
-    if (this.using) await this.#here(this.using.provider, this.using.name);
+    if (!this.using) return;
+    try {
+      await this.#here(this.using.provider, this.using.name);
+    } catch (error) {
+      if (codeOf(error) !== DISCONNECTED) throw error;
+    }
   }
   /** Ask the chain through the wallet. It is never moved to another chain for this: an answer from the wrong one is refused. */
   async read(method: string, params: unknown[]): Promise<unknown> {
@@ -173,11 +183,15 @@ class Account {
     return this.using !== null;
   }
 
-  /** One of the connected wallet's own methods (Ark's `pcs_shielded*`), on this page's chain. */
+  /**
+   * One of the connected wallet's own methods (Ark's `pcs_shielded*`), on this page's chain. The hub's own (which
+   * operators, and which node) name the hub's chain themselves, and are asked of a wallet on any chain or on none: the
+   * hub's request is how a wallet with no node is given one.
+   */
   async call(method: string, params: unknown[]): Promise<unknown> {
     const using = this.using;
     if (!using) throw new Error('no wallet is connected');
-    await this.#here(using.provider, using.name);
+    if (method !== 'pcs_operators' && method !== 'pcs_connectHub') await this.#here(using.provider, using.name);
     return this.#ask(using.provider, method, params);
   }
 
@@ -296,14 +310,26 @@ class Account {
       { chainId: id, chainName: chainName(cfg.chain), rpcUrls: [node], nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 } },
       ]);
     };
-    const on = async () => Number(await this.#ask(provider, 'eth_chainId', [])) === cfg.chain;
+    // A wallet with no node is on no chain (4900): it is asked to switch, as one on another chain is.
+    const on = async () => {
+      try {
+        return Number(await this.#ask(provider, 'eth_chainId', [])) === cfg.chain;
+      } catch (error) {
+        if (codeOf(error) === DISCONNECTED) return false;
+        throw error;
+      }
+    };
     if (!(await on())) {
       try {
         await this.#ask(provider, 'wallet_switchEthereumChain', [{ chainId: id }]);
       } catch (error) {
         if (error instanceof Declined) throw error;
-        // It does not know the chain.
-        await add();
+        // It does not know the chain: it is asked to add it, and one that adds no chain (Ark: a node given is its
+        // chain) says why it could not switch.
+        await add().catch((added) => {
+          if (added instanceof Declined || (codeOf(added) !== null && ![4200, -32601].includes(Number(codeOf(added))))) throw added;
+          throw error;
+        });
       }
       if (!(await on())) throw new Error(name + ' is on another chain: this hub is on chain ' + cfg.chain);
     }

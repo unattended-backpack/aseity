@@ -89,8 +89,10 @@ class Wallets {
       const chosen = kept.nodes?.[String(cfg.chain)] ?? (kept.chainId === cfg.chain ? (kept.rpcUrl ?? '') : '');
       const rpcUrl = session.connected ? chosen : '';
       if (chosen && !kept.nodes?.[String(cfg.chain)]) kept.nodes = { ...kept.nodes, [String(cfg.chain)]: chosen };
-      if (kept.chainId !== cfg.chain || (kept.rpcUrl ?? '') !== rpcUrl) {
-        await browser.storage.local.set({ settings: { ...kept, chainId: cfg.chain, rpcUrl, lockMinutes: kept.lockMinutes ?? LOCK_MINUTES } });
+      // A node is its chain: with none, Ark has no chain (0).
+      const chainId = rpcUrl ? cfg.chain : 0;
+      if ((kept.chainId ?? 0) !== chainId || (kept.rpcUrl ?? '') !== rpcUrl) {
+        await browser.storage.local.set({ settings: { ...kept, chainId, rpcUrl, lockMinutes: kept.lockMinutes ?? LOCK_MINUTES } });
       }
     }
     const sites = ((await browser.storage.local.get('permissions')).permissions as string[] | undefined) ?? [];
