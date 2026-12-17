@@ -257,7 +257,7 @@ export async function sendCalls(origin: string, calls: Call[], lead: Line[] = []
     ? (JSON.parse(ark.describeSend(vaultAddress!, JSON.stringify(calls), status.next)) as Line[])
     : [
         ...(JSON.parse(ark.describeSend(vaultAddress!, JSON.stringify(calls), null)) as Line[]),
-        { text: `Fund the relay chain's next address with ${ether(ark.relayFund())} ETH: it submits your next transaction`, warning: false },
+        { text: `Fund the relay chain's next address with ${ether(ark.relayFund())} Ether: it submits your next transaction`, warning: false },
       ]
   const approved = await ask({ origin, kind: 'send', title, lines: [...lead, ...lines] })
   if (!approved) throw rejected()
@@ -281,7 +281,7 @@ async function approveSequence(origin: string, calls: Call[], groups?: number[],
     ...lead,
     { text: groups ? `${calls.length} calls in ${count} transactions, sent one after another: each once the one before it has landed.` : `${calls.length} transactions, sent one after another: each once the one before it has landed.`, warning: false },
     { text: `${it(true)} stops at the first that fails, and sends none after it.`, warning: false },
-    { text: `Each funds the relay chain's next address with ${ether(ark.relayFund())} ETH, or all the vault has left if less, and pays its own gas.`, warning: false },
+    { text: `Each funds the relay chain's next address with ${ether(ark.relayFund())} Ether, or all the vault has left if less, and pays its own gas.`, warning: false },
   ]
   calls.forEach((c, k) => {
     for (const line of JSON.parse(ark.describeSend(vaultAddress!, JSON.stringify([c]), null)) as Line[]) {

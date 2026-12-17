@@ -567,7 +567,7 @@ RELAY_PREP = $(RELAY_LOAD); fund=; \
 		$(if $(filter 1,$(LOCAL)),if [ "$$headbal" = 0 ]; then \
 			cast send "$$head" --value $(RELAY_FUND)ether --private-key "$$(cast wallet private-key "$(MNEMONIC)" 4)" >/dev/null; \
 			headbal=$$(cast balance "$$head"); fi;) \
-		[ "$$headbal" != 0 ] || { echo "Error: the relay chain's head $$head holds nothing. Send it $(RELAY_FUND) ether once, from any wallet; the vault funds every head after it." >&2; exit 1; }; \
+		[ "$$headbal" != 0 ] || { echo "Error: the relay chain's head $$head holds nothing. Send it $(RELAY_FUND) Ether once, from any wallet; the vault funds every head after it." >&2; exit 1; }; \
 		echo "  relaying from address $$index of the chain, $$head, which holds $$(cast from-wei $$headbal) ether"; \
 		fund="FUND_TO=$$next FUND_VALUE=$(FUND_WEI)"; \
 	fi

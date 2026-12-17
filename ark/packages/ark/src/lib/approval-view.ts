@@ -154,7 +154,7 @@ export async function showApproval(app: HTMLElement, id: string, done: (after?: 
               // Its balance on a line of its own, so that the address's line is the same before and after it comes.
               !locked && state.account ? fact('Vault', state.account) : false,
               !locked && state.account && (state.reading || state.balance)
-                ? fact('Balance', state.reading ? skeleton('0.000000 ETH') : `${ether(state.balance!)} ETH`)
+                ? fact('Balance', state.reading ? skeleton('0.000000 Ether') : `${ether(state.balance!)} Ether`)
                 : false,
               ...approval.lines.map((l) => h('p', { class: l.warning ? 'line warning' : 'line' }, l.warning ? '⚠ ' : '', l.text)),
               approval.detail ? h('pre', { class: 'detail' }, approval.detail) : false,

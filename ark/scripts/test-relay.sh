@@ -125,7 +125,7 @@ fund "$VAULT" 20ether
 echo "The relay chain, set up ..."
 ok address0 relay-address
 says 'head 0x[0-9a-fA-F]{40} \(address 0 of the chain\)'
-says 'Send the head 0.01 ether once'
+says 'Send the head 0.01 Ether once'
 pass "relay-address names the first head and asks for its fund"
 
 echo "Creation, through the EntryPoint ..."
@@ -325,7 +325,7 @@ set_bal "$H" 1000000000000
 # base fee decays until 0.000001 ether is enough for a relay at its floor.
 rpc anvil_setNextBlockBaseFeePerGas "$(cast to-hex 10000000000)"; mine
 refused short-ep send LOCAL_KEY="$K5" TO="$RECIPIENT" VALUE=0.01
-says 'this relay needs 0\.[0-9]+ ether up front'
+says 'this relay needs 0\.[0-9]+ Ether up front'
 says 'Send it 0\.[0-9]+ more, from any wallet'
 eq "$(nonce "$H")" 0 "the head's nonce after a refusal"
 set_bal "$H" "$B"
@@ -382,12 +382,12 @@ eq "$(stat -c %a "$NL/relay.seed")" 600 "the seed's mode"
 prun public-seed-again relay-seed; [ "$RC" != 0 ] || fail "relay-seed replaced a seed"
 says 'exists; it is not replaced'
 prun public-address relay-address; [ "$RC" = 0 ] || fail "relay-address exited $RC"
-says 'Send the head 0.01 ether once'
+says 'Send the head 0.01 Ether once'
 PH=$(sed -n 's/^ *head \(0x[0-9a-fA-F]\{40\}\) .*/\1/p' "$LAST")
 PA=$(p address | sed -n 's/^ *account \(0x[0-9a-fA-F]\{40\}\)$/\1/p')
 fund "$PA" 0.5ether
 prun public-unfunded send TO="$RECIPIENT" VALUE=0.01; [ "$RC" != 0 ] || fail "a send from an unfunded head succeeded"
-says 'holds nothing\. Send it 0\.01 ether once'
+says 'holds nothing\. Send it 0\.01 Ether once'
 eq "$(nonce "$PH")" 0 "the unfunded head's nonce"
 fund "$PH" 0.01ether
 prun public-create send TO="$RECIPIENT" VALUE=0.01; [ "$RC" = 0 ] || fail "public-create exited $RC"

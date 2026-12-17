@@ -81,7 +81,6 @@ type View =
   | { name: 'home' }
   | { name: 'send'; draft?: { to: string; amount: string; data: string } }
   | { name: 'review'; calls: Call[]; lines: Line[]; rotation?: boolean }
-  | { name: 'receive' }
   | { name: 'history' }
   | { name: 'resign'; entry: Entry; least: string; paid: string }
   | { name: 'settings' }
@@ -386,21 +385,19 @@ function sketch(): HTMLElement[] {
         'section',
         { 'aria-busy': 'true' },
         fact('Address', skeleton('0x0000000000000000000000000000000000000000', 'hex')),
-        last.node ? fact('Balance', skeleton('0.000000 ETH')) : false,
-        fact('Chain', skeleton('Sepolia')),
-        last.notDeployed ? h('p', { class: 'soft' }, skeleton(NOT_DEPLOYED)) : false,
+        last.node ? fact('Balance', skeleton('0.000000 Ether')) : false,
         last.keys ? h('p', { class: 'soft' }, skeleton('Signs with key 1 of 2 on this chain.')) : false,
-        h('div', { class: 'stack' }, ...['Send', 'Receive', 'History', 'Settings'].map((label, i) => hidden(h('button', { type: 'button', class: i === 0 ? 'primary' : undefined, tabindex: '-1' }, label)))),
+        h('div', { class: 'stack' }, ...['Send', 'History', 'Settings'].map((label, i) => hidden(h('button', { type: 'button', class: i === 0 ? 'primary' : undefined, tabindex: '-1' }, label)))),
       ),
-      last.unsaved ? h('div', { class: 'alarm' }, 'No backup holds this keystore as it is now. ', h('button', { type: 'button', class: 'link', tabindex: '-1' }, 'Export one.')) : false,
       last.headEmpty
-        ? h('div', { class: 'alarm' }, skeleton("The relay chain's head holds nothing. Send it 0.01 ETH once, from any wallet or faucet; the vault funds every head after it."), h('br'), skeleton(ADDRESS_SAMPLE, 'hex'))
+        ? h('div', { class: 'alarm' }, skeleton("The relay chain's head holds nothing. Send it 0.01 Ether once, from any wallet or faucet; the vault funds every head after it."), h('br'), skeleton(ADDRESS_SAMPLE, 'hex'))
         : false,
+      last.unsaved ? h('div', { class: 'alarm' }, 'You have no backup. ', h('button', { type: 'button', class: 'link', tabindex: '-1' }, 'Export one.')) : false,
       last.node
         ? h(
             'section',
             { 'aria-busy': 'true' },
-            fact(h('span', {}, 'Relay chain head, address ', skeleton('0')), skeleton(short(ADDRESS_SAMPLE)), ' · ', skeleton('0.000000 ETH')),
+            fact(h('span', {}, 'Relay chain head, address ', skeleton('0')), skeleton(short(ADDRESS_SAMPLE)), ' · ', skeleton('0.000000 Ether')),
             h('p', { class: 'soft' }, 'An ordinary address that submits your next transaction and is never used again. It holds only what the vault paid it.'),
           )
         : false,
@@ -585,8 +582,6 @@ function unlockedView(s: State): HTMLElement[] {
       return sendView(s, view.draft)
     case 'review':
       return reviewView(view)
-    case 'receive':
-      return receiveView(s)
     case 'history':
       return historyView(s)
     case 'resign':
@@ -597,8 +592,6 @@ function unlockedView(s: State): HTMLElement[] {
       return home(s)
   }
 }
-
-const NOT_DEPLOYED = 'Not yet on this chain: your first send creates it, from what it holds.'
 
 /**
  * What the node tells that changes the views' shape: read, as it is; still being read (`reading`), as the last read
@@ -623,9 +616,7 @@ function home(s: State): HTMLElement[] {
       'section',
       {},
       fact('Address', copy(s.account!)),
-      node ? fact('Balance', told(s, st, (v) => `${ether(v.balance)} ETH`, '0.000000 ETH')) : false,
-      fact('Chain', chainName(s.settings.chainId)),
-      notDeployed(s) ? h('p', { class: 'soft' }, NOT_DEPLOYED) : false,
+      node ? fact('Balance', told(s, st, (v) => `${ether(v.balance)} Ether`, '0.000000 Ether')) : false,
       node && s.keyCount && s.keyCount > 1
         ? h('p', { class: 'soft' }, 'Signs with key ', told(s, s.liveKey, (k) => String(k + 1), '1'), ` of ${s.keyCount} on this chain.`)
         : false,
@@ -634,22 +625,21 @@ function home(s: State): HTMLElement[] {
         { class: 'stack' },
         // While the node is read, Send is offered as it most likely will be; it goes off only if the node does not answer.
         h('button', { type: 'button', class: 'primary', id: 'send', onclick: () => go({ name: 'send' }), disabled: !s.reading && !st }, 'Send'),
-        h('button', { type: 'button', onclick: () => go({ name: 'receive' }) }, 'Receive'),
         h('button', { type: 'button', onclick: () => go({ name: 'history' }) }, 'History'),
         h('button', { type: 'button', onclick: () => go({ name: 'settings' }) }, 'Settings'),
       ),
     ),
     !node ? rpcBox(s) : false,
-    !s.backedUp ? h('div', { class: 'alarm' }, 'No backup holds this keystore as it is now. ', h('button', { type: 'button', class: 'link', onclick: () => go({ name: 'settings' }) }, 'Export one.')) : false,
     node && headEmpty(s)
       ? h(
           'div',
           { class: 'alarm' },
-          `The relay chain's head holds nothing. Send it ${ether(s.fund)} ETH once, from any wallet or faucet; the vault funds every head after it.`,
+          `The relay chain's head holds nothing. Send it ${ether(s.fund)} Ether once, from any wallet or faucet; the vault funds every head after it.`,
           h('br'),
           told(s, st, (v) => copy(v.head), ADDRESS_SAMPLE),
         )
       : false,
+    !s.backedUp ? h('div', { class: 'alarm' }, 'You have no backup. ', h('button', { type: 'button', class: 'link', onclick: () => go({ name: 'settings' }) }, 'Export one.')) : false,
     pendingSection(s, true),
     // The relay chain's head: shown wherever a node is given, its values filled as the node tells them.
     node
@@ -660,7 +650,7 @@ function home(s: State): HTMLElement[] {
             h('span', {}, 'Relay chain head, address ', told(s, st, (v) => String(v.headIndex), '0')),
             told(s, st, (v) => copy(v.head, short(v.head)), short(ADDRESS_SAMPLE)),
             st || s.reading ? ' · ' : '',
-            st || s.reading ? told(s, st, (v) => `${ether(v.headBalance)} ETH`, '0.000000 ETH') : '',
+            st || s.reading ? told(s, st, (v) => `${ether(v.headBalance)} Ether`, '0.000000 Ether') : '',
           ),
           h('p', { class: 'soft' }, 'An ordinary address that submits your next transaction and is never used again. It holds only what the vault paid it.'),
         )
@@ -770,7 +760,7 @@ function sendView(s: State, draft = { to: '', amount: '', data: '' }): HTMLEleme
         { onsubmit: (e) => void submit(e) },
         h('label', { for: 'to' }, 'To'),
         to,
-        h('label', { for: 'amount' }, 'Amount, in ETH (the vault holds ', told(s, s.status, (v) => ether(v.balance), '0.000000'), ')'),
+        h('label', { for: 'amount' }, 'Amount, in Ether (the vault holds ', told(s, s.status, (v) => ether(v.balance), '0.000000'), ')'),
         amount,
         h('label', { for: 'data' }, 'Data, for a contract (optional)'),
         data,
@@ -800,19 +790,6 @@ function reviewView(v: Extract<View, { name: 'review' }>): HTMLElement[] {
       h('div', { class: 'stack' }, h('button', { type: 'button', class: 'primary', id: 'confirm', onclick: confirm }, 'Sign and Send')),
     ),
     noteLine(),
-  ]
-}
-
-function receiveView(s: State): HTMLElement[] {
-  return [
-    back(),
-    h(
-      'section',
-      {},
-      h('p', { class: 'address' }, s.account!),
-      h('div', { class: 'stack' }, copy(s.account!, 'Copy Address')),
-      h('p', { class: 'soft' }, `The same address on every chain ${it()} offers. Send only on ${chainName(s.settings.chainId)} while it is chosen here; on another chain, choose it first.`),
-    ),
   ]
 }
 

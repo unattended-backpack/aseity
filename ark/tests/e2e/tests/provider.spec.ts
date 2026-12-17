@@ -42,7 +42,7 @@ async function prepare(bg: Background): Promise<void> {
   await setBalance(created.value.status.head, 10n ** 16n)
 }
 
-/** Answers the holder's approvals as they come: every one approved, but a send of 0.000123 ETH. */
+/** Answers the holder's approvals as they come: every one approved, but a send of 0.000123 Ether. */
 async function holder(bg: Background, stop: Promise<unknown>, seen: Approval[]): Promise<void> {
   let stopped = false
   void stop.then(() => (stopped = true))
@@ -50,7 +50,7 @@ async function holder(bg: Background, stop: Promise<unknown>, seen: Approval[]):
     for (const approval of await bg.run<Approval[]>('globalThis.arkTest.approvals()')) {
       if (seen.some((s) => s.id === approval.id)) continue
       seen.push(approval)
-      const decline = approval.lines.some((l) => l.text.includes('0.000123 ETH'))
+      const decline = approval.lines.some((l) => l.text.includes('0.000123 Ether'))
       await bg.run(`globalThis.arkTest.decide(${JSON.stringify(approval.id)}, ${!decline})`)
     }
     await new Promise((r) => setTimeout(r, 300))

@@ -88,7 +88,7 @@ async function life(bg: Background): Promise<{ sealed: string; account: string }
 
   // Created through the EntryPoint, by its first send.
   const preview = await ask<{ lines: { text: string }[] }>(bg, { type: 'ark:preview', calls: pay(to, MILLI) })
-  expect(preview.lines[0]!.text).toContain('Send 0.001 ETH to')
+  expect(preview.lines[0]!.text).toContain('Send 0.001 Ether to')
   expect(preview.lines.at(-1)!.text).toContain('next address')
   state = await ask(bg, { type: 'ark:send', calls: pay(to, MILLI) })
   expect(state.history[0]!.kind).toBe('EntryPoint')
@@ -211,7 +211,7 @@ for (const [name, launch] of [
       state = await ask(bg, { type: 'ark:state' })
       const lost = state.history[0]!
       expect(lost.status).toBe('pending')
-      expect(lost.lines[0]!.text).toContain('Send 0.001 ETH to')
+      expect(lost.lines[0]!.text).toContain('Send 0.001 Ether to')
       expect(await refused(bg, { type: 'ark:send', calls: pay(to, 1n) })).toMatch(/has not landed yet/)
       const fees = await ask<{ least: string }>(bg, { type: 'ark:fees', hash: lost.hash })
       state = await ask(bg, { type: 'ark:resign', hash: lost.hash, fee: fees.least })

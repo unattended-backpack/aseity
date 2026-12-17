@@ -172,7 +172,7 @@ async function walletCall<T>(w: Wallet, name: string, a: Asked, more: object = {
   return answer
 }
 
-const wei = (amount: string) => `${amount} wei (${ether(amount)} ETH)`
+const wei = (amount: string) => `${amount} wei (${ether(amount)} Ether)`
 const shortAddress = (text: string) => (text.length > 24 ? `${text.slice(0, 14)}...${text.slice(-8)}` : text)
 
 /** A page's `pcs_shielded*` request. */

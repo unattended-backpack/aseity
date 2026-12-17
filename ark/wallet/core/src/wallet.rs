@@ -205,7 +205,7 @@ impl<'a, N: Node, S: Store> Wallet<'a, N, S> {
         }
         if head_balance == 0 {
             return Err(format!(
-                "the relay chain's head, {}, holds nothing. Send it {} ether once, from any wallet; the vault funds \
+                "the relay chain's head, {}, holds nothing. Send it {} Ether once, from any wallet; the vault funds \
                  every head after it.",
                 checksum(&head),
                 ether_short(self.fund)
@@ -243,7 +243,7 @@ impl<'a, N: Node, S: Store> Wallet<'a, N, S> {
                     return Ok(Outcome::Funding { transfer });
                 }
                 return Err(format!(
-                    "creating the vault and making these calls needs {} ether in it up front, and it holds {}. Send it \
+                    "creating the vault and making these calls needs {} Ether in it up front, and it holds {}. Send it \
                      {} more.",
                     ether(prefund + sent),
                     ether(held),
@@ -258,7 +258,7 @@ impl<'a, N: Node, S: Store> Wallet<'a, N, S> {
             (relay.entry_point_plan(index, &ENTRY_POINT, data).await?, false)
         } else {
             if held < sent {
-                return Err(format!("these calls send {} ether, and the vault holds {}.", ether(sent), ether(held)));
+                return Err(format!("these calls send {} Ether, and the vault holds {}.", ether(sent), ether(held)));
             }
             all.push(Call { target: next, value: fund_from(sent), data: Vec::new() });
             let nonce = uint_at(
@@ -349,7 +349,7 @@ impl<'a, N: Node, S: Store> Wallet<'a, N, S> {
         match self.relay.resend(plan.clone()).await? {
             Sending::Sent(sent) => Ok(Submitted { sent, plan, calls: Vec::new() }),
             Sending::Underfunded { need } => Err(format!(
-                "at that fee the relay address must hold {} ether, more than it does.",
+                "at that fee the relay address must hold {} Ether, more than it does.",
                 ether(need)
             )),
         }

@@ -44,5 +44,5 @@ export const messageOf = (error: unknown): string => {
 /** An amount of wei in ether, to three figures. */
 export const ether = (wei: bigint) => {
   const n = Number(wei) / 1e18;
-  return (n === 0 ? '0' : n >= 1000 ? number(Math.round(n)) : n < 1e-6 ? 'under 0.000001' : String(Number(n.toPrecision(3)))) + ' ETH';
+  return (n === 0 ? '0' : n >= 1000 ? number(Math.round(n)) : n < 1e-6 ? 'under 0.000001' : String(Number(n.toPrecision(3)))) + ' Ether';
 };

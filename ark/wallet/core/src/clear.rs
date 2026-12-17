@@ -45,7 +45,7 @@ fn amount(word: &[u8; 32]) -> String {
 }
 
 fn with_value(text: String, value: u128) -> String {
-    if value == 0 { text } else { format!("{text}, sending {} ETH with it", ether_short(value)) }
+    if value == 0 { text } else { format!("{text}, sending {} Ether with it", ether_short(value)) }
 }
 
 /// What one call does.
@@ -54,9 +54,9 @@ pub fn describe(account: &Address, call: &Call) -> Line {
     let data = &call.data;
     if data.is_empty() {
         if call.target == *account {
-            return warning(format!("Send {} ETH to this vault itself", ether_short(call.value)));
+            return warning(format!("Send {} Ether to this vault itself", ether_short(call.value)));
         }
-        return line(format!("Send {} ETH to {target}", ether_short(call.value)));
+        return line(format!("Send {} Ether to {target}", ether_short(call.value)));
     }
     if data.len() < 4 {
         return warning(with_value(format!("Call {target} with {} bytes that name no function", data.len()), call.value));
@@ -146,7 +146,7 @@ pub fn describe_send(account: &Address, calls: &[Call], next: Option<(&Address, 
     let mut lines: Vec<Line> = calls.iter().map(|call| describe(account, call)).collect();
     if let Some((next, fund)) = next {
         lines.push(line(format!(
-            "Fund the relay chain's next address, {}, with {} ETH, or all the vault has left if less: it submits your next transaction",
+            "Fund the relay chain's next address, {}, with {} Ether, or all the vault has left if less: it submits your next transaction",
             checksum(next),
             ether_short(fund)
         )));
@@ -169,7 +169,7 @@ mod tests {
     #[test]
     fn ether_and_tokens() {
         let to = [0x11; 20];
-        assert_eq!(of(to, 10u128.pow(16), vec![]).text, format!("Send 0.01 ETH to {}", checksum(&to)));
+        assert_eq!(of(to, 10u128.pow(16), vec![]).text, format!("Send 0.01 Ether to {}", checksum(&to)));
         let transfer = call("transfer(address,uint256)", &[Token::Address(to), Token::Uint(1_234_567)]);
         let shown = of([0x22; 20], 0, transfer);
         assert!(!shown.warning && shown.text.contains("Transfer 1234567 base units"), "{}", shown.text);

@@ -574,7 +574,7 @@ impl<'a, N: Node, S: Store> Relay<'a, N, S> {
         let head = self.chain.address(index);
         let held = self.node.balance(&head).await?;
         Ok(format!(
-            "at today's fees this call needs {} ether up front ({gas} gas), and the head {} holds {}. Send it {} more, \
+            "at today's fees this call needs {} Ether up front ({gas} gas), and the head {} holds {}. Send it {} more, \
              from any wallet, and run this again; what it does not spend goes to the vault.",
             ether(need),
             checksum(&head),
@@ -597,7 +597,7 @@ impl<'a, N: Node, S: Store> Relay<'a, N, S> {
                 let next_balance = self.node.balance(&next).await?;
                 self.say(format!("  transaction {}, {} of {gas} gas", hex(&hash), receipt.gas_used));
                 self.say(format!(
-                    "  relay address {index} keeps {left} wei, its unused gas; the next, {}, holds {} ether",
+                    "  relay address {index} keeps {left} wei, its unused gas; the next, {}, holds {} Ether",
                     checksum(&next),
                     ether(next_balance)
                 ));
@@ -637,7 +637,7 @@ impl<'a, N: Node, S: Store> Relay<'a, N, S> {
         let head = self.chain.address(index);
         let held = self.node.balance(&head).await?;
         Ok(format!(
-            "at today's fees this relay needs {} ether up front, and the head {} holds {}. Send it {} more, from any \
+            "at today's fees this relay needs {} Ether up front, and the head {} holds {}. Send it {} more, from any \
              wallet, and run this again; the vault gets back what it does not spend.",
             ether(need),
             checksum(&head),
@@ -664,7 +664,7 @@ impl<'a, N: Node, S: Store> Relay<'a, N, S> {
         let left = self.node.balance(&head).await?;
         let next_balance = self.node.balance(&next).await?;
         self.say(format!(
-            "  relay address {index} holds {left} wei; the next, {}, holds {} ether",
+            "  relay address {index} holds {left} wei; the next, {}, holds {} Ether",
             checksum(&next),
             ether(next_balance)
         ));
@@ -674,7 +674,7 @@ impl<'a, N: Node, S: Store> Relay<'a, N, S> {
         if next_balance != fund {
             self.warn(format!(
                 "  WARNING: the next head does not hold RELAY_FUND; the vault's operation may have reverted. Send {} {} \
-                 ether.",
+                 Ether.",
                 checksum(&next),
                 ether_short(fund)
             ));
@@ -693,9 +693,9 @@ impl<'a, N: Node, S: Store> Relay<'a, N, S> {
         let prior_balance = if index > 0 { self.node.balance(&self.chain.address(index - 1)).await? } else { 0 };
         let fund = ether_short(fund);
         self.say(format!("  head {} (address {index} of the chain): it submits the next relay", checksum(&head)));
-        self.say(format!("  balance {} ether", ether(balance)));
+        self.say(format!("  balance {} Ether", ether(balance)));
         self.say(format!(
-            "  after it {} (address {}): the next relay funds it with {fund} ether",
+            "  after it {} (address {}): the next relay funds it with {fund} Ether",
             checksum(&self.chain.address(index + 1)),
             index + 1
         ));
@@ -706,7 +706,7 @@ impl<'a, N: Node, S: Store> Relay<'a, N, S> {
             ));
             self.say(format!("  make relay-sweep, moves address {}'s {prior_balance} wei to the head.", index - 1));
         } else if balance == 0 {
-            self.say(format!("  Send the head {fund} ether once; the vault funds every head after it."));
+            self.say(format!("  Send the head {fund} Ether once; the vault funds every head after it."));
         }
         self.say("  A call that costs more than the head holds is refused with how much more to send the head; on the".into());
         self.say("  direct path, whatever the head does not spend on gas goes to the vault.".into());
