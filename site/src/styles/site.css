@@ -117,7 +117,7 @@ h2 { font-size: 13px; line-height: 20px; text-transform: uppercase; letter-spaci
   .panel { top: 100%; left: 0; width: auto; } }
 :root[data-theme=dark] .theme .moon, :root[data-theme=light] .theme .sun { display: none; }
 /* The chain, then how far along its messages are, in one line: Vigil's top bar. */
-.status { display: flex; align-items: center; gap: 4px 20px; min-height: 34px; background: var(--panel); border: 1px solid var(--rule); padding: 5px 14px;
+.status { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; min-height: 34px; background: var(--panel); border: 1px solid var(--rule); padding: 5px 14px;
   font-size: 12.5px; color: var(--soft); white-space: nowrap; margin-bottom: 16px; }
 .status .chain { display: flex; align-items: baseline; }
 .status .machine { margin-left: auto; }
@@ -445,10 +445,10 @@ button.deposit { min-width: calc(20ch + 28px); }
 .alarms .alarm, .alarms .notice { margin: 8px 0 0; box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.12); }
 .alarms .notice { background: var(--bg); }
 /* The chain's word in the status line keeps the width of its longest. */
-.status .said { display: inline-block; min-width: 14ch; }
+.status .said { display: inline-block; }
+.status .node { min-width: 29ch; }
 /* The operator's, likewise; its link always laid out, seen only when it acts, so that nothing beside it moves. */
 .status .operator { min-width: 37ch; }
-.status .operator .said { min-width: 0; }
 .status button.link { border: 0; padding: 0; margin-left: 1ch; font: inherit; color: var(--link); background: transparent; cursor: pointer; }
 .status button.link:hover { text-decoration: underline; }
 .status button.link.off { visibility: hidden; }

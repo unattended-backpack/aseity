@@ -1,7 +1,7 @@
 <!-- The chain, then how things stand on the hub, or how far along a machine's messages are, in one line. Until the chain
      is read what it will say is skeleton, each part in the box it will fill: `chips` stand for a machine's. -->
 <script lang="ts">
-  import { noOperator, setOperator } from '../lib/cog';
+  import { noOperator, setNode, setOperator } from '../lib/cog';
   import { connection } from '../lib/connect.svelte';
   import { number } from '../lib/format';
   import { link } from '../lib/link.svelte';
@@ -18,10 +18,20 @@
   let { machine, chips = 0 }: { machine: Machine | null; chips?: number } = $props();
 
   const cfg = $derived(hub.cfg);
-  const away = $derived(hub.failed ? 'not loaded' : !reads.from ? 'not connected' : hub.trouble ? 'chain unreachable' : !hub.state ? (cfg ? 'reading the chain' : 'loading') : null);
-  const good = $derived(reads.from !== null && hub.state !== null && !hub.trouble && !hub.failed);
-  // Read, or about to be: the reader has connected and nothing has gone wrong yet.
-  const reading = $derived(session.connected && !hub.state && !hub.trouble && !hub.failed);
+  // The node the page reads the chain through, chosen in the wallet: none until the reader connects or once it is
+  // disconnected there; skeleton while the wallet is asked and while the chain is first read; its trouble said in the
+  // tooltip. Its link opens the wallet, which asks for a node when it has none.
+  const node = $derived<'none' | 'reading' | 'ok' | 'away'>(
+    !session.connected ? 'none'
+    : !reads.from ? (connection.checked ? 'none' : 'reading')
+    : hub.trouble || hub.failed ? 'away'
+    : !hub.state ? 'reading'
+    : 'ok');
+  const nodeWhy = $derived(
+    node === 'ok' ? 'In step with the chain, read ' + (reads.from === 'url' ? 'through your RPC URL' : 'through your wallet') + ', at block ' + number(hub.head) + '.'
+    : node === 'away' ? (hub.failed ?? hub.trouble ?? '').replace(/\.$/, '') + '.' + (hub.state ? ' What is shown is as of block ' + number(hub.head) + '.' : '')
+    : node === 'none' ? 'Nothing is read from the chain without a node.' : '');
+  const nodeCanSet = $derived(session.connected && (node === 'none' || node === 'away'));
   // The operator, beside the chain: the one place the page says whether it has one. Asking the wallet which, or reaching
   // the one chosen, is skeleton; a page not yet connected has none. Its link is always laid out, shown only when it acts.
   const opReading = $derived(session.connected && (!connection.checked || link.phase === 'connecting'));
@@ -33,8 +43,8 @@
 </script>
 
 <div class="status">
-  <span class="chain" id="chain" title={away ?? 'In step with the chain, read ' + (reads.from === 'url' ? 'through your RPC URL' : 'through your wallet') + ', at block ' + number(hub.head)}>
-    <span class="dot {reading ? '' : good ? 'ok' : 'bad'}"></span>{#if reading}<Skeleton chars={14} />{:else}<span class="said">{good ? 'Connected.' : 'Not connected.'}</span>{/if}
+  <span class="chain node" id="chain" title={nodeWhy}>
+    <span class="dot {node === 'reading' ? '' : node === 'ok' ? 'ok' : 'bad'}"></span>{#if node === 'reading'}<Skeleton chars={19} />{:else}<span class="said">{node === 'ok' ? 'Node connected.' : node === 'away' ? 'Node not answering.' : 'No node.'}</span>{/if}<button type="button" class="link" class:off={!nodeCanSet} tabindex={nodeCanSet ? 0 : -1} onclick={setNode}>Set Node</button>
   </span>
   <span class="chain operator" id="operator" title={opReading ? '' : opWhy}>
     <span class="dot {opReading ? '' : link.phase === 'open' ? 'ok' : 'bad'}"></span>{#if opReading}<Skeleton chars={23} />{:else}<span class="said">{link.phase === 'open' ? 'Operator connected.' : link.phase === 'away' ? 'Operator not answering.' : 'No operator.'}</span>{/if}<button type="button" class="link" class:off={!opCanSet} tabindex={opCanSet ? 0 : -1} onclick={setOperator}>Set Operator</button>

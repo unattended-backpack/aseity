@@ -10,3 +10,6 @@ export const noOperator = () => link.phase === 'none' || link.phase === 'away';
 export function setOperator() {
   void connection.openWallet();
 }
+
+/** The same for the node: the wallet asks for one when it has none. */
+export const setNode = setOperator;
