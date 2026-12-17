@@ -322,6 +322,9 @@ interface Last {
   node?: boolean
   notDeployed?: boolean
   keys?: boolean
+  /** No backup holds the keystore as it is: its alarm. */
+  unsaved?: boolean
+  headEmpty?: boolean
 }
 const LAST = 'ark:last-view'
 let lastKept = ''
@@ -333,7 +336,14 @@ function remember(): void {
   const last: Last = s.locked || s.stage === 'locked'
     ? { v: 'locked' }
     : s.stage === 'unlocked'
-      ? { v: 'home', node: Boolean(s.settings.rpcUrl), notDeployed: notDeployed(s), keys: Boolean(s.settings.rpcUrl) && (s.keyCount ?? 0) > 1 }
+      ? {
+          v: 'home',
+          node: Boolean(s.settings.rpcUrl),
+          notDeployed: notDeployed(s),
+          keys: Boolean(s.settings.rpcUrl) && (s.keyCount ?? 0) > 1,
+          unsaved: !s.backedUp,
+          headEmpty: Boolean(s.settings.rpcUrl) && headEmpty(s),
+        }
       : {}
   const text = JSON.stringify(last)
   if (text === lastKept) return
@@ -382,10 +392,22 @@ function sketch(): HTMLElement[] {
         last.keys ? h('p', { class: 'soft' }, skeleton('Signs with key 1 of 2 on this chain.')) : false,
         h('div', { class: 'stack' }, ...['Send', 'Receive', 'History', 'Settings'].map((label, i) => hidden(h('button', { type: 'button', class: i === 0 ? 'primary' : undefined, tabindex: '-1' }, label)))),
       ),
+      last.unsaved ? h('div', { class: 'alarm' }, 'No backup holds this keystore as it is now. ', h('button', { type: 'button', class: 'link', tabindex: '-1' }, 'Export one.')) : false,
+      last.headEmpty
+        ? h('div', { class: 'alarm' }, skeleton("The relay chain's head holds nothing. Send it 0.01 ETH once, from any wallet or faucet; the vault funds every head after it."), h('br'), skeleton(ADDRESS_SAMPLE, 'hex'))
+        : false,
+      last.node
+        ? h(
+            'section',
+            { 'aria-busy': 'true' },
+            fact(h('span', {}, 'Relay chain head, address ', skeleton('0')), skeleton(short(ADDRESS_SAMPLE)), ' · ', skeleton('0.000000 ETH')),
+            h('p', { class: 'soft' }, 'An ordinary address that submits your next transaction and is never used again. It holds only what the vault paid it.'),
+          )
+        : false,
       noteLine(),
-    ]
+    ].filter((p): p is HTMLElement => p !== false)
   }
-  return []
+  return [noteLine()]
 }
 
 // ---------------------------------------------------------------------------
@@ -617,7 +639,6 @@ function home(s: State): HTMLElement[] {
         h('button', { type: 'button', onclick: () => go({ name: 'settings' }) }, 'Settings'),
       ),
     ),
-    noteLine(),
     !node ? rpcBox(s) : false,
     !s.backedUp ? h('div', { class: 'alarm' }, 'No backup holds this keystore as it is now. ', h('button', { type: 'button', class: 'link', onclick: () => go({ name: 'settings' }) }, 'Export one.')) : false,
     node && headEmpty(s)
@@ -644,6 +665,8 @@ function home(s: State): HTMLElement[] {
           h('p', { class: 'soft' }, 'An ordinary address that submits your next transaction and is never used again. It holds only what the vault paid it.'),
         )
       : false,
+    // At the foot: a note of any length, coming late (the node's error), moves nothing above it.
+    noteLine(),
   ]
   return sections.filter(Boolean) as HTMLElement[]
 }
@@ -893,7 +916,6 @@ function settingsView(s: State): HTMLElement[] {
         h('div', { class: 'stack' }, h('button', { type: 'submit', class: 'primary', id: 'save' }, 'Save')),
       ),
     ),
-    noteLine(),
     rpcBox(s),
     h(
       'section',
@@ -924,6 +946,8 @@ function settingsView(s: State): HTMLElement[] {
       h('div', { class: 'stack' }, h('button', { type: 'button', id: 'rotate', onclick: (e) => void rotate(e), disabled: !onChain }, 'Rotate Key')),
       !onChain ? h('p', { class: 'soft' }, 'The vault must exist on this chain first.') : false,
     ),
+    // At the foot: a note of any length, coming late (a backup saved, a node's error), moves nothing above it.
+    noteLine(),
   ]
 }
 

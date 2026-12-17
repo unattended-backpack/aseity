@@ -151,8 +151,10 @@ export async function showApproval(app: HTMLElement, id: string, done: (after?: 
               h('p', { class: 'line' }, approval.title),
               fact('Chain', chainName(state.settings.chainId)),
               // Locked, nothing of the vault is shown until the holder unlocks it here. Its balance as the node tells it.
-              !locked && state.account
-                ? fact('Vault', state.account, state.reading ? h('span', {}, ' · ', skeleton('0.000000 ETH')) : state.balance ? ` · ${ether(state.balance)} ETH` : '')
+              // Its balance on a line of its own, so that the address's line is the same before and after it comes.
+              !locked && state.account ? fact('Vault', state.account) : false,
+              !locked && state.account && (state.reading || state.balance)
+                ? fact('Balance', state.reading ? skeleton('0.000000 ETH') : `${ether(state.balance!)} ETH`)
                 : false,
               ...approval.lines.map((l) => h('p', { class: l.warning ? 'line warning' : 'line' }, l.warning ? '⚠ ' : '', l.text)),
               approval.detail ? h('pre', { class: 'detail' }, approval.detail) : false,

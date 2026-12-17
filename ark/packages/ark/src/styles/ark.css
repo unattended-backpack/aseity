@@ -120,11 +120,9 @@ button.link { border: 0; padding: 0; color: var(--link); background: transparent
 button.link:hover { text-decoration: underline; }
 button.copy { border: 0; padding: 0; color: var(--ink); background: transparent; text-align: left; font-size: 13px; overflow-wrap: anywhere; }
 button.copy:hover { color: var(--link); }
-/* Copied: said over the line above, at its right, so that the line itself does not change. */
-button.copy { position: relative; }
-button.copy[data-copied]::after { content: "copied"; position: absolute; right: 0; bottom: 100%; padding: 0 0 0 6px; font-size: 12px;
-  line-height: 16px; color: var(--soft); background: var(--panel); white-space: nowrap; pointer-events: none; }
-.stack button.copy[data-copied]::after { right: 10px; bottom: auto; top: 50%; transform: translateY(-50%); background: transparent; }
+/* Copied: the copy turns green, its text and its box as they were, so that nothing moves and nothing is covered. */
+button.copy[data-copied], .stack button.copy[data-copied] { color: var(--green); }
+.stack button.copy[data-copied] { border-color: var(--green); }
 /* A URL's Copy: as wide as Copied, so that the URL beside it does not wrap again. */
 .suggested button.copy-url { flex: none; min-width: 6ch; text-align: right; }
 .address { font-size: 14px; line-height: 20px; overflow-wrap: anywhere; margin: 0; }
