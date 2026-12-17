@@ -120,6 +120,13 @@
 
 <svelte:head><title>{at === null ? 'Aseity' : title}</title></svelte:head>
 
+<!-- No operator: held to the top of the window over the page, as the wallet's own alarm and in its words, so that said
+     or gone it moves nothing. Its link opens the wallet, where one is chosen. -->
+<div class="alarm-top">
+  {#if !setup && hub.cfg && !connection.decided && connection.problem}
+    <div class="alarm">You have no operator. <button type="button" class="link" disabled={opening} onclick={() => void openWallet()}>Choose one.</button></div>
+  {/if}
+</div>
 <header class="top">
   <!-- A machine's name is read from the chain: until then it is skeleton, and what its app is, the app it ran last time. -->
   <h1 id="title">
@@ -168,8 +175,4 @@
     {#if fault}<div class="alarm">This page could not draw what it read: {fault}. What it shows may be stale.</div>{/if}
   </div>
   <svelte:boundary onerror={failed}><Alarms {machine} /></svelte:boundary>
-  {#if !setup && hub.cfg && !connection.decided && connection.problem}
-    <div class="alarm">No operator is chosen for this hub: {connection.problem.replace(/\.$/, "")}. The page reads the chain and talks to no operator.
-      <button type="button" class="copy" class:busy={opening} onclick={() => void openWallet()}>{account.chosen === account.embeddedId ? 'Open the Embedded Signer' : account.chosen === account.arkId ? 'Open the Injected Signer' : 'Choose in the wallet'}</button></div>
-  {/if}
 </div>

@@ -444,6 +444,12 @@ button.deposit { min-width: calc(20ch + 28px); }
 .alarms { position: sticky; bottom: 0; z-index: 20; margin-top: 16px; }
 .alarms .alarm, .alarms .notice { margin: 8px 0 0; box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.12); }
 .alarms .notice { background: var(--bg); }
+/* What is wrong with the hub's connection, held to the top of the window over the page (Site.svelte): the wallet's alarm. */
+.alarm-top { position: sticky; top: 0; height: 0; z-index: 21; }
+.alarm-top .alarm { position: absolute; top: 0; left: 0; right: 0; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; box-shadow: 0 4px 16px rgba(0, 0, 0, 0.12); }
+.alarm-top button.link { border: 0; padding: 0; font: inherit; color: var(--link); background: transparent; cursor: pointer; }
+.alarm-top button.link:hover { text-decoration: underline; }
+.alarm-top button.link:disabled { opacity: 1; cursor: progress; }
 /* The chain's word in the status line keeps the width of its longest. */
 .status .said { display: inline-block; min-width: 14ch; }
 /* A status column is as wide as its widest badge (settling, with its mark), so a message moving up the ladder moves no column. */
