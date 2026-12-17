@@ -103,7 +103,7 @@ class Operator {
     return j.result;
   };
   // A reader of the chain alone: the hub's logs, each Marker log with its batch's entries for the machine
-  // (`batchEntries`): the appendEntry calls of the upload the Messages log of the same transaction names.
+  // (`batchEntries`): each entry of the upload the Messages log of the same transaction names, as its own appendEntry call.
   const uploads = "0x" + (await rpc("eth_call", [{ to: cfg.hub, data: (await rpc("web3_sha3", ["0x" + Buffer.from("uploads()").toString("hex")])).slice(0, 10) }, "latest"])).slice(26, 66);
   const entryTopic = await rpc("web3_sha3", ["0x" + Buffer.from("Entry(bytes32,uint256,uint256,uint256,bytes32)").toString("hex")]);
   const chainLogs = async (replica) => {
@@ -116,7 +116,13 @@ class Operator {
       if (!upload) continue;
       const found = await rpc("eth_getLogs", [{ address: uploads, fromBlock: "0x" + cfg.from.toString(16), toBlock: "latest", topics: [entryTopic, upload, log.topics[1]] }]);
       log.batchEntries = [];
-      for (const e of found) log.batchEntries.push((await rpc("eth_getTransactionByHash", [e.transactionHash])).input);
+      // Each entry as the one call that appends it alone, picked by its word out of the transaction's input
+      // (`appendEntry` or `appendEntries`, its own or a smart account's), as the page reads it.
+      for (const e of found) {
+        const input = (await rpc("eth_getTransactionByHash", [e.transactionHash])).input;
+        const call = W.appendedCall(input, "0x" + e.data.slice(2 + 128, 2 + 192));
+        if (call) log.batchEntries.push(call);
+      }
     }
     return logs;
   };

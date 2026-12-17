@@ -58,7 +58,13 @@ const text = (s) => new TextEncoder().encode(s);
       if (!upload) continue;
       const found = await rpc("eth_getLogs", [{ address: uploads, fromBlock: "0x" + cfg.from.toString(16), toBlock: "latest", topics: [entryTopic, upload, log.topics[1]] }]);
       log.batchEntries = [];
-      for (const e of found) log.batchEntries.push((await rpc("eth_getTransactionByHash", [e.transactionHash])).input);
+      // Each entry as the one call that appends it alone, picked by its word out of the transaction's input
+      // (`appendEntry` or `appendEntries`, its own or a smart account's), as the page reads it.
+      for (const e of found) {
+        const input = (await rpc("eth_getTransactionByHash", [e.transactionHash])).input;
+        const call = W.appendedCall(input, "0x" + e.data.slice(2 + 128, 2 + 192));
+        if (call) log.batchEntries.push(call);
+      }
     }
     return logs;
   };
