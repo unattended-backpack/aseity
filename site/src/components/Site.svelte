@@ -107,26 +107,10 @@
       choosing = null;
     }
   };
-  let opening = $state(false);
-  const openWallet = async () => {
-    opening = true;
-    try {
-      await connection.openWallet();
-    } finally {
-      opening = false;
-    }
-  };
 </script>
 
 <svelte:head><title>{at === null ? 'Aseity' : title}</title></svelte:head>
 
-<!-- No operator: held to the top of the window over the page, as the wallet's own alarm and in its words, so that said
-     or gone it moves nothing. Its link opens the wallet, where one is chosen. -->
-<div class="alarm-top">
-  {#if !setup && hub.cfg && !connection.decided && connection.problem}
-    <div class="alarm">You have no operator. <button type="button" class="link" disabled={opening} onclick={() => void openWallet()}>Choose one.</button></div>
-  {/if}
-</div>
 <header class="top">
   <!-- A machine's name is read from the chain: until then it is skeleton, and what its app is, the app it ran last time. -->
   <h1 id="title">

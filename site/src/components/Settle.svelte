@@ -3,7 +3,7 @@
 <script lang="ts">
   import { account } from '../lib/account.svelte';
   import { ether, listed, number, plural, seconds } from '../lib/format';
-  import { setOperator } from '../lib/cog';
+  import { noOperator, setOperator } from '../lib/cog';
   import { hub } from '../lib/hub.svelte';
   import { link } from '../lib/link.svelte';
   import { canSettle } from '../lib/posting';
@@ -27,7 +27,7 @@
   const under = $derived(landing !== null && ['leaves', 'closing', 'planning', 'sending'].includes(landing.stage));
 
   // Going on needs an operator, and none answers.
-  const unset = $derived((phase === 'idle' || (phase === 'stopped' && !settling.left.length)) && link.phase !== 'open' && link.phase !== 'connecting');
+  const unset = $derived((phase === 'idle' || (phase === 'stopped' && !settling.left.length)) && noOperator());
 
   const label = $derived(
     unset ? 'Set Operator' :

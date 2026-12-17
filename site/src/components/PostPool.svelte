@@ -4,6 +4,7 @@
      chain, until a batch carries it and a settlement takes it in. -->
 <script lang="ts">
   import { account } from '../lib/account.svelte';
+  import { noOperator, setOperator } from '../lib/cog';
   import { postPool } from '../lib/entries';
   import { listed, number, plural } from '../lib/format';
   import { hub } from '../lib/hub.svelte';
@@ -20,8 +21,12 @@
   const open = $derived(link.phase === 'open');
   const ready = $derived(open && account.using !== null && !note.busy);
 
+  // Posting needs an operator, and none answers: the button opens the wallet, where one is chosen, as Settle's does.
+  const unset = $derived(!note.busy && noOperator());
+
   const label = $derived(
-    !open ? 'Connect to an operator to post'
+    unset ? 'Set Operator'
+    : !open ? 'Connecting to the operator'
     : !account.using ? 'Connect a wallet to post'
     : note.busy ? 'Posting'
     : !pool.length ? 'Nothing to post'
@@ -41,7 +46,7 @@
 <section>
   <h2>Post</h2>
   <div class="row">
-    <button type="button" class="primary post-pool" id="post-pool" class:busy={note.busy} disabled={!ready || !pool.length} onclick={go}>{label}</button>
+    <button type="button" class="primary post-pool" id="post-pool" class:busy={note.busy} disabled={!unset && (!ready || !pool.length)} onclick={unset ? setOperator : go}>{label}</button>
   </div>
   <p class="note slot3">{help}</p>
   <NoteLine {note} lines={2} />
