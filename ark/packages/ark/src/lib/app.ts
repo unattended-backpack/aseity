@@ -445,7 +445,7 @@ function chainBox(s: State): HTMLElement {
   return h(
     'section',
     { class: 'chain' },
-    fact('Chain', id === NO_CHAIN ? 'None: give a node below, and its chain is the one it answers.' : `${chainLabel(id)}, from this node`),
+    fact('Chain', id === NO_CHAIN ? 'None until a node is given' : `${chainLabel(id)}, from this node`),
     others.length ? h('p', { class: 'soft' }, 'Other chains you gave a node for:') : false,
     ...others.map((other) =>
       h(

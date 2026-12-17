@@ -55,6 +55,9 @@ test('chrome: a page suggests its hub\'s operators, and the holder chooses one',
     }, false)
     expect(mismatch).toBeUndefined()
     expect(await bg.run<string>('globalThis.__refused')).toMatch(/is on Local development chain \(1337\), and this hub is on Sepolia \(11155111\)/)
+    // A node that is no RPC URL is refused as well, never dropped; the request stays open.
+    const notUrl = await bg.run<string>(`globalThis.arkTest.decide(${JSON.stringify((await bg.run<Approval[]>('globalThis.arkTest.approvals()'))[0]!.id)}, true, ${JSON.stringify({ node: 'localhost:8545', operators: ['https://two.example'] })}).then(() => 'kept', (e) => e.message)`)
+    expect(notUrl).toMatch(/An RPC URL starts with/)
     const open = await bg.run<Approval[]>('globalThis.arkTest.approvals()')
     expect(open).toHaveLength(1)
     await bg.run(`globalThis.arkTest.decide(${JSON.stringify(open[0]!.id)}, false)`)

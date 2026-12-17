@@ -351,10 +351,12 @@ async function hubRequest(origin: string, method: string, raw: unknown): Promise
   const hasNode = Boolean(s.nodes?.[String(chainId)] || (chainId === s.chainId && s.rpcUrl))
   // The node's box, while Ark has none for the chain: with what the page suggests, if anything ('' for nothing).
   const node = hasNode ? null : isService(a.node) ? a.node : ''
-  // What the holder chose: the operators ticked, and the node given if Ark had none for the chain.
+  // What the holder chose: the operators ticked, and the node given if Ark had none for the chain, as typed: one that
+  // is no RPC URL is refused when it is checked, never dropped.
+  const typed = (answer: Answered) => (typeof answer.choice?.node === 'string' ? answer.choice.node.trim() : '')
   const chosenOf = (answer: Answered) => ({
     ticked: (answer.choice?.operators ?? []).filter((u) => offered.includes(u) || isService(u)),
-    given: !hasNode && isService(answer.choice?.node) ? answer.choice!.node! : null,
+    given: !hasNode && typed(answer) ? typed(answer) : null,
   })
   const keep = async (answer: Answered) => {
     if (!answer.approved) return

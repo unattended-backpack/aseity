@@ -766,7 +766,7 @@ async function checkNode(given: string): Promise<{ host: string; id: number }> {
   } catch {
     throw new Error(RPC_SCHEMES)
   }
-  if (!/^(https?|wss?):$/.test(url.protocol) || given.length > 256) throw new Error(RPC_SCHEMES)
+  if (!/^(https?|wss?):$/.test(url.protocol)) throw new Error(RPC_SCHEMES)
   let id: number, code: string
   try {
     id = Number(BigInt(await probe<string>(given, 'eth_chainId', [])))

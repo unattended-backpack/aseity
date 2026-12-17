@@ -82,6 +82,8 @@ export async function showApproval(app: HTMLElement, id: string, done: (after?: 
           note = error instanceof Error ? error.message : String(error)
           release()
           show(approval, state)
+          // Drawn again in place, the boxes keep what was typed: Use These is as they make it, to try again.
+          changed()
         },
       )
     }
