@@ -161,7 +161,7 @@ pass "relay-address reports what the last head kept"
 
 echo "Funds ..."
 H=$(head_); B=$(bal "$H")
-set_bal "$H" 1000000000000
+set_bal "$H" 0
 refused short-direct send TO="$RECIPIENT" VALUE=0.01
 says 'Send it 0\.[0-9]+ more, from any wallet'
 eq "$(nonce "$H")" 0 "the head's nonce after a refusal"
@@ -321,6 +321,9 @@ pass "one relay carries two holders' operations and the vault's funding operatio
 
 K5=$(key pq5); A5=$(account_of "$K5"); fund "$A5" 0.5ether; H=$(head_); B=$(bal "$H")
 set_bal "$H" 1000000000000
+# At 10 gwei of base fee even the lowest fee the relay would try costs more than the head holds; on a quiet chain the
+# base fee decays until 0.000001 ether is enough for a relay at its floor.
+rpc anvil_setNextBlockBaseFeePerGas "$(cast to-hex 10000000000)"; mine
 refused short-ep send LOCAL_KEY="$K5" TO="$RECIPIENT" VALUE=0.01
 says 'this relay needs 0\.[0-9]+ ether up front'
 says 'Send it 0\.[0-9]+ more, from any wallet'
