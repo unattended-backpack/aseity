@@ -12,11 +12,11 @@ const TRASH_SVG =
   '<svg aria-hidden="true" viewBox="0 0 20 20" fill="none"><path d="M3.5 5.5h13M8 5.5V3.5h4v2M5.5 5.5l.8 11h7.4l.8-11M8.5 8.5v5.5M11.5 8.5v5.5" stroke="currentColor" stroke-width="1.6"/></svg>'
 
 const copyButton = (text: string): HTMLElement =>
-  h('button', { type: 'button', class: 'link', onclick: (e) => (void navigator.clipboard.writeText(text), ((e.currentTarget as HTMLElement).textContent = 'Copied')) }, 'Copy')
+  h('button', { type: 'button', class: 'link copy-url', onclick: (e) => (void navigator.clipboard.writeText(text), ((e.currentTarget as HTMLElement).textContent = 'Copied')) }, 'Copy')
 
 /** URLs to copy into a box, under `lead` ("The page suggests:"); nothing when there are none. */
 export const suggested = (urls: string[], lead: string): HTMLElement | false =>
-  urls.length ? h('div', { class: 'suggested' }, h('p', { class: 'soft' }, lead), ...urls.map((u) => h('div', {}, h('span', { class: 'mono' }, u), copyButton(u)))) : false
+  urls.length ? h('div', { class: 'suggested' }, h('p', { class: 'soft' }, lead), ...urls.map((u) => h('div', { 'data-key': u }, h('span', { class: 'mono' }, u), copyButton(u)))) : false
 
 /** The Ethereum RPC URL's part: its description, its label and box, and what is suggested. */
 export function rpcPart(options: { id: string; value?: string; suggestions: string[]; lead: string }): { parts: (HTMLElement | false)[]; input: HTMLInputElement } {
@@ -34,7 +34,8 @@ export function rpcPart(options: { id: string; value?: string; suggestions: stri
  */
 export function operatorPart(options: { urls?: string[]; suggestions: string[]; lead: string; changed?: () => void }): { parts: (HTMLElement | false)[]; values: () => string[] } {
   const changed = options.changed ?? (() => undefined)
-  const list = h('div', { class: 'operator-list' })
+  // The holder's own boxes: a view drawn again in place leaves them as typed, added and deleted (`patch`).
+  const list = h('div', { class: 'operator-list', 'data-own': true })
   const renumber = () => list.querySelectorAll('.number').forEach((n, i) => (n.textContent = String(i + 1)))
   const addRow = (value = '', focus = true) => {
     const input = h('input', { type: 'text', class: 'operator', value, placeholder: PLACEHOLDER, autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Operator URL' })

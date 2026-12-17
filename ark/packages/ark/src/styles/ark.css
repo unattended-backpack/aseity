@@ -2,7 +2,7 @@
    by day and Madness Black by night, Sigil Red and Gold for what acts, square corners everywhere. The face is Geist
    Mono (Vercel, SIL Open Font License 1.1). One sheet for the whole extension: markup uses these classes and has no
    styles of its own. */
-@font-face { font-family: "GeistMono-Regular"; font-display: swap;
+@font-face { font-family: "GeistMono-Regular"; font-display: block;
   src: url("../assets/geist-mono.woff2") format("woff2"); }
 :root {
   color-scheme: light;
@@ -21,6 +21,7 @@
   --amber: #dd6b20; --amber-bg: #fffaf0;
   --green: #38a169; --green-bg: #f0fff4;
   --red: #e53e3e; --red-bg: #fff5f5; --alarm: #fed7d7;
+  --skeleton-start: rgba(36, 32, 30, 0.05); --skeleton-end: rgba(36, 32, 30, 0.1);
 }
 :root[data-theme=dark] {
   color-scheme: dark;
@@ -38,6 +39,7 @@
   --amber: #feebcb; --amber-bg: #7b341e;
   --green: #9ae6b4; --green-bg: #22543d;
   --red: #feb2b2; --red-bg: #822727; --alarm: #63171b;
+  --skeleton-start: rgba(250, 235, 210, 0.05); --skeleton-end: rgba(250, 235, 210, 0.1);
 }
 * { box-sizing: border-box; border-radius: 0; }
 [hidden] { display: none !important; }
@@ -76,9 +78,10 @@ h2 { font-size: 13px; line-height: 20px; text-transform: uppercase; letter-spaci
 
 .fact { margin: 0 0 8px; min-width: 0; }
 .fact:last-child { margin-bottom: 0; }
-.fact b, .fact span { display: block; }
-.fact b { font-weight: 400; color: var(--soft); font-size: 12px; }
-.fact span { font-size: 13px; overflow-wrap: anywhere; }
+/* Its name and its value, each a line of its own; what is inside them (a skeleton, a copy) keeps its own box. */
+.fact > b, .fact > span { display: block; }
+.fact > b { font-weight: 400; color: var(--soft); font-size: 12px; }
+.fact > span { font-size: 13px; overflow-wrap: anywhere; }
 .dot { display: inline-block; flex: none; width: 8px; height: 8px; background: var(--grey); margin-right: 8px; }
 .dot.ok { background: var(--green); } .dot.bad { background: var(--red); }
 
@@ -95,6 +98,11 @@ button.primary:hover:not(:disabled) { background: var(--hover); border-color: tr
 button:disabled { opacity: 0.4; cursor: default; }
 .note { font-size: 12.5px; color: var(--soft); margin: 8px 0 0; overflow-wrap: anywhere; }
 .note:empty { display: none; }
+/* A view's note: its line kept, empty or not, so that a note or an error coming later moves nothing under it. */
+.note[role=status], .note[role=status]:empty { display: block; min-height: 20px; }
+/* Between a view's boxes, the line sits in the gap's own room, the same whether it says anything or not. */
+#app > .note[role=status] { margin: -8px 0; }
+.note.working::after { content: " ▮"; animation: blink 1s steps(1) infinite; }
 .note.bad { color: var(--red); } .note.good { color: var(--green); }
 .alarm { background: var(--alarm); color: var(--ink); padding: 10px 14px; }
 a { color: var(--link); text-decoration: none; }
@@ -107,14 +115,18 @@ a:hover { text-decoration: underline; }
 .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
 /* One size of text everywhere: labels 12px, fields 13px, all else 14px. */
 .small { margin: 8px 0 0; }
-.busy { margin: 0; }
-.busy::after { content: " ▮"; animation: blink 1s steps(1) infinite; }
 @keyframes blink { 50% { opacity: 0; } }
 button.link { border: 0; padding: 0; color: var(--link); background: transparent; align-self: flex-start; }
 button.link:hover { text-decoration: underline; }
 button.copy { border: 0; padding: 0; color: var(--ink); background: transparent; text-align: left; font-size: 13px; overflow-wrap: anywhere; }
 button.copy:hover { color: var(--link); }
-button.copy[data-copied]::after { content: " · copied"; color: var(--soft); }
+/* Copied: said over the line above, at its right, so that the line itself does not change. */
+button.copy { position: relative; }
+button.copy[data-copied]::after { content: "copied"; position: absolute; right: 0; bottom: 100%; padding: 0 0 0 6px; font-size: 12px;
+  line-height: 16px; color: var(--soft); background: var(--panel); white-space: nowrap; pointer-events: none; }
+.stack button.copy[data-copied]::after { right: 10px; bottom: auto; top: 50%; transform: translateY(-50%); background: transparent; }
+/* A URL's Copy: as wide as Copied, so that the URL beside it does not wrap again. */
+.suggested button.copy-url { flex: none; min-width: 6ch; text-align: right; }
 .address { font-size: 14px; line-height: 20px; overflow-wrap: anywhere; margin: 0; }
 .line { margin: 0 0 6px; overflow-wrap: anywhere; }
 .line.warning { color: var(--amber); background: var(--amber-bg); padding: 4px 8px; }
@@ -185,3 +197,23 @@ hr.divide + .stack { margin-top: 0; }
 .operator-row.numbered input { padding-left: 40px; }
 .operator-row .icon.delete { padding: 6px; }
 .forget-hub { margin: 12px 0 0; }
+
+/* Loading, as Sigil's Vigil shows it: a block in the very box the content will take (the same face, size and line,
+   the sample's own width), the text colour at 5%, a band at 10% sweeping across it every two seconds; its text and
+   children hidden, nothing to press. The content takes its place without moving anything. */
+.skeleton { position: relative; display: inline-block; vertical-align: top; max-width: 100%; overflow: hidden;
+  background: var(--skeleton-start); color: transparent !important; opacity: 0.5; pointer-events: none; user-select: none;
+  cursor: default; }
+.skeleton > * { visibility: hidden; }
+.skeleton.block { display: block; }
+/* An address to come: as an address is drawn (`button.copy.hex`), on one line, its type shrunk to a narrow panel. */
+.skeleton.hex { white-space: nowrap; font-size: min(13px, calc((100vw - 64px) / 25.5)); }
+.skeleton::after, button.pending::after { content: ""; position: absolute; inset: 0; pointer-events: none; will-change: transform;
+  transform: translateX(-100%); animation: skeleton-sweep 2s linear infinite;
+  background-image: linear-gradient(90deg, transparent 0%, transparent 32%, var(--skeleton-end) 46%, var(--skeleton-end) 54%, transparent 68%, transparent 100%); }
+@keyframes skeleton-sweep { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+/* A button pressed and at work: the same box and label, the same band sweeping across it; nothing else can be pressed
+   meanwhile (the view is inert). */
+button.pending { position: relative; overflow: hidden; cursor: progress; }
+button.pending::after { --skeleton-end: color-mix(in srgb, currentColor 22%, transparent); }
+@media (prefers-reduced-motion: reduce) { .skeleton::after, button.pending::after { animation: none; } }

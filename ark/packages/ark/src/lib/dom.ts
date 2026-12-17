@@ -1,7 +1,7 @@
 // A small way to build the pages' markup, with text always set as text: nothing
 // a node or a web page supplies is ever parsed as HTML.
 
-type Child = Node | string | false | null | undefined
+export type Child = Node | string | false | null | undefined
 type Props = Record<string, string | boolean | ((event: Event) => void) | undefined>
 
 export function h<K extends keyof HTMLElementTagNameMap>(
@@ -22,8 +22,56 @@ export function h<K extends keyof HTMLElementTagNameMap>(
 }
 
 /** A fact: its name small and soft, its value below. */
-export const fact = (name: string, ...value: Child[]): HTMLElement =>
+export const fact = (name: Child, ...value: Child[]): HTMLElement =>
   h('p', { class: 'fact' }, h('b', {}, name), h('span', {}, ...value))
 
 /** An address shortened for a line, whole in its title. */
 export const short = (address: string): string => `${address.slice(0, 8)}…${address.slice(-6)}`
+
+/**
+ * A skeleton: `sample` laid out in its own box, as the content to come will be (the same face, size and line), with
+ * the text hidden and a band sweeping across it. Vigil's; drawn by `.skeleton` in ark.css.
+ */
+export const skeleton = (sample: string, kind?: 'block' | 'hex'): HTMLElement =>
+  h('span', { class: kind ? `skeleton ${kind}` : 'skeleton', 'aria-hidden': 'true' }, sample)
+
+/** `value` shown by `show` once known; until then a skeleton of `sample`. */
+export const known = <T>(value: T | undefined, show: (value: T) => Child, sample: string): Child =>
+  value === undefined ? skeleton(sample) : show(value)
+
+/** Whether `old` can be changed into `next` in place: the same kind of node, tag, id and key (`data-key`). */
+function same(old: Node, next: Node): boolean {
+  if (old.nodeType !== next.nodeType) return false
+  if (!(old instanceof Element) || !(next instanceof Element)) return true
+  return old.tagName === next.tagName && old.id === next.id && old.getAttribute('data-key') === next.getAttribute('data-key')
+}
+
+/**
+ * Makes `into`'s children what `children` are, changing in place only what differs: a skeleton filled, a word
+ * changed, a part added. What stays is not drawn again: a field keeps what was typed in it (its `value` attribute
+ * follows the state; what the holder typed wins) and its focus, a copy keeps its mark. An element listed `data-own`
+ * is the holder's to change (the operators' boxes) and keeps its children unless `all`. An element's listeners stay
+ * those it was made with: whatever they act on is keyed (`data-key`), so that an element is reused only for the same
+ * thing.
+ */
+export function patch(into: Element, children: Node[], all = false): void {
+  const olds = [...into.childNodes]
+  children.forEach((next, i) => {
+    const old = olds[i]
+    if (!old) into.append(next)
+    else if (same(old, next)) patchNode(old, next, all)
+    else into.replaceChild(next, old)
+  })
+  for (const old of olds.slice(children.length)) old.remove()
+}
+
+function patchNode(old: Node, next: Node, all: boolean): void {
+  if (!(old instanceof Element) || !(next instanceof Element)) {
+    if (old.nodeValue !== next.nodeValue) old.nodeValue = next.nodeValue
+    return
+  }
+  for (const { name } of [...old.attributes]) if (!next.hasAttribute(name) && name !== 'data-copied') old.removeAttribute(name)
+  for (const { name, value } of [...next.attributes]) if (old.getAttribute(name) !== value) old.setAttribute(name, value)
+  if (old.hasAttribute('data-own') && !all) return
+  patch(old, [...next.childNodes], all)
+}
