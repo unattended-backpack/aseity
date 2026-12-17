@@ -1,10 +1,8 @@
-/** Open the settings at the operator's box. */
+// "Set Operator": the operators for this hub are chosen in the wallet (connect.svelte.ts), so the button opens it
+// there. It once opened a settings panel at the top of the page, which is gone; the press then did nothing.
+import { connection } from './connect.svelte';
+
+/** Open the wallet where this hub's operators are chosen. */
 export function setOperator() {
-  // Once the click that asked is over: a click outside the settings shuts them.
-  setTimeout(() => {
-    const cog = document.getElementById('settings');
-    if (cog?.getAttribute('aria-expanded') !== 'true') cog?.click();
-    document.body.scrollTo({ top: 0 });
-    setTimeout(() => document.querySelector<HTMLInputElement>('.panel .operator-address')?.focus());
-  });
+  void connection.openWallet();
 }
