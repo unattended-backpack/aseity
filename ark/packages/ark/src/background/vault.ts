@@ -29,7 +29,7 @@ const RPC_SCHEMES = 'An RPC URL starts with wss://, ws://, https:// or http://.'
 const TIP = '100000000'
 
 /** No node, so no chain: the holder gives a node, and its chain is the one it answers. */
-export const DEFAULT_SETTINGS: Settings = { chainId: NO_CHAIN, rpcUrl: '', lockMinutes: 30 }
+export const DEFAULT_SETTINGS: Settings = { chainId: NO_CHAIN, rpcUrl: '' }
 
 /** The sealed keystore and what is public of it. */
 interface Kept {
@@ -228,14 +228,7 @@ async function need(): Promise<{ vault: Kept; open: Unlocked; s: Settings }> {
   if (!vault) throw new Error('There is no vault here yet.')
   const open = await unlocked()
   if (!open) throw new Error('The vault is locked.')
-  await touch()
   return { vault, open, s: await chained() }
-}
-
-/** Puts off the automatic lock: Ark stays open for the settings' minutes after its last use. */
-async function touch(): Promise<void> {
-  const { lockMinutes } = await settings()
-  if (lockMinutes > 0) await browser.alarms.create('ark-lock', { delayInMinutes: lockMinutes })
 }
 
 /** Ark's one password, opened: the key it derives and the keystores' header, while Ark is unlocked. */
@@ -264,14 +257,10 @@ async function unlockedOf(secrets: Secrets, ring: Keyring): Promise<Unlocked> {
   return { secrets, key: ring.key, header: ring.header, publicKeys: secrets.keys.map((k) => toHex(ark.publicKey(fromHex(k)))) }
 }
 
-/** Locks Ark: every account, and the key that opens them. `_id`: the account whose alarm came, before one locked all. */
-export async function lockAccount(_id: string): Promise<void> {
-  await lockAll()
-}
+/** Locks Ark: every account, and the key that opens them. Only the holder locks it, or the browser closing. */
 async function lockAll(): Promise<void> {
   for (const a of await accounts.list()) await clearSessionOf(a.id, 'unlocked')
   await writeSession('keyring-key', null)
-  await browser.alarms.clear('ark-lock')
   events.lockChanged()
 }
 
@@ -346,7 +335,6 @@ async function openAll(ring: Keyring): Promise<void> {
     const secrets = vault && (await openWith(ring, vault.sealed))
     if (secrets) await writeSessionOf(a.id, 'unlocked', await unlockedOf(secrets, ring))
   }
-  await touch()
   events.lockChanged()
 }
 
@@ -728,21 +716,6 @@ export async function rotate(): Promise<State> {
  * unlocked (its account shown, or none).
  */
 export const events = { chainChanged: (_chainId: number): void => undefined, lockChanged: (): void => undefined }
-
-/** The lock: how many idle minutes before Ark locks. The chain is the node's (`useNode`), never set here. */
-export async function saveSettings(given: { lockMinutes: number }): Promise<State> {
-  return exclusive(async () => {
-    const before = await settings()
-    const lockMinutes = given.lockMinutes
-    if (!Number.isInteger(lockMinutes) || lockMinutes < 0 || lockMinutes > 1440) {
-      throw new Error('The lock is between 0 (the browser\'s session) and 1,440 minutes.')
-    }
-    await writeLocal('settings', { ...before, lockMinutes })
-    if (lockMinutes === 0) await browser.alarms.clear('ark-lock')
-    else if (await unlocked()) await touch()
-    return state({ node: false })
-  })
-}
 
 /** One request to a node that is not yet the settings' own. */
 async function probe<T>(url: string, method: string, params: unknown[]): Promise<T> {

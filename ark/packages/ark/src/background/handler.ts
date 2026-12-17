@@ -73,8 +73,6 @@ async function handle(request: Request): Promise<unknown> {
       return { lines: await vault.rotatePreview() }
     case 'ark:rotate':
       return vault.rotate()
-    case 'ark:settings':
-      return vault.saveSettings(request.settings)
     case 'ark:node':
       return vault.useNode(request.url)
     case 'ark:chain':

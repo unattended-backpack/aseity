@@ -1,7 +1,7 @@
 // The shapes the background keeps and the pages show. Amounts of wei are
 // decimal strings, as the core gives them: a JavaScript number cannot hold one.
 
-/** The node and chain the vault is used on, and how soon an idle unlock ends. */
+/** The node and chain the vault is used on, and the operators chosen. */
 export interface Settings {
   /**
    * The chain in use: the one its node answered when it was given, and pinned to it. 0 (`NO_CHAIN`) while no node is
@@ -10,8 +10,6 @@ export interface Settings {
   chainId: number
   /** The node the holder gave, which may hold a key: empty until one is given. */
   rpcUrl: string
-  /** Minutes of idleness before the keys are locked away; 0 keeps them until the browser closes. */
-  lockMinutes: number
   /** The node given for each chain, by the chain id it answered when given: switching back finds it. */
   nodes?: Record<string, string>
   /**

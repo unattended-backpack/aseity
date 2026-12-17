@@ -149,9 +149,6 @@ export default defineBackground({
       void vault.state().then((s) => provider.accountsChanged(s.account && s.stage === 'unlocked' ? s.account : null))
 
     browser.alarms.onAlarm.addListener((alarm) => {
-      // Each account's idle lock (`ark-lock:<id>`; `ark-lock` before Ark held several accounts).
-      if (alarm.name === 'ark-lock') void vault.lockAccount('main')
-      if (alarm.name.startsWith('ark-lock:')) void vault.lockAccount(alarm.name.slice('ark-lock:'.length))
       if (alarm.name === 'ark-poll') void vault.refresh().then(() => batch.resume())
     })
     // A look at what was sent, each minute, so that the history and the badge keep up while no page is open.

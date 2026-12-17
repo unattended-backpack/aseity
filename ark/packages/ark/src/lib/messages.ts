@@ -50,8 +50,6 @@ type Requests =
   | { type: 'ark:resign'; hash: string; fee: string }
   | { type: 'ark:rotate-preview' }
   | { type: 'ark:rotate' }
-  /** The lock's minutes: the chain is the node's, never set here. */
-  | { type: 'ark:settings'; settings: Pick<Settings, 'lockMinutes'> }
   /** A node to use: checked, and its chain, the one it answers, is the one in use; empty forgets it. */
   | { type: 'ark:node'; url: string }
   /** Use the node kept for chain `chainId`, and so that chain. */
@@ -116,7 +114,6 @@ export type Answers = {
   'ark:resign': State
   'ark:rotate-preview': Preview
   'ark:rotate': State
-  'ark:settings': State
   'ark:node': State
   'ark:chain': State
   'ark:export': Backup

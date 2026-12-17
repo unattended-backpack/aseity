@@ -24,7 +24,7 @@ The vault's authority is leanSPHINCS: hash-based, stateless, resting on Keccak-2
 
 The keystore is symmetric throughout. Argon2id stretches the password into a 256-bit key (256 MiB, three passes, one lane: about half a second), and XChaCha20-Poly1305 seals the secrets under it. Grover's search at best halves a key's strength; 128 bits remain. No public-key step is anywhere in it. The header, Argon2id's cost and salt, is the seal's associated data: a file whose parameters were changed does not open, and one asking for less than OWASP's floor or more than 2 GiB is refused before any work.
 
-Argon2id runs in the page the password is typed into, never in the background, so that its 256 MiB are returned to the browser when that page closes. The background keeps the derived key and the unlocked secrets in session storage, which both browsers clear when they close, and locks them away after thirty idle minutes unless the holder sets otherwise.
+Argon2id runs in the page the password is typed into, never in the background, so that its 256 MiB are returned to the browser when that page closes. The background keeps the derived key and the unlocked secrets in session storage, which both browsers clear when they close; nothing locks them away before then but the holder.
 
 Three things are classical, and we name them. The relay chain's addresses are ECDSA; each holds 0.01 ether for one transaction and is never used again. The link to the node is TLS, which a future quantum computer could read: it carries what the node sees anyway. And the node is trusted for what it reports, a balance or a receipt, but never for what Ark signs: every address, digest and calldata the key signs is computed by Ark's core from the chain id, the canonical addresses and the key.
 

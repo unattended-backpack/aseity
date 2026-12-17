@@ -27,9 +27,6 @@ export interface Embedded {
 /** What, done in the drawer, is choosing the page's own Ark to connect through. */
 const CHOOSING = new Set(['ark:create', 'ark:unlock', 'ark:vault-new', 'ark:account-adopt', 'ark:account-switch']);
 
-/** How long an unlocked account stays open after its last use, in minutes. */
-const LOCK_MINUTES = 30;
-
 /** The coin secret of an account: SHA-256 of a label and its first leanSPHINCS secret. Its backup holds it, so. */
 async function coinSecretOf(first: string): Promise<Uint8Array> {
   const label = new TextEncoder().encode('pcs/coins/v1');
@@ -57,7 +54,7 @@ class Wallets {
 
   /**
    * Runs Ark in the page: its views ask its handler here, its requests to the holder are shown in the drawer
-   * (`present`), its idle locks lock, the page itself is a site connected to it, and it reads this page's chain.
+   * (`present`), the page itself is a site connected to it, and it reads this page's chain.
    */
   start(present: (id: string) => void) {
     if (this.#started) return;
@@ -70,9 +67,6 @@ class Wallets {
       return answered;
     });
     provider.presentWith(present);
-    browser.alarms.onAlarm.addListener(({ name }) => {
-      if (name.startsWith('ark-lock:')) void vault.lockAccount(name.slice('ark-lock:'.length)).then(() => this.look());
-    });
     void this.#settle().then(() => this.look()).then(() => batch.resume());
   }
 
@@ -85,14 +79,14 @@ class Wallets {
   async #settle() {
     const cfg = hub.cfg;
     if (cfg) {
-      const kept = ((await browser.storage.local.get('settings')).settings ?? {}) as { chainId?: number; rpcUrl?: string; lockMinutes?: number; nodes?: Record<string, string> };
+      const kept = ((await browser.storage.local.get('settings')).settings ?? {}) as { chainId?: number; rpcUrl?: string; nodes?: Record<string, string> };
       const chosen = kept.nodes?.[String(cfg.chain)] ?? (kept.chainId === cfg.chain ? (kept.rpcUrl ?? '') : '');
       const rpcUrl = session.connected ? chosen : '';
       if (chosen && !kept.nodes?.[String(cfg.chain)]) kept.nodes = { ...kept.nodes, [String(cfg.chain)]: chosen };
       // A node is its chain: with none, Ark has no chain (0).
       const chainId = rpcUrl ? cfg.chain : 0;
       if ((kept.chainId ?? 0) !== chainId || (kept.rpcUrl ?? '') !== rpcUrl) {
-        await browser.storage.local.set({ settings: { ...kept, chainId, rpcUrl, lockMinutes: kept.lockMinutes ?? LOCK_MINUTES } });
+        await browser.storage.local.set({ settings: { ...kept, chainId, rpcUrl } });
       }
     }
     const sites = ((await browser.storage.local.get('permissions')).permissions as string[] | undefined) ?? [];

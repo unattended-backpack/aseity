@@ -81,28 +81,6 @@ const session = {
   },
 };
 
-// Ark's idle locks are alarms: timers here, by name, while the page is open.
-type Alarm = { name: string };
-const timers = new Map<string, ReturnType<typeof setTimeout>>();
-const heard: ((alarm: Alarm) => void)[] = [];
-const alarms = {
-  async create(name: string, info: { delayInMinutes?: number; periodInMinutes?: number }): Promise<void> {
-    clearTimeout(timers.get(name));
-    const ms = (info.delayInMinutes ?? info.periodInMinutes ?? 1) * 60_000;
-    timers.set(name, setTimeout(() => {
-      timers.delete(name);
-      for (const listen of heard) listen({ name });
-    }, ms));
-  },
-  async clear(name: string): Promise<boolean> {
-    const had = timers.has(name);
-    clearTimeout(timers.get(name));
-    timers.delete(name);
-    return had;
-  },
-  onAlarm: { addListener: (listen: (alarm: Alarm) => void) => void heard.push(listen) },
-};
-
 type Port = {
   name: string;
   sender?: { id?: string; url?: string; tab?: { windowId?: number } };
@@ -135,7 +113,7 @@ const windows = {
   remove: async (_id: number): Promise<void> => undefined,
 };
 
-export const browser = { storage: { local, session }, alarms, runtime, windows };
+export const browser = { storage: { local, session }, runtime, windows };
 
 /**
  * The page's embedded wallets as they were kept before Ark held several accounts, each its own store

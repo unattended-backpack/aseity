@@ -852,11 +852,6 @@ function resignView(s: State, v: Extract<View, { name: 'resign' }>): HTMLElement
 }
 
 function settingsView(s: State): HTMLElement[] {
-  const lock = h('input', { type: 'text', id: 'lock-minutes', value: String(s.settings.lockMinutes), inputmode: 'numeric' })
-  const save = async (event: Event) => {
-    event.preventDefault()
-    await act(() => ask({ type: 'ark:settings', settings: { lockMinutes: Number(lock.value) }, quick: true }), { name: 'settings' }, event, 'Saving')
-  }
   const backup = async (event: Event) => {
     press(event)
     try {
@@ -887,17 +882,6 @@ function settingsView(s: State): HTMLElement[] {
   const onChain = !notDeployed(s) && (s.reading || Boolean(s.status))
   return [
     back(),
-    h(
-      'section',
-      {},
-      h(
-        'form',
-        { onsubmit: (e) => void save(e) },
-        h('label', { for: 'lock-minutes' }, 'Lock after this many idle minutes (0: when the browser closes)'),
-        lock,
-        h('div', { class: 'stack' }, h('button', { type: 'submit', class: 'primary', id: 'save' }, 'Save')),
-      ),
-    ),
     chainBox(s),
     rpcBox(s),
     h(
