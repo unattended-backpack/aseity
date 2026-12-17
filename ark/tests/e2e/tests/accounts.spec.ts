@@ -130,7 +130,8 @@ test('chrome: a page opens Ark, locked, and is answered when it closes', async (
     await window.fill('#password', FIRST)
     await window.click('#unlock')
     await expect(window.locator('#approve')).toBeVisible({ timeout: 20_000 })
-    await window.click('#decline')
+    // Declined, the window closes, which may be before the click is done with it: what the page is told is the check.
+    await window.click('#decline', { noWaitAfter: true }).catch(() => undefined)
     await expect.poll(() => chrome.run<string>('globalThis.other'), { timeout: 10_000 }).toContain('declined')
   } finally {
     await chrome.close()
