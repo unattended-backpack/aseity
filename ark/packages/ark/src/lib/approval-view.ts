@@ -24,8 +24,11 @@ export async function showApproval(app: HTMLElement, id: string, done: () => voi
       app.replaceChildren(h('section', {}, h('p', { class: 'note bad' }, error instanceof Error ? error.message : String(error))))
       return
     }
-    const answer = (approve: boolean) =>
+    // Answered once: the buttons go off at once, and the request stays until the views come back (`done`).
+    const answer = (approve: boolean) => {
+      for (const button of app.querySelectorAll<HTMLButtonElement>('.review button')) button.disabled = true
       void ask({ type: 'ark:approval', id, approve, ...(approve && approval.hub ? { choice: chosen() } : {}) }).finally(done)
+    }
     // A hub's node and operators: the holder types or pastes them in; what the page suggests is listed under, to copy.
     // Both are needed: Use These waits until the node (if the chain has none) and one operator at least are given.
     const hub = approval.hub

@@ -107,15 +107,25 @@ function takeOver(id: string): void {
 /** Whether a page's request is shown in place of the views. */
 const answeringNow = (): boolean => answering !== null
 
-/** The request `id` is answered: the views come back, read again, since the answer may have changed what they show. */
+/**
+ * The request `id` is answered: the views come back once the state is read again, drawn once from it. The answer may
+ * have changed what they show (a hub's node and operators), and drawn from the state before it they would show the
+ * request unanswered, then jump. The request stays shown, its buttons off, until then.
+ */
 function answered(id: string): void {
   if (answering !== id) return
-  answering = null
-  render()
-  void ask({ type: 'ark:state' }).then(
-    (s) => ((state = s), render()),
-    () => undefined,
-  )
+  void ask({ type: 'ark:state' })
+    .then(
+      (s) => {
+        state = s
+      },
+      () => undefined,
+    )
+    .finally(() => {
+      if (answering !== id) return
+      answering = null
+      render()
+    })
 }
 
 function go(next: View): void {
