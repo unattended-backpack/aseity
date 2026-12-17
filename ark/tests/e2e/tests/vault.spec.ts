@@ -14,7 +14,7 @@ import { proxy } from '../support/proxy'
 // same vault, whose rotated key still signs there.
 //
 // Each step goes through the background's own request handler, the one the
-// popup asks; the popup's markup has its own test (popup.spec.ts).
+// popup asks.
 
 const PASSWORD = 'correct horse battery staple'
 const FUND = 10n ** 16n

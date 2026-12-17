@@ -1,0 +1,117 @@
+From b15c468082abd6731a8cc139ec261b05ec6436f0 Mon Sep 17 00:00:00 2001
+From: Tim Clancy <tim@rockhopper.us>
+Date: Wed, 16 Dec 2026 23:11:19 -0500
+Subject: [PATCH] pcs 0013-no-formal-pins
+
+The two whir_table tests that read formal/ (the Lean verifier's query table and
+constants) dropped: pcs vendors leanVM without formal/, where they can only
+fail.
+---
+ crates/verifier/tests/whir_table/main.rs      | 12 ++---
+ .../verifier/tests/whir_table/query_table.rs  | 47 ++-----------------
+ 2 files changed, 7 insertions(+), 52 deletions(-)
+
+diff --git a/crates/verifier/tests/whir_table/main.rs b/crates/verifier/tests/whir_table/main.rs
+index 5b1dfc142..fe7749993 100644
+--- a/crates/verifier/tests/whir_table/main.rs
++++ b/crates/verifier/tests/whir_table/main.rs
+@@ -1,6 +1,6 @@
+-//! `crates/verifier`'s WHIR parameters against the search they come from: `WHIR_QUERIES` and the ladder, and the Lean
+-//! verifier's copies (`query_table`). The search steers in floating point, so it runs only here: the provers and the
+-//! verifiers read the table.
++//! `crates/verifier`'s WHIR parameters against the search they come from: `WHIR_QUERIES` and the ladder
++//! (`query_table`). The search steers in floating point, so it runs only here: the provers and the verifiers read the
++//! table.
+ 
+ mod query_table;
+ mod search;
+@@ -12,9 +12,3 @@ fn shapes() -> impl Iterator<Item = (usize, usize)> {
+     (MIN_LOG_INV_RATE..=MAX_LOG_INV_RATE)
+         .flat_map(|rate| (MIN_STACKED_LOG..=MAX_STACKED_LOG).map(move |log_n| (rate, log_n)))
+ }
+-
+-/// A file under `formal/`.
+-fn read_formal(path: &str) -> String {
+-    let path = format!("{}/../../formal/{path}", env!("CARGO_MANIFEST_DIR"));
+-    std::fs::read_to_string(&path).unwrap_or_else(|e| panic!("read {path}: {e}"))
+-}
+diff --git a/crates/verifier/tests/whir_table/query_table.rs b/crates/verifier/tests/whir_table/query_table.rs
+index 94678f165..f2a2051ee 100644
+--- a/crates/verifier/tests/whir_table/query_table.rs
++++ b/crates/verifier/tests/whir_table/query_table.rs
+@@ -1,11 +1,10 @@
+-//! Pins both verifiers' `WHIR_QUERIES`, the Rust one's and the Lean one's (`formal/Statement/LeanVmVerifier.lean`),
+-//! against the search, and the Lean verifier's constants against the Rust one's.
++//! Pins `crates/verifier`'s `WHIR_QUERIES` against the search. The pins of the Lean verifier's copies, which read
++//! `formal/`, are not carried: pcs vendors leanVM without `formal/`.
+ 
+ use crate::search::{self, WhirLevelConfig};
+-use crate::{read_formal, shapes};
++use crate::shapes;
+ use verifier::{MAX_LOG_INV_RATE, MAX_STACKED_LOG, MIN_LOG_INV_RATE, MIN_STACKED_LOG};
+ 
+-const LEAN_VERIFIER: &str = "Statement/LeanVmVerifier.lean";
+ 
+ /// A table's entries, per rate, per stack size in the window, each a list `[q,…]`.
+ fn entries(queries: impl Fn(usize, usize) -> Vec<usize>) -> Vec<Vec<String>> {
+@@ -27,24 +26,6 @@ fn lean_literal(rows: &[Vec<String>]) -> String {
+     format!("[{}]", rows.join(","))
+ }
+ 
+-#[test]
+-fn lean_query_table_matches_rust() {
+-    let source = read_formal(LEAN_VERIFIER);
+-    let head = "def queryTable : List (List (List Nat)) :=";
+-    let body = &source[source.find(head).expect("`queryTable` in the Lean verifier") + head.len()..];
+-    let lean: String = body[..body.find("\n\n").unwrap_or(body.len())]
+-        .chars()
+-        .filter(|c| !c.is_whitespace())
+-        .collect();
+-    let rust = lean_literal(&entries(|rate, log_n| {
+-        verifier::whir_queries(log_n, rate).unwrap().to_vec()
+-    }));
+-    assert_eq!(
+-        lean, rust,
+-        "the Lean verifier's queryTable differs from crates/verifier's WHIR_QUERIES: regenerate both with print_whir_query_table"
+-    );
+-}
+-
+ #[test]
+ fn whir_query_table_matches_the_search() {
+     for (rate, log_n) in shapes() {
+@@ -64,7 +45,7 @@ fn whir_query_table_matches_the_search() {
+     }
+ }
+ 
+-/// Regenerates the literals the pins above check: the rows go over `WHIR_QUERIES` in `crates/verifier/src/whir.rs`,
++/// Regenerates the literals: the rows go over `WHIR_QUERIES` in `crates/verifier/src/whir.rs`,
+ /// the last line over `queryTable` in `formal/Statement/LeanVmVerifier.lean`.
+ /// `cargo test --release -p verifier --test whir_table print_whir_query_table -- --ignored --nocapture`
+ #[test]
+@@ -77,23 +58,3 @@ fn print_whir_query_table() {
+     }
+     println!("{}", lean_literal(&rows));
+ }
+-
+-/// The Lean verifier's stack window, security target, query grind and claim cap are the Rust one's, which the provers
+-/// and the search read. A verifier asking for fewer bits than the prover grinds still accepts every honest proof, so
+-/// only this catches a drift below the target.
+-#[test]
+-fn lean_constants_match_rust() {
+-    let source = read_formal(LEAN_VERIFIER);
+-    for (name, value) in [
+-        ("minLogStack", MIN_STACKED_LOG),
+-        ("maxLogStack", MAX_STACKED_LOG),
+-        ("securityBits", verifier::SECURITY_BITS as usize),
+-        ("queryGrindingBits", verifier::QUERY_GRINDING_BITS as usize),
+-        ("maxStackedClaims", verifier::MAX_STACKED_CLAIMS),
+-    ] {
+-        assert!(
+-            source.contains(&format!("def {name} : Nat := {value}\n")),
+-            "set {name} in formal/{LEAN_VERIFIER} to {value}"
+-        );
+-    }
+-}
+-- 
+2.54.0
+

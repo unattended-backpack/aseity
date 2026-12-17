@@ -16,7 +16,7 @@
 ### Local changes
 
 Every difference from upstream is in `patches/`, as a diff against the commit above, applied in order. They are the
-commits of branch `hub-160` of a clone of leanVM, one a patch, then 0010 to 0012 from its branch `hub-160-spartan`. The
+commits of branch `hub-160` of a clone of leanVM, one a patch, then 0010 to 0013 from its branch `hub-160-spartan`. The
 numbers below 0010 are the patches' old ones: 0007 (zero knowledge on the old WHIR) is replaced by 0010 and 0012, and
 0008 (portable multiply) is upstream's own now (`docs/leanvm160.md`).
 
@@ -32,6 +32,7 @@ numbers below 0010 are the patches' old ones: 0007 (zero knowledge on the old WH
 | `0010-lean-pcs.patch` | `crates/lean_pcs` (new), `crates/stable_prover/pcs`, `crates/verifier` | None on a plain proof. Upstream's leanPCS, unmodified: `crates/lean_pcs` from `origin/lean-pcs` at `72bc6402f` (ZOOK Construction 11.1, its zero knowledge proved in Lean on `origin/lean-pcs-security`), with that branch's visibility changes. Not in a release yet. |
 | `0011-lean-pcs-chain-pins.patch` | `crates/lean_pcs/prover` test | None. leanPCS's pinned proof hashes re-pinned for the chain transcript (0004); its claim and out-of-domain pins are upstream's. |
 | `0012-zero-knowledge.patch` | `crates/zk`, `crates/zk_pcs` (new), `guests/zk.py`, `guests/lean_pcs.py` (new), `crates/stable_prover/lean_vm_core`, `crates/fiat_shamir_prover`, `crates/verifier`, `crates/aggregation`, `crates/stable_prover/pcs` | None on a plain proof. Zero-knowledge execution proofs (`cpu::prove_zk`, `zk::execution::verify_execution`): the hidden section under one-time-pad keys, the outer Spartan, and one leanPCS commitment and opening (`zk::opening`); the guest's verifier of them. The design and its departures: `docs/zk-deviations.md`, "Zero knowledge on leanPCS". |
+| `0013-no-formal-pins.patch` | `crates/verifier` test | None. The two `whir_table` tests that compare the Rust verifier with the Lean one's files under `formal/`, which is not vendored, are dropped. |
 
 To check: `git archive` the commit into an empty directory, delete its `formal/`, apply the patches in order with
 `patch -p1`, and `diff -r` the result against `vendor/leanVM`. It is empty.
