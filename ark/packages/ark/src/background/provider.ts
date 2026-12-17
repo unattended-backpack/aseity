@@ -551,7 +551,8 @@ async function handle(origin: string, method: string, params: unknown): Promise<
       // `ark.pack`: calls that need not land as one, packed into as few transactions as fit the chain's most bytes. For
       // each chain the holder gave a node for: none other is one Ark can send on.
       const s = await vault.settings()
-      for (const id of Object.keys(s.nodes ?? {}).map(Number).filter((n) => Number.isSafeInteger(n) && n > 0)) {
+      const ids = new Set([...Object.keys(s.nodes ?? {}).map(Number), s.chainId])
+      for (const id of [...ids].filter((n) => Number.isSafeInteger(n) && n > 0)) {
         capabilities['0x' + id.toString(16)] = { atomic: { status: 'supported' }, 'ark.pack': { supported: true } }
       }
       return capabilities
