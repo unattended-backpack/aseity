@@ -65,8 +65,10 @@ async function settled(bg: Background): Promise<State> {
 async function ready(bg: Background): Promise<void> {
   await expect.poll(() => bg.run<boolean>('typeof globalThis.arkTest === "object"'), { timeout: 15_000 }).toBe(true)
   await bg.run('globalThis.arkTest.reset()')
-  await ask(bg, { type: 'ark:settings', settings: { chainId: 1337, rpcUrl: local, lockMinutes: 30 } })
 }
+
+/** Gives Ark the node, once unlocked (it checks the node, and asks nothing locked): its chain is the one it answers. */
+const useNode = (bg: Background, url = local): Promise<State> => ask(bg, { type: 'ark:node', url })
 
 const pay = (to: string, value: bigint) => [{ to, value: value.toString(), data: '0x' }]
 const fresh = (): string => '0x' + randomBytes(20).toString('hex')
@@ -76,6 +78,7 @@ async function life(bg: Background): Promise<{ sealed: string; account: string }
   await ready(bg)
   let state = await hook(bg, `create(${JSON.stringify(PASSWORD)})`)
   expect(state.stage).toBe('unlocked')
+  state = await useNode(bg)
   const account = state.account!
   expect(state.status!.deployed).toBe(false)
   expect(state.status!.headIndex).toBe(0)
@@ -179,6 +182,7 @@ test.describe.serial('the vault', () => {
     try {
       await ready(bg)
       let state = await hook(bg, `import(${JSON.stringify(backup!.sealed)}, ${JSON.stringify(PASSWORD)})`)
+      state = await useNode(bg)
       expect(state.account).toBe(backup!.account)
       expect(state.liveKey).toBe(1)
       const to = fresh()
@@ -200,8 +204,8 @@ for (const [name, launch] of [
     const bg = await launch()
     try {
       await ready(bg)
-      await ask(bg, { type: 'ark:settings', settings: { chainId: 1337, rpcUrl: node.url, lockMinutes: 30 } })
       let state = await hook(bg, `create(${JSON.stringify(PASSWORD)})`)
+      state = await useNode(bg, node.url)
       await setBalance(state.account!, 10n ** 18n)
       await setBalance(state.status!.head, FUND)
       const to = fresh()

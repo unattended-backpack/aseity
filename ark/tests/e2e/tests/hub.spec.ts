@@ -30,10 +30,13 @@ test('chrome: the pcs page connects to Ark and the vault posts to a machine', as
   try {
     await expect.poll(() => bg.run<boolean>('typeof globalThis.arkTest === "object"'), { timeout: 15_000 }).toBe(true)
     await bg.run('globalThis.arkTest.reset()')
-    await bg.run(`globalThis.arkTest.handle(${JSON.stringify({ type: 'ark:settings', settings: { chainId: 1337, rpcUrl: node, lockMinutes: 30 } })})`)
-    const created = await bg.run<Answer<{ account: string; status: { head: string } }>>(`globalThis.arkTest.create(${JSON.stringify(PASSWORD)})`)
+    const created = await bg.run<Answer<{ account: string }>>(`globalThis.arkTest.create(${JSON.stringify(PASSWORD)})`)
     if (!created.ok) throw new Error(created.error)
-    const { account, status } = created.value
+    // The node, given once Ark is unlocked: its chain is the one it answers.
+    const given = await bg.run<Answer<{ status: { head: string } }>>(`globalThis.arkTest.handle(${JSON.stringify({ type: 'ark:node', url: node })})`)
+    if (!given.ok) throw new Error(given.error)
+    const { account } = created.value
+    const { status } = given.value
     for (const to of [account, status.head]) cast('send', to, '--value', '1ether', '--rpc-url', node, '--private-key', FUNDER)
 
     // Every approval the page asks for is given.
@@ -99,10 +102,13 @@ test('chrome: the pcs page\'s own Connect and Post send through Ark', async () =
   try {
     await expect.poll(() => bg.run<boolean>('typeof globalThis.arkTest === "object"'), { timeout: 15_000 }).toBe(true)
     await bg.run('globalThis.arkTest.reset()')
-    await bg.run(`globalThis.arkTest.handle(${JSON.stringify({ type: 'ark:settings', settings: { chainId: 1337, rpcUrl: node, lockMinutes: 30 } })})`)
-    const created = await bg.run<Answer<{ account: string; status: { head: string } }>>(`globalThis.arkTest.create(${JSON.stringify(PASSWORD)})`)
+    const created = await bg.run<Answer<{ account: string }>>(`globalThis.arkTest.create(${JSON.stringify(PASSWORD)})`)
     if (!created.ok) throw new Error(created.error)
-    const { account, status } = created.value
+    // The node, given once Ark is unlocked: its chain is the one it answers.
+    const given = await bg.run<Answer<{ status: { head: string } }>>(`globalThis.arkTest.handle(${JSON.stringify({ type: 'ark:node', url: node })})`)
+    if (!given.ok) throw new Error(given.error)
+    const { account } = created.value
+    const { status } = given.value
     for (const to of [account, status.head]) cast('send', to, '--value', '1ether', '--rpc-url', node, '--private-key', FUNDER)
 
     let done = false
@@ -157,8 +163,8 @@ test('chrome: a reload reconnects; locked, or disconnected, the page shows the c
   try {
     await expect.poll(() => bg.run<boolean>('typeof globalThis.arkTest === "object"'), { timeout: 15_000 }).toBe(true)
     await bg.run('globalThis.arkTest.reset()')
-    await bg.run(`globalThis.arkTest.handle(${JSON.stringify({ type: 'ark:settings', settings: { chainId: 1337, rpcUrl: node, lockMinutes: 30 } })})`)
     await bg.run(`globalThis.arkTest.create("correct horse battery staple")`)
+    await bg.run(`globalThis.arkTest.handle(${JSON.stringify({ type: 'ark:node', url: node })})`)
     let done = false
     const answering = (async () => {
       const seen = new Set<string>()

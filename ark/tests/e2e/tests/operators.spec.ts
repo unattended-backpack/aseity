@@ -5,6 +5,10 @@ import { local } from '../support/chain'
 // A pcs page's hub, in Chrome: the page asks which operators the holder chose (none yet), then suggests two and a
 // node; the holder, in Ark's request, ticks one; the page is told that one, and Ark keeps it in its settings, where
 // the holder forgets it again. Nothing suggested is ticked by Ark, and a page not connected is told nothing.
+//
+// Ark starts with no node, so no chain: the page's eth_chainId, reads and sends are refused as disconnected (4900),
+// and a switch to a chain with no node as unrecognized (4902). The node the holder gives in the hub's request must
+// answer the hub's chain: one on another chain leaves the request open, saying why. Given, its chain is Ark's.
 
 const PASSWORD = 'correct horse battery staple'
 const ORIGIN = 'https://hub.example'
@@ -17,18 +21,17 @@ test('chrome: a page suggests its hub\'s operators, and the holder chooses one',
   try {
     await expect.poll(() => bg.run<boolean>('typeof globalThis.arkTest === "object"'), { timeout: 15_000 }).toBe(true)
     await bg.run('globalThis.arkTest.reset()')
-    await bg.run(`globalThis.arkTest.handle(${JSON.stringify({ type: 'ark:settings', settings: { chainId: 1337, lockMinutes: 30 } })})`)
     const created = await bg.run<Answer<unknown>>(`globalThis.arkTest.create(${JSON.stringify(PASSWORD)})`)
     expect(created.ok).toBe(true)
     const ask = (method: string, params: unknown) =>
       bg.run<unknown>(`globalThis.arkTest.request(${JSON.stringify(ORIGIN)}, ${JSON.stringify(method)}, ${JSON.stringify(params)}).then((r) => ({ r }), (e) => ({ e: e.message, code: e.code }))`)
-    /** Starts a request, answers its approval with `answer`, and gives what the page is told. */
-    const answered = async (method: string, params: unknown, answer: (a: Approval) => string) => {
+    /** Starts a request, answers its approval with `answer`, and gives what the page is told (`told`: once it is). */
+    const answered = async (method: string, params: unknown, answer: (a: Approval) => string, told = true) => {
       await bg.run(`(globalThis.__pending = globalThis.arkTest.request(${JSON.stringify(ORIGIN)}, ${JSON.stringify(method)}, ${JSON.stringify(params)}).then((r) => ({ r }), (e) => ({ e: e.message, code: e.code })), true)`)
       let approval: Approval | undefined
       await expect.poll(async () => (approval = (await bg.run<Approval[]>('globalThis.arkTest.approvals()'))[0]) !== undefined).toBe(true)
       await bg.run(answer(approval!))
-      return bg.run<{ r?: unknown; e?: string; code?: number }>('globalThis.__pending')
+      return told ? bg.run<{ r?: unknown; e?: string; code?: number }>('globalThis.__pending') : undefined
     }
 
     // A page not connected is told nothing.
@@ -36,7 +39,28 @@ test('chrome: a page suggests its hub\'s operators, and the holder chooses one',
     const connected = await answered('eth_requestAccounts', [], (a) => `globalThis.arkTest.decide(${JSON.stringify(a.id)}, true)`)
     expect(connected.r).toHaveLength(1)
 
+    // No node yet, so no chain: nothing that needs one is answered, and the holder is asked nothing for it.
+    expect(await ask('eth_chainId', [])).toMatchObject({ code: 4900 })
+    expect(await ask('net_version', [])).toMatchObject({ code: 4900 })
+    expect(await ask('eth_blockNumber', [])).toMatchObject({ code: 4900 })
+    expect(await ask('eth_sendTransaction', [{ to: HUB, value: '0x1' }])).toMatchObject({ code: 4900 })
+    expect(await ask('wallet_switchEthereumChain', [{ chainId: '0x539' }])).toMatchObject({ code: 4902 })
+    expect(await bg.run<Approval[]>('globalThis.arkTest.approvals()')).toEqual([])
+
     expect(await ask('pcs_operators', [{ chainId: 1337, hub: HUB }])).toEqual({ r: { decided: false, operators: [] } })
+    // A hub on another chain than the node's: the node is refused, and the request stays open until declined.
+    const mismatch = await answered('pcs_connectHub', [{ chainId: 11155111, hub: HUB, operators: [] }], (a) => {
+      expect(a.hub?.node).toBe('')
+      return `globalThis.arkTest.decide(${JSON.stringify(a.id)}, true, ${JSON.stringify({ node: local, operators: ['https://two.example'] })}).then(() => true, (e) => (globalThis.__refused = e.message, true))`
+    }, false)
+    expect(mismatch).toBeUndefined()
+    expect(await bg.run<string>('globalThis.__refused')).toMatch(/is on Local development chain \(1337\), and this hub is on Sepolia \(11155111\)/)
+    const open = await bg.run<Approval[]>('globalThis.arkTest.approvals()')
+    expect(open).toHaveLength(1)
+    await bg.run(`globalThis.arkTest.decide(${JSON.stringify(open[0]!.id)}, false)`)
+    expect(await bg.run('globalThis.__pending')).toMatchObject({ code: 4001 })
+    expect(await ask('eth_chainId', [])).toMatchObject({ code: 4900 })
+
     const suggested = ['wss://one.example', 'https://two.example', 'not a url']
     let seen: Approval | undefined
     const chosen = await answered('pcs_connectHub', [{ chainId: 1337, hub: HUB, node: local, operators: suggested }], (a) => {
@@ -47,8 +71,13 @@ test('chrome: a page suggests its hub\'s operators, and the holder chooses one',
     expect(seen?.hub).toEqual({ chainId: 1337, hub: HUB, node: local, operators: ['wss://one.example', 'https://two.example'] })
     expect(chosen.r).toEqual({ operators: ['https://two.example'], node: true })
     expect(await ask('pcs_operators', [{ chainId: 1337, hub: HUB }])).toEqual({ r: { decided: true, operators: ['https://two.example'] } })
-    const state = await bg.run<Answer<{ settings: { rpcUrl: string; operators: Record<string, string[]> } }>>(`globalThis.arkTest.handle({ type: 'ark:state' })`)
+    const state = await bg.run<Answer<{ settings: { chainId: number; rpcUrl: string; operators: Record<string, string[]> } }>>(`globalThis.arkTest.handle({ type: 'ark:state' })`)
     expect(state.ok && state.value.settings.rpcUrl).toBe(local)
+    // The node given is Ark's, and its chain, the one it answered, is Ark's chain.
+    expect(state.ok && state.value.settings.chainId).toBe(1337)
+    expect(await ask('eth_chainId', [])).toEqual({ r: '0x539' })
+    expect(await ask('wallet_switchEthereumChain', [{ chainId: '0x539' }])).toEqual({ r: null })
+    expect(await ask('wallet_switchEthereumChain', [{ chainId: '0xaa36a7' }])).toMatchObject({ code: 4902 })
     expect(state.ok && state.value.settings.operators).toEqual({ [`1337:${HUB}`]: ['https://two.example'] })
 
     // Declined, nothing changes; forgotten in Ark's settings, the page is asked again.
