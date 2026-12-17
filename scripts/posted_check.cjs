@@ -203,7 +203,8 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   check(wallet("alice", A, "send", "alice", bobAddress, "5").ok, "Alice pays Bob 5 more, handed to A");
   const body = JSON.parse(fs.readFileSync(path.join(dirs.alice, "alice.json"), "utf8")).pending.find((p) => /payment of 5 /.test(p.what)).body;
   const real = fs.readFileSync(path.join(__dirname, "../artifacts/posted/aggregates/aggregate-1.proof"));
-  const junk = Buffer.concat([real.subarray(0, 128), require("node:crypto").randomBytes(real.length - 128)]);
+  // The real aggregate's shape, its first 192 bytes (eight 24-byte scalars, Caps.SHAPE_BYTES), then junk.
+  const junk = Buffer.concat([real.subarray(0, 192), require("node:crypto").randomBytes(real.length - 192)]);
   const uploadsAt = "0x" + (await rpc("eth_call", [{ to: cfg.hub, data: cast("calldata", "uploads()") }, "latest"])).slice(-40);
   const logBytecode = Number(BigInt(await rpc("eth_call", [{ to: cfg.hub, data: cast("calldata", "logBytecode()") }, "latest"])));
   const nonce = String(Date.now());
@@ -219,7 +220,8 @@ const spendable = (out) => Number((/spendable (\d+)$/m.exec(out) || [])[1] ?? Na
   const entryWord = "0x" + appended.logs.find((l) => l.topics[0] === entryTopic).data.slice(2 + 128, 2 + 192);
   junkGas += Number(appended.gasUsed);
   junkGas += Number((await sendTx({ to: uploadsAt, data: cast("calldata", "close(uint256)", nonce) })).gasUsed);
-  const header = "0x" + require("node:crypto").randomBytes(16 * (logBytecode + 5)).toString("hex");
+  // A header the hub takes: a 24-byte word for each of the stack's coordinates and the value, zeros to a whole cell.
+  const header = "0x" + require("node:crypto").randomBytes(Math.ceil((24 * (logBytecode + 5)) / 16) * 16).toString("hex");
   const postedJunk = await sendTx({ to: cfg.hub, data: cast("calldata", "postMessages(uint256,bytes,bytes32[])", nonce, header, `[${entryWord}]`) });
   junkGas += Number(postedJunk.gasUsed);
   const messagesTopic = cast("keccak", "Messages(bytes32,address,bytes32,bytes32,uint256,bytes32,bytes32,bytes32,uint256,bytes)");
