@@ -19,13 +19,13 @@
   <h2>Settlements</h2>
   <div class="scroll">
     <table class="wide">
-      <thead><tr>{#each heads as head}<th class={words.has(head) ? '' : 'num'}>{head}</th>{/each}</tr></thead>
+      <thead><tr>{#each heads as head}<th class={head === 'Status' ? 'status' : words.has(head) ? '' : 'num'}>{head}</th>{/each}</tr></thead>
       <tbody>
         {#each groups as g (g.tx)}
           {@const moved = g.moves.flatMap((v) => model.machines[v.machine] ?? [])}
           <tr>
             <td class="num">{g.number}</td>
-            <td><Badge name={g.rung} title={HINT[g.rung]} /></td>
+            <td class="status"><Badge name={g.rung} title={HINT[g.rung]} /></td>
             <td class="nowrap">
               {#if moved.length > 4}
                 <span title={listed(moved.map((m) => m.index + ' ' + m.name))}>{plural(moved.length, 'machine')}</span>

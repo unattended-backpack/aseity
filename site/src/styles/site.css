@@ -443,3 +443,5 @@ button.deposit { min-width: calc(20ch + 28px); }
 .alarms .notice { background: var(--bg); }
 /* The chain's word in the status line keeps the width of its longest. */
 .status .said { display: inline-block; min-width: 14ch; }
+/* A status column is as wide as its widest badge (settling, with its mark), so a message moving up the ladder moves no column. */
+th.status, td.status { width: 104px; }

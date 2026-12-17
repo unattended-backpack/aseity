@@ -25,7 +25,7 @@
 
 {#snippet cell(c: Column, e: Message)}
   {#if c.kind === 'status'}
-    <td><Badge name={e.badge} title={e.pooled ? 'Handed to the operator; no batch has carried it yet' : e.landed ? 'Its proof landed in block ' + number(e.landed.at.block) : undefined} /></td>
+    <td class="status"><Badge name={e.badge} title={e.pooled ? 'Handed to the operator; no batch has carried it yet' : e.landed ? 'Its proof landed in block ' + number(e.landed.at.block) : undefined} /></td>
   {:else if c.kind === 'machine'}
     <td class="nowrap"><a href={hrefOf(e.machine)}>{e.machine} {appOf(e.kind).name}</a></td>
   {:else}
@@ -38,7 +38,7 @@
   <h2>Messages</h2>
   <div class="scroll">
     <table>
-      <thead><tr>{#each columns as c}<th class={c.kind === 'num' ? 'num' : ''}>{c.head}</th>{/each}</tr></thead>
+      <thead><tr>{#each columns as c}<th class={c.kind === 'num' ? 'num' : c.kind === 'status' ? 'status' : ''}>{c.head}</th>{/each}</tr></thead>
       <tbody>
         <!-- A list only grows, so a message's place in it is its own. -->
         {#each newest as e, k (messages.length - k)}

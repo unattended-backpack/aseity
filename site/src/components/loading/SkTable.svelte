@@ -20,10 +20,10 @@
   <h2>{title}</h2>
   <div class="scroll">
     <table class:wide>
-      <thead><tr>{#each heads as [head, , num]}<th class={num ? 'num' : ''}>{head}</th>{/each}</tr></thead>
+      <thead><tr>{#each heads as [head, , num]}<th class={num ? 'num' : head === 'Status' ? 'status' : ''}>{head}</th>{/each}</tr></thead>
       <tbody data-sk-list={list}>
         {#each { length: rows }}
-          <tr data-sk-item>{#each heads as [, chars, num]}<td class={num ? 'num' : ''}><Skeleton {chars} /></td>{/each}</tr>
+          <tr data-sk-item>{#each heads as [head, chars, num]}<td class={num ? 'num' : head === 'Status' ? 'status' : ''}><Skeleton {chars} /></td>{/each}</tr>
         {/each}
         {#if !rows || all}<tr class="empty-row" data-sk-unless={list}><td colspan={heads.length} class="empty"><Skeleton chars={24} /></td></tr>{/if}
       </tbody>
