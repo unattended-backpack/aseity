@@ -87,7 +87,9 @@ class Hub {
           this.replica = new Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps));
           this.replica.scannedTo(cfg.from);
         }
-        if (await this.#sync(this.replica, cfg)) this.#askEthereum();
+        // Which blocks are safe and finalized is asked before the turn shows anything, so a settled message is drawn at
+        // its rung at once, not first as landed.
+        if (await this.#sync(this.replica, cfg)) await this.#askEthereum();
         else this.#forget();
         this.trouble = null;
       }

@@ -29,8 +29,18 @@ class Connection {
     return cfg ? [...new Set([...(cfg.ws ? [cfg.ws] : []), ...(cfg.operators ?? [])])] : [];
   }
 
+  /** The wallet in use has been asked once which operators were chosen: until then none is known to be. */
+  checked = $state(false);
+
   /** Reads the operators chosen in the wallet for this hub, and asks the holder to choose if they have not. */
   async check(ask = false) {
+    try {
+      await this.#check(ask);
+    } finally {
+      if (hub.cfg) this.checked = true;
+    }
+  }
+  async #check(ask: boolean) {
     const cfg = hub.cfg;
     if (!cfg || !session.connected) return;
     const embeddedInUse = account.chosen === account.embeddedId;
