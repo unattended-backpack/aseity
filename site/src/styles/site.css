@@ -2,7 +2,8 @@
    Bone White by day and Madness Black by night, Sigil Red and Gold for what acts, square corners everywhere.
    The face is Geist Mono (Vercel, SIL Open Font License 1.1). One sheet for the whole site: a component's
    markup uses these classes and has no styles of its own. */
-@font-face { font-family: "GeistMono-Regular"; font-display: swap;
+/* Preloaded (Base.astro) and blocking: the page is never laid out in another face and then laid out again in this one. */
+@font-face { font-family: "GeistMono-Regular"; font-display: block;
   src: url("../assets/geist-mono.woff2") format("woff2"); }
 :root {
   color-scheme: light;
@@ -28,6 +29,8 @@
   --pink: #d53f8c; --pink-bg: #fff5f7;
   --green: #38a169; --green-bg: #f0fff4;
   --red: #e53e3e; --red-bg: #fff5f5; --alarm: #fed7d7;
+  /* Vigil's skeleton: the text colour at 5%, its band at 10%. */
+  --sk-start: rgba(36, 32, 30, 0.05); --sk-end: rgba(36, 32, 30, 0.1);
 }
 :root[data-theme=dark] {
   color-scheme: dark;
@@ -50,6 +53,7 @@
   --pink: #fed7e2; --pink-bg: #702459;
   --green: #9ae6b4; --green-bg: #22543d;
   --red: #feb2b2; --red-bg: #822727; --alarm: #63171b;
+  --sk-start: rgba(250, 235, 210, 0.05); --sk-end: rgba(250, 235, 210, 0.1);
 }
 * { box-sizing: border-box; border-radius: 0; }
 /* The body scrolls, not the window: its scrollbar is then beside the wallet drawer, and the drawer meets the window's
@@ -393,3 +397,24 @@ body { margin-right: var(--wallet-drawer, 0px); transition: margin-right 160ms e
 .welcome p { margin: 0 0 10px; }
 .welcome.signers { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }
 .welcome.signers .note { flex-basis: 100%; }
+
+/* Vigil's skeleton (toolkit/theme/recipes/skeleton.recipe.ts): what is not known yet stands in the box it will fill,
+   the same face, line and width, a band sweeping across it. Nothing moves when the real thing takes its place. */
+.sk { position: relative; overflow: hidden; background-color: var(--sk-start) !important; background-image: none !important;
+  color: transparent !important; border-color: transparent !important; box-shadow: none !important; opacity: 0.5;
+  pointer-events: none; user-select: none; cursor: default; }
+.sk > * { visibility: hidden; }
+.sk::after, .busy::after { content: ""; position: absolute; inset: 0; pointer-events: none; will-change: transform; transform: translateX(-100%);
+  background-image: linear-gradient(90deg, transparent 0%, transparent 32%, var(--sk-end) 46%, var(--sk-end) 54%, transparent 68%, transparent 100%);
+  animation: shimmer 2s linear infinite; }
+@keyframes shimmer { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+/* A line of text not known yet: as wide as the characters it will be. */
+span.sk { display: inline-block; vertical-align: top; max-width: 100%; }
+/* A button at work: the same band sweeps across it, from the press until the work is done; its size never changes. */
+button.busy { position: relative; overflow: hidden; cursor: progress; }
+button.busy:disabled { opacity: 1; }
+@media (prefers-reduced-motion: reduce) { .sk::after, .busy::after { animation: none; } }
+/* A line kept for what is said later, so that saying it moves nothing. */
+.note.slot { min-height: 20px; }
+.note.slot:empty { display: block; }
+.note.slot2 { min-height: 40px; }
