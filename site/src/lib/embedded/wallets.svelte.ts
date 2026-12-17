@@ -139,9 +139,10 @@ class Wallets {
     if (!session.connected) return '';
     return s?.nodes?.[String(chainId)] ?? (s?.chainId === chainId ? s.rpcUrl : '') ?? '';
   }
-  /** The operators chosen in Ark for a hub, or none decided yet. */
+  /** The operators chosen in Ark for a hub, or undefined while it has none. */
   operators(chainId: number, hub: string): string[] | undefined {
-    return this.state?.settings.operators?.[`${chainId}:${hub.toLowerCase()}`];
+    const chosen = this.state?.settings.operators?.[`${chainId}:${hub.toLowerCase()}`];
+    return chosen?.length ? chosen : undefined;
   }
 
   /** An account's coin secret, while it is unlocked: what signs its coins' transfers. */

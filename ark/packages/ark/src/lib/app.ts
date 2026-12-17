@@ -1,5 +1,5 @@
 import { it, its, signer } from './name'
-import { OPERATOR_HINT, operatorPart, rpcPart } from './endpoints'
+import { OPERATOR_HINT, operatorBox, operatorRows, rpcPart } from './endpoints'
 import { browser } from '#imports'
 import { ask } from './ask'
 import { showApproval } from './approval-view'
@@ -42,6 +42,11 @@ export interface MountOptions {
    * page runs Ark itself: no other page reaches it there.
    */
   pages?: Pages
+  /**
+   * Where a page runs Ark itself: its hub (`<chain id>:<hub>`), the only one whose operators are used there, or null
+   * until it is known.
+   */
+  hub?: () => string | null
   /** The account in use beside Ark's name, which opens the accounts: off where the host shows its own. */
   accountChip?: boolean
   /** Ark's top bar (its name, the account, the lock, the theme): off where the host has its own. */
@@ -94,6 +99,10 @@ let page: string | null | undefined
 /** The connected pages' list, in the settings: shown or not, and what is searched in it. */
 let listed = false
 let search = ''
+/** The hubs whose operators this visit of the settings showed, and their sites: kept while it lasts, so that one whose last was removed may be given another. */
+const hubs = new Map<string, string | undefined>()
+/** The box (`data-key`) with a note line of its own that what was pressed is in: the note is said there. */
+let noteIn: string | null = null
 let view: View = { name: 'home' }
 /** The view's note: a notice, an error, or (`node`) what the node said when it was last read. */
 let note: { text: string; bad: boolean; node?: boolean } | undefined
@@ -158,13 +167,17 @@ async function read(): Promise<void> {
 /** The state as the node told it: its error is the view's note, and gone once the node answers again. */
 function taken(full: State): void {
   state = full
-  if (full.error) note = { text: full.error, bad: true, node: true }
-  else if (note?.node) note = undefined
+  if (full.error) {
+    note = { text: full.error, bad: true, node: true }
+    noteIn = null
+  } else if (note?.node) note = undefined
 }
 
 function go(next: View): void {
   listed = false
   search = ''
+  hubs.clear()
+  noteIn = null
   view = next
   chosen = null
   note = undefined
@@ -197,7 +210,12 @@ function press(event?: Event, what = ''): void {
     button.setAttribute('aria-busy', 'true')
   }
   app.inert = true
-  const line = what ? app.querySelector<HTMLElement>('.note[role=status]') : null
+  const box = button instanceof Element ? button.closest('section') : null
+  const own = box?.querySelector<HTMLElement>('.note[role=status]')
+  noteIn = own ? box!.getAttribute('data-key') : null
+  // Said where it was pressed; what another box or the view said before is done with.
+  for (const old of app.querySelectorAll<HTMLElement>('.note[role=status]')) old.textContent = ''
+  const line = what ? (own ?? app.querySelector<HTMLElement>('#app > .note[role=status], :scope > .note[role=status]')) : null
   if (line) {
     line.className = 'note working'
     line.textContent = what
@@ -243,8 +261,12 @@ function say(text: string, bad = true): void {
   render()
 }
 
-/** The view's note line: kept, empty or not, so that a note coming later moves nothing (ark.css). */
-const noteLine = (): HTMLElement => h('p', { class: `note ${note?.bad ? 'bad' : 'good'}`, role: 'status' }, note?.text ?? '')
+/**
+ * The view's note line, or a box's own (`key`): kept, empty or not, so that a note coming later moves nothing (ark.css).
+ * What a box with a line did is said in it, where it was pressed.
+ */
+const noteLine = (key: string | null = null): HTMLElement =>
+  h('p', { class: `note ${note?.bad ? 'bad' : 'good'}`, role: 'status' }, noteIn === key ? (note?.text ?? '') : '')
 
 const back = (to: View = { name: 'home' }): HTMLElement =>
   h('button', { type: 'button', class: 'link', onclick: () => go(to) }, '← Back')
@@ -456,7 +478,7 @@ function rpcBox(s: State): HTMLElement {
   const name = `Connected to ${chainName(s.settings.chainId)}.`
   return h(
     'section',
-    { class: 'rpc' },
+    { class: 'rpc', 'data-key': 'rpc' },
     h(
       'form',
       { onsubmit: (e) => (e.preventDefault(), connect(e)) },
@@ -467,6 +489,7 @@ function rpcBox(s: State): HTMLElement {
         h('i', { class: `dot ${!here || s.reading ? '' : s.error ? 'bad' : 'ok'}` }),
         h('span', { id: 'standing' }, !here ? 'Not connected.' : s.reading ? skeleton(name) : s.error ? 'Not answering.' : name),
       ),
+      noteLine('rpc'),
       h(
         'div',
         { class: 'stack' },
@@ -1013,30 +1036,55 @@ function settingsView(s: State): HTMLElement[] {
   ]
 }
 
-/** The operators chosen for each hub: what a pcs page hands payments to and reads machines from, by hub. */
+/** The operators chosen, by the site whose hub they serve: one box each, or the page's own where it runs Ark itself. */
 function operatorsSection(s: State): HTMLElement[] {
-  const hubs = Object.entries(s.settings.operators ?? {})
-  if (hubs.length === 0) return [h('section', {}, h('p', { class: 'soft' }, OPERATOR_HINT), h('p', { class: 'soft' }, 'None yet: a pcs page asks you for its hub\'s.'))]
-  // Each hub's, as in its request: the description, the label, the numbered boxes; saved together, one at least.
-  return hubs.map(([key, urls]) => {
-    const [chain, hub] = key.split(':')
-    const save = h('button', { type: 'submit', class: 'primary' }, 'Save Operators')
-    const part = operatorPart({ urls, suggestions: [], lead: '', changed: () => (save.disabled = part.values().length === 0) })
-    return h(
-      'section',
-      { class: 'hub-operators', 'data-key': key },
-      fact(`Hub on ${chainName(Number(chain))}`, copy(hub ?? '', short(hub ?? ''))),
-      h('hr', { class: 'divide' }),
-      h(
-        'form',
-        { onsubmit: (e) => (e.preventDefault(), void act(() => ask({ type: 'ark:operators-set', key, urls: part.values(), quick: true }), { name: 'settings' }, e, 'Saving')) },
-        ...part.parts,
-        h('hr', { class: 'divide' }),
-        h('div', { class: 'stack' }, save),
-      ),
-      h('p', { class: 'forget-hub' }, h('button', { type: 'button', class: 'link', onclick: (e) => void act(() => ask({ type: 'ark:operator-remove', key, quick: true }), { name: 'settings' }, e) }, 'Forget this hub: its page asks again')),
-    )
-  })
+  const chosen = s.settings.operators ?? {}
+  if (options.hub) return [operatorsBox(options.hub(), chosen)]
+  for (const [key, urls] of Object.entries(chosen)) if (urls.length) hubs.set(key, s.settings.hubSites?.[key] ?? hubs.get(key))
+  if (hubs.size === 0) {
+    return [h('section', {}, h('p', { class: 'soft' }, OPERATOR_HINT), h('p', { class: 'soft' }, 'No operators. A page that uses them asks for its own when it connects.'))]
+  }
+  const title = (key: string) => {
+    const site = hubs.get(key)
+    return `Operators for ${site ? siteName(site) : `the hub ${short(key.split(':')[1] ?? '')}`}`
+  }
+  return [...hubs.keys()].sort((a, b) => title(a).localeCompare(title(b))).map((key) => operatorsBox(key, chosen, title(key)))
+}
+
+/** A hub's operators: each removed, and another added, at once. Its last removed, the page has none, and asks for one. */
+function operatorsBox(key: string | null, chosen: Record<string, string[]>, title?: string): HTMLElement {
+  const box = `operators:${key ?? ''}`
+  const shown = () => app.querySelector<HTMLInputElement>(`section[data-key="${box}"] input.operator`)
+  const input = operatorBox()
+  // Drawn again in place, the box shown keeps what was typed in it: Add goes by that.
+  const typed = (state && keyOf(state) === drawn ? shown()?.value.trim() : '') ?? ''
+  input.addEventListener('input', () => render())
+  const add = async (event: Event) => {
+    event.preventDefault()
+    const url = shown()?.value.trim()
+    if (!key || !url) return
+    const site = hubs.get(key)
+    if (await act(() => ask({ type: 'ark:operator-add', key, url, ...(site ? { site } : {}), quick: true }), view, event)) {
+      const field = shown()
+      if (field) field.value = ''
+      render()
+    }
+  }
+  return h(
+    'section',
+    { class: 'hub-operators', 'data-key': box },
+    title ? h('p', { class: 'line' }, title) : false,
+    h('p', { class: 'soft' }, OPERATOR_HINT),
+    h('div', { class: 'operator-list' }, ...operatorRows((key && chosen[key]) || [], (url, event) => void (key && act(() => ask({ type: 'ark:operator-remove', key, url, quick: true }), view, event)))),
+    h(
+      'form',
+      { onsubmit: (e) => void add(e) },
+      h('label', {}, 'Add an Operator'),
+      input,
+      noteLine(box),
+      h('div', { class: 'stack' }, h('button', { type: 'submit', class: 'add-operator', disabled: !key || !typed }, 'Add')),
+    ),
+  )
 }
 
 // ---------------------------------------------------------------------------

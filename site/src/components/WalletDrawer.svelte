@@ -54,7 +54,7 @@
       ui?.takeOver(id);
     });
     // No top bar: the drawer opens straight onto Ark's views. The theme is the page's; the top right button shuts it.
-    ui = mount(main, { topBar: false });
+    ui = mount(main, { topBar: false, hub: () => (hub.cfg ? `${hub.cfg.chain}:${hub.cfg.hub.toLowerCase()}` : null) });
     return () => watch.disconnect();
   });
 
@@ -80,6 +80,7 @@
     void account.chosen;
     void account.using;
     void account.nodeless;
+    void account.operatorsTurn;
     void hub.cfg;
     untrack(() => void connection.check());
   });

@@ -98,18 +98,28 @@ export async function chained(): Promise<Settings> {
 /** A hub's key among the operators chosen: its chain and its address. */
 export const hubKey = (chainId: number, hub: string): string => `${chainId}:${hub.toLowerCase()}`
 
-/** The operators the holder chose for a hub, or none decided yet. */
+/** The operators the holder chose for a hub, or undefined while it has none: its page asks for one. */
 export async function operatorsOf(chainId: number, hub: string): Promise<string[] | undefined> {
-  return (await settings()).operators?.[hubKey(chainId, hub)]
+  const chosen = (await settings()).operators?.[hubKey(chainId, hub)]
+  return chosen?.length ? chosen : undefined
+}
+
+/** An operator's URL as typed, or why it is none. */
+function operatorUrl(typed: string): string {
+  const url = typed.trim()
+  if (!/^(https?|wss?):\/\/[^\s]+$/.test(url) || url.length > 256) throw new Error('An operator URL starts with wss:// or https://.')
+  return url
 }
 
 /**
- * What the holder chose for a hub: its chain's node, if given (and it had none), and the operators, which may be
- * none. The node is checked as `useNode` checks one, and must answer the hub's chain; it is kept for that chain, and
+ * What the holder chose for a hub: its chain's node, if given (and it had none), and the operators, one at
+ * least, listed under the site that asked (`origin`). The node is checked as `useNode` checks one, and must answer the hub's chain; it is kept for that chain, and
  * is the one in use when Ark has no chain or is on the hub's. The operators are asked nothing here: a page asks them,
  * once it reads that they were chosen.
  */
-export async function connectHub(chainId: number, hub: string, node: string | null, operators: string[]): Promise<State> {
+export async function connectHub(chainId: number, hub: string, node: string | null, operators: string[], origin: string): Promise<State> {
+  const urls = [...new Set(operators.map(operatorUrl))]
+  if (urls.length === 0) throw new Error('Give one operator at least.')
   const given = node?.trim() ?? ''
   if (given) {
     const { host, id } = await checkNode(given)
@@ -120,46 +130,39 @@ export async function connectHub(chainId: number, hub: string, node: string | nu
     const nodes = { ...s.nodes, ...(given ? { [String(chainId)]: given } : {}) }
     const here = nodes[String(chainId)]
     const current = here && (s.chainId === NO_CHAIN || s.chainId === chainId) ? { chainId, rpcUrl: here } : { chainId: s.chainId, rpcUrl: s.rpcUrl }
-    await writeLocal('settings', { ...s, ...current, nodes, operators: { ...s.operators, [hubKey(chainId, hub)]: operators } })
+    await writeLocal('settings', { ...s, ...current, nodes, operators: { ...s.operators, [hubKey(chainId, hub)]: urls }, hubSites: { ...s.hubSites, [hubKey(chainId, hub)]: origin } })
     if (current.chainId !== s.chainId) events.chainChanged(current.chainId)
     return state({ node: false })
   })
 }
 
-/** Adds an operator to a hub's: an http(s) or ws(s) URL. */
-export async function addOperator(key: string, url: string): Promise<State> {
-  const given = url.trim()
-  if (!/^(https?|wss?):\/\/[^\s]+$/.test(given) || given.length > 256) throw new Error('An operator\'s address starts with wss://, ws://, https:// or http://.')
+/** Adds an operator to a hub's, listed under `site` if it had none left. */
+export async function addOperator(key: string, typed: string, site?: string): Promise<State> {
+  const url = operatorUrl(typed)
   return exclusive(async () => {
     const s = await settings()
     const now = s.operators?.[key] ?? []
-    if (!now.includes(given)) await writeLocal('settings', { ...s, operators: { ...s.operators, [key]: [...now, given] } })
+    if (!now.includes(url)) {
+      const hubSites = site && !s.hubSites?.[key] ? { ...s.hubSites, [key]: site } : s.hubSites
+      await writeLocal('settings', { ...s, operators: { ...s.operators, [key]: [...now, url] }, ...(hubSites ? { hubSites } : {}) })
+      events.operatorsChanged()
+    }
     return state({ node: false })
   })
 }
 
-/** Sets a hub's operators to `urls`, in their order: one at least, each an http(s) or ws(s) URL, none twice. */
-export async function setOperators(key: string, urls: string[]): Promise<State> {
-  const given = [...new Set(urls.map((u) => u.trim()).filter(Boolean))]
-  if (given.length === 0) throw new Error('A hub has one operator at least. Forget the hub to choose none.')
-  for (const u of given) {
-    if (!/^(https?|wss?):\/\/[^\s]+$/.test(u) || u.length > 256) throw new Error('An operator\'s address starts with wss://, ws://, https:// or http://.')
-  }
+/** Removes an operator of a hub's; with its last, all that was kept of the hub. */
+export async function removeOperator(key: string, url: string): Promise<State> {
   return exclusive(async () => {
     const s = await settings()
-    await writeLocal('settings', { ...s, operators: { ...s.operators, [key]: given } })
-    return state({ node: false })
-  })
-}
-
-/** Forgets one operator of a hub's, or (`url` absent) every choice made for the hub. */
-export async function forgetOperator(key: string, url?: string): Promise<State> {
-  return exclusive(async () => {
-    const s = await settings()
-    const operators = { ...s.operators }
-    if (url === undefined) delete operators[key]
-    else operators[key] = (operators[key] ?? []).filter((u) => u !== url)
-    await writeLocal('settings', { ...s, operators })
+    const operators = { ...s.operators, [key]: (s.operators?.[key] ?? []).filter((u) => u !== url) }
+    const hubSites = { ...s.hubSites }
+    if (!operators[key]!.length) {
+      delete operators[key]
+      delete hubSites[key]
+    }
+    await writeLocal('settings', { ...s, operators, hubSites })
+    events.operatorsChanged()
     return state({ node: false })
   })
 }
@@ -713,9 +716,9 @@ export async function rotate(): Promise<State> {
 
 /**
  * What the pages connected are told of: the chain changed (`NO_CHAIN`: Ark has no node now, so none); Ark locked or
- * unlocked (its account shown, or none).
+ * unlocked (its account shown, or none); a hub's operators added or removed (not which).
  */
-export const events = { chainChanged: (_chainId: number): void => undefined, lockChanged: (): void => undefined }
+export const events = { chainChanged: (_chainId: number): void => undefined, lockChanged: (): void => undefined, operatorsChanged: (): void => undefined }
 
 /** One request to a node that is not yet the settings' own. */
 async function probe<T>(url: string, method: string, params: unknown[]): Promise<T> {

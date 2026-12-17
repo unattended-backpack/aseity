@@ -1,15 +1,12 @@
 import { h } from './dom'
 
 // The Ethereum RPC URL and the operators' URLs, drawn the same wherever they are asked: a hub's request, the settings,
-// and the home while no node is chosen. Each part is its description, then its label with its box or boxes, then
+// and the home while no node is chosen. Each part is its description, then its label with its box, then
 // what is suggested, to copy.
 
 export const RPC_HINT = 'Provide an Ethereum node that you run and trust. Your security and privacy depend on it.'
 export const OPERATOR_HINT = 'Operators form an offchain mempool of provers and relayers. Provide one you run and trust. Your privacy depends on it.'
 const PLACEHOLDER = 'wss:// or https://'
-
-const TRASH_SVG =
-  '<svg aria-hidden="true" viewBox="0 0 20 20" fill="none"><path d="M3.5 5.5h13M8 5.5V3.5h4v2M5.5 5.5l.8 11h7.4l.8-11M8.5 8.5v5.5M11.5 8.5v5.5" stroke="currentColor" stroke-width="1.6"/></svg>'
 
 const copyButton = (text: string): HTMLElement =>
   h('button', { type: 'button', class: 'link copy-url', onclick: (e) => (void navigator.clipboard.writeText(text), ((e.currentTarget as HTMLElement).textContent = 'Copied')) }, 'Copy')
@@ -27,35 +24,52 @@ export function rpcPart(options: { id: string; value?: string; suggestions: stri
   }
 }
 
+/** An operator saved or added: its URL, and its Remove. */
+const operatorRow = (url: string, remove: (event: Event) => void): HTMLElement =>
+  h('p', { class: 'site', 'data-key': url }, h('span', {}, url), h('button', { type: 'button', class: 'link', 'aria-label': `Remove ${url}`, onclick: remove }, 'Remove'))
+
+/** The operators given, one under another; a line of the same height while there are none. */
+export const operatorRows = (urls: string[], remove: (url: string, event: Event) => void): HTMLElement[] =>
+  urls.length ? urls.map((url) => operatorRow(url, (event) => remove(url, event))) : [h('p', { class: 'site soft', 'data-key': 'none' }, 'No operators.')]
+
+/** The box an operator is added from. */
+export const operatorBox = (): HTMLInputElement =>
+  h('input', { type: 'text', class: 'operator', placeholder: PLACEHOLDER, autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Add an Operator' })
+
 /**
- * The operators' part: its description, its label, a numbered box for each operator (one, empty, if none is given)
- * with its delete, "Add Another Operator", and what is suggested. `values` reads the boxes filled; `changed` runs as
- * any box is typed in, added or deleted.
+ * The operators' part of a hub's request: its description, the operators given, the box to add another from, and what
+ * is suggested. Nothing is kept until the request is answered: `values` reads the list, and what is typed and not yet
+ * added; `changed` runs as either changes.
  */
-export function operatorPart(options: { urls?: string[]; suggestions: string[]; lead: string; changed?: () => void }): { parts: (HTMLElement | false)[]; values: () => string[] } {
-  const changed = options.changed ?? (() => undefined)
-  // The holder's own boxes: a view drawn again in place leaves them as typed, added and deleted (`patch`).
-  const list = h('div', { class: 'operator-list', 'data-own': true })
-  const renumber = () => list.querySelectorAll('.number').forEach((n, i) => (n.textContent = String(i + 1)))
-  const addRow = (value = '', focus = true) => {
-    const input = h('input', { type: 'text', class: 'operator', value, placeholder: PLACEHOLDER, autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Operator URL' })
-    input.addEventListener('input', changed)
-    const remove = h('button', { type: 'button', class: 'icon delete', title: 'Delete', 'aria-label': 'Delete this operator', onclick: () => (row.remove(), renumber(), changed()) })
-    remove.innerHTML = TRASH_SVG
-    const row = h('div', { class: 'operator-row numbered' }, h('span', { class: 'number', 'aria-hidden': 'true' }), input, remove)
-    list.append(row)
-    renumber()
-    if (focus) input.focus()
+export function operatorPart(options: { urls: string[]; suggestions: string[]; lead: string; changed: () => void }): { parts: (HTMLElement | false)[]; values: () => string[] } {
+  let urls = [...options.urls]
+  const input = operatorBox()
+  const add = h('button', { type: 'button', class: 'add-operator', disabled: true, onclick: () => take() }, 'Add')
+  const rows = h('div', { class: 'operator-list' })
+  const typed = () => input.value.trim()
+  const draw = () => {
+    rows.replaceChildren(...operatorRows(urls, (url) => ((urls = urls.filter((u) => u !== url)), draw())))
+    add.disabled = !typed()
+    options.changed()
   }
-  const start = options.urls?.length ? options.urls : ['']
-  for (const url of start) addRow(url, false)
+  const take = () => {
+    if (typed() && !urls.includes(typed())) urls.push(typed())
+    input.value = ''
+    draw()
+    input.focus()
+  }
+  input.addEventListener('input', () => {
+    add.disabled = !typed()
+    options.changed()
+  })
+  input.addEventListener('keydown', (event) => event.key === 'Enter' && take())
+  rows.replaceChildren(...operatorRows(urls, (url) => ((urls = urls.filter((u) => u !== url)), draw())))
   return {
-    values: () => [...list.querySelectorAll('input.operator')].map((i) => (i as HTMLInputElement).value.trim()).filter(Boolean),
+    values: () => [...new Set([...urls, typed()])].filter(Boolean),
     parts: [
       h('p', { class: 'soft' }, OPERATOR_HINT),
-      h('label', {}, 'Operator URLs'),
-      list,
-      h('div', { class: 'stack' }, h('button', { type: 'button', class: 'add-operator', onclick: () => (addRow(), changed()) }, 'Add Another Operator')),
+      // The holder's own: a view drawn again in place leaves it as it is (`patch`).
+      h('div', { 'data-own': true }, rows, h('label', {}, 'Add an Operator'), input, h('div', { class: 'stack' }, add)),
       suggested(options.suggestions, options.lead),
     ],
   }

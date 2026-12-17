@@ -175,10 +175,13 @@ class Account {
     found.provider.on?.('disconnect', () => {
       if (this.chosen === found.id) this.nodeless = true;
     });
+    found.provider.on?.('pcs_operatorsChanged', () => void this.operatorsTurn++);
     found.provider.on?.('chainChanged', () => {
       if (this.chosen === found.id) this.nodeless = false;
     });
   }
+  /** Counts the times the extension said operators were added or removed in it: the hub's are asked again. */
+  operatorsTurn = $state(0);
   /** The wallet extension in use has no node: the page reads nothing through it until it is given one. */
   nodeless = $state(false);
   leave() {

@@ -94,6 +94,11 @@ export async function accountsChanged(account: string | null): Promise<void> {
   for (const origin of await sites()) broadcast('accountsChanged', account ? [account] : [], origin)
 }
 
+/** Tells each connected site that operators were added or removed, never which: a pcs page asks for its own again. */
+export async function operatorsChanged(): Promise<void> {
+  for (const origin of await sites()) broadcast('pcs_operatorsChanged', null, origin)
+}
+
 /** Tells pages of a change: every page, or one origin's. */
 export function broadcast(event: string, value: unknown, origin?: string): void {
   for (const [port, portOrigin] of ports) {
@@ -369,9 +374,9 @@ const isService = (v: unknown): v is string => typeof v === 'string' && v.length
 
 /**
  * A pcs page's hub: the operators the holder chose for it (`pcs_operators`, `{ chainId, hub }`: `{ decided,
- * operators, node }`, `node` as below), and the holder's choice of them, and of a node for its chain if Ark has none, from what the page
- * suggests (`pcs_connectHub`, `{ chainId, hub, node?, operators }`: `{ operators, node }`, where `node` says whether
- * Ark now has one). Nothing suggested is ticked until the holder ticks it, and Ark asks none of it anything: the page
+ * operators, node }`, `node` as below), and the holder's choice of them, and of a node for its chain if Ark has none,
+ * from what the page suggests (`pcs_connectHub`, `{ chainId, hub, node?, operators }`: `{ operators, node }`, where `node` says whether
+ * Ark now has one). Nothing suggested is chosen until the holder puts it there, and Ark asks none of it anything: the page
  * reads the chain through Ark and talks to the operators chosen. The node's URL, which may hold a key, is never told.
  */
 async function hubRequest(origin: string, method: string, raw: unknown): Promise<unknown> {
@@ -388,17 +393,17 @@ async function hubRequest(origin: string, method: string, raw: unknown): Promise
   const offered = Array.isArray(a.operators) ? [...new Set(a.operators.filter(isService))].slice(0, 8) : []
   // The node's box, while Ark has none for the chain: with what the page suggests, if anything ('' for nothing).
   const node = hasNode ? null : isService(a.node) ? a.node : ''
-  // What the holder chose: the operators ticked, and the node given if Ark had none for the chain, as typed: one that
-  // is no RPC URL is refused when it is checked, never dropped.
+  // What the holder chose: the operators, and the node given if Ark had none for the chain, as typed: one that is no
+  // URL is refused when it is kept, never dropped.
   const typed = (answer: Answered) => (typeof answer.choice?.node === 'string' ? answer.choice.node.trim() : '')
   const chosenOf = (answer: Answered) => ({
-    ticked: (answer.choice?.operators ?? []).filter((u) => offered.includes(u) || isService(u)),
+    ticked: (answer.choice?.operators ?? []).map((u) => u.trim()),
     given: !hasNode && typed(answer) ? typed(answer) : null,
   })
   const keep = async (answer: Answered) => {
     if (!answer.approved) return
     const { ticked, given } = chosenOf(answer)
-    await vault.connectHub(chainId, hub, given, ticked)
+    await vault.connectHub(chainId, hub, given, ticked, origin)
   }
   const answer = await asking({
     origin,

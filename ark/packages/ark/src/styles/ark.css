@@ -200,25 +200,17 @@ button.account-chip::after { content: " ▾"; }
 .account-row .who { display: flex; flex-direction: column; min-width: 0; }
 .account-row.current b::after { content: " ·"; color: var(--accent); }
 .account-row .row { margin: 0; align-items: center; }
-/* A hub's operators, each ticked by the holder or not. */
-label.tick { display: flex; align-items: flex-start; gap: 8px; margin: 6px 0; overflow-wrap: anywhere; cursor: pointer; }
-label.tick input { margin-top: 3px; flex: none; }
-.operators input[type=text] { margin-top: 8px; }
-.operator-row { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin: 4px 0; overflow-wrap: anywhere; }
-.operator-row input { flex: 1 1 auto; }
-.operators .suggested div, section .suggested div { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; overflow-wrap: anywhere; }
-.operator-row button { flex: none; white-space: nowrap; align-self: center; }
+section .suggested div { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; overflow-wrap: anywhere; }
 /* A rule between the parts of a box: inside its padding, with room on both sides. */
 hr.divide { border: 0; border-top: 1px solid var(--rule); margin: 18px 0 16px; }
 hr.divide + p { margin-top: 0; }
 hr.divide + .stack { margin-top: 0; }
-/* The operators, numbered at the box's left edge, each with its delete. */
-.operator-row.numbered { position: relative; }
-.operator-row.numbered .number { position: absolute; left: 0; top: 0; bottom: 0; width: 30px; display: flex; align-items: center;
-  justify-content: center; font-size: 13px; color: var(--soft); border-right: 2px solid var(--line); pointer-events: none; }
-.operator-row.numbered input { padding-left: 40px; }
-.operator-row .icon.delete { padding: 6px; }
-.forget-hub { margin: 12px 0 0; }
+/* The operators given, and a box's own note, between its field and its button: in the room there is, so a note moves nothing. */
+.operator-list { margin: 12px 0; }
+.operator-list .site:last-child { margin-bottom: 0; }
+form > .note[role=status] { margin: 4px 0; }
+form > .note[role=status] + .stack { margin-top: 0; }
+.rpc form > .note[role=status] { margin: 0; }
 
 /* Loading, as Sigil's Vigil shows it: a block in the very box the content will take (the same face, size and line,
    the sample's own width), the text colour at 5%, a band at 10% sweeping across it every two seconds; its text and

@@ -19,12 +19,12 @@ export interface Approval {
   /**
    * For `hub`: what a page suggests for its hub, for the holder to choose from. `node`: null while Ark has a node for
    * the hub's chain; else the node the page suggests, or '' for none, and the holder gives one. `chosen`: the
-   * operators the holder chose for it before, already in their boxes.
+   * operators the holder chose for it before, already listed.
    */
   hub?: { chainId: number; hub: string; node: string | null; operators: string[]; chosen: string[] }
 }
 
-/** What the holder chose, answering a `hub` request: a node for the chain, and the operators ticked. */
+/** What the holder chose, answering a `hub` request: a node for the chain, and the operators listed. */
 export interface Choice {
   node?: string
   operators?: string[]
@@ -74,11 +74,9 @@ type Requests =
   | { type: 'ark:vault-new' }
   /** The account in use's keystore, sealed under a password of its own, opened with it: sealed again under Ark's. */
   | { type: 'ark:account-adopt'; opened: Omit<Opened, 'sealed'> }
-  /** Forget an operator of a hub's (`url`), or every choice for the hub. */
-  | { type: 'ark:operator-remove'; key: string; url?: string }
-  | { type: 'ark:operator-add'; key: string; url: string }
-  /** A hub's operators, the whole list at once (one at least), in its order. */
-  | { type: 'ark:operators-set'; key: string; urls: string[] }
+  /** Remove an operator of a hub's: with none left, its page asks for one. Or add one; `site`, whose hub it is. */
+  | { type: 'ark:operator-remove'; key: string; url: string }
+  | { type: 'ark:operator-add'; key: string; url: string; site?: string }
 
 /** The core's own check, for the popup's first view and the tests. */
 export interface CoreStatus {
@@ -135,7 +133,6 @@ export type Answers = {
   'ark:sealed': { sealed: string }
   'ark:operator-remove': State
   'ark:operator-add': State
-  'ark:operators-set': State
   'ark:vault-new': State
   'ark:account-adopt': State
 }

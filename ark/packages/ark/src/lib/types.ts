@@ -14,9 +14,11 @@ export interface Settings {
   nodes?: Record<string, string>
   /**
    * The operators the holder chose for each hub, by `<chain id>:<hub>`: the services a page hands its payments to
-   * and reads its machines from, outside the protocol. A hub listed with none had the holder choose none.
+   * and reads its machines from, outside the protocol. A hub with none is not listed: its page asks for one.
    */
   operators?: Record<string, string[]>
+  /** The site that asked for each of those hubs' operators, last: what they are listed under. */
+  hubSites?: Record<string, string>
 }
 
 /** What the password seals: every key the vault has had, and the relay chain's seed. */

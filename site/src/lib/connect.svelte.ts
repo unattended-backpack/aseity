@@ -22,6 +22,8 @@ class Connection {
   decided = $state(false);
   /** The holder declined, for this wallet and hub: asked again only when they say so. */
   #declined = new Set<string>();
+  /** The wallet and hub last seen with operators: one it then lacks, the holder removed. */
+  #chose: string | null = null;
   /** The wallet and hub last seen with a node: one it then lacks, the holder disconnected. */
   #noded: string | null = null;
 
@@ -70,7 +72,15 @@ class Connection {
         }
         this.#none();
       }
+      if (node && chosen === undefined && this.#chose === mark) {
+        // Its last operator removed: the page leaves it at once, and says so; it asks for another when told to.
+        this.#declined.add(mark);
+        this.declined = true;
+        this.problem = 'the last one was removed';
+        this.#none();
+      }
       this.#noded = node ? mark : null;
+      this.#chose = chosen !== undefined ? mark : null;
       if (chosen === undefined || !node) {
         this.decided = false;
         // Asked only after the reader acted on this visit: a reload asks the holder nothing, and opens nothing.
@@ -91,6 +101,7 @@ class Connection {
           this.asking = false;
         }
         this.#noded = mark;
+        this.#chose = mark;
         if (embeddedInUse) await wallets.look();
         else account.nodeless = false;
       }

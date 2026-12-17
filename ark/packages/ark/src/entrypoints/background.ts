@@ -148,6 +148,8 @@ export default defineBackground({
     vault.events.lockChanged = () =>
       void vault.state().then((s) => provider.accountsChanged(s.account && s.stage === 'unlocked' ? s.account : null))
 
+    vault.events.operatorsChanged = () => void provider.operatorsChanged()
+
     browser.alarms.onAlarm.addListener((alarm) => {
       if (alarm.name === 'ark-poll') void vault.refresh().then(() => batch.resume())
     })
