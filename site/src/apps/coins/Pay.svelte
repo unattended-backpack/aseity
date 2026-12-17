@@ -32,6 +32,8 @@
   import { drawer } from '../../lib/drawer.svelte';
   import { mintMessage, transferPayload, withdrawPayload } from '../../lib/wasm';
   import { pick, worth } from './held';
+  import { wallets as embedded } from '../../lib/embedded/wallets.svelte';
+  import Skeleton from '../../components/Skeleton.svelte';
 
   let { machine }: { machine: number } = $props();
 
@@ -40,6 +42,10 @@
   // The wallets with their keys on this machine, once each was unlocked here.
   const here = $derived(wallets.on(machine));
   const none = $derived(!here.length);
+  // Whether the wallet has read its accounts: until it has, none is not yet known to be none.
+  const listed = $derived(embedded.state !== null);
+  /** Which button's work the note is saying: the deposit's or the payment's. */
+  let doing = $state<'mint' | 'pay' | null>(null);
   // Who was chosen stays chosen as the choices change; until someone is, a payment is from the first wallet to the second.
   const chosen = (id: string | undefined, otherwise: number) => (id !== undefined && here.some((w) => w.id === id) ? id : here[otherwise]?.id);
   const mintTo = $derived(chosen(draft.mintTo, 0));
@@ -69,7 +75,7 @@
     const n = BigInt(t);
     return n >= 1n && n < 2n ** 256n ? n : null;
   };
-  const mint = () => note.post(machine, minted);
+  const mint = () => ((doing = 'mint'), note.post(machine, minted));
 
   const handing = $derived(link.phase === 'open');
   // A transfer is a posted entry: the payload names the coins spent, the payee's key and the amount; its credential,
@@ -105,15 +111,14 @@
     note.say(`Proven here in ${((performance.now() - at) / 1000).toFixed(1)} s and handed to the operator: it enters the run once a batch carries it (Post, beside Settle).`
       + (withdrawing ? ' Once settled it is an exit: pin it and withdraw under Exits.' : ''), 'good');
   };
-  const pay = () => note.run(transfer);
+  const pay = () => ((doing = 'pay'), note.run(transfer));
 
 </script>
 
 <section>
   <h2>Post a message</h2>
-  {#if none}
-    <p class="note">Coins are held by the coin keys of the wallet's accounts: <button type="button" class="copy" onclick={() => drawer.show(true)}>make one</button></p>
-  {/if}
+  <!-- A line kept for this: the wallet's accounts are read after the page is drawn. -->
+  <p class="note slot">{#if !listed}<Skeleton chars={56} />{:else if none}Coins are held by the coin keys of the wallet's accounts: <button type="button" class="copy" onclick={() => drawer.show(true)}>make one</button>{/if}</p>
   <div class="field">
     <label>
       <span>Deposit, a new coin for</span>
@@ -122,7 +127,7 @@
       </select>
     </label>
     <label><span>Wei</span><input type="text" inputmode="numeric" spellcheck="false" aria-label="The wei deposited" disabled={none} bind:value={draft.deposit} /></label>
-    <button type="button" disabled={!canPost() || note.busy || none} onclick={mint}>Deposit {number(whole(draft.deposit) ?? 0)} wei</button>
+    <button type="button" class="deposit" class:busy={note.busy && doing === 'mint'} disabled={!canPost() || note.busy || none} onclick={mint}>Deposit {number(whole(draft.deposit) ?? 0)} wei</button>
   </div>
   <hr class="split" />
   <div class="field">
@@ -141,14 +146,18 @@
       </select>
     </label>
   </div>
-  {#if withdrawing && !none}
-    <label><span>The L1 account paid</span><input type="text" spellcheck="false" placeholder={account.using?.address ?? 'an account: 0x and 40 hex digits'} aria-label="The L1 account paid" bind:value={draft.l1} /></label>
-  {:else if to === '' && !none}
-    <label><span>Their key on this machine</span><input type="text" spellcheck="false" placeholder="a key: 0x and 64 hex digits" aria-label="The key paid" bind:value={draft.other} /></label>
+  <!-- Whom it pays, always on its line: choosing another payee changes the box's words, not where anything is. -->
+  {#if withdrawing}
+    <label><span>The L1 account paid</span><input type="text" spellcheck="false" placeholder={account.using?.address ?? 'an account: 0x and 40 hex digits'} aria-label="The L1 account paid" disabled={none} bind:value={draft.l1} /></label>
+  {:else if to === ''}
+    <label><span>Their key on this machine</span><input type="text" spellcheck="false" placeholder="a key: 0x and 64 hex digits" aria-label="The key paid" disabled={none} bind:value={draft.other} /></label>
+  {:else}
+    {@const key = here.find((w) => w.id === to)?.key}
+    <label><span>Their key on this machine</span><input type="text" spellcheck="false" placeholder={key || "the wallet's key here, learned when it pays"} aria-label="The key paid" disabled /></label>
   {/if}
   <div class="field" style="margin-top:10px">
     <label><span>Amount, wei</span><input type="text" inputmode="numeric" spellcheck="false" aria-label="Amount, in wei" disabled={none} bind:value={draft.amount} /></label>
   </div>
-  <button type="button" class="primary wide-button" disabled={!handing || note.busy || none} onclick={pay}>{!handing ? 'Connect to an operator to transfer' : withdrawing ? 'Prove the withdrawal and hand it to the operator' : 'Prove the transfer and hand it to the operator'}</button>
+  <button type="button" class="primary wide-button" class:busy={note.busy && doing === 'pay'} disabled={!handing || note.busy || none} onclick={pay}>{!handing ? 'Connect to an operator to transfer' : withdrawing ? 'Prove the withdrawal and hand it to the operator' : 'Prove the transfer and hand it to the operator'}</button>
   <NoteLine {note} />
 </section>

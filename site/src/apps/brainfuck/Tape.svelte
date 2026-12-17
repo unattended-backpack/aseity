@@ -37,6 +37,12 @@
   const boxes = $derived(first <= last ? [[first, last]] : [[first, RING - 1], [0, last]]);
   const share = (cells: number) => (100 * cells) / RING + '%';
 
+  // The strip's width read as soon as it is on the page, before it is first painted, so its cells are drawn in the
+  // first frame and not in the next (the binding is told later, by a ResizeObserver).
+  $effect(() => {
+    if (strip && !width) width = strip.clientWidth;
+  });
+
   let placed = false;
   $effect(() => {
     if (placed || !width || !strip) return;

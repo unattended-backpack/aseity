@@ -117,8 +117,11 @@
   const arkShown = $derived(!extension || showArk);
 
   let problem = $state<string | null>(null);
+  /** At work from the press until the wallet answers. */
+  let choosing = $state(false);
   async function choose(work: () => Promise<unknown>) {
     problem = null;
+    choosing = true;
     // A signer chosen here is the reader's choice to connect through it.
     session.connected = true;
     try {
@@ -126,6 +129,7 @@
     } catch (error) {
       problem = messageOf(error);
     }
+    choosing = false;
   }
   /** The page forgets the injected signer: it reads nothing and asks nothing until the reader chooses again. */
   function disconnect() {
@@ -142,7 +146,6 @@
 <aside id="wallet-drawer" class="wallet-drawer" class:open={drawer.open} class:dragging style:width="{drawer.width}px" aria-label="Wallet" inert={!drawer.open}>
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -->
   <div class="grip" role="separator" aria-orientation="vertical" aria-label="Drag to resize the wallet" tabindex="0" onpointerdown={grab} onkeydown={nudge}></div>
-  {#if problem}<p class="drawer-note bad">{problem}</p>{/if}
   {#if extension && !showArk}
     <section class="extension-card">
       <h2>Sending from the Ark extension</h2>
@@ -151,10 +154,12 @@
         <p class="soft">Each request opens Ark's own window, or its side panel, to approve. Its node and its operators for this hub are chosen there, in its settings.</p>
       {:else}
         <p class="soft">Ark asks you, in its own window, to connect this page. Once you do, the page sends from its account in use.</p>
-        <div class="row"><button type="button" onclick={() => void useExtension()}>Connect again</button></div>
+        <div class="row"><button type="button" class:busy={choosing} disabled={choosing} onclick={() => void useExtension()}>Connect again</button></div>
       {/if}
       <div class="row"><button type="button" id="disconnect" onclick={disconnect}>Disconnect</button></div>
     </section>
   {/if}
   <div class="ark" class:hidden={!arkShown} bind:this={host}></div>
+  <!-- At the foot, under the views: said, it moves nothing in them. -->
+  {#if problem}<p class="drawer-note bad">{problem}</p>{/if}
 </aside>

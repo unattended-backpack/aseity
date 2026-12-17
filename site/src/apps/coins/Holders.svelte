@@ -38,5 +38,5 @@
       </tbody>
     </table>
   </div>
-  <p class="note">{tip.coins.length < tip.live ? 'Counted over the first ' + number(tip.coins.length) + ' coins of ' + number(tip.live) + '.' : ''}</p>
+  <p class="note slot">{tip.coins.length < tip.live ? 'Counted over the first ' + number(tip.coins.length) + ' coins of ' + number(tip.live) + '.' : ''}</p>
 </section>

@@ -34,7 +34,7 @@
     <Fact label="Cancelled by" value={'#' + number(part.by ?? 0) + ': its ' + (e.value ? number(e.value) + ' ' : '') + 'wei went back to ' + (e.origin ?? 'its poster') + ' as an exit, which that account withdraws under Exits'} />
   {:else}
     <Fact label="Waiting" value="the escrow holds its wei until a reveal in a batch claims it, or its poster cancels it" />
-    <button type="button" disabled={!canPost() || !poster || note.busy} onclick={() => note.cancel(e.machine, part.entry)}>
+    <button type="button" class:busy={note.busy} disabled={!canPost() || !poster || note.busy} onclick={() => note.cancel(e.machine, part.entry)}>
       {poster ? 'Cancel, and take the wei back' : 'Only ' + (e.origin ?? 'its poster') + ' can cancel it'}
     </button>
     <NoteLine {note} />

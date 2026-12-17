@@ -41,8 +41,8 @@
 <section>
   <h2>Post</h2>
   <div class="row">
-    <button type="button" class="primary" id="post-pool" disabled={!ready || !pool.length} onclick={go}>{label}</button>
+    <button type="button" class="primary post-pool" id="post-pool" class:busy={note.busy} disabled={!ready || !pool.length} onclick={go}>{label}</button>
   </div>
-  <p class="note">{help}</p>
+  <p class="note slot3">{help}</p>
   <NoteLine {note} />
 </section>

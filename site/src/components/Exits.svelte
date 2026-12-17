@@ -11,6 +11,7 @@
   import { pinCalldata } from '../lib/wasm';
   import type { Machine } from '../lib/survey';
   import NoteLine from './NoteLine.svelte';
+  import Skeleton from './Skeleton.svelte';
   import { untrack } from 'svelte';
 
   let { machine: m }: { machine: Machine } = $props();
@@ -32,10 +33,13 @@
       if (untrack(() => paid[k]) || !under(k)) continue;
       hub.rpc<Hex>('eth_call', [{ to: vault, data: PAID + k.toString(16).padStart(64, '0') }, 'latest'])
         .then((word) => (paid[k] = BigInt(word) !== 0n))
-        .catch(() => {});
+        // Not read: the withdrawal is offered, and its gas, worked out first, says if it was paid.
+        .catch(() => (paid[k] ??= false));
     }
   });
 
+  /** What the note is at work on: the pin, or an exit's withdrawal. */
+  let doing = $state<'pin' | number | null>(null);
   async function send(what: string, tx: { to: Hex; data: Hex }) {
     if (note.busy) return;
     note.busy = true;
@@ -55,10 +59,11 @@
     note.busy = false;
   }
 
-  const pin = () => send('Pinned', { to: hub.cfg!.hub, data: pinCalldata(m.index) });
+  const pin = () => ((doing = 'pin'), send('Pinned', { to: hub.cfg!.hub, data: pinCalldata(m.index) }));
   const withdraw = (index: number) => {
     const p = under(index);
     if (!p || !hub.replica || !account.using) return;
+    doing = index;
     const out = JSON.parse(hub.replica.withdrawal(m.index, p.configuration, index, account.using.address));
     return send('Withdrew ' + out.exit.value + ' wei', { to: out.to, data: out.data });
   };
@@ -73,7 +78,7 @@
     chooses; anyone else withdraws it to that account.
   </p>
   <div class="field">
-    <button type="button" disabled={!canPost() || note.busy || pinnedHere} onclick={pin}>
+    <button type="button" class="pin" class:busy={note.busy && doing === 'pin'} disabled={!canPost() || note.busy || pinnedHere} onclick={pin}>
       {pinnedHere ? 'Pinned where it settled' : 'Pin where it settled'}
     </button>
     <span class="note">{number(m.pins.length)} pinned, the last {m.pins.length ? short(m.pins[m.pins.length - 1].configuration) : 'none'}</span>
@@ -89,9 +94,10 @@
             <td class="mono">{short(e.to)}</td>
             <td>{e.value}</td>
             <td>
-              {#if paid[e.index]}Paid
-              {:else if !p}Not under a pin yet
-              {:else}<button type="button" disabled={!canPost() || note.busy} onclick={() => withdraw(e.index)}>Withdraw</button>{/if}
+              {#if !p}Not under a pin yet
+              {:else if paid[e.index] === undefined}<Skeleton chars={8} />
+              {:else if paid[e.index]}Paid
+              {:else}<button type="button" class="copy" class:busy={note.busy && doing === e.index} disabled={!canPost() || note.busy} onclick={() => withdraw(e.index)}>Withdraw</button>{/if}
             </td>
           </tr>
         {/each}

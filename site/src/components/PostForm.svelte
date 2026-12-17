@@ -80,7 +80,7 @@
   </div>
   <div style="margin-top:4px"><input type="text" id="post-second" spellcheck="false" placeholder={secondHint} aria-label={second} bind:value={draft.second} /></div>
   <div style="margin-top:4px"><label>Wei sent with it <input type="text" inputmode="numeric" spellcheck="false" placeholder="none" aria-label="Wei sent with it" bind:value={draft.wei} /></label></div>
-  <button type="button" class="primary wide-button" {disabled} onclick={send}>{canPost() ? 'Post to Machine Inbox' : 'Connect a wallet to post'}</button>
+  <button type="button" class="primary wide-button" class:busy={draft.note.busy} {disabled} onclick={send}>{canPost() ? 'Post to Machine Inbox' : 'Connect a wallet to post'}</button>
   {#if note}<p class="note">{note}</p>{/if}
   <NoteLine note={draft.note} />
 </section>

@@ -9,6 +9,8 @@
   import { canSettle } from '../lib/posting';
   import { settling } from '../lib/settling.svelte';
   import type { Model } from '../lib/survey';
+  import { STEPS } from '../lib/steps';
+  import Skeleton from './Skeleton.svelte';
 
   let { model }: { model: Model } = $props();
 
@@ -55,14 +57,18 @@
     !count ? 'One root proof covers every message posted and not yet settled, on every machine.'
     : 'One root proof covers ' + (now.length > 4 ? plural(now.length, 'machine') : listed(now.map((m) => number(work(m)) + ' on machine ' + m.index))) + '.');
 
-  // What sending the rest may cost, and whether the account can pay.
+  // What sending the rest may cost, and whether the account can pay. While the chain is asked, a skeleton stands where
+  // the price goes.
   let price = $state<bigint | null>(null);
   let holds = $state<bigint | null>(null);
+  let pricing = $state(false);
   $effect(() => {
     if ((phase !== 'ready' && phase !== 'stopped') || !account.using) return;
+    pricing = price === null;
     Promise.all([hub.rpc<string>('eth_gasPrice', []), hub.rpc<string>('eth_getBalance', [account.using.address, 'latest'])])
       .then(([a, b]) => ((price = BigInt(a)), (holds = BigInt(b))))
-      .catch(() => (price = holds = null));
+      .catch(() => (price = holds = null))
+      .finally(() => (pricing = false));
   });
   // A settlement verifies one proof, of one shape however much it covers, so one costs about what the last did.
   const before = $derived(model.settlements.findLast((g) => g.stats?.gas)?.stats?.gas ?? 107_000_000);
@@ -74,6 +80,7 @@
     : !account.using ? 'Connect a wallet to send them.'
     : 'About ' + number(Math.max(1, Math.round(gas / 1e6))) + ' million gas' + (worth === null ? '' : ', ' + ether(worth) + ' at the price now') + '.'
       + (poor ? ' This account holds ' + ether(holds!) + '.' : '') + ' ' + account.using.name + (account.using.id === 'box.sigil.ark' ? ' asks once, for all of them.' : ' asks about each one, or once for all if it sends calls in sequence.'));
+  const asking = $derived(pricing && !!cost && !!account.using);
 
   interface Step {
     mark: '' | 'now' | 'done' | 'failed';
@@ -82,13 +89,6 @@
     /** How much of it is done, of 100. */
     bar?: number;
   }
-  // A landing's steps, each with what it does until the landing says more.
-  const STEPS: [title: string, detail: string][] = [
-    ['Leaves', 'proven as each message arrives'],
-    ['Joins and root proof', "every machine's leaves joined under one root"],
-    ['Verification on Ethereum', 'the hub checks the root, a transaction at a time'],
-    ['Settled', "the hub moves every machine's configuration at once"],
-  ];
   const steps = $derived.by<Step[]>(() => {
     if (!landing) return STEPS.map(([title, detail]) => ({ mark: '', title, detail }));
     const st = landing.stats;
@@ -131,24 +131,23 @@
   const clicked = () => (unset ? setOperator() : phase === 'ready' || phase === 'stopped' ? settling.go() : settling.ask());
 </script>
 
+<!-- Its lines are kept while empty, and what may be said later shares one, so that nothing below it moves. -->
 <section>
   <h2>Settle</h2>
-  <div class="row"><button type="button" class="primary" id="settle" disabled={still} onclick={clicked}>{label}</button>{#if out}<button type="button" id="settle-out" onclick={out.go}>{out.label}</button>{/if}</div>
-  <p class="note">{help}</p>
-  <p class="note {poor ? 'bad' : ''}">{cost}</p>
-  <p class="note bad">{settling.error}</p>
-  <p class="note">{last}</p>
+  <div class="row"><button type="button" class="primary settle" id="settle" class:busy={phase === 'asked' || phase === 'sending'} disabled={still} onclick={clicked}>{label}</button>{#if out}<button type="button" id="settle-out" onclick={out.go}>{out.label}</button>{/if}</div>
+  <p class="note slot2">{help}</p>
+  <p class="note slot">{#if asking}<Skeleton chars={60} />{:else if cost}<span class:bad={poor}>{cost}</span>{/if}{#if settling.error}{cost || asking ? ' ' : ''}<span class="bad">{settling.error}</span>{/if}{#if last}{cost || asking || settling.error ? ' ' : ''}{last}{/if}</p>
   <ul class="steps" id="landing">
-    {#each steps as { mark, title, detail, bar }}
+    {#each steps as { mark, title, detail, bar }, i}
       <li class={mark}>
         <span class="mark"></span>
         <div>
           <div>{title}</div>
           <div class="detail">{detail}</div>
-          {#if bar !== undefined}<div class="bar"><div style:width="{bar}%"></div></div>{/if}
+          {#if i === 2}<div class="bar" class:idle={bar === undefined}><div style:width="{bar ?? 0}%"></div></div>{/if}
         </div>
       </li>
     {/each}
   </ul>
-  <p class="note {failed ? 'bad' : ''}">{note}</p>
+  <p class="note slot {failed ? 'bad' : ''}">{note}</p>
 </section>
