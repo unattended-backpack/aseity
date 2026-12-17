@@ -198,7 +198,7 @@
   </div>
 
   <!-- What is under way, what came of it, and its transaction: each line kept, so nothing moves as they are said. -->
-  <p class="note slot doing">{wallet.busy ? wallet.doing + ' … ' + elapsed + ' s' : ''}</p>
-  <p class="note slot {wallet.kind}">{wallet.text}</p>
+  <p class="note slot slot2 doing">{wallet.busy ? wallet.doing + ' … ' + elapsed + ' s' : ''}</p>
+  <p class="note slot slot3 {wallet.kind}">{wallet.text}</p>
   <p class="note slot tx">{#if wallet.tx}<span class="mono">{wallet.tx}</span><Copy value={wallet.tx} icon />{/if}</p>
 </section>

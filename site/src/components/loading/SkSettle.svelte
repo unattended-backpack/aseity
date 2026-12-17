@@ -8,7 +8,7 @@
   <h2>Settle</h2>
   <div class="row"><button type="button" class="primary settle sk" disabled>Settle</button></div>
   <p class="note slot2"><Skeleton chars={60} /></p>
-  <p class="note slot"></p>
+  <p class="note slot3"></p>
   <ul class="steps">
     {#each STEPS as [title, detail], i}
       <li>

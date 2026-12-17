@@ -4,8 +4,9 @@
   import type { Note } from '../lib/note.svelte';
   import Copy from './Copy.svelte';
 
-  let { note }: { note: Note } = $props();
+  /** The lines kept for what it says: as many as its longest word of success takes in its column. */
+  let { note, lines = 1 }: { note: Note; lines?: 1 | 2 | 3 } = $props();
 </script>
 
-<p class="note slot {note.kind}">{note.text}</p>
+<p class="note slot {lines > 1 ? 'slot' + lines : ''} {note.kind}">{note.text}</p>
 <p class="note slot tx">{#if note.tx}<span class="mono">{note.tx}</span><Copy value={note.tx} icon />{/if}</p>

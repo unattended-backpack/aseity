@@ -67,7 +67,7 @@
     <button type="button" disabled>Cancel what this vault escrowed</button>
   </div>
 
-  <p class="note slot doing"></p>
-  <p class="note slot"></p>
+  <p class="note slot slot2 doing"></p>
+  <p class="note slot slot3"></p>
   <p class="note slot tx"></p>
 </section>

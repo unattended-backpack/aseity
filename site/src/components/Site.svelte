@@ -73,14 +73,15 @@
 
   // What the view is. The first visit's choice once the page knows its hub, and its skeleton until then; once the reader
   // has connected, the hub's view or a machine's, in skeleton until the chain is read and the operator chosen has
-  // answered (or has had four seconds to), then drawn whole; the shape it had kept for the next visit's skeleton.
+  // answered (or has had three seconds to), then drawn whole; the shape it had kept for the next visit's skeleton.
   const shape = lastShape();
   const welcome = $derived(setup && known.wallet);
   const welcomeSoon = $derived(!session.connected && !hub.cfg && !hub.failed && !hub.trouble);
   let patient = $state(false);
+  const read = $derived(!!model);
   $effect(() => {
-    if (!model || patient) return;
-    const wait = setTimeout(() => (patient = true), 4000);
+    if (!read || patient) return;
+    const wait = setTimeout(() => (patient = true), 3000);
     return () => clearTimeout(wait);
   });
   let drawn = false;

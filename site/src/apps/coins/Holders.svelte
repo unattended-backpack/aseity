@@ -20,7 +20,7 @@
 
 <section>
   <h2>Holders</h2>
-  <div class="scroll" style="max-height:420px;overflow:auto">
+  <div class="scroll holders">
     <table>
       <thead><tr><th>Owner</th><th class="num">Coins</th><th class="num">Balance</th><th>Share</th></tr></thead>
       <tbody>

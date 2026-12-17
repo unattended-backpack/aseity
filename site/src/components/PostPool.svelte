@@ -44,5 +44,5 @@
     <button type="button" class="primary post-pool" id="post-pool" class:busy={note.busy} disabled={!ready || !pool.length} onclick={go}>{label}</button>
   </div>
   <p class="note slot3">{help}</p>
-  <NoteLine {note} />
+  <NoteLine {note} lines={2} />
 </section>

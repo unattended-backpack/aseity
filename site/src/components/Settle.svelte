@@ -136,7 +136,7 @@
   <h2>Settle</h2>
   <div class="row"><button type="button" class="primary settle" id="settle" class:busy={phase === 'asked' || phase === 'sending'} disabled={still} onclick={clicked}>{label}</button>{#if out}<button type="button" id="settle-out" onclick={out.go}>{out.label}</button>{/if}</div>
   <p class="note slot2">{help}</p>
-  <p class="note slot">{#if asking}<Skeleton chars={60} />{:else if cost}<span class:bad={poor}>{cost}</span>{/if}{#if settling.error}{cost || asking ? ' ' : ''}<span class="bad">{settling.error}</span>{/if}{#if last}{cost || asking || settling.error ? ' ' : ''}{last}{/if}</p>
+  <p class="note slot3">{#if asking}<Skeleton chars={60} />{:else if cost}<span class:bad={poor}>{cost}</span>{/if}{#if settling.error}{cost || asking ? ' ' : ''}<span class="bad">{settling.error}</span>{/if}{#if last}{cost || asking || settling.error ? ' ' : ''}{last}{/if}</p>
   <ul class="steps" id="landing">
     {#each steps as { mark, title, detail, bar }, i}
       <li class={mark}>

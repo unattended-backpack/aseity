@@ -159,5 +159,5 @@
     <label><span>Amount, wei</span><input type="text" inputmode="numeric" spellcheck="false" aria-label="Amount, in wei" disabled={none} bind:value={draft.amount} /></label>
   </div>
   <button type="button" class="primary wide-button" class:busy={note.busy && doing === 'pay'} disabled={!handing || note.busy || none} onclick={pay}>{!handing ? 'Connect to an operator to transfer' : withdrawing ? 'Prove the withdrawal and hand it to the operator' : 'Prove the transfer and hand it to the operator'}</button>
-  <NoteLine {note} />
+  <NoteLine {note} lines={3} />
 </section>
