@@ -185,8 +185,9 @@ button.fold:hover { color: var(--link); }
 .suggested span { overflow-wrap: anywhere; min-width: 0; }
 .suggested button.copy { margin-left: auto; color: var(--link); }
 .standing { display: flex; align-items: center; }
-.rpc .fact { margin-top: 12px; }
-.standing button { margin-left: auto; }
+/* The node's standing, right under its box; its button as tall whichever it is. */
+.rpc .standing { margin: 10px 0 0; font-size: 13px; }
+.rpc .stack button { padding: 8px 16px; }
 
 /* An address is never wrapped: 42 characters of a monospace face, about 0.6em each, in the width left inside the
    page's and a section's padding. Its type shrinks to fit a narrow side panel. */

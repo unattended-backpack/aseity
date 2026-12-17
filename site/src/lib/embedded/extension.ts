@@ -90,7 +90,7 @@ type Port = {
   onDisconnect: { addListener(listen: () => void): void };
 };
 
-/** The page's copies of Ark's files: its core's WebAssembly, the prover and its suggestions, under /ark (Makefile: site-ark).
+/** The page's copies of Ark's files: its core's WebAssembly and the prover, under /ark (Makefile: site-ark).
  *  A page has no extension's messages, ports or windows: Ark's views ask its handler directly, and every request to the
  *  holder is shown in the drawer (`provider.presentWith`), never in a window of its own. */
 const runtime = {

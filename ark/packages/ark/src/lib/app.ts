@@ -3,7 +3,7 @@ import { OPERATOR_HINT, operatorPart, rpcPart } from './endpoints'
 import { browser } from '#imports'
 import { ask } from './ask'
 import { showApproval } from './approval-view'
-import { chainId, chainName, explorerTx } from './chains'
+import { chainLabel, chainName, explorerTx } from './chains'
 import { fact, h, patch, short, skeleton, tip } from './dom'
 import { saveFile } from './file'
 import { create, open } from './keystore'
@@ -73,22 +73,6 @@ host.replaceChildren(
   h('p', { class: 'note verse' }, 'By faith Noah, being warned of God of things not seen as yet, moved with fear, prepared an ark to the saving of his house.'),
 )
 
-/**
- * RPC URLs to copy into the box, by chain id, from the suggestions.json Ark
- * ships with. They are only shown, every chain's: Ark asks none of them anything
- * until the holder puts one in the box and presses Use, and the chain is then
- * the one the node answers.
- */
-let suggested: Record<string, string[]> = {}
-/** Read before the first view is drawn, so that the list is there from its first frame. */
-const suggestions = fetch(browser.runtime.getURL('/suggestions.json'))
-  .then((r) => r.json() as Promise<{ rpc?: Record<string, unknown> }>)
-  .then((j) => {
-    for (const [id, list] of Object.entries(j.rpc ?? {})) {
-      if (Array.isArray(list)) suggested[id] = list.filter((u): u is string => typeof u === 'string')
-    }
-  })
-  .catch(() => undefined)
 const MIN_PASSWORD = 12
 
 type View =
@@ -446,32 +430,50 @@ function sketch(): HTMLElement[] {
 // The node
 // ---------------------------------------------------------------------------
 
-/** Where Ark reads the chain: the RPC URL the holder gave it, and no other. */
+/**
+ * Where Ark reads the chain: the RPC URL the holder gave it, and no other. One button does what the box says: another
+ * URL than the node's own is connected to; the node's own, or an empty box, is disconnected from.
+ */
 function rpcBox(s: State): HTMLElement {
   const here = s.settings.rpcUrl
-  const good = Boolean(here) && !s.error
-  const rpc = rpcPart({ id: 'rpc', value: here, suggestions: [...new Set(Object.values(suggested).flat())], lead: 'Suggested:' })
-  const button = h('button', { type: 'submit', class: 'primary', id: 'use' }, 'Use')
+  const rpc = rpcPart({ id: 'rpc', value: here, suggestions: [], lead: '' })
+  // Drawn again in place, the box shown stays the first one, with what was typed in it: the button goes by that.
+  const shown = () => app.querySelector<HTMLInputElement>('#rpc') ?? rpc.input
+  const kept = keyOf(s) === drawn ? shown() : null
+  const typed = (kept ?? rpc.input).value.trim()
+  const connects = !here || (typed !== '' && typed !== here)
+  rpc.input.addEventListener('input', () => render())
   // The node is asked at once, to check it: the button at work, the note saying so.
-  const use = (url: string, event: Event) => void act(() => ask({ type: 'ark:node', url, quick: true }), view, event, url ? 'Checking the node' : 'Forgetting the node')
-  // As in a hub's request: the description, the label and its box, what is suggested; then how the node answers.
+  const connect = (event: Event) => {
+    const url = shown().value.trim()
+    if (url && url !== state?.settings.rpcUrl) void act(() => ask({ type: 'ark:node', url, quick: true }), view, event, 'Checking the node')
+  }
+  const disconnect = (event: Event) => {
+    // The URL stays in the box, to connect to again.
+    shown().value ||= state?.settings.rpcUrl ?? ''
+    void act(() => ask({ type: 'ark:node', url: '', quick: true }), view, event, 'Disconnecting')
+  }
+  const name = `Connected to ${chainName(s.settings.chainId)}.`
   return h(
     'section',
     { class: 'rpc' },
     h(
       'form',
-      { onsubmit: (e) => (e.preventDefault(), use(rpc.input.value, e)) },
+      { onsubmit: (e) => (e.preventDefault(), connect(e)) },
       ...rpc.parts,
-      fact('Chain', chainId(s.settings.chainId)),
       h(
         'p',
         { class: 'standing' },
-        h('i', { class: `dot ${s.reading ? '' : good ? 'ok' : 'bad'}` }),
-        h('span', { id: 'standing' }, s.reading ? skeleton('Connected.') : good ? 'Connected.' : here ? 'Not answering.' : 'Not connected.'),
-        here ? h('button', { type: 'button', class: 'link', id: 'forget', onclick: (e) => use('', e) }, 'Forget') : false,
+        h('i', { class: `dot ${!here || s.reading ? '' : s.error ? 'bad' : 'ok'}` }),
+        h('span', { id: 'standing' }, !here ? 'Not connected.' : s.reading ? skeleton(name) : s.error ? 'Not answering.' : name),
       ),
-      h('hr', { class: 'divide' }),
-      h('div', { class: 'stack' }, button),
+      h(
+        'div',
+        { class: 'stack' },
+        connects
+          ? h('button', { type: 'submit', class: 'primary', id: 'node-connect', disabled: !typed }, 'Connect')
+          : h('button', { type: 'button', id: 'node-disconnect', onclick: disconnect }, 'Disconnect'),
+      ),
     ),
   )
 }
@@ -897,7 +899,7 @@ function historyView(s: State): HTMLElement[] {
     h(
       'section',
       {},
-      fact('Chain', chainId(s.settings.chainId)),
+      fact('Chain', chainLabel(s.settings.chainId)),
       ...(s.history.length ? s.history.map((e) => entryView(s, e, false)) : [h('p', { class: 'soft' }, 'Nothing sent yet.')]),
     ),
   ]
@@ -1121,7 +1123,7 @@ function removeView(v: Extract<View, { name: 'remove' }>): HTMLElement[] {
 async function start(): Promise<void> {
   render()
   try {
-    const [s] = await Promise.all([ask({ type: 'ark:state', quick: true }), suggestions])
+    const s = await ask({ type: 'ark:state', quick: true })
     given(s)
   } catch (error) {
     note = { text: String(error), bad: true }

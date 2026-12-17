@@ -363,5 +363,5 @@ export const account = new Account();
 
 /** What a wallet is told to call a chain it is asked to add: the public ones by name. */
 function chainName(chain: number): string {
-  return ({ 1: 'Ethereum', 11155111: 'Sepolia', 17000: 'Holesky', 560048: 'Hoodi' } as Record<number, string>)[chain] ?? 'Chain ' + chain;
+  return ({ 1: 'Ethereum', 11155111: 'Sepolia', 560048: 'Hoodi' } as Record<number, string>)[chain] ?? 'Chain ' + chain;
 }

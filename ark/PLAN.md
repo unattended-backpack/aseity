@@ -94,7 +94,7 @@ Gate: a test page in both browsers finds Ark by EIP-6963, is refused before it c
 
 ### M7: release to colleagues (in part)
 
-`make ark-release` builds Chrome's zip, Firefox's, and Firefox's sources; the README opens with the verse. What remains is Tim's: signing the Firefox build as an unlisted add-on (it needs the AMO account's keys), deploying the contracts on Sepolia, and, if he wishes, adding Sepolia RPC URLs to `packages/ark/public/suggestions.json`. Ark connects to no node by default (as Sigil's pages do): the holder gives an RPC URL in a box, which Ark checks for the chain and its contracts before keeping it. The build is not yet byte-for-byte reproducible: the zips carry timestamps.
+`make ark-release` builds Chrome's zip, Firefox's, and Firefox's sources; the README opens with the verse. What remains is Tim's: signing the Firefox build as an unlisted add-on (it needs the AMO account's keys), deploying the contracts on Sepolia. Ark connects to no node by default (as Sigil's pages do): the holder gives an RPC URL in a box, which Ark checks for the chain and its contracts before keeping it. The build is not yet byte-for-byte reproducible: the zips carry timestamps.
 
 Gate: a colleague installs from the README alone, onboards, and sends on Sepolia.
 

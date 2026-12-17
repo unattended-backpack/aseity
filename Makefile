@@ -455,7 +455,6 @@ site-ark: prover
 	@mkdir -p site/public/ark/prover
 	@cp ark/packages/ark/src/wasm/core_bg.wasm site/public/ark/core_bg.wasm
 	@cp web/prover/*.js web/prover/pkg/*.wasm site/public/ark/prover/
-	@cp ark/packages/ark/public/suggestions.json site/public/ark/suggestions.json
 
 site: wasm site-ark
 	@echo "Building the page into $(SITE_OUT) ..."
