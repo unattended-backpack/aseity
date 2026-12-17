@@ -109,9 +109,6 @@ h2 { font-size: 13px; line-height: 20px; text-transform: uppercase; letter-spaci
 .suggested { margin-top: 10px; font-size: 12.5px; }
 .suggested div { display: flex; align-items: center; gap: 8px; }
 .suggested .mono { overflow-wrap: anywhere; min-width: 0; }
-.standing { display: flex; align-items: center; }
-.standing button { margin-left: auto; }
-.standing button + button { margin-left: 8px; }
 .wide-button { width: 100%; margin-top: 12px; }
 .panel .field, .reading .field { margin-top: 12px; }
 .panel .field, .reading .field { flex-wrap: nowrap; }
@@ -122,7 +119,7 @@ h2 { font-size: 13px; line-height: 20px; text-transform: uppercase; letter-spaci
 /* The chain, then how far along its messages are, in one line: Vigil's top bar. */
 .status { display: flex; align-items: center; gap: 4px 20px; min-height: 34px; background: var(--panel); border: 1px solid var(--rule); padding: 5px 14px;
   font-size: 12.5px; color: var(--soft); white-space: nowrap; margin-bottom: 16px; }
-.status .chain { display: flex; align-items: center; }
+.status .chain { display: flex; align-items: baseline; }
 .status .machine { margin-left: auto; }
 .heads { display: flex; align-items: center; gap: 4px 20px; padding-left: 20px; border-left: 1px solid var(--line); }
 .heads button { display: flex; align-items: center; gap: 8px; border: 0; padding: 0; color: var(--soft); }
@@ -133,7 +130,9 @@ h2 { font-size: 13px; line-height: 20px; text-transform: uppercase; letter-spaci
 .heads button:disabled b { color: var(--soft); }
 @media (max-width: 1100px) { .status .machine { display: none; } }
 @media (max-width: 860px) { .status, .heads { flex-wrap: wrap; } .heads { border: 0; padding: 0; } .status .machine { display: inline; margin-left: 0; } }
-.dot { display: inline-block; flex: none; width: 8px; height: 8px; background: var(--grey); margin-right: 8px; vertical-align: 0; }
+/* A status square, beside its word: set on the text's baseline, then raised so that its middle is the middle of the
+   capitals (`cap`), not of the line's box, which sits lower. What holds it aligns by baseline. */
+.dot { display: inline-block; flex: none; position: relative; top: calc(4px - 0.5cap); width: 8px; height: 8px; background: var(--grey); margin-right: 8px; }
 .dot.ok { background: var(--green); } .dot.bad { background: var(--red); }
 .alarm { background: var(--alarm); color: var(--ink); padding: 10px 14px; margin-bottom: 16px; }
 

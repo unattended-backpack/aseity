@@ -4,7 +4,7 @@ import { h } from './dom'
 // and the home while no node is chosen. Each part is its description, then its label with its box, then
 // what is suggested, to copy.
 
-export const RPC_HINT = 'Provide an Ethereum node that you run and trust. Your security and privacy depend on it.'
+export const RPC_HINT = 'Set an Ethereum node that you run and trust. Your security and privacy depend on it.'
 export const OPERATOR_HINT = 'Operators form an offchain mempool of provers and relayers. Provide one you run and trust. Your privacy depends on it.'
 const PLACEHOLDER = 'wss:// or https://'
 

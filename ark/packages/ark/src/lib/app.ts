@@ -23,6 +23,8 @@ export interface Mounted {
   answered: (id: string, after?: State) => void
   answeringNow: () => boolean
   refresh: () => void
+  /** Draws the views again in place, from what is known. */
+  redraw: () => void
   /** Locks Ark: every account. */
   lock: () => void
   /** Shows Ark's accounts: to rename, remove or add one. */
@@ -47,6 +49,11 @@ export interface MountOptions {
    * until it is known.
    */
   hub?: () => string | null
+  /**
+   * How the operators of that hub answer the page, which alone talks to them: undefined while it is finding out, or
+   * whether one answers and what to say. Told of a change by `redraw`.
+   */
+  standing?: () => { good: boolean | null; text: string } | undefined
   /** The account in use beside Ark's name, which opens the accounts: off where the host shows its own. */
   accountChip?: boolean
   /** Ark's top bar (its name, the account, the lock, the theme): off where the host has its own. */
@@ -452,6 +459,10 @@ function sketch(): HTMLElement[] {
 // The node
 // ---------------------------------------------------------------------------
 
+/** How a service answers: a square and a word, or a skeleton of `sample` while it is not known. */
+const standingLine = (is: { good: boolean | null; text: string } | undefined, sample: string, id?: string): HTMLElement =>
+  h('p', { class: 'standing' }, h('i', { class: `dot ${is?.good === true ? 'ok' : is?.good === false ? 'bad' : ''}` }), h('span', { id }, is ? is.text : skeleton(sample)))
+
 /**
  * Where Ark reads the chain: the RPC URL the holder gave it, and no other. One button does what the box says: another
  * URL than the node's own is connected to; the node's own, or an empty box, is disconnected from.
@@ -483,12 +494,7 @@ function rpcBox(s: State): HTMLElement {
       'form',
       { onsubmit: (e) => (e.preventDefault(), connect(e)) },
       ...rpc.parts,
-      h(
-        'p',
-        { class: 'standing' },
-        h('i', { class: `dot ${!here || s.reading ? '' : s.error ? 'bad' : 'ok'}` }),
-        h('span', { id: 'standing' }, !here ? 'Not connected.' : s.reading ? skeleton(name) : s.error ? 'Not answering.' : name),
-      ),
+      standingLine(!here ? { good: null, text: 'Not connected.' } : s.reading ? undefined : { good: !s.error, text: s.error ? 'Not answering.' : name }, name, 'standing'),
       noteLine('rpc'),
       h(
         'div',
@@ -1015,7 +1021,7 @@ function settingsView(s: State): HTMLElement[] {
     h(
       'section',
       { 'data-key': 'rotate' },
-      h('p', { class: 'soft' }, 'Rotate your account to a new leanSPHINCS signing key. You will need to create a new backup.'),
+      h('p', { class: 'soft' }, 'Rotate to a new leanSPHINCS signing key. You will need to create a new backup.'),
       h(
         'div',
         { class: 'stack' },
@@ -1076,6 +1082,7 @@ function operatorsBox(key: string | null, chosen: Record<string, string[]>, titl
     title ? h('p', { class: 'line' }, title) : false,
     h('p', { class: 'soft' }, OPERATOR_HINT),
     h('div', { class: 'operator-list' }, ...operatorRows((key && chosen[key]) || [], (url, event) => void (key && act(() => ask({ type: 'ark:operator-remove', key, url, quick: true }), view, event)))),
+    options.standing ? standingLine(options.standing(), 'Connected.') : false,
     h(
       'form',
       { onsubmit: (e) => void add(e) },
@@ -1210,6 +1217,9 @@ void start()
     answered,
     answeringNow,
     refresh: () => void read(),
+    redraw: () => {
+      if (!pending) render()
+    },
     showAccounts: () => go({ name: 'accounts' }),
     lock: () => void act(() => ask({ type: 'ark:lock', quick: true })),
   }

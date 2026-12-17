@@ -82,7 +82,9 @@ h2 { font-size: 13px; line-height: 20px; text-transform: uppercase; letter-spaci
 .fact > b, .fact > span { display: block; }
 .fact > b { font-weight: 400; color: var(--soft); font-size: 12px; }
 .fact > span { font-size: 13px; overflow-wrap: anywhere; }
-.dot { display: inline-block; flex: none; width: 8px; height: 8px; background: var(--grey); margin-right: 8px; }
+/* A status square, beside its word: set on the text's baseline, then raised so that its middle is the middle of the
+   capitals (`cap`), not of the line's box, which sits lower. What holds it aligns by baseline. */
+.dot { display: inline-block; flex: none; position: relative; top: calc(4px - 0.5cap); width: 8px; height: 8px; background: var(--grey); margin-right: 8px; }
 .dot.ok { background: var(--green); } .dot.bad { background: var(--red); }
 
 label { display: block; font-size: 12px; color: var(--soft); margin: 10px 0 4px; }
@@ -184,9 +186,9 @@ button.fold:hover { color: var(--link); }
 .suggested div { display: flex; align-items: center; gap: 8px; }
 .suggested span { overflow-wrap: anywhere; min-width: 0; }
 .suggested button.copy { margin-left: auto; color: var(--link); }
-.standing { display: flex; align-items: center; }
-/* The node's standing, right under its box; its button as tall whichever it is. */
-.rpc .standing { margin: 10px 0 0; font-size: 13px; }
+.standing { display: flex; align-items: baseline; }
+/* How a node or the operators answer, right under them; the node's button as tall whichever it is. */
+.rpc .standing, .hub-operators .standing { margin: 10px 0 0; font-size: 13px; }
 .rpc .stack button { padding: 8px 16px; }
 
 /* An address is never wrapped: 42 characters of a monospace face, about 0.6em each, in the width left inside the
@@ -208,6 +210,7 @@ hr.divide + .stack { margin-top: 0; }
 /* The operators given, and a box's own note, between its field and its button: in the room there is, so a note moves nothing. */
 .operator-list { margin: 12px 0; }
 .operator-list .site:last-child { margin-bottom: 0; }
+.hub-operators form { margin-top: 16px; }
 form > .note[role=status] { margin: 4px 0; }
 form > .note[role=status] + .stack { margin-top: 0; }
 .rpc form > .note[role=status] { margin: 0; }

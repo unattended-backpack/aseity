@@ -12,6 +12,7 @@
   import { drawer } from '../lib/drawer.svelte';
   import { wallets } from '../lib/embedded/wallets.svelte';
   import { hub } from '../lib/hub.svelte';
+  import { link } from '../lib/link.svelte';
   import { connection } from '../lib/connect.svelte';
   import { session } from '../lib/session.svelte';
   import { messageOf } from '../lib/format';
@@ -54,8 +55,25 @@
       ui?.takeOver(id);
     });
     // No top bar: the drawer opens straight onto Ark's views. The theme is the page's; the top right button shuts it.
-    ui = mount(main, { topBar: false, hub: () => (hub.cfg ? `${hub.cfg.chain}:${hub.cfg.hub.toLowerCase()}` : null) });
+    ui = mount(main, {
+      topBar: false,
+      hub: () => (hub.cfg ? `${hub.cfg.chain}:${hub.cfg.hub.toLowerCase()}` : null),
+      standing,
+    });
     return () => watch.disconnect();
+  });
+
+  /** How the operators chosen in the page's own Ark answer, for its settings: the page alone talks to them. */
+  function standing() {
+    if (account.chosen !== account.embeddedId || link.phase === 'none') return { good: null, text: 'Not connected.' };
+    if (link.phase === 'open') return { good: true, text: 'Connected.' };
+    // Tried already, and tried again: what was found stands until one answers.
+    if (link.problem) return { good: false, text: link.problem.startsWith('No answer') ? 'Not answering.' : link.problem };
+    return undefined;
+  }
+  $effect(() => {
+    standing();
+    untrack(() => ui?.redraw());
   });
 
   // The page makes room for the drawer while it is open.

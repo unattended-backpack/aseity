@@ -3,8 +3,8 @@
 
 const WIDTH = 'wallet-drawer-width';
 // Wide enough for a whole address on one line: 42 characters of the 14px face (353px), inside the drawer's edge, the
-// views' padding, a box's padding and a scrollbar (72px).
-export const NARROWEST = 430;
+// views' padding, a box's padding and a scrollbar (72px); and for the settings' descriptions on two lines each (444).
+export const NARROWEST = 444;
 export const WIDEST = 760;
 
 const kept = (key: string): string | null => {
@@ -13,7 +13,7 @@ const kept = (key: string): string | null => {
 
 class Drawer {
   open = $state(false);
-  width = $state(Math.min(WIDEST, Math.max(NARROWEST, Number(kept(WIDTH)) || 420)));
+  width = $state(Math.min(WIDEST, Math.max(NARROWEST, Number(kept(WIDTH)) || NARROWEST)));
 
   toggle() {
     this.show(!this.open);
