@@ -1,7 +1,6 @@
 <!-- The hub: every machine found on it, settling, and every machine's messages. -->
 <script lang="ts">
-  import type { Column } from '../apps/app';
-  import { appOf } from '../apps';
+  import { HUB_COLUMNS } from '../lib/columns';
   import { number, plural } from '../lib/format';
   import { kept } from '../lib/kept';
   import type { Model } from '../lib/survey';
@@ -32,14 +31,7 @@
   const order = $derived([...found].sort((a, b) => b.posted - a.posted || b.index - a.index));
   const page = $derived(order.slice(0, shown));
 
-  const columns: Column[] = [
-    { head: 'Block', kind: 'num', text: (e) => (e.pooled ? '' : number(e.at.block)), none: 'pooled' },
-    { head: 'Machine', kind: 'machine' },
-    { head: '#', kind: 'num', text: (e) => number(e.index) },
-    { head: 'Status', kind: 'status' },
-    { head: 'Message', kind: 'line', text: (e, who) => appOf(e.kind).asks(e, who) },
-    { head: 'Result', kind: 'line', text: (e) => appOf(e.kind).did(e) },
-  ];
+  const columns = HUB_COLUMNS;
 </script>
 
 <div class="lead">

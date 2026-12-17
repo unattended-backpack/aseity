@@ -5,21 +5,23 @@
   import { hrefOf } from '../lib/route.svelte';
   import type { Model } from '../lib/survey';
   import Badge from './Badge.svelte';
+  import { settlementColumns, widthOf } from '../lib/columns';
 
   let { model, only = null }: { model: Model; only?: number | null } = $props();
 
   const groups = $derived(model.settlements.filter((g) => only === null || g.moves.some((v) => v.machine === only)).reverse());
   // What each cost is the operator's to say: without one, the transaction stands there.
   const costs = $derived(groups.some((g) => g.stats));
-  const heads = $derived(['#', 'Status', 'Machines', ...(costs ? ['Messages', 'Leaves', 'Transactions', 'Gas', 'Joins and root', 'Landing'] : ['Transaction']), 'Block']);
-  const words = new Set(['Status', 'Machines', 'Transaction']);
+  const columns = $derived(settlementColumns(costs));
+  const heads = $derived(columns.map((c) => c.head));
 </script>
 
 <section>
   <h2>Settlements</h2>
   <div class="scroll">
-    <table class="wide">
-      <thead><tr>{#each heads as head}<th class={head === 'Status' ? 'status' : words.has(head) ? '' : 'num'}>{head}</th>{/each}</tr></thead>
+    <table class="wide fixed">
+      <colgroup>{#each columns as c}<col style:width={widthOf(c)} />{/each}</colgroup>
+      <thead><tr>{#each columns as c}<th class={c.kind ?? ''}>{c.head}</th>{/each}</tr></thead>
       <tbody>
         {#each groups as g (g.tx)}
           {@const moved = g.moves.flatMap((v) => model.machines[v.machine] ?? [])}

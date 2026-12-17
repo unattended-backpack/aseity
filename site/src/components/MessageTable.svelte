@@ -12,6 +12,7 @@
   import Fact from './Fact.svelte';
   import Private from './Private.svelte';
   import Proof from './Proof.svelte';
+  import { widthOf } from '../lib/columns';
 
   let { view, columns, messages }: { view: string; columns: Column[]; messages: Message[] } = $props();
 
@@ -37,7 +38,8 @@
 <section>
   <h2>Messages</h2>
   <div class="scroll">
-    <table>
+    <table class="fixed">
+      <colgroup>{#each columns as c}<col style:width={widthOf(c)} />{/each}</colgroup>
       <thead><tr>{#each columns as c}<th class={c.kind === 'num' ? 'num' : c.kind === 'status' ? 'status' : ''}>{c.head}</th>{/each}</tr></thead>
       <tbody>
         <!-- A list only grows, so a message's place in it is its own. -->

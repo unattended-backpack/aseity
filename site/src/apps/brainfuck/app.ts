@@ -43,14 +43,14 @@ function ran(e: Program) {
 }
 
 const COLUMNS: Column<Program>[] = [
-  { head: '#', kind: 'num', text: (e) => number(e.index) },
+  { head: '#', kind: 'num', chars: 6, text: (e) => number(e.index) },
   { head: 'Status', kind: 'status' },
   { head: 'Program', kind: 'clip', text: program, none: 'empty' },
   { head: 'Input', kind: 'clip', text: (e) => (partOf(e) || wholeBatch(e) ? '' : clipped(e.input, e.input_len)), none: 'none' },
   { head: 'Output', kind: 'clip', text: (e) => (wholeBatch(e) ? '' : clipped(e.output, e.output_len)), none: 'none' },
   { head: 'Ended', kind: 'nowrap', text: ended },
-  { head: 'Micro-steps', kind: 'num', text: (e) => number(e.steps) },
-  { head: 'Block', kind: 'num', text: (e) => (e.at.block ? number(e.at.block) : ''), none: 'pooled' },
+  { head: 'Micro-steps', kind: 'num', chars: 11, text: (e) => number(e.steps) },
+  { head: 'Block', kind: 'num', chars: 10, text: (e) => (e.at.block ? number(e.at.block) : ''), none: 'pooled' },
 ];
 
 export const brainfuck: App<Program> = {

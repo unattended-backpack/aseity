@@ -15,7 +15,7 @@ const strange = appOf(null).about;
 
 <Base title="Aseity">
   <Site client:only="svelte">
-    <div slot="fallback">
+    <div slot="fallback" class="sk-fallback">
       <script is:inline define:vars={{ SHAPE, DEFAULT, DEFAULT_MACHINE }}>
         // Which view the page will draw first: the first visit's choice until the reader has connected here, else the
         // view the address names, and a machine's as the app it ran when last drawn (site.css, `[data-sk-at]`).
@@ -36,7 +36,7 @@ const strange = appOf(null).about;
         })();
       </script>
       <LoadingTop />
-      <noscript><div class="notice">This page reads the chain in your browser, which needs JavaScript.</div></noscript>
+      <noscript><style>.sk-fallback { visibility: visible !important; }</style><div class="notice">This page reads the chain in your browser, which needs JavaScript.</div></noscript>
       <div><Loading at="every" shape={DEFAULT} /></div>
       <script is:inline define:vars={{ abouts, strange }}>
         // Each list cut to the length it had, each alternative chosen, and a machine's title: before anything is drawn.
@@ -44,11 +44,13 @@ const strange = appOf(null).about;
           const { shape, machine, index } = window.__shape;
           delete window.__shape;
           const at = document.documentElement.dataset.at;
+          // Shown once cut, and not before: a frame painted while the page is still read would hold every list whole.
+          document.documentElement.dataset.cut = '';
           if (at === 'welcome') return;
           const counts = at === 'hub'
-            ? { cards: shape.cards.length, rows: shape.rows, settlements: shape.settlements, more: shape.more ? 1 : 0 }
+            ? { cards: shape.cards.length, rows: shape.rows, settlements: shape.settlements, more: shape.more ? 1 : 0, costs: shape.costs ? 1 : 0 }
             : { chips: machine.chips, rows: machine.rows, settlements: machine.settlements, exits: machine.exits, holders: machine.holders,
-                keys: shape.keys, tip: machine.tip ? 1 : 0 };
+                keys: shape.keys, tip: machine.tip ? 1 : 0, costs: machine.costs ? 1 : 0 };
           const scope = document.currentScript.parentElement;
           const shown = (node) => !node.closest('[data-sk-at]') || node.closest('[data-sk-at]').dataset.skAt === at;
           for (const list of scope.querySelectorAll('[data-sk-list]')) {

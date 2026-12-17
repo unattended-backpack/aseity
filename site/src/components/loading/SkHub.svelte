@@ -6,6 +6,7 @@
   import SkPostPool from './SkPostPool.svelte';
   import SkSettle from './SkSettle.svelte';
   import SkTable from './SkTable.svelte';
+  import { HUB_COLUMNS, settlementColumns } from '../../lib/columns';
   import { every } from './every';
 
   let { shape }: { shape: Shape } = $props();
@@ -25,8 +26,7 @@
 <div class="stack"><SkPostPool /></div>
 <div class="stack across"><SkSettle /></div>
 <div class="tables">
-  <SkTable title="Messages" list="rows" rows={shape.rows}
-    heads={[['Block', 6, true], ['Machine', 12], ['#', 3, true], ['Status', 8], ['Message', 36], ['Result', 24]]} />
-  <SkTable title="Settlements" list="settlements" rows={shape.settlements} wide
-    heads={[['#', 2, true], ['Status', 8], ['Machines', 16], ['Transaction', 13], ['Block', 6, true]]} />
+  <SkTable title="Messages" list="rows" rows={shape.rows} columns={HUB_COLUMNS} />
+  {#if shape.costs || all}<div class="contents" data-sk-if="costs"><SkTable title="Settlements" list="settlements" rows={shape.settlements} wide columns={settlementColumns(true)} /></div>{/if}
+  {#if !shape.costs || all}<div class="contents" data-sk-unless="costs"><SkTable title="Settlements" list="settlements" rows={shape.settlements} wide columns={settlementColumns(false)} /></div>{/if}
 </div>

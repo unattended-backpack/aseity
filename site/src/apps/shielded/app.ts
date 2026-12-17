@@ -84,12 +84,12 @@ const applied: App<Shielding>['did'] = (e) =>
   : 'two notes spent, two made';
 
 const columns: Column<Shielding>[] = [
-  { head: '#', kind: 'num', text: (e) => number(e.index) },
+  { head: '#', kind: 'num', chars: 6, text: (e) => number(e.index) },
   { head: 'Status', kind: 'status' },
   { head: 'Message', kind: 'line', text: asks },
-  { head: 'Nullifiers', kind: 'nowrap', text: (e) => (e.transaction ? e.transaction.nullifiers : e.tags ?? []).map(short).join(' '), none: 'none' },
-  { head: 'Commitments', kind: 'nowrap', text: (e) => (e.transaction ? e.transaction.commitments : e.commitments ?? []).map(short).join(' '), none: 'none' },
-  { head: 'Block', kind: 'num', text: (e) => (e.at.block ? number(e.at.block) : ''), none: 'pooled' },
+  { head: 'Nullifiers', kind: 'nowrap', chars: 24, text: (e) => (e.transaction ? e.transaction.nullifiers : e.tags ?? []).map(short).join(' '), none: 'none' },
+  { head: 'Commitments', kind: 'nowrap', chars: 24, text: (e) => (e.transaction ? e.transaction.commitments : e.commitments ?? []).map(short).join(' '), none: 'none' },
+  { head: 'Block', kind: 'num', chars: 10, text: (e) => (e.at.block ? number(e.at.block) : ''), none: 'pooled' },
 ];
 
 export const shielded: App<Shielding> = {

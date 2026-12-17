@@ -74,11 +74,11 @@ const done: App<Payment>['did'] = (e) => {
 };
 
 const columns: Column<Payment>[] = [
-  { head: '#', kind: 'num', text: (e) => number(e.index) },
+  { head: '#', kind: 'num', chars: 6, text: (e) => number(e.index) },
   { head: 'Status', kind: 'status' },
   { head: 'Message', kind: 'line', text: asks },
   { head: 'Result', kind: 'line', text: did },
-  { head: 'Block', kind: 'num', text: (e) => (e.at.block ? number(e.at.block) : ''), none: 'pooled' },
+  { head: 'Block', kind: 'num', chars: 10, text: (e) => (e.at.block ? number(e.at.block) : ''), none: 'pooled' },
 ];
 
 export const coins: App<Payment> = {

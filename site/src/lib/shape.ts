@@ -16,6 +16,8 @@ export interface MachineShape {
   exits: number;
   rows: number;
   settlements: number;
+  /** Whether its settlements' table shows what each cost (lib/columns.ts). */
+  costs: boolean;
   /** Of a coins machine: who holds its coins. */
   holders: number;
 }
@@ -28,6 +30,7 @@ export interface Shape {
   /** The hub's tables. */
   rows: number;
   settlements: number;
+  costs: boolean;
   /** The wallet's accounts with a coin key: a row each under Coin keys. */
   keys: number;
   machines: Record<string, MachineShape>;
@@ -40,8 +43,8 @@ export interface Shape {
 export const CAP = { cards: 12, rows: 12, settlements: 6, exits: 10, holders: 10, keys: 6, chips: 5 };
 const cap = (n: number, most: number) => Math.max(0, Math.min(most, n));
 
-export const DEFAULT: Shape = { cards: [false, false], more: false, rows: 3, settlements: 1, keys: 1, machines: {} };
-export const DEFAULT_MACHINE: MachineShape = { kind: 'brainfuck', tip: true, chips: 1, exits: 0, rows: 3, settlements: 1, holders: 1 };
+export const DEFAULT: Shape = { cards: [false, false], more: false, rows: 3, settlements: 1, costs: false, keys: 1, machines: {} };
+export const DEFAULT_MACHINE: MachineShape = { kind: 'brainfuck', tip: true, chips: 1, exits: 0, rows: 3, settlements: 1, costs: false, holders: 1 };
 
 export function lastShape(): Shape {
   try {
@@ -69,13 +72,15 @@ export function shapeOf(model: Model, cards: boolean[], more: boolean, keys: num
   const machines: Record<string, MachineShape> = {};
   for (const m of model.machines) {
     const tip = (m.pending?.tip ?? m.tip) as { coins?: { owner: string }[] } | null;
+    const settled = model.settlements.filter((g) => g.moves.some((v) => v.machine === m.index));
     machines[m.index] = {
       kind: m.kind ?? null,
       tip: !!m.tip,
       chips: cap(telescope(m.heads).length, CAP.chips),
       exits: cap(m.exits.length, CAP.exits),
       rows: cap(m.rows.length, CAP.rows),
-      settlements: cap(model.settlements.filter((g) => g.moves.some((v) => v.machine === m.index)).length, CAP.settlements),
+      settlements: cap(settled.length, CAP.settlements),
+      costs: settled.some((g) => g.stats),
       holders: cap(new Set((tip?.coins ?? []).map((c) => c.owner)).size, CAP.holders),
     };
   }
@@ -84,6 +89,7 @@ export function shapeOf(model: Model, cards: boolean[], more: boolean, keys: num
     more,
     rows: cap(model.rows.length, CAP.rows),
     settlements: cap(model.settlements.length, CAP.settlements),
+    costs: model.settlements.some((g) => g.stats),
     keys: cap(keys, CAP.keys),
     machines,
   };

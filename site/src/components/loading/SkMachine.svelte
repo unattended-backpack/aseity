@@ -14,11 +14,11 @@
   import SkSettle from './SkSettle.svelte';
   import SkTable from './SkTable.svelte';
   import SkWallet from './SkWallet.svelte';
+  import { settlementColumns } from '../../lib/columns';
 
   let { m, keys }: { m: MachineShape; keys: number } = $props();
   const all = every();
   const kind = $derived(m.kind && APPS[m.kind] ? m.kind : null);
-  const heads = $derived(appOf(kind).columns.map((c): [string, number, boolean] => [c.head, c.kind === 'num' ? 5 : c.kind === 'status' ? 8 : c.kind === 'line' ? 28 : 14, c.kind === 'num']));
 </script>
 
 {#snippet side()}
@@ -68,7 +68,7 @@
     </section>
     <section>
       <h2>Holders</h2>
-      <div class="scroll" style="max-height:420px;overflow:auto">
+      <div class="scroll holders">
         <table>
           <thead><tr><th>Owner</th><th class="num">Coins</th><th class="num">Balance</th><th>Share</th></tr></thead>
           <tbody data-sk-list="holders">
@@ -101,7 +101,7 @@
         <label><span>Amount, wei</span><input type="text" aria-label="Amount, in wei" value="30" disabled /></label>
       </div>
       <button type="button" class="primary wide-button sk" disabled>Prove the transfer</button>
-      <p class="note slot"></p>
+      <p class="note slot slot3"></p>
       <p class="note slot tx"></p>
     </section>
     {@render side()}
@@ -168,7 +168,7 @@
   </div>
 {/if}
 <div class="tables">
-  <SkTable title="Messages" list="rows" rows={m.rows} {heads} />
-  <SkTable title="Settlements" list="settlements" rows={m.settlements} wide
-    heads={[['#', 2, true], ['Status', 8], ['Machines', 16], ['Transaction', 13], ['Block', 6, true]]} />
+  <SkTable title="Messages" list="rows" rows={m.rows} columns={appOf(kind).columns} />
+  {#if m.costs || all}<div class="contents" data-sk-if="costs"><SkTable title="Settlements" list="settlements" rows={m.settlements} wide columns={settlementColumns(true)} /></div>{/if}
+  {#if !m.costs || all}<div class="contents" data-sk-unless="costs"><SkTable title="Settlements" list="settlements" rows={m.settlements} wide columns={settlementColumns(false)} /></div>{/if}
 </div>

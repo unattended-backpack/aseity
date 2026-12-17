@@ -19,6 +19,8 @@ export interface Column<E extends Entry = any> {
   text?: (e: E, who: Who) => string;
   /** What stands in for no text. */
   none?: string;
+  /** How many characters wide the column is (lib/columns.ts); none, and it shares what the others leave. */
+  chars?: number;
 }
 
 export interface App<E extends Entry = any> {
