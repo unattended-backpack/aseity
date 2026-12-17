@@ -35,6 +35,21 @@ export const short = (address: string): string => `${address.slice(0, 8)}…${ad
 export const skeleton = (sample: string, kind?: 'block' | 'hex'): HTMLElement =>
   h('span', { class: kind ? `skeleton ${kind}` : 'skeleton', 'aria-hidden': 'true' }, sample)
 
+/**
+ * A note shown while hovered, or once pressed until pressed again: a small "i" of its own, or around `host` (a
+ * disabled button, which then says why it is off), red for `bad`. The box floats over what is below: it moves nothing.
+ */
+export function tip(text: string, kind?: 'bad', host?: HTMLElement): HTMLElement {
+  const anchor = host ?? h('button', { type: 'button', class: 'tip-i', 'aria-label': text }, 'i')
+  const wrap = h('span', { class: host ? 'tip host' : 'tip' }, anchor, h('span', { class: kind ? `tip-box ${kind}` : 'tip-box', role: 'tooltip' }, text))
+  wrap.addEventListener('click', (event) => {
+    event.stopPropagation()
+    wrap.classList.toggle('open')
+  })
+  wrap.addEventListener('mouseleave', () => wrap.classList.remove('open'))
+  return wrap
+}
+
 /** `value` shown by `show` once known; until then a skeleton of `sample`. */
 export const known = <T>(value: T | undefined, show: (value: T) => Child, sample: string): Child =>
   value === undefined ? skeleton(sample) : show(value)

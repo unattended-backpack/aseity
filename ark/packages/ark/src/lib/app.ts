@@ -4,7 +4,7 @@ import { browser } from '#imports'
 import { ask } from './ask'
 import { showApproval } from './approval-view'
 import { CHAINS, chainName, explorerTx } from './chains'
-import { fact, h, patch, short, skeleton } from './dom'
+import { fact, h, patch, short, skeleton, tip } from './dom'
 import { create, open } from './keystore'
 import { apply, toggle } from './theme'
 import type { Call, Entry, Line, State } from './types'
@@ -386,21 +386,12 @@ function sketch(): HTMLElement[] {
         { 'aria-busy': 'true' },
         fact('Address', skeleton('0x0000000000000000000000000000000000000000', 'hex')),
         last.node ? fact('Balance', skeleton('0.000000 Ether')) : false,
+        last.node ? fact(h('span', {}, 'Relay Address ', skeleton('0'), ' ', tip(RELAY_EXPLAINED)), skeleton(ADDRESS_SAMPLE, 'hex')) : false,
+        last.node ? fact('Relay Balance', skeleton('0.000000 Ether')) : false,
         last.keys ? h('p', { class: 'soft' }, skeleton('Signs with key 1 of 2 on this chain.')) : false,
         h('div', { class: 'stack' }, ...['Send', 'History', 'Settings'].map((label, i) => hidden(h('button', { type: 'button', class: i === 0 ? 'primary' : undefined, tabindex: '-1' }, label)))),
       ),
-      last.headEmpty
-        ? h('div', { class: 'alarm' }, skeleton("The relay chain's head holds nothing. Send it 0.01 Ether once, from any wallet or faucet; the vault funds every head after it."), h('br'), skeleton(ADDRESS_SAMPLE, 'hex'))
-        : false,
       last.unsaved ? h('div', { class: 'alarm' }, 'You have no backup. ', h('button', { type: 'button', class: 'link', tabindex: '-1' }, 'Export one.')) : false,
-      last.node
-        ? h(
-            'section',
-            { 'aria-busy': 'true' },
-            fact(h('span', {}, 'Relay chain head, address ', skeleton('0')), skeleton(short(ADDRESS_SAMPLE)), ' · ', skeleton('0.000000 Ether')),
-            h('p', { class: 'soft' }, 'An ordinary address that submits your next transaction and is never used again. It holds only what the vault paid it.'),
-          )
-        : false,
       noteLine(),
     ].filter((p): p is HTMLElement => p !== false)
   }
@@ -608,6 +599,9 @@ const told = <T>(s: State, value: T | undefined, show: (value: T) => string | HT
 
 const ADDRESS_SAMPLE = '0x0000000000000000000000000000000000000000'
 
+const RELAY_EXPLAINED = 'An account that broadcasts your next transaction and is never used again.'
+const UNFUNDED = 'The relay account must be funded with gas.'
+
 function home(s: State): HTMLElement[] {
   const st = s.status
   const node = Boolean(s.settings.rpcUrl)
@@ -617,6 +611,13 @@ function home(s: State): HTMLElement[] {
       {},
       fact('Address', copy(s.account!)),
       node ? fact('Balance', told(s, st, (v) => `${ether(v.balance)} Ether`, '0.000000 Ether')) : false,
+      node
+        ? fact(
+            h('span', {}, 'Relay Address ', told(s, st, (v) => String(v.headIndex), '0'), ' ', tip(RELAY_EXPLAINED)),
+            told(s, st, (v) => copy(v.head), ADDRESS_SAMPLE),
+          )
+        : false,
+      node ? fact('Relay Balance', told(s, st, (v) => `${ether(v.headBalance)} Ether`, '0.000000 Ether')) : false,
       node && s.keyCount && s.keyCount > 1
         ? h('p', { class: 'soft' }, 'Signs with key ', told(s, s.liveKey, (k) => String(k + 1), '1'), ` of ${s.keyCount} on this chain.`)
         : false,
@@ -624,37 +625,17 @@ function home(s: State): HTMLElement[] {
         'div',
         { class: 'stack' },
         // While the node is read, Send is offered as it most likely will be; it goes off only if the node does not answer.
-        h('button', { type: 'button', class: 'primary', id: 'send', onclick: () => go({ name: 'send' }), disabled: !s.reading && !st }, 'Send'),
+        // With no gas on the relay chain, Send is off, and says why when hovered or pressed.
+        node && headEmpty(s)
+          ? tip(UNFUNDED, 'bad', h('button', { type: 'button', class: 'primary', id: 'send', disabled: true }, 'Send'))
+          : h('button', { type: 'button', class: 'primary', id: 'send', onclick: () => go({ name: 'send' }), disabled: !s.reading && !st }, 'Send'),
         h('button', { type: 'button', onclick: () => go({ name: 'history' }) }, 'History'),
         h('button', { type: 'button', onclick: () => go({ name: 'settings' }) }, 'Settings'),
       ),
     ),
     !node ? rpcBox(s) : false,
-    node && headEmpty(s)
-      ? h(
-          'div',
-          { class: 'alarm' },
-          `The relay chain's head holds nothing. Send it ${ether(s.fund)} Ether once, from any wallet or faucet; the vault funds every head after it.`,
-          h('br'),
-          told(s, st, (v) => copy(v.head), ADDRESS_SAMPLE),
-        )
-      : false,
     !s.backedUp ? h('div', { class: 'alarm' }, 'You have no backup. ', h('button', { type: 'button', class: 'link', onclick: () => go({ name: 'settings' }) }, 'Export one.')) : false,
     pendingSection(s, true),
-    // The relay chain's head: shown wherever a node is given, its values filled as the node tells them.
-    node
-      ? h(
-          'section',
-          {},
-          fact(
-            h('span', {}, 'Relay chain head, address ', told(s, st, (v) => String(v.headIndex), '0')),
-            told(s, st, (v) => copy(v.head, short(v.head)), short(ADDRESS_SAMPLE)),
-            st || s.reading ? ' · ' : '',
-            st || s.reading ? told(s, st, (v) => `${ether(v.headBalance)} Ether`, '0.000000 Ether') : '',
-          ),
-          h('p', { class: 'soft' }, 'An ordinary address that submits your next transaction and is never used again. It holds only what the vault paid it.'),
-        )
-      : false,
     // At the foot: a note of any length, coming late (the node's error), moves nothing above it.
     noteLine(),
   ]
