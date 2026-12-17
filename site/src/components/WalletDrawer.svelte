@@ -79,6 +79,7 @@
     void wallets.state;
     void account.chosen;
     void account.using;
+    void account.nodeless;
     void hub.cfg;
     untrack(() => void connection.check());
   });

@@ -369,7 +369,7 @@ const isService = (v: unknown): v is string => typeof v === 'string' && v.length
 
 /**
  * A pcs page's hub: the operators the holder chose for it (`pcs_operators`, `{ chainId, hub }`: `{ decided,
- * operators }`), and the holder's choice of them, and of a node for its chain if Ark has none, from what the page
+ * operators, node }`, `node` as below), and the holder's choice of them, and of a node for its chain if Ark has none, from what the page
  * suggests (`pcs_connectHub`, `{ chainId, hub, node?, operators }`: `{ operators, node }`, where `node` says whether
  * Ark now has one). Nothing suggested is ticked until the holder ticks it, and Ark asks none of it anything: the page
  * reads the chain through Ark and talks to the operators chosen. The node's URL, which may hold a key, is never told.
@@ -382,10 +382,10 @@ async function hubRequest(origin: string, method: string, raw: unknown): Promise
   const chainId = a.chainId as number
   const hub = (a.hub as string).toLowerCase()
   const chosen = await vault.operatorsOf(chainId, hub)
-  if (method === 'pcs_operators') return { decided: chosen !== undefined, operators: chosen ?? [] }
-  const offered = Array.isArray(a.operators) ? [...new Set(a.operators.filter(isService))].slice(0, 8) : []
   const s = await vault.settings()
   const hasNode = Boolean(s.nodes?.[String(chainId)] || (chainId === s.chainId && s.rpcUrl))
+  if (method === 'pcs_operators') return { decided: chosen !== undefined, operators: chosen ?? [], node: hasNode }
+  const offered = Array.isArray(a.operators) ? [...new Set(a.operators.filter(isService))].slice(0, 8) : []
   // The node's box, while Ark has none for the chain: with what the page suggests, if anything ('' for nothing).
   const node = hasNode ? null : isService(a.node) ? a.node : ''
   // What the holder chose: the operators ticked, and the node given if Ark had none for the chain, as typed: one that
@@ -414,7 +414,7 @@ async function hubRequest(origin: string, method: string, raw: unknown): Promise
         : []),
       { text: 'Nothing is asked of any of these until you choose it here.', warning: false },
     ],
-    hub: { chainId, hub, node, operators: offered },
+    hub: { chainId, hub, node, operators: offered, chosen: chosen ?? [] },
   }, keep)
   if (!answer.approved) throw rejected()
   const { ticked, given } = chosenOf(answer)

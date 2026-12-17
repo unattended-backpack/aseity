@@ -47,7 +47,7 @@ test('chrome: a page suggests its hub\'s operators, and the holder chooses one',
     expect(await ask('wallet_switchEthereumChain', [{ chainId: '0x539' }])).toMatchObject({ code: 4902 })
     expect(await bg.run<Approval[]>('globalThis.arkTest.approvals()')).toEqual([])
 
-    expect(await ask('pcs_operators', [{ chainId: 1337, hub: HUB }])).toEqual({ r: { decided: false, operators: [] } })
+    expect(await ask('pcs_operators', [{ chainId: 1337, hub: HUB }])).toEqual({ r: { decided: false, operators: [], node: false } })
     // A hub on another chain than the node's: the node is refused, and the request stays open until declined.
     const mismatch = await answered('pcs_connectHub', [{ chainId: 11155111, hub: HUB, operators: [] }], (a) => {
       expect(a.hub?.node).toBe('')
@@ -71,9 +71,9 @@ test('chrome: a page suggests its hub\'s operators, and the holder chooses one',
       return `globalThis.arkTest.decide(${JSON.stringify(a.id)}, true, ${JSON.stringify({ node: local, operators: ['https://two.example'] })})`
     })
     expect(seen?.kind).toBe('hub')
-    expect(seen?.hub).toEqual({ chainId: 1337, hub: HUB, node: local, operators: ['wss://one.example', 'https://two.example'] })
+    expect(seen?.hub).toEqual({ chainId: 1337, hub: HUB, node: local, operators: ['wss://one.example', 'https://two.example'], chosen: [] })
     expect(chosen.r).toEqual({ operators: ['https://two.example'], node: true })
-    expect(await ask('pcs_operators', [{ chainId: 1337, hub: HUB }])).toEqual({ r: { decided: true, operators: ['https://two.example'] } })
+    expect(await ask('pcs_operators', [{ chainId: 1337, hub: HUB }])).toEqual({ r: { decided: true, operators: ['https://two.example'], node: true } })
     const state = await bg.run<Answer<{ settings: { chainId: number; rpcUrl: string; operators: Record<string, string[]> } }>>(`globalThis.arkTest.handle({ type: 'ark:state' })`)
     expect(state.ok && state.value.settings.rpcUrl).toBe(local)
     // The node given is Ark's, and its chain, the one it answered, is Ark's chain.
@@ -87,7 +87,7 @@ test('chrome: a page suggests its hub\'s operators, and the holder chooses one',
     const declined = await answered('pcs_connectHub', [{ chainId: 1337, hub: HUB, operators: suggested }], (a) => `globalThis.arkTest.decide(${JSON.stringify(a.id)}, false)`)
     expect(declined.code).toBe(4001)
     await bg.run(`globalThis.arkTest.handle(${JSON.stringify({ type: 'ark:operator-remove', key: `1337:${HUB}` })})`)
-    expect(await ask('pcs_operators', [{ chainId: 1337, hub: HUB }])).toEqual({ r: { decided: false, operators: [] } })
+    expect(await ask('pcs_operators', [{ chainId: 1337, hub: HUB }])).toEqual({ r: { decided: false, operators: [], node: true } })
   } finally {
     await bg.close()
   }

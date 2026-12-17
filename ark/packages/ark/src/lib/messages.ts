@@ -18,9 +18,10 @@ export interface Approval {
   needsVault?: boolean
   /**
    * For `hub`: what a page suggests for its hub, for the holder to choose from. `node`: null while Ark has a node for
-   * the hub's chain; else the node the page suggests, or '' for none, and the holder gives one.
+   * the hub's chain; else the node the page suggests, or '' for none, and the holder gives one. `chosen`: the
+   * operators the holder chose for it before, already in their boxes.
    */
-  hub?: { chainId: number; hub: string; node: string | null; operators: string[] }
+  hub?: { chainId: number; hub: string; node: string | null; operators: string[]; chosen: string[] }
 }
 
 /** What the holder chose, answering a `hub` request: a node for the chain, and the operators ticked. */

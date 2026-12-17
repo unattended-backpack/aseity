@@ -259,3 +259,78 @@ test('chrome: with no node in Ark, the hub\'s request gives it, and the page rea
     await bg.close()
   }
 })
+
+// A node disconnected in the wallet, the operators chosen kept: the page goes back to its choice, asks nothing until
+// it is made, and then asks for the node again, suggesting its own, with the operators as they were chosen.
+test('chrome: a node disconnected in Ark is asked for again when the page connects', async () => {
+  test.setTimeout(120_000)
+  const bg = await launchChrome()
+  try {
+    await expect.poll(() => bg.run<boolean>('typeof globalThis.arkTest === "object"'), { timeout: 15_000 }).toBe(true)
+    await bg.run('globalThis.arkTest.reset()')
+    await bg.run(`globalThis.arkTest.create(${JSON.stringify(PASSWORD)})`)
+    type Waiting = { id: string; kind: string; hub?: { node: string | null; operators: string[]; chosen: string[] } }
+    const waiting = () => bg.run<Waiting[]>('globalThis.arkTest.approvals()')
+    const next = async (kind: string): Promise<Waiting> => {
+      await expect.poll(async () => (await waiting()).map((a) => a.kind), { timeout: 15_000 }).toEqual([kind])
+      return (await waiting())[0]!
+    }
+    const decide = (a: Waiting, choice?: object) => bg.run(`globalThis.arkTest.decide(${JSON.stringify(a.id)}, true${choice ? `, ${JSON.stringify(choice)}` : ''})`)
+    const tab = await bg.context.newPage()
+    await tab.goto(page!)
+    await tab.locator('#use-injected').click()
+    await decide(await next('connect'))
+    const first = await next('hub')
+    const operators = first.hub!.operators
+    await decide(first, { node, operators })
+    await expect(tab.locator('.card').first()).toBeVisible({ timeout: 30_000 })
+
+    await bg.run(`globalThis.arkTest.handle({ type: 'ark:node', url: '' })`)
+    await expect(tab.locator('#use-injected')).toBeVisible({ timeout: 10_000 })
+    await tab.waitForTimeout(1500)
+    expect(await waiting()).toEqual([])
+    await tab.locator('#use-injected').click()
+    const again = await next('hub')
+    expect(again.hub).toMatchObject({ node: first.hub!.node, operators, chosen: operators })
+    await decide(again, { node, operators })
+    await expect(tab.locator('.card').first()).toBeVisible({ timeout: 30_000 })
+  } finally {
+    await bg.close()
+  }
+})
+
+test('chrome: the same in the page\'s own signer', async () => {
+  test.setTimeout(120_000)
+  const bg = await launchChrome()
+  try {
+    const tab = await bg.context.newPage()
+    await tab.goto(page!)
+    await tab.locator('#use-embedded').click()
+    await tab.locator('#password').fill(PASSWORD)
+    await tab.locator('#again').fill(PASSWORD)
+    await tab.locator('#create').click()
+    const url = tab.locator('#hub-node')
+    await expect(url).toBeVisible({ timeout: 20_000 })
+    const operator = await tab.locator('.suggested .mono').last().innerText()
+    await url.fill(node)
+    await tab.locator('input.operator').fill(operator)
+    await tab.locator('#approve').click()
+    await expect(tab.locator('.card').first()).toBeVisible({ timeout: 30_000 })
+
+    await tab.getByRole('button', { name: 'Settings' }).click()
+    await tab.locator('#node-disconnect').click()
+    await expect(tab.locator('#use-embedded')).toBeVisible({ timeout: 10_000 })
+    await tab.waitForTimeout(1500)
+    await expect(url).toHaveCount(0)
+    await tab.locator('#use-embedded').click()
+    await expect(url).toBeVisible({ timeout: 10_000 })
+    await expect(tab.getByText('The page suggests:').first()).toBeVisible()
+    await expect(tab.locator('input.operator')).toHaveValue(operator)
+    await expect(tab.locator('#approve')).toBeDisabled()
+    await url.fill(node)
+    await tab.locator('#approve').click()
+    await expect(tab.locator('.card').first()).toBeVisible({ timeout: 30_000 })
+  } finally {
+    await bg.close()
+  }
+})

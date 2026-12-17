@@ -143,7 +143,7 @@
       <section class="welcome signers">
         <button type="button" class="primary" id="use-embedded" class:busy={choosing === 'embedded'} disabled={choosing !== null} onclick={() => void choose('embedded')}>Use Embedded Signer</button>
         <button type="button" class="primary" id="use-injected" class:busy={choosing === 'injected'} disabled={!account.ark || choosing !== null} title={account.ark ? '' : 'No wallet extension in this browser'} onclick={() => void choose('injected')}>Use Injected Signer</button>
-        <p class="note slot bad">{connection.problem && !account.using ? connection.problem : ''}</p>
+        <p class="note slot bad">{connection.problem ?? ''}</p>
       </section>
     {:else if welcomeSoon}
       <Loading at="welcome" {shape} />

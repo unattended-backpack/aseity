@@ -171,9 +171,19 @@ class Account {
       if (Array.isArray(list) && isAddress(list[0])) this.using = { id: found.id, name: found.name, address: list[0].toLowerCase(), provider: found.provider };
       else this.using = null;
     });
+    // Ark's node disconnected (EIP-1193's 4900), then one given again: the page reads through it, or asks for one.
+    found.provider.on?.('disconnect', () => {
+      if (this.chosen === found.id) this.nodeless = true;
+    });
+    found.provider.on?.('chainChanged', () => {
+      if (this.chosen === found.id) this.nodeless = false;
+    });
   }
+  /** The wallet extension in use has no node: the page reads nothing through it until it is given one. */
+  nodeless = $state(false);
   leave() {
     this.using = null;
+    this.nodeless = false;
     this.chosen = null;
     this.#keep();
   }

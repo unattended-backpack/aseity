@@ -97,7 +97,7 @@ export async function showApproval(app: HTMLElement, id: string, done: (after?: 
     }
     const rpc = hub && hub.node !== null ? rpcPart({ id: 'hub-node', suggestions: hub.node ? [hub.node] : [], lead: 'The page suggests:' }) : null
     rpc?.input.addEventListener('input', changed)
-    const operators = hub ? operatorPart({ suggestions: hub.operators, lead: 'The page suggests:', changed }) : null
+    const operators = hub ? operatorPart({ urls: hub.chosen, suggestions: hub.operators, lead: 'The page suggests:', changed }) : null
     const chosen = () => ({
       ...(rpc && rpc.input.value.trim() ? { node: rpc.input.value.trim() } : {}),
       operators: operators?.values() ?? [],

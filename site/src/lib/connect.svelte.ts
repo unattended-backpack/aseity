@@ -22,6 +22,8 @@ class Connection {
   decided = $state(false);
   /** The holder declined, for this wallet and hub: asked again only when they say so. */
   #declined = new Set<string>();
+  /** The wallet and hub last seen with a node: one it then lacks, the holder disconnected. */
+  #noded: string | null = null;
 
   /** What the page suggests for its hub: its own operator, and any others it names. */
   #suggested(): string[] {
@@ -32,7 +34,7 @@ class Connection {
   /** The wallet in use has been asked once which operators were chosen: until then none is known to be. */
   checked = $state(false);
 
-  /** Reads the operators chosen in the wallet for this hub, and asks the holder to choose if they have not. */
+  /** Reads the operators chosen in the wallet for this hub, and asks the holder for them, or for a node, if it has none. */
   async check(ask = false) {
     try {
       await this.#check(ask);
@@ -47,15 +49,29 @@ class Connection {
     const mark = (embeddedInUse ? 'embedded' : account.chosen) + ' ' + cfg.chain + ' ' + cfg.hub;
     try {
       let chosen: string[] | undefined;
+      let node: boolean;
       if (embeddedInUse) {
         // An account of the page's own Ark, with a vault: its settings are read here, not asked for.
         if (!wallets.state?.account) return this.#none();
         chosen = wallets.operators(cfg.chain, cfg.hub);
+        node = wallets.node(cfg.chain) !== '';
       } else if (account.using) {
-        const got = (await account.call('pcs_operators', [{ chainId: cfg.chain, hub: cfg.hub }])) as { decided: boolean; operators: string[] };
+        const got = (await account.call('pcs_operators', [{ chainId: cfg.chain, hub: cfg.hub }])) as { decided: boolean; operators: string[]; node?: boolean };
         chosen = got.decided ? got.operators : undefined;
+        node = got.node !== false;
+        account.nodeless = !node;
       } else return this.#none();
-      if (chosen === undefined) {
+      if (!node) {
+        // With no node the page is as before it connected: it talks to no operator either. A node the holder
+        // disconnected is asked for again when they choose to connect, never the moment they disconnect it.
+        if (this.#noded === mark) {
+          this.#declined.add(mark);
+          this.problem = null;
+        }
+        this.#none();
+      }
+      this.#noded = node ? mark : null;
+      if (chosen === undefined || !node) {
         this.decided = false;
         // Asked only after the reader acted on this visit: a reload asks the holder nothing, and opens nothing.
         if (this.asking || ((this.#declined.has(mark) || !session.acted) && !ask)) return;
@@ -74,7 +90,9 @@ class Connection {
         } finally {
           this.asking = false;
         }
+        this.#noded = mark;
         if (embeddedInUse) await wallets.look();
+        else account.nodeless = false;
       }
       this.decided = true;
       this.problem = null;
