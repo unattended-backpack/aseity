@@ -220,3 +220,42 @@ test('chrome: a reload reconnects; locked, or disconnected, the page shows the c
     await bg.close()
   }
 })
+
+// A first visit with Ark given no node, so no chain: the page connects (Ark answers its eth_chainId as disconnected,
+// 4900), then asks for the hub's node and operators; the node the holder gives there is Ark's, on the hub's chain,
+// and the page reads the chain through it.
+test('chrome: with no node in Ark, the hub\'s request gives it, and the page reads through it', async () => {
+  test.setTimeout(120_000)
+  const bg = await launchChrome()
+  try {
+    await expect.poll(() => bg.run<boolean>('typeof globalThis.arkTest === "object"'), { timeout: 15_000 }).toBe(true)
+    await bg.run('globalThis.arkTest.reset()')
+    await bg.run(`globalThis.arkTest.create(${JSON.stringify(PASSWORD)})`)
+    let done = false
+    const kinds: string[] = []
+    const answering = (async () => {
+      const seen = new Set<string>()
+      while (!done) {
+        for (const a of await bg.run<{ id: string; kind: string; hub?: { node: string | null; operators: string[] } }[]>('globalThis.arkTest.approvals()')) {
+          if (seen.has(a.id)) continue
+          seen.add(a.id)
+          kinds.push(a.kind)
+          const choice = a.kind === 'hub' ? `, ${JSON.stringify({ node, operators: a.hub?.operators ?? [] })}` : ''
+          await bg.run(`globalThis.arkTest.decide(${JSON.stringify(a.id)}, true${choice})`)
+        }
+        await new Promise((r) => setTimeout(r, 200))
+      }
+    })()
+    const tab = await bg.context.newPage()
+    await tab.goto(page!)
+    await tab.locator('#use-injected').click()
+    await expect(tab.locator('.card').first()).toBeVisible({ timeout: 30_000 })
+    done = true
+    await answering
+    expect(kinds).toEqual(['connect', 'hub'])
+    const state = await bg.run<Answer<{ settings: { chainId: number; rpcUrl: string } }>>(`globalThis.arkTest.handle({ type: 'ark:state' })`)
+    expect(state.ok && state.value.settings).toMatchObject({ chainId: 1337, rpcUrl: node })
+  } finally {
+    await bg.close()
+  }
+})
