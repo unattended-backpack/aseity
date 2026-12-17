@@ -14,7 +14,7 @@ import { core } from '../lib/core'
 import { fromHex } from '../lib/hex'
 import { readSecrets, reseal, type Opened } from '../lib/keystore'
 import { randomBytes } from '../lib/random'
-import { FACTORY, chainName } from '../lib/chains'
+import { FACTORY, NO_CHAIN, chainLabel, chainName } from '../lib/chains'
 import { toHex } from '../lib/hex'
 import type { Call, Entry, Line, Plan, Secrets, Settings, Shape, State, Status } from '../lib/types'
 import { exclusive } from './exclusive'
@@ -28,7 +28,8 @@ const RPC_SCHEMES = 'An RPC URL starts with wss://, ws://, https:// or http://.'
 /** What each relay pays over the base fee, as `pqsa-relay`'s RELAY_TIP: 0.1 gwei. */
 const TIP = '100000000'
 
-export const DEFAULT_SETTINGS: Settings = { chainId: 11155111, rpcUrl: '', lockMinutes: 30 }
+/** No node, so no chain: the holder gives a node, and its chain is the one it answers. */
+export const DEFAULT_SETTINGS: Settings = { chainId: NO_CHAIN, rpcUrl: '', lockMinutes: 30 }
 
 /** The sealed keystore and what is public of it. */
 interface Kept {
@@ -70,8 +71,28 @@ export async function firstSecret(): Promise<string> {
   return open.secrets.keys[0]!
 }
 
+/**
+ * The settings, with their chain the node's: no node means no chain, and a chain without a node is none. Settings kept
+ * before the chain was the node's (a chain chosen, and no node given for it) read so.
+ */
 export async function settings(): Promise<Settings> {
-  return { ...DEFAULT_SETTINGS, ...(await readLocal<Settings>('settings')) }
+  const s = { ...DEFAULT_SETTINGS, ...(await readLocal<Settings>('settings')) }
+  const pinned = Boolean(s.rpcUrl) && Number.isSafeInteger(s.chainId) && s.chainId > 0
+  return pinned ? s : { ...s, chainId: NO_CHAIN, rpcUrl: '' }
+}
+
+/**
+ * EIP-1193's "disconnected": Ark has no node, so no chain. What needs the chain (its id, a read, a send, a signature)
+ * is refused so, and Ark asks nothing of any node.
+ */
+export const noChain = (): Error =>
+  Object.assign(new Error(`${it(true)} has no node yet, so no chain: give it an Ethereum RPC URL in ${its()} settings, or in a page's request for its hub.`), { code: 4900 })
+
+/** The settings, refused with `noChain` while there is no chain. */
+export async function chained(): Promise<Settings> {
+  const s = await settings()
+  if (s.chainId === NO_CHAIN) throw noChain()
+  return s
 }
 
 /** A hub's key among the operators chosen: its chain and its address. */
@@ -84,14 +105,23 @@ export async function operatorsOf(chainId: number, hub: string): Promise<string[
 
 /**
  * What the holder chose for a hub: its chain's node, if given (and it had none), and the operators, which may be
- * none. Nothing is asked of either here: a page asks them, once it reads that they were chosen.
+ * none. The node is checked as `useNode` checks one, and must answer the hub's chain; it is kept for that chain, and
+ * is the one in use when Ark has no chain or is on the hub's. The operators are asked nothing here: a page asks them,
+ * once it reads that they were chosen.
  */
 export async function connectHub(chainId: number, hub: string, node: string | null, operators: string[]): Promise<State> {
+  const given = node?.trim() ?? ''
+  if (given) {
+    const { host, id } = await checkNode(given)
+    if (id !== chainId) throw new Error(`${host} is on ${chainLabel(id)}, and this hub is on ${chainLabel(chainId)}. Give a node of ${chainName(chainId)}.`)
+  }
   return exclusive(async () => {
     const s = await settings()
-    const nodes = { ...s.nodes, ...(node ? { [String(chainId)]: node } : {}) }
-    const rpcUrl = node && chainId === s.chainId ? node : s.rpcUrl
-    await writeLocal('settings', { ...s, rpcUrl, nodes, operators: { ...s.operators, [hubKey(chainId, hub)]: operators } })
+    const nodes = { ...s.nodes, ...(given ? { [String(chainId)]: given } : {}) }
+    const here = nodes[String(chainId)]
+    const current = here && (s.chainId === NO_CHAIN || s.chainId === chainId) ? { chainId, rpcUrl: here } : { chainId: s.chainId, rpcUrl: s.rpcUrl }
+    await writeLocal('settings', { ...s, ...current, nodes, operators: { ...s.operators, [hubKey(chainId, hub)]: operators } })
+    if (current.chainId !== s.chainId) events.chainChanged(current.chainId)
     return state({ node: false })
   })
 }
@@ -139,10 +169,12 @@ const unlocked = (): Promise<Unlocked | undefined> => readSession<Unlocked>('unl
 const historyKey = (chainId: number): string => `history:${chainId}`
 
 async function history(chainId: number): Promise<Entry[]> {
+  if (chainId === NO_CHAIN) return []
   return (await readLocal<Entry[]>(historyKey(chainId))) ?? []
 }
 
 async function saveHistory(chainId: number, entries: Entry[]): Promise<void> {
+  if (chainId === NO_CHAIN) throw noChain()
   // The newest first, and no more than two hundred. New entries are put first, and the sort is stable, so that
   // two sent in one second keep their order.
   entries.sort((a, b) => b.sent - a.sent)
@@ -164,7 +196,7 @@ async function awake(): Promise<void> {
 
 /** The node at the settings' URL, for the core. Its errors never quote the URL, which may hold a key. */
 function host(s: Settings) {
-  if (!s.rpcUrl) throw new Error(`${it(true)} has no RPC URL for ${chainName(s.chainId)}: give it one in ${its()} settings.`)
+  if (!s.rpcUrl || s.chainId === NO_CHAIN) throw noChain()
   return {
     // Paced to the node's rate, and asked again when it says to slow down (node-pace.ts).
     post: (body: string): Promise<[number, string]> => postPaced(s.rpcUrl, body, NODE_TIMEOUT_MS, awake),
@@ -174,6 +206,7 @@ function host(s: Settings) {
 
 /** Each chain's pending record and index hint, for the core. */
 function relayStore(chainId: number) {
+  if (chainId === NO_CHAIN) throw noChain()
   return {
     get: async (key: string) => (await readLocal<string>(`relay:${chainId}:${key}`)) ?? null,
     set: (key: string, value: string | null) => writeLocal(`relay:${chainId}:${key}`, value),
@@ -196,7 +229,7 @@ async function need(): Promise<{ vault: Kept; open: Unlocked; s: Settings }> {
   const open = await unlocked()
   if (!open) throw new Error('The vault is locked.')
   await touch()
-  return { vault, open, s: await settings() }
+  return { vault, open, s: await chained() }
 }
 
 /** Puts off the automatic lock: Ark stays open for the settings' minutes after its last use. */
@@ -280,7 +313,7 @@ export async function state(options: { node?: boolean } = {}): Promise<State> {
   // Locked, nothing of the vault is read from the node, and the extension's pages show nothing of it.
   if (!open) return { ...common, stage: 'locked' }
   if (options.node === false) {
-    const last = (await readLocal<Record<string, Shape>>('shape'))?.[String(s.chainId)]
+    const last = s.chainId === NO_CHAIN ? undefined : (await readLocal<Record<string, Shape>>('shape'))?.[String(s.chainId)]
     return { ...common, stage: 'unlocked', keyCount: open.secrets.keys.length, reading: true, ...(last ? { shape: last } : {}) }
   }
   try {
@@ -690,28 +723,23 @@ export async function rotate(): Promise<State> {
   return (await send([JSON.parse(prepared) as Call])).state
 }
 
-/** Who hears of a change of chain: the provider, which tells the pages. */
-/** What the pages connected are told of: the chain changed; Ark locked or unlocked (its account shown, or none). */
+/**
+ * What the pages connected are told of: the chain changed (`NO_CHAIN`: Ark has no node now, so none); Ark locked or
+ * unlocked (its account shown, or none).
+ */
 export const events = { chainChanged: (_chainId: number): void => undefined, lockChanged: (): void => undefined }
 
-/**
- * The chain and the lock. The node is the one last given for the chain, or none;
- * `rpcUrl`, if given, is kept as it is, unchecked (for tests).
- */
-export async function saveSettings(given: Omit<Settings, 'rpcUrl'> & { rpcUrl?: string }): Promise<State> {
+/** The lock: how many idle minutes before Ark locks. The chain is the node's (`useNode`), never set here. */
+export async function saveSettings(given: { lockMinutes: number }): Promise<State> {
   return exclusive(async () => {
     const before = await settings()
-    const next = { ...given, rpcUrl: given.rpcUrl ?? before.nodes?.[String(given.chainId)] ?? '' }
-    if (!Number.isSafeInteger(next.chainId) || next.chainId <= 0) throw new Error('A chain id is a positive whole number.')
-    if (next.rpcUrl && !/^(https?|wss?):\/\/[^\s]+$/.test(next.rpcUrl)) throw new Error(RPC_SCHEMES)
-    if (!Number.isInteger(next.lockMinutes) || next.lockMinutes < 0 || next.lockMinutes > 1440) {
+    const lockMinutes = given.lockMinutes
+    if (!Number.isInteger(lockMinutes) || lockMinutes < 0 || lockMinutes > 1440) {
       throw new Error('The lock is between 0 (the browser\'s session) and 1,440 minutes.')
     }
-    const nodes = { ...before.nodes, ...(next.rpcUrl ? { [String(next.chainId)]: next.rpcUrl } : {}) }
-    await writeLocal('settings', { ...before, chainId: next.chainId, rpcUrl: next.rpcUrl, lockMinutes: next.lockMinutes, nodes })
-    if (next.lockMinutes === 0) await browser.alarms.clear('ark-lock')
+    await writeLocal('settings', { ...before, lockMinutes })
+    if (lockMinutes === 0) await browser.alarms.clear('ark-lock')
     else if (await unlocked()) await touch()
-    if (before.chainId !== next.chainId) events.chainChanged(next.chainId)
     return state({ node: false })
   })
 }
@@ -728,43 +756,60 @@ async function probe<T>(url: string, method: string, params: unknown[]): Promise
 }
 
 /**
- * Uses an RPC URL for the chain set, once it is seen to be of that chain and to
- * hold Ark's contracts. An empty one forgets the chain's node: then Ark reads
- * nothing. Messages name the URL's host only: the rest may hold a key.
+ * A node the holder typed, checked: an RPC URL, answering its chain id, and holding Ark's factory there. The chain it
+ * answers is the chain it is used for, from now on. Messages name the URL's host only: the rest may hold a key.
+ */
+async function checkNode(given: string): Promise<{ host: string; id: number }> {
+  let url: URL
+  try {
+    url = new URL(given)
+  } catch {
+    throw new Error(RPC_SCHEMES)
+  }
+  if (!/^(https?|wss?):$/.test(url.protocol) || given.length > 256) throw new Error(RPC_SCHEMES)
+  let id: number, code: string
+  try {
+    id = Number(BigInt(await probe<string>(given, 'eth_chainId', [])))
+    code = await probe<string>(given, 'eth_getCode', [FACTORY, 'latest'])
+  } catch (error) {
+    if ((error as { code?: unknown }).code === 4100) throw error
+    if (error instanceof DOMException && error.name === 'TimeoutError') {
+      throw new Error(`No answer from ${url.host} within ${CHECK_TIMEOUT_MS / 1000} seconds.`)
+    }
+    throw new Error(`No answer from ${url.host}, or it answers no extensions.`)
+  }
+  if (!Number.isSafeInteger(id) || id <= 0) throw new Error(`${url.host} answers no chain id ${it()} can use.`)
+  if (!code || code === '0x') throw new Error(`${its(true)} contracts are not on ${chainLabel(id)} as ${url.host} sees it.`)
+  return { host: url.host, id }
+}
+
+/**
+ * Uses an RPC URL, once it is checked (`checkNode`): its chain is the one it answers, kept with it and pinned, and
+ * now the one in use. An empty one forgets the node in use: then Ark has no chain, and reads nothing.
  */
 export async function useNode(typed: string): Promise<State> {
   const given = typed.trim()
-  const before = await settings()
-  const chain = chainName(before.chainId)
-  if (given) {
-    let url: URL
-    try {
-      url = new URL(given)
-    } catch {
-      throw new Error(RPC_SCHEMES)
-    }
-    if (!/^(https?|wss?):$/.test(url.protocol)) throw new Error(RPC_SCHEMES)
-    let id: number, code: string
-    try {
-      id = Number(await probe<string>(given, 'eth_chainId', []))
-      code = await probe<string>(given, 'eth_getCode', [FACTORY, 'latest'])
-    } catch (error) {
-      if (error instanceof DOMException && error.name === 'TimeoutError') {
-        throw new Error(`No answer from ${url.host} within ${CHECK_TIMEOUT_MS / 1000} seconds.`)
-      }
-      throw new Error(`No answer from ${url.host}, or it answers no extensions.`)
-    }
-    if (id !== before.chainId) throw new Error(`${url.host} is on ${chainName(id)} (${id}). ${it(true)} is set to ${chain} (${before.chainId}).`)
-    if (!code || code === '0x') throw new Error(`${its(true)} contracts are not on ${chain} as ${url.host} sees it.`)
-  }
+  const id = given ? (await checkNode(given)).id : NO_CHAIN
   return exclusive(async () => {
     const s = await settings()
-    if (s.chainId !== before.chainId) throw new Error('The chain changed while the node was checked. Try again.')
     const nodes = { ...s.nodes }
-    if (given) nodes[String(s.chainId)] = given
-    else delete nodes[String(s.chainId)]
-    await writeLocal('settings', { ...s, rpcUrl: given, nodes })
+    if (given) nodes[String(id)] = given
+    else if (s.chainId !== NO_CHAIN) delete nodes[String(s.chainId)]
+    await writeLocal('settings', { ...s, chainId: id, rpcUrl: given, nodes })
+    if (id !== s.chainId) events.chainChanged(id)
     return state()
+  })
+}
+
+/** Uses the node kept for chain `id`, which was checked when it was given: that chain is now the one in use. */
+export async function useChain(id: number): Promise<State> {
+  return exclusive(async () => {
+    const s = await settings()
+    const node = s.nodes?.[String(id)]
+    if (!node) throw new Error(`${it(true)} has no node for ${chainLabel(id)}: give it one.`)
+    await writeLocal('settings', { ...s, chainId: id, rpcUrl: node })
+    if (id !== s.chainId) events.chainChanged(id)
+    return state({ node: false })
   })
 }
 

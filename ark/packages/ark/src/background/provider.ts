@@ -6,7 +6,7 @@
 
 import { it, its } from '../lib/name'
 import { browser } from '#imports'
-import { CHAINS, chainName, txBytes } from '../lib/chains'
+import { NO_CHAIN, chainLabel, chainName, txBytes } from '../lib/chains'
 import { packOf } from '../lib/pack'
 import { core } from '../lib/core'
 import { fromHex } from '../lib/hex'
@@ -80,14 +80,16 @@ import type { Approval, Choice } from '../lib/messages'
 interface Answered {
   approved: boolean
   choice?: Choice
-  /** Why what the answer changes could not be kept. */
-  failed?: string
 }
 
-/** `keep`: what the answer changes in Ark, kept before the answer is told (`decide`), so a view drawn after sees it. */
+/**
+ * `keep`: what the answer changes in Ark, kept before the answer is told (`decide`), so a view drawn after sees it.
+ * `keeping`: while it is kept, the request takes no other answer; `closed`: its window or panel closed meanwhile, so
+ * what could not be kept declines it.
+ */
 const approvals = new Map<
   string,
-  { approval: Approval; resolve: (answer: Answered) => void; keep?: (answer: Answered) => Promise<void>; windowId?: number; panel?: Port }
+  { approval: Approval; resolve: (answer: Answered) => void; keep?: (answer: Answered) => Promise<void>; keeping?: boolean; closed?: boolean; windowId?: number; panel?: Port }
 >()
 
 export const pendingApprovals = (): Approval[] => [...approvals.values()].map((a) => a.approval)
@@ -96,18 +98,27 @@ export const approvalById = (id: string): Approval | undefined => approvals.get(
 
 /**
  * Settles an approval, from its window or a test, and closes its window. Settled once what the answer changes is kept:
- * the views drawn when it is told read the state it made. A failure to keep it is the page's error.
+ * the views drawn when it is told read the state it made. What cannot be kept (a hub's node on another chain) leaves
+ * the request waiting, and is the error of whoever answered, for the holder to put right or decline.
  */
 export async function decide(id: string, approved: boolean, choice?: Choice): Promise<void> {
   const pending = approvals.get(id)
   if (!pending) return
-  approvals.delete(id)
-  const answer: Answered = { approved, ...(choice ? { choice } : {}) }
+  if (pending.keeping) {
+    if (!approved) pending.closed = true
+    return
+  }
+  let answer: Answered = { approved, ...(choice ? { choice } : {}) }
+  pending.keeping = true
   try {
     await pending.keep?.(answer)
   } catch (error) {
-    answer.failed = error instanceof Error ? error.message : String(error)
+    if (!pending.closed) throw error
+    answer = { approved: false }
+  } finally {
+    pending.keeping = false
   }
+  approvals.delete(id)
   pending.resolve(answer)
   if (pending.windowId !== undefined) void browser.windows.remove(pending.windowId).catch(() => undefined)
   if (pending.panel) {
@@ -232,8 +243,14 @@ const READS = new Set([
   'eth_syncing', 'web3_clientVersion',
 ])
 
+/** The chain in use, in hex; with no node given, EIP-1193's "disconnected" (4900). */
 async function chainIdHex(): Promise<string> {
-  return '0x' + (await vault.settings()).chainId.toString(16)
+  return '0x' + (await vault.chained()).chainId.toString(16)
+}
+
+/** Refuses what needs the chain while Ark has none (4900), before the holder is asked anything. */
+async function needChain(): Promise<void> {
+  await vault.chained()
 }
 
 async function account(): Promise<string> {
@@ -332,7 +349,8 @@ async function hubRequest(origin: string, method: string, raw: unknown): Promise
   const offered = Array.isArray(a.operators) ? [...new Set(a.operators.filter(isService))].slice(0, 8) : []
   const s = await vault.settings()
   const hasNode = Boolean(s.nodes?.[String(chainId)] || (chainId === s.chainId && s.rpcUrl))
-  const node = !hasNode && isService(a.node) ? a.node : null
+  // The node's box, while Ark has none for the chain: with what the page suggests, if anything ('' for nothing).
+  const node = hasNode ? null : isService(a.node) ? a.node : ''
   // What the holder chose: the operators ticked, and the node given if Ark had none for the chain.
   const chosenOf = (answer: Answered) => ({
     ticked: (answer.choice?.operators ?? []).filter((u) => offered.includes(u) || isService(u)),
@@ -348,14 +366,18 @@ async function hubRequest(origin: string, method: string, raw: unknown): Promise
     kind: 'hub',
     title: 'A page asks which node and operators to use for its hub',
     lines: [
-      { text: `The hub ${hub} on ${chainName(chainId)}.`, warning: false },
-      ...(hasNode ? [{ text: `${it(true)} reads ${chainName(chainId)} through the node you gave it.`, warning: false }] : []),
+      { text: `The hub ${hub} on ${chainLabel(chainId)}.`, warning: false },
+      ...(hasNode
+        ? [{ text: `${it(true)} reads ${chainName(chainId)} through the node you gave it.`, warning: false }]
+        : [{ text: `The node you give must answer ${chainLabel(chainId)}: ${it()} checks it before it keeps it.`, warning: false }]),
+      ...(s.chainId !== NO_CHAIN && s.chainId !== chainId
+        ? [{ text: `${it(true)} stays on ${chainLabel(s.chainId)}: the page asks to switch when it needs ${chainName(chainId)}.`, warning: false }]
+        : []),
       { text: 'Nothing is asked of any of these until you choose it here.', warning: false },
     ],
     hub: { chainId, hub, node, operators: offered },
   }, keep)
   if (!answer.approved) throw rejected()
-  if (answer.failed) throw new RpcError(-32603, answer.failed)
   const { ticked, given } = chosenOf(answer)
   return { operators: ticked, node: hasNode || given !== null }
 }
@@ -404,7 +426,7 @@ async function handle(origin: string, method: string, params: unknown): Promise<
     case 'eth_chainId':
       return chainIdHex()
     case 'net_version':
-      return String((await vault.settings()).chainId)
+      return String((await vault.chained()).chainId)
     case 'eth_accounts':
     {
       // Locked, Ark shows a page no account, as it shows its own pages none.
@@ -439,24 +461,23 @@ async function handle(origin: string, method: string, params: unknown): Promise<
       const target = (list(params)[0] as { chainId?: unknown } | undefined)?.chainId
       const id = Number(quantity(target, 'chainId'))
       const s = await vault.settings()
-      if (id === s.chainId) return null
-      const known = CHAINS.find((c) => c.id === id)
-      const node = s.nodes?.[String(id)]
-      if (!known) throw new RpcError(4902, `${it(true)} does not offer chain ${id}.`)
-      if (!node) throw new RpcError(4902, `${it(true)} has no RPC URL for ${known.name} yet: give it one in ${its()} settings first.`)
+      if (s.chainId !== NO_CHAIN && id === s.chainId) return null
+      // Only a chain the holder gave a node for: its node's answer is what makes it that chain.
+      if (!s.nodes?.[String(id)]) throw new RpcError(4902, `${it(true)} has no node for ${chainLabel(id)}: give it one in ${its()} settings first.`)
       await connected(origin)
       const approved = await ask({
         origin,
         kind: 'switch',
         title: 'A page asks to switch chains',
-        lines: [{ text: `From ${chainName(s.chainId)} to ${known.name}, for every page.`, warning: false }],
+        lines: [{ text: s.chainId === NO_CHAIN ? `To ${chainLabel(id)}, through the node you gave for it, for every page.` : `From ${chainLabel(s.chainId)} to ${chainLabel(id)}, through the node you gave for it, for every page.`, warning: false }],
       })
       if (!approved) throw rejected()
-      await vault.saveSettings({ chainId: id, lockMinutes: s.lockMinutes })
+      await vault.useChain(id)
       return null
     }
     case 'eth_sendTransaction': {
       const address = await connected(origin)
+      await needChain()
       const tx = list(params)[0] as Record<string, unknown> | undefined
       if (tx?.chainId !== undefined && quantity(tx.chainId, 'chainId') !== BigInt(await chainIdHex())) {
         throw new RpcError(4901, 'That transaction is for another chain.')
@@ -465,6 +486,7 @@ async function handle(origin: string, method: string, params: unknown): Promise<
     }
     case 'wallet_sendCalls': {
       const address = await connected(origin)
+      await needChain()
       const request = list(params)[0] as Record<string, unknown> | undefined
       if (!request || !Array.isArray(request.calls)) throw new RpcError(-32602, 'wallet_sendCalls takes { calls }')
       if (request.chainId !== undefined && quantity(request.chainId, 'chainId') !== BigInt(await chainIdHex())) {
@@ -478,7 +500,7 @@ async function handle(origin: string, method: string, params: unknown): Promise<
         if (name !== 'ark.pack' && capability?.optional !== true) throw new RpcError(5700, `${it(true)} does not offer the ${name} capability.`)
       }
       const calls = request.calls.map((c) => call(c, address))
-      const chainId = (await vault.settings()).chainId
+      const chainId = (await vault.chained()).chainId
       // Packed, as the page asks with `ark.pack`: calls that need not land as one, in as few transactions as fit.
       let groups = request.atomicRequired === false && capabilities['ark.pack'] !== undefined ? packOf(calls, txBytes(chainId)) : undefined
       // A vault not yet on the chain is created by its first transaction, through the EntryPoint, which has the relay
@@ -526,12 +548,17 @@ async function handle(origin: string, method: string, params: unknown): Promise<
     case 'wallet_getCapabilities': {
       await connected(origin)
       const capabilities: Record<string, unknown> = {}
-      // `ark.pack`: calls that need not land as one, packed into as few transactions as fit the chain's most bytes.
-      for (const c of CHAINS) capabilities['0x' + c.id.toString(16)] = { atomic: { status: 'supported' }, 'ark.pack': { supported: true } }
+      // `ark.pack`: calls that need not land as one, packed into as few transactions as fit the chain's most bytes. For
+      // each chain the holder gave a node for: none other is one Ark can send on.
+      const s = await vault.settings()
+      for (const id of Object.keys(s.nodes ?? {}).map(Number).filter((n) => Number.isSafeInteger(n) && n > 0)) {
+        capabilities['0x' + id.toString(16)] = { atomic: { status: 'supported' }, 'ark.pack': { supported: true } }
+      }
       return capabilities
     }
     case 'personal_sign': {
       const address = await connected(origin)
+      await needChain()
       const [message, signer] = list(params)
       if (!isHex(message) || message.length > 2 + 2 * 64 * 1024) throw new RpcError(-32602, 'the message is not hex, or too long')
       if (!isAddress(signer) || signer.toLowerCase() !== address.toLowerCase()) throw new RpcError(4100, `${it(true)} signs only for its own vault.`)
@@ -543,6 +570,7 @@ async function handle(origin: string, method: string, params: unknown): Promise<
     }
     case 'eth_signTypedData_v4': {
       const address = await connected(origin)
+      await needChain()
       const [signer, document] = list(params)
       if (!isAddress(signer) || signer.toLowerCase() !== address.toLowerCase()) throw new RpcError(4100, `${it(true)} signs only for its own vault.`)
       const json = typeof document === 'string' ? document : JSON.stringify(document)
@@ -558,7 +586,7 @@ async function handle(origin: string, method: string, params: unknown): Promise<
       const lines: Line[] = [
         { text: `A ${String(parsed.primaryType)} for ${String(domain.name ?? 'an unnamed application')}${domain.verifyingContract ? `, at ${String(domain.verifyingContract)}` : ''}`, warning: false },
       ]
-      const chainId = (await vault.settings()).chainId
+      const chainId = (await vault.chained()).chainId
       if (domain.chainId !== undefined && BigInt(domain.chainId as string | number) !== BigInt(chainId)) {
         lines.push({ text: `It names chain ${String(domain.chainId)}, not ${chainName(chainId)}.`, warning: true })
       }
@@ -583,6 +611,7 @@ async function handle(origin: string, method: string, params: unknown): Promise<
       if (method === 'ark_open') return openArk(origin)
       if (method.startsWith('pcs_shielded')) {
         await connected(origin)
+        await needChain()
         return shielded.handle(origin, method, list(params)[0])
       }
       if (READS.has(method)) {

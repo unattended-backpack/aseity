@@ -16,7 +16,10 @@ export interface Approval {
   lines: Line[]
   detail?: string
   needsVault?: boolean
-  /** For `hub`: what a page suggests for its hub, for the holder to choose from; `node` only while Ark has none. */
+  /**
+   * For `hub`: what a page suggests for its hub, for the holder to choose from. `node`: null while Ark has a node for
+   * the hub's chain; else the node the page suggests, or '' for none, and the holder gives one.
+   */
   hub?: { chainId: number; hub: string; node: string | null; operators: string[] }
 }
 
@@ -47,8 +50,12 @@ type Requests =
   | { type: 'ark:resign'; hash: string; fee: string }
   | { type: 'ark:rotate-preview' }
   | { type: 'ark:rotate' }
-  | { type: 'ark:settings'; settings: Omit<Settings, 'rpcUrl'> & { rpcUrl?: string } }
+  /** The lock's minutes: the chain is the node's, never set here. */
+  | { type: 'ark:settings'; settings: Pick<Settings, 'lockMinutes'> }
+  /** A node to use: checked, and its chain, the one it answers, is the one in use; empty forgets it. */
   | { type: 'ark:node'; url: string }
+  /** Use the node kept for chain `chainId`, and so that chain. */
+  | { type: 'ark:chain'; chainId: number }
   | { type: 'ark:export' }
   | { type: 'ark:approval'; id: string; approve: boolean; choice?: Choice }
   | { type: 'ark:pending-approval'; id: string }
@@ -111,6 +118,7 @@ export type Answers = {
   'ark:rotate': State
   'ark:settings': State
   'ark:node': State
+  'ark:chain': State
   'ark:export': Backup
   'ark:approval': State
   'ark:pending-approval': Approval

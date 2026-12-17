@@ -3,12 +3,16 @@
 
 /** The node and chain the vault is used on, and how soon an idle unlock ends. */
 export interface Settings {
+  /**
+   * The chain in use: the one its node answered when it was given, and pinned to it. 0 (`NO_CHAIN`) while no node is
+   * given: with none, there is no chain. Never 0 with an `rpcUrl`, never another with none.
+   */
   chainId: number
-  /** The node the holder gave for this chain, which may hold a key: empty until one is given. */
+  /** The node the holder gave, which may hold a key: empty until one is given. */
   rpcUrl: string
   /** Minutes of idleness before the keys are locked away; 0 keeps them until the browser closes. */
   lockMinutes: number
-  /** The node last set for each chain, by chain id: switching back finds it. */
+  /** The node given for each chain, by the chain id it answered when given: switching back finds it. */
   nodes?: Record<string, string>
   /**
    * The operators the holder chose for each hub, by `<chain id>:<hub>`: the services a page hands its payments to

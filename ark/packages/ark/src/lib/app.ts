@@ -3,7 +3,7 @@ import { OPERATOR_HINT, operatorPart, rpcPart } from './endpoints'
 import { browser } from '#imports'
 import { ask } from './ask'
 import { showApproval } from './approval-view'
-import { CHAINS, chainName, explorerTx } from './chains'
+import { NO_CHAIN, chainLabel, chainName, explorerTx } from './chains'
 import { fact, h, patch, short, skeleton, tip } from './dom'
 import { create, open } from './keystore'
 import { apply, toggle } from './theme'
@@ -62,8 +62,9 @@ host.replaceChildren(
 
 /**
  * RPC URLs to copy into the box, by chain id, from the suggestions.json Ark
- * ships with. They are only shown: Ark asks none of them anything until the
- * holder puts one in the box and presses Use.
+ * ships with. They are only shown, every chain's: Ark asks none of them anything
+ * until the holder puts one in the box and presses Use, and the chain is then
+ * the one the node answers.
  */
 let suggested: Record<string, string[]> = {}
 /** Read before the first view is drawn, so that the list is there from its first frame. */
@@ -406,7 +407,7 @@ function sketch(): HTMLElement[] {
 function rpcBox(s: State): HTMLElement {
   const here = s.settings.rpcUrl
   const good = Boolean(here) && !s.error
-  const rpc = rpcPart({ id: 'rpc', value: here, suggestions: suggested[String(s.settings.chainId)] ?? [], lead: 'Suggested:' })
+  const rpc = rpcPart({ id: 'rpc', value: here, suggestions: [...new Set(Object.values(suggested).flat())], lead: 'Suggested:' })
   const button = h('button', { type: 'submit', class: 'primary', id: 'use' }, 'Use')
   // The node is asked at once, to check it: the button at work, the note saying so.
   const use = (url: string, event: Event) => void act(() => ask({ type: 'ark:node', url, quick: true }), view, event, url ? 'Checking the node' : 'Forgetting the node')
@@ -427,6 +428,32 @@ function rpcBox(s: State): HTMLElement {
       ),
       h('hr', { class: 'divide' }),
       h('div', { class: 'stack' }, button),
+    ),
+  )
+}
+
+/**
+ * The chain: the node's, read-only, as it answered when it was given; and the other chains the holder gave a node
+ * for, each to use again. No chain is chosen here: a node given is its chain.
+ */
+function chainBox(s: State): HTMLElement {
+  const id = s.settings.chainId
+  const others = Object.keys(s.settings.nodes ?? {})
+    .map(Number)
+    .filter((n) => Number.isSafeInteger(n) && n > 0 && n !== id)
+    .sort((a, b) => a - b)
+  return h(
+    'section',
+    { class: 'chain' },
+    fact('Chain', id === NO_CHAIN ? 'None: give a node below, and its chain is the one it answers.' : `${chainLabel(id)}, from this node`),
+    others.length ? h('p', { class: 'soft' }, 'Other chains you gave a node for:') : false,
+    ...others.map((other) =>
+      h(
+        'p',
+        { class: 'site', 'data-key': `chain:${other}` },
+        h('span', {}, chainLabel(other)),
+        h('button', { type: 'button', class: 'link', onclick: (e) => void act(() => ask({ type: 'ark:chain', chainId: other, quick: true }), { name: 'settings' }, e, 'Switching') }, 'Use'),
+      ),
     ),
   )
 }
@@ -780,7 +807,7 @@ function historyView(s: State): HTMLElement[] {
     h(
       'section',
       {},
-      fact('Chain', chainName(s.settings.chainId)),
+      fact('Chain', chainLabel(s.settings.chainId)),
       ...(s.history.length ? s.history.map((e) => entryView(s, e, false)) : [h('p', { class: 'soft' }, 'Nothing sent yet.')]),
     ),
   ]
@@ -825,11 +852,10 @@ function resignView(s: State, v: Extract<View, { name: 'resign' }>): HTMLElement
 }
 
 function settingsView(s: State): HTMLElement[] {
-  const chain = h('select', { id: 'chain' }, ...CHAINS.map((c) => h('option', { value: String(c.id), selected: c.id === s.settings.chainId }, `${c.name} (${c.id})`)))
   const lock = h('input', { type: 'text', id: 'lock-minutes', value: String(s.settings.lockMinutes), inputmode: 'numeric' })
   const save = async (event: Event) => {
     event.preventDefault()
-    await act(() => ask({ type: 'ark:settings', settings: { chainId: Number(chain.value), lockMinutes: Number(lock.value) }, quick: true }), { name: 'settings' }, event, 'Saving')
+    await act(() => ask({ type: 'ark:settings', settings: { lockMinutes: Number(lock.value) }, quick: true }), { name: 'settings' }, event, 'Saving')
   }
   const backup = async (event: Event) => {
     press(event)
@@ -867,13 +893,12 @@ function settingsView(s: State): HTMLElement[] {
       h(
         'form',
         { onsubmit: (e) => void save(e) },
-        h('label', { for: 'chain' }, 'Chain'),
-        chain,
         h('label', { for: 'lock-minutes' }, 'Lock after this many idle minutes (0: when the browser closes)'),
         lock,
         h('div', { class: 'stack' }, h('button', { type: 'submit', class: 'primary', id: 'save' }, 'Save')),
       ),
     ),
+    chainBox(s),
     rpcBox(s),
     h(
       'section',

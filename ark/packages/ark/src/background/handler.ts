@@ -77,6 +77,8 @@ async function handle(request: Request): Promise<unknown> {
       return vault.saveSettings(request.settings)
     case 'ark:node':
       return vault.useNode(request.url)
+    case 'ark:chain':
+      return vault.useChain(request.chainId)
     case 'ark:export':
       return vault.exportBackup()
     case 'ark:approval':

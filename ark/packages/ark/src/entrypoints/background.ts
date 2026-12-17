@@ -1,6 +1,7 @@
 /// <reference types="chrome" />
 import { browser, defineBackground } from '#imports'
 import { core } from '../lib/core'
+import { NO_CHAIN } from '../lib/chains'
 import { fromHex, toHex } from '../lib/hex'
 import { create as createKeystore, open as openKeystore } from '../lib/keystore'
 import type { Answers, Choice, Request } from '../lib/messages'
@@ -138,7 +139,11 @@ export default defineBackground({
       if (port.name === 'ark-panel' && ownPage(port.sender ?? {})) panelOpened(port)
     })
     togglePanel()
-    vault.events.chainChanged = (chainId) => provider.broadcast('chainChanged', '0x' + chainId.toString(16))
+    // A node given is its chain; with none, Ark is disconnected from every chain (EIP-1193's 4900).
+    vault.events.chainChanged = (chainId) =>
+      chainId === NO_CHAIN
+        ? provider.broadcast('disconnect', { code: 4900, message: vault.noChain().message })
+        : provider.broadcast('chainChanged', '0x' + chainId.toString(16))
     // Locked, Ark shows connected pages no account; unlocked, the account in use again.
     vault.events.lockChanged = () =>
       void vault.state().then((s) => provider.accountsChanged(s.account && s.stage === 'unlocked' ? s.account : null))

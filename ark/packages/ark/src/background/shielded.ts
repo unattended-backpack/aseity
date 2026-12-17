@@ -149,7 +149,7 @@ interface Wallet {
 /** The wallet for the machine the page names, on Ark's chain. */
 async function wallet(a: Asked): Promise<Wallet & { domain: string; vault: string }> {
   const { domain, vault: machineVault } = machineOf(a)
-  const chainId = (await vault.settings()).chainId
+  const chainId = (await vault.chained()).chainId
   const seed = await vault.firstSecret()
   const account = (await vault.state()).account ?? ''
   const cached = `${account}:${domain}`
@@ -180,7 +180,7 @@ export function handle(origin: string, method: string, raw: unknown): Promise<un
   const a = asked(raw)
   return inTurn(async () => {
     const w = await wallet(a)
-    const chain = chainName((await vault.settings()).chainId)
+    const chain = chainName((await vault.chained()).chainId)
     switch (method) {
       case 'pcs_shieldedAddress':
         return prove<{ address: string }>('shielded.address', { key: w.key })

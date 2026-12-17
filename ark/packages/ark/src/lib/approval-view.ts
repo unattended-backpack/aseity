@@ -1,7 +1,7 @@
 import { it, signer } from './name'
 import { operatorPart, rpcPart } from './endpoints'
 import { ask } from './ask'
-import { chainName } from './chains'
+import { chainLabel } from './chains'
 import { fact, h, patch, skeleton } from './dom'
 import { open } from './keystore'
 import type { Approval } from './messages'
@@ -70,12 +70,19 @@ export async function showApproval(app: HTMLElement, id: string, done: (after?: 
     }
   }
   const show = (approval: Approval, state: State): void => {
-    // Answered once: the button pressed at work at once, the request inert, until the views come back (`done`).
+    // Answered once: the button pressed at work at once, the request inert, until the views come back (`done`). A
+    // hub's answer that cannot be kept (its node on another chain, or not answering) leaves the request as it is, with
+    // why in its note, for the holder to put right or decline.
     const answer = (approve: boolean, event?: Event) => {
       press(event)
       void ask({ type: 'ark:approval', id, approve, quick: true, ...(approve && approval.hub ? { choice: chosen() } : {}) }).then(
         (after) => done(after),
-        () => done(),
+        (error: unknown) => {
+          if (!(approve && approval.hub)) return done()
+          note = error instanceof Error ? error.message : String(error)
+          release()
+          show(approval, state)
+        },
       )
     }
     // A hub's node and operators: the holder types or pastes them in; what the page suggests is listed under, to copy.
@@ -84,7 +91,7 @@ export async function showApproval(app: HTMLElement, id: string, done: (after?: 
     const ready = () => Boolean(hub) && (!rpc || rpc.input.value.trim() !== '') && operators!.values().length > 0
     const changed = () => {
       const approve = app.querySelector<HTMLButtonElement>('#approve')
-      if (approve && hub) approve.disabled = !ready()
+      if (approve && hub) approve.disabled = !ready() || (locked && rpc !== null)
     }
     const rpc = hub && hub.node !== null ? rpcPart({ id: 'hub-node', suggestions: hub.node ? [hub.node] : [], lead: 'The page suggests:' }) : null
     rpc?.input.addEventListener('input', changed)
@@ -149,7 +156,7 @@ export async function showApproval(app: HTMLElement, id: string, done: (after?: 
           ? hubParts
           : ([
               h('p', { class: 'line' }, approval.title),
-              fact('Chain', chainName(state.settings.chainId)),
+              fact('Chain', chainLabel(state.settings.chainId)),
               // Locked, nothing of the vault is shown until the holder unlocks it here. Its balance as the node tells it.
               // Its balance on a line of its own, so that the address's line is the same before and after it comes.
               !locked && state.account ? fact('Vault', state.account) : false,
@@ -168,11 +175,11 @@ export async function showApproval(app: HTMLElement, id: string, done: (after?: 
         h(
           'div',
           { class: 'stack' },
-          h('button', { type: 'button', class: 'primary', id: 'approve', disabled: hub ? !ready() : locked && approval.kind !== 'connect', onclick: (e) => answer(true, e) }, approval.kind === 'connect' ? 'Connect' : approval.kind === 'switch' ? 'Switch' : approval.kind === 'send' ? 'Sign and Send' : approval.kind === 'shielded' ? 'Prove and Hand Over' : approval.kind === 'hub' ? 'Use These' : 'Sign'),
+          h('button', { type: 'button', class: 'primary', id: 'approve', disabled: hub ? !ready() || (locked && rpc !== null) : locked && approval.kind !== 'connect', onclick: (e) => answer(true, e) }, approval.kind === 'connect' ? 'Connect' : approval.kind === 'switch' ? 'Switch' : approval.kind === 'send' ? 'Sign and Send' : approval.kind === 'shielded' ? 'Prove and Hand Over' : approval.kind === 'hub' ? 'Use These' : 'Sign'),
           h('button', { type: 'button', id: 'decline', onclick: (e) => answer(false, e) }, 'Decline'),
         ),
       ),
-      locked && approval.kind !== 'hub'
+      locked && (approval.kind !== 'hub' || rpc !== null)
         ? h(
             'section',
             {},
@@ -181,7 +188,7 @@ export async function showApproval(app: HTMLElement, id: string, done: (after?: 
           )
         : false,
     ]
-    put(locked ? 'open-locked' : 'open', parts.filter((p): p is HTMLElement => p !== false), locked && approval.kind !== 'hub' ? password : null)
+    put(locked ? 'open-locked' : 'open', parts.filter((p): p is HTMLElement => p !== false), locked && (approval.kind !== 'hub' || rpc !== null) ? password : null)
   }
   /** The same view as drawn is changed in place, a field as typed; another replaces it, its field focused. */
   const put = (key: string, parts: HTMLElement[], focus: HTMLElement | null): void => {
