@@ -188,7 +188,7 @@ const text = (s) => new TextEncoder().encode(s);
   await next("two proofs", () => frames.filter((f) => f.type === "proof").length >= before + 2, 180);
   const proofs = frames.filter((f) => f.type === "proof").slice(-2);
   console.log(`two proofs received ${((Date.now() - at) / 1000).toFixed(1)} s after the first post: ${proofs.map((p) => `machine ${p.machine} message ${p.id}, ${(p.node.length - 2) / 2} bytes`).join("; ")}`);
-  check(proofs.every((p) => p.node.startsWith("0x" + Buffer.from("hubnode1").toString("hex")) && p.before !== p.after), "each is a node with the machine's configuration before and after its message");
+  check(proofs.every((p) => p.node.startsWith("0x" + Buffer.from("hubnode2").toString("hex")) && p.before !== p.after), "each is a node with the machine's configuration before and after its message");
   const asked = frames.length;
   say({ type: "proof", machine: cs, id: proofs[1].id });
   const again = await next("the proof asked for", (f) => frames.indexOf(f) >= asked && f.type === "proof" && f.machine === cs && f.id === proofs[1].id, 30);

@@ -146,7 +146,7 @@ class Operator {
   check(taken.type === "fact" && taken.new && taken.word === word, `A takes the fact: ${taken.word ?? taken.message}`);
   const again = await A.fact(first.node);
   check(again.type === "fact" && !again.new, "A takes it again as one it holds");
-  const fake = await A.fact("0x" + Buffer.from("hubnode1").toString("hex") + "07");
+  const fake = await A.fact("0x" + Buffer.from("hubnode2").toString("hex") + "07");
   check(fake.type === "error", `A refuses bytes that are no fact node: ${fake.message}`);
   t0 = Date.now();
   await until("B to hold the fact", async () => (await pooled(B)).includes(word), 60);
