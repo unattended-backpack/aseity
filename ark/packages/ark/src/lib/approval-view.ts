@@ -2,9 +2,9 @@ import { it, signer } from './name'
 import { operatorPart, rpcPart } from './endpoints'
 import { ask } from './ask'
 import { chainLabel } from './chains'
-import { fact, h, patch, skeleton } from './dom'
+import { fact, h, patch, said, skeleton } from './dom'
 import { open, openBackup } from './keystore'
-import type { Approval } from './messages'
+import { SENDING, type Approval } from './messages'
 import type { State } from './types'
 import { ether } from './units'
 
@@ -161,16 +161,21 @@ export async function showApproval(app: HTMLElement, id: string, done: (after?: 
         ...(hub
           ? hubParts
           : ([
-              h('p', { class: 'line' }, approval.title),
+              // A plain send says nothing over its calls: they say what it does.
+              approval.title === SENDING ? false : h('p', { class: 'line' }, approval.title),
               fact('Chain', chainLabel(state.settings.chainId)),
               // Locked, nothing of the vault is shown until the holder unlocks it here. Its balance as the node tells it.
               // Its balance on a line of its own, so that the address's line is the same before and after it comes.
-              !locked && state.account ? fact('Vault', state.account) : false,
+              !locked && state.account ? fact('Account Address', state.account) : false,
               !locked && state.account && (state.reading || state.balance)
-                ? fact('Balance', state.reading ? skeleton('0.000000 Ether') : `${ether(state.balance!)} Ether`)
+                ? fact('Account Balance', state.reading ? skeleton('0.000000 Ether') : `${ether(state.balance!)} Ether`)
                 : false,
-              ...approval.lines.map((l) => h('p', { class: l.warning ? 'line warning' : 'line' }, l.warning ? '⚠ ' : '', l.text)),
+              ...approval.lines.map(said),
               approval.detail ? h('pre', { class: 'detail' }, approval.detail) : false,
+              // Each call's data as it is sent, whole: what the lines above were read from.
+              approval.data?.length
+                ? fact('Data', ...approval.data.map((d, k) => h('pre', { class: 'calldata', 'aria-label': approval.data!.length > 1 ? `Call ${k + 1}'s data` : 'Data' }, approval.data!.length > 1 ? `${k + 1}. ${d}` : d)))
+                : false,
               // While the node is read, as the last read on this chain found it.
               approval.needsVault && (state.reading ? !(state.shape?.deployed ?? false) : state.status ? !state.status.deployed : false)
                 ? h('p', { class: 'line warning' }, '⚠ The vault does not exist on this chain yet; nothing could check this signature.')

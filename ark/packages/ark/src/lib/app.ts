@@ -4,7 +4,7 @@ import { browser } from '#imports'
 import { ask } from './ask'
 import { showApproval } from './approval-view'
 import { chainName, explorerTx } from './chains'
-import { fact, h, patch, short, skeleton, tip } from './dom'
+import { addr, fact, h, patch, said, short, skeleton, tip } from './dom'
 import { saveFile } from './file'
 import { create, open, openBackup } from './keystore'
 import { apply, toggle } from './theme'
@@ -931,7 +931,8 @@ function reviewView(v: Extract<View, { name: 'review' }>): HTMLElement[] {
     h(
       'section',
       { class: 'review' },
-      ...v.lines.map((l) => h('p', { class: l.warning ? 'line warning' : 'line' }, l.warning ? '⚠ ' : '', l.text)),
+      ...v.lines.map(said),
+      v.calls.some((c) => c.data && c.data !== '0x') ? fact('Data', ...v.calls.map((c, k) => h('pre', { class: 'calldata' }, v.calls.length > 1 ? `${k + 1}. ${c.data || '0x'}` : c.data))) : false,
       h('p', { class: 'soft' }, `Read by ${it()} from the calls themselves. The relay chain pays the gas; what it does not spend comes back to the vault.`),
       h('div', { class: 'stack' }, h('button', { type: 'button', class: 'primary', id: 'confirm', onclick: (e) => void confirm(e) }, 'Sign and Send')),
     ),
@@ -1118,12 +1119,6 @@ const PENCIL_SVG = `<svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stro
 const CHECK_SVG = `<svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 10.5l4 4 8-9"/></svg>`
 const CROSS_SVG = `<svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 5l10 10M15 5L5 15"/></svg>`
 
-/**
- * An address on one line, however narrow: as much of it as fits, its last six characters always shown, the rest cut
- * in the middle with an ellipsis. All of it is still there, to select and copy, and in its title.
- */
-const addr = (address: string): HTMLElement =>
-  h('span', { class: 'addr mono', title: address }, h('span', { class: 'head' }, address.slice(0, -6)), h('span', { class: 'tail' }, address.slice(-6)))
 
 const TRASH_SVG = `<svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3.5 5.5h13M8 5.5V3.75h4V5.5M5.25 5.5l.75 11h8l.75-11M8.5 8.5v5.5M11.5 8.5v5.5"/></svg>`
 

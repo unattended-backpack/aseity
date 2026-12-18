@@ -22,6 +22,7 @@ import { exclusive } from './exclusive'
 import { postPaced } from './node-pace'
 import { clearSessionOf, inUse, readLocal, readLocalOf, readSession, readSessionOf, use, writeLocal, writeSession, writeSessionOf } from './storage'
 import * as accounts from './accounts'
+import { describeCalls } from './ours'
 
 /** An Ethereum RPC URL is HTTP or a WebSocket. */
 const RPC_SCHEMES = 'An RPC URL starts with wss://, ws://, https:// or http://.'
@@ -642,12 +643,11 @@ export async function refresh(): Promise<State> {
   })
 }
 
-/** The clear-signing view of calls, with the relay chain's fund. */
+/** The clear-signing view of calls: a line for each. */
 export async function preview(calls: Call[]): Promise<Line[]> {
   const { vault, open, s } = await need()
-  const ark = await core()
-  const st = await status(s, vault, open)
-  return JSON.parse(ark.describeSend(vault.account, JSON.stringify(calls), st.next)) as Line[]
+  await status(s, vault, open)
+  return describeCalls(vault.account, calls)
 }
 
 /** Signs the calls with the key the vault answers to, and sends them through the relay chain. */
@@ -657,7 +657,7 @@ export async function send(calls: Call[], origin?: string): Promise<{ state: Sta
     const ark = await core()
     const st = await status(s, vault, was)
     const { open, live } = await liveOf(vault, was, st)
-    const lines = JSON.parse(ark.describeSend(vault.account, JSON.stringify(calls), st.next)) as Line[]
+    const lines = await describeCalls(vault.account, calls)
     await settleFirst(s, vault.account)
     await writeLocal(`intent:${s.chainId}`, { calls, lines, ...(origin ? { origin } : {}), at: Math.floor(Date.now() / 1000) })
     // A vault not yet created that cannot pay for its creation is funded by the head first, and the head's balance

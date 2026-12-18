@@ -8,6 +8,9 @@ import type { Call, Line, Seeded, Settings, State } from './types'
 import type { Opened } from './keystore'
 
 /** A page's request, waiting for the holder in Ark's approval window. */
+/** The title of a page's plain send: its view shows none, its calls saying what it does. */
+export const SENDING = 'A page asks the vault to send'
+
 export interface Approval {
   id: string
   origin: string
@@ -15,6 +18,8 @@ export interface Approval {
   title: string
   lines: Line[]
   detail?: string
+  /** For `send`: each call's data, in hex, as it is sent. */
+  data?: string[]
   needsVault?: boolean
   /**
    * For `hub`: what a page suggests for its hub, for the holder to choose from. `node`: null while Ark has a node for

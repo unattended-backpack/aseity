@@ -21,6 +21,30 @@ export function h<K extends keyof HTMLElementTagNameMap>(
   return element
 }
 
+/**
+ * An address on one line, however narrow: as much of it as fits, its last six characters always shown, the rest cut
+ * in the middle with an ellipsis. All of it is still there, to select and copy, and in its title.
+ */
+export const addr = (address: string): HTMLElement =>
+  h('span', { class: 'addr mono', title: address }, h('span', { class: 'head' }, address.slice(0, -6)), h('span', { class: 'tail' }, address.slice(-6)))
+
+/**
+ * A line of the clear-signing view: a warning marked, each address in it on one line however narrow (`addr`), and what
+ * is in backticks set as code.
+ */
+export function said(l: { text: string; warning: boolean }): HTMLElement {
+  const parts: Child[] = []
+  let at = 0
+  for (const m of l.text.matchAll(/`([^`]+)`|0x[0-9a-fA-F]{40}(?![0-9a-fA-F])/g)) {
+    parts.push(l.text.slice(at, m.index))
+    const inner = m[1] ?? m[0]
+    parts.push(/^0x[0-9a-fA-F]{40}$/.test(inner) ? addr(inner) : h('code', {}, inner))
+    at = m.index! + m[0].length
+  }
+  parts.push(l.text.slice(at))
+  return h('p', { class: l.warning ? 'line warning' : 'line' }, l.warning ? '⚠ ' : '', ...parts)
+}
+
 /** A fact: its name small and soft, its value below. */
 export const fact = (name: Child, ...value: Child[]): HTMLElement =>
   h('p', { class: 'fact' }, h('b', {}, name), h('span', {}, ...value))

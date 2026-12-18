@@ -92,7 +92,8 @@ async function life(bg: Background): Promise<{ sealed: string; account: string }
   // Created through the EntryPoint, by its first send.
   const preview = await ask<{ lines: { text: string }[] }>(bg, { type: 'ark:preview', calls: pay(to, MILLI) })
   expect(preview.lines[0]!.text).toContain('Send 0.001 Ether to')
-  expect(preview.lines.at(-1)!.text).toContain('next address')
+  // One line a call: the relay chain's fund is not among them.
+  expect(preview.lines).toHaveLength(1)
   state = await ask(bg, { type: 'ark:send', calls: pay(to, MILLI) })
   expect(state.history[0]!.kind).toBe('EntryPoint')
   state = await settled(bg)

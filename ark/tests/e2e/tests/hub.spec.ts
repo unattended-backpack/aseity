@@ -39,14 +39,16 @@ test('chrome: the pcs page connects to Ark and the vault posts to a machine', as
     const { status } = given.value
     for (const to of [account, status.head]) cast('send', to, '--value', '1ether', '--rpc-url', node, '--private-key', FUNDER)
 
-    // Every approval the page asks for is given.
+    // Every approval the page asks for is given; what each send said is kept.
     let done = false
+    const sends: string[][] = []
     const answering = (async () => {
       const seen = new Set<string>()
       while (!done) {
-        for (const a of await bg.run<{ id: string; kind: string; hub?: { operators: string[] } }[]>('globalThis.arkTest.approvals()')) {
+        for (const a of await bg.run<{ id: string; kind: string; lines?: { text: string }[]; hub?: { operators: string[] } }[]>('globalThis.arkTest.approvals()')) {
           if (seen.has(a.id)) continue
           seen.add(a.id)
+          if (a.kind === 'send') sends.push((a.lines ?? []).map((l) => l.text))
           // The hub's request: the holder ticks every operator the page suggests (none is ticked for them).
           const choice = a.kind === 'hub' ? `, ${JSON.stringify({ operators: a.hub?.operators ?? [] })}` : ''
           await bg.run(`globalThis.arkTest.decide(${JSON.stringify(a.id)}, true${choice})`)
@@ -73,6 +75,9 @@ test('chrome: the pcs page connects to Ark and the vault posts to a machine', as
     done = true
     await answering
     if ('error' in result) throw new Error(result.error)
+    // Asked straight, with no hub chosen in Ark, the machine's vault is no contract Ark knows: its function is named,
+    // and warned of.
+    expect(sends.map((l) => l.map((t) => t.toLowerCase()))).toEqual([[`calling \`post\` on \`${vault.toLowerCase()}\`, which is no contract of a hub you use.`]])
     expect(result.chain).toBe('0x539')
     expect(result.from.toLowerCase()).toBe(account.toLowerCase())
     // eth_sendTransaction answers with the relay's transaction, once the relay has sent it.
@@ -112,12 +117,14 @@ test('chrome: the pcs page\'s own Connect and Post send through Ark', async () =
     for (const to of [account, status.head]) cast('send', to, '--value', '1ether', '--rpc-url', node, '--private-key', FUNDER)
 
     let done = false
+    const sends: string[][] = []
     const answering = (async () => {
       const seen = new Set<string>()
       while (!done) {
-        for (const a of await bg.run<{ id: string; kind: string; hub?: { operators: string[] } }[]>('globalThis.arkTest.approvals()')) {
+        for (const a of await bg.run<{ id: string; kind: string; lines?: { text: string }[]; hub?: { operators: string[] } }[]>('globalThis.arkTest.approvals()')) {
           if (seen.has(a.id)) continue
           seen.add(a.id)
+          if (a.kind === 'send') sends.push((a.lines ?? []).map((l) => l.text))
           // The hub's request: the holder ticks every operator the page suggests (none is ticked for them).
           const choice = a.kind === 'hub' ? `, ${JSON.stringify({ operators: a.hub?.operators ?? [] })}` : ''
           await bg.run(`globalThis.arkTest.decide(${JSON.stringify(a.id)}, true${choice})`)
@@ -140,6 +147,10 @@ test('chrome: the pcs page\'s own Connect and Post send through Ark', async () =
     const mined = (await tx.textContent())!.toLowerCase()
     done = true
     await answering
+    // Through the hub the holder chose operators for, the machine's vault is known by the hub, and the call named.
+    expect(sends).toHaveLength(1)
+    expect(sends[0]).toHaveLength(1)
+    expect(sends[0]![0]).toMatch(new RegExp(`^Post a message to machine ${bf} through its vault \`0x[0-9a-fA-F]{40}\`\\.$`))
 
     await expect
       .poll(async () => {
@@ -436,6 +447,50 @@ test('chrome: the same in the page\'s own signer', async () => {
     await box.getByRole('button', { name: `Remove ${operator}` }).click()
     await tab.locator('#set-operator').click()
     await expect(tab.locator('#approve')).toBeVisible()
+  } finally {
+    await bg.close()
+  }
+})
+
+// A call Ark cannot read, at Ark's narrowest: what it is in one plain line, each address on one line however narrow,
+// the call's data whole in a box of its own, and no line of the relay chain's working. Nothing scrolls sideways.
+test('chrome: a call Ark cannot read is said plainly, its data shown whole, at the narrowest', async () => {
+  test.setTimeout(120_000)
+  const bg = await launchChrome()
+  try {
+    await expect.poll(() => bg.run<boolean>('typeof globalThis.arkTest === "object"'), { timeout: 15_000 }).toBe(true)
+    await bg.run('globalThis.arkTest.reset()')
+    const created = await bg.run<Answer<{ account: string }>>(`globalThis.arkTest.create(${JSON.stringify(PASSWORD)})`)
+    if (!created.ok) throw new Error(created.error)
+    await bg.run(`globalThis.arkTest.handle(${JSON.stringify({ type: 'ark:node', url: node })})`)
+    const origin = 'http://127.0.0.1:9'
+    await bg.run(`(globalThis.connecting = globalThis.arkTest.request(${JSON.stringify(origin)}, 'eth_requestAccounts', []), true)`)
+    await expect.poll(() => bg.run<number>('globalThis.arkTest.approvals().length'), { timeout: 10_000 }).toBe(1)
+    const [connect] = await bg.run<{ id: string }[]>('globalThis.arkTest.approvals()')
+    await bg.run(`globalThis.arkTest.decide(${JSON.stringify(connect!.id)}, true)`)
+    await bg.run('globalThis.connecting')
+
+    const to = '0x' + 'ab'.repeat(20)
+    const data = '0xdeadbeef' + '00'.repeat(31) + '01' + 'ff'.repeat(96)
+    const asking = bg.context.waitForEvent('page', { predicate: (p) => p.url().includes('/approval.html'), timeout: 15_000 })
+    const tx = { from: created.value.account, to, data, value: '0x0' }
+    await bg.run(`(globalThis.sent = globalThis.arkTest.request(${JSON.stringify(origin)}, 'eth_sendTransaction', [${JSON.stringify(tx)}]).then((v) => v, (e) => e.message), true)`)
+    const w = await asking
+    await w.setViewportSize({ width: 300, height: 640 })
+    const warning = w.locator('.line.warning')
+    await expect(warning).toHaveCount(1, { timeout: 10_000 })
+    await expect(warning).toHaveText(new RegExp(`^⚠ Calling unknown function 0xdeadbeef on ${to}\\.$`, 'i'))
+    await expect(warning.locator('code')).toHaveText('0xdeadbeef')
+    const shown = await w.locator('body').innerText()
+    expect(shown).not.toContain('A page asks the vault to send')
+    expect(shown).not.toContain('relay chain')
+    await expect(w.locator('.fact > b', { hasText: /^Account Address$/ })).toHaveCount(1)
+    await expect(w.locator('pre.calldata')).toHaveText(data)
+    // Each address on one line, inside the window; nothing wider than it.
+    expect(await w.evaluate(() => [...document.querySelectorAll<HTMLElement>('.addr')].every((e) => e.getBoundingClientRect().height < 24 && e.getBoundingClientRect().right <= 300))).toBe(true)
+    expect(await w.evaluate(() => [...document.querySelectorAll('main, body, html')].every((e) => e.scrollWidth <= e.clientWidth))).toBe(true)
+    await w.click('#decline', { noWaitAfter: true }).catch(() => undefined)
+    await expect.poll(() => bg.run<string>('globalThis.sent'), { timeout: 10_000 }).toContain('declined')
   } finally {
     await bg.close()
   }

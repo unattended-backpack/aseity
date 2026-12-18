@@ -130,28 +130,15 @@ pub fn describe(account: &Address, call: &Call) -> Line {
     if let Some(line) = read() {
         return line;
     }
-    let whom = if call.target == *account { "this vault itself".to_string() } else { target };
-    warning(with_value(
-        format!(
-            "Call {whom}: function {}, with {} bytes of arguments Ark cannot read",
-            hex(&selector),
-            arguments.len()
-        ),
-        call.value,
-    ))
+    let whom = if call.target == *account { "this vault itself".to_string() } else { format!("`{target}`") };
+    let text = with_value(format!("Calling unknown function `{}` on {whom}", hex(&selector)), call.value);
+    warning(format!("{text}."))
 }
 
-/// The view of a send: each call, then the relay chain's fund, which the vault pays its chain's next address.
-pub fn describe_send(account: &Address, calls: &[Call], next: Option<(&Address, u128)>) -> Vec<Line> {
-    let mut lines: Vec<Line> = calls.iter().map(|call| describe(account, call)).collect();
-    if let Some((next, fund)) = next {
-        lines.push(line(format!(
-            "Fund the relay chain's next address, {}, with {} Ether, or all the vault has left if less: it submits your next transaction",
-            checksum(next),
-            ether_short(fund)
-        )));
-    }
-    lines
+/// The view of a send: one line for each call. The relay chain's fund, which the vault pays its chain's next address
+/// with every send, is Ark's own working and not shown with what the holder approves.
+pub fn describe_send(account: &Address, calls: &[Call], _next: Option<(&Address, u128)>) -> Vec<Line> {
+    calls.iter().map(|call| describe(account, call)).collect()
 }
 
 #[cfg(test)]
@@ -192,11 +179,18 @@ mod tests {
         let shown = of(VAULT, 0, rotate(&VERIFIER, &key, &[1, 2, 3]));
         assert!(shown.warning && shown.text.contains(&hex(&key)) && shown.text.contains("leanSPHINCS"));
         let shown = of([0x33; 20], 5, vec![0xde, 0xad, 0xbe, 0xef, 1, 2]);
-        assert!(shown.warning && shown.text.contains("0xdeadbeef") && shown.text.contains("sending"));
+        assert_eq!(
+            shown.text,
+            format!("Calling unknown function `0xdeadbeef` on `{}`, sending 0.000000000000000005 Ether with it.", checksum(&[0x33; 20]))
+        );
+        assert!(shown.warning);
         // A known selector with arguments of the wrong length is not read as that function.
         let shown = of([0x22; 20], 0, vec![0xa9, 0x05, 0x9c, 0xbb, 1]);
-        assert!(shown.warning && shown.text.contains("cannot read"));
-        let lines = describe_send(&VAULT, &[], Some((&[0x44; 20], 10u128.pow(16))));
-        assert!(lines[0].text.contains("next address"));
+        assert!(shown.warning && shown.text.starts_with("Calling unknown function `0xa9059cbb`"));
+        let shown = of(VAULT, 0, vec![1, 2, 3, 4]);
+        assert_eq!(shown.text, "Calling unknown function `0x01020304` on this vault itself.");
+        // The relay chain's fund is not a line of the view.
+        let lines = describe_send(&VAULT, &[Call { target: [0x11; 20], value: 1, data: vec![] }], Some((&[0x44; 20], 10u128.pow(16))));
+        assert_eq!(lines.len(), 1);
     }
 }

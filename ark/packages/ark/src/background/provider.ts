@@ -11,11 +11,11 @@ import { packOf } from '../lib/pack'
 import { core } from '../lib/core'
 import { fromHex } from '../lib/hex'
 import type { Call, Line } from '../lib/types'
-import { ether } from '../lib/units'
 import * as batch from './batch'
 import { panelIn } from './panel'
 import * as shielded from './shielded'
 import * as vault from './vault'
+import { describeCalls } from './ours'
 import { readLocal, writeLocal } from './storage'
 
 type Port = ReturnType<typeof browser.runtime.connect>
@@ -116,7 +116,7 @@ export function broadcast(event: string, value: unknown, origin?: string): void 
 // ---------------------------------------------------------------------------
 
 export type { Approval } from '../lib/messages'
-import type { Approval, Choice } from '../lib/messages'
+import { SENDING, type Approval, type Choice } from '../lib/messages'
 
 /** The holder's answer: whether approved, and for a `hub` request, what was chosen. */
 interface Answered {
@@ -307,18 +307,11 @@ async function connected(origin: string): Promise<string> {
 }
 
 /** Sends calls once the holder approves, with `lead`, Ark's own account of them, before the core's reading. */
-export async function sendCalls(origin: string, calls: Call[], lead: Line[] = [], title = 'A page asks the vault to send'): Promise<string> {
+export async function sendCalls(origin: string, calls: Call[], lead: Line[] = [], title = SENDING): Promise<string> {
   if (calls.length === 0 || calls.length > 16) throw new RpcError(-32602, `${it(true)} sends one to sixteen calls at a time.`)
-  const ark = await core()
-  const { account: vaultAddress, status } = await vault.state()
-  // While locked the relay chain's next address is unknown, but not its fund.
-  const lines = status
-    ? (JSON.parse(ark.describeSend(vaultAddress!, JSON.stringify(calls), status.next)) as Line[])
-    : [
-        ...(JSON.parse(ark.describeSend(vaultAddress!, JSON.stringify(calls), null)) as Line[]),
-        { text: `Fund the relay chain's next address with ${ether(ark.relayFund())} Ether: it submits your next transaction`, warning: false },
-      ]
-  const approved = await ask({ origin, kind: 'send', title, lines: [...lead, ...lines] })
+  const { account: vaultAddress } = await vault.state()
+  const lines = await describeCalls(vaultAddress!, calls)
+  const approved = await ask({ origin, kind: 'send', title, lines: [...lead, ...lines], data: calls.map((c) => c.data) })
   if (!approved) throw rejected()
   const sent = await vault.send(calls, origin)
   if (!sent.hash) throw new RpcError(-32603, sent.notice ?? 'Nothing was sent.')
@@ -333,21 +326,16 @@ const SEQUENCE_MOST = 64
  */
 async function approveSequence(origin: string, calls: Call[], groups?: number[], lead: Line[] = []): Promise<void> {
   if (calls.length > SEQUENCE_MOST) throw new RpcError(-32602, `${it(true)} sends at most ${SEQUENCE_MOST} calls one after another.`)
-  const ark = await core()
   const { account: vaultAddress } = await vault.state()
   const count = groups?.length ?? calls.length
   const lines: Line[] = [
     ...lead,
     { text: groups ? `${calls.length} calls in ${count} transactions, sent one after another: each once the one before it has landed.` : `${calls.length} transactions, sent one after another: each once the one before it has landed.`, warning: false },
     { text: `${it(true)} stops at the first that fails, and sends none after it.`, warning: false },
-    { text: `Each funds the relay chain's next address with ${ether(ark.relayFund())} Ether, or all the vault has left if less, and pays its own gas.`, warning: false },
   ]
-  calls.forEach((c, k) => {
-    for (const line of JSON.parse(ark.describeSend(vaultAddress!, JSON.stringify([c]), null)) as Line[]) {
-      lines.push({ ...line, text: `${k + 1}. ${line.text}` })
-    }
-  })
-  const approved = await ask({ origin, kind: 'send', title: `A page asks the vault to send ${count} transactions`, lines })
+  const read = await describeCalls(vaultAddress!, calls)
+  read.forEach((line, k) => lines.push({ ...line, text: `${k + 1}. ${line.text}` }))
+  const approved = await ask({ origin, kind: 'send', title: SENDING, lines, data: calls.map((c) => c.data) })
   if (!approved) throw rejected()
 }
 
