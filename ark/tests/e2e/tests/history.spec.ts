@@ -58,14 +58,22 @@ test('chrome: history is the home view\'s last panel, filling it to the foot', a
     // Each row in brief: its square, when (12s ago), its value; what it calls, whole on one line; the function, if any.
     const row = history.locator('.entry-row').first()
     await expect(row.locator('.entry-when')).toHaveText(/^\d+s ago$/)
-    await expect(row.locator('.entry-value')).toHaveText('Value0.001 Ether')
-    expect(await row.locator('.entry-line').allInnerTexts()).toEqual([expect.stringMatching(/^→0x[0-9a-fA-F]{40}$/)])
+    await expect(row.locator('.entry-value')).toHaveText('0.001 Ether')
+    expect(await row.locator('.entry-line').allInnerTexts()).toEqual([expect.stringMatching(/^→0x[0-9a-fA-F]{40}$/), 'ƒ0x'])
     expect(await history.locator('.entry-row').nth(1).locator('.entry-line').allInnerTexts()).toEqual([expect.stringMatching(/^→0x[0-9a-fA-F]{40}$/), 'ƒtransfer'])
     // Every row's value exact: the relay's own moves too.
-    expect(await history.locator('.entry-row').evaluateAll((rows) => rows.every((r) => /^Value\d+(\.\d+)? Ether$/.test(r.querySelector('.entry-value')?.textContent ?? '')))).toBe(true)
+    expect(await history.locator('.entry-row').evaluateAll((rows) => rows.every((r) => /^\d+(\.\d+)? Ether$/.test(r.querySelector('.entry-value')?.textContent ?? '')))).toBe(true)
     // Nothing cut and nothing wider than the row; no text under 10px.
     expect(await row.evaluate((r) => [...r.querySelectorAll<HTMLElement>('.entry-line')].every((l) => l.scrollWidth <= l.clientWidth && parseFloat(getComputedStyle(l).fontSize) >= 10))).toBe(true)
-    expect(await history.innerText()).not.toMatch(/direct|EntryPoint|sweep|fund|·|Hash|all it held/)
+    expect(await history.innerText()).not.toMatch(/direct|EntryPoint|sweep|fund|·|Hash|all it held|Value/)
+    // Every row the same height; pointed at, its rules keep their grey.
+    expect(new Set(await history.locator('.entry-row').evaluateAll((rows) => rows.map((r) => Math.round(r.getBoundingClientRect().height)))).size).toBe(1)
+    const rule = () => history.locator('.entry-row').nth(1).evaluate((r) => getComputedStyle(r).borderTopColor)
+    const grey = await rule()
+    await history.locator('.entry-row').nth(1).hover()
+    expect(await rule()).toBe(grey)
+    expect(await history.locator('.entry-row').nth(1).evaluate((r) => getComputedStyle(r).backgroundColor)).not.toBe('rgba(0, 0, 0, 0)')
+    if (process.env.ARK_SHOT) await page.screenshot({ path: process.env.ARK_SHOT + '.hover.png' })
     // The verse, on two lines at most, however narrow.
     for (const width of [420, 300]) {
       await page.setViewportSize({ width, height: 1000 })

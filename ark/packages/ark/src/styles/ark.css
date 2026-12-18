@@ -137,11 +137,14 @@ button.copy[data-copied] { animation: copied 1.6s ease-in forwards; }
 .line.warning { color: var(--amber); background: var(--amber-bg); padding: 4px 8px; }
 /* A transaction in brief (History, and the home view's panel): its square and when, its value; its hash; what it calls.
    Three lines, each address and hash whole on its own, its text made smaller to fit (`fit`). Pressed, it opens. */
+section.history, section.history-all { padding: 0; }
+section.history > p.soft, section.history-all > p.soft { margin: 16px; }
 button.entry-row { display: block; width: 100%; text-align: left; font: inherit; color: var(--ink); background: transparent; border: 0;
-  border-top: 1px solid var(--rule); padding: 8px 0; cursor: pointer; }
-button.entry-row:first-child { border-top: 0; padding-top: 0; }
-button.entry-row:last-child { padding-bottom: 0; }
-button.entry-row:hover .entry-line, button.entry-row:focus-visible .entry-line { color: var(--link); }
+  border-top: 1px solid var(--rule); padding: 8px 16px; cursor: pointer; }
+button.entry-row:first-child { border-top-color: transparent; }
+/* Pointed at or focused: the row itself faintly in the link's colour, its rules as they are. */
+button.entry-row:hover:not(:disabled), button.entry-row:focus-visible { border-color: var(--rule); background: color-mix(in srgb, var(--link) 8%, transparent); outline: none; }
+button.entry-row:first-child:hover, button.entry-row:first-child:focus-visible { border-top-color: transparent; }
 button.entry-row.replaced { opacity: 0.55; }
 .entry-top { display: flex; align-items: baseline; gap: 0; font-size: 12px; line-height: 18px; }
 .entry-top .dot { top: 0; align-self: center; }

@@ -869,11 +869,12 @@ function target(e: Entry): { to: string[]; values: string[]; data: string[] } {
   return { to: [String(e.plan.to ?? '')], values: value === null ? [] : [value], data: [String(e.plan.data ?? '0x')] }
 }
 
-/** The functions called, by name where Ark knows it, else by selector; none for plain sends of Ether. */
-const functions = (data: string[]): string[] => [...new Set(data.map(functionOf).filter((f): f is string => f !== null))]
+/** The functions called, by name where Ark knows it, else by selector; a plain send of Ether, its empty data, 0x. */
+const functions = (data: string[]): string[] => [...new Set(data.map((d) => functionOf(d) ?? '0x'))]
 
 /**
- * One transaction, in brief: its standing and when, its value; what it calls (→); the function it calls (ƒ), if any.
+ * One transaction, in brief: its standing and when, its value at the right; what it calls (→); the function it calls
+ * (ƒ), or 0x, the empty data of a plain send of Ether, so that every row is the same height.
  * Pressed, it is shown at length.
  */
 function entryRow(e: Entry, from: 'home' | 'history'): HTMLElement {
@@ -883,10 +884,10 @@ function entryRow(e: Entry, from: 'home' | 'history'): HTMLElement {
   return h(
     'button',
     { type: 'button', class: `entry-row ${e.status}`, 'data-key': e.hash, 'data-hash': e.hash, 'aria-label': `${standing(e)}, ${ago(e.sent)}`, onclick: () => go({ name: 'entry', hash: e.hash, from }) },
-    h('span', { class: 'entry-top' }, square(e), h('span', { class: 'entry-when' }, ago(e.sent)), values.length ? h('span', { class: 'entry-value' }, h('span', { class: 'entry-label' }, 'Value'), `${ether(total, 18)} Ether`) : false),
+    h('span', { class: 'entry-top' }, square(e), h('span', { class: 'entry-when' }, ago(e.sent)), values.length ? h('span', { class: 'entry-value' }, `${ether(total, 18)} Ether`) : false),
     // Each whole on one line, made smaller as it must be, but never past readable: narrower still, it wraps.
     fit(h('span', { class: 'entry-line' }, h('span', { class: 'entry-icon', title: 'To', 'aria-label': 'To' }, '→'), to.length > 1 ? `${to[0]} and ${to.length - 1} more` : to[0] ?? ''), 1, 10),
-    called.length ? fit(h('span', { class: 'entry-line' }, h('span', { class: 'entry-icon', title: 'Function', 'aria-label': 'Function' }, 'ƒ'), called.join(', ')), 1, 10) : false,
+    fit(h('span', { class: 'entry-line' }, h('span', { class: 'entry-icon', title: 'Function', 'aria-label': 'Function' }, 'ƒ'), called.join(', ')), 1, 10),
   )
 }
 
