@@ -417,6 +417,31 @@ test('chrome: the same in the page\'s own signer', async () => {
     await tab.locator('#approve').click()
     await expect(tab.locator('.card').first()).toBeVisible({ timeout: 30_000 })
 
+    // A post from the page, answered in the drawer: its gas price keeps a field's focus and what is typed in it across
+    // a read of the estimate; declined, nothing is sent.
+    const state = await (await fetch(page + '/api/state')).json()
+    const bf = state.hub.machines.findIndex((m: { kind: string }) => m.kind === 'brainfuck')
+    await tab.goto(page + '/#/machine/' + bf)
+    const postButton = tab.getByRole('button', { name: 'Post to Machine Inbox' })
+    await expect(postButton).toBeEnabled({ timeout: 30_000 })
+    await tab.locator('#post-first').fill('++.')
+    await postButton.click()
+    const tipField = tab.locator('#gas-priority')
+    await expect(tipField).toHaveValue(/^\d+(\.\d+)?$/, { timeout: 20_000 })
+    await tipField.click()
+    await tipField.press('ControlOrMeta+a')
+    await tipField.pressSequentially('0.25', { delay: 1500 })
+    await expect(tipField).toBeFocused()
+    await expect(tipField).toHaveValue('0.25')
+    await tab.locator('#gas-use-estimate').click()
+    await expect(tipField).not.toHaveValue('0.25')
+    await tab.locator('#decline').click()
+    await expect(tab.locator('#gas-priority')).toHaveCount(0)
+    await tab.goto(page!)
+    await expect(tab.locator('.card').first()).toBeVisible({ timeout: 30_000 })
+    // Back on the hub's page, the drawer open again, as it was.
+    if (!(await tab.locator('aside.wallet-drawer.open').count())) await tab.locator('#account').click()
+
     await tab.getByRole('button', { name: 'Settings' }).click()
     await tab.locator('#node-disconnect').click()
     await expect(tab.locator('#no-node')).toBeVisible({ timeout: 10_000 })
@@ -511,17 +536,30 @@ test('chrome: a call Ark cannot read is said plainly, its data shown whole, at t
       const gas = document.querySelector('.gas-fact')!, data = [...document.querySelectorAll('.fact > b')].find((b) => b.textContent === 'Data')!
       return Boolean(gas.compareDocumentPosition(data) & Node.DOCUMENT_POSITION_FOLLOWING)
     })).toBe(true)
-    // Changed, kept for the sends after; Use Estimate follows the node again.
-    await base.fill('7.5')
-    await priority.fill('0.25')
+    // The priority fee changed alone, typed slowly across a read of the estimate: the field keeps its focus and what
+    // is typed, and only it is kept; the base fee still follows the node.
+    const chosenNow = () => bg.run<unknown>(`globalThis.arkTest.handle({ type: 'ark:gas' }).then((a) => a.value.chosen)`)
+    await priority.click()
+    await priority.press('ControlOrMeta+a')
+    await priority.pressSequentially('0.25', { delay: 1500 })
+    await expect(priority).toBeFocused()
+    await expect(priority).toHaveValue('0.25')
     await priority.press('Enter')
     if (process.env.ARK_SHOT) await w.screenshot({ path: process.env.ARK_SHOT + '.chosen.png', fullPage: true })
-    await expect.poll(() => bg.run<unknown>(`globalThis.arkTest.handle({ type: 'ark:gas' }).then((a) => a.value.chosen)`)).toEqual({ base: '7500000000', priority: '250000000' })
+    await expect.poll(chosenNow).toEqual({ priority: '250000000' })
     await expect(use).toBeEnabled()
+    // A base fee that is no number: Sign and Send sends nothing, and says why.
+    await base.fill('5,5')
+    await w.click('#approve')
+    await expect(w.locator('.note.bad')).toHaveText(/number of gwei/)
+    await expect(base).toHaveAttribute('aria-invalid', '')
+    expect(await bg.run<number>('globalThis.arkTest.approvals().length')).toBe(1)
+    // Use Estimate follows the node again, in both.
     await use.click()
-    await expect.poll(() => bg.run<unknown>(`globalThis.arkTest.handle({ type: 'ark:gas' }).then((a) => a.value.chosen)`)).toBeNull()
+    await expect.poll(chosenNow).toBeNull()
     await expect(use).toBeDisabled()
-    await expect(base).not.toHaveValue('7.5')
+    await expect(base).not.toHaveAttribute('aria-invalid')
+    await expect(priority).not.toHaveValue('0.25')
     // Each address on one line, inside the window; nothing wider than it.
     expect(await w.evaluate(() => [...document.querySelectorAll<HTMLElement>('.addr')].every((e) => e.getBoundingClientRect().height < 24 && e.getBoundingClientRect().right <= 300))).toBe(true)
     expect(await w.evaluate(() => [...document.querySelectorAll('main, body, html')].every((e) => e.scrollWidth <= e.clientWidth))).toBe(true)

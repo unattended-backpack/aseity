@@ -25,6 +25,7 @@ export interface Embedded {
 }
 
 /** What, done in the drawer, is choosing the page's own Ark to connect through. */
+const READS = new Set(['ark:ping', 'ark:status', 'ark:gas']);
 const CHOOSING = new Set(['ark:create', 'ark:unlock', 'ark:vault-new', 'ark:account-adopt', 'ark:account-switch', 'ark:account-new', 'ark:restore']);
 
 /** The coin secret of an account: SHA-256 of a label and its first leanSPHINCS secret. Its backup holds it, so. */
@@ -63,7 +64,8 @@ class Wallets {
       const answered = await answer(request);
       // Unlocking Ark, or making or importing a vault, in the drawer is choosing it: the page connects through it.
       if (answered.ok && CHOOSING.has(request.type)) session.connected = true;
-      if (answered.ok && request.type !== 'ark:ping' && request.type !== 'ark:status') void this.look();
+      // What only reads (a ping, the status, a send's gas price, read every few seconds while shown) changes nothing to look at again.
+      if (answered.ok && !READS.has(request.type)) void this.look();
       return answered;
     });
     provider.presentWith(present);

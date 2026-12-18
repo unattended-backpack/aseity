@@ -224,8 +224,8 @@ function relayStore(chainId: number) {
  */
 async function config(s: Settings, account: string): Promise<string> {
   const chosen = s.gas?.[String(s.chainId)]
-  const tip = chosen ? chosen.priority : await suggestedTip(s)
-  return JSON.stringify({ chainId: s.chainId, account, tip, ...(chosen ? { base: chosen.base } : {}) })
+  const tip = chosen?.priority ?? (await suggestedTip(s))
+  return JSON.stringify({ chainId: s.chainId, account, tip, ...(chosen?.base ? { base: chosen.base } : {}) })
 }
 
 /** The priority fee the node suggests, read once a block or so; Ark's own where it suggests none. */
@@ -254,11 +254,12 @@ export async function gas(): Promise<Gas> {
 
 /** The holder's gas price for the chain in use, kept for every send after; null, the node's estimate again. */
 export async function setGas(chosen: GasChoice | null): Promise<Gas> {
-  if (chosen && ![chosen.base, chosen.priority].every((v) => /^\d{1,30}$/.test(v))) throw new Error('A gas price is a whole number of wei.')
+  const parts = chosen ? ([chosen.base, chosen.priority].filter((v) => v !== undefined) as string[]) : []
+  if (!parts.every((v) => /^\d{1,30}$/.test(v))) throw new Error('A gas price is a whole number of wei.')
   await exclusive(async () => {
     const s = await chained()
     const all = { ...s.gas }
-    if (chosen) all[String(s.chainId)] = { base: chosen.base, priority: chosen.priority }
+    if (parts.length) all[String(s.chainId)] = { ...(chosen!.base !== undefined ? { base: chosen!.base } : {}), ...(chosen!.priority !== undefined ? { priority: chosen!.priority } : {}) }
     else delete all[String(s.chainId)]
     await writeLocal('settings', { ...s, gas: all })
   })

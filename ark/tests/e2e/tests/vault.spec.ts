@@ -109,6 +109,11 @@ async function life(bg: Background): Promise<{ sealed: string; account: string }
     expect(before.chosen).toBeNull()
     expect(BigInt(before.base!)).toBeGreaterThan(0n)
     const chosen = { base: (BigInt(before.base!) * 3n).toString(), priority: '300000000' }
+    // Either alone is kept alone: the other follows the node.
+    if (n === 2n) {
+      expect((await ask<Gas>(bg, { type: 'ark:gas-set', chosen: { priority: '300000000' } })).chosen).toEqual({ priority: '300000000' })
+      expect((await ask<Gas>(bg, { type: 'ark:gas-set', chosen: null })).chosen).toBeNull()
+    }
     if (n === 3n) expect((await ask<Gas>(bg, { type: 'ark:gas-set', chosen })).chosen).toEqual(chosen)
     const sent = await ask<State>(bg, { type: 'ark:send', calls: pay(to, MILLI) })
     if (n === 3n) {

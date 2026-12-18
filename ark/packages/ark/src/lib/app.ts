@@ -945,7 +945,7 @@ function reviewView(v: Extract<View, { name: 'review' }>): HTMLElement[] {
       'section',
       { class: 'review' },
       ...v.lines.map(said),
-      gas.element,
+      gas.slot(),
       v.calls.some((c) => c.data && c.data !== '0x') ? fact('Data', ...v.calls.map((c, k) => h('pre', { class: 'calldata' }, v.calls.length > 1 ? `${k + 1}. ${c.data || '0x'}` : c.data))) : false,
       h('p', { class: 'soft' }, `Read by ${it()} from the calls themselves. The relay chain pays the gas; what it does not spend comes back to the vault.`),
       h('div', { class: 'stack' }, h('button', { type: 'button', class: 'primary', id: 'confirm', onclick: (e) => void confirm(e) }, 'Sign and Send')),

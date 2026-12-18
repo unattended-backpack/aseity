@@ -89,7 +89,12 @@ export async function showApproval(app: HTMLElement, id: string, done: (after?: 
           // Drawn again in place, the boxes keep what was typed: Use These is as they make it, to try again.
           changed()
         },
-      ))
+      ), (error: unknown) => {
+        // A gas price that is no number: nothing is answered, and why is said under the buttons.
+        note = error instanceof Error ? error.message : String(error)
+        release()
+        show(approval, state)
+      })
     }
     // A hub's node and operators: the holder types or pastes them in; what the page suggests is listed under, to copy.
     // Both are needed: Use These waits until the node (if the chain has none) and one operator at least are given.
@@ -177,7 +182,7 @@ export async function showApproval(app: HTMLElement, id: string, done: (after?: 
               ...approval.lines.map(said),
               approval.detail ? h('pre', { class: 'detail' }, approval.detail) : false,
               // A send's gas price, above its data: the node's estimate, or the holder's own.
-              approval.kind === 'send' ? (gas ??= gasPart()).element : false,
+              approval.kind === 'send' ? (gas ??= gasPart()).slot() : false,
               // Each call's data as it is sent, whole: what the lines above were read from.
               approval.data?.length
                 ? fact('Data', ...approval.data.map((d, k) => h('pre', { class: 'calldata', 'aria-label': approval.data!.length > 1 ? `Call ${k + 1}'s data` : 'Data' }, approval.data!.length > 1 ? `${k + 1}. ${d}` : d)))

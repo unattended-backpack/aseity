@@ -20,16 +20,16 @@ export interface Settings {
   /** The site that asked for each of those hubs' operators, last: what they are listed under. */
   hubSites?: Record<string, string>
   /**
-   * The gas price the holder chose for each chain, by chain id, in wei per gas: the most toward the base fee, and the
-   * priority fee. A chain not listed follows the node's estimate.
+   * The gas price the holder chose for each chain, by chain id, in wei per gas: the base fee, the priority fee, or
+   * both. What is not chosen follows the node's estimate.
    */
   gas?: Record<string, GasChoice>
 }
 
-/** A gas price the holder chose, in wei per gas. */
+/** A gas price the holder chose, in wei per gas: either part, or both; the other follows the node. */
 export interface GasChoice {
-  base: string
-  priority: string
+  base?: string
+  priority?: string
 }
 
 /** The gas price as the node estimates it now, in wei per gas, and the holder's choice for the chain, if any. */
