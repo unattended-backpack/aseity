@@ -240,7 +240,13 @@ interface Keyring {
   key: string
   header: string
 }
-const keyring = (): Promise<Keyring | undefined> => readSession<Keyring>('keyring-key')
+async function keyring(): Promise<Keyring | undefined> {
+  const ring = await readSession<Keyring>('keyring-key')
+  if (!ring || (await readLocal<{ header: string }>('keyring'))?.header === ring.header) return ring
+  // Opened in a session that outlived its Ark (a page's site data cleared, its tab's session kept): all of it forgotten.
+  await browser.storage.session.remove(Object.keys(await browser.storage.session.get(null)))
+  return undefined
+}
 /** Whether Ark is unlocked: its password's key is held. */
 export const opened = async (): Promise<boolean> => (await keyring()) !== undefined
 
@@ -368,8 +374,8 @@ export const message = (error: unknown): string => (error instanceof Error ? err
 
 /** Holds Ark's password's key, and opens every account's keystore sealed under it. */
 async function openAll(ring: Keyring): Promise<void> {
-  await writeSession('keyring-key', ring)
   await writeLocal('keyring', { header: ring.header })
+  await writeSession('keyring-key', ring)
   const seed = await readLocal<string>('seed')
   if (seed) {
     const ark = await core()
