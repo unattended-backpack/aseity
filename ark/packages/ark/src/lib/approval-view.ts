@@ -136,7 +136,6 @@ export async function showApproval(app: HTMLElement, id: string, done: (after?: 
         h(
           'section',
           {},
-          h('p', { class: 'soft' }, signer.name ? `${signer.name} is locked. Its password opens every account.` : 'Locked. The password opens every account.'),
           h('form', { onsubmit: (e) => void unlock(e) }, h('label', { for: 'password' }, 'Password'), password, h('div', { class: 'stack' }, h('button', { type: 'submit', class: 'primary', id: 'unlock' }, 'Unlock'))),
         ),
         h('p', { class: 'note bad', role: 'status' }, note),

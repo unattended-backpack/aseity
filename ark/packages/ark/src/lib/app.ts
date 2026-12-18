@@ -431,7 +431,6 @@ function sketch(): HTMLElement[] {
       h(
         'section',
         { 'aria-busy': 'true' },
-        h('p', { class: 'soft' }, skeleton(signer.name ? `${signer.name} is locked. Its password opens every account.` : 'Locked. The password opens every account.')),
         h('label', {}, 'Password'),
         hidden(h('input', { type: 'password', tabindex: '-1' })),
         h('div', { class: 'stack' }, hidden(h('button', { type: 'button', class: 'primary', tabindex: '-1' }, 'Unlock'))),
@@ -626,13 +625,10 @@ function lockedView(): HTMLElement[] {
     h(
       'section',
       { 'data-key': adopting ? 'adopt' : 'unlock' },
-      h(
-        'p',
-        { class: 'soft' },
-        adopting
-          ? `This account was sealed under a password of its own, before ${it()} had one. Enter it once: the account is sealed again under ${its()} password, which opens it from then on.`
-          : signer.name ? `${signer.name} is locked. Its password opens every account.` : 'Locked. The password opens every account.',
-      ),
+      // Locked, the password's box says so: no words over it. An account from before Ark's password says what it asks.
+      adopting
+        ? h('p', { class: 'soft' }, `This account was sealed under a password of its own, before ${it()} had one. Enter it once: the account is sealed again under ${its()} password, which opens it from then on.`)
+        : false,
       h(
         'form',
         { onsubmit: (e) => void submit(e) },

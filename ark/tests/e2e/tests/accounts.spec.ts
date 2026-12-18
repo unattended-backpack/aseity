@@ -66,7 +66,8 @@ test('chrome: accounts from one seed, in the dropdown: added, switched, deleted 
 
     // One lock locks all; one password opens all. Locked, nothing of the accounts is shown or told.
     await page.click('#lock')
-    await expect(page.getByText('Ark is locked. Its password opens every account.')).toBeVisible()
+    await expect(page.locator('#unlock')).toBeVisible()
+    expect(await page.locator('body').innerText()).not.toContain('is locked')
     await expect(page.locator('#accounts')).toHaveCount(0)
     await expect(page.locator('.fact')).toHaveCount(0)
     expect(await page.locator('body').innerText()).not.toContain(first.slice(2, 10))
@@ -147,7 +148,8 @@ test('chrome: a page opens Ark, locked, and is answered when it closes', async (
     const opening = chrome.context.waitForEvent('page', { predicate: (p) => p.url().endsWith('/popup.html?window') })
     await chrome.run(`(globalThis.opened = 'waiting', globalThis.arkTest.request(${JSON.stringify(origin)}, 'ark_open', []).then((v) => (globalThis.opened = v)), true)`)
     const ark = await opening
-    await expect(ark.getByText('Ark is locked. Its password opens every account.')).toBeVisible({ timeout: 10_000 })
+    await expect(ark.locator('#unlock')).toBeVisible({ timeout: 10_000 })
+    expect(await ark.locator('body').innerText()).not.toContain('is locked')
     await expect(ark.locator('#accounts')).toBeHidden()
     expect(await ark.locator('body').innerText()).not.toContain(created.value.account.slice(2, 10))
     expect(await chrome.run<string>('globalThis.opened')).toBe('waiting')
@@ -158,7 +160,8 @@ test('chrome: a page opens Ark, locked, and is answered when it closes', async (
     const asking = chrome.context.waitForEvent('page', { predicate: (p) => p.url().includes('/approval.html') })
     await chrome.run(`(globalThis.other = globalThis.arkTest.request('http://127.0.0.1:10', 'eth_requestAccounts', []).then(() => 'connected', (e) => e.message), true)`)
     const window = await asking
-    await expect(window.getByText('Ark is locked. Its password opens every account.')).toBeVisible({ timeout: 10_000 })
+    await expect(window.locator('#unlock')).toBeVisible({ timeout: 10_000 })
+    expect(await window.locator('body').innerText()).not.toContain('is locked')
     const shown = await window.locator('body').innerText()
     expect(shown).not.toContain(created.value.account.slice(2, 10))
     expect(shown).not.toContain('127.0.0.1:10')
