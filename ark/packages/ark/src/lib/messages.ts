@@ -4,7 +4,7 @@
 // provider's requests have their own path (provider.ts), and the background
 // answers these only from the extension's own pages.
 
-import type { Call, Gas, GasChoice, Line, Seeded, Settings, State } from './types'
+import type { Call, Gas, GasChoice, Line, Price, Seeded, Settings, State } from './types'
 import type { Opened } from './keystore'
 
 /** A page's request, waiting for the holder in Ark's approval window. */
@@ -20,6 +20,10 @@ export interface Approval {
   detail?: string
   /** For `send`: each call's data, in hex, as it is sent. */
   data?: string[]
+  /** For `send`: each call, whole: what it calls, the Ether it carries, its data. */
+  calls?: Call[]
+  /** For `send`: one transaction after another (a sequence), each with its own gas, estimated as it is sent. */
+  sequence?: boolean
   needsVault?: boolean
   /**
    * For `hub`: what a page suggests for its hub, for the holder to choose from. `node`: null while Ark has a node for
@@ -53,20 +57,22 @@ type Requests =
   | { type: 'ark:lock' }
   | { type: 'ark:refresh' }
   | { type: 'ark:preview'; calls: Call[] }
-  | { type: 'ark:send'; calls: Call[] }
+  | { type: 'ark:send'; calls: Call[]; price?: Price }
   | { type: 'ark:fees'; hash: string }
   | { type: 'ark:resign'; hash: string; fee: string }
   /** The gas price as the node estimates it now, and the holder's choice; and that choice set, or (null) dropped. */
   | { type: 'ark:gas' }
+  /** The gas a send of these calls would use, as the node estimates it before the vault's key signs. */
+  | { type: 'ark:gas-limit'; calls: Call[] }
   | { type: 'ark:gas-set'; chosen: GasChoice | null }
   | { type: 'ark:rotate-preview' }
-  | { type: 'ark:rotate' }
+  | { type: 'ark:rotate'; price?: Price }
   /** A node to use: checked, and its chain, the one it answers, is the one in use; empty forgets it. */
   | { type: 'ark:node'; url: string }
   | { type: 'ark:export' }
   /** The backup `sealed` was saved by the holder: no warning until the keystore changes. */
   | { type: 'ark:backed-up'; sealed: string }
-  | { type: 'ark:approval'; id: string; approve: boolean; choice?: Choice }
+  | { type: 'ark:approval'; id: string; approve: boolean; choice?: Choice; price?: Price }
   | { type: 'ark:pending-approval'; id: string }
   | { type: 'ark:revoke'; origin: string }
   | { type: 'ark:revoke-all' }
@@ -102,6 +108,8 @@ export type Answer<T> = { ok: true; value: T } | { ok: false; error: string }
 
 export interface Preview {
   lines: Line[]
+  /** For a rotation: the call that makes it, as it would be sent. */
+  calls?: Call[]
 }
 
 export interface Fees {
@@ -129,6 +137,7 @@ export type Answers = {
   'ark:fees': Fees
   'ark:resign': State
   'ark:gas': Gas
+  'ark:gas-limit': string
   'ark:gas-set': Gas
   'ark:rotate-preview': Preview
   'ark:rotate': State

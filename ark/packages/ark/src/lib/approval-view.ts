@@ -1,8 +1,7 @@
 import { it, signer } from './name'
 import { operatorPart, rpcPart } from './endpoints'
 import { ask } from './ask'
-import { chainLabel } from './chains'
-import { fact, h, patch, said, skeleton } from './dom'
+import { fact, h, patch, said } from './dom'
 import { gasPart, type GasPart } from './gas'
 import { open, openBackup } from './keystore'
 import { SENDING, type Approval } from './messages'
@@ -15,9 +14,8 @@ import { ether } from './units'
 // the core's reading of the calls, or Ark's own. `done` runs once it is answered,
 // with the state the answer made.
 //
-// It is drawn at once from the state read without the node, the vault's balance
-// and whether it is on the chain as skeletons; the node's answer fills them in
-// place (`patch`). A button pressed is at work in the same frame, the request
+// It is drawn at once from the state read without the node; the node's answer,
+// whether the vault is on the chain, fills it in place (`patch`). A button pressed is at work in the same frame, the request
 // inert, until its answer is told.
 
 /** Gives the browser a frame to show a button pressed, before work that holds the page (Argon2id). */
@@ -61,7 +59,7 @@ export async function showApproval(app: HTMLElement, id: string, done: (after?: 
     }
     release()
     show(approval, state)
-    // A hub's request shows nothing the node tells; any other, the vault's balance and whether it is on the chain.
+    // A hub's request shows nothing the node tells; any other, whether the vault is on the chain.
     if (state.reading && !approval.hub) {
       const shown = drawn
       void ask({ type: 'ark:state' }).then(
@@ -78,8 +76,8 @@ export async function showApproval(app: HTMLElement, id: string, done: (after?: 
     // why in its note, for the holder to put right or decline.
     const answer = (approve: boolean, event?: Event) => {
       press(event)
-      // A send goes at the gas price shown: one just typed is kept first.
-      void (approve && gas ? gas.saved() : Promise.resolve()).then(() => ask({ type: 'ark:approval', id, approve, quick: true, ...(approve && approval.hub ? { choice: chosen() } : {}) }).then(
+      // A send goes at the gas shown: what was just typed is kept first.
+      void (approve && gas ? gas.saved() : Promise.resolve(undefined)).then((price) => ask({ type: 'ark:approval', id, approve, quick: true, ...(approve && approval.hub ? { choice: chosen() } : {}), ...(price ? { price } : {}) }).then(
         (after) => done(after),
         (error: unknown) => {
           if (!(approve && approval.hub)) return done()
@@ -90,7 +88,7 @@ export async function showApproval(app: HTMLElement, id: string, done: (after?: 
           changed()
         },
       ), (error: unknown) => {
-        // A gas price that is no number: nothing is answered, and why is said under the buttons.
+        // A gas box that is no number: nothing is answered, and why is said under the buttons.
         note = error instanceof Error ? error.message : String(error)
         release()
         show(approval, state)
@@ -162,27 +160,27 @@ export async function showApproval(app: HTMLElement, id: string, done: (after?: 
     }
     // The page asking comes first; then what it asks; then the answer, in the same box. A hub's node and operators are
     // answered as a transaction is: they show the node and the operators what the vault does.
+    // What the request does, as Ark reads it, comes first, over a rule; then the page asking, and what it is asked of.
+    const description = hub ? [] : [approval.title === SENDING ? false : h('p', { class: 'line' }, approval.title), ...approval.lines.map(said)].filter((p): p is HTMLElement => p !== false)
+    const calls = approval.kind === 'send' ? (approval.calls ?? []) : []
+    const many = calls.length > 1
     const parts: (HTMLElement | false)[] = [
       h(
         'section',
         { class: 'review' },
+        ...(description.length ? [...description, h('hr', { class: 'divide' })] : []),
         h('p', { class: 'origin' }, approval.origin),
         ...(hub
           ? hubParts
           : ([
-              // A plain send says nothing over its calls: they say what it does.
-              approval.title === SENDING ? false : h('p', { class: 'line' }, approval.title),
-              fact('Chain', chainLabel(state.settings.chainId)),
-              // Locked, nothing of the vault is shown until the holder unlocks it here. Its balance as the node tells it.
-              // Its balance on a line of its own, so that the address's line is the same before and after it comes.
-              !locked && state.account ? fact('Account Address', state.account) : false,
-              !locked && state.account && (state.reading || state.balance)
-                ? fact('Account Balance', state.reading ? skeleton('0.000000 Ether') : `${ether(state.balance!)} Ether`)
-                : false,
-              ...approval.lines.map(said),
+              // Locked, nothing of the vault is shown until the holder unlocks it here.
+              !locked && state.account ? fact('From', state.account) : false,
+              // Each call: what it calls, and the Ether it carries.
+              calls.length ? fact('To', ...calls.map((c, k) => h('span', { class: 'call-to' }, many ? `${k + 1}. ${c.to}` : c.to))) : false,
+              calls.length ? fact('Value', ...calls.map((c, k) => h('span', { class: 'call-value' }, `${many ? `${k + 1}. ` : ''}${ether(c.value || '0', 18)} Ether`))) : false,
               approval.detail ? h('pre', { class: 'detail' }, approval.detail) : false,
-              // A send's gas price, above its data: the node's estimate, or the holder's own.
-              approval.kind === 'send' ? (gas ??= gasPart()).slot() : false,
+              // A send's gas, above its data: the node's estimate, or the holder's own.
+              approval.kind === 'send' ? (gas ??= gasPart({ calls, ...(approval.sequence ? { sequence: true } : {}) })).slot() : false,
               // Each call's data as it is sent, whole: what the lines above were read from.
               approval.data?.length
                 ? fact('Data', ...approval.data.map((d, k) => h('pre', { class: 'calldata', 'aria-label': approval.data!.length > 1 ? `Call ${k + 1}'s data` : 'Data' }, approval.data!.length > 1 ? `${k + 1}. ${d}` : d)))

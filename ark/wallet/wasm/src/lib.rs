@@ -188,13 +188,15 @@ pub fn keystore_open(key: &[u8], sealed: &str) -> Result<Vec<u8>, JsError> {
 // The wallet
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// What every wallet call is told: `{ chainId, account, tip, base? }`, the chain pinned in the settings, the vault, what
-/// the chain's transactions pay over the base fee, and the most they pay toward it, if the holder chose that.
+/// What every wallet call is told: `{ chainId, account, tip, base?, limit? }`, the chain pinned in the settings, the
+/// vault, what the chain's transactions pay over the base fee, the most they pay toward it, if the holder chose that,
+/// and the gas the holder's own transaction may use, if the holder chose that.
 struct Config {
     chain_id: u64,
     account: Address,
     tip: u128,
     base: Option<u128>,
+    limit: Option<u64>,
 }
 
 fn config_of(text: &str) -> Result<Config, JsError> {
@@ -204,6 +206,11 @@ fn config_of(text: &str) -> Result<Config, JsError> {
         account: address(&value, "account").map_err(fail)?,
         tip: wei(&value, "tip").map_err(fail)?,
         base: if value.get("base").is_some_and(|b| !b.is_null()) { Some(wei(&value, "base").map_err(fail)?) } else { None },
+        limit: if value.get("limit").is_some_and(|b| !b.is_null()) {
+            Some(u64::try_from(wei(&value, "limit").map_err(fail)?).map_err(|_| fail("a gas limit out of range".into()))?)
+        } else {
+            None
+        },
     })
 }
 
@@ -223,6 +230,7 @@ macro_rules! with_wallet {
         let chain = Chain::new(*Zeroizing::new(fixed::<32>(&$seed, "a relay seed")?));
         let mut relay = Relay::new(&node, &chain, &store, config.tip, 0, Echo::Capture, Replace::Never).await.map_err(fail)?;
         relay.base = config.base;
+        relay.gas = config.limit;
         let $wallet = Wallet::new(relay, config.chain_id, config.account).map_err(fail)?;
         let result: Result<Json, String> = $body;
         result.map(|v| v.to_string()).map_err(|e| explained(e, &$wallet.relay.said.borrow()))
@@ -270,6 +278,25 @@ pub async fn wallet_settle(config: String, host: JsValue, store: JsValue) -> Res
             }))
         }
         .await
+    })
+}
+
+/// A key made for no vault, from a seed anyone may know: it signs only what `walletEstimate` asks the node to
+/// estimate, never anything sent. Made once, on first use.
+static STAND_IN: std::sync::OnceLock<([u8; SECRET_KEY_LEN], ark_core::account::PublicKey)> = std::sync::OnceLock::new();
+
+/// The gas the holder's transaction for these calls would take, as a decimal string, read before the vault's key
+/// signs anything: the same transaction, signed by a stand-in key the node is told is the vault's for the estimate.
+#[wasm_bindgen(js_name = walletEstimate)]
+pub async fn wallet_estimate(config: String, host: JsValue, store: JsValue, seed: Vec<u8>, calls: String) -> Result<String, JsError> {
+    let (secret, public_key) = STAND_IN.get_or_init(|| {
+        let secret = [0x5au8; SECRET_KEY_LEN];
+        (secret, lean_sphincs::key_gen(&secret).to_bytes())
+    });
+    let calls = calls_of(&calls).map_err(fail)?;
+    let sign = |message: &[u8; 40]| Ok(lean_sphincs::sign(&secret, message).to_bytes().to_vec());
+    with_wallet!(config, host, store, seed, |wallet| {
+        wallet.estimate_send(calls, &public_key, &sign).await.map(|gas| json!(gas.to_string()))
     })
 }
 

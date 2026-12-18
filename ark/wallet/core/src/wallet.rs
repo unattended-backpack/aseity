@@ -8,11 +8,13 @@
 //! The chain id is pinned: every digest the key signs names it, so a node that answers with another chain is refused
 //! before anything is built.
 
+use serde_json::json;
+
 use crate::Result;
 use crate::account::{self, Call, ENTRY_POINT, PublicKey, UserOperation, VERIFIER};
 use crate::abi::{uint_at, word_at};
 use crate::chain::{Record, Store};
-use crate::eth::{Address, Fee, Hash, checksum, ether};
+use crate::eth::{Address, Fee, Hash, checksum, ether, hex, quantity};
 use crate::node::{Block, Node, Receipt};
 use crate::relay::{Plan, Relay, Sending, Sent, Settlement, Value, replacement_fee};
 
@@ -304,6 +306,68 @@ impl<'a, N: Node, S: Store> Wallet<'a, N, S> {
         match relay.send(plan.clone()).await? {
             Sending::Sent(sent) => Ok(Some(Submitted { sent, plan, calls: Vec::new() })),
             Sending::Underfunded { .. } => Ok(None),
+        }
+    }
+
+    /// The gas the holder's transaction for these calls would take, read before the holder signs anything: the same
+    /// transaction as `send` makes, signed instead by `stand_in`, a key made for no vault, which the node is told, for
+    /// this one estimate, is the vault's own. With the room `send` leaves: a twentieth on the direct path, for a
+    /// signature of other bytes; three tenths on the EntryPoint path. Before the vault exists, the vault the stand-in
+    /// would make is estimated in its place, holding what the vault holds.
+    pub async fn estimate_send(&self, calls: Vec<Call>, stand_in: &PublicKey, sign: Signer<'_>) -> Result<u64> {
+        let relay = &self.relay;
+        let index = relay.head_index().await?;
+        let head = relay.chain.address(index);
+        let next = relay.chain.address(index + 1);
+        let sent: u128 = calls.iter().map(|c| c.value).sum();
+        let held = self.node().balance(&self.account).await?;
+        let slot = |n: u8| {
+            let mut word = [0u8; 32];
+            word[31] = n;
+            hex(&word)
+        };
+        let failed = |message: String| {
+            relay.warn(format!("  {message}"));
+            Err::<u64, String>("these calls would fail; nothing could be estimated.".into())
+        };
+        let mut all = calls.clone();
+        if self.node().code_size(&self.account).await? != 0 {
+            all.push(Call { target: next, value: self.fund.min(held.saturating_sub(sent)), data: Vec::new() });
+            let nonce = uint_at(
+                &self.node().call(&self.account, &account::direct_nonce_call()).await?.map_err(|e| {
+                    format!("reading the vault's direct nonce: {e}")
+                })?,
+                0,
+            )?;
+            let digest = account::direct_digest(relay.chain_id, &self.account, &all, nonce, &head);
+            let data = account::execute_signed(&all, &head, &sign(&account::message(&digest))?);
+            let (seed, root) = account::key_words(stand_in);
+            let mut verifier = [0u8; 32];
+            verifier[12..].copy_from_slice(&VERIFIER);
+            let state = json!({ hex(&self.account): { "stateDiff": {
+                slot(0): hex(&verifier), slot(1): hex(&seed), slot(2): hex(&root),
+            } } });
+            return match self.node().estimate_over(&head, &self.account, 1, &data, &state).await? {
+                Ok(gas) => Ok(gas + gas / 20),
+                Err(message) => failed(message),
+            };
+        }
+        let vault = account::account_address(&VERIFIER, stand_in);
+        let tip = relay.tip;
+        let max_fee = relay.base_cap(|base| 2 * base).await? + tip;
+        let with = |fund: u128| {
+            let mut all = calls.clone();
+            all.push(Call { target: next, value: fund, data: Vec::new() });
+            UserOperation::new(vault, [0u8; 32], account::init_code(&VERIFIER, stand_in), batch(&all), tip, max_fee)
+        };
+        let prefund = with(self.fund).prefund();
+        let mut op = with(self.fund.min(held.saturating_sub(prefund + sent)));
+        op.signature = sign(&account::message(&op.hash(relay.chain_id)))?;
+        let data = account::handle_ops(&[op], &vault);
+        let state = json!({ hex(&vault): { "balance": quantity(held.max(prefund + sent)) } });
+        match self.node().estimate_over(&head, &ENTRY_POINT, 0, &data, &state).await? {
+            Ok(gas) => Ok(gas * 13 / 10),
+            Err(message) => failed(message),
         }
     }
 

@@ -25,7 +25,7 @@ export interface Embedded {
 }
 
 /** What, done in the drawer, is choosing the page's own Ark to connect through. */
-const READS = new Set(['ark:ping', 'ark:status', 'ark:gas']);
+const READS = new Set(['ark:ping', 'ark:status', 'ark:gas', 'ark:gas-limit']);
 const CHOOSING = new Set(['ark:create', 'ark:unlock', 'ark:vault-new', 'ark:account-adopt', 'ark:account-switch', 'ark:account-new', 'ark:restore']);
 
 /** The coin secret of an account: SHA-256 of a label and its first leanSPHINCS secret. Its backup holds it, so. */

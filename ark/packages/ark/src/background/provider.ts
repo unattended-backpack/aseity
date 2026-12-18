@@ -10,7 +10,7 @@ import { NO_CHAIN, chainName, txBytes } from '../lib/chains'
 import { packOf } from '../lib/pack'
 import { core } from '../lib/core'
 import { fromHex } from '../lib/hex'
-import type { Call, Line } from '../lib/types'
+import type { Call, Line, Price } from '../lib/types'
 import * as batch from './batch'
 import { panelIn } from './panel'
 import * as shielded from './shielded'
@@ -118,10 +118,11 @@ export function broadcast(event: string, value: unknown, origin?: string): void 
 export type { Approval } from '../lib/messages'
 import { SENDING, type Approval, type Choice } from '../lib/messages'
 
-/** The holder's answer: whether approved, and for a `hub` request, what was chosen. */
+/** The holder's answer: whether approved; for a `hub` request, what was chosen; for a send, the price it showed. */
 interface Answered {
   approved: boolean
   choice?: Choice
+  price?: Price
 }
 
 /**
@@ -153,14 +154,14 @@ export const approvalById = (id: string): Approval | undefined => approvals.get(
  * the views drawn when it is told read the state it made. What cannot be kept (a hub's node on another chain) leaves
  * the request waiting, and is the error of whoever answered, for the holder to put right or decline.
  */
-export async function decide(id: string, approved: boolean, choice?: Choice): Promise<void> {
+export async function decide(id: string, approved: boolean, choice?: Choice, price?: Price): Promise<void> {
   const pending = approvals.get(id)
   if (!pending) return
   if (pending.keeping) {
     if (!approved) pending.closed = true
     return
   }
-  let answer: Answered = { approved, ...(choice ? { choice } : {}) }
+  let answer: Answered = { approved, ...(choice ? { choice } : {}), ...(approved && price ? { price } : {}) }
   pending.keeping = true
   try {
     await pending.keep?.(answer)
@@ -321,9 +322,9 @@ export async function sendCalls(origin: string, calls: Call[], lead: Line[] = []
   if (calls.length === 0 || calls.length > 16) throw new RpcError(-32602, `${it(true)} sends one to sixteen calls at a time.`)
   const { account: vaultAddress } = await vault.state()
   const describe = async () => [...lead, ...(await describeCalls(vaultAddress!, calls))]
-  const approved = await ask({ origin, kind: 'send', title, lines: await describe(), data: calls.map((c) => c.data) }, describe)
+  const { approved, price } = await asking({ origin, kind: 'send', title, lines: await describe(), data: calls.map((c) => c.data), calls }, undefined, describe)
   if (!approved) throw rejected()
-  const sent = await vault.send(calls, origin)
+  const sent = await vault.send(calls, origin, price)
   if (!sent.hash) throw new RpcError(-32603, sent.notice ?? 'Nothing was sent.')
   return sent.hash
 }
@@ -344,7 +345,7 @@ async function approveSequence(origin: string, calls: Call[], groups?: number[],
     { text: `${it(true)} stops at the first that fails, and sends none after it.`, warning: false },
   ]
   const describe = async () => [...head, ...(await describeCalls(vaultAddress!, calls)).map((line, k) => ({ ...line, text: `${k + 1}. ${line.text}` }))]
-  const approved = await ask({ origin, kind: 'send', title: SENDING, lines: await describe(), data: calls.map((c) => c.data) }, describe)
+  const approved = await ask({ origin, kind: 'send', title: SENDING, lines: await describe(), data: calls.map((c) => c.data), calls, sequence: true }, describe)
   if (!approved) throw rejected()
 }
 

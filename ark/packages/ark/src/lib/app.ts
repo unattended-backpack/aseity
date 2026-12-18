@@ -669,7 +669,7 @@ function unlockedView(s: State): HTMLElement[] {
     case 'send':
       return sendView(s, view.draft)
     case 'review':
-      return reviewView(view)
+      return reviewView(s, view)
     case 'history':
       return historyView(s)
     case 'resign':
@@ -927,24 +927,30 @@ function sendView(s: State, draft = { to: '', amount: '', data: '' }): HTMLEleme
 }
 
 /** The clear-signing view: what the core read the calls to do. Nothing here comes from the page that asked. */
-/** Each review's gas price, made once for it and kept across redraws. */
+/** Each review's gas, made once for it and kept across redraws. */
 const reviewGas = new WeakMap<object, GasPart>()
 
-function reviewView(v: Extract<View, { name: 'review' }>): HTMLElement[] {
+function reviewView(s: State, v: Extract<View, { name: 'review' }>): HTMLElement[] {
   let gas = reviewGas.get(v)
-  if (!gas) reviewGas.set(v, (gas = gasPart()))
+  if (!gas) reviewGas.set(v, (gas = gasPart({ calls: v.calls })))
   const confirm = async (event: Event) => {
-    // A send goes at the gas price shown: one just typed is kept first.
-    if (!v.rotation) return void act(() => gas.saved().then(() => ask({ type: 'ark:send', calls: v.calls, quick: true })), { name: 'home' }, event, 'Signing with leanSPHINCS and sending')
+    // A send goes at the gas shown: what was just typed is kept first.
+    if (!v.rotation) return void act(() => gas.saved().then((price) => ask({ type: 'ark:send', calls: v.calls, quick: true, ...(price ? { price } : {}) })), { name: 'home' }, event, 'Signing with leanSPHINCS and sending')
     // The new key is the seed's next for this account: the backup makes it again, and needs no new one.
-    await act(() => gas.saved().then(() => ask({ type: 'ark:rotate', quick: true })), { name: 'settings' }, event, 'Sealing the new key, then signing the rotation')
+    await act(() => gas.saved().then((price) => ask({ type: 'ark:rotate', quick: true, ...(price ? { price } : {}) })), { name: 'settings' }, event, 'Sealing the new key, then signing the rotation')
   }
+  const many = v.calls.length > 1
   return [
     back(v.rotation ? { name: 'settings' } : { name: 'send' }),
     h(
       'section',
       { class: 'review' },
+      // What the send does, as Ark reads it, first, over a rule; then the transaction it is.
       ...v.lines.map(said),
+      v.lines.length ? h('hr', { class: 'divide' }) : false,
+      s.account ? fact('From', s.account) : false,
+      v.calls.length ? fact('To', ...v.calls.map((c, k) => h('span', { class: 'call-to' }, many ? `${k + 1}. ${c.to}` : c.to))) : false,
+      v.calls.length ? fact('Value', ...v.calls.map((c, k) => h('span', { class: 'call-value' }, `${many ? `${k + 1}. ` : ''}${ether(c.value || '0', 18)} Ether`))) : false,
       gas.slot(),
       v.calls.some((c) => c.data && c.data !== '0x') ? fact('Data', ...v.calls.map((c, k) => h('pre', { class: 'calldata' }, v.calls.length > 1 ? `${k + 1}. ${c.data || '0x'}` : c.data))) : false,
       h('p', { class: 'soft' }, `Read by ${it()} from the calls themselves. The relay chain pays the gas; what it does not spend comes back to the vault.`),
@@ -1029,9 +1035,9 @@ function settingsView(s: State): HTMLElement[] {
   const rotate = async (event: Event) => {
     press(event, 'Making a new key')
     try {
-      const { lines } = await ask({ type: 'ark:rotate-preview' })
+      const { lines, calls } = await ask({ type: 'ark:rotate-preview' })
       release()
-      go({ name: 'review', calls: [], lines, rotation: true })
+      go({ name: 'review', calls: calls ?? [], lines, rotation: true })
     } catch (error) {
       release()
       say(error instanceof Error ? error.message : String(error))

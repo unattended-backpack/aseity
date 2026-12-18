@@ -94,8 +94,21 @@ async function life(bg: Background): Promise<{ sealed: string; account: string }
   expect(preview.lines[0]!.text).toContain('Send 0.001 Ether to')
   // One line a call: the relay chain's fund is not among them.
   expect(preview.lines).toHaveLength(1)
-  state = await ask(bg, { type: 'ark:send', calls: pay(to, MILLI) })
+  // At the price its Sign and Send view shows: the node's base fee doubled (the vault is not yet made), its priority
+  // fee, and the gas the node estimates before the key signs, with the room the core leaves; the transaction carries
+  // that limit, and pays at most that price.
+  type Gas = { base: string | null; priority: string; chosen: { base: string; priority: string } | null; created: boolean | null }
+  const first = await ask<Gas>(bg, { type: 'ark:gas' })
+  expect(first.created).toBe(false)
+  const firstLimit = await ask<string>(bg, { type: 'ark:gas-limit', calls: pay(to, MILLI) })
+  expect(BigInt(firstLimit)).toBeGreaterThan(100_000n)
+  const firstPrice = { base: (2n * BigInt(first.base!)).toString(), priority: first.priority, limit: firstLimit }
+  state = await ask(bg, { type: 'ark:send', calls: pay(to, MILLI), price: firstPrice })
   expect(state.history[0]!.kind).toBe('EntryPoint')
+  const creation = (await rpc('eth_getTransactionByHash', [state.history[0]!.hash])) as { gas: string; maxFeePerGas: string; maxPriorityFeePerGas: string }
+  expect(BigInt(creation.gas)).toBe(BigInt(firstLimit))
+  expect(BigInt(creation.maxFeePerGas)).toBe(BigInt(firstPrice.base) + BigInt(firstPrice.priority))
+  expect(BigInt(creation.maxPriorityFeePerGas)).toBe(BigInt(firstPrice.priority))
   state = await settled(bg)
   expect(state.status!.deployed).toBe(true)
   expect(await balance(to)).toBe(MILLI)
@@ -104,9 +117,9 @@ async function life(bg: Background): Promise<{ sealed: string; account: string }
   for (const n of [2n, 3n]) {
     // The second at a gas price of the holder's own: kept, the send goes at it (a direct send's legacy price, the
     // base fee chosen and the priority fee on it), and the estimate is followed again once it is dropped.
-    type Gas = { base: string | null; priority: string; chosen: { base: string; priority: string } | null }
     const before = await ask<Gas>(bg, { type: 'ark:gas' })
     expect(before.chosen).toBeNull()
+    expect(before.created).toBe(true)
     expect(BigInt(before.base!)).toBeGreaterThan(0n)
     const chosen = { base: (BigInt(before.base!) * 3n).toString(), priority: '300000000' }
     // Either alone is kept alone: the other follows the node.
@@ -115,7 +128,25 @@ async function life(bg: Background): Promise<{ sealed: string; account: string }
       expect((await ask<Gas>(bg, { type: 'ark:gas-set', chosen: null })).chosen).toBeNull()
     }
     if (n === 3n) expect((await ask<Gas>(bg, { type: 'ark:gas-set', chosen })).chosen).toEqual(chosen)
-    const sent = await ask<State>(bg, { type: 'ark:send', calls: pay(to, MILLI) })
+    // The first at the price its view shows: the limit estimated before the key signs is enough, and not far over; a
+    // limit below what the signed transaction needs is refused, and nothing is sent.
+    const limit = n === 2n ? await ask<string>(bg, { type: 'ark:gas-limit', calls: pay(to, MILLI) }) : null
+    if (n === 2n) {
+      const low = { base: ((BigInt(before.base!) * 9n) / 8n).toString(), priority: before.priority, limit: '30000' }
+      expect(await refused(bg, { type: 'ark:send', calls: pay(to, MILLI), price: low })).toMatch(/a gas limit of 30000 is below the \d+ this transaction needs; nothing was sent\./)
+    }
+    const price = limit ? { base: ((BigInt(before.base!) * 9n) / 8n).toString(), priority: before.priority, limit } : undefined
+    const sent = await ask<State>(bg, { type: 'ark:send', calls: pay(to, MILLI), ...(price ? { price } : {}) })
+    if (n === 2n) {
+      const tx = (await rpc('eth_getTransactionByHash', [sent.history[0]!.hash])) as { gas: string; gasPrice: string }
+      expect(BigInt(tx.gas)).toBe(BigInt(limit!))
+      expect(BigInt(tx.gasPrice)).toBe(BigInt(price!.base) + BigInt(price!.priority))
+      const receipt = (await rpc('eth_getTransactionReceipt', [sent.history[0]!.hash])) as { gasUsed: string; status: string } | null
+      if (receipt) {
+        expect(receipt.status).toBe('0x1')
+        expect(BigInt(receipt.gasUsed) * 6n / 5n).toBeGreaterThan(BigInt(limit!))
+      }
+    }
     if (n === 3n) {
       const tx = (await rpc('eth_getTransactionByHash', [sent.history[0]!.hash])) as { gasPrice: string }
       expect(BigInt(tx.gasPrice)).toBe(BigInt(chosen.base) + BigInt(chosen.priority))

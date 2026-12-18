@@ -524,18 +524,46 @@ test('chrome: a call Ark cannot read is said plainly, its data shown whole, at t
     const shown = await w.locator('body').innerText()
     expect(shown).not.toContain('A page asks the vault to send')
     expect(shown).not.toContain('relay chain')
-    await expect(w.locator('.fact > b', { hasText: /^Account Address$/ })).toHaveCount(1)
+    // What it does first, over a rule; then From, To and Value; no chain, no balance.
+    const names = await w.locator('.fact > b').allInnerTexts()
+    expect(names).toEqual(['From', 'To', 'Value', 'Data'])
+    await expect(w.locator('.call-to')).toHaveText(to)
+    await expect(w.locator('.call-value')).toHaveText('0 Ether')
+    expect(await w.evaluate(() => {
+      const review = document.querySelector('section.review')!
+      const first = review.firstElementChild!, rule = review.querySelector('hr.divide')!, origin = review.querySelector('.origin')!
+      return first.classList.contains('warning') && Boolean(first.compareDocumentPosition(rule) & Node.DOCUMENT_POSITION_FOLLOWING) && Boolean(rule.compareDocumentPosition(origin) & Node.DOCUMENT_POSITION_FOLLOWING)
+    })).toBe(true)
     await expect(w.locator('pre.calldata')).toHaveText(data)
-    // The gas price, above the data: the node's estimate in both fields, followed while the holder changes nothing.
-    const base = w.locator('#gas-base'), priority = w.locator('#gas-priority'), use = w.locator('#gas-use-estimate')
+    // The gas, above the data: the node's estimate in every box, followed while the holder changes nothing; the total
+    // the limit at the whole price.
+    const base = w.locator('#gas-base'), priority = w.locator('#gas-priority'), limit = w.locator('#gas-limit'), use = w.locator('#gas-use-estimate')
     await expect(base).toHaveValue(/^\d+(\.\d+)?$/, { timeout: 10_000 })
     await expect(priority).toHaveValue(/^\d+(\.\d+)?$/)
+    await expect(limit).toHaveValue(/^\d+$/, { timeout: 15_000 })
     await expect(use).toBeDisabled()
-    if (process.env.ARK_SHOT) await w.locator('.gas-fact').screenshot({ path: process.env.ARK_SHOT })
+    const gweiWei = (t: string) => BigInt(t.split('.')[0]!) * 10n ** 9n + BigInt((t.split('.')[1] ?? '').padEnd(9, '0'))
+    const etherOf = (wei: bigint) => { const f = (wei % 10n ** 18n).toString().padStart(18, '0').slice(0, 9).replace(/0+$/, ''); return `${wei / 10n ** 18n}${f ? '.' + f : ''} Ether` }
+    const totalNow = async () => etherOf(BigInt(await limit.inputValue()) * (gweiWei(await base.inputValue()) + gweiWei(await priority.inputValue())))
+    await expect(w.locator('#gas-total')).toHaveText(await totalNow())
+    expect(await w.locator('.gas').innerText()).not.toMatch(/Estimate:|Gas Price/)
+    if (process.env.ARK_SHOT) await w.locator('section.review').screenshot({ path: process.env.ARK_SHOT })
     expect(await w.evaluate(() => {
-      const gas = document.querySelector('.gas-fact')!, data = [...document.querySelectorAll('.fact > b')].find((b) => b.textContent === 'Data')!
+      const gas = document.querySelector('.gas')!, data = [...document.querySelectorAll('.fact > b')].find((b) => b.textContent === 'Data')!
       return Boolean(gas.compareDocumentPosition(data) & Node.DOCUMENT_POSITION_FOLLOWING)
     })).toBe(true)
+    // A limit of the holder's own, this send's alone: the total follows it as it is typed; below the node's estimate,
+    // a warning says the send would be refused.
+    const estimated = await limit.inputValue()
+    await limit.fill('21000')
+    await expect(w.locator('#gas-total')).toHaveText(await totalNow())
+    await limit.press('Enter')
+    await expect(w.locator('.gas-warning')).toContainText(`The node estimates ${estimated} gas`)
+    await expect(use).toBeEnabled()
+    await use.click()
+    await expect(limit).toHaveValue(estimated)
+    await expect(w.locator('.gas-warning')).toHaveText('')
+    await expect(use).toBeDisabled()
     // The priority fee changed alone, typed slowly across a read of the estimate: the field keeps its focus and what
     // is typed, and only it is kept; the base fee still follows the node.
     const chosenNow = () => bg.run<unknown>(`globalThis.arkTest.handle({ type: 'ark:gas' }).then((a) => a.value.chosen)`)
@@ -551,7 +579,7 @@ test('chrome: a call Ark cannot read is said plainly, its data shown whole, at t
     // A base fee that is no number: Sign and Send sends nothing, and says why.
     await base.fill('5,5')
     await w.click('#approve')
-    await expect(w.locator('.note.bad')).toHaveText(/number of gwei/)
+    await expect(w.locator('.note.bad')).toHaveText(/numbers of gwei/)
     await expect(base).toHaveAttribute('aria-invalid', '')
     expect(await bg.run<number>('globalThis.arkTest.approvals().length')).toBe(1)
     // Use Estimate follows the node again, in both.

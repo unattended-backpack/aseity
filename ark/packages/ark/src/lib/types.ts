@@ -39,6 +39,21 @@ export interface Gas {
   /** The priority fee the node suggests, or Ark's own where it suggests none. */
   priority: string
   chosen: GasChoice | null
+  /**
+   * Whether the vault exists: its first send creates it, through the EntryPoint, and may pay up to twice the base fee
+   * for it to rise; once it exists, a send pays an eighth over it. Null where Ark has no vault, or the node did not say.
+   */
+  created: boolean | null
+}
+
+/**
+ * The price one send goes at, as its Sign and Send view showed it, in wei per gas: the most it pays toward the base
+ * fee, the priority fee, and the most gas it may use (none: the node's estimate, as for each of a sequence's sends).
+ */
+export interface Price {
+  base: string
+  priority: string
+  limit?: string
 }
 
 /** What the password seals: every key the vault has had, and the relay chain's seed. */

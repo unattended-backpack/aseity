@@ -280,20 +280,22 @@ form > .note[role=status] + .stack { margin-top: 0; }
 button.pending { position: relative; overflow: hidden; cursor: progress; }
 button.pending::after { --skeleton-end: color-mix(in srgb, currentColor 22%, transparent); }
 @media (prefers-reduced-motion: reduce) { .skeleton::after, button.pending::after { animation: none; } }
-/* A send's gas price (lib/gas.ts): the base fee and the priority fee side by side, each with its unit inside its box,
-   and the node's estimate under them, whole, with Use Estimate; too narrow for two, one under the other. */
-.gas-fact { margin: 0 0 8px; }
-.gas-fact > b { display: flex; align-items: center; gap: 4px; }
-.gas-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; margin-top: 2px; }
-label.gas-field { margin: 0; min-width: 0; }
+/* A send's gas (lib/gas.ts): Base Gas and Priority Gas side by side, each with its unit inside its box, then Gas Limit
+   and Total Cost; too narrow for two, one under the other. Use Estimate under them, at the right. */
+.gas { margin: 0 0 8px; }
+.gas-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; }
+.gas-field { margin: 0; min-width: 0; }
 .gas-name { display: block; font-size: 12px; color: var(--soft); margin-bottom: 2px; white-space: nowrap; }
 .gas-box { position: relative; display: block; }
 .gas-box input[type=text] { padding-right: 46px; font-variant-numeric: tabular-nums; }
 .gas-box input[aria-invalid] { border-color: var(--red); }
 .gas-unit { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); font-size: 12px; color: var(--soft); pointer-events: none; }
-.gas-foot { display: flex; flex-wrap: wrap; align-items: baseline; justify-content: space-between; gap: 2px 8px; margin-top: 6px; font-size: 12px; color: var(--soft); }
-.gas-estimate { min-width: 0; flex: 1 1 auto; overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
+.gas-total { display: flex; align-items: center; min-height: 38px; font-size: 13px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.gas-each { grid-column: 1 / -1; margin: 0; font-size: 12px; color: var(--soft); }
+.gas-foot { display: flex; justify-content: flex-end; margin-top: 6px; }
 .gas-foot button.link { flex: none; font-size: 12px; align-self: auto; }
 .gas-foot button.link:disabled { color: var(--soft); cursor: default; text-decoration: none; opacity: 0.6; }
+/* Each call's address and value, one to a line. */
+.fact > span.call-to, .fact > span.call-value { font-variant-numeric: tabular-nums; }
 .gas-warning { margin: 6px 0 0; font-size: 12px; color: var(--amber); background: var(--amber-bg); padding: 4px 8px; }
 .gas-warning:empty { display: none; }

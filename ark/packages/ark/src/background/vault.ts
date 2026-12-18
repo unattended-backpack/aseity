@@ -17,7 +17,7 @@ import { keyOf, secretsOf } from '../lib/derive'
 import { randomBytes } from '../lib/random'
 import { FACTORY, NO_CHAIN, chainName } from '../lib/chains'
 import { toHex } from '../lib/hex'
-import type { Call, Entry, Gas, GasChoice, Line, Plan, Secrets, Seeded, Settings, Shape, State, Status } from '../lib/types'
+import type { Call, Entry, Gas, GasChoice, Line, Plan, Price, Secrets, Seeded, Settings, Shape, State, Status } from '../lib/types'
 import { exclusive } from './exclusive'
 import { postPaced } from './node-pace'
 import { clearSessionOf, inUse, readLocal, readLocalOf, readSession, readSessionOf, use, writeLocal, writeSession, writeSessionOf } from './storage'
@@ -222,7 +222,9 @@ function relayStore(chainId: number) {
  * What every wallet call is told: the chain, the vault, and the gas price, the holder's for the chain if they chose
  * one, else the node's estimate (the core's room for the base fee to rise, and the priority fee the node suggests).
  */
-async function config(s: Settings, account: string): Promise<string> {
+async function config(s: Settings, account: string, price?: Price): Promise<string> {
+  // A send approved at a price shown goes at it, whole; else the holder's choice for the chain, else the node's.
+  if (price) return JSON.stringify({ chainId: s.chainId, account, tip: price.priority, base: price.base, ...(price.limit ? { limit: price.limit } : {}) })
   const chosen = s.gas?.[String(s.chainId)]
   const tip = chosen?.priority ?? (await suggestedTip(s))
   return JSON.stringify({ chainId: s.chainId, account, tip, ...(chosen?.base ? { base: chosen.base } : {}) })
@@ -245,10 +247,13 @@ export async function gas(): Promise<Gas> {
   const next = history?.baseFeePerGas?.at(-1)
   const latest = next ? null : ((await read(s, 'eth_getBlockByNumber', ['latest', false]).catch(() => null)) as { baseFeePerGas?: string } | null)
   const base = next ?? latest?.baseFeePerGas
+  const vault = await kept()
+  const code = vault ? await read(s, 'eth_getCode', [vault.account, 'latest']).catch(() => null) : null
   return {
     base: base && /^0x[0-9a-fA-F]+$/.test(base) ? BigInt(base).toString() : null,
     priority: await suggestedTip(s),
     chosen: s.gas?.[String(s.chainId)] ?? null,
+    created: typeof code === 'string' ? code !== '0x' : null,
   }
 }
 
@@ -264,6 +269,18 @@ export async function setGas(chosen: GasChoice | null): Promise<Gas> {
     await writeLocal('settings', { ...s, gas: all })
   })
   return gas()
+}
+
+/**
+ * The gas a send of these calls would use, as the node estimates it before the vault's key signs: the core signs the
+ * same transaction with a stand-in key, and the node is told, for the estimate, that the vault answers to it. Read
+ * beside any send, never holding one up.
+ */
+export async function gasLimit(calls: Call[]): Promise<string> {
+  const { vault, open, s } = await need()
+  const ark = await core()
+  const limit = await ark.walletEstimate(await config(s, vault.account), host(s), relayStore(s.chainId), fromHex(open.secrets.relaySeed), JSON.stringify(calls))
+  return JSON.parse(limit) as string
 }
 
 /** One JSON-RPC read. */
@@ -697,7 +714,7 @@ export async function preview(calls: Call[]): Promise<Line[]> {
 }
 
 /** Signs the calls with the key the vault answers to, and sends them through the relay chain. */
-export async function send(calls: Call[], origin?: string): Promise<{ state: State; hash?: string; notice?: string }> {
+export async function send(calls: Call[], origin?: string, price?: Price): Promise<{ state: State; hash?: string; notice?: string }> {
   return exclusive(async () => {
     const { vault, open: was, s } = await need()
     const ark = await core()
@@ -713,7 +730,7 @@ export async function send(calls: Call[], origin?: string): Promise<{ state: Sta
       let text: string
       try {
         text = await ark.walletSend(
-          await config(s, vault.account),
+          await config(s, vault.account, price),
           host(s),
           relayStore(s.chainId),
           fromHex(open.secrets.relaySeed),
@@ -799,7 +816,7 @@ export async function resign(hash: string, fee: string): Promise<State> {
 }
 
 /** A rotation's view: a new key is made now, kept unsealed in the session until the holder confirms. */
-export async function rotatePreview(): Promise<Line[]> {
+export async function rotatePreview(): Promise<{ lines: Line[]; calls: Call[] }> {
   const { vault, open, s } = await need()
   const ark = await core()
   // An account of the seed rotates to its next key from it; one from before the seed, to a random one.
@@ -809,7 +826,7 @@ export async function rotatePreview(): Promise<Line[]> {
   await writeSession('unlocked', { ...open, rotation: secret })
   const call = ark.rotationCall(BigInt(s.chainId), vault.account, fromHex(secret))
   const st = await status(s, vault, open)
-  return JSON.parse(ark.describeSend(vault.account, `[${call}]`, st.next)) as Line[]
+  return { lines: JSON.parse(ark.describeSend(vault.account, `[${call}]`, st.next)) as Line[], calls: [JSON.parse(call) as Call] }
 }
 
 /**
@@ -818,7 +835,7 @@ export async function rotatePreview(): Promise<Line[]> {
  * vault answers to signs, so neither a crash nor a rotation that never lands
  * loses the key that controls it.
  */
-export async function rotate(): Promise<State> {
+export async function rotate(price?: Price): Promise<State> {
   const prepared = await exclusive(async () => {
     const { vault, open, s } = await need()
     if (!open.rotation) throw new Error('Preview the rotation first.')
@@ -831,7 +848,7 @@ export async function rotate(): Promise<State> {
     await writeSession('unlocked', { secrets, key: open.key, header: open.header, publicKeys })
     return ark.rotationCall(BigInt(s.chainId), vault.account, fromHex(open.rotation))
   })
-  return (await send([JSON.parse(prepared) as Call])).state
+  return (await send([JSON.parse(prepared) as Call], undefined, price)).state
 }
 
 /**

@@ -62,7 +62,7 @@ async function handle(request: Request): Promise<unknown> {
     case 'ark:preview':
       return { lines: await vault.preview(request.calls) }
     case 'ark:send': {
-      const sent = await vault.send(request.calls)
+      const sent = await vault.send(request.calls, undefined, request.price)
       return { ...sent.state, ...(sent.notice ? { notice: sent.notice } : {}) }
     }
     case 'ark:fees':
@@ -71,12 +71,14 @@ async function handle(request: Request): Promise<unknown> {
       return vault.resign(request.hash, request.fee)
     case 'ark:gas':
       return vault.gas()
+    case 'ark:gas-limit':
+      return vault.gasLimit(request.calls)
     case 'ark:gas-set':
       return vault.setGas(request.chosen)
     case 'ark:rotate-preview':
-      return { lines: await vault.rotatePreview() }
+      return vault.rotatePreview()
     case 'ark:rotate':
-      return vault.rotate()
+      return vault.rotate(request.price)
     case 'ark:node':
       return vault.useNode(request.url)
     case 'ark:export':
@@ -85,7 +87,7 @@ async function handle(request: Request): Promise<unknown> {
       return vault.backedUp(request.sealed)
     case 'ark:approval':
       // Answered once what it chose is kept (a hub's node and operators): the state told after is the one it made.
-      await provider.decide(request.id, request.approve, request.choice)
+      await provider.decide(request.id, request.approve, request.choice, request.price)
       return vault.state({ node: false })
     case 'ark:pending-approval': {
       const approval = provider.approvalById(request.id)
