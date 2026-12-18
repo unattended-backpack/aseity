@@ -502,7 +502,8 @@ test('chrome: a call Ark cannot read is said plainly, its data shown whole, at t
     await bg.run('globalThis.arkTest.reset()')
     const created = await bg.run<Answer<{ account: string }>>(`globalThis.arkTest.create(${JSON.stringify(PASSWORD)})`)
     if (!created.ok) throw new Error(created.error)
-    await bg.run(`globalThis.arkTest.handle(${JSON.stringify({ type: 'ark:node', url: node })})`)
+    const given = await bg.run<Answer<{ status: { head: string } }>>(`globalThis.arkTest.handle(${JSON.stringify({ type: 'ark:node', url: node })})`)
+    if (!given.ok) throw new Error(given.error)
     const origin = 'http://127.0.0.1:9'
     await bg.run(`(globalThis.connecting = globalThis.arkTest.request(${JSON.stringify(origin)}, 'eth_requestAccounts', []), true)`)
     await expect.poll(() => bg.run<number>('globalThis.arkTest.approvals().length'), { timeout: 10_000 }).toBe(1)
@@ -591,8 +592,20 @@ test('chrome: a call Ark cannot read is said plainly, its data shown whole, at t
     // Each address on one line, inside the window; nothing wider than it.
     expect(await w.evaluate(() => [...document.querySelectorAll<HTMLElement>('.addr')].every((e) => e.getBoundingClientRect().height < 24 && e.getBoundingClientRect().right <= 300))).toBe(true)
     expect(await w.evaluate(() => [...document.querySelectorAll('main, body, html')].every((e) => e.scrollWidth <= e.clientWidth))).toBe(true)
-    await w.click('#decline', { noWaitAfter: true }).catch(() => undefined)
-    await expect.poll(() => bg.run<string>('globalThis.sent'), { timeout: 10_000 }).toContain('declined')
+    // Signed and sent from the window, at a limit of the holder's own: the transaction carries the limit and the price
+    // the boxes show (the vault's first send, through the EntryPoint: the most it pays per gas, and its priority fee).
+    for (const a of [created.value.account, given.value.status.head]) cast('send', a, '--value', '1ether', '--rpc-url', node, '--private-key', FUNDER)
+    const own = String(BigInt(await limit.inputValue()) + 1000n)
+    await limit.fill(own)
+    await limit.press('Enter')
+    const [baseWei, priorityWei] = [gweiWei(await base.inputValue()), gweiWei(await priority.inputValue())]
+    await w.click('#approve', { noWaitAfter: true }).catch(() => undefined)
+    await expect.poll(() => bg.run<string>('globalThis.sent'), { timeout: 60_000 }).toMatch(/^0x[0-9a-f]{64}$/)
+    const hash = await bg.run<string>('globalThis.sent')
+    const onChain = JSON.parse(cast('tx', hash, '--json', '--rpc-url', node)) as { gas: string; maxFeePerGas: string; maxPriorityFeePerGas: string }
+    expect(BigInt(onChain.gas)).toBe(BigInt(own))
+    expect(BigInt(onChain.maxFeePerGas)).toBe(baseWei + priorityWei)
+    expect(BigInt(onChain.maxPriorityFeePerGas)).toBe(priorityWei)
   } finally {
     await bg.close()
   }

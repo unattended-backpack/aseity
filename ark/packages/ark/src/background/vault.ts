@@ -223,11 +223,18 @@ function relayStore(chainId: number) {
  * one, else the node's estimate (the core's room for the base fee to rise, and the priority fee the node suggests).
  */
 async function config(s: Settings, account: string, price?: Price): Promise<string> {
-  // A send approved at a price shown goes at it, whole; else the holder's choice for the chain, else the node's.
-  if (price) return JSON.stringify({ chainId: s.chainId, account, tip: price.priority, base: price.base, ...(price.limit ? { limit: price.limit } : {}) })
+  // A send approved at a price shown goes at it, whole; the chain's other transactions (a funding, a move on) at the
+  // holder's choice for the chain, else the node's.
   const chosen = s.gas?.[String(s.chainId)]
-  const tip = chosen?.priority ?? (await suggestedTip(s))
-  return JSON.stringify({ chainId: s.chainId, account, tip, ...(chosen?.base ? { base: chosen.base } : {}) })
+  const tip = price?.priority ?? chosen?.priority ?? (await suggestedTip(s))
+  return JSON.stringify({
+    chainId: s.chainId,
+    account,
+    tip,
+    ...(chosen?.base ? { base: chosen.base } : {}),
+    ...(price ? { ownBase: price.base } : {}),
+    ...(price?.limit ? { limit: price.limit } : {}),
+  })
 }
 
 /** The priority fee the node suggests, read once a block or so; Ark's own where it suggests none. */

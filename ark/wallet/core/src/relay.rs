@@ -48,6 +48,9 @@ pub struct Relay<'a, N: Node, S: Store> {
     /// The gas the holder's own transaction may use, if the holder chose it: none, the node's estimate (with room, on
     /// the EntryPoint path). Only the holder's calls go at it, never the chain's own moves.
     pub gas: Option<u64>,
+    /// The most the holder's own transaction pays per gas toward the base fee, as its Sign and Send view showed it
+    /// (`own_cap`): the chain's other transactions, a funding or a move on, go at `base_cap` still.
+    pub own_base: Option<u128>,
     /// How long `publish` waits for its transaction, in seconds.
     pub wait: u64,
     pub echo: Echo,
@@ -153,7 +156,7 @@ impl<'a, N: Node, S: Store> Relay<'a, N, S> {
         replace: Replace,
     ) -> Result<Self> {
         let chain_id = node.chain_id().await?;
-        Ok(Relay { node, chain, store, chain_id, tip, base: None, gas: None, wait, echo, replace, said: RefCell::new(Vec::new()) })
+        Ok(Relay { node, chain, store, chain_id, tip, base: None, gas: None, own_base: None, wait, echo, replace, said: RefCell::new(Vec::new()) })
     }
 
     /// What a transaction may pay per gas toward the base fee: the holder's choice, or the node's base fee raised by
@@ -162,6 +165,14 @@ impl<'a, N: Node, S: Store> Relay<'a, N, S> {
         match self.base {
             Some(base) => Ok(base),
             None => Ok(rise(self.node.base_fee().await?)),
+        }
+    }
+
+    /// What the holder's own transaction pays per gas toward the base fee: as its view showed it, else `base_cap`.
+    pub async fn own_cap(&self, rise: impl Fn(u128) -> u128) -> Result<u128> {
+        match self.own_base {
+            Some(base) => Ok(base),
+            None => self.base_cap(rise).await,
         }
     }
 
@@ -593,7 +604,7 @@ impl<'a, N: Node, S: Store> Relay<'a, N, S> {
             }
         };
         let gas = self.chosen_gas(gas)?.unwrap_or(gas);
-        let fee = Fee::Legacy { price: self.chain_price().await? };
+        let fee = Fee::Legacy { price: self.own_cap(|base| base * 9 / 8).await? + self.tip };
         Ok(Plan { index, to: *vault, value: Value::All, data, gas, fee, kind: "direct".into() })
     }
 
@@ -656,7 +667,7 @@ impl<'a, N: Node, S: Store> Relay<'a, N, S> {
             }
         };
         let gas = self.chosen_gas(estimate)?.unwrap_or(estimate * 13 / 10);
-        let fee = Fee::Dynamic { max_fee: self.base_cap(|base| 2 * base).await? + self.tip, tip: self.tip };
+        let fee = Fee::Dynamic { max_fee: self.own_cap(|base| 2 * base).await? + self.tip, tip: self.tip };
         Ok(Plan { index, to: *entry_point, value: Value::Wei(0), data, gas, fee, kind: "EntryPoint".into() })
     }
 

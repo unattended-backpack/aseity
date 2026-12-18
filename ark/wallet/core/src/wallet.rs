@@ -226,7 +226,7 @@ impl<'a, N: Node, S: Store> Wallet<'a, N, S> {
                 "EntryPoint nonce",
             )?;
             let tip = relay.tip;
-            let max_fee = relay.base_cap(|base| 2 * base).await? + tip;
+            let max_fee = relay.own_cap(|base| 2 * base).await? + tip;
             // The prefund is the operation's gas at its price, which a fund of any size leaves the same: it is read
             // with the full fund, and the fund is then what the vault can spare.
             let with = |fund: u128| {
@@ -354,7 +354,7 @@ impl<'a, N: Node, S: Store> Wallet<'a, N, S> {
         }
         let vault = account::account_address(&VERIFIER, stand_in);
         let tip = relay.tip;
-        let max_fee = relay.base_cap(|base| 2 * base).await? + tip;
+        let max_fee = relay.own_cap(|base| 2 * base).await? + tip;
         let with = |fund: u128| {
             let mut all = calls.clone();
             all.push(Call { target: next, value: fund, data: Vec::new() });

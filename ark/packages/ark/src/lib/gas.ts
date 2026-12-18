@@ -143,7 +143,7 @@ export function gasPart(options: { calls: Call[]; sequence?: boolean }): GasPart
     if (chosen.base !== undefined && gas.base !== null && BigInt(chosen.base) < BigInt(gas.base)) {
       warnings.push(`⚠ The base fee is ${gwei(gas.base)} gwei now, above yours: the transaction waits until it falls to it.`)
     }
-    if (estimate && 'error' in estimate) warnings.push(`⚠ The node could not estimate this send's gas: ${estimate.error}`)
+    if (estimate && 'error' in estimate) warnings.push(`⚠ No estimate of this send's gas: ${estimate.error}`)
     else if (limit !== null && estimate && BigInt(limit) < BigInt(estimate.limit)) {
       warnings.push(`⚠ The node estimates ${estimate.limit} gas for this send. Below what it needs, the send is refused, and nothing is sent.`)
     }

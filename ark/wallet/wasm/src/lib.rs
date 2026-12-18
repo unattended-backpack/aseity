@@ -188,14 +188,16 @@ pub fn keystore_open(key: &[u8], sealed: &str) -> Result<Vec<u8>, JsError> {
 // The wallet
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// What every wallet call is told: `{ chainId, account, tip, base?, limit? }`, the chain pinned in the settings, the
-/// vault, what the chain's transactions pay over the base fee, the most they pay toward it, if the holder chose that,
-/// and the gas the holder's own transaction may use, if the holder chose that.
+/// What every wallet call is told: `{ chainId, account, tip, base?, ownBase?, limit? }`, the chain pinned in the
+/// settings, the vault, what the chain's transactions pay over the base fee, the most they pay toward it, if the holder
+/// chose that; and for the holder's own transaction, as its Sign and Send view showed it, the most it pays toward the
+/// base fee and the gas it may use.
 struct Config {
     chain_id: u64,
     account: Address,
     tip: u128,
     base: Option<u128>,
+    own_base: Option<u128>,
     limit: Option<u64>,
 }
 
@@ -206,6 +208,7 @@ fn config_of(text: &str) -> Result<Config, JsError> {
         account: address(&value, "account").map_err(fail)?,
         tip: wei(&value, "tip").map_err(fail)?,
         base: if value.get("base").is_some_and(|b| !b.is_null()) { Some(wei(&value, "base").map_err(fail)?) } else { None },
+        own_base: if value.get("ownBase").is_some_and(|b| !b.is_null()) { Some(wei(&value, "ownBase").map_err(fail)?) } else { None },
         limit: if value.get("limit").is_some_and(|b| !b.is_null()) {
             Some(u64::try_from(wei(&value, "limit").map_err(fail)?).map_err(|_| fail("a gas limit out of range".into()))?)
         } else {
@@ -231,6 +234,7 @@ macro_rules! with_wallet {
         let mut relay = Relay::new(&node, &chain, &store, config.tip, 0, Echo::Capture, Replace::Never).await.map_err(fail)?;
         relay.base = config.base;
         relay.gas = config.limit;
+        relay.own_base = config.own_base;
         let $wallet = Wallet::new(relay, config.chain_id, config.account).map_err(fail)?;
         let result: Result<Json, String> = $body;
         result.map(|v| v.to_string()).map_err(|e| explained(e, &$wallet.relay.said.borrow()))
