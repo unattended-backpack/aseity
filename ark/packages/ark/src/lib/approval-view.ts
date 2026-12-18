@@ -6,7 +6,6 @@ import { gasPart, type GasPart } from './gas'
 import { open, openBackup } from './keystore'
 import { SENDING, type Approval } from './messages'
 import type { State } from './types'
-import { ether } from './units'
 
 // One page's request, as the background read it, and the holder's answer: drawn
 // in Ark's approval window, or in the side panel when one is open in the page's
@@ -88,7 +87,7 @@ export async function showApproval(app: HTMLElement, id: string, done: (after?: 
           changed()
         },
       ), (error: unknown) => {
-        // A gas box that is no number: nothing is answered, and why is said under the buttons.
+        // The price could not be read: nothing is answered, and why is said under the buttons.
         note = error instanceof Error ? error.message : String(error)
         release()
         show(approval, state)
@@ -160,7 +159,7 @@ export async function showApproval(app: HTMLElement, id: string, done: (after?: 
     }
     // The page asking comes first; then what it asks; then the answer, in the same box. A hub's node and operators are
     // answered as a transaction is: they show the node and the operators what the vault does.
-    // What the request does, as Ark reads it, comes first, over a rule; then the page asking, and what it is asked of.
+    // The page asking comes first; then what it asks, as Ark reads it, over a rule; then what it is asked of.
     const description = hub ? [] : [approval.title === SENDING ? false : h('p', { class: 'line' }, approval.title), ...approval.lines.map(said)].filter((p): p is HTMLElement => p !== false)
     const calls = approval.kind === 'send' ? (approval.calls ?? []) : []
     const many = calls.length > 1
@@ -168,18 +167,17 @@ export async function showApproval(app: HTMLElement, id: string, done: (after?: 
       h(
         'section',
         { class: 'review' },
-        ...(description.length ? [...description, h('hr', { class: 'divide' })] : []),
         h('p', { class: 'origin' }, approval.origin),
+        ...(description.length ? [...description, h('hr', { class: 'divide' })] : []),
         ...(hub
           ? hubParts
           : ([
               // Locked, nothing of the vault is shown until the holder unlocks it here.
               !locked && state.account ? fact('From', state.account) : false,
-              // Each call: what it calls, and the Ether it carries.
+              // Each call: what it calls. The Ether each carries begins the gas section, beside Use Gas Estimate.
               calls.length ? fact('To', ...calls.map((c, k) => h('span', { class: 'call-to' }, many ? `${k + 1}. ${c.to}` : c.to))) : false,
-              calls.length ? fact('Value', ...calls.map((c, k) => h('span', { class: 'call-value' }, `${many ? `${k + 1}. ` : ''}${ether(c.value || '0', 18)} Ether`))) : false,
               approval.detail ? h('pre', { class: 'detail' }, approval.detail) : false,
-              // A send's gas, above its data: the node's estimate, or the holder's own.
+              // A send's value and gas, above its data: the node's estimate, or the holder's own.
               approval.kind === 'send' ? (gas ??= gasPart({ calls, ...(approval.sequence ? { sequence: true } : {}) })).slot() : false,
               // Each call's data as it is sent, whole: what the lines above were read from.
               approval.data?.length

@@ -1,12 +1,14 @@
 import { ask } from './ask'
-import { h, skeleton } from './dom'
+import { fact, h, skeleton } from './dom'
 import type { Call, Gas, GasChoice, Price } from './types'
 import { ether } from './units'
 
 // The gas of a send, in its Sign and Send view: the base gas and the priority gas, in gwei; the gas limit; and the
 // total they make, in Ether. Each box left alone follows the node's estimate, read again every few seconds, and the send
 // goes at what the boxes show. A price typed is the holder's, kept for every send after on this chain; a limit typed is
-// this send's own. Use Estimate puts the node's estimate back in every box.
+// this send's own. Use Gas Estimate puts the node's estimate back in every box. A box takes nothing that is not a
+// number; Total Cost is shown in a box of its own, to read, not to type in. The section begins with the send's Value,
+// Use Gas Estimate on its line.
 //
 // The base gas is what the send pays at most toward the base fee: the next block's base fee with room for it to rise,
 // an eighth once the vault exists (its sends pay their whole price), twice before (its first send creates it, and pays
@@ -47,9 +49,8 @@ export interface GasPart {
    */
   slot: () => HTMLElement
   /**
-   * The price the send goes at, as the boxes show it, once the fees typed last are kept. Refused while a box is not a
-   * number: the send does not go at a price other than the one shown. None while the node's estimate is not read yet:
-   * the send then goes at the node's, as the core reads it.
+   * The price the send goes at, as the boxes show it, once the fees typed last are kept. None while the node's
+   * estimate is not read yet: the send then goes at the node's, as the core reads it.
    */
   saved: () => Promise<Price | undefined>
 }
@@ -70,37 +71,56 @@ export function gasPart(options: { calls: Call[]; sequence?: boolean }): GasPart
   /** The boxes typed into since they were last kept: the estimate no longer fills them. */
   const typing = new Set<Part>()
 
+  /** What each box was last given or typed that could become a number: what it is put back to if anything else is. */
+  const last = new Map<HTMLInputElement, string>()
+  const put = (input: HTMLInputElement, value: string) => {
+    input.value = value
+    last.set(input, value)
+  }
   const field = (part: Part, id: string, label: string, unit: string, mode: string) => {
     const input = h('input', { type: 'text', id, inputmode: mode, autocomplete: 'off', spellcheck: 'false', 'aria-label': `${label} in ${unit}` }) as HTMLInputElement
+    // Only what can become a number takes: gwei to nine places, whole gas. Anything else typed or pasted is not let in,
+    // the box as it was and the caret where it was.
+    const can = part === 'limit' ? /^\d{0,10}$/ : /^\d{0,12}(\.\d{0,9})?$/
     input.addEventListener('input', () => {
+      if (!can.test(input.value)) {
+        const before = last.get(input) ?? ''
+        const caret = Math.max(0, (input.selectionStart ?? before.length) - (input.value.length - before.length))
+        input.value = before
+        input.setSelectionRange(caret, caret)
+        return
+      }
+      last.set(input, input.value)
       typing.add(part)
-      use.disabled = false
       total()
     })
     input.addEventListener('change', () => void typed())
     input.addEventListener('keydown', (e) => e.key === 'Enter' && (e.preventDefault(), input.blur()))
     return { input, part: h('label', { class: 'gas-field', for: id }, h('span', { class: 'gas-name' }, label), h('span', { class: 'gas-box' }, input, h('span', { class: 'gas-unit' }, unit))) }
   }
-  const use = h('button', { type: 'button', class: 'link', id: 'gas-use-estimate', disabled: true, onclick: () => follow() }, 'Use Estimate')
+  const use = h('button', { type: 'button', class: 'link gas-use', id: 'gas-use-estimate', onclick: () => follow() }, 'Use Gas Estimate')
   const base = field('base', 'gas-base', 'Base Gas', 'gwei', 'decimal')
   const priority = field('priority', 'gas-priority', 'Priority Gas', 'gwei', 'decimal')
   const gasLimit = options.sequence ? null : field('limit', 'gas-limit', 'Gas Limit', 'gas', 'numeric')
   const fields = { base, priority, ...(gasLimit ? { limit: gasLimit } : {}) } as Record<Part, ReturnType<typeof field>>
-  const cost = h('span', { class: 'gas-total', id: 'gas-total' }, skeleton('0.000000000 Ether'))
+  const cost = h('span', { class: 'gas-total', id: 'gas-total', 'aria-label': 'Total Cost in Ether' }, skeleton('0.000000000'))
   const warning = h('p', { class: 'gas-warning', role: 'status' })
+  // Each call's Ether, on the line Use Gas Estimate shares, over Priority Gas.
+  const many = options.calls.length > 1
+  const value = fact('Value', ...options.calls.map((c, k) => h('span', { class: 'call-value' }, `${many ? `${k + 1}. ` : ''}${ether(c.value || '0', 18)} Ether`)))
   const element = h(
     'div',
     { class: 'gas' },
+    h('div', { class: 'gas-head' }, value, h('div', { class: 'gas-use-cell' }, use)),
     h(
       'div',
       { class: 'gas-fields' },
       base.part,
       priority.part,
       ...(gasLimit
-        ? [gasLimit.part, h('div', { class: 'gas-field' }, h('span', { class: 'gas-name' }, 'Total Cost'), cost)]
+        ? [gasLimit.part, h('div', { class: 'gas-field' }, h('span', { class: 'gas-name' }, 'Total Cost'), h('span', { class: 'gas-box gas-shown' }, cost, h('span', { class: 'gas-unit' }, 'Ether')))]
         : [h('p', { class: 'gas-each' }, 'Gas Limit and Total Cost: each transaction\'s own, estimated as it is sent.')]),
     ),
-    h('div', { class: 'gas-foot' }, use),
     warning,
   )
 
@@ -113,30 +133,31 @@ export function gasPart(options: { calls: Call[]; sequence?: boolean }): GasPart
   }
   /** What each box stands for now: the holder's own, else the estimate. */
   const shown = (part: Part): string | null => (part === 'limit' ? limit : gas?.chosen?.[part]) ?? following(part)
-  /** What each box reads now: as typed, if it is being typed in (null if no number), else what it stands for. */
-  const reading = (part: Part): string | null => (typing.has(part) ? (part === 'limit' ? gasOf : weiOf)(fields[part].input.value) : shown(part))
+  /** A box's number as typed; none while it is empty, or half typed (a point, a limit of no gas). */
+  const typedIn = (part: Part): string | null => (part === 'limit' ? gasOf : weiOf)(fields[part].input.value)
+  /** What each box reads now: as typed, once it is a number, else what it stands for. */
+  const reading = (part: Part): string | null => (typing.has(part) ? typedIn(part) : null) ?? shown(part)
 
-  /** The total, from the boxes as they read now, typed or not; a skeleton until there is a price and a limit. */
+  /** The total, from the boxes as they read now; a skeleton until there is a price and a limit. */
   const total = () => {
     if (!gasLimit || !gas) return
-    const noLimit = !typing.has('limit') && limit === null && !(estimate && 'error' in estimate)
-    if (noLimit && estimate === null) return
     const [b, p, l] = [reading('base'), reading('priority'), reading('limit')]
-    cost.replaceChildren(b === null || p === null || l === null ? 'No total: a box above has no number.' : `${ether(BigInt(l) * (BigInt(b) + BigInt(p)), 9)} Ether`)
+    if (b === null || p === null) return
+    // No limit, the node could not estimate one: the box is empty, and the warning under it says why.
+    if (l === null) return void (estimate && 'error' in estimate ? cost.replaceChildren() : undefined)
+    cost.replaceChildren(ether(BigInt(l) * (BigInt(b) + BigInt(p)), 9))
   }
 
   const draw = () => {
     if (!gas) return
     const chosen = gas.chosen ?? {}
-    use.disabled = chosen.base === undefined && chosen.priority === undefined && limit === null && typing.size === 0
     // Each box shows the holder's own, or follows the estimate; one being typed in, or in use, is never changed.
     for (const part of Object.keys(fields) as Part[]) {
       const f = fields[part].input
       if (typing.has(part) || f.matches(':focus')) continue
       const value = shown(part)
       if (value === null) continue
-      f.value = part === 'limit' ? value : gwei(value)
-      f.removeAttribute('aria-invalid')
+      put(f, part === 'limit' ? value : gwei(value))
     }
     total()
     const warnings: string[] = []
@@ -182,34 +203,30 @@ export function gasPart(options: { calls: Call[]; sequence?: boolean }): GasPart
       draw()
     })
   }
-  /** The boxes as typed: each one changed is the holder's; one not a number is marked, and nothing kept. */
-  const typed = (): boolean => {
-    let ok = true
+  /** The boxes as typed: each that is a number is the holder's; one left empty or half typed goes back to what it was. */
+  const typed = (): void => {
+    if (!typing.size) return
     const chosen: GasChoice = { ...(gas?.chosen ?? {}) }
-    let typedLimit = limit
+    let fees = false
     for (const part of typing) {
-      const value = reading(part)
-      fields[part].input.toggleAttribute('aria-invalid', value === null)
-      if (value === null) ok = false
-      else if (part === 'limit') typedLimit = value
-      else chosen[part] = value
-    }
-    if (ok && typing.size) {
-      const fees = typing.has('base') || typing.has('priority')
-      typing.clear()
-      limit = typedLimit
-      if (fees) {
-        if (gas) gas = { ...gas, chosen }
-        keep(chosen)
+      const value = typedIn(part)
+      if (value === null) continue
+      if (part === 'limit') limit = value
+      else {
+        chosen[part] = value
+        fees = true
       }
-      draw()
     }
-    return ok
+    typing.clear()
+    if (fees) {
+      if (gas) gas = { ...gas, chosen }
+      keep(chosen)
+    }
+    draw()
   }
   const follow = () => {
     typing.clear()
     limit = null
-    for (const part of Object.keys(fields) as Part[]) fields[part].input.removeAttribute('aria-invalid')
     if (gas?.chosen) {
       gas = { ...gas, chosen: null }
       keep(null)
@@ -246,7 +263,7 @@ export function gasPart(options: { calls: Call[]; sequence?: boolean }): GasPart
     },
     saved: async () => {
       // A box still being typed in is kept first: its change comes as it loses focus, which a press may not wait for.
-      if (!typed()) throw new Error('Base Gas and Priority Gas are numbers of gwei, to nine places at most; Gas Limit is a whole number of gas.')
+      typed()
       await saving
       const [b, p, l] = [shown('base'), shown('priority'), gasLimit ? shown('limit') : null]
       if (b === null || p === null) return undefined

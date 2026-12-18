@@ -950,7 +950,6 @@ function reviewView(s: State, v: Extract<View, { name: 'review' }>): HTMLElement
       v.lines.length ? h('hr', { class: 'divide' }) : false,
       s.account ? fact('From', s.account) : false,
       v.calls.length ? fact('To', ...v.calls.map((c, k) => h('span', { class: 'call-to' }, many ? `${k + 1}. ${c.to}` : c.to))) : false,
-      v.calls.length ? fact('Value', ...v.calls.map((c, k) => h('span', { class: 'call-value' }, `${many ? `${k + 1}. ` : ''}${ether(c.value || '0', 18)} Ether`))) : false,
       gas.slot(),
       v.calls.some((c) => c.data && c.data !== '0x') ? fact('Data', ...v.calls.map((c, k) => h('pre', { class: 'calldata' }, v.calls.length > 1 ? `${k + 1}. ${c.data || '0x'}` : c.data))) : false,
       h('p', { class: 'soft' }, `Read by ${it()} from the calls themselves. The relay chain pays the gas; what it does not spend comes back to the vault.`),

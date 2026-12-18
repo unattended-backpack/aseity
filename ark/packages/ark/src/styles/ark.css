@@ -280,22 +280,28 @@ form > .note[role=status] + .stack { margin-top: 0; }
 button.pending { position: relative; overflow: hidden; cursor: progress; }
 button.pending::after { --skeleton-end: color-mix(in srgb, currentColor 22%, transparent); }
 @media (prefers-reduced-motion: reduce) { .skeleton::after, button.pending::after { animation: none; } }
-/* A send's gas (lib/gas.ts): Base Gas and Priority Gas side by side, each with its unit inside its box, then Gas Limit
-   and Total Cost; too narrow for two, one under the other. Use Estimate under them, at the right. */
-.gas { margin: 0 0 8px; }
-.gas-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; }
+/* A send's value and gas (lib/gas.ts): Value, with Use Gas Estimate on its line over Priority Gas; Base Gas and
+   Priority Gas side by side, each with its unit inside its box, then Gas Limit and Total Cost, the total in a box like
+   theirs, to read. Too narrow for two columns, the boxes one under another, the link still on Value's line. */
+.gas { margin: 0 0 8px; container-type: inline-size; }
+.gas-head, .gas-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; }
+.gas-head { align-items: end; margin-bottom: 8px; }
+.gas-head > .fact { margin: 0; }
+.gas-use-cell { display: flex; padding-bottom: 1px; }
+@container (max-width: 347px) {
+  .gas-head { display: flex; justify-content: space-between; align-items: flex-end; }
+}
+button.link.gas-use { font-size: 12px; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
 .gas-field { margin: 0; min-width: 0; }
 .gas-name { display: block; font-size: 12px; color: var(--soft); margin-bottom: 2px; white-space: nowrap; }
 .gas-box { position: relative; display: block; }
 .gas-box input[type=text] { padding-right: 46px; font-variant-numeric: tabular-nums; }
-.gas-box input[aria-invalid] { border-color: var(--red); }
 .gas-unit { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); font-size: 12px; color: var(--soft); pointer-events: none; }
-.gas-total { display: flex; align-items: center; min-height: 38px; font-size: 13px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+.gas-shown { font: 13px/20px var(--face); color: var(--ink); background: var(--well); border: 2px solid var(--line); padding: 7px 46px 7px 10px;
+  min-height: 38px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; cursor: default; }
+.gas-shown .gas-total { display: block; min-height: 20px; }
 .gas-each { grid-column: 1 / -1; margin: 0; font-size: 12px; color: var(--soft); }
-.gas-foot { display: flex; justify-content: flex-end; margin-top: 6px; }
-.gas-foot button.link { flex: none; font-size: 12px; align-self: auto; }
-.gas-foot button.link:disabled { color: var(--soft); cursor: default; text-decoration: none; opacity: 0.6; }
 /* Each call's address and value, one to a line. */
-.fact > span.call-to, .fact > span.call-value { font-variant-numeric: tabular-nums; }
+.call-to, .call-value { font-variant-numeric: tabular-nums; }
 .gas-warning { margin: 6px 0 0; font-size: 12px; color: var(--amber); background: var(--amber-bg); padding: 4px 8px; }
 .gas-warning:empty { display: none; }
