@@ -171,19 +171,80 @@ export async function removeOperator(key: string, url: string): Promise<State> {
 
 const kept = (): Promise<Kept | undefined> => readLocal<Kept>('vault')
 const unlocked = (): Promise<Unlocked | undefined> => readSession<Unlocked>('unlocked')
-const historyKey = (chainId: number): string => `history:${chainId}`
+/**
+ * The history of one chain: by its id and its first block, since chains share ids (every local development chain is
+ * 1337), and a chain started again is another chain. Kept before by id alone: the first time a chain's own history
+ * is read, what of that the node knows (each transaction it can find) becomes the chain's, and the rest stays apart,
+ * unseen.
+ */
+const historyKey = (chainId: number, genesis: string | null): string => (genesis ? `history:${chainId}:${genesis}` : `history:${chainId}`)
+
+/**
+ * The first block's hash of the chain the node in use answers for: read again once each time the background starts (a
+ * local chain started again at the same address is another chain), and kept, for when the node does not answer.
+ */
+const genesisRead = new Map<string, Promise<string | null>>()
+async function genesisOf(chainId: number): Promise<string | null> {
+  const s = await settings()
+  if (s.chainId !== chainId || !s.rpcUrl) return null
+  const key = `${chainId}:${s.rpcUrl}`
+  if (!genesisRead.has(key)) {
+    const reading = (async () => {
+      const block = (await read(s, 'eth_getBlockByNumber', ['0x0', false]).catch(() => null)) as { hash?: string } | null
+      const kept = (await readLocal<Record<string, string>>('genesis')) ?? {}
+      if (!block?.hash || !/^0x[0-9a-fA-F]{64}$/.test(block.hash)) {
+        // Not read: the next asks again; meanwhile, the chain as last read.
+        genesisRead.delete(key)
+        return kept[key] ?? null
+      }
+      const hash = block.hash.toLowerCase()
+      if (kept[key] !== hash) await writeLocal('genesis', { ...kept, [key]: hash })
+      return hash
+    })()
+    genesisRead.set(key, reading)
+  }
+  return genesisRead.get(key)!
+}
 
 async function history(chainId: number): Promise<Entry[]> {
   if (chainId === NO_CHAIN) return []
-  return (await readLocal<Entry[]>(historyKey(chainId))) ?? []
+  const genesis = await genesisOf(chainId)
+  // The node not answering, its chain's history is not known: none is shown rather than another chain's.
+  if (!genesis) return []
+  const own = await readLocal<Entry[]>(historyKey(chainId, genesis))
+  if (own) return own
+  const before = (await readLocal<Entry[]>(historyKey(chainId, null))) ?? []
+  const s = await settings()
+  const found = await Promise.all(before.map((e) => read(s, 'eth_getTransactionByHash', [e.hash]).then((t) => Boolean(t), () => false)))
+  const mine = before.filter((_, k) => found[k])
+  await writeLocal(historyKey(chainId, genesis), mine)
+  if (mine.length) await writeLocal(historyKey(chainId, null), before.filter((_, k) => !found[k]))
+  return mine
 }
 
 async function saveHistory(chainId: number, entries: Entry[]): Promise<void> {
   if (chainId === NO_CHAIN) throw noChain()
+  const genesis = await genesisOf(chainId)
+  if (!genesis) throw new Error('The node did not say which chain it is; nothing was recorded.')
   // The newest first, and no more than two hundred. New entries are put first, and the sort is stable, so that
   // two sent in one second keep their order.
   entries.sort((a, b) => b.sent - a.sent)
-  await writeLocal(historyKey(chainId), entries.slice(0, 200))
+  // What the history does not tell of a relay address's own transaction, the Ether it carried, the node does.
+  const s = await settings()
+  await Promise.all(
+    entries
+      .filter((e) => !e.calls.length && e.value === undefined && e.status !== 'replaced')
+      .map((e) =>
+        read(s, 'eth_getTransactionByHash', [e.hash]).then(
+          (t) => {
+            const value = (t as { value?: string } | null)?.value
+            if (value && /^0x[0-9a-fA-F]+$/.test(value)) e.value = BigInt(value).toString()
+          },
+          () => undefined,
+        ),
+      ),
+  )
+  await writeLocal(historyKey(chainId, genesis), entries.slice(0, 200))
 }
 
 /** How long a node is waited on: for one request, and for each check of a URL given. */

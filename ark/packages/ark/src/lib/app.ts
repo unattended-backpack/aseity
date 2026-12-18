@@ -5,6 +5,7 @@ import { ask } from './ask'
 import { showApproval } from './approval-view'
 import { chainLabel, chainName, explorerTx } from './chains'
 import { addr, fact, fit, h, patch, said, short, skeleton, tip } from './dom'
+import { functionOf } from './functions'
 import { gasPart, gwei as gweiWhole, type GasPart } from './gas'
 import { saveFile } from './file'
 import { create, open, openBackup } from './keystore'
@@ -856,25 +857,36 @@ function ago(sent: number): string {
   return new Date(sent * 1000).toLocaleString()
 }
 
-/** What a transaction calls and the Ether it sends: the holder's calls, or, for a relay address's own, its transaction. */
-function target(e: Entry): { to: string[]; values: string[] } {
-  if (e.calls.length) return { to: e.calls.map((c) => c.to), values: e.calls.map((c) => c.value || '0') }
+/**
+ * What a transaction calls, the Ether it sends and the functions it calls: the holder's calls; or, for a relay
+ * address's own, its transaction, the Ether it carried as it was signed (or, sent before that was kept, as the node
+ * tells it).
+ */
+function target(e: Entry): { to: string[]; values: string[]; data: string[] } {
+  if (e.calls.length) return { to: e.calls.map((c) => c.to), values: e.calls.map((c) => c.value || '0'), data: e.calls.map((c) => c.data || '0x') }
   const planned = e.plan.value
-  const value = e.value ?? (typeof planned === 'string' && planned !== 'all' ? planned : null)
-  return { to: [String(e.plan.to ?? '')], values: value === null ? [] : [value] }
+  const value = e.value ?? (typeof planned === 'string' && /^\d+$/.test(planned) ? planned : null)
+  return { to: [String(e.plan.to ?? '')], values: value === null ? [] : [value], data: [String(e.plan.data ?? '0x')] }
 }
 
-/** One transaction, in brief: its standing and when; its value; its hash; what it calls. Pressed, it is shown at length. */
+/** The functions called, by name where Ark knows it, else by selector; none for plain sends of Ether. */
+const functions = (data: string[]): string[] => [...new Set(data.map(functionOf).filter((f): f is string => f !== null))]
+
+/**
+ * One transaction, in brief: its standing and when, its value; what it calls (→); the function it calls (ƒ), if any.
+ * Pressed, it is shown at length.
+ */
 function entryRow(e: Entry, from: 'home' | 'history'): HTMLElement {
-  const { to, values } = target(e)
+  const { to, values, data } = target(e)
   const total = values.reduce((sum, v) => sum + BigInt(v), 0n)
+  const called = functions(data)
   return h(
     'button',
     { type: 'button', class: `entry-row ${e.status}`, 'data-key': e.hash, 'data-hash': e.hash, 'aria-label': `${standing(e)}, ${ago(e.sent)}`, onclick: () => go({ name: 'entry', hash: e.hash, from }) },
-    h('span', { class: 'entry-top' }, square(e), h('span', { class: 'entry-when' }, ago(e.sent)), h('span', { class: 'entry-value' }, h('span', { class: 'entry-label' }, 'Value'), values.length ? `${ether(total, 18)} Ether` : 'all it held')),
+    h('span', { class: 'entry-top' }, square(e), h('span', { class: 'entry-when' }, ago(e.sent)), values.length ? h('span', { class: 'entry-value' }, h('span', { class: 'entry-label' }, 'Value'), `${ether(total, 18)} Ether`) : false),
     // Each whole on one line, made smaller as it must be, but never past readable: narrower still, it wraps.
-    fit(h('span', { class: 'entry-line' }, h('span', { class: 'entry-label' }, 'Hash'), e.hash), 1, 10),
-    fit(h('span', { class: 'entry-line' }, h('span', { class: 'entry-label' }, 'To'), to.length > 1 ? `${to[0]} and ${to.length - 1} more` : to[0] ?? ''), 1, 10),
+    fit(h('span', { class: 'entry-line' }, h('span', { class: 'entry-icon', title: 'To', 'aria-label': 'To' }, '→'), to.length > 1 ? `${to[0]} and ${to.length - 1} more` : to[0] ?? ''), 1, 10),
+    called.length ? fit(h('span', { class: 'entry-line' }, h('span', { class: 'entry-icon', title: 'Function', 'aria-label': 'Function' }, 'ƒ'), called.join(', ')), 1, 10) : false,
   )
 }
 
@@ -902,7 +914,7 @@ function entryPage(s: State, v: Extract<View, { name: 'entry' }>): HTMLElement[]
   const leave = v.from === 'history' ? ({ name: 'history' } as View) : ({ name: 'home' } as View)
   const e = s.history.find((x) => x.hash === v.hash)
   if (!e) return [back(leave), h('section', {}, h('p', { class: 'soft' }, 'That transaction is no longer in the history.'))]
-  const { to, values } = target(e)
+  const { to, values, data } = target(e)
   const many = to.length > 1
   const numbered = (k: number, text: string) => (many ? `${k + 1}. ${text}` : text)
   const link = explorerTx(s.settings.chainId, e.hash)
@@ -917,7 +929,6 @@ function entryPage(s: State, v: Extract<View, { name: 'entry' }>): HTMLElement[]
   const exact = !dynamic && e.gasUsed !== undefined
   const cost = exact ? BigInt(e.gasUsed!) * ceiling : limit !== null ? limit * ceiling : null
   const canResign = e.status === 'pending' && latestPending(s).has(e.hash)
-  const data = e.calls.length ? e.calls.map((c) => c.data || '0x') : [String(e.plan.data ?? '0x')]
   return [
     back(leave),
     h(
@@ -932,7 +943,8 @@ function entryPage(s: State, v: Extract<View, { name: 'entry' }>): HTMLElement[]
       fact('Hash', link ? h('a', { href: link, target: '_blank', rel: 'noreferrer', class: 'hash' }, e.hash) : copy(e.hash)),
       fact('From', copy(e.calls.length ? (s.account ?? e.from) : e.from)),
       fact('To', ...to.map((t, k) => h('span', { class: 'call-to' }, numbered(k, t)))),
-      fact('Value', ...(values.length ? values.map((x, k) => h('span', { class: 'call-value' }, numbered(k, `${ether(x, 18)} Ether`))) : [h('span', {}, 'All the relay address held, less its gas')])),
+      values.length ? fact('Value', ...values.map((x, k) => h('span', { class: 'call-value' }, numbered(k, `${ether(x, 18)} Ether`)))) : false,
+      data.some((d) => functionOf(d) !== null) ? fact('Function', ...data.map((d, k) => h('span', { class: 'call-fn' }, numbered(k, functionOf(d) ?? 'none')))) : false,
       h(
         'div',
         { class: 'gas' },

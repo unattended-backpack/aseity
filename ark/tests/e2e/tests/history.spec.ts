@@ -30,7 +30,9 @@ test('chrome: history is the home view\'s last panel, filling it to the foot', a
       // The last at the price a Sign and Send view would show: its page shows the base gas and the priority gas.
       const gas = n === 3 ? await ask<{ base: string; priority: string }>({ type: 'ark:gas' }) : null
       const price = gas ? { price: { base: ((BigInt(gas.base) * 9n) / 8n).toString(), priority: gas.priority } } : {}
-      await ask({ type: 'ark:send', calls: [{ to: '0x' + randomBytes(20).toString('hex'), value: '1000000000000000', data: '0x' }], ...price })
+      // The one before it calls a function by its data: its row names it.
+      const data = n === 2 ? '0xa9059cbb' + '00'.repeat(12) + randomBytes(20).toString('hex') + '00'.repeat(31) + '01' : '0x'
+      await ask({ type: 'ark:send', calls: [{ to: '0x' + randomBytes(20).toString('hex'), value: '1000000000000000', data }], ...price })
       for (let i = 0; i < 20 && (state = await ask({ type: 'ark:refresh' })).history.some((e) => e.status === 'pending'); i++) await new Promise((r) => setTimeout(r, 500))
     }
     // As the side panel shows it, taller than the popup: room left under the panels above.
@@ -53,14 +55,17 @@ test('chrome: history is the home view\'s last panel, filling it to the foot', a
     })
     expect(fits).toEqual({ last: true, gap: expect.any(Number), scrolls: 'auto', mainScrolls: false })
     expect(fits.gap).toBeLessThan(1)
-    // Each row in brief: its square, when (12s ago), its value; its hash and what it calls, each whole on one line.
+    // Each row in brief: its square, when (12s ago), its value; what it calls, whole on one line; the function, if any.
     const row = history.locator('.entry-row').first()
     await expect(row.locator('.entry-when')).toHaveText(/^\d+s ago$/)
     await expect(row.locator('.entry-value')).toHaveText('Value0.001 Ether')
-    expect(await row.locator('.entry-line').allInnerTexts()).toEqual([`Hash${(state.history[0] as unknown as { hash: string }).hash}`, expect.stringMatching(/^To0x[0-9a-fA-F]{40}$/)])
+    expect(await row.locator('.entry-line').allInnerTexts()).toEqual([expect.stringMatching(/^→0x[0-9a-fA-F]{40}$/)])
+    expect(await history.locator('.entry-row').nth(1).locator('.entry-line').allInnerTexts()).toEqual([expect.stringMatching(/^→0x[0-9a-fA-F]{40}$/), 'ƒtransfer'])
+    // Every row's value exact: the relay's own moves too.
+    expect(await history.locator('.entry-row').evaluateAll((rows) => rows.every((r) => /^Value\d+(\.\d+)? Ether$/.test(r.querySelector('.entry-value')?.textContent ?? '')))).toBe(true)
     // Nothing cut and nothing wider than the row; no text under 10px.
     expect(await row.evaluate((r) => [...r.querySelectorAll<HTMLElement>('.entry-line')].every((l) => l.scrollWidth <= l.clientWidth && parseFloat(getComputedStyle(l).fontSize) >= 10))).toBe(true)
-    expect(await row.innerText()).not.toMatch(/direct|EntryPoint|sweep|fund|·/)
+    expect(await history.innerText()).not.toMatch(/direct|EntryPoint|sweep|fund|·|Hash|all it held/)
     // The verse, on two lines at most, however narrow.
     for (const width of [420, 300]) {
       await page.setViewportSize({ width, height: 1000 })

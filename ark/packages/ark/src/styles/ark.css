@@ -150,6 +150,7 @@ button.entry-row.replaced { opacity: 0.55; }
 .entry-line { display: block; white-space: nowrap; font-size: 12px; line-height: 1.5em; font-variant-numeric: tabular-nums; }
 .entry-line[data-fit-wrap] { white-space: normal; overflow-wrap: anywhere; }
 .entry-label { color: var(--soft); margin-right: 0.6em; }
+.entry-icon { display: inline-block; width: 1.2em; color: var(--soft); text-align: left; }
 .entry-standing { display: inline-flex; align-items: center; }
 .entry-standing .dot { top: 0; }
 .entry-page .gas { margin-top: 4px; }
