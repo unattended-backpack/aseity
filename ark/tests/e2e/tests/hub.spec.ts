@@ -150,9 +150,16 @@ test('chrome: the pcs page\'s own Connect and Post send through Ark', async () =
     await expect(postButton).toBeEnabled({ timeout: 30_000 })
     await tab.locator('#post-first').fill('++.')
     await postButton.click()
-    const tx = tab.locator('.note.tx .mono')
+    const tx = tab.locator('.toast-tx .mono')
     await expect(tx).toHaveText(/^0x[0-9a-f]{64}$/, { timeout: 90_000 })
     const mined = (await tx.textContent())!.toLowerCase()
+    // Said in a toast at the bottom left, ended as a success; a press dismisses it.
+    const said = tab.locator('.toast').filter({ has: tab.locator('.toast-tx') })
+    await expect(said).toHaveClass(/good/)
+    await expect(said.locator('.toast-text')).toHaveText(/^Posted in block [\d,]+ for [\d,]+ gas\.$/)
+    if (process.env.ARK_SHOT) await tab.screenshot({ path: process.env.ARK_SHOT + '.toast.png' })
+    await said.locator('.toast-text').click()
+    await expect(said).toHaveCount(0)
     done = true
     await answering
     if (process.env.ARK_SHOT) {
@@ -344,7 +351,7 @@ test('chrome: connecting to an Ark with no vault opens it to make one', async ()
     const asked = (await waiting())[0]!
     await bg.run(`globalThis.arkTest.decide(${JSON.stringify(asked.id)}, true, ${JSON.stringify({ node, operators: asked.hub!.operators })})`)
     await expect(tab.locator('a.machine-row').first()).toBeVisible({ timeout: 30_000 })
-    await expect(tab.locator('#account')).toHaveText(/0x[0-9a-f]{4}…[0-9a-f]{4}/)
+    await expect(tab.locator('#account')).toHaveText(/0x[0-9a-f]{6}…[0-9a-f]{6}/)
     // With the extension in use, the wallet's button opens Ark itself, in its own window: the drawer stays shut.
     await w.close()
     const again = bg.context.waitForEvent('page', { predicate: (p) => p.url().includes('/popup.html'), timeout: 15_000 })

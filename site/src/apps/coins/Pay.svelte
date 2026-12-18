@@ -27,7 +27,6 @@
   import { canPost } from '../../lib/posting';
   import { link } from '../../lib/link.svelte';
   import { proverCall } from '../../lib/prover';
-  import NoteLine from '../../components/NoteLine.svelte';
   import { wallets } from '../../lib/wallets.svelte';
   import { connection } from '../../lib/connect.svelte';
   import { mintMessage, transferPayload, withdrawPayload } from '../../lib/wasm';
@@ -127,7 +126,7 @@
       </select>
     </label>
     <label><span>Wei</span><input type="text" inputmode="numeric" spellcheck="false" aria-label="The wei deposited" disabled={none} bind:value={draft.deposit} /></label>
-    <button type="button" class="deposit" class:busy={note.busy && doing === 'mint'} disabled={!canPost() || note.busy || none} onclick={mint}>Deposit {number(whole(draft.deposit) ?? 0)} wei</button>
+    <button type="button" class="deposit" class:busy={note.busy && doing === 'mint'} disabled={!canPost() || note.busy || none} onclick={mint}>Deposit {number(whole(draft.deposit) ?? 0)} Wei</button>
   </div>
   <hr class="split" />
   <div class="field">
@@ -158,6 +157,5 @@
   <div class="field" style="margin-top:10px">
     <label><span>Amount, wei</span><input type="text" inputmode="numeric" spellcheck="false" aria-label="Amount, in wei" disabled={none} bind:value={draft.amount} /></label>
   </div>
-  <button type="button" class="primary wide-button" class:busy={note.busy && doing === 'pay'} disabled={!handing || note.busy || none} onclick={pay}>{!handing ? 'Connect to an operator to transfer' : withdrawing ? 'Prove the withdrawal and hand it to the operator' : 'Prove the transfer and hand it to the operator'}</button>
-  <NoteLine {note} lines={3} />
+  <button type="button" class="primary wide-button" class:busy={note.busy && doing === 'pay'} disabled={!handing || note.busy || none} onclick={pay}>{!handing ? 'Connect to an Operator to Transfer' : withdrawing ? 'Prove the Withdrawal and Hand It to the Operator' : 'Prove the Transfer and Hand It to the Operator'}</button>
 </section>

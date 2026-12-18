@@ -73,6 +73,6 @@
     </table>
   </div>
   {#if messages.length > rows.most}
-    <button type="button" class="more" onclick={() => (rows.most = Infinity)}>Show all {plural(messages.length, 'message')}</button>
+    <button type="button" class="more" onclick={() => (rows.most = Infinity)}>Show All {plural(messages.length, 'Message')}</button>
   {/if}
 </section>

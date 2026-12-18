@@ -3,6 +3,7 @@
 <script lang="ts">
   import { account } from '../lib/account.svelte';
   import { ether, listed, number, plural, seconds } from '../lib/format';
+  import { toast } from '../lib/toasts.svelte';
   import { noOperator, setOperator } from '../lib/cog';
   import { hub } from '../lib/hub.svelte';
   import { link } from '../lib/link.svelte';
@@ -33,12 +34,12 @@
     unset ? 'Set Operator' :
     phase === 'sending' ? 'Settling: ' + settling.sent + ' of ' + settling.total
     : phase === 'asked' ? 'Aggregating'
-    : phase === 'ready' ? 'Settle in ' + plural(settling.left.length, 'transaction')
-    : phase === 'stopped' ? (settling.left.length ? 'Go on: ' + plural(settling.left.length, 'transaction') + ' left' : 'Go on settling')
-    : !canSettle() ? (!account.using ? 'Connect a wallet to settle' : 'Connecting to the operator')
+    : phase === 'ready' ? 'Settle in ' + plural(settling.left.length, 'Transaction')
+    : phase === 'stopped' ? (settling.left.length ? 'Go On: ' + plural(settling.left.length, 'Transaction') + ' Left' : 'Go On Settling')
+    : !canSettle() ? (!account.using ? 'Connect a Wallet to Settle' : 'Connecting to the Operator')
     : under ? 'Settling'
-    : !count ? 'Nothing to settle'
-    : 'Aggregate ' + plural(count, 'message'));
+    : !count ? 'Nothing to Settle'
+    : 'Aggregate ' + plural(count, 'Message'));
   const still = $derived(
     unset ? false :
     phase === 'sending' || phase === 'asked' ? true
@@ -53,9 +54,6 @@
     : phase === 'ready' || phase === 'stopped' ? { label: 'Start over', go: () => settling.drop() }
     : null);
 
-  const help = $derived(
-    !count ? 'One root proof covers every message posted and not yet settled, on every machine.'
-    : 'One root proof covers ' + (now.length > 4 ? plural(now.length, 'machine') : listed(now.map((m) => number(work(m)) + ' on machine ' + m.index))) + '.');
 
   // What sending the rest may cost, and whether the account can pay. While the chain is asked, a skeleton stands where
   // the price goes.
@@ -107,7 +105,7 @@
       ? landing.sent ? landing.sent + ' of ' + plural(landing.total, 'transaction') + ' mined' : plural(landing.total, 'transaction') + ' planned, estimating their gas'
       : landing.sent ? plural(landing.sent, 'transaction') + ' mined' : landing.note;
     const said: [title: string, detail: string][] = [
-      [landing.steps.length && st.messages ? 'Leaves of ' + of : STEPS[0][0], at === 0 ? (landing.leaves_proven ? plural(landing.leaves_proven, 'leaf', 'leaves') + ' proven, waiting for the rest' : landing.note) : st.leaves ? plural(st.leaves, 'leaf', 'leaves') : ''],
+      [landing.steps.length && st.messages ? STEPS[0][0] + ': ' + of : STEPS[0][0], at === 0 ? (landing.leaves_proven ? plural(landing.leaves_proven, 'leaf', 'leaves') + ' proven, waiting for the rest' : landing.note) : st.leaves ? plural(st.leaves, 'leaf', 'leaves') : ''],
       [STEPS[1][0], at === 1 ? landing.note || 'working out the transactions' : st.root_bytes ? plural(st.joins, 'join') + ', root of ' + number(st.root_cycles) + ' cycles, ' + number(st.root_bytes) + ' bytes, ' + seconds(st.prove_seconds) : ''],
       [STEPS[2][0], at === 2 ? sent : done && st.transactions ? plural(st.transactions, 'transaction') + ', ' + number(st.gas) + ' gas, ' + seconds(st.land_seconds) : ''],
       [STEPS[3][0], done && on.length ? 'The hub holds where ' + (on.length === 1 ? 'machine ' + on[0] + ' stood' : 'each machine stood') + ' after those messages.' : ''],
@@ -122,23 +120,29 @@
 
   // Once a landing is over, what it did stays, under its own name: the button above is for the next one.
   const last = $derived(landing && (failed || landing.stage === 'done') && count ? (failed ? 'The settlement that failed:' : 'The last settlement:') : '');
-  const note = $derived(
-    !landing ? ''
-    : failed ? landing.error
+  // How long a landing under way has taken, beside the button.
+  const so = $derived(
+    !landing || failed ? ''
     : under && hub.op?.now && landing.started ? seconds((landing.finished || hub.op.now) - landing.started) + ' so far' + (landing.resumed ? ', picked up where it stopped' : '')
     : '');
+  // What went wrong, said once each, in a toast.
+  let saidError = '';
+  $effect(() => {
+    const error = settling.error ?? (failed && landing?.error ? landing.error : null);
+    if (error && error !== saidError) toast(error, 'bad');
+    saidError = error ?? '';
+  });
 
   const clicked = () => (unset ? setOperator() : phase === 'ready' || phase === 'stopped' ? settling.go() : settling.ask());
 </script>
 
-<!-- Its lines are kept while empty, and what may be said later shares one, so that nothing below it moves. -->
+<!-- What it would cost, and how long one under way has taken, beside its button; what went wrong, in a toast. -->
 <section>
   <h2>Settle</h2>
   <div class="act">
     <button type="button" class="primary settle" id="settle" class:busy={phase === 'asked' || phase === 'sending'} disabled={still} onclick={clicked}>{label}</button>{#if out}<button type="button" id="settle-out" onclick={out.go}>{out.label}</button>{/if}
-    <p class="note act-help">{help}</p>
+    <p class="note act-help">{#if asking}<Skeleton chars={60} />{:else if cost}<span class:bad={poor}>{cost}</span>{/if}{#if so}{cost || asking ? ' ' : ''}{so}{/if}{#if last}{cost || asking || so ? ' ' : ''}{last}{/if}</p>
   </div>
-  <p class="note slot">{#if asking}<Skeleton chars={60} />{:else if cost}<span class:bad={poor}>{cost}</span>{/if}{#if settling.error}{cost || asking ? ' ' : ''}<span class="bad">{settling.error}</span>{/if}{#if last}{cost || asking || settling.error ? ' ' : ''}{last}{/if}</p>
   <ul class="steps" id="landing">
     {#each steps as { mark, title, detail, bar }, i}
       <li class={mark}>
@@ -151,5 +155,4 @@
       </li>
     {/each}
   </ul>
-  <p class="note slot {failed ? 'bad' : ''}">{note}</p>
 </section>

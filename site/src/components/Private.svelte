@@ -9,7 +9,6 @@
   import { canPost } from '../lib/posting';
   import type { Message } from '../lib/survey';
   import Fact from './Fact.svelte';
-  import NoteLine from './NoteLine.svelte';
 
   let { message: e }: { message: Message } = $props();
 
@@ -35,9 +34,8 @@
   {:else}
     <Fact label="Waiting" value="the escrow holds its wei until a reveal in a batch claims it, or its poster cancels it" />
     <button type="button" class:busy={note.busy} disabled={!canPost() || !poster || note.busy} onclick={() => note.cancel(e.machine, part.entry)}>
-      {poster ? 'Cancel, and take the wei back' : 'Only ' + (e.origin ?? 'its poster') + ' can cancel it'}
+      {poster ? 'Cancel and Take the Wei Back' : 'Only ' + (e.origin ?? 'its poster') + ' Can Cancel It'}
     </button>
-    <NoteLine {note} />
   {/if}
 {:else if part?.role === 'reveal'}
   <Fact label="Reveal of" value={part.of === null ? 'a commitment this page has not placed' : 'the private commitment #' + number(part.of) + ', whose escrowed wei a reveal of this batch claimed'} />

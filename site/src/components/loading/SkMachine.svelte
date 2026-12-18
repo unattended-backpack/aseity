@@ -53,7 +53,6 @@
       <h2>Coin keys</h2>
       {#if keys || all}<div class="contents" data-sk-if="keys"><CoinKeysSkeleton rows={keys} /></div>{/if}
       {#if !keys || all}<p class="note" data-sk-unless="keys">Each of the wallet's accounts holds a coin key: <button type="button" class="copy" disabled>make one in the wallet</button>.</p>{/if}
-      <p class="note slot"></p>
       <p class="note low-note">Each embedded wallet's key on this machine, disclosed from its coin secret: one per machine, so no key links a wallet's coins across machines. A payer pays one by its key; spending its coins needs its wallet unlocked.</p>
     </section>
     <section>
@@ -90,9 +89,7 @@
       <div class="field" style="margin-top:10px">
         <label><span>Amount, wei</span><input type="text" aria-label="Amount, in wei" value="30" disabled /></label>
       </div>
-      <button type="button" class="primary wide-button sk" disabled>Prove the transfer</button>
-      <p class="note slot slot3"></p>
-      <p class="note slot tx"></p>
+      <button type="button" class="primary wide-button sk" disabled>Prove the Transfer and Hand It to the Operator</button>
     </section>
   </div>
 {:else if kind === 'shielded'}
@@ -148,8 +145,6 @@
           </table>
         {/if}
         {#if !m.exits || all}<p class="note" data-sk-unless="exits">No exit yet.</p>{/if}
-        <p class="note slot"></p>
-        <p class="note slot tx"></p>
       </section>
     </div>
     <div class="stack">

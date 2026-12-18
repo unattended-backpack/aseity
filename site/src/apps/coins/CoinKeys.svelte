@@ -1,5 +1,6 @@
 <!-- The coin keys of the wallet's accounts, and what each holds on this machine: a payer pays one by its key. -->
 <script lang="ts">
+  import { toast } from '../../lib/toasts.svelte';
   import Copy from '../../components/Copy.svelte';
   import { number, plural, short } from '../../lib/format';
   import { hub } from '../../lib/hub.svelte';
@@ -28,6 +29,11 @@
     }
     learning = null;
   };
+
+  // What went wrong, in a toast.
+  $effect(() => {
+    if (failed) toast(failed, 'bad');
+  });
 </script>
 
 <section>
@@ -47,7 +53,7 @@
                 <td class="nowrap"><span class="copyable"><span class="mono" title={w.key}>{short(w.key)}</span><Copy value={w.key} icon /></span></td>
                 <td class="num">{number(worth(owned))}<span class="soft">{' in ' + plural(owned.length, 'coin')}</span></td>
               {:else}
-                <td colspan="2"><button type="button" class="copy" class:busy={learning === w.id} disabled={learning !== null} onclick={() => learn(w.id)}>Learn its key here: it must be unlocked</button></td>
+                <td colspan="2"><button type="button" class="copy" class:busy={learning === w.id} disabled={learning !== null} onclick={() => learn(w.id)}>Learn Its Key Here: It Must Be Unlocked</button></td>
               {/if}
             </tr>
           {/each}
@@ -57,6 +63,5 @@
   {:else}
     <p class="note">Each of the wallet's accounts holds a coin key: <button type="button" class="copy" onclick={() => connection.showWallet()}>make one in the wallet</button>.</p>
   {/if}
-  <p class="note slot">{failed}</p>
   <p class="note low-note">Each embedded wallet's key on this machine, disclosed from its coin secret: one per machine, so no key links a wallet's coins across machines. A payer pays one by its key; spending its coins needs its wallet unlocked.</p>
 </section>

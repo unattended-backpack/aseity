@@ -10,7 +10,6 @@
   import { hub } from '../lib/hub.svelte';
   import { link } from '../lib/link.svelte';
   import { Note } from '../lib/note.svelte';
-  import NoteLine from './NoteLine.svelte';
 
   const note = new Note();
   // The machine of each entry the operator holds that no batch carried yet.
@@ -26,11 +25,11 @@
 
   const label = $derived(
     unset ? 'Set Operator'
-    : !open ? 'Connecting to the operator'
-    : !account.using ? 'Connect a wallet to post'
+    : !open ? 'Connecting to the Operator'
+    : !account.using ? 'Connect a Wallet to Post'
     : note.busy ? 'Posting'
-    : !pool.length ? 'Nothing to post'
-    : 'Post ' + plural(pool.length, 'entry', 'entries') + ' as a batch');
+    : !pool.length ? 'Nothing to Post'
+    : 'Post ' + plural(pool.length, 'Entry', 'Entries') + ' as a Batch');
   const help = $derived(
     !pool.length ? 'Entries handed to the operator wait in its pool until a batch carries them. A batch orders them on the chain; a settlement takes them in later.'
     : 'The pool holds ' + listed(machines.map((m) => number(pool.filter((x) => x === m).length) + ' on machine ' + m)) + '. Any account may post it.'
@@ -50,5 +49,4 @@
     <button type="button" class="primary post-pool" id="post-pool" class:busy={note.busy} disabled={!unset && (!ready || !pool.length)} onclick={unset ? setOperator : go}>{label}</button>
     <p class="note act-help">{help}</p>
   </div>
-  <NoteLine {note} />
 </section>

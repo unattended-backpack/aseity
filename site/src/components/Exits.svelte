@@ -10,7 +10,6 @@
   import type { Hex } from '../lib/types';
   import { pinCalldata } from '../lib/wasm';
   import type { Machine } from '../lib/survey';
-  import NoteLine from './NoteLine.svelte';
   import Skeleton from './Skeleton.svelte';
   import { untrack } from 'svelte';
 
@@ -115,6 +114,5 @@
   {:else}
     <p class="note">No exit yet.</p>
   {/if}
-  <NoteLine {note} />
 </section>
 {/if}

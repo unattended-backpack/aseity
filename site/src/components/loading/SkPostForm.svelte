@@ -34,6 +34,4 @@
   <div style="margin-top:4px"><label>Wei sent with it <input type="text" spellcheck="false" placeholder="none" aria-label="Wei sent with it" disabled /></label></div>
   <button type="button" class="primary wide-button sk" disabled>Post to Machine Inbox</button>
   {#if note}<p class="note">{note}</p>{/if}
-  <p class="note slot"></p>
-  <p class="note slot tx"></p>
 </section>

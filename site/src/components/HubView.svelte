@@ -65,5 +65,5 @@
   {:else}
     <p class="soft machine-none">{model.machines.length ? 'No machine matches.' : 'No machine has been created on this hub yet. One shows up here as soon as it is.'}</p>
   {/each}
-  {#if order.length > shown}<div class="more-machines"><button type="button" onclick={() => (shown += PAGE * 2)}>Show more ({number(order.length - shown)} left)</button></div>{/if}
+  {#if order.length > shown}<div class="more-machines"><button type="button" onclick={() => (shown += PAGE * 2)}>Show More ({number(order.length - shown)} Left)</button></div>{/if}
 </section>

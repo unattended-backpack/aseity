@@ -28,7 +28,7 @@ export const HUB_COLUMNS: Column[] = [
 
 /** The settlements' table: what each cost, when the operator or this browser says, else its transaction. */
 export const settlementColumns = (costs: boolean): { head: string; kind?: 'num' | 'status'; chars?: number }[] => [
-  { head: '#', kind: 'num', chars: 5 },
+  { head: 'Block', kind: 'num', chars: 10 },
   { head: 'Status', kind: 'status' },
   { head: 'Machines' },
   ...(costs
@@ -41,5 +41,4 @@ export const settlementColumns = (costs: boolean): { head: string; kind?: 'num' 
         { head: 'Landing', kind: 'num' as const, chars: 9 },
       ]
     : [{ head: 'Transaction', chars: 14 }]),
-  { head: 'Block', kind: 'num', chars: 10 },
 ];

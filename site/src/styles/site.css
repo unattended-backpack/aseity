@@ -91,12 +91,12 @@ h2 { font-size: 13px; line-height: 20px; text-transform: uppercase; letter-spaci
 .icon:focus-visible, #account:focus-visible { outline: 2px solid var(--hover); }
 .icon svg { width: 20px; height: 20px; }
 /* Vigil's button for the wallet. */
-#account { min-width: 160px; min-height: 36px; padding: 0 12px; margin-left: 6px; font-size: 14px; white-space: nowrap; display: flex; align-items: center; justify-content: center; gap: 8px; }
+#account { min-width: 230px; min-height: 42px; padding: 0 16px; margin-left: 6px; font-size: 15px; white-space: nowrap; display: flex; align-items: center; justify-content: center; gap: 8px; }
 #account.connected { color: var(--link); }
 /* The signer switch, beside the wallet's button: two halves of one box, the one in use filled. Before the page's script
    runs (LoadingTop.svelte) the side kept is filled from the root's data-signer, which index.astro sets. */
 .signer-switch { display: flex; margin-left: 6px; }
-.signer-switch button { min-height: 36px; padding: 0 12px; font-size: 14px; display: flex; align-items: center; gap: 6px; white-space: nowrap; color: var(--link); }
+.signer-switch button { min-height: 42px; padding: 0 12px; font-size: 14px; display: flex; align-items: center; gap: 6px; white-space: nowrap; color: var(--link); }
 .signer-switch button + button { margin-left: -2px; }
 .signer-switch button svg { width: 16px; height: 16px; flex: none; }
 .signer-switch button.on, :root[data-signer=embedded] .signer-switch .sk-embedded, :root[data-signer=injected] .signer-switch .sk-injected {
@@ -104,6 +104,7 @@ h2 { font-size: 13px; line-height: 20px; text-transform: uppercase; letter-spaci
 .signer-switch button.on:hover { border-color: var(--accent); }
 .signer-switch button:focus-visible { outline: 2px solid var(--hover); outline-offset: -2px; }
 .face { flex: none; width: 20px; height: 20px; border-radius: 50%; }
+#account .face { width: 24px; height: 24px; }
 .signer { display: flex; align-items: center; gap: 8px; color: var(--link); }
 .copy-icon { padding: 2px; color: var(--soft); }
 .copyable { display: inline-flex; align-items: center; gap: 4px; vertical-align: middle; }
@@ -508,3 +509,19 @@ table.fixed td.nowrap, table.fixed.wide td { white-space: normal; overflow-wrap:
 /* A machine's details, then its own view under them: the gap between boxes. */
 .machine-details { margin-bottom: 16px; }
 .pending-note { margin: -4px 0 12px; }
+/* Toasts (Toasts.svelte): at the bottom left, over the page, the newest lowest, the stack growing upwards; a press
+   dismisses one. A success's edge green, an error's red, work under way's the rule's. */
+.toasts { position: fixed; left: 16px; bottom: 16px; z-index: 60; display: flex; flex-direction: column; gap: 8px; width: min(440px, calc(100vw - 32px)); pointer-events: none; }
+.toast { pointer-events: auto; display: flex; flex-direction: column; gap: 4px; text-align: left; font-size: 13px; line-height: 20px; color: var(--ink); background: var(--panel);
+  border: 1px solid var(--rule); border-left: 3px solid var(--line); padding: 10px 14px; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.16); cursor: pointer; overflow-wrap: anywhere;
+  animation: toast-in 0.18s ease-out; }
+.toast:focus-visible { outline: 2px solid var(--hover); outline-offset: 2px; }
+.toast.good { border-left-color: var(--green); } .toast.bad { border-left-color: var(--red); }
+.toast.bad .toast-text { color: var(--red); }
+.toast-tx { display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--soft); cursor: default; }
+@keyframes toast-in { from { transform: translateY(8px); opacity: 0; } to { transform: none; opacity: 1; } }
+@media (prefers-reduced-motion: reduce) { .toast { animation: none; } }
+/* A table's first and last columns sit the same distance in from its edges, head and rows alike; the first, whatever
+   it holds, starts at the left. */
+th:first-child, td:first-child { padding-left: 14px; text-align: left; }
+th:last-child, td:last-child { padding-right: 14px; }

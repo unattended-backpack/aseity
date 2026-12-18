@@ -1,5 +1,6 @@
 import { messageOf, number } from './format';
 import { cancel, post } from './posting';
+import { retoast, toastTx } from './toasts.svelte';
 import type { Hex } from './types';
 
 /** A message's two strings of bytes, and words to add once it is posted. */
@@ -11,18 +12,31 @@ export interface Streams {
   value?: Hex;
 }
 
-/** What a form says under itself, and whether it is at work. */
+/**
+ * How a form's work goes, and whether it is at work: said in one toast (lib/toasts.svelte.ts), in place as the work
+ * goes on, ending as a success or an error. The next work's says in a new one.
+ */
 export class Note {
   text = $state('');
   kind = $state<'' | 'good' | 'bad'>('');
   busy = $state(false);
-  /** The transaction of the last post, once it is mined. */
-  tx = $state('');
+  #toast: number | null = null;
+  #tx = $state('');
+
+  /** The transaction of the last post, once it is mined: shown in its toast. */
+  get tx(): string {
+    return this.#tx;
+  }
+  set tx(hash: string) {
+    this.#tx = hash;
+    if (hash) toastTx(this.#toast, hash);
+  }
 
   say(text: string, kind: '' | 'good' | 'bad' = '') {
     this.text = text;
-    this.tx = '';
+    this.#tx = '';
     this.kind = kind;
+    if (text) this.#toast = retoast(this.#toast, text, kind);
   }
 
   /** Do `work`, which says how it goes; a failure is said too. */

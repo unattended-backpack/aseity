@@ -20,6 +20,7 @@
   import { session } from '../lib/session.svelte';
   import { wallets } from '../lib/embedded/wallets.svelte';
   import StatusBar from './StatusBar.svelte';
+  import Toasts from './Toasts.svelte';
   import Theme from './Theme.svelte';
   import Loading from './loading/Loading.svelte';
   import Skeleton from './Skeleton.svelte';
@@ -149,3 +150,4 @@
   </div>
   <svelte:boundary onerror={failed}><Alarms {machine} /></svelte:boundary>
 </div>
+<Toasts />

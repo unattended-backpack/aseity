@@ -32,5 +32,5 @@
 <section class="machine-list" data-sk-list="cards">
   {#each shape.cards as _}<SkMachineRow />{/each}
   {#if !shape.cards.length || all}<p class="machine-none" data-sk-unless="cards"><Skeleton chars={60} /></p>{/if}
-  {#if shape.more || all}<div class="more-machines" data-sk-if="more"><button type="button" class="sk" disabled>Show more</button></div>{/if}
+  {#if shape.more || all}<div class="more-machines" data-sk-if="more"><button type="button" class="sk" disabled>Show More</button></div>{/if}
 </section>

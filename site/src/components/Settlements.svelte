@@ -26,7 +26,7 @@
         {#each groups as g (g.tx)}
           {@const moved = g.moves.flatMap((v) => model.machines[v.machine] ?? [])}
           <tr>
-            <td class="num">{g.number}</td>
+            <td class="num">{number(g.block)}</td>
             <td class="status"><Badge name={g.rung} title={HINT[g.rung]} /></td>
             <td class="nowrap">
               {#if moved.length > 4}
@@ -47,7 +47,6 @@
             {:else}
               <td colspan="6" class="soft">landed from elsewhere</td>
             {/if}
-            <td class="num">{number(g.block)}</td>
           </tr>
         {:else}
           <tr class="empty-row">
