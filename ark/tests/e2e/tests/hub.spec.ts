@@ -278,6 +278,9 @@ test('chrome: connecting to an Ark with no vault opens it to make one', async ()
     const opening = bg.context.waitForEvent('page', { predicate: (p) => p.url().includes('/popup.html'), timeout: 15_000 })
     await tab.locator('#use-injected').click()
     const w = await opening
+    // Its own window, filled: the views as wide as the window, the foot at its bottom.
+    await expect(w.locator('body')).toHaveClass('panel')
+    await w.locator('#password').waitFor()
     await w.locator('#password').fill(PASSWORD)
     await w.locator('#again').fill(PASSWORD)
     await w.locator('#create').click()

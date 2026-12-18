@@ -108,7 +108,7 @@ test('chrome: a page opens Ark, locked, and is answered when it closes', async (
     await chrome.run('globalThis.connecting')
     await chrome.run(`globalThis.arkTest.handle({ type: 'ark:lock' })`)
 
-    const opening = chrome.context.waitForEvent('page', { predicate: (p) => p.url().endsWith('/popup.html') })
+    const opening = chrome.context.waitForEvent('page', { predicate: (p) => p.url().endsWith('/popup.html?window') })
     await chrome.run(`(globalThis.opened = 'waiting', globalThis.arkTest.request(${JSON.stringify(origin)}, 'ark_open', []).then((v) => (globalThis.opened = v)), true)`)
     const ark = await opening
     await expect(ark.getByText('Ark is locked. Its password opens every account.')).toBeVisible({ timeout: 10_000 })

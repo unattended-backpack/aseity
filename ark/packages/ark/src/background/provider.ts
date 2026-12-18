@@ -449,7 +449,7 @@ async function showArk(): Promise<{ closed: Promise<void> } | null> {
     await browser.windows.update(shownWindow.id, { focused: true }).catch(() => undefined)
     return shownWindow
   }
-  const opened = await browser.windows.create({ url: browser.runtime.getURL('/popup.html'), type: 'popup', width: 420, height: 640 })
+  const opened = await browser.windows.create({ url: browser.runtime.getURL('/popup.html?window'), type: 'popup', width: 480, height: 640 })
   if (opened?.id === undefined) return null
   const id = opened.id
   const closed = new Promise<void>((resolve) => {
