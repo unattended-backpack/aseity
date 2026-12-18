@@ -34,9 +34,8 @@
 </script>
 
 {#if m.tip}
-<section class="folded">
-  <details>
-    <summary><h2>Verify a Fact</h2></summary>
+<section>
+    <h2>Verify a Fact</h2>
     <p class="about">
       A fact program proves a statement about this machine's state, such as how much an account holds in it, and the hub
       records it when a settlement carries the proof. A contract then trusts the statement without running the machine:
@@ -62,6 +61,5 @@
       </p>
       <p class="note mono">path [{read.path.join(', ')}] <Copy value={JSON.stringify(read)} icon /></p>
     {/if}
-  </details>
 </section>
 {/if}

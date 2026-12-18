@@ -152,7 +152,22 @@
         <p class="note slot tx"></p>
       </section>
     </div>
-    <div class="stack"><section class="folded"><details><summary><h2>Verify a Fact</h2></summary></details></section></div>
+    <div class="stack">
+      <section>
+        <h2>Verify a Fact</h2>
+        <p class="about">
+          A fact program proves a statement about this machine's state, such as how much an account holds in it, and the hub
+          records it when a settlement carries the proof. A contract then trusts the statement without running the machine:
+          with <code>MachineFact.heldAt</code> it held in a pinned state, with <code>holdsNow</code> it holds in the state the
+          machine stands at. Look one up here by its fact program's hash and the statement's.
+        </p>
+        <div class="field">
+          <label><span>Fact Program</span><input type="text" placeholder="0x and 64 hex digits" disabled /></label>
+          <label><span>Statement</span><input type="text" placeholder="0x and 64 hex digits" disabled /></label>
+          <label><span>State (the Settled State if empty)</span><input type="text" disabled /></label>
+        </div>
+      </section>
+    </div>
   </div>
 {/if}
 <div class="tables">
