@@ -48,7 +48,7 @@ export class Note {
       this.say('Posted in block ' + number(receipt.block) + ' for ' + number(receipt.gas) + ' gas' + more + '.', 'good');
       this.tx = receipt.hash;
     } catch (error) {
-      this.say('Not posted: ' + messageOf(error), 'bad');
+      this.say('Could not post: ' + messageOf(error), 'bad');
     }
     this.busy = false;
   }
@@ -63,7 +63,7 @@ export class Note {
       this.say('Cancel posted in block ' + number(receipt.block) + ': entry ' + index + '\'s wei comes back as an exit once a settlement takes it.', 'good');
       this.tx = receipt.hash;
     } catch (error) {
-      this.say('Not posted: ' + messageOf(error), 'bad');
+      this.say('Could not post: ' + messageOf(error), 'bad');
     }
     this.busy = false;
   }

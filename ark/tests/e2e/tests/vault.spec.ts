@@ -86,7 +86,7 @@ async function life(bg: Background): Promise<{ sealed: string; account: string }
   // The first send is refused until the head holds its fund, and says so.
   await setBalance(account, 10n ** 18n)
   const to = fresh()
-  expect(await refused(bg, { type: 'ark:send', calls: pay(to, MILLI) })).toMatch(/holds nothing/)
+  expect(await refused(bg, { type: 'ark:send', calls: pay(to, MILLI) })).toMatch(/the relay account cannot afford gas\./)
   await setBalance(state.status!.head, FUND)
 
   // Created through the EntryPoint, by its first send.

@@ -12,7 +12,7 @@ use crate::Result;
 use crate::account::{self, Call, ENTRY_POINT, PublicKey, UserOperation, VERIFIER};
 use crate::abi::{uint_at, word_at};
 use crate::chain::{Record, Store};
-use crate::eth::{Address, Fee, Hash, checksum, ether, ether_short};
+use crate::eth::{Address, Fee, Hash, checksum, ether};
 use crate::node::{Block, Node, Receipt};
 use crate::relay::{Plan, Relay, Sending, Sent, Settlement, Value, replacement_fee};
 
@@ -204,12 +204,7 @@ impl<'a, N: Node, S: Store> Wallet<'a, N, S> {
             None => {}
         }
         if head_balance == 0 {
-            return Err(format!(
-                "the relay chain's head, {}, holds nothing. Send it {} Ether once, from any wallet; the vault funds \
-                 every head after it.",
-                checksum(&head),
-                ether_short(self.fund)
-            ));
+            return Err("the relay account cannot afford gas.".into());
         }
         let sent: u128 = calls.iter().map(|c| c.value).sum();
         let held = self.node().balance(&self.account).await?;
