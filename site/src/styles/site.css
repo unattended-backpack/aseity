@@ -275,7 +275,7 @@ h1 a { color: inherit; }
 /* Every machine found on the hub, and the hub itself: the way from one to another. */
 .folded summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 8px; }
 .folded summary::-webkit-details-marker { display: none; }
-.folded summary::before { content: '▸'; color: var(--soft); font-size: 12px; }
+.folded summary::before { content: '▸'; color: var(--soft); font-size: 22px; line-height: 1; width: 1em; text-align: center; flex: none; }
 .folded details[open] summary::before { content: '▾'; }
 .folded summary h2 { margin: 0; }
 .folded details[open] summary { margin-bottom: 12px; }
@@ -452,16 +452,15 @@ button.deposit { min-width: calc(20ch + 28px); }
 .alarms { position: sticky; bottom: 0; z-index: 20; margin-top: 16px; }
 .alarms .alarm, .alarms .notice { margin: 8px 0 0; box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.12); }
 .alarms .notice { background: var(--bg); }
-/* The chain's word in the status line keeps the width of its longest. */
+/* The node's and the operator's words in the status line keep the width of their longest (the square, then "Node not
+   answering.", "Operator not answering."), so that nothing beside them moves; the two sit closer than the rest. Where
+   one can be set, its words are the link that sets it. */
 .status .said { display: inline-block; }
-.status .node { min-width: 29ch; }
-/* The operator's, likewise; its link always laid out, seen only when it acts, so that nothing beside it moves. */
-.status .operator { min-width: 37ch; }
-/* A link that acts in the page (Set Node, Set Operator): the link's colour, no button's box. */
+.status .node { min-width: calc(16px + 19ch); margin-right: -8px; }
+.status .operator { min-width: calc(16px + 23ch); }
+/* A link that acts in the page (No node., No operator.): the link's colour, no button's box. */
 button.link { border: 0; padding: 0; font: inherit; color: var(--link); background: transparent; cursor: pointer; }
 button.link:hover:not(:disabled) { text-decoration: underline; border-color: transparent; }
-.status button.link { margin-left: 1ch; }
-.status button.link.off { visibility: hidden; }
 /* A status column is as wide as its widest badge (settling, with its mark), so a message moving up the ladder moves no column. */
 th.status, td.status { width: 104px; }
 /* The page as it loads is shown once its script has cut it to shape (index.astro). */

@@ -64,6 +64,36 @@ test('chrome: accounts from one seed, in the dropdown: added, switched, deleted 
     await rows.first().locator('button.account-use').click()
     await expect(page.locator('.fact > span').first()).toHaveText(first, { timeout: 10_000 })
 
+    // Renamed with its pencil: the dropdown goes by the name, searched by it too; Escape leaves it as it was.
+    await page.click('#accounts')
+    await page.locator('.account-row', { hasText: first }).locator('button.pencil').click()
+    await page.locator('#account-name').fill('Savings')
+    await page.keyboard.press('Enter')
+    await expect(page.locator('#accounts')).toHaveText(/Savings/, { timeout: 10_000 })
+    await page.locator('.account-row', { hasText: 'Savings' }).locator('button.pencil').click()
+    await page.locator('#account-name').fill('Other')
+    await page.keyboard.press('Escape')
+    await expect(page.locator('#account-name')).toHaveCount(0)
+    await expect(page.locator('.account-row', { hasText: 'Savings' })).toHaveCount(1)
+    await page.fill('#account-search', 'savi')
+    await expect(rows).toHaveCount(1)
+    await page.keyboard.press('Escape')
+
+    // At the side panel's narrowest, each address in the dropdown and in the delete question is one line.
+    const slim = await chrome.context.newPage()
+    await slim.setViewportSize({ width: 300, height: 600 })
+    await slim.goto(`chrome-extension://${chrome.extensionId}/popup.html?window`)
+    await slim.locator('#accounts').click()
+    await expect(slim.locator('.account-row')).toHaveCount(2)
+    const oneLine = () => slim.evaluate(() => [...document.querySelectorAll<HTMLElement>('.addr')].every((e) => e.getBoundingClientRect().height < 24 && e.getBoundingClientRect().right <= 300))
+    expect(await oneLine()).toBe(true)
+    await slim.locator('button.trash').last().click()
+    await expect(slim.locator('#delete-cancel')).toBeVisible()
+    expect(await oneLine()).toBe(true)
+    expect(await slim.evaluate(() => [...document.querySelectorAll('main, body, html')].every((e) => e.scrollWidth <= e.clientWidth))).toBe(true)
+    await slim.close()
+    await page.bringToFront()
+
     // One lock locks all; one password opens all. Locked, nothing of the accounts is shown or told.
     await page.click('#lock')
     await expect(page.locator('#unlock')).toBeVisible()
@@ -83,7 +113,7 @@ test('chrome: accounts from one seed, in the dropdown: added, switched, deleted 
     await page.click('#accounts')
     const secondRow = page.locator('.account-row', { hasText: second })
     await secondRow.locator('button.trash').click()
-    await expect(page.locator('.account-menu .line')).toHaveText(`Are you sure you want to delete ${second}?`)
+    await expect(page.locator('.account-menu .line')).toHaveText(new RegExp(`^Are you sure you want to delete\\s*${second}\\?$`))
     await page.click('#delete-cancel')
     await expect(rows).toHaveCount(2)
     await secondRow.locator('button.trash').click()
@@ -97,7 +127,7 @@ test('chrome: accounts from one seed, in the dropdown: added, switched, deleted 
     const backup = await chrome.run<{ ok: boolean; value: { sealed: string } }>(`globalThis.arkTest.handle({ type: 'ark:export' })`)
     expect(backup.ok).toBe(true)
 
-    // Every account deleted: Ark is as new.
+    // Every account deleted: Ark stays open with its password and seed, and says it has no accounts.
     for (let n = 2; n > 0; n--) {
       // The dropdown stays open after a delete, for the next.
       if (!(await page.locator('#account-search').count())) await page.click('#accounts')
@@ -106,9 +136,21 @@ test('chrome: accounts from one seed, in the dropdown: added, switched, deleted 
       await page.click('#delete-account')
       if (n > 1) await expect(rows).toHaveCount(n - 1, { timeout: 10_000 })
     }
+    await expect(page.locator('.no-accounts')).toHaveText(/No accounts\./, { timeout: 10_000 })
+    await expect(page.locator('#again')).toHaveCount(0)
+    // Locked and opened again with no account: the password opens the seed.
+    await page.click('#lock')
+    await page.fill('#password', FIRST)
+    await page.click('#unlock')
+    await expect(page.locator('.no-accounts')).toBeVisible({ timeout: 20_000 })
+    // Add Account brings back the seed's first account, the same.
+    await page.click('#add-account')
+    await expect(page.locator('.fact > span').first()).toHaveText(first, { timeout: 20_000 })
+
+    // Ark wiped: as new.
+    await chrome.run('globalThis.arkTest.reset()')
+    await page.reload()
     await expect(page.locator('#again')).toBeVisible({ timeout: 10_000 })
-    const left = await chrome.run<string[]>('chrome.storage.local.get(null).then((all) => Object.keys(all))')
-    expect(left.filter((k) => !['settings', 'accounts', 'current'].includes(k))).toEqual([])
 
     // Restored from the backup, both accounts are made again, the same.
     await page.click('#import')
@@ -145,7 +187,7 @@ test('chrome: a page opens Ark, locked, and is answered when it closes', async (
     await chrome.run('globalThis.connecting')
     await chrome.run(`globalThis.arkTest.handle({ type: 'ark:lock' })`)
 
-    const opening = chrome.context.waitForEvent('page', { predicate: (p) => p.url().endsWith('/popup.html?window') })
+    const opening = chrome.context.waitForEvent('page', { predicate: (p) => p.url().includes('/popup.html?window') })
     await chrome.run(`(globalThis.opened = 'waiting', globalThis.arkTest.request(${JSON.stringify(origin)}, 'ark_open', []).then((v) => (globalThis.opened = v)), true)`)
     const ark = await opening
     await expect(ark.locator('#unlock')).toBeVisible({ timeout: 10_000 })

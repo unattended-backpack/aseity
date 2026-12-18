@@ -43,6 +43,8 @@ type Requests =
   | { type: 'ark:create'; opened: Opened; imported?: boolean }
   | { type: 'ark:ping' }
   | { type: 'ark:unlock'; opened: Omit<Opened, 'sealed'> }
+  /** Ark with no account unlocked by its seed's keystore: the key its password derives, and the header. */
+  | { type: 'ark:unlock-seed'; key: string; header: string }
   | { type: 'ark:lock' }
   | { type: 'ark:refresh' }
   | { type: 'ark:preview'; calls: Call[] }
@@ -111,6 +113,7 @@ export type Answers = {
   'ark:create': State
   'ark:ping': true
   'ark:unlock': State
+  'ark:unlock-seed': State
   'ark:lock': State
   'ark:refresh': State
   'ark:preview': Preview
@@ -134,7 +137,7 @@ export type Answers = {
   'ark:restore': State
   'ark:account-rename': State
   'ark:account-remove': State
-  'ark:sealed': { sealed: string }
+  'ark:sealed': { sealed: string; seeded?: boolean }
   'ark:operator-remove': State
   'ark:operator-add': State
   'ark:vault-new': State

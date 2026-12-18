@@ -3,7 +3,7 @@ import { OPERATOR_HINT, operatorBox, operatorRows, rpcPart } from './endpoints'
 import { browser } from '#imports'
 import { ask } from './ask'
 import { showApproval } from './approval-view'
-import { chainLabel, chainName, explorerTx } from './chains'
+import { chainName, explorerTx } from './chains'
 import { fact, h, patch, short, skeleton, tip } from './dom'
 import { saveFile } from './file'
 import { create, open, openBackup } from './keystore'
@@ -82,12 +82,14 @@ const shut = () => {
   if (!picking) return
   picking = false
   deleting = null
+  renaming = null
   render()
 }
 document.addEventListener('click', (e) => {
   if (!e.composedPath().some((n) => n instanceof Element && n.classList.contains('account-pick'))) shut()
 })
-document.addEventListener('keydown', (e) => e.key === 'Escape' && shut())
+// Escape while an account is renamed leaves its name as it was, and the dropdown open.
+document.addEventListener('keydown', (e) => e.key === 'Escape' && (renaming ? ((renaming = null), render()) : shut()))
 const app = h('div', { id: 'app' })
 host.replaceChildren(
   ...(options.topBar === false ? [] : [h('div', { class: 'top' }, h('h1', {}, signer.name), h('span', { class: 'spacer' }), lockButton, themeButton)]),
@@ -121,6 +123,8 @@ let view: View = { name: 'home' }
 let picking = false
 let pickSearch = ''
 let deleting: { id: string; name: string; account?: string } | null = null
+/** The account whose name is being typed in the dropdown, if one is. */
+let renaming: string | null = null
 /** The view's note: a notice, an error, or (`node`) what the node said when it was last read. */
 let note: { text: string; bad: boolean; node?: boolean } | undefined
 /** The backup file chosen in the import view: kept while the view is drawn again, as after a wrong password. */
@@ -230,13 +234,10 @@ function press(event?: Event, what = ''): void {
   const box = button instanceof Element ? button.closest('section') : null
   const own = box?.querySelector<HTMLElement>('.note[role=status]')
   noteIn = own ? box!.getAttribute('data-key') : null
-  // Said where it was pressed; what another box or the view said before is done with.
+  // What another box or the view said before is done with. The work is shown by the button alone, no words: `what`
+  // is its name for assistive technology.
   for (const old of app.querySelectorAll<HTMLElement>('.note[role=status]')) old.textContent = ''
-  const line = what ? (own ?? app.querySelector<HTMLElement>('#app > .note[role=status], :scope > .note[role=status]')) : null
-  if (line) {
-    line.className = 'note working'
-    line.textContent = what
-  }
+  if (what && button instanceof HTMLButtonElement) button.setAttribute('aria-description', what)
 }
 
 function release(): void {
@@ -245,6 +246,7 @@ function release(): void {
   for (const button of host.querySelectorAll('.pending')) {
     button.classList.remove('pending')
     button.removeAttribute('aria-busy')
+    button.removeAttribute('aria-description')
   }
   if (typing?.isConnected) queueMicrotask(() => typing?.isConnected && typing.focus())
 }
@@ -323,7 +325,8 @@ function keyOf(s: State): string {
  */
 function render(all = false): void {
   if (answering) return
-  lockButton.hidden = state?.stage !== 'unlocked'
+  // Open with no account (its last deleted), Ark can still be locked.
+  lockButton.hidden = !(state?.stage === 'unlocked' || (state?.stage === 'new' && state.opened === true))
   const key = state ? keyOf(state) : 'sketch'
   const parts = state ? views(state) : sketch()
   if (key === drawn) patch(app, parts, all)
@@ -361,7 +364,7 @@ function views(s: State): HTMLElement[] {
     return lockedView()
   }
   const screens = {
-    new: () => (view.name === 'import' ? importView() : s.opened ? another(s) : welcome()),
+    new: () => (view.name === 'import' ? importView() : s.opened ? another() : welcome()),
     locked: () => lockedView(),
     unlocked: () => unlockedView(s),
   }
@@ -516,16 +519,21 @@ function rpcBox(s: State): HTMLElement {
 
 /** Another account's vault, Ark unlocked: made here and sealed under Ark's one password, which is not asked again. */
 /** The account whose vault was last asked to be made at once (`another`): asked once, so that a refusal is said, not repeated. */
-let making: string | null = null
 
-/** An account with no vault, while Ark is open: its vault is made at once, the seed's next, with nothing to answer. */
-function another(s: State): HTMLElement[] {
-  const id = s.accounts?.find((a) => a.current)?.id ?? ''
-  if (making !== id) {
-    making = id
-    queueMicrotask(() => void act(() => ask({ type: 'ark:vault-new', quick: true }), { name: 'home' }, undefined, 'Making a leanSPHINCS key and sealing it'))
-  }
-  return [noteLine()]
+/**
+ * Ark open with no account (its last deleted): its password and seed kept, the top box says so, and Add Account makes
+ * the seed's first account again, the same one.
+ */
+function another(): HTMLElement[] {
+  return [
+    h(
+      'section',
+      { class: 'no-accounts', 'data-key': 'no-accounts' },
+      h('p', { class: 'line' }, 'No accounts.'),
+      h('div', { class: 'stack' }, h('button', { type: 'button', class: 'primary', id: 'add-account', onclick: (e) => void act(() => ask({ type: 'ark:vault-new', quick: true }), { name: 'home' }, e, 'Making the account') }, 'Add Account')),
+    ),
+    noteLine(),
+  ]
 }
 
 function welcome(): HTMLElement[] {
@@ -609,7 +617,12 @@ function lockedView(): HTMLElement[] {
     event.preventDefault()
     await act(
       async () => {
-        const { sealed } = await ask({ type: 'ark:sealed' })
+        const { sealed, seeded } = await ask({ type: 'ark:sealed' })
+        // No account (the last deleted): the password opens Ark's seed.
+        if (seeded) {
+          const { key, header } = await openBackup(sealed, password.value)
+          return ask({ type: 'ark:unlock-seed', key, header, quick: true })
+        }
         const { sealed: _, ...opened } = await open(sealed, password.value)
         return ask(adopting ? { type: 'ark:account-adopt', opened, quick: true } : { type: 'ark:unlock', opened, quick: true })
       },
@@ -737,6 +750,8 @@ function pageBox(sites: string[]): HTMLElement {
     { class: 'page', 'data-key': 'page' },
     fact(
       page ? `Current Page, ${connected ? 'Connected' : 'Not Connected'}` : 'Current Page',
+      // Its square, as the page's own status: green connected, red not (or no website), grey while it is looked for.
+      h('span', { class: `dot${page === undefined ? '' : connected ? ' ok' : ' bad'}`, 'data-key': 'dot' }),
       page === undefined ? skeleton('https://example.com') : (page ?? 'No website is open in this tab.'),
     ),
     h(
@@ -767,7 +782,7 @@ function connectedPages(s: State): HTMLElement {
       'button',
       { type: 'button', class: 'fold', id: 'pages', 'aria-expanded': String(listed), onclick: () => ((listed = !listed), (search = ''), render()) },
       h('span', {}, `Connected Pages (${sites.length})`),
-      h('span', { 'aria-hidden': 'true' }, listed ? '▾' : '▸'),
+      h('span', { class: 'caret', 'aria-hidden': 'true' }, listed ? '▾' : '▸'),
     ),
     ...(listed
       ? sites.length
@@ -930,7 +945,6 @@ function historyView(s: State): HTMLElement[] {
     h(
       'section',
       {},
-      fact('Chain', chainLabel(s.settings.chainId)),
       ...(s.history.length ? s.history.map((e) => entryView(s, e, false)) : [h('p', { class: 'soft' }, 'Nothing sent yet.')]),
     ),
   ]
@@ -986,7 +1000,7 @@ async function saveBackup(event?: Event): Promise<void> {
     if (saved === true) {
       given(await ask({ type: 'ark:backed-up', sealed, quick: true }))
       if (view.name === 'settings') view = { name: 'settings' }
-      note = { text: 'Saved. The backup opens with this password; keep it apart from the password.', bad: false }
+      note = undefined
     } else note = { text: saved === 'blocked' ? 'Press Export Backup to save your new backup.' : 'No backup was saved.', bad: true }
   } catch (error) {
     note = { text: error instanceof Error ? error.message : String(error), bad: true }
@@ -1100,6 +1114,17 @@ function operatorsBox(key: string | null, chosen: Record<string, string[]>, titl
 // Accounts
 // ---------------------------------------------------------------------------
 
+const PENCIL_SVG = `<svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M13.5 3.5l3 3L7 16H4v-3zM11.5 5.5l3 3"/></svg>`
+const CHECK_SVG = `<svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M4 10.5l4 4 8-9"/></svg>`
+const CROSS_SVG = `<svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.8"><path d="M5 5l10 10M15 5L5 15"/></svg>`
+
+/**
+ * An address on one line, however narrow: as much of it as fits, its last six characters always shown, the rest cut
+ * in the middle with an ellipsis. All of it is still there, to select and copy, and in its title.
+ */
+const addr = (address: string): HTMLElement =>
+  h('span', { class: 'addr mono', title: address }, h('span', { class: 'head' }, address.slice(0, -6)), h('span', { class: 'tail' }, address.slice(-6)))
+
 const TRASH_SVG = `<svg aria-hidden="true" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="1.6"><path d="M3.5 5.5h13M8 5.5V3.75h4V5.5M5.25 5.5l.75 11h8l.75-11M8.5 8.5v5.5M11.5 8.5v5.5"/></svg>`
 
 /** An account as the dropdown names it: its name if it has one, else its vault's address. */
@@ -1113,10 +1138,11 @@ const nameOf = (a: { name: string; account?: string }): string => a.name || a.ac
 function accountPicker(s: State): HTMLElement {
   const all = s.accounts ?? []
   const using = all.find((a) => a.current)
-  const shown = (a: (typeof all)[number]) => (a.name ? a.name : a.account ? short(a.account) : 'New account')
+  const shown = (a: (typeof all)[number]) => (a.name ? a.name : a.account ? addr(a.account) : 'New account')
   const close = () => {
     picking = false
     deleting = null
+    renaming = null
     render()
   }
   const trigger = h(
@@ -1132,7 +1158,7 @@ function accountPicker(s: State): HTMLElement {
     menu = h(
       'div',
       { class: 'account-menu', 'data-key': 'deleting' },
-      h('p', { class: 'line' }, 'Are you sure you want to delete ', d.name ? h('b', {}, d.name + ' ') : '', d.account ? h('span', { class: 'mono' }, d.account) : 'this account', '?'),
+      h('p', { class: 'line' }, 'Are you sure you want to delete', d.name ? h('b', { class: 'name' }, d.name) : '', d.account ? h('span', { class: 'asked' }, addr(d.account), '?') : ' this account?'),
       h(
         'div',
         { class: 'row two' },
@@ -1157,8 +1183,24 @@ function accountPicker(s: State): HTMLElement {
         { class: 'account-list' },
         ...(found.length
           ? found.map((a) => {
-              const trash = h('button', { type: 'button', class: 'icon trash', title: 'Delete', 'aria-label': `Delete ${nameOf(a)}`, onclick: () => ((deleting = { id: a.id, name: a.name, ...(a.account ? { account: a.account } : {}) }), render()) })
+              const trash = h('button', { type: 'button', class: 'icon trash', title: 'Delete', 'aria-label': `Delete ${nameOf(a)}`, onclick: () => ((deleting = { id: a.id, name: a.name, ...(a.account ? { account: a.account } : {}) }), (renaming = null), render()) })
               trash.innerHTML = TRASH_SVG
+              if (renaming === a.id) {
+                const save = (event: Event) => {
+                  const typed = (app.querySelector<HTMLInputElement>('#account-name')?.value ?? '').trim()
+                  void act(() => ask({ type: 'ark:account-rename', id: a.id, name: typed, quick: true }), { name: 'home' }, event).then((done) => done && ((renaming = null), render()))
+                }
+                const field = h('input', { type: 'text', id: 'account-name', class: 'account-name', value: a.name, placeholder: a.account ?? 'Name', maxlength: '40', autocomplete: 'off', spellcheck: 'false', 'aria-label': 'Account name' }) as HTMLInputElement
+                field.addEventListener('keydown', (e) => e.key === 'Enter' && (e.preventDefault(), save(e)))
+                queueMicrotask(() => app.querySelector<HTMLInputElement>('#account-name')?.focus())
+                const ok = h('button', { type: 'button', class: 'icon', id: 'account-name-save', title: 'Save', 'aria-label': 'Save name', onclick: save })
+                ok.innerHTML = CHECK_SVG
+                const no = h('button', { type: 'button', class: 'icon', title: 'Cancel', 'aria-label': 'Cancel', onclick: () => ((renaming = null), render()) })
+                no.innerHTML = CROSS_SVG
+                return h('div', { class: `account-row renaming${a.current ? ' current' : ''}`, 'data-key': `${a.id}:name` }, field, ok, no)
+              }
+              const pencil = h('button', { type: 'button', class: 'icon pencil', title: 'Rename', 'aria-label': `Rename ${nameOf(a)}`, onclick: () => ((renaming = a.id), render()) })
+              pencil.innerHTML = PENCIL_SVG
               return h(
                 'div',
                 { class: `account-row${a.current ? ' current' : ''}`, 'data-key': a.id },
@@ -1170,9 +1212,10 @@ function accountPicker(s: State): HTMLElement {
                     'aria-current': a.current ? 'true' : undefined,
                     onclick: (e) => (a.current ? close() : void act(() => ask({ type: 'ark:account-switch', id: a.id, quick: true }), { name: 'home' }, e, 'Switching').then(() => close())),
                   },
-                  a.name ? h('span', {}, a.name) : false,
-                  h('span', { class: 'mono' }, a.account ?? 'no vault yet'),
+                  a.name ? h('span', { class: 'name' }, a.name) : false,
+                  a.account ? addr(a.account) : h('span', { class: 'mono' }, 'no vault yet'),
                 ),
+                pencil,
                 trash,
               )
             })

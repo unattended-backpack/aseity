@@ -104,7 +104,6 @@ button:disabled { opacity: 0.4; cursor: default; }
 .note[role=status], .note[role=status]:empty { display: block; min-height: 20px; }
 /* Between a view's boxes, the line sits in the gap's own room, the same whether it says anything or not. */
 #app > .note[role=status] { margin: -8px 0; }
-.note.working::after { content: " ▮"; animation: blink 1s steps(1) infinite; }
 .note.bad { color: var(--red); } .note.good { color: var(--green); }
 .alarm { background: var(--alarm); color: var(--ink); padding: 10px 14px; }
 a { color: var(--link); text-decoration: none; }
@@ -200,15 +199,27 @@ button.copy.hex { white-space: nowrap; overflow-wrap: normal; font-size: min(13p
    under it, its list scrolled within it, so that opening it moves nothing. */
 .account-pick { position: relative; }
 button.account-pick-button { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; text-align: left; background: var(--panel); }
-button.account-pick-button .who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-button.account-pick-button .caret { flex: none; color: var(--soft); }
+button.account-pick-button .who { display: block; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* An address on one line at any width: as much as fits, cut in the middle, its last six characters kept. */
+.addr { display: flex; min-width: 0; max-width: 100%; white-space: nowrap; }
+.addr .head { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.addr .tail { flex: none; }
+/* Every expand and collapse caret: large enough to see at a glance, in a fixed box so that turning it moves nothing. */
+.caret { display: inline-block; flex: none; width: 1em; text-align: center; font-size: 20px; line-height: 1; color: var(--soft); }
 .account-menu { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 25; background: var(--panel); border: 2px solid var(--line); padding: 10px;
   box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18); display: flex; flex-direction: column; gap: 10px; }
 .account-list { max-height: 240px; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; }
 .account-row { display: flex; align-items: center; gap: 4px; border-bottom: 1px solid var(--rule); }
 .account-row:last-child { border-bottom: 0; }
 button.account-use { flex: 1 1 auto; min-width: 0; border: 0; padding: 8px 6px; text-align: left; background: transparent; display: flex; flex-direction: column; gap: 2px; }
-button.account-use .mono { font-size: 12px; color: var(--soft); overflow-wrap: anywhere; }
+button.account-use .mono { font-size: 12px; color: var(--soft); }
+button.account-use .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-row .icon { padding: 5px; }
+.account-row .icon svg { width: 16px; height: 16px; }
+.account-row .pencil { color: var(--soft); }
+.account-row .pencil:hover { color: var(--hover); }
+.account-row.renaming { padding: 4px 0 4px 2px; }
+.account-row input.account-name { flex: 1 1 auto; min-width: 0; }
 button.account-use:hover { background: var(--well); }
 .account-row.current button.account-use { box-shadow: inset 3px 0 0 var(--accent); }
 .account-row .trash { color: var(--soft); }
@@ -216,6 +227,9 @@ button.account-use:hover { background: var(--well); }
 .account-menu .row.two { margin: 0; flex-wrap: nowrap; }
 .account-menu .row.two button { flex: 1 1 0; }
 .account-menu .line { margin: 0; overflow-wrap: anywhere; }
+.account-menu .line .name { margin-left: 0.3em; }
+.account-menu .line .asked { display: flex; min-width: 0; }
+.account-menu .line .asked .addr { font-size: 12.5px; }
 button.danger { background: var(--red); border-color: var(--red); color: var(--bg); font-weight: 600; }
 button.danger:hover:not(:disabled) { border-color: var(--ink); }
 section .suggested div { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; overflow-wrap: anywhere; }

@@ -98,7 +98,7 @@ async function handle(request: Request): Promise<unknown> {
       return provider.pageIn(request.windowId)
     case 'ark:connect':
       await provider.connectPage(request.origin, request.windowId)
-      return { ...(await vault.state({ node: false })), notice: 'Connected. If the page still shows no account, press its own connect button.' }
+      return vault.state({ node: false })
     case 'ark:account-switch':
       await accounts.switchTo(request.id, provider.pendingApprovals().length > 0)
       return switched()
@@ -133,8 +133,13 @@ async function handle(request: Request): Promise<unknown> {
         const other = await readLocalOf<{ sealed: string }>(a.id, 'vault')
         if (other) return { sealed: other.sealed }
       }
+      // No account at all (the last deleted): Ark's seed, sealed under the same password.
+      const seed = await readLocal<string>('seed')
+      if (seed) return { sealed: seed, seeded: true }
       throw new Error('There is no vault here yet.')
     }
+    case 'ark:unlock-seed':
+      return vault.unlockSeed(request.key, request.header).then(resumed)
     case 'ark:vault-new':
       return vault.createHere()
     case 'ark:account-adopt':

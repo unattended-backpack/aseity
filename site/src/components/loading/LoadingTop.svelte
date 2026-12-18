@@ -19,8 +19,8 @@
   </div>
 </header>
 <div class="status">
-  <span class="chain node"><span class="dot"></span><Skeleton chars={19} /><button type="button" class="link off" tabindex="-1">Set Node</button></span>
-  <span class="chain operator"><span class="dot"></span><Skeleton chars={23} /><button type="button" class="link off" tabindex="-1">Set Operator</button></span>
+  <span class="chain node"><span class="dot"></span><Skeleton chars={19} /></span>
+  <span class="chain operator"><span class="dot"></span><Skeleton chars={23} /></span>
   <span class="contents" data-sk-at="machine"><SkChips count={CAP.chips} /></span>
   <span class="hub"><span class="mono"><Skeleton chars={42} /></span><span class="sk icon-sk"></span></span>
 </div>

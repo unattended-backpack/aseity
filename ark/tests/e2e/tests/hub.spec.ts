@@ -434,7 +434,7 @@ test('chrome: the same in the page\'s own signer', async () => {
     await box.locator('.add-operator').click()
     await expect(tab.locator('#operator .said')).toHaveText('Operator connected.')
     await box.getByRole('button', { name: `Remove ${operator}` }).click()
-    await tab.locator('#operator').getByRole('button', { name: 'Set Operator' }).click()
+    await tab.locator('#set-operator').click()
     await expect(tab.locator('#approve')).toBeVisible()
   } finally {
     await bg.close()

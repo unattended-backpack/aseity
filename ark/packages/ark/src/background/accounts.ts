@@ -120,8 +120,11 @@ export async function remove(id: string, waiting: boolean): Promise<void> {
   if (!all.some((a) => a.id === id)) throw new Error(`${it(true)} has no such account.`)
   if (all.length === 1) {
     if (waiting) throw new Error('A page has a request waiting for an answer: answer it first.')
+    // The last account gone, Ark keeps its password and its seed, open as it was: Add Account makes the seed's first
+    // account again, the same. Only what was the account's, and the pages connected to it, go.
+    const kept = new Set(['settings', 'keyring', 'keyring-key', 'seed', 'seed-open', 'backed-up'])
     for (const area of [browser.storage.local, browser.storage.session]) {
-      const gone = Object.keys((await area.get(null)) ?? {}).filter((key) => key !== 'settings')
+      const gone = Object.keys((await area.get(null)) ?? {}).filter((key) => !kept.has(key))
       if (gone.length) await area.remove(gone)
     }
     await use(MAIN)

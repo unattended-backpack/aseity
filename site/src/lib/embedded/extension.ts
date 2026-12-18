@@ -111,6 +111,7 @@ const windows = {
   update: async (_id: number, _info: { focused?: boolean }): Promise<void> => undefined,
   create: async (_info: { url: string; type: string; width: number; height: number }): Promise<{ id?: number } | undefined> => undefined,
   remove: async (_id: number): Promise<void> => undefined,
+  getLastFocused: async (_info: { windowTypes: string[] }): Promise<{ id?: number } | undefined> => undefined,
 };
 
 /** No other page reaches a page's own Ark, so none is ever in a tab beside it. */

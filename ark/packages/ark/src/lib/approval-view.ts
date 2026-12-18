@@ -3,7 +3,7 @@ import { operatorPart, rpcPart } from './endpoints'
 import { ask } from './ask'
 import { chainLabel } from './chains'
 import { fact, h, patch, skeleton } from './dom'
-import { open } from './keystore'
+import { open, openBackup } from './keystore'
 import type { Approval } from './messages'
 import type { State } from './types'
 import { ether } from './units'
@@ -118,9 +118,14 @@ export async function showApproval(app: HTMLElement, id: string, done: (after?: 
       press(event)
       await painted()
       try {
-        const { sealed } = await ask({ type: 'ark:sealed' })
-        const { sealed: _, ...opened } = await open(sealed, password.value)
-        await ask({ type: 'ark:unlock', opened, quick: true })
+        const { sealed, seeded } = await ask({ type: 'ark:sealed' })
+        if (seeded) {
+          const { key, header } = await openBackup(sealed, password.value)
+          await ask({ type: 'ark:unlock-seed', key, header, quick: true })
+        } else {
+          const { sealed: _, ...opened } = await open(sealed, password.value)
+          await ask({ type: 'ark:unlock', opened, quick: true })
+        }
         note = ''
       } catch (error) {
         note = error instanceof Error ? error.message : String(error)

@@ -44,10 +44,10 @@
 
 <div class="status">
   <span class="chain node" id="chain" title={nodeWhy}>
-    <span class="dot {node === 'reading' ? '' : node === 'ok' ? 'ok' : 'bad'}"></span>{#if node === 'reading'}<Skeleton chars={19} />{:else}<span class="said">{node === 'ok' ? 'Node connected.' : node === 'away' ? 'Node not answering.' : 'No node.'}</span>{/if}<button type="button" class="link" class:off={!nodeCanSet} tabindex={nodeCanSet ? 0 : -1} onclick={setNode}>Set Node</button>
+    <span class="dot {node === 'reading' ? '' : node === 'ok' ? 'ok' : 'bad'}"></span>{#if node === 'reading'}<Skeleton chars={19} />{:else if nodeCanSet}<button type="button" class="link said" id="set-node-status" onclick={setNode}>{node === 'away' ? 'Node not answering.' : 'No node.'}</button>{:else}<span class="said">{node === 'ok' ? 'Node connected.' : node === 'away' ? 'Node not answering.' : 'No node.'}</span>{/if}
   </span>
   <span class="chain operator" id="operator" title={opReading ? '' : opWhy}>
-    <span class="dot {opReading ? '' : link.phase === 'open' ? 'ok' : 'bad'}"></span>{#if opReading}<Skeleton chars={23} />{:else}<span class="said">{link.phase === 'open' ? 'Operator connected.' : link.phase === 'away' ? 'Operator not answering.' : 'No operator.'}</span>{/if}<button type="button" class="link" class:off={!opCanSet} tabindex={opCanSet ? 0 : -1} onclick={setOperator}>Set Operator</button>
+    <span class="dot {opReading ? '' : link.phase === 'open' ? 'ok' : 'bad'}"></span>{#if opReading}<Skeleton chars={23} />{:else if opCanSet}<button type="button" class="link said" id="set-operator" onclick={setOperator}>{link.phase === 'away' ? 'Operator not answering.' : 'No operator.'}</button>{:else}<span class="said">{link.phase === 'open' ? 'Operator connected.' : link.phase === 'away' ? 'Operator not answering.' : 'No operator.'}</span>{/if}
   </span>
   <span class="contents" id="pulse">
     {#if machine}

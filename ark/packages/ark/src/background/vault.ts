@@ -337,7 +337,7 @@ export async function state(options: { node?: boolean } = {}): Promise<State> {
   const sites = (await readLocal<string[]>('permissions')) ?? []
   const views = await accounts.views()
   const isOpen = await opened()
-  const base = { settings: s, history: await history(s.chainId), fund: ark.relayFund(), sites, accounts: views, opened: isOpen, locked: !isOpen && views.some((v) => v.account) }
+  const base = { settings: s, history: await history(s.chainId), fund: ark.relayFund(), sites, accounts: views, opened: isOpen, locked: !isOpen && (views.some((v) => v.account) || (await readLocal('keyring')) !== undefined) }
   const seedSaved = (await readLocal<boolean>('backed-up')) === true
   if (!vault) return { ...base, stage: 'new', backedUp: false }
   // Ark's backup is its seed's: saved once, it makes every account again. An account from before the seed has its own.
@@ -428,6 +428,19 @@ export async function createHere(): Promise<State> {
     await writeLocal('vault', { sealed: await reseal(secrets, ring.key, ring.header), account: secrets.account, backedUp: false })
     await accounts.setIndex(await inUse(), index)
     await openAll(ring)
+    return state({ node: false })
+  })
+}
+
+/** Unlocks an Ark with no account by its seed, sealed under its password: the key given must open it. */
+export async function unlockSeed(key: string, header: string): Promise<State> {
+  return exclusive(async () => {
+    const seed = await readLocal<string>('seed')
+    if (!seed) throw new Error('There is no vault here yet.')
+    const known = await readLocal<{ header: string }>('keyring')
+    if (known && known.header !== header) throw new Error('That keystore is not this one.')
+    readSeeded((await core()).keystoreOpen(fromHex(key), seed))
+    await openAll({ key, header })
     return state({ node: false })
   })
 }
