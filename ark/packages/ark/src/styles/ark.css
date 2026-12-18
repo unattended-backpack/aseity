@@ -110,7 +110,11 @@ a { color: var(--link); text-decoration: none; }
 a:hover { text-decoration: underline; }
 
 /* The vault's views. */
-#app { display: flex; flex-direction: column; gap: 12px; }
+#app { display: flex; flex-direction: column; gap: 12px; flex: 1 0 auto; }
+/* History: the home view's last panel, filling the rest of the view to its foot and scrolling within itself; when what
+   is above leaves it less than its least height, the view scrolls instead. */
+section.history { flex: 1 1 0; min-height: 220px; overflow-y: auto; overscroll-behavior: contain; }
+section.history > .pending-note { margin: 0; padding: 10px 0; border-top: 1px solid var(--rule); }
 .spacer { flex: 1 1 auto; }
 .top { gap: 4px; }
 .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }

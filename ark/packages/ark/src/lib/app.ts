@@ -104,7 +104,6 @@ type View =
   | { name: 'home' }
   | { name: 'send'; draft?: { to: string; amount: string; data: string } }
   | { name: 'review'; calls: Call[]; lines: Line[]; rotation?: boolean }
-  | { name: 'history' }
   | { name: 'resign'; entry: Entry; least: string; paid: string }
   /** `at`: the box a link led to, brought to the middle of the view and marked (`reveal`). */
   | { name: 'settings'; at?: 'backup' }
@@ -458,11 +457,12 @@ function sketch(): HTMLElement[] {
         last.node ? fact(h('span', {}, 'Relay Address ', skeleton('0'), ' ', tip(RELAY_EXPLAINED)), skeleton(ADDRESS_SAMPLE, 'hex')) : false,
         last.node ? fact('Relay Balance', skeleton('0.000000 Ether')) : false,
         last.keys ? h('p', { class: 'soft' }, skeleton('Signs with key 1 of 2 on this chain.')) : false,
-        h('div', { class: 'stack' }, ...['Send', 'History', 'Settings'].map((label, i) => hidden(h('button', { type: 'button', class: i === 0 ? 'primary' : undefined, tabindex: '-1' }, label)))),
+        h('div', { class: 'stack' }, ...['Send', 'Settings'].map((label, i) => hidden(h('button', { type: 'button', class: i === 0 ? 'primary' : undefined, tabindex: '-1' }, label)))),
       ),
       options.pages ? pageBox([]) : false,
       last.unsaved ? h('div', { class: 'alarm' }, 'You have no backup. ', h('button', { type: 'button', class: 'link', tabindex: '-1' }, 'Export one.')) : false,
       noteLine(),
+      h('section', { class: 'history', 'aria-busy': 'true', 'data-key': 'history' }),
     ].filter((p): p is HTMLElement => p !== false)
   }
   return [noteLine()]
@@ -670,8 +670,6 @@ function unlockedView(s: State): HTMLElement[] {
       return sendView(s, view.draft)
     case 'review':
       return reviewView(s, view)
-    case 'history':
-      return historyView(s)
     case 'resign':
       return resignView(s, view)
     case 'settings':
@@ -729,16 +727,16 @@ function home(s: State): HTMLElement[] {
         node && headEmpty(s)
           ? tip(UNFUNDED, 'bad', h('button', { type: 'button', class: 'primary', id: 'send', disabled: true }, 'Send'))
           : h('button', { type: 'button', class: 'primary', id: 'send', onclick: () => go({ name: 'send' }), disabled: !s.reading && !st }, 'Send'),
-        h('button', { type: 'button', onclick: () => go({ name: 'history' }) }, 'History'),
         h('button', { type: 'button', onclick: () => go({ name: 'settings' }) }, 'Settings'),
       ),
     ),
     options.pages ? pageBox(s.sites ?? []) : false,
     !node ? rpcBox(s) : false,
     !s.backedUp ? h('div', { class: 'alarm' }, 'You have no backup. ', h('button', { type: 'button', class: 'link', onclick: () => go({ name: 'settings', at: 'backup' }) }, 'Export one.')) : false,
-    pendingSection(s, true),
     // At the foot: a note of any length, coming late (the node's error), moves nothing above it.
     noteLine(),
+    // Last, filling the rest of the view and scrolling within itself: everything sent, what is pending first.
+    historyPanel(s),
   ]
   return sections.filter(Boolean) as HTMLElement[]
 }
@@ -817,9 +815,13 @@ function connectedPages(s: State): HTMLElement {
 }
 
 /** The transactions not yet landed, newest first: only the last signed at each nonce can be signed again. */
-function pendingSection(s: State, canResign: boolean): HTMLElement | false {
+/**
+ * Everything sent, in a panel of its own at the foot of the home view, filling it to the bottom and scrolling within
+ * itself. What is pending comes first, to watch until it lands (each nonce's latest, to sign again at a higher fee);
+ * then the rest, newest first.
+ */
+function historyPanel(s: State): HTMLElement {
   const pending = s.history.filter((e) => e.status === 'pending')
-  if (pending.length === 0) return false
   const latest = new Set<string>()
   const seen = new Set<string>()
   for (const e of pending) {
@@ -827,11 +829,14 @@ function pendingSection(s: State, canResign: boolean): HTMLElement | false {
     if (!seen.has(key)) latest.add(e.hash)
     seen.add(key)
   }
+  const rest = s.history.filter((e) => e.status !== 'pending')
   return h(
     'section',
-    { class: 'pending' },
-    ...pending.filter((e) => latest.has(e.hash)).map((e) => entryView(s, e, canResign)),
-    h('p', { class: 'soft' }, `${it(true)} never raises a fee by itself. Until this lands, nothing else is sent from its relay address: wait, or sign it again at a higher fee.`),
+    { class: 'history', 'data-key': 'history' },
+    ...pending.map((e) => entryView(s, e, latest.has(e.hash))),
+    pending.length ? h('p', { class: 'soft pending-note' }, `${it(true)} never raises a fee by itself. Until a pending transaction lands, nothing else is sent from its relay address: wait, or sign it again at a higher fee.`) : false,
+    ...rest.map((e) => entryView(s, e, false)),
+    s.history.length ? false : h('p', { class: 'soft' }, 'Nothing sent yet.'),
   )
 }
 
@@ -959,17 +964,6 @@ function reviewView(s: State, v: Extract<View, { name: 'review' }>): HTMLElement
   ]
 }
 
-function historyView(s: State): HTMLElement[] {
-  return [
-    back(),
-    h(
-      'section',
-      {},
-      ...(s.history.length ? s.history.map((e) => entryView(s, e, false)) : [h('p', { class: 'soft' }, 'Nothing sent yet.')]),
-    ),
-  ]
-}
-
 function resignView(s: State, v: Extract<View, { name: 'resign' }>): HTMLElement[] {
   // The least, rounded up to a thousandth of a gwei, as the field's first value.
   const least = BigInt(v.least)
@@ -1069,7 +1063,7 @@ function settingsView(s: State): HTMLElement[] {
     h(
       'section',
       { 'data-key': 'backup', 'data-box': 'backup', class: view.name === 'settings' && view.at === 'backup' ? 'linked' : undefined },
-      h('p', { class: 'soft' }, `Export a password-protected backup of ${signer.name || 'this embedded signer'}: its seed, which makes every one of its accounts again.`),
+      h('p', { class: 'soft' }, 'Export a password-protected backup of your accounts.'),
       h('div', { class: 'stack' }, h('button', { type: 'button', id: 'export', onclick: (e) => void saveBackup(e) }, 'Export Backup')),
     ),
     ...(options.pages ? [connectedPages(s)] : []),
