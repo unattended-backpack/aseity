@@ -5,6 +5,7 @@ import { ask } from './ask'
 import { showApproval } from './approval-view'
 import { chainName, explorerTx } from './chains'
 import { addr, fact, h, patch, said, short, skeleton, tip } from './dom'
+import { gasPart, type GasPart } from './gas'
 import { saveFile } from './file'
 import { create, open, openBackup } from './keystore'
 import { apply, toggle } from './theme'
@@ -926,11 +927,17 @@ function sendView(s: State, draft = { to: '', amount: '', data: '' }): HTMLEleme
 }
 
 /** The clear-signing view: what the core read the calls to do. Nothing here comes from the page that asked. */
+/** Each review's gas price, made once for it and kept across redraws. */
+const reviewGas = new WeakMap<object, GasPart>()
+
 function reviewView(v: Extract<View, { name: 'review' }>): HTMLElement[] {
+  let gas = reviewGas.get(v)
+  if (!gas) reviewGas.set(v, (gas = gasPart()))
   const confirm = async (event: Event) => {
-    if (!v.rotation) return void act(() => ask({ type: 'ark:send', calls: v.calls, quick: true }), { name: 'home' }, event, 'Signing with leanSPHINCS and sending')
+    // A send goes at the gas price shown: one just typed is kept first.
+    if (!v.rotation) return void act(() => gas.saved().then(() => ask({ type: 'ark:send', calls: v.calls, quick: true })), { name: 'home' }, event, 'Signing with leanSPHINCS and sending')
     // The new key is the seed's next for this account: the backup makes it again, and needs no new one.
-    await act(() => ask({ type: 'ark:rotate', quick: true }), { name: 'settings' }, event, 'Sealing the new key, then signing the rotation')
+    await act(() => gas.saved().then(() => ask({ type: 'ark:rotate', quick: true })), { name: 'settings' }, event, 'Sealing the new key, then signing the rotation')
   }
   return [
     back(v.rotation ? { name: 'settings' } : { name: 'send' }),
@@ -938,6 +945,7 @@ function reviewView(v: Extract<View, { name: 'review' }>): HTMLElement[] {
       'section',
       { class: 'review' },
       ...v.lines.map(said),
+      gas.element,
       v.calls.some((c) => c.data && c.data !== '0x') ? fact('Data', ...v.calls.map((c, k) => h('pre', { class: 'calldata' }, v.calls.length > 1 ? `${k + 1}. ${c.data || '0x'}` : c.data))) : false,
       h('p', { class: 'soft' }, `Read by ${it()} from the calls themselves. The relay chain pays the gas; what it does not spend comes back to the vault.`),
       h('div', { class: 'stack' }, h('button', { type: 'button', class: 'primary', id: 'confirm', onclick: (e) => void confirm(e) }, 'Sign and Send')),

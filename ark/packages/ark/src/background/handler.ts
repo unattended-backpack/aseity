@@ -69,6 +69,10 @@ async function handle(request: Request): Promise<unknown> {
       return vault.fees(request.hash)
     case 'ark:resign':
       return vault.resign(request.hash, request.fee)
+    case 'ark:gas':
+      return vault.gas()
+    case 'ark:gas-set':
+      return vault.setGas(request.chosen)
     case 'ark:rotate-preview':
       return { lines: await vault.rotatePreview() }
     case 'ark:rotate':

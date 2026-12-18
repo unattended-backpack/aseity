@@ -3,6 +3,7 @@ import { operatorPart, rpcPart } from './endpoints'
 import { ask } from './ask'
 import { chainLabel } from './chains'
 import { fact, h, patch, said, skeleton } from './dom'
+import { gasPart, type GasPart } from './gas'
 import { open, openBackup } from './keystore'
 import { SENDING, type Approval } from './messages'
 import type { State } from './types'
@@ -28,6 +29,8 @@ const painted = (): Promise<void> =>
 
 export async function showApproval(app: HTMLElement, id: string, done: (after?: State) => void): Promise<void> {
   let note = ''
+  /** A send's gas price: made once, kept across redraws. */
+  let gas: GasPart | null = null
   /** Which of the request's views `app` shows: locked (its password) or open (the request). */
   let drawn = ''
   const press = (event?: Event) => {
@@ -75,7 +78,8 @@ export async function showApproval(app: HTMLElement, id: string, done: (after?: 
     // why in its note, for the holder to put right or decline.
     const answer = (approve: boolean, event?: Event) => {
       press(event)
-      void ask({ type: 'ark:approval', id, approve, quick: true, ...(approve && approval.hub ? { choice: chosen() } : {}) }).then(
+      // A send goes at the gas price shown: one just typed is kept first.
+      void (approve && gas ? gas.saved() : Promise.resolve()).then(() => ask({ type: 'ark:approval', id, approve, quick: true, ...(approve && approval.hub ? { choice: chosen() } : {}) }).then(
         (after) => done(after),
         (error: unknown) => {
           if (!(approve && approval.hub)) return done()
@@ -85,7 +89,7 @@ export async function showApproval(app: HTMLElement, id: string, done: (after?: 
           // Drawn again in place, the boxes keep what was typed: Use These is as they make it, to try again.
           changed()
         },
-      )
+      ))
     }
     // A hub's node and operators: the holder types or pastes them in; what the page suggests is listed under, to copy.
     // Both are needed: Use These waits until the node (if the chain has none) and one operator at least are given.
@@ -172,6 +176,8 @@ export async function showApproval(app: HTMLElement, id: string, done: (after?: 
                 : false,
               ...approval.lines.map(said),
               approval.detail ? h('pre', { class: 'detail' }, approval.detail) : false,
+              // A send's gas price, above its data: the node's estimate, or the holder's own.
+              approval.kind === 'send' ? (gas ??= gasPart()).element : false,
               // Each call's data as it is sent, whole: what the lines above were read from.
               approval.data?.length
                 ? fact('Data', ...approval.data.map((d, k) => h('pre', { class: 'calldata', 'aria-label': approval.data!.length > 1 ? `Call ${k + 1}'s data` : 'Data' }, approval.data!.length > 1 ? `${k + 1}. ${d}` : d)))

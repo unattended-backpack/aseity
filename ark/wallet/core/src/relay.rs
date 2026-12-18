@@ -42,6 +42,9 @@ pub struct Relay<'a, N: Node, S: Store> {
     pub chain_id: u64,
     /// What the chain's transactions pay over the base fee, in wei.
     pub tip: u128,
+    /// The most the chain's transactions pay per gas toward the base fee, in wei, if the holder chose it (`base_cap`):
+    /// none, the node's base fee with room for it to rise.
+    pub base: Option<u128>,
     /// How long `publish` waits for its transaction, in seconds.
     pub wait: u64,
     pub echo: Echo,
@@ -147,7 +150,16 @@ impl<'a, N: Node, S: Store> Relay<'a, N, S> {
         replace: Replace,
     ) -> Result<Self> {
         let chain_id = node.chain_id().await?;
-        Ok(Relay { node, chain, store, chain_id, tip, wait, echo, replace, said: RefCell::new(Vec::new()) })
+        Ok(Relay { node, chain, store, chain_id, tip, base: None, wait, echo, replace, said: RefCell::new(Vec::new()) })
+    }
+
+    /// What a transaction may pay per gas toward the base fee: the holder's choice, or the node's base fee raised by
+    /// `rise`, room for it to go up before the transaction lands.
+    pub async fn base_cap(&self, rise: impl Fn(u128) -> u128) -> Result<u128> {
+        match self.base {
+            Some(base) => Ok(base),
+            None => Ok(rise(self.node.base_fee().await?)),
+        }
     }
 
     fn say(&self, line: String) {
@@ -166,9 +178,10 @@ impl<'a, N: Node, S: Store> Relay<'a, N, S> {
         self.said.borrow_mut().push(line);
     }
 
-    /// The legacy gas price of the chain's own transactions: the base fee with room for one block's rise, and the tip.
+    /// The legacy gas price of the chain's own transactions: the base fee with room for one block's rise (or the base
+    /// fee the holder chose), and the tip.
     pub async fn chain_price(&self) -> Result<u128> {
-        Ok(self.node.base_fee().await? * 9 / 8 + self.tip)
+        Ok(self.base_cap(|base| base * 9 / 8).await? + self.tip)
     }
 
     /// The first address of the chain that has never sent, searched from the index hint.
@@ -617,7 +630,7 @@ impl<'a, N: Node, S: Store> Relay<'a, N, S> {
     }
 
     /// The EntryPoint path's transaction: the head submits `handleOps`, with a fifth more gas than the node estimates,
-    /// at twice the base fee and the tip.
+    /// at twice the base fee (or the base fee the holder chose) and the tip.
     pub async fn entry_point_plan(&self, index: u64, entry_point: &Address, data: Vec<u8>) -> Result<Plan> {
         let head = self.unmoved_head(index).await?;
         let estimate = match self.node.estimate(&head, entry_point, 0, &data).await? {
@@ -628,7 +641,7 @@ impl<'a, N: Node, S: Store> Relay<'a, N, S> {
             }
         };
         let gas = estimate * 13 / 10;
-        let fee = Fee::Dynamic { max_fee: 2 * self.node.base_fee().await? + self.tip, tip: self.tip };
+        let fee = Fee::Dynamic { max_fee: self.base_cap(|base| 2 * base).await? + self.tip, tip: self.tip };
         Ok(Plan { index, to: *entry_point, value: Value::Wei(0), data, gas, fee, kind: "EntryPoint".into() })
     }
 

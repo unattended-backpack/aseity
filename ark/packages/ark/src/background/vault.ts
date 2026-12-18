@@ -17,7 +17,7 @@ import { keyOf, secretsOf } from '../lib/derive'
 import { randomBytes } from '../lib/random'
 import { FACTORY, NO_CHAIN, chainName } from '../lib/chains'
 import { toHex } from '../lib/hex'
-import type { Call, Entry, Line, Plan, Secrets, Seeded, Settings, Shape, State, Status } from '../lib/types'
+import type { Call, Entry, Gas, GasChoice, Line, Plan, Secrets, Seeded, Settings, Shape, State, Status } from '../lib/types'
 import { exclusive } from './exclusive'
 import { postPaced } from './node-pace'
 import { clearSessionOf, inUse, readLocal, readLocalOf, readSession, readSessionOf, use, writeLocal, writeSession, writeSessionOf } from './storage'
@@ -218,7 +218,52 @@ function relayStore(chainId: number) {
   }
 }
 
-const config = (s: Settings, account: string): string => JSON.stringify({ chainId: s.chainId, account, tip: TIP })
+/**
+ * What every wallet call is told: the chain, the vault, and the gas price, the holder's for the chain if they chose
+ * one, else the node's estimate (the core's room for the base fee to rise, and the priority fee the node suggests).
+ */
+async function config(s: Settings, account: string): Promise<string> {
+  const chosen = s.gas?.[String(s.chainId)]
+  const tip = chosen ? chosen.priority : await suggestedTip(s)
+  return JSON.stringify({ chainId: s.chainId, account, tip, ...(chosen ? { base: chosen.base } : {}) })
+}
+
+/** The priority fee the node suggests, read once a block or so; Ark's own where it suggests none. */
+let suggested: { node: string; at: number; tip: string } | null = null
+async function suggestedTip(s: Settings): Promise<string> {
+  if (suggested && suggested.node === s.rpcUrl && Date.now() - suggested.at < 6_000) return suggested.tip
+  const answer = await read(s, 'eth_maxPriorityFeePerGas', []).catch(() => null)
+  const tip = typeof answer === 'string' && /^0x[0-9a-fA-F]+$/.test(answer) ? BigInt(answer).toString() : TIP
+  suggested = { node: s.rpcUrl, at: Date.now(), tip }
+  return tip
+}
+
+/** The gas price as the node estimates it now (the next block's base fee, the suggested priority fee), and the choice. */
+export async function gas(): Promise<Gas> {
+  const s = await chained()
+  const history = (await read(s, 'eth_feeHistory', ['0x1', 'latest', []]).catch(() => null)) as { baseFeePerGas?: string[] } | null
+  const next = history?.baseFeePerGas?.at(-1)
+  const latest = next ? null : ((await read(s, 'eth_getBlockByNumber', ['latest', false]).catch(() => null)) as { baseFeePerGas?: string } | null)
+  const base = next ?? latest?.baseFeePerGas
+  return {
+    base: base && /^0x[0-9a-fA-F]+$/.test(base) ? BigInt(base).toString() : null,
+    priority: await suggestedTip(s),
+    chosen: s.gas?.[String(s.chainId)] ?? null,
+  }
+}
+
+/** The holder's gas price for the chain in use, kept for every send after; null, the node's estimate again. */
+export async function setGas(chosen: GasChoice | null): Promise<Gas> {
+  if (chosen && ![chosen.base, chosen.priority].every((v) => /^\d{1,30}$/.test(v))) throw new Error('A gas price is a whole number of wei.')
+  await exclusive(async () => {
+    const s = await chained()
+    const all = { ...s.gas }
+    if (chosen) all[String(s.chainId)] = { base: chosen.base, priority: chosen.priority }
+    else delete all[String(s.chainId)]
+    await writeLocal('settings', { ...s, gas: all })
+  })
+  return gas()
+}
 
 /** One JSON-RPC read. */
 async function read(s: Settings, method: string, params: unknown[]): Promise<unknown> {
@@ -323,7 +368,7 @@ async function liveOf(vault: Kept, open: Unlocked, st: Status): Promise<{ open: 
 
 async function status(s: Settings, vault: Kept, open: Unlocked): Promise<Status> {
   const ark = await core()
-  const text = await ark.walletStatus(config(s, vault.account), host(s), relayStore(s.chainId), fromHex(open.secrets.relaySeed))
+  const text = await ark.walletStatus(await config(s, vault.account), host(s), relayStore(s.chainId), fromHex(open.secrets.relaySeed))
   return JSON.parse(text) as Status
 }
 
@@ -594,7 +639,7 @@ async function reconcile(chainId: number, account: string): Promise<void> {
  */
 async function settleFirst(s: Settings, account: string): Promise<void> {
   const ark = await core()
-  const text = await ark.walletSettle(config(s, account), host(s), relayStore(s.chainId))
+  const text = await ark.walletSettle(await config(s, account), host(s), relayStore(s.chainId))
   await apply(s.chainId, JSON.parse(text) as Refreshed, account)
 }
 
@@ -633,7 +678,7 @@ export async function refresh(): Promise<State> {
     const ark = await core()
     try {
       await reconcile(s.chainId, vault.account)
-      const text = await ark.walletRefresh(config(s, vault.account), host(s), relayStore(s.chainId), fromHex(open.secrets.relaySeed))
+      const text = await ark.walletRefresh(await config(s, vault.account), host(s), relayStore(s.chainId), fromHex(open.secrets.relaySeed))
       await apply(s.chainId, JSON.parse(text) as Refreshed, vault.account)
       await heal(s, s.chainId)
     } catch (error) {
@@ -667,7 +712,7 @@ export async function send(calls: Call[], origin?: string): Promise<{ state: Sta
       let text: string
       try {
         text = await ark.walletSend(
-          config(s, vault.account),
+          await config(s, vault.account),
           host(s),
           relayStore(s.chainId),
           fromHex(open.secrets.relaySeed),
@@ -713,7 +758,7 @@ export async function fees(hash: string): Promise<{ least: string; paid: string 
     const ark = await core()
     const found = await pendingEntry(s.chainId, hash)
     const text = await ark.walletLeastFee(
-      config(s, vault.account),
+      await config(s, vault.account),
       host(s),
       relayStore(s.chainId),
       fromHex(open.secrets.relaySeed),
@@ -733,7 +778,7 @@ export async function resign(hash: string, fee: string): Promise<State> {
     let text: string
     try {
       text = await ark.walletResign(
-        config(s, vault.account),
+        await config(s, vault.account),
         host(s),
         relayStore(s.chainId),
         fromHex(open.secrets.relaySeed),

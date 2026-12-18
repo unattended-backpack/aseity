@@ -188,12 +188,13 @@ pub fn keystore_open(key: &[u8], sealed: &str) -> Result<Vec<u8>, JsError> {
 // The wallet
 // ---------------------------------------------------------------------------------------------------------------------
 
-/// What every wallet call is told: `{ chainId, account, tip }`, the chain pinned in the settings, the vault, and what
-/// the chain's transactions pay over the base fee.
+/// What every wallet call is told: `{ chainId, account, tip, base? }`, the chain pinned in the settings, the vault, what
+/// the chain's transactions pay over the base fee, and the most they pay toward it, if the holder chose that.
 struct Config {
     chain_id: u64,
     account: Address,
     tip: u128,
+    base: Option<u128>,
 }
 
 fn config_of(text: &str) -> Result<Config, JsError> {
@@ -202,6 +203,7 @@ fn config_of(text: &str) -> Result<Config, JsError> {
         chain_id: integer(&value, "chainId").map_err(fail)?,
         account: address(&value, "account").map_err(fail)?,
         tip: wei(&value, "tip").map_err(fail)?,
+        base: if value.get("base").is_some_and(|b| !b.is_null()) { Some(wei(&value, "base").map_err(fail)?) } else { None },
     })
 }
 
@@ -219,7 +221,8 @@ macro_rules! with_wallet {
         let node = ark_core::node::Rpc::new(JsHost::new($host).map_err(fail)?);
         let store = JsStore::new($store).map_err(fail)?;
         let chain = Chain::new(*Zeroizing::new(fixed::<32>(&$seed, "a relay seed")?));
-        let relay = Relay::new(&node, &chain, &store, config.tip, 0, Echo::Capture, Replace::Never).await.map_err(fail)?;
+        let mut relay = Relay::new(&node, &chain, &store, config.tip, 0, Echo::Capture, Replace::Never).await.map_err(fail)?;
+        relay.base = config.base;
         let $wallet = Wallet::new(relay, config.chain_id, config.account).map_err(fail)?;
         let result: Result<Json, String> = $body;
         result.map(|v| v.to_string()).map_err(|e| explained(e, &$wallet.relay.said.borrow()))

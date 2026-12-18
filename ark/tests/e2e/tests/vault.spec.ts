@@ -102,7 +102,20 @@ async function life(bg: Background): Promise<{ sealed: string; account: string }
 
   // Two direct sends.
   for (const n of [2n, 3n]) {
-    await ask(bg, { type: 'ark:send', calls: pay(to, MILLI) })
+    // The second at a gas price of the holder's own: kept, the send goes at it (a direct send's legacy price, the
+    // base fee chosen and the priority fee on it), and the estimate is followed again once it is dropped.
+    type Gas = { base: string | null; priority: string; chosen: { base: string; priority: string } | null }
+    const before = await ask<Gas>(bg, { type: 'ark:gas' })
+    expect(before.chosen).toBeNull()
+    expect(BigInt(before.base!)).toBeGreaterThan(0n)
+    const chosen = { base: (BigInt(before.base!) * 3n).toString(), priority: '300000000' }
+    if (n === 3n) expect((await ask<Gas>(bg, { type: 'ark:gas-set', chosen })).chosen).toEqual(chosen)
+    const sent = await ask<State>(bg, { type: 'ark:send', calls: pay(to, MILLI) })
+    if (n === 3n) {
+      const tx = (await rpc('eth_getTransactionByHash', [sent.history[0]!.hash])) as { gasPrice: string }
+      expect(BigInt(tx.gasPrice)).toBe(BigInt(chosen.base) + BigInt(chosen.priority))
+      expect((await ask<Gas>(bg, { type: 'ark:gas-set', chosen: null })).chosen).toBeNull()
+    }
     state = await settled(bg)
     expect(await balance(to)).toBe(n * MILLI)
   }

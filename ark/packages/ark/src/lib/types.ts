@@ -19,6 +19,26 @@ export interface Settings {
   operators?: Record<string, string[]>
   /** The site that asked for each of those hubs' operators, last: what they are listed under. */
   hubSites?: Record<string, string>
+  /**
+   * The gas price the holder chose for each chain, by chain id, in wei per gas: the most toward the base fee, and the
+   * priority fee. A chain not listed follows the node's estimate.
+   */
+  gas?: Record<string, GasChoice>
+}
+
+/** A gas price the holder chose, in wei per gas. */
+export interface GasChoice {
+  base: string
+  priority: string
+}
+
+/** The gas price as the node estimates it now, in wei per gas, and the holder's choice for the chain, if any. */
+export interface Gas {
+  /** The next block's base fee; null if the node does not say (a chain without EIP-1559). */
+  base: string | null
+  /** The priority fee the node suggests, or Ark's own where it suggests none. */
+  priority: string
+  chosen: GasChoice | null
 }
 
 /** What the password seals: every key the vault has had, and the relay chain's seed. */

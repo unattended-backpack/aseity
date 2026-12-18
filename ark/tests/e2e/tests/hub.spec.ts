@@ -501,6 +501,27 @@ test('chrome: a call Ark cannot read is said plainly, its data shown whole, at t
     expect(shown).not.toContain('relay chain')
     await expect(w.locator('.fact > b', { hasText: /^Account Address$/ })).toHaveCount(1)
     await expect(w.locator('pre.calldata')).toHaveText(data)
+    // The gas price, above the data: the node's estimate in both fields, followed while the holder changes nothing.
+    const base = w.locator('#gas-base'), priority = w.locator('#gas-priority'), use = w.locator('#gas-use-estimate')
+    await expect(base).toHaveValue(/^\d+(\.\d+)?$/, { timeout: 10_000 })
+    await expect(priority).toHaveValue(/^\d+(\.\d+)?$/)
+    await expect(use).toBeDisabled()
+    if (process.env.ARK_SHOT) await w.locator('.gas-fact').screenshot({ path: process.env.ARK_SHOT })
+    expect(await w.evaluate(() => {
+      const gas = document.querySelector('.gas-fact')!, data = [...document.querySelectorAll('.fact > b')].find((b) => b.textContent === 'Data')!
+      return Boolean(gas.compareDocumentPosition(data) & Node.DOCUMENT_POSITION_FOLLOWING)
+    })).toBe(true)
+    // Changed, kept for the sends after; Use Estimate follows the node again.
+    await base.fill('7.5')
+    await priority.fill('0.25')
+    await priority.press('Enter')
+    if (process.env.ARK_SHOT) await w.screenshot({ path: process.env.ARK_SHOT + '.chosen.png', fullPage: true })
+    await expect.poll(() => bg.run<unknown>(`globalThis.arkTest.handle({ type: 'ark:gas' }).then((a) => a.value.chosen)`)).toEqual({ base: '7500000000', priority: '250000000' })
+    await expect(use).toBeEnabled()
+    await use.click()
+    await expect.poll(() => bg.run<unknown>(`globalThis.arkTest.handle({ type: 'ark:gas' }).then((a) => a.value.chosen)`)).toBeNull()
+    await expect(use).toBeDisabled()
+    await expect(base).not.toHaveValue('7.5')
     // Each address on one line, inside the window; nothing wider than it.
     expect(await w.evaluate(() => [...document.querySelectorAll<HTMLElement>('.addr')].every((e) => e.getBoundingClientRect().height < 24 && e.getBoundingClientRect().right <= 300))).toBe(true)
     expect(await w.evaluate(() => [...document.querySelectorAll('main, body, html')].every((e) => e.scrollWidth <= e.clientWidth))).toBe(true)

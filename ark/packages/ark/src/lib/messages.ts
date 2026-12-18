@@ -4,7 +4,7 @@
 // provider's requests have their own path (provider.ts), and the background
 // answers these only from the extension's own pages.
 
-import type { Call, Line, Seeded, Settings, State } from './types'
+import type { Call, Gas, GasChoice, Line, Seeded, Settings, State } from './types'
 import type { Opened } from './keystore'
 
 /** A page's request, waiting for the holder in Ark's approval window. */
@@ -56,6 +56,9 @@ type Requests =
   | { type: 'ark:send'; calls: Call[] }
   | { type: 'ark:fees'; hash: string }
   | { type: 'ark:resign'; hash: string; fee: string }
+  /** The gas price as the node estimates it now, and the holder's choice; and that choice set, or (null) dropped. */
+  | { type: 'ark:gas' }
+  | { type: 'ark:gas-set'; chosen: GasChoice | null }
   | { type: 'ark:rotate-preview' }
   | { type: 'ark:rotate' }
   /** A node to use: checked, and its chain, the one it answers, is the one in use; empty forgets it. */
@@ -125,6 +128,8 @@ export type Answers = {
   'ark:send': State
   'ark:fees': Fees
   'ark:resign': State
+  'ark:gas': Gas
+  'ark:gas-set': Gas
   'ark:rotate-preview': Preview
   'ark:rotate': State
   'ark:node': State
