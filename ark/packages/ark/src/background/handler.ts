@@ -7,7 +7,7 @@ import type { State } from '../lib/types'
 import * as accounts from './accounts'
 import * as batch from './batch'
 import * as provider from './provider'
-import { readLocal, readLocalOf } from './storage'
+import { inUse, readLocal, readLocalOf } from './storage'
 import * as vault from './vault'
 
 /** After a vault is unlocked: what it was sending in sequence goes on. */
@@ -107,8 +107,17 @@ async function handle(request: Request): Promise<unknown> {
       return switched()
     case 'ark:account-new':
       // The seed's next account, made at once and put in use.
+      const before = await inUse()
       await accounts.add(provider.pendingApprovals().length > 0)
-      await vault.createHere()
+      try {
+        await vault.createHere()
+      } catch (error) {
+        // None made: the account added for it goes again, and the one in use before is in use again.
+        await accounts.switchTo(before, false)
+        await accounts.remove((await accounts.list()).at(-1)!.id, false)
+        await switched()
+        throw error
+      }
       return switched()
     case 'ark:restore':
       await vault.restore(request.seeded, request.key, request.header)

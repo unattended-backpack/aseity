@@ -361,7 +361,7 @@ function views(s: State): HTMLElement[] {
     return lockedView()
   }
   const screens = {
-    new: () => (view.name === 'import' ? importView() : s.opened ? another() : welcome()),
+    new: () => (view.name === 'import' ? importView() : s.opened ? another(s) : welcome()),
     locked: () => lockedView(),
     unlocked: () => unlockedView(s),
   }
@@ -515,18 +515,17 @@ function rpcBox(s: State): HTMLElement {
 // ---------------------------------------------------------------------------
 
 /** Another account's vault, Ark unlocked: made here and sealed under Ark's one password, which is not asked again. */
-function another(): HTMLElement[] {
-  return [
-    h(
-      'section',
-      {},
-      h('p', { class: 'soft' }, `The next account of ${its()} seed, sealed under ${its()} password, which opens every account.`),
-      h('div', { class: 'stack' },
-        h('button', { type: 'button', class: 'primary', id: 'create', onclick: (e) => void act(() => ask({ type: 'ark:vault-new', quick: true }), { name: 'home' }, e, 'Making a leanSPHINCS key and sealing it') }, 'Create Account'),
-      ),
-    ),
-    noteLine(),
-  ]
+/** The account whose vault was last asked to be made at once (`another`): asked once, so that a refusal is said, not repeated. */
+let making: string | null = null
+
+/** An account with no vault, while Ark is open: its vault is made at once, the seed's next, with nothing to answer. */
+function another(s: State): HTMLElement[] {
+  const id = s.accounts?.find((a) => a.current)?.id ?? ''
+  if (making !== id) {
+    making = id
+    queueMicrotask(() => void act(() => ask({ type: 'ark:vault-new', quick: true }), { name: 'home' }, undefined, 'Making a leanSPHINCS key and sealing it'))
+  }
+  return [noteLine()]
 }
 
 function welcome(): HTMLElement[] {
