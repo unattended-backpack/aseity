@@ -414,7 +414,8 @@ export async function createHere(): Promise<State> {
     const ring = await keyring()
     if (!ring) throw new Error(`Unlock ${it()} first: a new vault is sealed under its password.`)
     const seed = await readSession<string>('seed-open')
-    if (!seed) throw new Error(`${it(true)} has no seed to make an account from.`)
+    // An Ark made before its accounts came from one seed has none: it is made again, new, to have one.
+    if (!seed) throw new Error(`${it(true)} was made before its accounts came from one seed, so it has none to make another from. Delete its accounts, and make ${it()} again.`)
     // The seed's lowest account not here: the same one each time, an account removed made again.
     const index = await accounts.nextIndex()
     const secrets = await secretsOf(seed, index)
