@@ -126,6 +126,7 @@ class Connection {
   /** The reader chose the browser's extension: it is asked for its account, which opens it, and then for the hub's. */
   async useInjected() {
     session.connected = true;
+    account.chooseInjected();
     try {
       await account.connect();
     } catch (error) {
@@ -142,6 +143,8 @@ class Connection {
    * which opens the wallet to answer it.
    */
   async openWallet() {
+    // Pressed: the reader acts to connect through the signer in use.
+    session.connected = true;
     if (account.chosen === account.embeddedId) {
       drawer.show(true);
       return this.check(true);
@@ -154,7 +157,9 @@ class Connection {
         this.problem = messageOf(error);
         return;
       }
-    } else if (!this.declined && account.chosen === account.arkId && account.using) {
+    } else if (!this.declined && this.decided && !account.nodeless && account.chosen === account.arkId && account.using) {
+      // Its node and operators chosen: what stands in the way is put right in Ark's own window. Without them, the
+      // hub's request asks for them, and opens Ark itself.
       try {
         await account.open();
       } catch (error) {

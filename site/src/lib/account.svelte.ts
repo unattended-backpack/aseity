@@ -115,6 +115,15 @@ class Account {
     if (now?.address !== this.using?.address || now?.name !== this.using?.name) this.using = now;
   }
 
+  /** The extension chosen, before it is asked for an account: the switch shows it at once, whatever Ark answers. */
+  chooseInjected() {
+    if (this.chosen === ARK) return;
+    this.chosen = ARK;
+    this.using = null;
+    this.nodeless = false;
+    this.#keep();
+  }
+
   /** Send from Ark's vault. */
   async connect() {
     const found = this.ark;

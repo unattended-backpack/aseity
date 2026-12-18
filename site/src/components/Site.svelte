@@ -2,7 +2,6 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { messageOf } from '../lib/format';
-  import { account } from '../lib/account.svelte';
   import { hub } from '../lib/hub.svelte';
   import { link } from '../lib/link.svelte';
   import { proofs } from '../lib/proofs.svelte';
@@ -10,6 +9,8 @@
   import { route } from '../lib/route.svelte';
   import { settling } from '../lib/settling.svelte';
   import Account from './Account.svelte';
+  import SignerSwitch from './SignerSwitch.svelte';
+  import { setNode } from '../lib/cog';
   import WalletDrawer from './WalletDrawer.svelte';
   import Alarms from './Alarms.svelte';
   import HubView from './HubView.svelte';
@@ -97,16 +98,6 @@
       .map((m) => model.machines.length > 6 && !m.messages.length);
     keepShape(shapeOf(model, cards, model.machines.length > CAP.cards, coins.list.length));
   });
-  // The choice pressed, at work until the wallet answers.
-  let choosing = $state<'embedded' | 'injected' | null>(null);
-  const choose = async (which: 'embedded' | 'injected') => {
-    choosing = which;
-    try {
-      await (which === 'embedded' ? connection.useEmbedded() : connection.useInjected());
-    } finally {
-      choosing = null;
-    }
-  };
 </script>
 
 <svelte:head><title>{at === null ? 'Aseity' : title}</title></svelte:head>
@@ -120,7 +111,7 @@
   </h1>
   <div class="tools">
     <Theme />
-    <svelte:boundary onerror={failed}><Account /></svelte:boundary>
+    <svelte:boundary onerror={failed}><SignerSwitch /><Account /></svelte:boundary>
   </div>
 </header>
 <svelte:boundary onerror={failed}>
@@ -131,9 +122,8 @@
 <svelte:boundary onerror={failed}>
   <div id="view">
     {#if welcome}
-      <section class="welcome signers">
-        <button type="button" class="primary" id="use-embedded" class:busy={choosing === 'embedded'} disabled={choosing !== null} onclick={() => void choose('embedded')}>Use Embedded Signer</button>
-        <button type="button" class="primary" id="use-injected" class:busy={choosing === 'injected'} disabled={!account.ark || choosing !== null} title={account.ark ? '' : 'No wallet extension in this browser'} onclick={() => void choose('injected')}>Use Injected Signer</button>
+      <section class="welcome" id="no-node">
+        <p>This page reads the hub through the node you set in your signer. <button type="button" class="link" id="set-node" onclick={setNode}>Set Node</button></p>
         <p class="note slot bad">{connection.problem ?? ''}</p>
       </section>
     {:else if welcomeSoon}

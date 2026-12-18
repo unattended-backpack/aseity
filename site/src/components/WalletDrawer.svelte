@@ -15,7 +15,6 @@
   import { link } from '../lib/link.svelte';
   import { connection } from '../lib/connect.svelte';
   import { session } from '../lib/session.svelte';
-  import { messageOf } from '../lib/format';
 
   let host: HTMLDivElement;
 
@@ -136,31 +135,6 @@
   let showArk = $state(false);
   const arkShown = $derived(!extension || showArk);
 
-  let problem = $state<string | null>(null);
-  /** At work from the press until the wallet answers. */
-  let choosing = $state(false);
-  async function choose(work: () => Promise<unknown>) {
-    problem = null;
-    choosing = true;
-    // A signer chosen here is the reader's choice to connect through it.
-    session.connected = true;
-    try {
-      await work();
-    } catch (error) {
-      problem = messageOf(error);
-    }
-    choosing = false;
-  }
-  /** The page forgets the injected signer: it reads nothing and asks nothing until the reader chooses again. */
-  function disconnect() {
-    session.connected = false;
-    location.reload();
-  }
-  const useExtension = () =>
-    choose(async () => {
-      showArk = false;
-      await account.connect();
-    });
 </script>
 
 <aside id="wallet-drawer" class="wallet-drawer" class:open={drawer.open} class:dragging style:width="{drawer.width}px" aria-label="Wallet" inert={!drawer.open}>
@@ -173,13 +147,9 @@
         <p class="mono">{account.using.address}</p>
         <p class="soft">Each request opens Ark's own window, or its side panel, to approve. Its node and its operators for this hub are chosen there, in its settings.</p>
       {:else}
-        <p class="soft">Ark asks you, in its own window, to connect this page. Once you do, the page sends from its account in use.</p>
-        <div class="row"><button type="button" class:busy={choosing} disabled={choosing} onclick={() => void useExtension()}>Connect again</button></div>
+        <p class="soft">This page is not connected to Ark. Press Connect, at the top right, and Ark asks you, in its own window, to connect it. Once you do, the page sends from its account in use.</p>
       {/if}
-      <div class="row"><button type="button" id="disconnect" onclick={disconnect}>Disconnect</button></div>
     </section>
   {/if}
   <div class="ark" class:hidden={!arkShown} bind:this={host}></div>
-  <!-- At the foot, under the views: said, it moves nothing in them. -->
-  {#if problem}<p class="drawer-note bad">{problem}</p>{/if}
 </aside>

@@ -31,7 +31,7 @@
     node === 'ok' ? 'In step with the chain, read ' + (reads.from === 'url' ? 'through your RPC URL' : 'through your wallet') + ', at block ' + number(hub.head) + '.'
     : node === 'away' ? (hub.failed ?? hub.trouble ?? '').replace(/\.$/, '') + '.' + (hub.state ? ' What is shown is as of block ' + number(hub.head) + '.' : '')
     : node === 'none' ? 'Nothing is read from the chain without a node.' : '');
-  const nodeCanSet = $derived(session.connected && (node === 'none' || node === 'away'));
+  const nodeCanSet = $derived(node === 'none' || node === 'away');
   // The operator, beside the chain: the one place the page says whether it has one. Asking the wallet which, or reaching
   // the one chosen, is skeleton; a page not yet connected has none. Its link is always laid out, shown only when it acts.
   const opReading = $derived(session.connected && (!connection.checked || link.phase === 'connecting'));
@@ -39,7 +39,7 @@
     link.phase === 'open' ? 'Connected to the operator at ' + link.at
     : link.phase === 'away' ? (link.problem ?? 'The operator does not answer.') + ' Nothing can be posted or settled until an operator answers.'
     : (connection.problem ? connection.problem.replace(/\.$/, '') + '. ' : '') + 'Nothing can be posted or settled without an operator.');
-  const opCanSet = $derived(session.connected && !opReading && noOperator());
+  const opCanSet = $derived(!opReading && noOperator());
 </script>
 
 <div class="status">

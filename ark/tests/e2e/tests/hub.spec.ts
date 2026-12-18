@@ -155,9 +155,9 @@ test('chrome: the pcs page\'s own Connect and Post send through Ark', async () =
 })
 
 // A reload after connecting connects again, to the wallet chosen, with no prompt; Ark locked shows the page no account,
-// so the page shows the choice, and choosing the extension asks only for Ark's password; Disconnect brings the choice
-// back for good.
-test('chrome: a reload reconnects; locked, or disconnected, the page shows the choice', async () => {
+// so the page reads nothing and its button says Connect, which asks only for Ark's password; the switch back to the
+// page's own signer leaves the extension for good.
+test('chrome: a reload reconnects; locked, the page says so; switched back, it stays so', async () => {
   test.setTimeout(120_000)
   const bg = await launchChrome()
   try {
@@ -187,7 +187,7 @@ test('chrome: a reload reconnects; locked, or disconnected, the page shows the c
     await tab.reload()
     let sawPrompt = false
     while (Date.now() - t < 20_000 && (await tab.locator('.card').count()) === 0) {
-      if (await tab.locator('#use-injected').count()) sawPrompt = true
+      if (await tab.locator('#no-node').count()) sawPrompt = true
       await tab.waitForTimeout(50)
     }
     expect(await tab.locator('.card').count()).toBeGreaterThan(0)
@@ -195,11 +195,14 @@ test('chrome: a reload reconnects; locked, or disconnected, the page shows the c
     await expect(tab.locator('aside.wallet-drawer.open')).toHaveCount(0)
     await bg.run(`globalThis.arkTest.handle({ type: 'ark:lock' })`)
     await tab.reload(); await tab.waitForTimeout(3000)
-    // Ark locked shows the page no account: the page is not connected, and shows the one choice it shows a first visit.
-    await expect(tab.locator('#use-injected')).toBeVisible({ timeout: 10_000 })
+    // Ark locked shows the page no account: the page reads nothing, the switch stays on the extension, and its button
+    // says Connect, which asks only for Ark's password.
+    await expect(tab.locator('#no-node')).toBeVisible({ timeout: 10_000 })
+    await expect(tab.locator('#use-injected')).toHaveAttribute('aria-pressed', 'true')
+    await expect(tab.locator('#account')).toHaveText('Connect')
     await expect(tab.locator('aside.wallet-drawer.open')).toHaveCount(0)
     const asking = bg.context.waitForEvent('page', { predicate: (p) => p.url().includes('/approval.html'), timeout: 15_000 })
-    await tab.locator('#use-injected').click()
+    await tab.locator('#account').click()
     const w = await asking
     await w.locator('#password').fill('correct horse battery staple')
     await w.click('#unlock')
@@ -207,13 +210,14 @@ test('chrome: a reload reconnects; locked, or disconnected, the page shows the c
     await expect(tab.locator('.card').first()).toBeVisible({ timeout: 20_000 })
     expect(Date.now() - t2).toBeLessThan(10_000)
     await expect.poll(() => w.isClosed(), { timeout: 10_000 }).toBe(true)
-    // The injected signer's Disconnect is in the drawer, which the top right button opens.
-    if (!(await tab.locator('aside.wallet-drawer.open').count())) await tab.locator('#account').click()
-    await expect(tab.locator('.extension-card')).toContainText('Sending from the Ark extension')
-    await tab.locator('#disconnect').click()
-    await expect(tab.locator('#use-injected')).toBeVisible({ timeout: 10_000 })
+    // The switch back to the page's own signer leaves the extension, for good: it has no account here, so no node.
+    await tab.locator('#use-embedded').click()
+    await expect(tab.locator('#use-embedded')).toHaveAttribute('aria-pressed', 'true')
+    await expect(tab.locator('#no-node')).toBeVisible({ timeout: 10_000 })
+    await expect(tab.locator('#account')).toHaveText('Create Account')
     await tab.reload()
-    await expect(tab.locator('#use-injected')).toBeVisible({ timeout: 10_000 })
+    await expect(tab.locator('#use-embedded')).toHaveAttribute('aria-pressed', 'true')
+    await expect(tab.locator('#no-node')).toBeVisible({ timeout: 10_000 })
     done = true
     await answering
   } finally {
@@ -287,11 +291,11 @@ test('chrome: a node disconnected in Ark is asked for again when the page connec
 
     await expect(tab.locator('#chain .said')).toHaveText('Node connected.')
     await bg.run(`globalThis.arkTest.handle({ type: 'ark:node', url: '' })`)
-    await expect(tab.locator('#use-injected')).toBeVisible({ timeout: 10_000 })
+    await expect(tab.locator('#no-node')).toBeVisible({ timeout: 10_000 })
     await expect(tab.locator('#chain .said')).toHaveText('No node.')
     await tab.waitForTimeout(1500)
     expect(await waiting()).toEqual([])
-    await tab.locator('#use-injected').click()
+    await tab.locator('#set-node').click()
     const again = await next('hub')
     expect(again.hub).toMatchObject({ node: first.hub!.node, operators, chosen: operators })
     await decide(again, { node, operators })
@@ -307,7 +311,10 @@ test('chrome: the same in the page\'s own signer', async () => {
   try {
     const tab = await bg.context.newPage()
     await tab.goto(page!)
-    await tab.locator('#use-embedded').click()
+    // The page's own signer is the one in use from the first: its button opens the drawer, to make an account.
+    await expect(tab.locator('#use-embedded')).toHaveAttribute('aria-pressed', 'true')
+    await expect(tab.locator('#account')).toHaveText('Create Account')
+    await tab.locator('#account').click()
     await tab.locator('#password').fill(PASSWORD)
     await tab.locator('#again').fill(PASSWORD)
     await tab.locator('#create').click()
@@ -321,10 +328,10 @@ test('chrome: the same in the page\'s own signer', async () => {
 
     await tab.getByRole('button', { name: 'Settings' }).click()
     await tab.locator('#node-disconnect').click()
-    await expect(tab.locator('#use-embedded')).toBeVisible({ timeout: 10_000 })
+    await expect(tab.locator('#no-node')).toBeVisible({ timeout: 10_000 })
     await tab.waitForTimeout(1500)
     await expect(url).toHaveCount(0)
-    await tab.locator('#use-embedded').click()
+    await tab.locator('#set-node').click()
     await expect(url).toBeVisible({ timeout: 10_000 })
     await expect(tab.getByText('The page suggests:').first()).toBeVisible()
     await expect(tab.locator('.operator-list .site span')).toHaveText([operator])
