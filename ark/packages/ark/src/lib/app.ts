@@ -77,7 +77,7 @@ const themeButton = h('button', { type: 'button', class: 'icon theme', id: 'them
 themeButton.innerHTML = THEME_SVG
 themeButton.addEventListener('click', toggle)
 lockButton.addEventListener('click', (e) => void act(() => ask({ type: 'ark:lock', quick: true }), { name: 'home' }, e))
-// The accounts' dropdown shuts on a press anywhere else, and on Escape.
+// The accounts' dropdown shuts on a press anywhere else (the dimmed view behind it too), and on Escape.
 const shut = () => {
   if (!picking) return
   picking = false
@@ -86,7 +86,8 @@ const shut = () => {
   render()
 }
 document.addEventListener('click', (e) => {
-  if (!e.composedPath().some((n) => n instanceof Element && n.classList.contains('account-pick'))) shut()
+  const inside = (n: EventTarget) => n instanceof Element && (n.classList.contains('account-menu') || n.classList.contains('account-pick-button'))
+  if (!e.composedPath().some(inside)) shut()
 })
 // Escape while an account is renamed leaves its name as it was, and the dropdown open.
 document.addEventListener('keydown', (e) => e.key === 'Escape' && (renaming ? ((renaming = null), render()) : shut()))
@@ -1219,7 +1220,8 @@ function accountPicker(s: State): HTMLElement {
       h('div', { class: 'stack' }, h('button', { type: 'button', class: 'primary', id: 'add-account', onclick: (e) => void act(() => ask({ type: 'ark:account-new', quick: true }), { name: 'home' }, e, 'Making the next account').then(() => close()) }, 'Add Account')),
     )
   }
-  return h('div', { class: 'account-pick open', 'data-key': 'account-pick' }, trigger, menu)
+  // Open, the rest of Ark dims behind it, so that the dropdown is what stands out.
+  return h('div', { class: 'account-pick open', 'data-key': 'account-pick' }, h('div', { class: 'account-dim', 'aria-hidden': 'true' }), trigger, menu)
 }
 
 // ---------------------------------------------------------------------------

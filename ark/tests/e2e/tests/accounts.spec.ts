@@ -49,6 +49,25 @@ test('chrome: accounts from one seed, in the dropdown: added, switched, deleted 
     // The seed's next account, made at once from the dropdown, under Ark's password, which is not asked again.
     await page.click('#accounts')
     await expect(page.locator('#account-search')).toBeVisible()
+    // Open, the dropdown stands over the rest of Ark, dimmed behind it; a press on the dimmed view shuts it.
+    const dim = await page.locator('.account-dim').boundingBox()
+    expect(dim).toEqual({ x: 0, y: 0, width: 380, height: 600 })
+    if (process.env.ARK_SHOT) {
+      await page.setViewportSize({ width: 480, height: 600 })
+      await page.screenshot({ path: process.env.ARK_SHOT })
+      const side = await chrome.context.newPage()
+      await side.setViewportSize({ width: 300, height: 600 })
+      await side.goto(`chrome-extension://${chrome.extensionId}/popup.html?window`)
+      await side.click('#accounts')
+      await side.screenshot({ path: process.env.ARK_SHOT + '.300.png' })
+      await side.close()
+      await page.setViewportSize({ width: 380, height: 600 })
+      await page.bringToFront()
+    }
+    await page.mouse.click(190, 580)
+    await expect(page.locator('#account-search')).toHaveCount(0)
+    await page.click('#accounts')
+    await expect(page.locator('#account-search')).toBeVisible()
     await page.click('#add-account')
     await expect(page.locator('.fact > span').first()).not.toHaveText(first, { timeout: 20_000 })
     await expect(page.locator('#account-search')).toHaveCount(0)
