@@ -3,7 +3,7 @@
      message. A waiting commitment can be cancelled from here by the account that posted it. -->
 <script lang="ts">
   import { account } from '../lib/account.svelte';
-  import { number } from '../lib/format';
+  import { etherExact, number } from '../lib/format';
   import { hub } from '../lib/hub.svelte';
   import { Note } from '../lib/note.svelte';
   import { canPost } from '../lib/posting';
@@ -28,17 +28,17 @@
   <Fact label="Private commitment" value={c ?? 'not read'} />
   <Fact label="Escrow entry" value={String(part.entry)} />
   {#if part.state === 'claimed'}
-    <Fact label="Claimed by" value={'a reveal in the batch #' + number(part.by ?? 0) + ': its ' + (e.value ? number(e.value) + ' ' : '') + 'wei went as the reveal says'} />
+    <Fact label="Claimed by" value={'a reveal in the batch #' + number(part.by ?? 0) + ': its ' + (e.value ? etherExact(e.value) + ' ' : '') + 'Ether went as the reveal says'} />
   {:else if part.state === 'cancelled'}
-    <Fact label="Cancelled by" value={'#' + number(part.by ?? 0) + ': its ' + (e.value ? number(e.value) + ' ' : '') + 'wei went back to ' + (e.origin ?? 'its poster') + ' as an exit, which that account withdraws under Exits'} />
+    <Fact label="Cancelled by" value={'#' + number(part.by ?? 0) + ': its ' + (e.value ? etherExact(e.value) + ' ' : '') + 'Ether went back to ' + (e.origin ?? 'its poster') + ' as an exit, which that account withdraws under Exits'} />
   {:else}
-    <Fact label="Waiting" value="the escrow holds its wei until a reveal in a batch claims it, or its poster cancels it" />
+    <Fact label="Waiting" value="the escrow holds its Ether until a reveal in a batch claims it, or its poster cancels it" />
     <button type="button" class:busy={note.busy} disabled={!canPost() || !poster || note.busy} onclick={() => note.cancel(e.machine, part.entry)}>
-      {poster ? 'Cancel and Take the Wei Back' : 'Only ' + (e.origin ?? 'its poster') + ' Can Cancel It'}
+      {poster ? 'Cancel and Take the Ether Back' : 'Only ' + (e.origin ?? 'its poster') + ' Can Cancel It'}
     </button>
   {/if}
 {:else if part?.role === 'reveal'}
-  <Fact label="Reveal of" value={part.of === null ? 'a commitment this page has not placed' : 'the private commitment #' + number(part.of) + ', whose escrowed wei a reveal of this batch claimed'} />
+  <Fact label="Reveal of" value={part.of === null ? 'a commitment this page has not placed' : 'the private commitment #' + number(part.of) + ', whose escrowed Ether a reveal of this batch claimed'} />
 {:else if part?.role === 'cancel'}
-  <Fact label="Cancel of" value={part.of === null ? 'no open entry of its poster\'s at that index: it changed nothing' : 'the private commitment #' + number(part.of) + ', whose wei it paid back'} />
+  <Fact label="Cancel of" value={part.of === null ? 'no open entry of its poster\'s at that index: it changed nothing' : 'the private commitment #' + number(part.of) + ', whose Ether it paid back'} />
 {/if}

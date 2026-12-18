@@ -7,7 +7,7 @@ import { account } from '../../lib/account.svelte';
 
 /** The wallet in use, by name. */
 const who = () => account.using?.name ?? 'the wallet';
-import { messageOf } from '../../lib/format';
+import { etherExact, messageOf } from '../../lib/format';
 import { link } from '../../lib/link.svelte';
 import type { Hex } from '../../lib/types';
 
@@ -158,7 +158,7 @@ export class ShieldedWallet {
       await this.#mined(hash, 'Deposit sent');
       this.doing = 'Deposit mined: waiting for the operator to take it into the run';
       const found = await this.#until((b) => BigInt(b.spendable) >= before + BigInt(amount));
-      this.say(found ? `Deposited ${amount} wei as two notes of about half each: both yours, and spendable now, each by a payment of its own.` : 'Deposited: the notes appear once the operator reads the chain.', 'good');
+      this.say(found ? `Deposited ${etherExact(amount)} Ether as two notes of about half each: both yours, and spendable now, each by a payment of its own.` : 'Deposited: the notes appear once the operator reads the chain.', 'good');
     });
   }
 
@@ -181,7 +181,7 @@ export class ShieldedWallet {
   split(alone: boolean) {
     return this.#run(`${who()} proves the split`, async () => {
       const made = await this.#ask<{ body: Body; what: string } | null>('pcs_shieldedSplit', { alone });
-      if (!made) return this.say('No note is worth splitting: none of two wei or more is ready' + (alone ? '.' : ', or only one is.'), '');
+      if (!made) return this.say('No note is worth splitting: none worth splitting is ready' + (alone ? '.' : ', or only one is.'), '');
       this.doing = 'Handing it to the operator';
       await handOver(made.body);
       this.say(`The ${made.what}, handed to the operator: its two notes are yours once a batch carries it.`, 'good');
@@ -216,7 +216,7 @@ export class ShieldedWallet {
     for (const r of ready) {
       this.doing = 'Handing the reveal to the operator';
       await handOver(r.body);
-      this.say(`Revealed: the ${r.what}, an entry the wallet proved, in the operator's pool. Post the pool (beside Settle): the batch's reveal claims the escrowed wei.`, 'good');
+      this.say(`Revealed: the ${r.what}, an entry the wallet proved, in the operator's pool. Post the pool (beside Settle): the batch's reveal claims the escrowed Ether.`, 'good');
     }
     if (!ready.length && !c) {
       const why = reveals.map((r) => ('why' in r ? `${r.what}: ${r.why}` : '')).filter(Boolean);
@@ -237,7 +237,7 @@ export class ShieldedWallet {
       const { hash, cancelled } = await this.#ask<{ hash: Hex | null; cancelled: number }>('pcs_shieldedCancel');
       if (!hash) return this.say('The escrow holds nothing this vault posted.', '');
       await this.#mined(hash, 'Cancel sent');
-      this.say(`Cancelled ${cancelled}: the wei is an exit of the machine to this vault, paid once a settlement takes it in.`, 'good');
+      this.say(`Cancelled ${cancelled}: the Ether is an exit of the machine to this vault, paid once a settlement takes it in.`, 'good');
       await this.refresh(true);
     });
   }

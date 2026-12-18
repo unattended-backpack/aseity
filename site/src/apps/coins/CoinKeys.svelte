@@ -2,7 +2,7 @@
 <script lang="ts">
   import { toast } from '../../lib/toasts.svelte';
   import Copy from '../../components/Copy.svelte';
-  import { number, plural, short } from '../../lib/format';
+  import { etherExact, number, plural, short } from '../../lib/format';
   import { hub } from '../../lib/hub.svelte';
   import { wallets } from '../../lib/wallets.svelte';
   import { connection } from '../../lib/connect.svelte';
@@ -51,7 +51,7 @@
               <td class="line">{w.name}</td>
               {#if w.key}
                 <td class="nowrap"><span class="copyable"><span class="mono" title={w.key}>{short(w.key)}</span><Copy value={w.key} icon /></span></td>
-                <td class="num">{number(worth(owned))}<span class="soft">{' in ' + plural(owned.length, 'coin')}</span></td>
+                <td class="num">{etherExact(worth(owned))} Ether<span class="soft">{' in ' + plural(owned.length, 'coin')}</span></td>
               {:else}
                 <td colspan="2"><button type="button" class="copy" class:busy={learning === w.id} disabled={learning !== null} onclick={() => learn(w.id)}>Learn Its Key Here: It Must Be Unlocked</button></td>
               {/if}

@@ -20,7 +20,7 @@
     const held = escrow.of[m.index];
     const out: Row[] = [
       { label: 'Messages', value: plural(m.posted, 'message') + ' posted', words: number(settled) + ' of them settled on the hub.' },
-      { label: 'Held in Escrow', value: held === undefined ? null : etherExact(held) + ' Ether', words: 'The Ether its vault holds: every wei posted to it and not yet paid out as an exit.' },
+      { label: 'Held in Escrow', value: held === undefined ? null : etherExact(held) + ' Ether', words: 'The Ether its vault holds: all the Ether posted to it and not yet paid out as an exit.' },
       { label: 'Vault', value: m.creator, words: 'The contract that created it: every message to it goes through this vault, which holds its Ether and pays its exits.' },
       { label: 'Program', value: m.id, words: (m.kind ? m.name + '. ' : '') + 'The hash of the program that proves this machine: the hub takes no proof of another.' },
       { label: 'Created', value: 'Block ' + number(m.created.block), words: m.created.tx },

@@ -3,7 +3,7 @@
 // whose kind has a reveal (shielded coins), the reveal is an entry of a later batch: it claims the entry, and the wei
 // goes as the kind says. An entry no reveal claims waits until its poster cancels it, through the vault, by its index;
 // the cancel pays the wei back as an exit.
-import { number } from './format.ts';
+import { etherExact, number } from './format.ts';
 import type { Entry, Hex } from './types';
 
 /** What part of a private message an entry is, if it is one. Places are the run's, as the table numbers them. */
@@ -66,12 +66,12 @@ export function came(part: Part, exit: number | null = null, value: string | nul
   if (part.role === 'reveal') return null;
   if (part.role === 'cancel') {
     if (part.of === null) return 'no open entry of its poster\'s at that index: nothing changed';
-    return 'the wei of #' + part.of + ' paid back to its poster' + (exit === null ? '' : ', exit ' + exit);
+    return 'the Ether of #' + part.of + ' paid back to its poster' + (exit === null ? '' : ', exit ' + exit);
   }
-  const wei = value ? number(value) + ' ' : '';
-  if (part.state === 'claimed') return 'its ' + wei + 'wei went with the reveal #' + part.by;
-  if (part.state === 'cancelled') return 'its ' + wei + 'wei paid back by the cancel #' + part.by;
-  return 'its ' + wei + 'wei held in the escrow until a reveal claims it or its poster cancels';
+  const wei = value ? etherExact(value) + ' ' : '';
+  if (part.state === 'claimed') return 'its ' + wei + 'Ether went with the reveal #' + part.by;
+  if (part.state === 'cancelled') return 'its ' + wei + 'Ether paid back by the cancel #' + part.by;
+  return 'its ' + wei + 'Ether held in the escrow until a reveal claims it or its poster cancels';
 }
 
 /** The private part a message of the table is, if it is one: survey.ts sets it on every message. */

@@ -5,6 +5,9 @@
   import Skeleton from '../Skeleton.svelte';
 
   const who = 'the wallet';
+  // The notes it showed last on this machine, in this browser (Wallet.svelte keeps the count): none, drawn before the page.
+  const at = typeof location === 'undefined' ? null : /#\/machine\/(\d+)/.exec(location.hash)?.[1];
+  const lastNotes = at === null || at === undefined ? 0 : Number(localStorage.getItem('shielded-notes:' + at) ?? 0);
 </script>
 
 <section class="shielded-wallet">
@@ -21,7 +24,8 @@
     <button type="button" class="link" disabled>Read Again</button>
   </div>
   <ul class="balance-parts"><li><Skeleton chars={60} /></li></ul>
-  <ul class="notes">{#each { length: 2 }}<li><Skeleton chars={40} /></li>{/each}</ul>
+  <!-- As many lines as notes it showed last in this browser (Wallet.svelte): none, the first time. -->
+  {#if lastNotes}<ul class="notes">{#each { length: lastNotes }}<li><Skeleton chars={40} /></li>{/each}</ul>{/if}
 
   <hr class="split" />
   <div class="field">

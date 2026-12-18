@@ -1,4 +1,4 @@
-import { listed, number, plural } from '../../lib/format.ts';
+import { etherExact, listed, number, plural } from '../../lib/format.ts';
 import { asked, came, partOf } from '../../lib/private.ts';
 import { tag } from './held.ts';
 import type { Entry, Hex, Tip } from '../../lib/types';
@@ -50,8 +50,8 @@ const asks: App<Payment>['asks'] = (e, who) => {
 const what: App<Payment>['asks'] = ({ asks: a }, who) =>
   !a ? 'nothing it can read'
   : a.what === 'deposit' ? 'deposit to ' + who(a.owner)
-  : a.what === 'transfer' ? who(a.owner ?? '') + ' sends ' + (a.amount === null ? '?' : number(a.amount)) + ' to ' + (a.to === a.owner ? 'itself' : who(a.to))
-  : a.what === 'withdrawal' ? who(a.owner ?? '') + ' withdraws ' + (a.amount === null ? '?' : number(a.amount)) + ' to ' + a.to
+  : a.what === 'transfer' ? who(a.owner ?? '') + ' sends ' + (a.amount === null ? '?' : etherExact(String(a.amount)) + ' Ether') + ' to ' + (a.to === a.owner ? 'itself' : who(a.to))
+  : a.what === 'withdrawal' ? who(a.owner ?? '') + ' withdraws ' + (a.amount === null ? '?' : etherExact(String(a.amount)) + ' Ether') + ' to ' + a.to
   : 'bytes that are neither a deposit, a transfer nor a withdrawal';
 
 const did: App<Payment>['did'] = (e) => {
@@ -65,7 +65,7 @@ const done: App<Payment>['did'] = (e) => {
   const o = e.outcome;
   const part = partOf(e);
   if (part && part.role !== 'reveal') return came(part, o?.did === 'refunded' ? o.exit : null, e.value ?? null) ?? '';
-  return o.did === 'deposited' ? 'a coin of ' + number(o.value) + ', ' + tag(o.id)
+  return o.did === 'deposited' ? 'a coin of ' + etherExact(o.value) + ' Ether, ' + tag(o.id)
     : o.did === 'refunded' ? 'paid back as exit ' + o.exit + ': ' + o.why
     : o.did === 'nothing' ? 'nothing' + (o.why ? ': ' + o.why : '')
     : o.did === 'withdrew' ? listed(['spent ' + listed(o.spent.map(tag)), 'paid out as exit ' + o.exit, o.change === null ? '' : 'change ' + tag(o.change)].filter(Boolean))

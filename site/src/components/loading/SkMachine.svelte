@@ -77,7 +77,7 @@
       <p class="note slot"><Skeleton chars={56} /></p>
       <div class="field">
         <label><span>Deposit, a new coin for</span><select aria-label="Who the new coin is for" disabled></select></label>
-        <label><span>Wei</span><input type="text" aria-label="The wei deposited" value="100" disabled /></label>
+        <label><span>Amount</span><span class="unit-box"><input type="text" aria-label="The Ether deposited" value="0.1" disabled /><span class="unit">Ether</span></span></label>
         <button type="button" class="deposit sk" disabled>Deposit</button>
       </div>
       <hr class="split" />
@@ -87,7 +87,7 @@
       </div>
       <label><span>Their key on this machine</span><input type="text" aria-label="The key paid" disabled /></label>
       <div class="field" style="margin-top:10px">
-        <label><span>Amount, wei</span><input type="text" aria-label="Amount, in wei" value="30" disabled /></label>
+        <label><span>Amount</span><span class="unit-box"><input type="text" aria-label="Amount, in Ether" value="0.01" disabled /><span class="unit">Ether</span></span></label>
       </div>
       <button type="button" class="primary wide-button sk" disabled>Prove the Transfer and Hand It to the Operator</button>
     </section>

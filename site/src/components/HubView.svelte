@@ -1,6 +1,7 @@
 <!-- The hub: what it is; posting and settling; every machine's messages and the settlements; then every machine found on
      it, in a list of its own height. -->
 <script lang="ts">
+  import Hero from './Hero.svelte';
   import { HUB_COLUMNS } from '../lib/columns';
   import { number, plural } from '../lib/format';
   import { kept } from '../lib/kept';
@@ -44,8 +45,11 @@
 </script>
 
 <section class="intro">
+  <Hero />
+  <div class="intro-text">
   <p>Aseity is a hub on Ethereum for machines: programs whose every step is proven with leanVM and settled on L1. Anyone creates a machine, and anyone posts a message to its inbox. An operator proves what each machine did with its messages, aggregates every proof into one recursive STARK, and offers the transactions that land it. Anyone settles by sending them, and the hub verifies that one proof for every machine at once.</p>
   <p>The operator holds no keys and can settle nothing on its own: it proves only what the chain already holds. A machine's state is whatever its inbox makes it, and this page rebuilds it from the chain's logs, in your browser. You post from a smart account under a post-quantum leanSPHINCS key, kept by the signer at the top right.</p>
+  </div>
 </section>
 <div class="stack"><PostPool /></div>
 <div class="stack across"><Settle {model} /></div>
@@ -53,17 +57,21 @@
   <MessageTable view="hub" {columns} messages={model.rows} />
   <Settlements {model} />
 </div>
-<div class="lead machines-lead">
-  <h2>Machines</h2>
-  <span>{model.machines.length ? (words.trim() ? number(found.length) + ' of ' + plural(model.machines.length, 'machine') : plural(model.machines.length, 'machine')) + " found in the hub's logs; a new one shows up here by itself" : ''}</span>
-  <!-- Always there, so that the line keeps its height: with one machine or none there is nothing to search. -->
-  <input type="text" class="search" placeholder="search by name, number or type" aria-label="Search the machines" spellcheck="false" autocomplete="off" disabled={model.machines.length < 2} bind:value={words} oninput={() => (shown = PAGE)} />
-</div>
-<section class="machine-list" id="machines">
+<!-- Every machine on the hub, a box like the rest: its heading and search at the top, then its rows, as tall as they
+     are up to a limit, past which they scroll. -->
+<section class="machines-box">
+  <div class="lead">
+    <h2>Machines</h2>
+    <span>{model.machines.length ? (words.trim() ? number(found.length) + ' of ' + plural(model.machines.length, 'machine') : plural(model.machines.length, 'machine')) + ' found' : ''}</span>
+    <!-- Always there, so that the line keeps its height: with one machine or none there is nothing to search. -->
+    <input type="text" class="search" placeholder="search by name, number or type" aria-label="Search the machines" spellcheck="false" autocomplete="off" disabled={model.machines.length < 2} bind:value={words} oninput={() => (shown = PAGE)} />
+  </div>
+<div class="machine-list" id="machines">
   {#each page as machine (machine.index)}
     <MachineRow {machine} />
   {:else}
     <p class="soft machine-none">{model.machines.length ? 'No machine matches.' : 'No machine has been created on this hub yet. One shows up here as soon as it is.'}</p>
   {/each}
   {#if order.length > shown}<div class="more-machines"><button type="button" onclick={() => (shown += PAGE * 2)}>Show More ({number(order.length - shown)} Left)</button></div>{/if}
+</div>
 </section>

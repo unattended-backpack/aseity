@@ -19,12 +19,21 @@
   // The node the page reads the chain through, chosen in the wallet: none until the reader connects or once it is
   // disconnected there; skeleton while the wallet is asked and while the chain is first read; its trouble said in the
   // tooltip. Its link opens the wallet, which asks for a node when it has none.
-  const node = $derived<'none' | 'reading' | 'ok' | 'away'>(
+  const seen = $derived<'none' | 'reading' | 'ok' | 'away'>(
     !session.connected ? 'none'
     : !reads.from ? (connection.checked ? 'none' : 'reading')
     : hub.trouble || hub.failed ? 'away'
     : !hub.state ? 'reading'
     : 'ok');
+  // A connected page says it has no node only once that has held a moment: between the wallet's answer and the node it
+  // names, it would say so for an instant, and the line beside it would jump.
+  let held = $state(false);
+  $effect(() => {
+    if (seen !== 'none' || !session.connected) return void (held = false);
+    const timer = setTimeout(() => (held = true), 500);
+    return () => clearTimeout(timer);
+  });
+  const node = $derived(seen === 'none' && session.connected && !held ? 'reading' : seen);
   const nodeWhy = $derived(
     node === 'ok' ? 'In step with the chain, read ' + (reads.from === 'url' ? 'through your RPC URL' : 'through your wallet') + ', at block ' + number(hub.head) + '.'
     : node === 'away' ? (hub.failed ?? hub.trouble ?? '').replace(/\.$/, '') + '.' + (hub.state ? ' What is shown is as of block ' + number(hub.head) + '.' : '')
@@ -32,7 +41,15 @@
   const nodeCanSet = $derived(node === 'none' || node === 'away');
   // The operator, beside the chain: the one place the page says whether it has one. Asking the wallet which, or reaching
   // the one chosen, is skeleton; a page not yet connected has none. Its link is always laid out, shown only when it acts.
-  const opReading = $derived(session.connected && (!connection.checked || link.phase === 'connecting'));
+  const asking = $derived(session.connected && (!connection.checked || link.phase === 'connecting'));
+  // As the node's: a connected page says it has no operator only once that has held a moment.
+  let opHeld = $state(false);
+  $effect(() => {
+    if (asking || link.phase === 'open' || !session.connected) return void (opHeld = false);
+    const timer = setTimeout(() => (opHeld = true), 500);
+    return () => clearTimeout(timer);
+  });
+  const opReading = $derived(asking || (session.connected && link.phase !== 'open' && !opHeld));
   const opWhy = $derived(
     link.phase === 'open' ? 'Connected to the operator at ' + link.at
     : link.phase === 'away' ? (link.problem ?? 'The operator does not answer.') + ' Nothing can be posted or settled until an operator answers.'

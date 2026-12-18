@@ -74,7 +74,7 @@ export class Note {
     try {
       this.say('Sending the cancel to the chain');
       const receipt = await cancel(machine, index, (words) => this.say(words));
-      this.say('Cancel posted in block ' + number(receipt.block) + ': entry ' + index + '\'s wei comes back as an exit once a settlement takes it.', 'good');
+      this.say('Cancel posted in block ' + number(receipt.block) + ': entry ' + index + '\'s Ether comes back as an exit once a settlement takes it.', 'good');
       this.tx = receipt.hash;
     } catch (error) {
       this.say('Could not post: ' + messageOf(error), 'bad');

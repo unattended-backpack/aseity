@@ -1,5 +1,5 @@
 // The coins of a coins machine, each named by its id: fixed by the message that made it, never used twice.
-import { number, short } from '../../lib/format.ts';
+import { etherExact, number, short } from '../../lib/format.ts';
 import type { Wallet } from '../../lib/types';
 import type { Coin } from './app';
 
@@ -23,7 +23,7 @@ export function cellsOf(coins: Coin[], walletOf: (key: string) => Wallet | undef
     .map((coin) => {
       const wallet = walletOf(coin.owner);
       return {
-        id: coin.id, kind: 'live' + (wallet ? ' mine' : ''), value: number(coin.value),
+        id: coin.id, kind: 'live' + (wallet ? ' mine' : ''), value: etherExact(String(coin.value)),
         owner: wallet ? wallet.name : short(coin.owner).slice(0, 10) + '…',
         title: 'Coin ' + coin.id + ': ' + number(coin.value) + ', owned by ' + (wallet ? wallet.name + ', ' : '') + coin.owner,
       };

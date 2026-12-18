@@ -1,6 +1,6 @@
 <!-- Who holds the coins. -->
 <script lang="ts">
-  import { number, short } from '../../lib/format';
+  import { etherExact, number, short } from '../../lib/format';
   import { wallets } from '../../lib/wallets.svelte';
   import type { CoinsTip } from './app';
 
@@ -29,7 +29,7 @@
           <tr>
             <td class="nowrap" title={owner}>{#if mine}{mine.name}{:else}<span class="mono">{short(owner)}</span>{/if}</td>
             <td class="num">{number(coins)}</td>
-            <td class="num">{number(sum)}</td>
+            <td class="num">{etherExact(String(sum))} Ether</td>
             <td><div class="share" title="{((100 * sum) / tip.supply).toFixed(1)}%"><div style:width="{(100 * sum) / tip.supply}%"></div></div></td>
           </tr>
         {:else}

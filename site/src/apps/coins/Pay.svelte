@@ -10,16 +10,16 @@
     other = $state('');
     /** The L1 account a withdrawal pays, as typed; empty for the account in use. */
     l1 = $state('');
-    /** Wei, as typed: a uint256 is past what a JavaScript number holds. */
-    amount = $state('30');
-    /** The wei a deposit holds, which its coin is worth. */
-    deposit = $state('100');
+    /** Ether, as typed: sent as wei, exactly. */
+    amount = $state('0.01');
+    /** The Ether a deposit holds, which its coin is worth. */
+    deposit = $state('0.1');
     note = new Note();
   }
 </script>
 
 <script lang="ts">
-  import { bytes, number } from '../../lib/format';
+  import { bytes, etherExact, number, weiOfEther } from '../../lib/format';
   import { account } from '../../lib/account.svelte';
   import { handEntry, type EntryBody } from '../../lib/entries';
   import { hub } from '../../lib/hub.svelte';
@@ -63,16 +63,14 @@
   // coin's id, and a deposit whose id was used is refunded.
   const minted = async () => {
     const wei = whole(draft.deposit);
-    if (wei === null) throw new Error('a deposit is a whole number of wei from 1');
+    if (wei === null) throw new Error('a deposit is a number of Ether above none, to 18 places');
     const key = await wallets.learn(mintTo!, machine);
     return { first: mintMessage(bytes(key), crypto.getRandomValues(new Uint8Array(16))), second: new Uint8Array(0), value: '0x' + wei.toString(16) };
   };
-  // A whole number of wei from 1 that fits a uint256, or null.
+  // An amount of Ether as typed, as wei: above none, to 18 places; or null.
   const whole = (typed: string) => {
-    const t = typed.trim();
-    if (!/^[0-9]+$/.test(t)) return null;
-    const n = BigInt(t);
-    return n >= 1n && n < 2n ** 256n ? n : null;
+    const wei = weiOfEther(typed);
+    return wei === null ? null : BigInt(wei);
   };
   const mint = () => ((doing = 'mint'), note.post(machine, minted));
 
@@ -85,7 +83,7 @@
     const payer = from && here.find((w) => w.id === from);
     const sum = whole(draft.amount);
     if (!payer) throw new Error('choose who pays');
-    if (sum === null) throw new Error('the amount is a whole number of wei from 1');
+    if (sum === null) throw new Error('the amount is a number of Ether above none, to 18 places');
     const paid = withdrawing ? l1 : to ? await wallets.learn(to, machine) : draft.other.trim();
     if (withdrawing && !/^0x[0-9a-fA-F]{40}$/.test(paid)) throw new Error('an L1 account is 0x and 40 hex digits');
     if (!withdrawing && !/^0x[0-9a-fA-F]{64}$/.test(paid)) throw new Error("a key on this machine is 0x and 64 hex digits");
@@ -93,7 +91,7 @@
     const owned = hub.coinsOf(machine, payerKey);
     const spent = pick(owned, sum);
     if (!spent) {
-      throw new Error(worth(owned) < sum ? payer.name + ' holds ' + number(worth(owned))
+      throw new Error(worth(owned) < sum ? payer.name + ' holds ' + etherExact(worth(owned)) + ' Ether'
         : 'a payment spends at most two coins, and no two of ' + payer.name + "'s hold that much; send some to the same wallet first, to join coins");
     }
     note.say(withdrawing ? 'Proving the withdrawal' : 'Proving the transfer');
@@ -125,8 +123,8 @@
         {#each here as w}<option value={w.id}>{w.name}</option>{/each}
       </select>
     </label>
-    <label><span>Wei</span><input type="text" inputmode="numeric" spellcheck="false" aria-label="The wei deposited" disabled={none} bind:value={draft.deposit} /></label>
-    <button type="button" class="deposit" class:busy={note.busy && doing === 'mint'} disabled={!canPost() || note.busy || none} onclick={mint}>Deposit {number(whole(draft.deposit) ?? 0)} Wei</button>
+    <label><span>Amount</span><span class="unit-box"><input type="text" inputmode="decimal" spellcheck="false" aria-label="The Ether deposited" disabled={none} bind:value={draft.deposit} /><span class="unit">Ether</span></span></label>
+    <button type="button" class="deposit" class:busy={note.busy && doing === 'mint'} disabled={!canPost() || note.busy || none} onclick={mint}>Deposit {etherExact(whole(draft.deposit) ?? 0n)} Ether</button>
   </div>
   <hr class="split" />
   <div class="field">
@@ -155,7 +153,7 @@
     <label><span>Their key on this machine</span><input type="text" spellcheck="false" placeholder={key || "the wallet's key here, learned when it pays"} aria-label="The key paid" disabled /></label>
   {/if}
   <div class="field" style="margin-top:10px">
-    <label><span>Amount, wei</span><input type="text" inputmode="numeric" spellcheck="false" aria-label="Amount, in wei" disabled={none} bind:value={draft.amount} /></label>
+    <label><span>Amount</span><span class="unit-box"><input type="text" inputmode="decimal" spellcheck="false" aria-label="Amount, in Ether" disabled={none} bind:value={draft.amount} /><span class="unit">Ether</span></span></label>
   </div>
   <button type="button" class="primary wide-button" class:busy={note.busy && doing === 'pay'} disabled={!handing || note.busy || none} onclick={pay}>{!handing ? 'Connect to an Operator to Transfer' : withdrawing ? 'Prove the Withdrawal and Hand It to the Operator' : 'Prove the Transfer and Hand It to the Operator'}</button>
 </section>

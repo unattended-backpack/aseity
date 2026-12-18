@@ -7,14 +7,14 @@
     second = $state('');
     firstHex = $state(false);
     secondHex = $state(false);
-    /** Wei sent with it, through the vault: the machine holds it, and pays it back as its kind says. */
+    /** The Ether sent with it, as typed, through the vault: the machine holds it, and pays it back as its kind says. */
     wei = $state('');
     note = new Note();
   }
 </script>
 
 <script lang="ts">
-  import { number, typedHex, utf8 } from '../lib/format';
+  import { number, typedHex, utf8, weiOfEther } from '../lib/format';
   import { hub } from '../lib/hub.svelte';
   import { kept } from '../lib/kept';
   import { canPost } from '../lib/posting';
@@ -50,8 +50,9 @@
     draft.note.post(machine, () => {
       const streams = { first: given(draft.first, draft.firstHex), second: given(draft.second, draft.secondHex && !secondText) };
       if (Math.max(streams.first.length, streams.second.length) > most) throw new Error('a message holds at most ' + number(most) + ' bytes in each part.');
-      const wei = draft.wei.trim();
-      if (wei && !/^[0-9]+$/.test(wei)) throw new Error('wei is a whole number');
+      const typed = draft.wei.trim();
+      const wei = typed ? weiOfEther(typed) : null;
+      if (typed && wei === null) throw new Error('the Ether sent with it is a number of Ether, to 18 places');
       return { ...streams, value: wei ? '0x' + BigInt(wei).toString(16) : undefined };
     });
   }
@@ -78,7 +79,7 @@
     {#if !secondText}<label style="margin:10px 0 0"><input type="checkbox" bind:checked={draft.secondHex} /> hex</label>{/if}
   </div>
   <div style="margin-top:4px"><input type="text" id="post-second" spellcheck="false" placeholder={secondHint} aria-label={second} bind:value={draft.second} /></div>
-  <div style="margin-top:4px"><label>Wei sent with it <input type="text" inputmode="numeric" spellcheck="false" placeholder="none" aria-label="Wei sent with it" bind:value={draft.wei} /></label></div>
+  <div style="margin-top:4px"><label>Ether sent with it <span class="unit-box"><input type="text" inputmode="decimal" spellcheck="false" placeholder="none" aria-label="Ether sent with it" bind:value={draft.wei} /><span class="unit">Ether</span></span></label></div>
   <button type="button" class="primary wide-button" class:busy={draft.note.busy} {disabled} onclick={send}>{canPost() ? 'Post to Machine Inbox' : 'Connect a wallet to post'}</button>
   {#if note}<p class="note">{note}</p>{/if}
 </section>

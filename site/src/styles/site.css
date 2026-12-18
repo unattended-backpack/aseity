@@ -357,29 +357,38 @@ select:disabled, input:disabled { opacity: 0.5; }
 .more { margin-top: 12px; padding: 2px 10px; font-size: 12px; }
 .stack { margin-top: 16px; }
 /* What the hub is: a paragraph or two at the top, at reading width. */
-section.intro { padding: 20px 22px; }
+section.intro { padding: 20px 22px; display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 24px; align-items: center; }
+section.intro .hero { display: block; width: 240px; height: 200px; }
+@media (max-width: 760px) { section.intro { grid-template-columns: minmax(0, 1fr); } section.intro .hero { width: 100%; height: auto; max-width: 360px; } }
 section.intro p { margin: 0 0 12px; max-width: 92ch; line-height: 1.6; }
+section.intro .intro-text p:last-child { margin-bottom: 0; }
 section.intro p:last-child { margin-bottom: 0; }
 /* Post's and Settle's button, with what it does beside it (under it, when too narrow). */
 .act { display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; }
 .act > button { flex: none; }
 .act .act-help { margin: 0; flex: 1 1 280px; min-height: 40px; display: flex; align-items: center; }
 /* The hub's machines: full-width rows, every kind alike, in a list of a fixed height that scrolls within itself. */
-.machines-lead { margin-top: 16px; }
-section.machine-list { padding: 0; height: 520px; overflow-y: auto; scrollbar-gutter: stable; }
-a.machine-row { display: flex; flex-direction: column; gap: 6px; padding: 14px 18px; color: inherit; border-bottom: 1px solid var(--rule); transition: background-color 0.15s; }
+section.machines-box { margin-top: 16px; padding-bottom: 0; }
+section.machines-box .lead { margin-bottom: 12px; }
+/* The rows run to the box's edges, as tall as they are up to a limit, past which they scroll. */
+.machine-list { margin: 0 -18px; max-height: 520px; overflow-y: auto; border-top: 1px solid var(--rule); }
+.machine-row { display: flex; flex-direction: column; gap: 6px; padding: 18px; color: inherit; border-bottom: 1px solid var(--rule); transition: background-color 0.15s; }
+.machine-list > :last-child { border-bottom: 0; }
 a.machine-row:hover { text-decoration: none; background: color-mix(in srgb, var(--link) 6%, transparent); }
-a.machine-row:hover .use { border-color: var(--hover); }
 .machine-row h3 { font-size: 16px; line-height: 24px; font-weight: 400; margin: 0; }
 .machine-row h3 .badge { margin-left: 10px; vertical-align: 1px; }
 .machine-row .mr-line { display: flex; align-items: center; justify-content: space-between; gap: 4px 16px; }
-.machine-row .use { border: 2px solid var(--line); padding: 2px 10px; font-size: 12.5px; color: var(--link); white-space: nowrap; transition: border-color 0.15s; }
+/* Use Machine: as far in from the row's top as from its right; pointed at itself, filled as a primary button is. */
+.machine-row .mr-line:first-child { align-items: flex-start; }
+.machine-row .mr-line:first-child h3 { padding-top: 2px; }
+.machine-row .use { border: 2px solid var(--line); padding: 2px 10px; font-size: 12.5px; line-height: 20px; color: var(--link); white-space: nowrap; transition: border-color 0.15s, background-color 0.15s, color 0.15s; }
+.machine-row .use:hover { background: var(--hover); border-color: var(--hover); color: var(--hover-ink); }
 .machine-row .mr-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; font-size: 12.5px; color: var(--soft); }
 .machine-row .mr-chips > span { display: inline-flex; align-items: center; gap: 6px; }
 .machine-row .mr-about { margin: 0; font-size: 12.5px; color: var(--soft); }
 .machine-row .mr-low { font-size: 12px; color: var(--soft); }
 .machine-row .mr-held { margin-left: auto; color: var(--ink); white-space: nowrap; font-variant-numeric: tabular-nums; }
-.machine-list .machine-none { margin: 18px; }
+.machine-list .machine-none { margin: 16px; }
 .machine-list .more-machines { margin: 12px 0; }
 .about { margin: 0; max-width: 88ch; }
 /* On the hub's own view a landing's steps run across the page, its line through their marks. */
@@ -405,6 +414,8 @@ td a { white-space: nowrap; }
 .shielded-wallet .address .label { color: var(--soft); }
 .shielded-wallet .held { display: flex; gap: 10px; align-items: baseline; margin-top: 12px; flex-wrap: wrap; }
 .shielded-wallet .held .sum { font-family: var(--mono); font-size: 20px; }
+/* Read Again at the right, where the sum's width cannot move it. */
+.shielded-wallet .held button.link { margin-left: auto; }
 .shielded-wallet .notes { list-style: none; padding: 0; margin: 8px 0; font-size: 13px; }
 .shielded-wallet .balance-parts { list-style: none; padding: 0; margin: 4px 0 8px; font-size: 13px; color: var(--soft); }
 .shielded-wallet .balance-parts li { margin: 2px 0; }

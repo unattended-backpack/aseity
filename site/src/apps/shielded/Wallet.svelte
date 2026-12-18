@@ -101,6 +101,14 @@
     const tx = wallet.tx;
     if (tx) untrack(() => toastTx(toastAt, tx));
   });
+
+  // How many notes it showed last, kept in this browser: while they are read, as many lines stand for them, so that
+  // what comes moves nothing under it.
+  const NOTES = $derived('shielded-notes:' + machine);
+  const lastNotes = $derived(Number((typeof localStorage === 'undefined' ? null : localStorage.getItem(NOTES)) ?? 0));
+  $effect(() => {
+    if (wallet.balance) localStorage.setItem(NOTES, String(notes.length));
+  });
 </script>
 
 <section class="shielded-wallet">
@@ -122,7 +130,7 @@
   </p>
 
   <div class="held">
-    <span class="sum">{#if wallet.balance}{etherExact(wallet.balance.spendable)} Ether{:else if waiting}<Skeleton chars={8} />{:else}? Ether{/if}</span>
+    <span class="sum">{#if wallet.balance}{etherExact(wallet.balance.spendable)} Ether{:else if waiting}<Skeleton chars={7} />{:else}? Ether{/if}</span>
     <span class="note">spendable{#if wallet.balance}, in {number(notes.filter((n) => n.standing === 'spendable').length)} notes{spent ? `; ${number(spent)} spent` : ''}{:else if waiting}<Skeleton chars={18} />{/if}</span>
     <button type="button" class="link" disabled={off} onclick={() => wallet.refresh()}>Read Again</button>
   </div>
@@ -151,9 +159,9 @@
         </li>
       {/each}
     </ul>
-  {:else if waiting}
+  {:else if waiting && lastNotes}
     <ul class="notes">
-      {#each { length: 2 }}<li><Skeleton chars={40} /></li>{/each}
+      {#each { length: lastNotes }}<li><Skeleton chars={40} /></li>{/each}
     </ul>
   {/if}
   {#each wallet.balance?.said ?? [] as line}<p class="note">{line}</p>{/each}
