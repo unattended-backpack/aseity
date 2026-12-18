@@ -437,13 +437,20 @@ let shownWindow: { id: number; closed: Promise<void> } | null = null
 async function openArk(origin: string): Promise<boolean> {
   if (!(await permitted(origin))) throw unauthorized()
   if (presenter || panelFor(origin)) return true
+  const shown = await showArk()
+  if (!shown) return false
+  await shown.closed
+  return true
+}
+
+/** Ark's own window, shown (focused, if it is already): its closing, or null if no window could be opened. */
+async function showArk(): Promise<{ closed: Promise<void> } | null> {
   if (shownWindow) {
     await browser.windows.update(shownWindow.id, { focused: true }).catch(() => undefined)
-    await shownWindow.closed
-    return true
+    return shownWindow
   }
   const opened = await browser.windows.create({ url: browser.runtime.getURL('/popup.html'), type: 'popup', width: 420, height: 640 })
-  if (opened?.id === undefined) return false
+  if (opened?.id === undefined) return null
   const id = opened.id
   const closed = new Promise<void>((resolve) => {
     const gone = (windowId: number) => {
@@ -455,8 +462,34 @@ async function openArk(origin: string): Promise<boolean> {
     browser.windows.onRemoved.addListener(gone)
   })
   shownWindow = { id, closed }
-  await closed
-  return true
+  return shownWindow
+}
+
+/** How long a page asking to connect waits for the holder to make a vault in Ark's window or side panel. */
+const MAKING = 15 * 60_000
+
+/**
+ * Ark has no vault, and a page asks to connect: Ark's own window opens where one is made (or its side panel, if it
+ * shows Ark in the page's window, already does), and the page's request goes on once there is one. The holder closing
+ * the window first, or making none in time, declines it.
+ */
+async function vaultMade(origin: string): Promise<void> {
+  const made = async () => Boolean((await vault.state()).account)
+  if (await made()) return
+  if (presenter) throw new RpcError(4100, `${it(true)} has no vault yet: open ${it()} to make one.`)
+  let gone = false
+  if (!panelFor(origin)) {
+    const shown = await showArk()
+    if (!shown) throw new RpcError(4100, `${it(true)} has no vault yet: open ${it()} to make one.`)
+    void shown.closed.then(() => (gone = true))
+  }
+  const until = Date.now() + MAKING
+  while (Date.now() < until) {
+    await new Promise((resolve) => setTimeout(resolve, 400))
+    if (await made()) return
+    if (gone) break
+  }
+  throw rejected()
 }
 
 /** A page's request, from `origin`: through the extension's port, or from a page that runs Ark itself. */
@@ -479,6 +512,8 @@ async function handle(origin: string, method: string, params: unknown): Promise<
       return s.account && s.stage === 'unlocked' ? [s.account] : []
     }
     case 'eth_requestAccounts': {
+      // A fresh Ark: the holder makes a vault first, in Ark's own window, and is then asked to connect the page.
+      await vaultMade(origin)
       const address = await account()
       if (await permitted(origin)) {
         // Connected before, and Ark locked: the holder is asked only to unlock it, and the page told the account then.

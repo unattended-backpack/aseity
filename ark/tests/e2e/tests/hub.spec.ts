@@ -266,6 +266,35 @@ test('chrome: with no node in Ark, the hub\'s request gives it, and the page rea
 
 // A node disconnected in the wallet, the operators chosen kept: the page goes back to its choice, asks nothing until
 // it is made, and then asks for the node again, suggesting its own, with the operators as they were chosen.
+// A fresh Ark, with no vault: connecting the page opens Ark's own window to make one, and then asks to connect.
+test('chrome: connecting to an Ark with no vault opens it to make one', async () => {
+  test.setTimeout(120_000)
+  const bg = await launchChrome()
+  try {
+    await expect.poll(() => bg.run<boolean>('typeof globalThis.arkTest === "object"'), { timeout: 15_000 }).toBe(true)
+    await bg.run('globalThis.arkTest.reset()')
+    const tab = await bg.context.newPage()
+    await tab.goto(page!)
+    const opening = bg.context.waitForEvent('page', { predicate: (p) => p.url().includes('/popup.html'), timeout: 15_000 })
+    await tab.locator('#use-injected').click()
+    const w = await opening
+    await w.locator('#password').fill(PASSWORD)
+    await w.locator('#again').fill(PASSWORD)
+    await w.locator('#create').click()
+    type Waiting = { id: string; kind: string; hub?: { operators: string[] } }
+    const waiting = () => bg.run<Waiting[]>('globalThis.arkTest.approvals()')
+    await expect.poll(async () => (await waiting()).map((a) => a.kind), { timeout: 20_000 }).toEqual(['connect'])
+    await bg.run(`globalThis.arkTest.decide(${JSON.stringify((await waiting())[0]!.id)}, true)`)
+    await expect.poll(async () => (await waiting()).map((a) => a.kind), { timeout: 20_000 }).toEqual(['hub'])
+    const asked = (await waiting())[0]!
+    await bg.run(`globalThis.arkTest.decide(${JSON.stringify(asked.id)}, true, ${JSON.stringify({ node, operators: asked.hub!.operators })})`)
+    await expect(tab.locator('.card').first()).toBeVisible({ timeout: 30_000 })
+    await expect(tab.locator('#account')).toHaveText(/0x[0-9a-f]{4}…[0-9a-f]{4}/)
+  } finally {
+    await bg.close()
+  }
+})
+
 test('chrome: a node disconnected in Ark is asked for again when the page connects', async () => {
   test.setTimeout(120_000)
   const bg = await launchChrome()
