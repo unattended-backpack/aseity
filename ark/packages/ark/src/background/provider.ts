@@ -492,6 +492,36 @@ async function vaultMade(origin: string): Promise<void> {
   throw rejected()
 }
 
+/** A page's eth_requestAccounts, while one is being answered: the same answer for each asked again meanwhile. */
+const connecting = new Map<string, Promise<string[]>>()
+
+/** Connects a page: a vault made first if Ark has none, Ark unlocked if the page was connected before, else asked. */
+async function requestAccounts(origin: string): Promise<string[]> {
+  // A fresh Ark: the holder makes a vault first, in Ark's own window, and is then asked to connect the page.
+  await vaultMade(origin)
+  const address = await account()
+  if (await permitted(origin)) {
+    // Connected before, and Ark locked: the holder is asked only to unlock it, and the page told the account then.
+    if ((await vault.state()).stage === 'unlocked') return [address]
+    const unlocked = await ask({ origin, kind: 'unlock', title: 'A page asks for the vault', lines: [] })
+    if (!unlocked || (await vault.state()).stage !== 'unlocked') throw rejected()
+    return [address]
+  }
+  const approved = await ask({
+    origin,
+    kind: 'connect',
+    title: 'A page asks to connect',
+    lines: [
+      { text: `It would see the vault's address, ${address}, and could ask you to send and to sign.`, warning: false },
+      { text: 'It can do neither without your approval, each time.', warning: false },
+    ],
+  })
+  if (!approved) throw rejected()
+  await writeLocal('permissions', [...(await sites()), origin])
+  broadcast('accountsChanged', [address], origin)
+  return [address]
+}
+
 /** A page's request, from `origin`: through the extension's port, or from a page that runs Ark itself. */
 export async function request(origin: string, method: string, params: unknown): Promise<unknown> {
   return handle(origin, method, params)
@@ -512,29 +542,16 @@ async function handle(origin: string, method: string, params: unknown): Promise<
       return s.account && s.stage === 'unlocked' ? [s.account] : []
     }
     case 'eth_requestAccounts': {
-      // A fresh Ark: the holder makes a vault first, in Ark's own window, and is then asked to connect the page.
-      await vaultMade(origin)
-      const address = await account()
-      if (await permitted(origin)) {
-        // Connected before, and Ark locked: the holder is asked only to unlock it, and the page told the account then.
-        if ((await vault.state()).stage === 'unlocked') return [address]
-        const unlocked = await ask({ origin, kind: 'unlock', title: 'A page asks for the vault', lines: [] })
-        if (!unlocked || (await vault.state()).stage !== 'unlocked') throw rejected()
-        return [address]
+      // One at a time for a page: asked again while the holder is still answering, the page waits for the same answer,
+      // and Ark's window, if it is the one open for it, comes forward.
+      const waiting = connecting.get(origin)
+      if (waiting) {
+        if (shownWindow) void browser.windows.update(shownWindow.id, { focused: true }).catch(() => undefined)
+        return waiting
       }
-      const approved = await ask({
-        origin,
-        kind: 'connect',
-        title: 'A page asks to connect',
-        lines: [
-          { text: `It would see the vault's address, ${address}, and could ask you to send and to sign.`, warning: false },
-          { text: 'It can do neither without your approval, each time.', warning: false },
-        ],
-      })
-      if (!approved) throw rejected()
-      await writeLocal('permissions', [...(await sites()), origin])
-      broadcast('accountsChanged', [address], origin)
-      return [address]
+      const asked = requestAccounts(origin).finally(() => connecting.delete(origin))
+      connecting.set(origin, asked)
+      return asked
     }
     case 'wallet_switchEthereumChain': {
       const target = (list(params)[0] as { chainId?: unknown } | undefined)?.chainId

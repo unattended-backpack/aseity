@@ -42,8 +42,32 @@ export const skeleton = (sample: string, kind?: 'block' | 'hex'): HTMLElement =>
 export function tip(text: string, kind?: 'bad', host?: HTMLElement): HTMLElement {
   const anchor = host ?? h('button', { type: 'button', class: 'tip-i', 'aria-label': text }, 'i')
   const wrap = h('span', { class: host ? 'tip host' : 'tip' }, anchor, h('span', { class: kind ? `tip-box ${kind}` : 'tip-box', role: 'tooltip' }, text))
+  const box = wrap.lastElementChild as HTMLElement
+  // Placed as it is shown: as wide as fits, its left edge moved in so that it stays inside the view's box (the
+  // window's, or the drawer's), and above its "i" where there is no room below. It never widens what scrolls.
+  const place = () => {
+    const view = (wrap.closest('main') ?? document.documentElement).getBoundingClientRect()
+    const bounds = { left: Math.max(view.left, 0), right: Math.min(view.right, document.documentElement.clientWidth), top: Math.max(view.top, 0), bottom: Math.min(view.bottom, innerHeight), width: 0 }
+    bounds.width = bounds.right - bounds.left
+    box.style.maxWidth = `${Math.max(120, Math.min(260, bounds.width - 16))}px`
+    box.style.left = '0px'
+    box.style.top = ''
+    box.style.bottom = ''
+    box.style.display = 'block'
+    const at = wrap.getBoundingClientRect()
+    const left = Math.max(bounds.left + 8, Math.min(at.left, bounds.right - 8 - box.offsetWidth))
+    box.style.left = `${left - at.left}px`
+    const room = at.bottom + 4 + box.offsetHeight <= bounds.bottom || at.top - 4 - box.offsetHeight < bounds.top
+    if (!room) {
+      box.style.top = 'auto'
+      box.style.bottom = 'calc(100% + 4px)'
+    }
+    box.style.display = ''
+  }
+  wrap.addEventListener('mouseenter', place)
   wrap.addEventListener('click', (event) => {
     event.stopPropagation()
+    place()
     wrap.classList.toggle('open')
   })
   wrap.addEventListener('mouseleave', () => wrap.classList.remove('open'))

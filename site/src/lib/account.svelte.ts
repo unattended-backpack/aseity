@@ -124,8 +124,13 @@ class Account {
     this.#keep();
   }
 
-  /** Send from Ark's vault. */
-  async connect() {
+  /** Send from Ark's vault: asked once at a time, a press while Ark is still answering waiting for the same answer. */
+  connect(): Promise<void> {
+    this.#connecting ??= this.#connect().finally(() => (this.#connecting = null));
+    return this.#connecting;
+  }
+  #connecting: Promise<void> | null = null;
+  async #connect() {
     const found = this.ark;
     if (!found) throw new Error('Ark is not in this browser.');
     const list = await this.#ask(found.provider, 'eth_requestAccounts', [], found.name);

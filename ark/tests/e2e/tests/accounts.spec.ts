@@ -26,6 +26,21 @@ test('chrome: two accounts, switched, renamed and one removed', async () => {
     await page.click('#create')
     await expect(page.locator('#accounts')).toHaveText('Account 1', { timeout: 20_000 })
     await expect(page.locator('.fact > span').first()).toHaveText(/^0x[0-9a-fA-F]{40}$/)
+    // At its narrowest, as the side panel or Ark's own window, an "i"'s note stays inside: nothing scrolls sideways.
+    const narrow = await chrome.context.newPage()
+    await narrow.setViewportSize({ width: 300, height: 600 })
+    await narrow.goto(`chrome-extension://${chrome.extensionId}/popup.html?window`)
+    await expect(narrow.locator('button.tip-i').first()).toBeVisible({ timeout: 20_000 })
+    for (const i of await narrow.locator('button.tip-i').all()) {
+      await i.hover()
+      const box = await narrow.locator('.tip:hover > .tip-box').boundingBox()
+      expect(box).not.toBeNull()
+      expect(box!.x).toBeGreaterThanOrEqual(0)
+      expect(box!.x + box!.width).toBeLessThanOrEqual(300)
+      expect(await narrow.evaluate(() => [...document.querySelectorAll('main, body, html')].every((e) => e.scrollWidth <= e.clientWidth))).toBe(true)
+    }
+    await narrow.close()
+    await page.bringToFront()
     const first = await address()
 
     // A second account: a vault of its own, sealed under Ark's password, which is not asked again.

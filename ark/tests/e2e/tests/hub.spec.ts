@@ -281,13 +281,21 @@ test('chrome: connecting to an Ark with no vault opens it to make one', async ()
     // Its own window, filled: the views as wide as the window, the foot at its bottom.
     await expect(w.locator('body')).toHaveClass('panel')
     await w.locator('#password').waitFor()
+    // Pressed again while the account is made, on the page and straight to Ark: one request still, answered once.
+    await tab.locator('#account').click()
+    await tab.locator('#account').click()
+    const origin = new URL(page!).origin
+    await bg.run(`(globalThis.again = globalThis.arkTest.request(${JSON.stringify(origin)}, 'eth_requestAccounts', []).then((v) => v, (e) => e.message), true)`)
     await w.locator('#password').fill(PASSWORD)
     await w.locator('#again').fill(PASSWORD)
     await w.locator('#create').click()
     type Waiting = { id: string; kind: string; hub?: { operators: string[] } }
     const waiting = () => bg.run<Waiting[]>('globalThis.arkTest.approvals()')
     await expect.poll(async () => (await waiting()).map((a) => a.kind), { timeout: 20_000 }).toEqual(['connect'])
+    await tab.waitForTimeout(1500)
+    expect((await waiting()).map((a) => a.kind)).toEqual(['connect'])
     await bg.run(`globalThis.arkTest.decide(${JSON.stringify((await waiting())[0]!.id)}, true)`)
+    expect(await bg.run<unknown>('globalThis.again')).toEqual([expect.stringMatching(/^0x[0-9a-fA-F]{40}$/)])
     await expect.poll(async () => (await waiting()).map((a) => a.kind), { timeout: 20_000 }).toEqual(['hub'])
     const asked = (await waiting())[0]!
     await bg.run(`globalThis.arkTest.decide(${JSON.stringify(asked.id)}, true, ${JSON.stringify({ node, operators: asked.hub!.operators })})`)
