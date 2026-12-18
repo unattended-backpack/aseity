@@ -18,6 +18,9 @@ test('chrome: two accounts, switched, renamed and one removed', async () => {
     await page.goto(`chrome-extension://${chrome.extensionId}/popup.html`)
     const address = async () => (await page.locator('.fact > span').first().innerText()).trim()
 
+    // Before the first account is made, there are no accounts to choose among: the button is not there.
+    await expect(page.locator('#password')).toBeVisible({ timeout: 20_000 })
+    await expect(page.locator('#accounts')).toBeHidden()
     await page.fill('#password', FIRST)
     await page.fill('#again', FIRST)
     await page.click('#create')

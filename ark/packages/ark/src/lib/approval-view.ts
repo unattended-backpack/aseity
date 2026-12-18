@@ -172,7 +172,6 @@ export async function showApproval(app: HTMLElement, id: string, done: (after?: 
                 ? h('p', { class: 'line warning' }, '⚠ The vault does not exist on this chain yet; nothing could check this signature.')
                 : false,
             ] as (HTMLElement | false)[])),
-        h('p', { class: 'note bad', role: 'status' }, note),
         h('hr', { class: 'divide' }),
         h(
           'div',
@@ -180,6 +179,9 @@ export async function showApproval(app: HTMLElement, id: string, done: (after?: 
           h('button', { type: 'button', class: 'primary', id: 'approve', disabled: hub ? !ready() || (locked && rpc !== null) : locked && approval.kind !== 'connect', onclick: (e) => answer(true, e) }, approval.kind === 'connect' ? 'Connect' : approval.kind === 'switch' ? 'Switch' : approval.kind === 'send' ? 'Sign and Send' : approval.kind === 'shielded' ? 'Prove and Hand Over' : approval.kind === 'hub' ? 'Use These' : 'Sign'),
           h('button', { type: 'button', id: 'decline', onclick: (e) => answer(false, e) }, 'Decline'),
         ),
+        // Why an answer could not be kept, under the buttons pressed: empty, it takes no room, and said, it moves
+        // nothing above it.
+        h('p', { class: 'note bad foot', role: 'status' }, note),
       ),
       locked && (approval.kind !== 'hub' || rpc !== null)
         ? h(

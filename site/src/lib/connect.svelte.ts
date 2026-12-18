@@ -94,6 +94,8 @@ class Connection {
           this.#declined.delete(mark);
         } catch (error) {
           this.#declined.add(mark);
+          // Declined because the reader switched to the other signer: nothing to say of the one they left.
+          if ((account.chosen === account.embeddedId) !== embeddedInUse) return;
           this.declined = error instanceof Declined || (error as { code?: unknown })?.code === 4001;
           this.problem = messageOf(error);
           return;
@@ -126,6 +128,10 @@ class Connection {
   /** The reader chose the browser's extension: it is asked for its account, which opens it, and then for the hub's. */
   async useInjected() {
     session.connected = true;
+    // Whatever the page's own signer was asking is declined, and its drawer shut: the extension answers from now on.
+    await wallets.declineAll();
+    drawer.show(false);
+    this.problem = null;
     account.chooseInjected();
     try {
       await account.connect();

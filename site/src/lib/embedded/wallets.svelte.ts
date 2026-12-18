@@ -97,6 +97,15 @@ class Wallets {
   #again = false;
 
   /** Ark's state read again: after anything its views did, a block, or a lock. */
+  /** Told of the requests declined by `declineAll`, so that the views showing one come back (WalletDrawer.svelte). */
+  onDeclined: (ids: string[]) => void = () => undefined;
+  /** Declines every request waiting for the holder in the page's own Ark: the reader left it for the extension. */
+  async declineAll(): Promise<void> {
+    const ids = provider.pendingApprovals().map((a) => a.id);
+    await Promise.all(ids.map((id) => provider.decide(id, false).catch(() => undefined)));
+    if (ids.length) this.onDeclined(ids);
+  }
+
   look(): Promise<void> {
     if (this.#look) {
       this.#again = true;

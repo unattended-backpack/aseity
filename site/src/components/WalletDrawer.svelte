@@ -53,6 +53,11 @@
       showArk = true;
       ui?.takeOver(id);
     });
+    // A request declined because the reader switched to the extension: the views come back, and the extension's card.
+    wallets.onDeclined = (ids) => {
+      showArk = false;
+      for (const id of ids) void ui?.answered(id);
+    };
     // No top bar: the drawer opens straight onto Ark's views. The theme is the page's; the top right button shuts it.
     ui = mount(main, {
       topBar: false,

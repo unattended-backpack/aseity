@@ -85,7 +85,6 @@ host.replaceChildren(
   h('p', { class: 'note verse' }, 'By faith Noah, being warned of God of things not seen as yet, moved with fear, prepared an ark to the saving of his house.'),
 )
 
-const MIN_PASSWORD = 12
 
 type View =
   | { name: 'home' }
@@ -316,7 +315,8 @@ function render(all = false): void {
   lockButton.hidden = state?.stage !== 'unlocked'
   const using = state?.accounts?.find((a) => a.current)
   accountButton.textContent = using ? using.name : 'Accounts'
-  accountButton.hidden = !state || !chip || state.locked === true
+  // The accounts are Ark's once it is open: not before the first is made, nor while it is locked.
+  accountButton.hidden = !state || !chip || state.locked === true || state.stage !== 'unlocked'
   const key = state ? keyOf(state) : 'sketch'
   const parts = state ? views(state) : sketch()
   if (key === drawn) patch(app, parts, all)
@@ -528,11 +528,10 @@ function another(): HTMLElement[] {
 }
 
 function welcome(): HTMLElement[] {
-  const password = h('input', { type: 'password', id: 'password', autocomplete: 'new-password', placeholder: `at least ${MIN_PASSWORD} characters` })
+  const password = h('input', { type: 'password', id: 'password', autocomplete: 'new-password' })
   const again = h('input', { type: 'password', id: 'again', autocomplete: 'new-password' })
   const submit = async (event: Event) => {
     event.preventDefault()
-    if (password.value.length < MIN_PASSWORD) return say(`A password of at least ${MIN_PASSWORD} characters: it alone guards the keystore.`)
     if (password.value !== again.value) return say('The two passwords differ.')
     await act(async () => ask({ type: 'ark:create', opened: await create(password.value), quick: true }), { name: 'home' }, event, 'Making a leanSPHINCS key and sealing it')
   }
@@ -540,7 +539,10 @@ function welcome(): HTMLElement[] {
     h(
       'section',
       {},
-      h('p', { class: 'soft' }, 'Create and manage an embedded post-quantum smart contract account signing with keys stored in the browser.'),
+      // A page that runs Ark itself passes its hub: there it is the embedded signer, its keys in that page's storage.
+      h('p', { class: 'soft' }, options.hub !== undefined
+        ? 'Create and manage an embedded post-quantum smart contract account signing with keys stored in the browser.'
+        : 'Create and manage a post-quantum smart contract account.'),
       h(
         'form',
         { onsubmit: (e) => void submit(e) },

@@ -298,6 +298,29 @@ test('chrome: connecting to an Ark with no vault opens it to make one', async ()
   }
 })
 
+// Switching to the extension while the page's own signer asks something: the request is declined, the drawer shut,
+// and the page says nothing of the declined request.
+test('chrome: Injected declines what the drawer asks, and shuts it', async () => {
+  test.setTimeout(120_000)
+  const bg = await launchChrome()
+  try {
+    const tab = await bg.context.newPage()
+    await tab.goto(page!)
+    await tab.locator('#account').click()
+    await tab.locator('#password').fill(PASSWORD)
+    await tab.locator('#again').fill(PASSWORD)
+    await tab.locator('#create').click()
+    await expect(tab.locator('#hub-node')).toBeVisible({ timeout: 20_000 })
+    await tab.locator('#use-injected').click()
+    await expect(tab.locator('#use-injected')).toHaveAttribute('aria-pressed', 'true')
+    await expect(tab.locator('aside.wallet-drawer.open')).toHaveCount(0)
+    await expect(tab.locator('#hub-node')).toHaveCount(0)
+    await expect(tab.locator('#no-node .note')).toHaveText('')
+  } finally {
+    await bg.close()
+  }
+})
+
 test('chrome: a node disconnected in Ark is asked for again when the page connects', async () => {
   test.setTimeout(120_000)
   const bg = await launchChrome()

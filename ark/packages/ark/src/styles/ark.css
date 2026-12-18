@@ -207,6 +207,7 @@ section .suggested div { display: flex; justify-content: space-between; gap: 8px
 hr.divide { border: 0; border-top: 1px solid var(--rule); margin: 18px 0 16px; }
 hr.divide + p { margin-top: 0; }
 hr.divide + .stack { margin-top: 0; }
+.note.foot[role=status]:empty { display: none; }
 /* The operators given, and a box's own note, between its field and its button: in the room there is, so a note moves nothing. */
 .operator-list { margin: 12px 0; }
 .operator-list .site:last-child { margin-bottom: 0; }

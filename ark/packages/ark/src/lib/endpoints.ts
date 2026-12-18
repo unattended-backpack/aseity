@@ -69,7 +69,7 @@ export function operatorPart(options: { urls: string[]; suggestions: string[]; l
     parts: [
       h('p', { class: 'soft' }, OPERATOR_HINT),
       // The holder's own: a view drawn again in place leaves it as it is (`patch`).
-      h('div', { 'data-own': true }, rows, h('label', {}, 'Add an Operator'), input, h('div', { class: 'stack' }, add)),
+      h('div', { 'data-own': true }, rows, h('label', {}, 'Operator URL'), input, h('div', { class: 'stack' }, add)),
       suggested(options.suggestions, options.lead),
     ],
   }
