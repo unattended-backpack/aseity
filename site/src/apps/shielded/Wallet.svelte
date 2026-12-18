@@ -4,7 +4,7 @@
   import Copy from '../../components/Copy.svelte';
   import { hub } from '../../lib/hub.svelte';
   import { account } from '../../lib/account.svelte';
-  import { number, short } from '../../lib/format';
+  import { etherExact, number, short, weiOfEther } from '../../lib/format';
   import { kept } from '../../lib/kept';
   import { link } from '../../lib/link.svelte';
   import { KEEP_READY, ShieldedWallet } from './wallet.svelte';
@@ -19,13 +19,13 @@
   const ready = $derived(account.shielded && link.phase === 'open');
   const who = $derived(account.using?.name ?? 'the wallet');
 
-  let depositWei = $state('100');
+  let depositEther = $state('0.1');
   let payTo = $state('');
-  let payWei = $state('10');
+  let payEther = $state('0.01');
   let outTo = $state('');
-  let outWei = $state('10');
+  let outEther = $state('0.01');
   let privateTo = $state('');
-  let privateWei = $state('5');
+  let privateEther = $state('0.005');
 
   // The wallet is read once a wallet and an operator are both there, and again after each change of either.
   $effect(() => {
@@ -62,7 +62,9 @@
   });
   const elapsed = $derived(wallet.busy ? Math.max(0, (now - wallet.since) / 1000).toFixed(0) : '0');
 
-  const wei = (text: string) => /^[1-9][0-9]{0,37}$/.test(text.trim());
+  // Amounts are typed in Ether and sent as wei: an amount is any number of Ether above none, to 18 places.
+  const ok = (text: string) => weiOfEther(text) !== null;
+  const wei = (text: string) => weiOfEther(text)!;
   const shielded = (text: string) => /^shld[0-9a-f]+$/.test(text.trim());
   const notes = $derived((wallet.balance?.notes ?? []).filter((n) => n.standing !== 'spent'));
   // Until the wallet and the operator have answered, what it holds is a skeleton; without one of them, the form stands
@@ -99,7 +101,7 @@
   </p>
 
   <div class="held">
-    <span class="sum">{#if wallet.balance}{number(wallet.balance.spendable)} wei{:else if waiting}<Skeleton chars={8} />{:else}? wei{/if}</span>
+    <span class="sum">{#if wallet.balance}{etherExact(wallet.balance.spendable)} Ether{:else if waiting}<Skeleton chars={8} />{:else}? Ether{/if}</span>
     <span class="note">spendable{#if wallet.balance}, in {number(notes.filter((n) => n.standing === 'spendable').length)} notes{spent ? `; ${number(spent)} spent` : ''}{:else if waiting}<Skeleton chars={18} />{/if}</span>
     <button type="button" class="link" disabled={off} onclick={() => wallet.refresh()}>read again</button>
   </div>
@@ -107,10 +109,10 @@
     {#if wallet.balance}
       {@const b = wallet.balance}
       {@const spending = notes.filter((n) => n.standing === 'spending').reduce((sum, n) => sum + BigInt(n.value), 0n)}
-      <li><span class="mono">{number(b.ready_value ?? '0')}</span> ready now, in {number(b.ready ?? 0)} {b.ready === 1 ? 'note' : 'notes'}: as many payments can go at once, and the most one moves is <span class="mono">{number(b.most ?? '0')}</span></li>
-      {#if spending > 0n}<li><span class="mono">{number(spending)}</span> being spent by your transactions not yet in the run</li>{/if}
+      <li><span class="mono">{etherExact(b.ready_value ?? '0')} Ether</span> ready now, in {number(b.ready ?? 0)} {b.ready === 1 ? 'note' : 'notes'}: as many payments can go at once, and the most one moves is <span class="mono">{etherExact(b.most ?? '0')} Ether</span></li>
+      {#if spending > 0n}<li><span class="mono">{etherExact(spending)} Ether</span> being spent by your transactions not yet in the run</li>{/if}
       {#if BigInt(b.incoming ?? '0') > 0n}
-        <li><span class="mono">{number(b.incoming ?? '0')}</span> coming back to you, as change or a split's notes: spendable once their batch is posted{wallet.optimistic ? '' : ' and a landing decides it (or tick the box below to spend after the post)'}</li>
+        <li><span class="mono">{etherExact(b.incoming ?? '0')} Ether</span> coming back to you, as change or a split's notes: spendable once their batch is posted{wallet.optimistic ? '' : ' and a landing decides it (or tick the box below to spend after the post)'}</li>
       {/if}
     {:else if waiting}
       <li><Skeleton chars={60} /></li>
@@ -122,7 +124,7 @@
     <ul class="notes">
       {#each notes as n}
         <li>
-          <span class="mono">{number(n.value)}</span>
+          <span class="mono">{etherExact(n.value)} Ether</span>
           {n.standing === 'spending' ? 'being spent: its transaction waits to enter the run' : n.settled ? 'settled on the chain' : 'in the run, not yet settled'}
           <span class="dim">slot {n.slot}</span>
         </li>
@@ -148,10 +150,10 @@
 
   <hr class="split" />
   <div class="field">
-    <label><span>Deposit, wei</span><input type="text" inputmode="numeric" aria-label="Wei to deposit" bind:value={depositWei} /></label>
-    <button type="button" class:busy={wallet.busy && pressed === 'deposit'} disabled={off || !wei(depositWei)} onclick={() => press('deposit', () => wallet.deposit(depositWei.trim()))}>Deposit through the vault</button>
+    <label><span>Deposit</span><span class="unit-box"><input type="text" inputmode="decimal" aria-label="Ether to deposit" bind:value={depositEther} /><span class="unit">Ether</span></span></label>
+    <button type="button" class:busy={wallet.busy && pressed === 'deposit'} disabled={off || !ok(depositEther)} onclick={() => press('deposit', () => wallet.deposit(wei(depositEther)))}>Deposit through the vault</button>
   </div>
-  <p class="note">{who}'s vault sends the wei to the machine's vault. The chain sees it go in; the machine makes two notes of it, about half each, yours, and nothing on the chain says so. Two notes let two payments go at once.</p>
+  <p class="note">{who}'s vault sends the Ether to the machine's vault. The chain sees it go in; the machine makes two notes of it, about half each, yours, and nothing on the chain says so. Two notes let two payments go at once.</p>
 
   <hr class="split" />
   <div class="row">
@@ -163,8 +165,8 @@
   <hr class="split" />
   <label><span>Pay to</span><input type="text" spellcheck="false" placeholder="a shielded address: shld…" aria-label="The shielded address paid" bind:value={payTo} /></label>
   <div class="field" style="margin-top:10px">
-    <label><span>Amount, wei</span><input type="text" inputmode="numeric" aria-label="Wei paid" bind:value={payWei} /></label>
-    <button type="button" class="primary" class:busy={wallet.busy && pressed === 'pay'} disabled={off || !wei(payWei) || !shielded(payTo)} onclick={() => press('pay', () => wallet.pay(payTo.trim(), payWei.trim(), false))}>Prove and pay</button>
+    <label><span>Amount</span><span class="unit-box"><input type="text" inputmode="decimal" aria-label="Ether paid" bind:value={payEther} /><span class="unit">Ether</span></span></label>
+    <button type="button" class="primary" class:busy={wallet.busy && pressed === 'pay'} disabled={off || !ok(payEther) || !shielded(payTo)} onclick={() => press('pay', () => wallet.pay(payTo.trim(), wei(payEther), false))}>Prove and pay</button>
   </div>
   <p class="note">{who} spends the smallest note that covers the payment (or the two that cover it best), proves the transaction in zero knowledge, and the page hands it to the operator: the payee finds the note in the run within seconds. Who paid whom, and how much, the chain never learns.</p>
   <label style="margin:10px 0 0"><input type="checkbox" bind:checked={wallet.optimistic} disabled={wallet.busy} /> Spend notes before a landing decides their batch</label>
@@ -173,18 +175,18 @@
   <hr class="split" />
   <div class="field">
     <label><span>Withdraw to</span><input type="text" spellcheck="false" placeholder={account.using?.address ?? 'an account: 0x and 40 hex digits'} aria-label="The L1 account paid" bind:value={outTo} /></label>
-    <label><span>Wei</span><input type="text" inputmode="numeric" aria-label="Wei withdrawn" bind:value={outWei} /></label>
-    <button type="button" class:busy={wallet.busy && pressed === 'withdraw'} disabled={off || !wei(outWei) || !account.using} onclick={() => press('withdraw', () => wallet.pay(outTo.trim() || account.using!.address, outWei.trim(), true))}>Prove and withdraw</button>
+    <label><span>Amount</span><span class="unit-box"><input type="text" inputmode="decimal" aria-label="Ether withdrawn" bind:value={outEther} /><span class="unit">Ether</span></span></label>
+    <button type="button" class:busy={wallet.busy && pressed === 'withdraw'} disabled={off || !ok(outEther) || !account.using} onclick={() => press('withdraw', () => wallet.pay(outTo.trim() || account.using!.address, wei(outEther), true))}>Prove and withdraw</button>
   </div>
-  <p class="note">The wei leaves the machine as an exit to that account, paid once a settlement takes the transaction in.</p>
+  <p class="note">The Ether leaves the machine as an exit to that account, paid once a settlement takes the transaction in.</p>
 
   <hr class="split" />
   <label><span>Pay privately to</span><input type="text" spellcheck="false" placeholder="a shielded address: shld…" aria-label="The shielded address paid privately" bind:value={privateTo} /></label>
   <div class="field" style="margin-top:10px">
-    <label><span>New wei</span><input type="text" inputmode="numeric" aria-label="Wei paid privately" bind:value={privateWei} /></label>
-    <button type="button" class:busy={wallet.busy && pressed === 'private'} disabled={off || !wei(privateWei) || !shielded(privateTo)} onclick={() => press('private', () => wallet.private(privateTo.trim(), privateWei.trim()))}>Prove and post the commitment</button>
+    <label><span>Amount</span><span class="unit-box"><input type="text" inputmode="decimal" aria-label="Ether paid privately" bind:value={privateEther} /><span class="unit">Ether</span></span></label>
+    <button type="button" class:busy={wallet.busy && pressed === 'private'} disabled={off || !ok(privateEther) || !shielded(privateTo)} onclick={() => press('private', () => wallet.private(privateTo.trim(), wei(privateEther)))}>Prove and post the commitment</button>
   </div>
-  <p class="note">New wei, straight from the vault to a payee: {who} makes the payment and posts only its commitment, so the chain sees wei go in and no payee. Once the operator has read it, {who} proves the reveal, an entry naming the escrow's entry, and hands it over; the next batch posted carries it. Until then a cancel pays the wei back to this vault.</p>
+  <p class="note">New Ether, straight from the vault to a payee: {who} makes the payment and posts only its commitment, so the chain sees Ether go in and no payee. Once the operator has read it, {who} proves the reveal, an entry naming the escrow's entry, and hands it over; the next batch posted carries it. Until then a cancel pays the Ether back to this vault.</p>
   {#if wallet.balance?.private.length}
     <ul class="notes">
       {#each wallet.balance.private as p}

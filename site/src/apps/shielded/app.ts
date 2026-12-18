@@ -1,5 +1,5 @@
 // A shielded coins machine: notes nobody can link, spent by transactions each proven in zero knowledge.
-import { number, plural, short } from '../../lib/format.ts';
+import { etherExact, number, plural, short } from '../../lib/format.ts';
 import type { Entry, Hex, Tip } from '../../lib/types';
 import { asked, came, partOf } from '../../lib/private.ts';
 import { REJECTED, wholeBatch, type App, type Column } from '../app.ts';
@@ -68,7 +68,7 @@ const entryAsks = (e: Shielding) =>
   : 'a shielded spend, proven in zero knowledge';
 const entryDid = (e: Shielding) =>
   e.did !== 'applied' ? 'nothing' + (e.why ? ': ' + e.why : '')
-  : e.paid && e.paid !== '0' ? 'two notes spent, two made, ' + number(e.paid) + ' wei paid out to ' + (e.to ?? '?')
+  : e.paid && e.paid !== '0' ? 'two notes spent, two made, ' + etherExact(e.paid) + ' Ether paid out to ' + (e.to ?? '?')
   : 'two notes spent, two made';
 
 const did: App<Shielding>['did'] = (e) => {

@@ -1,8 +1,8 @@
-<!-- What a machine owes: its exits, the configurations pinned on the hub, and a withdrawal under a pin. The standard's,
-     for every kind. -->
+<!-- What a machine pays out: its exits, the states pinned on the hub that a withdrawal reads, and a withdrawal under a
+     pin. The standard's, for every kind. -->
 <script lang="ts">
   import { account } from '../lib/account.svelte';
-  import { number, short } from '../lib/format';
+  import { etherExact, number, plural, short } from '../lib/format';
   import { hub } from '../lib/hub.svelte';
   import { kept } from '../lib/kept';
   import { Note } from '../lib/note.svelte';
@@ -65,36 +65,45 @@
     if (!p || !hub.replica || !account.using) return;
     doing = index;
     const out = JSON.parse(hub.replica.withdrawal(m.index, p.configuration, index, account.using.address));
-    return send('Withdrew ' + out.exit.value + ' wei', { to: out.to, data: out.data });
+    return send('Withdrew ' + etherExact(out.exit.value) + ' Ether', { to: out.to, data: out.data });
   };
 </script>
 
 {#if m.tip}
 <section>
   <h2>Exits</h2>
-  <p class="note">
-    What the machine pays out, each exit to an account. A vault pays an exit once the hub has pinned a settled
-    configuration that holds it; anyone pins. The account an exit names withdraws it to itself or to any account it
-    chooses; anyone else withdraws it to that account.
+  <p class="about">
+    An exit is Ether this machine pays out of its vault to an address: a withdrawal of its coins, for one. Its messages
+    make exits; the vault pays one in two steps, and anyone can take either.
   </p>
-  <div class="field">
-    <button type="button" class="pin" class:busy={note.busy && doing === 'pin'} disabled={!canPost() || note.busy || pinnedHere} onclick={pin}>
-      {pinnedHere ? 'Pinned where it settled' : 'Pin where it settled'}
-    </button>
-    <span class="note">{number(m.pins.length)} pinned, the last {m.pins.length ? short(m.pins[m.pins.length - 1].configuration) : 'none'}</span>
-  </div>
+  <ol class="exit-steps">
+    <li>
+      <b>Pin the Settled State.</b> The vault pays only exits held in a state the hub has pinned: one settled. Once a settlement
+      moves the machine on, pin again to pay the exits it made.
+      <div class="field">
+        <button type="button" class="pin" class:busy={note.busy && doing === 'pin'} disabled={!canPost() || note.busy || pinnedHere} onclick={pin}>
+          {pinnedHere ? 'Settled State Pinned' : 'Pin the Settled State'}
+        </button>
+        <span class="note">{m.pins.length ? plural(m.pins.length, 'state') + ' pinned; the last in block ' + number(m.pins[m.pins.length - 1].at.block) : 'None pinned yet'}</span>
+      </div>
+    </li>
+    <li>
+      <b>Withdraw.</b> Each exit under a pin is paid once. The address it names may have it sent anywhere; anyone else can
+      only send it to that address.
+    </li>
+  </ol>
   {#if m.exits.length}
     <table>
-      <thead><tr><th>Exit</th><th>To</th><th>Wei</th><th></th></tr></thead>
+      <thead><tr><th class="num">#</th><th>To</th><th class="num">Amount</th><th></th></tr></thead>
       <tbody>
         {#each m.exits as e (e.index)}
           {@const p = under(e.index)}
           <tr>
-            <td>{e.index}</td>
-            <td class="mono">{short(e.to)}</td>
-            <td>{e.value}</td>
+            <td class="num">{e.index}</td>
+            <td class="mono">{e.to}</td>
+            <td class="num">{etherExact(e.value)} Ether</td>
             <td>
-              {#if !p}Not under a pin yet
+              {#if !p}Waiting for a pin
               {:else if paid[e.index] === undefined}<Skeleton chars={8} />
               {:else if paid[e.index]}Paid
               {:else}<button type="button" class="copy" class:busy={note.busy && doing === e.index} disabled={!canPost() || note.busy} onclick={() => withdraw(e.index)}>Withdraw</button>{/if}

@@ -46,3 +46,19 @@ export const ether = (wei: bigint) => {
   const n = Number(wei) / 1e18;
   return (n === 0 ? '0' : n >= 1000 ? number(Math.round(n)) : n < 1e-6 ? 'under 0.000001' : String(Number(n.toPrecision(3)))) + ' Ether';
 };
+
+/** Wei as Ether, exactly: every digit it has, none past them, the whole part grouped by thousands. */
+export function etherExact(wei: string | bigint): string {
+  const v = BigInt(wei);
+  const unit = 10n ** 18n;
+  const fraction = (v % unit).toString().padStart(18, '0').replace(/0+$/, '');
+  return number(v / unit) + (fraction ? '.' + fraction : '');
+}
+
+/** Ether as typed (0.1, 2, .5), as wei, a decimal string; null if it is no amount of Ether above none. */
+export function weiOfEther(typed: string): string | null {
+  const m = /^\s*(\d{0,12})(?:\.(\d{0,18}))?\s*$/.exec(typed);
+  if (!m || (!m[1] && !m[2])) return null;
+  const wei = BigInt(m[1] || '0') * 10n ** 18n + BigInt((m[2] ?? '').padEnd(18, '0') || '0');
+  return wei > 0n ? wei.toString() : null;
+}

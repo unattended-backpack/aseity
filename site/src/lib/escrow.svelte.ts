@@ -26,11 +26,3 @@ export async function readEscrows(machines: number[]): Promise<void> {
     }),
   );
 }
-
-/** Wei as Ether, exactly: every digit it has, none past them. */
-export function etherExact(wei: string): string {
-  const v = BigInt(wei);
-  const unit = 10n ** 18n;
-  const fraction = (v % unit).toString().padStart(18, '0').replace(/0+$/, '');
-  return (v / unit).toLocaleString('en-US') + (fraction ? '.' + fraction : '');
-}

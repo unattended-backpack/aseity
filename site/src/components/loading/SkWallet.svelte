@@ -25,10 +25,10 @@
 
   <hr class="split" />
   <div class="field">
-    <label><span>Deposit, wei</span><input type="text" aria-label="Wei to deposit" value="100" disabled /></label>
+    <label><span>Deposit</span><span class="unit-box"><input type="text" aria-label="Ether to deposit" value="0.1" disabled /><span class="unit">Ether</span></span></label>
     <button type="button" disabled>Deposit through the vault</button>
   </div>
-  <p class="note">{who}'s vault sends the wei to the machine's vault. The chain sees it go in; the machine makes two notes of it, about half each, yours, and nothing on the chain says so. Two notes let two payments go at once.</p>
+  <p class="note">{who}'s vault sends the Ether to the machine's vault. The chain sees it go in; the machine makes two notes of it, about half each, yours, and nothing on the chain says so. Two notes let two payments go at once.</p>
 
   <hr class="split" />
   <div class="row">
@@ -40,7 +40,7 @@
   <hr class="split" />
   <label><span>Pay to</span><input type="text" placeholder="a shielded address: shld…" aria-label="The shielded address paid" disabled /></label>
   <div class="field" style="margin-top:10px">
-    <label><span>Amount, wei</span><input type="text" aria-label="Wei paid" value="10" disabled /></label>
+    <label><span>Amount</span><span class="unit-box"><input type="text" aria-label="Ether paid" value="0.01" disabled /><span class="unit">Ether</span></span></label>
     <button type="button" class="primary" disabled>Prove and pay</button>
   </div>
   <p class="note">{who} spends the smallest note that covers the payment (or the two that cover it best), proves the transaction in zero knowledge, and the page hands it to the operator: the payee finds the note in the run within seconds. Who paid whom, and how much, the chain never learns.</p>
@@ -50,18 +50,18 @@
   <hr class="split" />
   <div class="field">
     <label><span>Withdraw to</span><input type="text" placeholder="an account: 0x and 40 hex digits" aria-label="The L1 account paid" disabled /></label>
-    <label><span>Wei</span><input type="text" aria-label="Wei withdrawn" value="10" disabled /></label>
+    <label><span>Amount</span><span class="unit-box"><input type="text" aria-label="Ether withdrawn" value="0.01" disabled /><span class="unit">Ether</span></span></label>
     <button type="button" disabled>Prove and withdraw</button>
   </div>
-  <p class="note">The wei leaves the machine as an exit to that account, paid once a settlement takes the transaction in.</p>
+  <p class="note">The Ether leaves the machine as an exit to that account, paid once a settlement takes the transaction in.</p>
 
   <hr class="split" />
   <label><span>Pay privately to</span><input type="text" placeholder="a shielded address: shld…" aria-label="The shielded address paid privately" disabled /></label>
   <div class="field" style="margin-top:10px">
-    <label><span>New wei</span><input type="text" aria-label="Wei paid privately" value="5" disabled /></label>
+    <label><span>Amount</span><span class="unit-box"><input type="text" aria-label="Ether paid privately" value="0.005" disabled /><span class="unit">Ether</span></span></label>
     <button type="button" disabled>Prove and post the commitment</button>
   </div>
-  <p class="note">New wei, straight from the vault to a payee: {who} makes the payment and posts only its commitment, so the chain sees wei go in and no payee. Once the operator has read it, {who} proves the reveal, an entry naming the escrow's entry, and hands it over; the next batch posted carries it. Until then a cancel pays the wei back to this vault.</p>
+  <p class="note">New Ether, straight from the vault to a payee: {who} makes the payment and posts only its commitment, so the chain sees Ether go in and no payee. Once the operator has read it, {who} proves the reveal, an entry naming the escrow's entry, and hands it over; the next batch posted carries it. Until then a cancel pays the Ether back to this vault.</p>
   <div class="row">
     <button type="button" disabled>Reveal</button>
     <button type="button" disabled>Cancel what this vault escrowed</button>

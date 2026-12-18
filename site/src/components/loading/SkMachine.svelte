@@ -21,16 +21,8 @@
   const kind = $derived(m.kind && APPS[m.kind] ? m.kind : null);
 </script>
 
-{#snippet side()}
-  <div class="side">
-    <SkPostPool />
-    <SkSettle />
-  </div>
-{/snippet}
-
-<section class="folded"><details><summary><h2>Details</h2></summary></details></section>
+<section class="folded machine-details"><details><summary><h2>Details</h2></summary></details></section>
 {#if kind === 'brainfuck'}
-  <p class="note slot2 pending-note"><Skeleton chars={60} /></p>
   <section>
     <div class="tape-head">
       <h2>Tape</h2>
@@ -44,12 +36,10 @@
     <div class="ruler sk"></div>
     <div class="scale">{#each [0, 8192, 16384, 24576, 32767] as mark}<span>{number(mark)}</span>{/each}</div>
   </section>
-  <div class="actions">
+  <div class="stack">
     <SkPostForm first="Program" firstHint="+[>+<-]>." second="Program Input" secondHint="bytes the program reads" secondText examples={EXAMPLES} />
-    {@render side()}
   </div>
 {:else if kind === 'coins'}
-  <p class="note slot2 pending-note"><Skeleton chars={60} /></p>
   <section>
     <div class="tape-head">
       <h2>Coins</h2>
@@ -82,7 +72,7 @@
       <p class="note slot"></p>
     </section>
   </div>
-  <div class="actions">
+  <div class="stack">
     <section>
       <h2>Post a message</h2>
       <p class="note slot"><Skeleton chars={56} /></p>
@@ -104,29 +94,17 @@
       <p class="note slot slot3"></p>
       <p class="note slot tx"></p>
     </section>
-    {@render side()}
   </div>
 {:else if kind === 'shielded'}
   <section>
-    <div class="tape-head">
-      <h2>Shielded coins</h2>
-      <span class="in-view"><Skeleton chars={28} /></span>
-    </div>
-    <div class="facts-grid">
-      {#each [['Notes made', 4], ['Nullifiers recorded', 4], ['Transactions', 4], ['Roots to anchor to', 4], ['Note tree root, now', 66], ['Nullifier tree root', 66]] as const as [label, chars]}
-        <p class="fact"><b>{label}</b><span><Skeleton {chars} /></span></p>
-      {/each}
-    </div>
-    <p class="note">
+    <h2>Shielded coins</h2>
+    <p class="about">
       The machine holds commitments, never notes. A transaction spends two notes and makes two, and publishes their nullifiers, the new commitments, the root it was proven against, and each new note sealed to its owner with ML-KEM-768.
       Who paid whom, and how much, only the payer and the payee learn. The proof travels to the operators beside the message, each checks it, and the settlement that takes the transaction in proves the check again; no proof of a
       transaction ever reaches the chain.
     </p>
   </section>
-  <div class="actions">
-    <SkWallet />
-    {@render side()}
-  </div>
+  <div class="stack"><SkWallet /></div>
 {:else}
   <section>
     <h2><Skeleton chars={12} /></h2>
@@ -139,32 +117,42 @@
     <SkPostForm first="First part" firstHint="the message's first string of bytes" second="Second part" secondHint="its second" note="What they mean is up to the machine's app." />
   </div>
 {/if}
+<div class="stack"><SkPostPool /></div>
+<div class="stack across"><SkSettle /></div>
 {#if m.tip || all}
   <div class="contents" data-sk-if="tip">
-    <section>
-      <h2>Exits</h2>
-      <p class="note">
-        What the machine pays out, each exit to an account. A vault pays an exit once the hub has pinned a settled
-        configuration that holds it; anyone pins. The account an exit names withdraws it to itself or to any account it
-        chooses; anyone else withdraws it to that account.
-      </p>
-      <div class="field">
-        <button type="button" class="pin sk" disabled>Pin where it settled</button>
-        <span class="note"><Skeleton chars={32} /></span>
-      </div>
-      {#if m.exits || all}
-        <table data-sk-if="exits">
-          <thead><tr><th>Exit</th><th>To</th><th>Wei</th><th></th></tr></thead>
-          <tbody data-sk-list="exits">
-            {#each { length: m.exits }}<tr data-sk-item><td><Skeleton chars={2} /></td><td class="mono"><Skeleton chars={11} /></td><td><Skeleton chars={6} /></td><td><Skeleton chars={8} /></td></tr>{/each}
-          </tbody>
-        </table>
-      {/if}
-      {#if !m.exits || all}<p class="note" data-sk-unless="exits">No exit yet.</p>{/if}
-      <p class="note slot"></p>
-      <p class="note slot tx"></p>
-    </section>
-    <section class="folded"><details><summary><h2>Facts about it</h2></summary></details></section>
+    <div class="stack">
+      <section>
+        <h2>Exits</h2>
+        <p class="about">
+          An exit is Ether this machine pays out of its vault to an address: a withdrawal of its coins, for one. Its messages
+          make exits; the vault pays one in two steps, and anyone can take either.
+        </p>
+        <ol class="exit-steps">
+          <li>
+            <b>Pin the Settled State.</b> The vault pays only exits held in a state the hub has pinned: one settled. Once a settlement
+            moves the machine on, pin again to pay the exits it made.
+            <div class="field"><button type="button" class="pin sk" disabled>Pin the Settled State</button><span class="note"><Skeleton chars={32} /></span></div>
+          </li>
+          <li>
+            <b>Withdraw.</b> Each exit under a pin is paid once. The address it names may have it sent anywhere; anyone else can
+            only send it to that address.
+          </li>
+        </ol>
+        {#if m.exits || all}
+          <table data-sk-if="exits">
+            <thead><tr><th class="num">#</th><th>To</th><th class="num">Amount</th><th></th></tr></thead>
+            <tbody data-sk-list="exits">
+              {#each { length: m.exits }}<tr data-sk-item><td class="num"><Skeleton chars={2} /></td><td class="mono"><Skeleton chars={42} /></td><td class="num"><Skeleton chars={12} /></td><td><Skeleton chars={8} /></td></tr>{/each}
+            </tbody>
+          </table>
+        {/if}
+        {#if !m.exits || all}<p class="note" data-sk-unless="exits">No exit yet.</p>{/if}
+        <p class="note slot"></p>
+        <p class="note slot tx"></p>
+      </section>
+    </div>
+    <div class="stack"><section class="folded"><details><summary><h2>Verify a Fact</h2></summary></details></section></div>
   </div>
 {/if}
 <div class="tables">

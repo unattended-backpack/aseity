@@ -1,8 +1,8 @@
 <!-- A machine in the hub's list, the same for every kind: its number and name, Use Machine; how far along its messages
      are, every rung shown; what it is, on one line; how many messages, and the Ether it holds in escrow. -->
 <script lang="ts">
-  import { escrow, etherExact } from '../lib/escrow.svelte';
-  import { plural } from '../lib/format';
+  import { escrow } from '../lib/escrow.svelte';
+  import { etherExact, plural } from '../lib/format';
   import { hub } from '../lib/hub.svelte';
   import { RUNGS } from '../lib/ladder';
   import { hrefOf } from '../lib/route.svelte';

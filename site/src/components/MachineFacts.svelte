@@ -22,7 +22,7 @@
   }
   const read = $derived.by((): Read | null | string => {
     const at = configuration.trim() || m.settled.configuration;
-    if (!word(program) || !word(statement) || !word(at)) return 'a program, a statement and a configuration are each 0x and 64 hex digits';
+    if (!word(program) || !word(statement) || !word(at)) return 'The fact program, the statement and the state are each 0x and 64 hex digits.';
     void hub.state?.settlements.length;
     try {
       return JSON.parse(hub.replica?.machineFact(program.trim(), at, statement.trim()) ?? 'null');
@@ -36,25 +36,28 @@
 {#if m.tip}
 <section class="folded">
   <details>
-    <summary><h2>Facts about it</h2></summary>
-    <p class="note">
-      Read back a fact a program stated of this machine. The configuration is the settled one unless another is named.
+    <summary><h2>Verify a Fact</h2></summary>
+    <p class="about">
+      A fact program proves a statement about this machine's state, such as how much an account holds in it, and the hub
+      records it when a settlement carries the proof. A contract then trusts the statement without running the machine:
+      with <code>MachineFact.heldAt</code> it held in a pinned state, with <code>holdsNow</code> it holds in the state the
+      machine stands at. Look one up here by its fact program's hash and the statement's.
     </p>
     <div class="field">
-      <label><span>Program</span><input type="text" spellcheck="false" placeholder="0x and 64 hex digits" bind:value={program} /></label>
+      <label><span>Fact Program</span><input type="text" spellcheck="false" placeholder="0x and 64 hex digits" bind:value={program} /></label>
       <label><span>Statement</span><input type="text" spellcheck="false" placeholder="0x and 64 hex digits" bind:value={statement} /></label>
-      <label><span>Configuration</span><input type="text" spellcheck="false" placeholder={m.settled.configuration} bind:value={configuration} /></label>
+      <label><span>State (the Settled State if empty)</span><input type="text" spellcheck="false" placeholder={m.settled.configuration} bind:value={configuration} /></label>
     </div>
     {#if typeof read === 'string'}
       {#if program || statement}<p class="note">{read}</p>{/if}
     {:else if !read}
-      <p class="note">The hub has stated no such fact.</p>
+      <p class="note">The hub has recorded no such fact.</p>
     {:else}
       <p class="note good">
-        Stated as fact {read.index} of the set {read.root}.
-        {#if !here}It is of no configuration this machine stood at: another machine's.{:else}
-          {here.now ? 'It holds now: the machine stands there.' : 'The machine has moved on since.'}
-          {here.pinned ? 'The configuration is pinned, so it held there for good.' : 'The configuration is not pinned: pin it to read it with heldAt.'}
+        Recorded as fact {read.index} of the set {read.root}.
+        {#if !here}It is about another machine, not this one.{:else}
+          {here.now ? 'It holds now: the machine stands at that state.' : 'The machine has moved on from that state since.'}
+          {here.pinned ? 'That state is pinned, so heldAt reads it for good.' : 'That state is not pinned: pin it under Exits to read it with heldAt.'}
         {/if}
       </p>
       <p class="note mono">path [{read.path.join(', ')}] <Copy value={JSON.stringify(read)} icon /></p>
