@@ -47,13 +47,15 @@ test('chrome: history is the home view\'s last panel, filling it to the foot', a
     const fits = await page.evaluate(() => {
       const panel = document.querySelector('section.history')!, app = document.querySelector('#app')!, main = document.querySelector('main')!
       return {
-        last: app.lastElementChild === panel,
+        last: [...app.querySelectorAll(':scope > section, :scope > .alarm')].at(-1) === panel && (panel.nextElementSibling as HTMLElement).getBoundingClientRect().height === 0,
+        // Above it, the same gap as between the other boxes.
+        above: Math.round(panel.getBoundingClientRect().top - app.querySelector(':scope > .alarm')!.getBoundingClientRect().bottom),
         gap: Math.abs(panel.getBoundingClientRect().bottom - app.getBoundingClientRect().bottom),
         scrolls: getComputedStyle(panel).overflowY,
         mainScrolls: main.scrollHeight > main.clientHeight,
       }
     })
-    expect(fits).toEqual({ last: true, gap: expect.any(Number), scrolls: 'auto', mainScrolls: false })
+    expect(fits).toEqual({ last: true, above: 12, gap: expect.any(Number), scrolls: 'auto', mainScrolls: false })
     expect(fits.gap).toBeLessThan(1)
     // Each row in brief: its square, when (12s ago), its value; what it calls, whole on one line; the function, if any.
     const row = history.locator('.entry-row').first()

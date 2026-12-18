@@ -104,6 +104,8 @@ button:disabled { opacity: 0.4; cursor: default; }
 .note[role=status], .note[role=status]:empty { display: block; min-height: 20px; }
 /* Between a view's boxes, the line sits in the gap's own room, the same whether it says anything or not. */
 #app > .note[role=status] { margin: -8px 0; }
+#app > .note.foot-note:empty { display: none; }
+#app > .note.foot-note { margin: 0; }
 .note.bad { color: var(--red); } .note.good { color: var(--green); }
 .alarm { background: var(--alarm); color: var(--ink); padding: 10px 14px; }
 a { color: var(--link); text-decoration: none; }

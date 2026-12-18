@@ -291,6 +291,9 @@ function say(text: string, bad = true): void {
  * The view's note line, or a box's own (`key`): kept, empty or not, so that a note coming later moves nothing (ark.css).
  * What a box with a line did is said in it, where it was pressed.
  */
+/** The home view's note, under its history panel: no line kept while empty. */
+const foot = (note: HTMLElement): HTMLElement => (note.classList.add('foot-note'), note)
+
 const noteLine = (key: string | null = null): HTMLElement =>
   h('p', { class: `note ${note?.bad ? 'bad' : 'good'}`, role: 'status' }, noteIn === key ? (note?.text ?? '') : '')
 
@@ -467,8 +470,8 @@ function sketch(): HTMLElement[] {
       ),
       options.pages ? pageBox([]) : false,
       last.unsaved ? h('div', { class: 'alarm' }, 'You have no backup. ', h('button', { type: 'button', class: 'link', tabindex: '-1' }, 'Export one.')) : false,
-      noteLine(),
       h('section', { class: 'history', 'aria-busy': 'true', 'data-key': 'history' }),
+      foot(noteLine()),
     ].filter((p): p is HTMLElement => p !== false)
   }
   return [noteLine()]
@@ -744,10 +747,10 @@ function home(s: State): HTMLElement[] {
     options.pages ? pageBox(s.sites ?? []) : false,
     !node ? rpcBox(s) : false,
     !s.backedUp ? h('div', { class: 'alarm' }, 'You have no backup. ', h('button', { type: 'button', class: 'link', onclick: () => go({ name: 'settings', at: 'backup' }) }, 'Export one.')) : false,
-    // At the foot: a note of any length, coming late (the node's error), moves nothing above it.
-    noteLine(),
     // Last, filling the rest of the view and scrolling within itself: everything sent, what is pending first.
     historyPanel(s),
+    // Under it, taking no room until it says something (the node's error): it then shortens the panel, moving nothing.
+    foot(noteLine()),
   ]
   return sections.filter(Boolean) as HTMLElement[]
 }
