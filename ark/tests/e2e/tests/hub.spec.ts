@@ -215,15 +215,15 @@ test('chrome: a reload reconnects; locked, the page says so; switched back, it s
     const tab = await bg.context.newPage()
     await tab.goto(page)
     await tab.locator('#use-injected').click()
-    await expect(tab.locator('.card').first()).toBeVisible({ timeout: 20_000 })
+    await expect(tab.locator('.machine-row').first()).toBeVisible({ timeout: 20_000 })
     const t = Date.now()
     await tab.reload()
     let sawPrompt = false
-    while (Date.now() - t < 20_000 && (await tab.locator('.card').count()) === 0) {
+    while (Date.now() - t < 20_000 && (await tab.locator('.machine-row').count()) === 0) {
       if (await tab.locator('#no-node').count()) sawPrompt = true
       await tab.waitForTimeout(50)
     }
-    expect(await tab.locator('.card').count()).toBeGreaterThan(0)
+    expect(await tab.locator('.machine-row').count()).toBeGreaterThan(0)
     expect(sawPrompt).toBe(false)
     await expect(tab.locator('aside.wallet-drawer.open')).toHaveCount(0)
     await bg.run(`globalThis.arkTest.handle({ type: 'ark:lock' })`)
@@ -240,7 +240,7 @@ test('chrome: a reload reconnects; locked, the page says so; switched back, it s
     await w.locator('#password').fill('correct horse battery staple')
     await w.click('#unlock')
     const t2 = Date.now()
-    await expect(tab.locator('.card').first()).toBeVisible({ timeout: 20_000 })
+    await expect(tab.locator('.machine-row').first()).toBeVisible({ timeout: 20_000 })
     expect(Date.now() - t2).toBeLessThan(10_000)
     await expect.poll(() => w.isClosed(), { timeout: 10_000 }).toBe(true)
     // The switch back to the page's own signer leaves the extension, for good: it has no account here, so no node.
@@ -286,7 +286,7 @@ test('chrome: with no node in Ark, the hub\'s request gives it, and the page rea
     const tab = await bg.context.newPage()
     await tab.goto(page!)
     await tab.locator('#use-injected').click()
-    await expect(tab.locator('.card').first()).toBeVisible({ timeout: 30_000 })
+    await expect(tab.locator('.machine-row').first()).toBeVisible({ timeout: 30_000 })
     done = true
     await answering
     expect(kinds).toEqual(['connect', 'hub'])
@@ -334,7 +334,7 @@ test('chrome: connecting to an Ark with no vault opens it to make one', async ()
     await expect.poll(async () => (await waiting()).map((a) => a.kind), { timeout: 20_000 }).toEqual(['hub'])
     const asked = (await waiting())[0]!
     await bg.run(`globalThis.arkTest.decide(${JSON.stringify(asked.id)}, true, ${JSON.stringify({ node, operators: asked.hub!.operators })})`)
-    await expect(tab.locator('.card').first()).toBeVisible({ timeout: 30_000 })
+    await expect(tab.locator('.machine-row').first()).toBeVisible({ timeout: 30_000 })
     await expect(tab.locator('#account')).toHaveText(/0x[0-9a-f]{4}…[0-9a-f]{4}/)
     // With the extension in use, the wallet's button opens Ark itself, in its own window: the drawer stays shut.
     await w.close()
@@ -392,7 +392,7 @@ test('chrome: a node disconnected in Ark is asked for again when the page connec
     const first = await next('hub')
     const operators = first.hub!.operators
     await decide(first, { node, operators })
-    await expect(tab.locator('.card').first()).toBeVisible({ timeout: 30_000 })
+    await expect(tab.locator('.machine-row').first()).toBeVisible({ timeout: 30_000 })
 
     await expect(tab.locator('#chain .said')).toHaveText('Node connected.')
     await bg.run(`globalThis.arkTest.handle({ type: 'ark:node', url: '' })`)
@@ -404,7 +404,7 @@ test('chrome: a node disconnected in Ark is asked for again when the page connec
     const again = await next('hub')
     expect(again.hub).toMatchObject({ node: first.hub!.node, operators, chosen: operators })
     await decide(again, { node, operators })
-    await expect(tab.locator('.card').first()).toBeVisible({ timeout: 30_000 })
+    await expect(tab.locator('.machine-row').first()).toBeVisible({ timeout: 30_000 })
   } finally {
     await bg.close()
   }
@@ -429,7 +429,7 @@ test('chrome: the same in the page\'s own signer', async () => {
     await url.fill(node)
     await tab.locator('input.operator').fill(operator)
     await tab.locator('#approve').click()
-    await expect(tab.locator('.card').first()).toBeVisible({ timeout: 30_000 })
+    await expect(tab.locator('.machine-row').first()).toBeVisible({ timeout: 30_000 })
 
     // A post from the page, answered in the drawer: its gas price keeps a field's focus and what is typed in it across
     // a read of the estimate; declined, nothing is sent.
@@ -452,7 +452,7 @@ test('chrome: the same in the page\'s own signer', async () => {
     await tab.locator('#decline').click()
     await expect(tab.locator('#gas-priority')).toHaveCount(0)
     await tab.goto(page!)
-    await expect(tab.locator('.card').first()).toBeVisible({ timeout: 30_000 })
+    await expect(tab.locator('.machine-row').first()).toBeVisible({ timeout: 30_000 })
     // Back on the hub's page, the drawer open again, as it was.
     if (!(await tab.locator('aside.wallet-drawer.open').count())) await tab.locator('#account').click()
 
@@ -468,7 +468,7 @@ test('chrome: the same in the page\'s own signer', async () => {
     await expect(tab.locator('#approve')).toBeDisabled()
     await url.fill(node)
     await tab.locator('#approve').click()
-    await expect(tab.locator('.card').first()).toBeVisible({ timeout: 30_000 })
+    await expect(tab.locator('.machine-row').first()).toBeVisible({ timeout: 30_000 })
 
     // The operators, in the settings still open: one added and removed at once, what is no URL refused where it was typed, and
     // the last removed, which the page says, asking for nothing until it is told to.
