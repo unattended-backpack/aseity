@@ -114,7 +114,6 @@ a:hover { text-decoration: underline; }
 /* History: the home view's last panel, filling the rest of the view to its foot and scrolling within itself; when what
    is above leaves it less than its least height, the view scrolls instead. */
 section.history { flex: 1 1 0; min-height: 220px; overflow-y: auto; overscroll-behavior: contain; }
-section.history > .pending-note { margin: 0; padding: 10px 0; border-top: 1px solid var(--rule); }
 .spacer { flex: 1 1 auto; }
 .top { gap: 4px; }
 .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
@@ -136,17 +135,30 @@ button.copy[data-copied] { animation: copied 1.6s ease-in forwards; }
 .address { font-size: 14px; line-height: 20px; overflow-wrap: anywhere; margin: 0; }
 .line { margin: 0 0 6px; overflow-wrap: anywhere; }
 .line.warning { color: var(--amber); background: var(--amber-bg); padding: 4px 8px; }
-.entry { border-top: 1px solid var(--rule); padding: 10px 0; }
-.entry:first-of-type { border-top: 0; padding-top: 0; }
-.entry-head { display: flex; align-items: center; margin-bottom: 4px; }
-.entry.replaced { opacity: 0.55; }
-.entry .resign { margin-top: 8px; width: 100%; }
+/* A transaction in brief (History, and the home view's panel): its square and when, its value; its hash; what it calls.
+   Three lines, each address and hash whole on its own, its text made smaller to fit (`fit`). Pressed, it opens. */
+button.entry-row { display: block; width: 100%; text-align: left; font: inherit; color: var(--ink); background: transparent; border: 0;
+  border-top: 1px solid var(--rule); padding: 8px 0; cursor: pointer; }
+button.entry-row:first-child { border-top: 0; padding-top: 0; }
+button.entry-row:last-child { padding-bottom: 0; }
+button.entry-row:hover .entry-line, button.entry-row:focus-visible .entry-line { color: var(--link); }
+button.entry-row.replaced { opacity: 0.55; }
+.entry-top { display: flex; align-items: baseline; gap: 0; font-size: 12px; line-height: 18px; }
+.entry-top .dot { top: 0; align-self: center; }
+.entry-when { color: var(--soft); }
+.entry-value { margin-left: auto; padding-left: 12px; white-space: nowrap; }
+.entry-line { display: block; white-space: nowrap; font-size: 12px; line-height: 1.5em; font-variant-numeric: tabular-nums; }
+.entry-line[data-fit-wrap] { white-space: normal; overflow-wrap: anywhere; }
+.entry-label { color: var(--soft); margin-right: 0.6em; }
+.entry-standing { display: inline-flex; align-items: center; }
+.entry-standing .dot { top: 0; }
+.entry-page .gas { margin-top: 4px; }
 .review { border-color: var(--accent); }
 select { width: 100%; font: 13px/20px var(--face); color: var(--ink); background: var(--well); border: 2px solid var(--line); padding: 6px 8px; }
 input[type=file] { font: 12px var(--face); color: var(--soft); margin-bottom: 6px; }
 textarea { resize: vertical; }
 /* The verse: at the foot, centred under a rule that runs from edge to edge of the view. */
-.verse { margin: auto -14px 0; padding: 12px 14px 0; border-top: 1px solid var(--rule); text-align: center; font-style: italic; }
+.verse { margin: auto -14px 0; padding: 12px 14px 0; border-top: 1px solid var(--rule); text-align: center; font-style: italic; line-height: 1.6em; }
 /* Buttons one under another, each as wide as its box. */
 .stack { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
 /* The box a link led to: ringed, pulsing three times as it is shown, the ring kept while it is. It takes no room. */

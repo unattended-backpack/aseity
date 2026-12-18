@@ -114,6 +114,12 @@ export interface Entry {
   gasUsed?: number
   /** The page that asked for it, if one did. */
   origin?: string
+  /** The Ether the transaction itself carried, in wei: for a relay address's own (a move on), all it held. */
+  value?: string
+  /** What it pays per gas over the base fee at most, in wei, where the core says (an EntryPoint transaction's). */
+  tip?: string
+  /** The price its Sign and Send view showed, approved: the base gas and the priority gas, in wei. */
+  price?: { base: string; priority: string }
 }
 
 /** The vault and its relay chain, as the core read them. */

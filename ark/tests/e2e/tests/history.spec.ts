@@ -27,7 +27,10 @@ test('chrome: history is the home view\'s last panel, filling it to the foot', a
     await setBalance(state.account!, 10n ** 18n)
     await setBalance(state.status!.head, 10n ** 16n)
     for (let n = 0; n < 4; n++) {
-      await ask({ type: 'ark:send', calls: [{ to: '0x' + randomBytes(20).toString('hex'), value: '1000000000000000', data: '0x' }] })
+      // The last at the price a Sign and Send view would show: its page shows the base gas and the priority gas.
+      const gas = n === 3 ? await ask<{ base: string; priority: string }>({ type: 'ark:gas' }) : null
+      const price = gas ? { price: { base: ((BigInt(gas.base) * 9n) / 8n).toString(), priority: gas.priority } } : {}
+      await ask({ type: 'ark:send', calls: [{ to: '0x' + randomBytes(20).toString('hex'), value: '1000000000000000', data: '0x' }], ...price })
       for (let i = 0; i < 20 && (state = await ask({ type: 'ark:refresh' })).history.some((e) => e.status === 'pending'); i++) await new Promise((r) => setTimeout(r, 500))
     }
     // As the side panel shows it, taller than the popup: room left under the panels above.
@@ -35,7 +38,7 @@ test('chrome: history is the home view\'s last panel, filling it to the foot', a
     await page.setViewportSize({ width: 420, height: 1000 })
     await page.goto(`chrome-extension://${chrome.extensionId}/popup.html?window`)
     const history = page.locator('section.history')
-    await expect(history.locator('.entry')).toHaveCount(state.history.length, { timeout: 15_000 })
+    await expect(history.locator('.entry-row')).toHaveCount(state.history.length, { timeout: 15_000 })
     if (process.env.ARK_SHOT) await page.screenshot({ path: process.env.ARK_SHOT })
     // The last panel, its foot the views' foot (the footer, if any, under them), scrolling within itself; nothing left
     // for the view itself to scroll.
@@ -50,7 +53,37 @@ test('chrome: history is the home view\'s last panel, filling it to the foot', a
     })
     expect(fits).toEqual({ last: true, gap: expect.any(Number), scrolls: 'auto', mainScrolls: false })
     expect(fits.gap).toBeLessThan(1)
-    await expect(page.locator('#app button', { hasText: /^History$/ })).toHaveCount(0)
+    // Each row in brief: its square, when (12s ago), its value; its hash and what it calls, each whole on one line.
+    const row = history.locator('.entry-row').first()
+    await expect(row.locator('.entry-when')).toHaveText(/^\d+s ago$/)
+    await expect(row.locator('.entry-value')).toHaveText('Value0.001 Ether')
+    expect(await row.locator('.entry-line').allInnerTexts()).toEqual([`Hash${(state.history[0] as unknown as { hash: string }).hash}`, expect.stringMatching(/^To0x[0-9a-fA-F]{40}$/)])
+    // Nothing cut and nothing wider than the row; no text under 10px.
+    expect(await row.evaluate((r) => [...r.querySelectorAll<HTMLElement>('.entry-line')].every((l) => l.scrollWidth <= l.clientWidth && parseFloat(getComputedStyle(l).fontSize) >= 10))).toBe(true)
+    expect(await row.innerText()).not.toMatch(/direct|EntryPoint|sweep|fund|·/)
+    // The verse, on two lines at most, however narrow.
+    for (const width of [420, 300]) {
+      await page.setViewportSize({ width, height: 1000 })
+      await expect.poll(() => page.locator('.verse').evaluate((v) => Math.round((v.clientHeight - 12) / parseFloat(getComputedStyle(v).lineHeight)))).toBeLessThanOrEqual(2)
+    }
+    await page.setViewportSize({ width: 420, height: 1000 })
+    // History, in full, from its button; a row pressed opens the transaction at length.
+    await page.click('#history')
+    await expect(page.locator('section.history-all .entry-row')).toHaveCount(state.history.length)
+    await page.locator('section.history-all .entry-row').first().click()
+    const facts = await page.locator('.entry-page .fact > b').allInnerTexts()
+    expect(facts).toEqual(['Chain', 'Date', 'Status', 'Hash', 'From', 'To', 'Value', 'Relay Address i', 'Data'])
+    await expect(page.locator('.entry-page .origin')).toHaveText(/^Sent from /)
+    await expect(page.locator('.entry-page .gas-name')).toHaveText(['Base Gas', 'Priority Gas', 'Gas Limit', 'Gas Used', 'Total Cost'])
+    if (process.env.ARK_SHOT) await page.screenshot({ path: process.env.ARK_SHOT + '.entry.png', fullPage: true })
+    await page.getByRole('button', { name: '← Back' }).click()
+    await expect(page.locator('section.history-all')).toBeVisible()
+    // Send: the account it is sent from, and what it holds, to read; then To, Value and Data.
+    await page.getByRole('button', { name: '← Back' }).click()
+    await page.click('#send')
+    expect(await page.locator('.fact > b').allInnerTexts()).toEqual(['Account From', 'Account Balance'])
+    expect(await page.locator('form label').allInnerTexts()).toEqual(['To', 'Value', 'Data'])
+    if (process.env.ARK_SHOT) await page.screenshot({ path: process.env.ARK_SHOT + '.send.png' })
   } finally {
     await bg.close()
   }

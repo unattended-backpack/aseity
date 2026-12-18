@@ -3,9 +3,9 @@ import { OPERATOR_HINT, operatorBox, operatorRows, rpcPart } from './endpoints'
 import { browser } from '#imports'
 import { ask } from './ask'
 import { showApproval } from './approval-view'
-import { chainName, explorerTx } from './chains'
-import { addr, fact, h, patch, said, short, skeleton, tip } from './dom'
-import { gasPart, type GasPart } from './gas'
+import { chainLabel, chainName, explorerTx } from './chains'
+import { addr, fact, fit, h, patch, said, short, skeleton, tip } from './dom'
+import { gasPart, gwei as gweiWhole, type GasPart } from './gas'
 import { saveFile } from './file'
 import { create, open, openBackup } from './keystore'
 import { apply, toggle } from './theme'
@@ -96,7 +96,8 @@ const app = h('div', { id: 'app' })
 host.replaceChildren(
   ...(options.topBar === false ? [] : [h('div', { class: 'top' }, h('h1', {}, signer.name), h('span', { class: 'spacer' }), lockButton, themeButton)]),
   app,
-  h('p', { class: 'note verse' }, 'By faith Noah, being warned of God of things not seen as yet, moved with fear, prepared an ark to the saving of his house.'),
+  // The verse, on two lines at most however narrow the view: its text made smaller as it must be.
+  fit(h('p', { class: 'note verse' }, 'By faith Noah, being warned of God of things not seen as yet, moved with fear, prepared an ark to the saving of his house.'), 2, 7),
 )
 
 
@@ -105,6 +106,10 @@ type View =
   | { name: 'send'; draft?: { to: string; amount: string; data: string } }
   | { name: 'review'; calls: Call[]; lines: Line[]; rotation?: boolean }
   | { name: 'resign'; entry: Entry; least: string; paid: string }
+  /** Every transaction sent, in full. */
+  | { name: 'history' }
+  /** One transaction, at length; `from`, the view its row was pressed in. */
+  | { name: 'entry'; hash: string; from: 'home' | 'history' }
   /** `at`: the box a link led to, brought to the middle of the view and marked (`reveal`). */
   | { name: 'settings'; at?: 'backup' }
   | { name: 'import' }
@@ -457,7 +462,7 @@ function sketch(): HTMLElement[] {
         last.node ? fact(h('span', {}, 'Relay Address ', skeleton('0'), ' ', tip(RELAY_EXPLAINED)), skeleton(ADDRESS_SAMPLE, 'hex')) : false,
         last.node ? fact('Relay Balance', skeleton('0.000000 Ether')) : false,
         last.keys ? h('p', { class: 'soft' }, skeleton('Signs with key 1 of 2 on this chain.')) : false,
-        h('div', { class: 'stack' }, ...['Send', 'Settings'].map((label, i) => hidden(h('button', { type: 'button', class: i === 0 ? 'primary' : undefined, tabindex: '-1' }, label)))),
+        h('div', { class: 'stack' }, ...['Send', 'History', 'Settings'].map((label, i) => hidden(h('button', { type: 'button', class: i === 0 ? 'primary' : undefined, tabindex: '-1' }, label)))),
       ),
       options.pages ? pageBox([]) : false,
       last.unsaved ? h('div', { class: 'alarm' }, 'You have no backup. ', h('button', { type: 'button', class: 'link', tabindex: '-1' }, 'Export one.')) : false,
@@ -670,6 +675,10 @@ function unlockedView(s: State): HTMLElement[] {
       return sendView(s, view.draft)
     case 'review':
       return reviewView(s, view)
+    case 'history':
+      return historyView(s)
+    case 'entry':
+      return entryPage(s, view)
     case 'resign':
       return resignView(s, view)
     case 'settings':
@@ -727,6 +736,7 @@ function home(s: State): HTMLElement[] {
         node && headEmpty(s)
           ? tip(UNFUNDED, 'bad', h('button', { type: 'button', class: 'primary', id: 'send', disabled: true }, 'Send'))
           : h('button', { type: 'button', class: 'primary', id: 'send', onclick: () => go({ name: 'send' }), disabled: !s.reading && !st }, 'Send'),
+        h('button', { type: 'button', id: 'history', onclick: () => go({ name: 'history' }) }, 'History'),
         h('button', { type: 'button', onclick: () => go({ name: 'settings' }) }, 'Settings'),
       ),
     ),
@@ -817,73 +827,164 @@ function connectedPages(s: State): HTMLElement {
 /** The transactions not yet landed, newest first: only the last signed at each nonce can be signed again. */
 /**
  * Everything sent, in a panel of its own at the foot of the home view, filling it to the bottom and scrolling within
- * itself. What is pending comes first, to watch until it lands (each nonce's latest, to sign again at a higher fee);
- * then the rest, newest first.
+ * itself: what is pending first, to watch until it lands; then the rest, newest first. History shows the same, in full.
  */
 function historyPanel(s: State): HTMLElement {
+  return h('section', { class: 'history', 'data-key': 'history' }, ...historyRows(s, 'home'))
+}
+
+function historyView(s: State): HTMLElement[] {
+  return [back(), h('section', { class: 'history-all', 'data-key': 'history-all' }, ...historyRows(s, 'history'))]
+}
+
+function historyRows(s: State, from: 'home' | 'history'): HTMLElement[] {
+  if (!s.history.length) return [h('p', { class: 'soft' }, 'Nothing sent yet.')]
   const pending = s.history.filter((e) => e.status === 'pending')
+  return [...pending, ...s.history.filter((e) => e.status !== 'pending')].map((e) => entryRow(e, from))
+}
+
+/** The square of a transaction's standing: grey pending (or replaced), green landed, red failed. */
+const square = (e: Entry): HTMLElement => h('i', { class: `dot ${e.status === 'landed' ? 'ok' : e.status === 'reverted' ? 'bad' : ''}`, 'aria-hidden': 'true' })
+const standing = (e: Entry): string => (e.status === 'landed' ? 'Success' : e.status === 'reverted' ? 'Failure' : e.status === 'replaced' ? 'Replaced' : 'Pending')
+
+/** How long ago it was sent: 12s ago, 63m ago, 5h ago; a day or more, the date and time, in the holder's own. */
+function ago(sent: number): string {
+  const age = Math.max(0, Math.floor(Date.now() / 1000) - sent)
+  if (age < 60) return `${age}s ago`
+  if (age < 3600) return `${Math.floor(age / 60)}m ago`
+  if (age < 86400) return `${Math.floor(age / 3600)}h ago`
+  return new Date(sent * 1000).toLocaleString()
+}
+
+/** What a transaction calls and the Ether it sends: the holder's calls, or, for a relay address's own, its transaction. */
+function target(e: Entry): { to: string[]; values: string[] } {
+  if (e.calls.length) return { to: e.calls.map((c) => c.to), values: e.calls.map((c) => c.value || '0') }
+  const planned = e.plan.value
+  const value = e.value ?? (typeof planned === 'string' && planned !== 'all' ? planned : null)
+  return { to: [String(e.plan.to ?? '')], values: value === null ? [] : [value] }
+}
+
+/** One transaction, in brief: its standing and when; its value; its hash; what it calls. Pressed, it is shown at length. */
+function entryRow(e: Entry, from: 'home' | 'history'): HTMLElement {
+  const { to, values } = target(e)
+  const total = values.reduce((sum, v) => sum + BigInt(v), 0n)
+  return h(
+    'button',
+    { type: 'button', class: `entry-row ${e.status}`, 'data-key': e.hash, 'data-hash': e.hash, 'aria-label': `${standing(e)}, ${ago(e.sent)}`, onclick: () => go({ name: 'entry', hash: e.hash, from }) },
+    h('span', { class: 'entry-top' }, square(e), h('span', { class: 'entry-when' }, ago(e.sent)), h('span', { class: 'entry-value' }, h('span', { class: 'entry-label' }, 'Value'), values.length ? `${ether(total, 18)} Ether` : 'all it held')),
+    // Each whole on one line, made smaller as it must be, but never past readable: narrower still, it wraps.
+    fit(h('span', { class: 'entry-line' }, h('span', { class: 'entry-label' }, 'Hash'), e.hash), 1, 10),
+    fit(h('span', { class: 'entry-line' }, h('span', { class: 'entry-label' }, 'To'), to.length > 1 ? `${to[0]} and ${to.length - 1} more` : to[0] ?? ''), 1, 10),
+  )
+}
+
+/** The latest transaction at each relay address's nonce still pending: the one to sign again at a higher fee. */
+function latestPending(s: State): Set<string> {
   const latest = new Set<string>()
   const seen = new Set<string>()
-  for (const e of pending) {
+  for (const e of s.history.filter((x) => x.status === 'pending')) {
     const key = `${e.from.toLowerCase()}:${e.nonce}`
     if (!seen.has(key)) latest.add(e.hash)
     seen.add(key)
   }
-  const rest = s.history.filter((e) => e.status !== 'pending')
-  return h(
-    'section',
-    { class: 'history', 'data-key': 'history' },
-    ...pending.map((e) => entryView(s, e, latest.has(e.hash))),
-    pending.length ? h('p', { class: 'soft pending-note' }, `${it(true)} never raises a fee by itself. Until a pending transaction lands, nothing else is sent from its relay address: wait, or sign it again at a higher fee.`) : false,
-    ...rest.map((e) => entryView(s, e, false)),
-    s.history.length ? false : h('p', { class: 'soft' }, 'Nothing sent yet.'),
-  )
+  return latest
 }
 
-function entryView(s: State, e: Entry, canResign: boolean): HTMLElement {
+/** A box to read, as Sign and Send's gas boxes are, its unit inside it. */
+const shownBox = (name: string, value: string, unit: string): HTMLElement =>
+  h('div', { class: 'gas-field' }, h('span', { class: 'gas-name' }, name), h('span', { class: 'gas-box gas-shown' }, h('span', { class: 'gas-total' }, value), h('span', { class: 'gas-unit' }, unit)))
+
+/**
+ * One transaction at length, laid out as its Sign and Send view was: the page that asked, the chain, what it does;
+ * then when, its standing, its hash, from, to and value, its gas, and its data whole.
+ */
+function entryPage(s: State, v: Extract<View, { name: 'entry' }>): HTMLElement[] {
+  const leave = v.from === 'history' ? ({ name: 'history' } as View) : ({ name: 'home' } as View)
+  const e = s.history.find((x) => x.hash === v.hash)
+  if (!e) return [back(leave), h('section', {}, h('p', { class: 'soft' }, 'That transaction is no longer in the history.'))]
+  const { to, values } = target(e)
+  const many = to.length > 1
+  const numbered = (k: number, text: string) => (many ? `${k + 1}. ${text}` : text)
   const link = explorerTx(s.settings.chainId, e.hash)
-  const age = Math.max(0, Math.floor(Date.now() / 1000) - e.sent)
-  const when = age < 120 ? `${age} s ago` : age < 7200 ? `${Math.floor(age / 60)} min ago` : new Date(e.sent * 1000).toLocaleString()
-  return h(
-    'div',
-    { class: `entry ${e.status}`, 'data-hash': e.hash, 'data-key': e.hash },
-    h('div', { class: 'entry-head' }, h('i', { class: `dot ${e.status === 'landed' ? 'ok' : e.status === 'reverted' ? 'bad' : ''}` }), h('b', {}, e.status), h('span', { class: 'soft' }, ` · ${e.kind} · ${when}`)),
-    ...e.lines.map((l) => h('p', { class: l.warning ? 'line warning' : 'line' }, l.text)),
+  const planFee = (e.plan.fee ?? {}) as { price?: string; maxFee?: string; tip?: string }
+  const tipPaid = e.tip ?? planFee.tip
+  const dynamic = tipPaid !== undefined && planFee.price === undefined
+  const ceiling = BigInt(e.fee)
+  const limit = typeof e.plan.gas === 'number' ? BigInt(e.plan.gas) : null
+  // The price in two parts where they are known: as the view showed them, or an EntryPoint transaction's own.
+  const parts = e.price ?? (dynamic ? { base: (ceiling - BigInt(tipPaid!)).toString(), priority: tipPaid! } : null)
+  // A legacy transaction pays its whole price: landed, its cost is exact; else, the most it can cost.
+  const exact = !dynamic && e.gasUsed !== undefined
+  const cost = exact ? BigInt(e.gasUsed!) * ceiling : limit !== null ? limit * ceiling : null
+  const canResign = e.status === 'pending' && latestPending(s).has(e.hash)
+  const data = e.calls.length ? e.calls.map((c) => c.data || '0x') : [String(e.plan.data ?? '0x')]
+  return [
+    back(leave),
     h(
-      'p',
-      { class: 'soft' },
-      link ? h('a', { href: link, target: '_blank', rel: 'noreferrer' }, short(e.hash)) : copy(e.hash, short(e.hash)),
-      ` · at most ${gwei(e.fee)} gwei per gas`,
-      e.replaces ? ` · replaces ${short(e.replaces)}` : '',
-      e.origin ? ` · asked by ${e.origin}` : '',
+      'section',
+      { class: 'review entry-page' },
+      h('p', { class: 'origin' }, e.origin ?? `Sent from ${it()}`),
+      fact('Chain', chainLabel(s.settings.chainId)),
+      ...e.lines.map(said),
+      e.lines.length ? h('hr', { class: 'divide' }) : false,
+      fact('Date', new Date(e.sent * 1000).toLocaleString(undefined, { dateStyle: 'full', timeStyle: 'long' })),
+      fact('Status', h('span', { class: 'entry-standing' }, square(e), standing(e))),
+      fact('Hash', link ? h('a', { href: link, target: '_blank', rel: 'noreferrer', class: 'hash' }, e.hash) : copy(e.hash)),
+      fact('From', copy(e.calls.length ? (s.account ?? e.from) : e.from)),
+      fact('To', ...to.map((t, k) => h('span', { class: 'call-to' }, numbered(k, t)))),
+      fact('Value', ...(values.length ? values.map((x, k) => h('span', { class: 'call-value' }, numbered(k, `${ether(x, 18)} Ether`))) : [h('span', {}, 'All the relay address held, less its gas')])),
+      h(
+        'div',
+        { class: 'gas' },
+        h(
+          'div',
+          { class: 'gas-fields' },
+          ...(parts ? [shownBox('Base Gas', gweiWhole(parts.base), 'gwei'), shownBox('Priority Gas', gweiWhole(parts.priority), 'gwei')] : [shownBox('Gas Price', gweiWhole(ceiling), 'gwei')]),
+          limit !== null ? shownBox('Gas Limit', limit.toString(), 'gas') : false,
+          e.gasUsed !== undefined ? shownBox('Gas Used', String(e.gasUsed), 'gas') : false,
+          cost !== null ? shownBox(exact ? 'Total Cost' : 'Total Cost, at Most', ether(cost, 9), 'Ether') : false,
+        ),
+      ),
+      fact(h('span', {}, 'Relay Address ', tip(RELAY_EXPLAINED)), copy(e.from)),
+      e.replaces ? fact('Replaces', e.replaces) : false,
+      fact('Data', ...data.map((d, k) => h('pre', { class: 'calldata' }, data.length > 1 ? `${k + 1}. ${d}` : d))),
+      canResign
+        ? h('p', { class: 'soft' }, `${it(true)} never raises a fee by itself. Until this lands, nothing else is sent from its relay address: wait, or sign it again at a higher fee.`)
+        : false,
+      canResign
+        ? h(
+            'div',
+            { class: 'stack' },
+            h(
+              'button',
+              {
+                type: 'button',
+                class: 'resign',
+                onclick: (event) => {
+                  press(event, 'Reading the fees')
+                  void ask({ type: 'ark:fees', hash: e.hash }).then(
+                    (fees) => {
+                      release()
+                      go({ name: 'resign', entry: e, least: fees.least, paid: fees.paid })
+                    },
+                    (error: unknown) => {
+                      release()
+                      say(String(error instanceof Error ? error.message : error))
+                    },
+                  )
+                },
+              },
+              'Sign Again at a Higher Fee',
+            ),
+          )
+        : false,
     ),
-    e.status === 'pending' && canResign
-      ? h(
-          'button',
-          {
-            type: 'button',
-            class: 'resign',
-            onclick: (event) => {
-              press(event, 'Reading the fees')
-              void ask({ type: 'ark:fees', hash: e.hash }).then(
-                (fees) => {
-                  release()
-                  go({ name: 'resign', entry: e, least: fees.least, paid: fees.paid })
-                },
-                (error: unknown) => {
-                  release()
-                  say(String(error instanceof Error ? error.message : error))
-                },
-              )
-            },
-          },
-          'Sign Again at a Higher Fee',
-        )
-      : false,
-  )
+    noteLine(),
+  ]
 }
 
 function sendView(s: State, draft = { to: '', amount: '', data: '' }): HTMLElement[] {
+  const name = s.accounts?.find((a) => a.current)?.name ?? ''
   const to = h('input', { type: 'text', id: 'to', placeholder: '0x…', value: draft.to, autocomplete: 'off', spellcheck: 'false' })
   const amount = h('input', { type: 'text', id: 'amount', placeholder: '0.0', value: draft.amount, inputmode: 'decimal', autocomplete: 'off' })
   const data = h('input', { type: 'text', id: 'data', placeholder: '0x (none)', value: draft.data, autocomplete: 'off', spellcheck: 'false' })
@@ -918,11 +1019,14 @@ function sendView(s: State, draft = { to: '', amount: '', data: '' }): HTMLEleme
       h(
         'form',
         { onsubmit: (e) => void submit(e) },
+        // The account it is sent from, to read: its name, if it has one, and its address; then what it holds.
+        fact('Account From', ...(name ? [h('span', { class: 'from-name' }, name)] : []), h('span', { class: 'from-address' }, s.account ?? '')),
+        fact('Account Balance', told(s, s.status, (v) => `${ether(v.balance)} Ether`, '0.000000 Ether')),
         h('label', { for: 'to' }, 'To'),
         to,
-        h('label', { for: 'amount' }, 'Amount, in Ether (the vault holds ', told(s, s.status, (v) => ether(v.balance), '0.000000'), ')'),
+        h('label', { for: 'amount' }, 'Value'),
         amount,
-        h('label', { for: 'data' }, 'Data, for a contract (optional)'),
+        h('label', { for: 'data' }, 'Data'),
         data,
         h('div', { class: 'stack' }, h('button', { type: 'submit', class: 'primary', id: 'review' }, 'Review')),
       ),

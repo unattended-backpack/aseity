@@ -133,8 +133,51 @@ function patchNode(old: Node, next: Node, all: boolean): void {
     if (old.nodeValue !== next.nodeValue) old.nodeValue = next.nodeValue
     return
   }
-  for (const { name } of [...old.attributes]) if (!next.hasAttribute(name) && name !== 'data-copied') old.removeAttribute(name)
+  // A fitted element keeps the size it was fitted to (`fit`): its style is its own.
+  for (const { name } of [...old.attributes]) if (!next.hasAttribute(name) && name !== 'data-copied' && !((name === 'style' || name === 'data-fit-wrap') && old.hasAttribute('data-fit'))) old.removeAttribute(name)
   for (const { name, value } of [...next.attributes]) if (old.getAttribute(name) !== value) old.setAttribute(name, value)
   if (old.hasAttribute('data-own') && !all) return
   patch(old, [...next.childNodes], all)
+}
+
+/**
+ * Fits `element`'s text to at most `lines` lines of its width, its font made smaller as it must be (down to `least`
+ * pixels; past that it wraps), and fitted again whenever its width changes. Its line height is set in `em` in the
+ * stylesheet, so that it shrinks with the font.
+ */
+export function fit<E extends HTMLElement>(element: E, lines: number, least = 8): E {
+  element.dataset.fit = String(lines)
+  element.dataset.fitLeast = String(least)
+  fitting.observe(element)
+  return element
+}
+
+const fitting = new ResizeObserver((entries) => {
+  for (const { target } of entries) {
+    const element = target as HTMLElement
+    if (!element.isConnected) {
+      fitting.unobserve(element)
+      continue
+    }
+    fitNow(element)
+  }
+})
+
+function fitNow(element: HTMLElement): void {
+  const lines = Number(element.dataset.fit)
+  const least = Number(element.dataset.fitLeast)
+  element.style.fontSize = ''
+  delete element.dataset.fitWrap
+  let size = parseFloat(getComputedStyle(element).fontSize)
+  const over = () => {
+    const style = getComputedStyle(element)
+    const line = parseFloat(style.lineHeight) || size * 1.4
+    return lines === 1 ? element.scrollWidth > element.clientWidth + 0.5 : element.clientHeight - parseFloat(style.paddingTop) - parseFloat(style.paddingBottom) > line * lines + 1
+  }
+  while (over() && size > least) {
+    size = Math.max(least, size - 0.5)
+    element.style.fontSize = `${size}px`
+  }
+  // One line even at the least size is too narrow: it wraps, whole, rather than lose any of itself.
+  if (lines === 1 && over()) element.dataset.fitWrap = ''
 }

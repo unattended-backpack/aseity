@@ -58,7 +58,7 @@ interface Refreshed {
 }
 
 interface Submitted {
-  sent: { hash: string; from: string; nonce: number; fee: { price?: string; maxFee?: string } }
+  sent: { hash: string; from: string; nonce: number; fee: { price?: string; maxFee?: string; tip?: string }; value?: string }
   plan: Plan
   calls: Call[]
 }
@@ -598,7 +598,7 @@ function sweepLines(sweep: Submitted, account: string): Line[] {
   ]
 }
 
-function entry(submitted: Submitted, lines: Line[], origin?: string): Entry {
+function entry(submitted: Submitted, lines: Line[], origin?: string, price?: Price): Entry {
   const fee = submitted.sent.fee.price ?? submitted.sent.fee.maxFee ?? '0'
   return {
     hash: submitted.sent.hash,
@@ -612,6 +612,9 @@ function entry(submitted: Submitted, lines: Line[], origin?: string): Entry {
     lines,
     status: 'pending',
     ...(origin ? { origin } : {}),
+    ...(submitted.sent.value !== undefined ? { value: submitted.sent.value } : {}),
+    ...(submitted.sent.fee.tip !== undefined ? { tip: submitted.sent.fee.tip } : {}),
+    ...(price ? { price: { base: price.base, priority: price.priority } } : {}),
   }
 }
 
@@ -756,7 +759,7 @@ export async function send(calls: Call[], origin?: string, price?: Price): Promi
           : sweepLines(outcome.sweep, vault.account)
         entries.unshift(entry(outcome.sweep, lines))
       }
-      if (outcome.call) entries.unshift(entry(outcome.call, lines, origin))
+      if (outcome.call) entries.unshift(entry(outcome.call, lines, origin, price))
       await saveHistory(s.chainId, entries)
       if (outcome.outcome === 'sent' || !outcome.sweep) {
         return { state: await state(), ...(outcome.call ? { hash: outcome.call.sent.hash } : {}) }
