@@ -121,9 +121,12 @@ button.link { border: 0; padding: 0; color: var(--link); background: transparent
 button.link:hover { text-decoration: underline; }
 button.copy { border: 0; padding: 0; color: var(--ink); background: transparent; text-align: left; font-size: 13px; overflow-wrap: anywhere; }
 button.copy:hover { color: var(--link); }
-/* Copied: the copy turns green, its text and its box as they were, so that nothing moves and nothing is covered. */
-button.copy[data-copied], .stack button.copy[data-copied] { color: var(--green); }
-.stack button.copy[data-copied] { border-color: var(--green); }
+/* Copied: the copy turns green, its text and its box as they were, so that nothing moves and nothing is covered; held a
+   moment, it fades back to its own color (the keyframes' end is the button's own). */
+button.copy[data-copied] { animation: copied 1.6s ease-in forwards; }
+.stack button.copy[data-copied] { animation-name: copied-box; }
+@keyframes copied { 0%, 50% { color: var(--green); } }
+@keyframes copied-box { 0%, 50% { color: var(--green); border-color: var(--green); } }
 /* A URL's Copy: as wide as Copied, so that the URL beside it does not wrap again. */
 .suggested button.copy-url { flex: none; min-width: 6ch; text-align: right; }
 .address { font-size: 14px; line-height: 20px; overflow-wrap: anywhere; margin: 0; }

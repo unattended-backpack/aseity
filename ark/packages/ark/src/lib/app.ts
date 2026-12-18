@@ -302,7 +302,12 @@ const copy = (text: string, label = text): HTMLElement =>
       'data-key': text,
       onclick: (event) => {
         void navigator.clipboard.writeText(text)
-        ;(event.currentTarget as HTMLElement).dataset.copied = 'true'
+        // Green for a moment, then fading back (ark.css); pressed again, from the start.
+        const copy = event.currentTarget as HTMLElement
+        delete copy.dataset.copied
+        void copy.offsetWidth
+        copy.dataset.copied = 'true'
+        copy.onanimationend = () => delete copy.dataset.copied
       },
     },
     label,

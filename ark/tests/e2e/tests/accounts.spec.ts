@@ -27,6 +27,11 @@ test('chrome: accounts from one seed, in the dropdown: added, switched, deleted 
     await page.click('#create')
     await expect(page.locator('.fact > span').first()).toHaveText(/^0x[0-9a-fA-F]{40}$/, { timeout: 20_000 })
     const first = await address()
+    // An address copied turns green for a moment, then back.
+    const copy = page.locator('button.copy.hex').first()
+    await copy.click()
+    await expect(copy).toHaveAttribute('data-copied', 'true')
+    await expect(copy).not.toHaveAttribute('data-copied', /./, { timeout: 4_000 })
     // Unnamed, an account goes by its address.
     await expect(page.locator('#accounts')).toContainText(first.slice(0, 6))
 
