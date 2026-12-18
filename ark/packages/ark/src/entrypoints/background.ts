@@ -3,7 +3,7 @@ import { browser, defineBackground } from '#imports'
 import { core } from '../lib/core'
 import { NO_CHAIN } from '../lib/chains'
 import { fromHex, toHex } from '../lib/hex'
-import { create as createKeystore, open as openKeystore } from '../lib/keystore'
+import { create as createKeystore, open as openKeystore, openBackup } from '../lib/keystore'
 import type { Answers, Choice, Request } from '../lib/messages'
 import { answer } from '../background/handler'
 import { readLocal } from '../background/storage'
@@ -40,7 +40,8 @@ const testHooks = {
   },
   async import(sealed: string, password: string) {
     try {
-      await vault.create(await openKeystore(sealed, password), true)
+      const { seeded, key, header } = await openBackup(sealed, password)
+      await vault.restore(seeded, key, header)
       return { ok: true, value: await vault.state() }
     } catch (error) {
       return { ok: false, error: vault.message(error) }

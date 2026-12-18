@@ -12,14 +12,15 @@ import { isSocket, socketPost } from '../lib/socket-rpc'
 import { browser } from '#imports'
 import { core } from '../lib/core'
 import { fromHex } from '../lib/hex'
-import { readSecrets, reseal, type Opened } from '../lib/keystore'
+import { readSecrets, readSeeded, reseal, sealSeeded, type Opened } from '../lib/keystore'
+import { keyOf, secretsOf } from '../lib/derive'
 import { randomBytes } from '../lib/random'
 import { FACTORY, NO_CHAIN, chainName } from '../lib/chains'
 import { toHex } from '../lib/hex'
-import type { Call, Entry, Line, Plan, Secrets, Settings, Shape, State, Status } from '../lib/types'
+import type { Call, Entry, Line, Plan, Secrets, Seeded, Settings, Shape, State, Status } from '../lib/types'
 import { exclusive } from './exclusive'
 import { postPaced } from './node-pace'
-import { clearSessionOf, readLocal, readLocalOf, readSession, writeLocal, writeSession, writeSessionOf } from './storage'
+import { clearSessionOf, inUse, readLocal, readLocalOf, readSession, readSessionOf, use, writeLocal, writeSession, writeSessionOf } from './storage'
 import * as accounts from './accounts'
 
 /** An Ethereum RPC URL is HTTP or a WebSocket. */
@@ -264,6 +265,7 @@ async function unlockedOf(secrets: Secrets, ring: Keyring): Promise<Unlocked> {
 async function lockAll(): Promise<void> {
   for (const a of await accounts.list()) await clearSessionOf(a.id, 'unlocked')
   await writeSession('keyring-key', null)
+  await writeSession('seed-open', null)
   events.lockChanged()
 }
 
@@ -277,6 +279,39 @@ function liveKey(open: Unlocked, status: Status, words: (publicKey: string) => s
   })
   if (index < 0) throw new Error('None of this keystore\'s keys signs for the vault on this chain.')
   return index
+}
+
+/**
+ * The key that signs for the vault on this chain, as `liveKey` finds it; for an account of the seed whose keystore
+ * lacks it (restored from a backup older than a rotation), the seed's next keys are made until one is, and kept.
+ */
+async function liveOf(vault: Kept, open: Unlocked, st: Status): Promise<{ open: Unlocked; live: number }> {
+  const ark = await core()
+  const words = (pk: string) => ark.keyWords(fromHex(pk))
+  try {
+    return { open, live: liveKey(open, st, words) }
+  } catch (error) {
+    const index = await accounts.indexOf(await inUse())
+    const seed = await readSession<string>('seed-open')
+    if (index === undefined || !seed || !st.keyWords) throw error
+    const keys = [...open.secrets.keys]
+    const publicKeys = [...open.publicKeys]
+    for (let k = keys.length; k < open.secrets.keys.length + 64; k++) {
+      const key = await keyOf(seed, index, k)
+      const pk = toHex(ark.publicKey(fromHex(key)))
+      keys.push(key)
+      publicKeys.push(pk)
+      const [s, r] = words(pk)
+      if (s === st.keyWords[0] && r === st.keyWords[1]) {
+        const secrets: Secrets = { ...open.secrets, keys }
+        await writeLocal('vault', { ...vault, sealed: await reseal(secrets, open.key, open.header) })
+        const found = { ...open, secrets, publicKeys }
+        await writeSession('unlocked', found)
+        return { open: found, live: k }
+      }
+    }
+    throw error
+  }
 }
 
 async function status(s: Settings, vault: Kept, open: Unlocked): Promise<Status> {
@@ -297,8 +332,10 @@ export async function state(options: { node?: boolean } = {}): Promise<State> {
   const views = await accounts.views()
   const isOpen = await opened()
   const base = { settings: s, history: await history(s.chainId), fund: ark.relayFund(), sites, accounts: views, opened: isOpen, locked: !isOpen && views.some((v) => v.account) }
+  const seedSaved = (await readLocal<boolean>('backed-up')) === true
   if (!vault) return { ...base, stage: 'new', backedUp: false }
-  const common = { ...base, account: vault.account, backedUp: vault.backedUp }
+  // Ark's backup is its seed's: saved once, it makes every account again. An account from before the seed has its own.
+  const common = { ...base, account: vault.account, backedUp: (await readLocal<string>('seed')) ? seedSaved : vault.backedUp }
   const open = await unlocked()
   // No node given: nothing is read.
   if (!s.rpcUrl) return open ? { ...common, stage: 'unlocked', keyCount: open.secrets.keys.length } : { ...common, stage: 'locked' }
@@ -310,9 +347,9 @@ export async function state(options: { node?: boolean } = {}): Promise<State> {
   }
   try {
     const st = await status(s, vault, open)
-    const live = liveKey(open, st, (pk) => ark.keyWords(fromHex(pk)))
+    const found = await liveOf(vault, open, st)
     await keepShape(s.chainId, st)
-    return { ...common, stage: 'unlocked', status: st, balance: st.balance, liveKey: live, keyCount: open.secrets.keys.length }
+    return { ...common, stage: 'unlocked', status: st, balance: st.balance, liveKey: found.live, keyCount: found.open.secrets.keys.length }
   } catch (error) {
     return { ...common, stage: 'unlocked', keyCount: open.secrets.keys.length, error: message(error) }
   }
@@ -333,6 +370,11 @@ export const message = (error: unknown): string => (error instanceof Error ? err
 async function openAll(ring: Keyring): Promise<void> {
   await writeSession('keyring-key', ring)
   await writeLocal('keyring', { header: ring.header })
+  const seed = await readLocal<string>('seed')
+  if (seed) {
+    const ark = await core()
+    await writeSession('seed-open', readSeeded(ark.keystoreOpen(fromHex(ring.key), seed)).seed)
+  }
   for (const a of await accounts.list()) {
     const vault = await readLocalOf<Kept>(a.id, 'vault')
     const secrets = vault && (await openWith(ring, vault.sealed))
@@ -355,6 +397,11 @@ export async function create(made: Opened, imported: boolean): Promise<State> {
     ring ??= { key: made.key, header: made.header }
     const sealed = ring.key === made.key ? made.sealed : await reseal(secrets, ring.key, ring.header)
     await writeLocal('vault', { sealed, account: secrets.account, backedUp: imported && ring.key === made.key })
+    // Ark made: its seed kept, sealed under its password, and this its account 0.
+    if (made.seed && !(await readLocal<string>('seed'))) {
+      await writeLocal('seed', await sealSeeded({ version: 3, seed: made.seed, accounts: [] }, ring.key, ring.header))
+      await accounts.setIndex(await inUse(), 0)
+    }
     await openAll(ring)
     return state({ node: false })
   })
@@ -366,10 +413,13 @@ export async function createHere(): Promise<State> {
     if (await kept()) throw new Error('This account has a vault already: add another account for another vault.')
     const ring = await keyring()
     if (!ring) throw new Error(`Unlock ${it()} first: a new vault is sealed under its password.`)
-    const ark = await core()
-    const secret = randomBytes(32)
-    const secrets: Secrets = { version: 2, account: ark.accountAddress(ark.publicKey(secret)), keys: [toHex(secret)], relaySeed: toHex(randomBytes(32)) }
+    const seed = await readSession<string>('seed-open')
+    if (!seed) throw new Error(`${it(true)} has no seed to make an account from.`)
+    // The seed's lowest account not here: the same one each time, an account removed made again.
+    const index = await accounts.nextIndex()
+    const secrets = await secretsOf(seed, index)
     await writeLocal('vault', { sealed: await reseal(secrets, ring.key, ring.header), account: secrets.account, backedUp: false })
+    await accounts.setIndex(await inUse(), index)
     await openAll(ring)
     return state({ node: false })
   })
@@ -583,10 +633,10 @@ export async function preview(calls: Call[]): Promise<Line[]> {
 /** Signs the calls with the key the vault answers to, and sends them through the relay chain. */
 export async function send(calls: Call[], origin?: string): Promise<{ state: State; hash?: string; notice?: string }> {
   return exclusive(async () => {
-    const { vault, open, s } = await need()
+    const { vault, open: was, s } = await need()
     const ark = await core()
-    const st = await status(s, vault, open)
-    const live = liveKey(open, st, (pk) => ark.keyWords(fromHex(pk)))
+    const st = await status(s, vault, was)
+    const { open, live } = await liveOf(vault, was, st)
     const lines = JSON.parse(ark.describeSend(vault.account, JSON.stringify(calls), st.next)) as Line[]
     await settleFirst(s, vault.account)
     await writeLocal(`intent:${s.chainId}`, { calls, lines, ...(origin ? { origin } : {}), at: Math.floor(Date.now() / 1000) })
@@ -686,7 +736,10 @@ export async function resign(hash: string, fee: string): Promise<State> {
 export async function rotatePreview(): Promise<Line[]> {
   const { vault, open, s } = await need()
   const ark = await core()
-  const secret = toHex(randomBytes(32))
+  // An account of the seed rotates to its next key from it; one from before the seed, to a random one.
+  const index = await accounts.indexOf(await inUse())
+  const seed = await readSession<string>('seed-open')
+  const secret = index !== undefined && seed ? await keyOf(seed, index, open.secrets.keys.length) : toHex(randomBytes(32))
   await writeSession('unlocked', { ...open, rotation: secret })
   const call = ark.rotationCall(BigInt(s.chainId), vault.account, fromHex(secret))
   const st = await status(s, vault, open)
@@ -706,7 +759,8 @@ export async function rotate(): Promise<State> {
     const ark = await core()
     const secrets: Secrets = { ...open.secrets, keys: [...open.secrets.keys, open.rotation] }
     const sealed = await reseal(secrets, open.key, open.header)
-    await writeLocal('vault', { ...vault, sealed, backedUp: false })
+    // The seed's backup makes the new key again: only an account from before the seed needs a new backup.
+    await writeLocal('vault', { ...vault, sealed, backedUp: (await readLocal<string>('seed')) ? vault.backedUp : false })
     const publicKeys = [...open.publicKeys, toHex(ark.publicKey(fromHex(open.rotation)))]
     await writeSession('unlocked', { secrets, key: open.key, header: open.header, publicKeys })
     return ark.rotationCall(BigInt(s.chainId), vault.account, fromHex(open.rotation))
@@ -789,20 +843,61 @@ export async function useChain(id: number): Promise<State> {
   })
 }
 
-/** The sealed keystore, as the backup: the same password opens it. It is a backup once saved (`backedUp`). */
+/**
+ * The backup: Ark's seed and the accounts made from it, each with as many keys as it has, sealed under Ark's password,
+ * which opens it. Saved once (`backedUp`), it makes every account again; one added later is made again by adding it.
+ */
 export async function exportBackup(): Promise<{ sealed: string; account: string }> {
   const vault = await kept()
   if (!vault) throw new Error('There is no vault here yet.')
-  return { sealed: vault.sealed, account: vault.account }
+  const ring = await keyring()
+  const seed = await readSession<string>('seed-open')
+  if (!ring || !seed) throw new Error(`Unlock ${it()} first.`)
+  const made: Seeded['accounts'] = []
+  for (const a of await accounts.list()) {
+    if (a.index === undefined) continue
+    const open = await readSessionOf<Unlocked>(a.id, 'unlocked')
+    made.push({ index: a.index, keys: open?.secrets.keys.length ?? 1 })
+  }
+  return { sealed: await sealSeeded({ version: 3, seed, accounts: made }, ring.key, ring.header), account: vault.account }
 }
 
-/** The holder saved the backup `sealed`: the keystore has one, unless it changed since it was exported. */
-export async function backedUp(sealed: string): Promise<State> {
+/** The holder saved the backup: Ark has one, for every account of its seed. */
+export async function backedUp(_sealed: string): Promise<State> {
   return exclusive(async () => {
-    const vault = await kept()
-    if (!vault) throw new Error('There is no vault here yet.')
-    if (vault.sealed !== sealed) throw new Error('The account changed while its backup was saved. Export it again.')
-    await writeLocal('vault', { ...vault, backedUp: true })
+    if (await readLocal<string>('seed')) await writeLocal('backed-up', true)
+    else {
+      const vault = await kept()
+      if (!vault) throw new Error('There is no vault here yet.')
+      await writeLocal('vault', { ...vault, backedUp: true })
+    }
+    return state({ node: false })
+  })
+}
+
+/**
+ * Ark made again from a backup, as new: its seed, and each account the backup lists, with its keys, sealed under the
+ * backup's password, which is Ark's from now on. The backup is saved: it is the one it came from.
+ */
+export async function restore(seeded: Seeded, key: string, header: string): Promise<State> {
+  return exclusive(async () => {
+    if ((await readLocal('keyring')) || (await kept())) throw new Error(`${it(true)} has accounts already: a backup is restored into ${it()} with none.`)
+    const ring = { key, header }
+    await writeLocal('seed', await sealSeeded({ version: 3, seed: seeded.seed, accounts: [] }, key, header))
+    const listed = seeded.accounts.length ? [...seeded.accounts].sort((a, b) => a.index - b.index) : [{ index: 0, keys: 1 }]
+    const first = (await accounts.list())[0]!.id
+    const all: accounts.Account[] = []
+    for (const [i, a] of listed.entries()) {
+      const id = i === 0 ? first : crypto.randomUUID()
+      all.push({ id, name: '', index: a.index })
+      await accounts.setAll(all)
+      await use(id)
+      const secrets = await secretsOf(seeded.seed, a.index, a.keys)
+      await writeLocal('vault', { sealed: await reseal(secrets, key, header), account: secrets.account, backedUp: true })
+    }
+    await use(first)
+    await writeLocal('backed-up', true)
+    await openAll(ring)
     return state({ node: false })
   })
 }
@@ -834,9 +929,9 @@ export async function signHash(hash: string): Promise<string> {
     if (!st.deployed) {
       throw new Error(`The vault does not exist on ${chainName(s.chainId)} yet, so nothing there could check its signature. Send from it once first.`)
     }
-    const live = liveKey(open, st, (pk) => ark.keyWords(fromHex(pk)))
+    const found = await liveOf(vault, open, st)
     const message = ark.messageDigest(BigInt(s.chainId), vault.account, hash)
-    return toHex(ark.sign(fromHex(open.secrets.keys[live]!), message))
+    return toHex(ark.sign(fromHex(found.open.secrets.keys[found.live]!), message))
   })
 }
 

@@ -10,8 +10,8 @@ import { proxy } from '../support/proxy'
 // a vault made and sealed; created on chain by its first send, through the
 // EntryPoint; two direct sends; a rotation, after which the new key signs; a
 // stall, which nothing resolves but the holder signing again at a fee they
-// chose; the lock. Then the backup Chrome exported opens in Firefox, to the
-// same vault, whose rotated key still signs there.
+// chose; the lock. Then the backup Chrome exported before the rotation opens in
+// Firefox, to the same vault: its seed makes the rotated key again, which signs.
 //
 // Each step goes through the background's own request handler, the one the
 // popup asks.
@@ -107,6 +107,9 @@ async function life(bg: Background): Promise<{ sealed: string; account: string }
   }
   expect(state.history.filter((e) => e.kind === 'direct' && e.status === 'landed').length).toBe(2)
 
+  // The backup, before the rotation: the seed makes the rotated key again from it (the Firefox test below).
+  const early = await ask<{ sealed: string; account: string }>(bg, { type: 'ark:export' })
+
   // A rotation: the new key is sealed first, and signs once the rotation lands.
   const rotation = await ask<{ lines: { text: string }[] }>(bg, { type: 'ark:rotate-preview' })
   expect(rotation.lines[0]!.text).toContain('Rotate this vault to a new key')
@@ -152,7 +155,7 @@ async function life(bg: Background): Promise<{ sealed: string; account: string }
   state = await hook(bg, `unlock(${JSON.stringify(PASSWORD)})`)
   expect(state.stage).toBe('unlocked')
 
-  return ask<{ sealed: string; account: string }>(bg, { type: 'ark:export' })
+  return early
 }
 
 test.describe.serial('the vault', () => {
@@ -176,7 +179,7 @@ test.describe.serial('the vault', () => {
     }
   })
 
-  test("firefox: Chrome's backup opens to the same vault, and its rotated key signs", async () => {
+  test("firefox: Chrome's backup, from before the rotation, opens to the same vault, and its rotated key signs", async () => {
     expect(backup, 'the Chrome test ran first').toBeDefined()
     const bg = await launchFirefox()
     try {

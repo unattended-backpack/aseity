@@ -32,6 +32,16 @@ export interface Secrets {
   relaySeed: string
 }
 
+/**
+ * A backup: Ark's seed, which gives every account (lib/derive.ts), and the accounts made from it, each with the keys
+ * it had (its first, and one for each rotation). Sealed under Ark's password, as a keystore is.
+ */
+export interface Seeded {
+  version: 3
+  seed: string
+  accounts: { index: number; keys: number }[]
+}
+
 /** One call of the vault. */
 export interface Call {
   to: string

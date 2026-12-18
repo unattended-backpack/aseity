@@ -6,11 +6,14 @@ import { it, its } from '../lib/name'
 import { browser } from '#imports'
 import * as batch from './batch'
 import { core } from '../lib/core'
-import { inUse, MAIN, readLocal, readLocalOf, readSessionOf, use } from './storage'
+import { inUse, MAIN, readLocal, readLocalOf, readSessionOf, SHARED, use } from './storage'
 
 export interface Account {
   id: string
+  /** The holder's name for it; none until given, when it goes by its vault's address. */
   name: string
+  /** Its number in Ark's seed (lib/derive.ts): account n is the same account every time it is made from the seed. */
+  index?: number
 }
 
 /**
@@ -29,7 +32,7 @@ export interface AccountView extends Account {
 export async function list(): Promise<Account[]> {
   const kept = (await browser.storage.local.get('accounts')).accounts as Account[] | undefined
   if (kept?.length) return kept
-  const first = [{ id: MAIN, name: 'Account 1' }]
+  const first = [{ id: MAIN, name: '' }]
   await browser.storage.local.set({ accounts: first })
   return first
 }
@@ -66,20 +69,41 @@ export async function switchTo(id: string, waiting: boolean): Promise<void> {
   await use(id)
 }
 
-/** A new account, with no vault yet, made the one in use: Ark shows it the onboarding. */
+/** A new account, with no vault yet, made the one in use: its vault is made from the seed next (vault.createHere). */
 export async function add(waiting: boolean): Promise<void> {
   const all = await list()
   const id = crypto.randomUUID()
-  const taken = new Set(all.map((a) => a.name))
-  let n = all.length + 1
-  while (taken.has(`Account ${n}`)) n += 1
-  await browser.storage.local.set({ accounts: [...all, { id, name: `Account ${n}` }] })
+  await browser.storage.local.set({ accounts: [...all, { id, name: '' }] })
   await switchTo(id, waiting)
 }
 
+/** The lowest number of the seed's no account here has: an account removed is the one made again. */
+export async function nextIndex(): Promise<number> {
+  const taken = new Set((await list()).map((a) => a.index).filter((n): n is number => n !== undefined))
+  let n = 0
+  while (taken.has(n)) n += 1
+  return n
+}
+
+/** The seed's number of account `id`, if it came from the seed. */
+export async function indexOf(id: string): Promise<number | undefined> {
+  return (await list()).find((a) => a.id === id)?.index
+}
+
+/** Account `id` is the seed's account `index`. */
+export async function setIndex(id: string, index: number): Promise<void> {
+  const all = await list()
+  await browser.storage.local.set({ accounts: all.map((a) => (a.id === id ? { ...a, index } : a)) })
+}
+
+/** The accounts, as restored from a backup: replacing the list. */
+export async function setAll(all: Account[]): Promise<void> {
+  await browser.storage.local.set({ accounts: all })
+}
+
 export async function rename(id: string, name: string): Promise<void> {
+  // Given no name, it goes by its address again.
   const trimmed = name.trim().slice(0, 40)
-  if (!trimmed) throw new Error('An account has a name.')
   const all = await list()
   if (!all.some((a) => a.id === id)) throw new Error(`${it(true)} has no such account.`)
   await browser.storage.local.set({ accounts: all.map((a) => (a.id === id ? { ...a, name: trimmed } : a)) })
@@ -87,16 +111,25 @@ export async function rename(id: string, name: string): Promise<void> {
 
 /**
  * Forgets account `id` and everything kept under it: its sealed keystore, its history, its relay chain's records and
- * its shielded notes. What its vault holds stays on the chain, and only its backup opens it again. The last account
- * is not removed; the one in use moves to another first.
+ * its shielded notes. What its vault holds stays on the chain, and Ark's seed, from its backup, makes it again. The one
+ * in use moves to another first. The last removed, Ark forgets everything but its settings: its seed, its password,
+ * the sites connected. It is as new, and its backup restores it.
  */
 export async function remove(id: string, waiting: boolean): Promise<void> {
   const all = await list()
   if (!all.some((a) => a.id === id)) throw new Error(`${it(true)} has no such account.`)
-  if (all.length === 1) throw new Error(`${it(true)} keeps one account at least.`)
+  if (all.length === 1) {
+    if (waiting) throw new Error('A page has a request waiting for an answer: answer it first.')
+    for (const area of [browser.storage.local, browser.storage.session]) {
+      const gone = Object.keys((await area.get(null)) ?? {}).filter((key) => key !== 'settings')
+      if (gone.length) await area.remove(gone)
+    }
+    await use(MAIN)
+    return
+  }
   if (id === (await inUse())) await switchTo(all.find((a) => a.id !== id)!.id, waiting)
   const mine = (key: string): boolean =>
-    id === MAIN ? !key.startsWith('acct:') && !['accounts', 'current', 'settings', 'permissions', 'keyring', 'keyring-key'].includes(key) : key.startsWith(`acct:${id}:`)
+    id === MAIN ? !key.startsWith('acct:') && !SHARED.has(key) : key.startsWith(`acct:${id}:`)
   for (const area of [browser.storage.local, browser.storage.session]) {
     const kept = Object.keys((await area.get(null)) ?? {})
     const gone = kept.filter(mine)

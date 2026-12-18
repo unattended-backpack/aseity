@@ -4,7 +4,7 @@
 // provider's requests have their own path (provider.ts), and the background
 // answers these only from the extension's own pages.
 
-import type { Call, Line, Settings, State } from './types'
+import type { Call, Line, Seeded, Settings, State } from './types'
 import type { Opened } from './keystore'
 
 /** A page's request, waiting for the holder in Ark's approval window. */
@@ -66,6 +66,8 @@ type Requests =
   /** Ark's accounts: use another, make one (it gets the onboarding), rename one, forget one. */
   | { type: 'ark:account-switch'; id: string }
   | { type: 'ark:account-add' }
+  | { type: 'ark:account-new' }
+  | { type: 'ark:restore'; seeded: Seeded; key: string; header: string }
   | { type: 'ark:account-rename'; id: string; name: string }
   | { type: 'ark:account-remove'; id: string }
   /** The sealed keystore of the account in use: what a view opens with the password typed in it. */
@@ -128,6 +130,8 @@ export type Answers = {
   'ark:connect': State
   'ark:account-switch': State
   'ark:account-add': State
+  'ark:account-new': State
+  'ark:restore': State
   'ark:account-rename': State
   'ark:account-remove': State
   'ark:sealed': { sealed: string }

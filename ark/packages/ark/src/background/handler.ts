@@ -105,6 +105,14 @@ async function handle(request: Request): Promise<unknown> {
     case 'ark:account-add':
       await accounts.add(provider.pendingApprovals().length > 0)
       return switched()
+    case 'ark:account-new':
+      // The seed's next account, made at once and put in use.
+      await accounts.add(provider.pendingApprovals().length > 0)
+      await vault.createHere()
+      return switched()
+    case 'ark:restore':
+      await vault.restore(request.seeded, request.key, request.header)
+      return switched()
     case 'ark:account-rename':
       await accounts.rename(request.id, request.name)
       return vault.state({ node: false })

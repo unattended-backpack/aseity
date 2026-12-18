@@ -196,12 +196,28 @@ button.fold:hover { color: var(--link); }
 p.address { white-space: nowrap; overflow-wrap: normal; font-size: min(14px, calc((100vw - 64px) / 25.5)); }
 button.copy.hex { white-space: nowrap; overflow-wrap: normal; font-size: min(13px, calc((100vw - 64px) / 25.5)); }
 /* The account in use, beside the name, and the list of accounts. */
-button.account-chip { border: 1px solid var(--rule); padding: 2px 10px; font-size: 13px; color: var(--soft); max-width: 12em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-button.account-chip::after { content: " ▾"; }
-.account-row { display: flex; justify-content: space-between; align-items: center; gap: 10px; padding: 8px 0; border-bottom: 1px solid var(--rule); flex-wrap: wrap; }
-.account-row .who { display: flex; flex-direction: column; min-width: 0; }
-.account-row.current b::after { content: " ·"; color: var(--accent); }
-.account-row .row { margin: 0; align-items: center; }
+/* The accounts' dropdown, on the home (app.ts, accountPicker): the one in use, full width; open, a box over the view
+   under it, its list scrolled within it, so that opening it moves nothing. */
+.account-pick { position: relative; }
+button.account-pick-button { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; text-align: left; background: var(--panel); }
+button.account-pick-button .who { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button.account-pick-button .caret { flex: none; color: var(--soft); }
+.account-menu { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 25; background: var(--panel); border: 2px solid var(--line); padding: 10px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18); display: flex; flex-direction: column; gap: 10px; }
+.account-list { max-height: 240px; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; }
+.account-row { display: flex; align-items: center; gap: 4px; border-bottom: 1px solid var(--rule); }
+.account-row:last-child { border-bottom: 0; }
+button.account-use { flex: 1 1 auto; min-width: 0; border: 0; padding: 8px 6px; text-align: left; background: transparent; display: flex; flex-direction: column; gap: 2px; }
+button.account-use .mono { font-size: 12px; color: var(--soft); overflow-wrap: anywhere; }
+button.account-use:hover { background: var(--well); }
+.account-row.current button.account-use { box-shadow: inset 3px 0 0 var(--accent); }
+.account-row .trash { color: var(--soft); }
+.account-row .trash:hover { color: var(--red); }
+.account-menu .row.two { margin: 0; flex-wrap: nowrap; }
+.account-menu .row.two button { flex: 1 1 0; }
+.account-menu .line { margin: 0; overflow-wrap: anywhere; }
+button.danger { background: var(--red); border-color: var(--red); color: var(--bg); font-weight: 600; }
+button.danger:hover:not(:disabled) { border-color: var(--ink); }
 section .suggested div { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; overflow-wrap: anywhere; }
 /* A rule between the parts of a box: inside its padding, with room on both sides. */
 hr.divide { border: 0; border-top: 1px solid var(--rule); margin: 18px 0 16px; }

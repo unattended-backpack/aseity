@@ -1,13 +1,13 @@
 import { expect, test } from '@playwright/test'
 import { launchChrome } from '../support/chrome'
 
-// Ark's accounts, in Chrome's popup: a second vault beside the first, under Ark's one password, asked once; switching
-// between them; one lock and one unlock for both; a rename; a removal. The first account keeps the keys Ark kept its
-// one vault under before it held several, so a vault made before is the first account, as it was.
+// Ark's accounts, in Chrome's popup: all from one seed, so account n is the same account each time it is made. The
+// dropdown above the vault's box: searched, switched at once, the seed's next added, one deleted after it asks; one
+// lock and one unlock for all; every account deleted, Ark is as new, and its backup makes them all again.
 
 const FIRST = 'correct horse battery staple'
 
-test('chrome: two accounts, switched, renamed and one removed', async () => {
+test('chrome: accounts from one seed, in the dropdown: added, switched, deleted and restored', async () => {
   const chrome = await launchChrome()
   try {
     await expect.poll(() => chrome.run<boolean>('typeof globalThis.arkTest === "object"'), { timeout: 15_000 }).toBe(true)
@@ -17,15 +17,19 @@ test('chrome: two accounts, switched, renamed and one removed', async () => {
     await page.setViewportSize({ width: 380, height: 600 })
     await page.goto(`chrome-extension://${chrome.extensionId}/popup.html`)
     const address = async () => (await page.locator('.fact > span').first().innerText()).trim()
+    const rows = page.locator('.account-row')
 
-    // Before the first account is made, there are no accounts to choose among: the button is not there.
+    // Before the first account is made, there are no accounts to choose among: the dropdown is not there.
     await expect(page.locator('#password')).toBeVisible({ timeout: 20_000 })
-    await expect(page.locator('#accounts')).toBeHidden()
+    await expect(page.locator('#accounts')).toHaveCount(0)
     await page.fill('#password', FIRST)
     await page.fill('#again', FIRST)
     await page.click('#create')
-    await expect(page.locator('#accounts')).toHaveText('Account 1', { timeout: 20_000 })
-    await expect(page.locator('.fact > span').first()).toHaveText(/^0x[0-9a-fA-F]{40}$/)
+    await expect(page.locator('.fact > span').first()).toHaveText(/^0x[0-9a-fA-F]{40}$/, { timeout: 20_000 })
+    const first = await address()
+    // Unnamed, an account goes by its address.
+    await expect(page.locator('#accounts')).toContainText(first.slice(0, 6))
+
     // At its narrowest, as the side panel or Ark's own window, an "i"'s note stays inside: nothing scrolls sideways.
     const narrow = await chrome.context.newPage()
     await narrow.setViewportSize({ width: 300, height: 600 })
@@ -41,41 +45,31 @@ test('chrome: two accounts, switched, renamed and one removed', async () => {
     }
     await narrow.close()
     await page.bringToFront()
-    const first = await address()
 
-    // A second account: a vault of its own, sealed under Ark's password, which is not asked again.
+    // The seed's next account, made at once from the dropdown, under Ark's password, which is not asked again.
     await page.click('#accounts')
+    await expect(page.locator('#account-search')).toBeVisible()
     await page.click('#add-account')
-    await expect(page.locator('#create')).toHaveText('Create Account')
-    await expect(page.locator('#accounts')).toHaveText('Account 2')
-    await expect(page.locator('#password')).toHaveCount(0)
-    await page.click('#create')
-    await expect(page.locator('.fact > span').first()).toHaveText(/^0x[0-9a-fA-F]{40}$/, { timeout: 20_000 })
+    await expect(page.locator('.fact > span').first()).not.toHaveText(first, { timeout: 20_000 })
+    await expect(page.locator('#account-search')).toHaveCount(0)
     const second = await address()
-    expect(second).not.toBe(first)
+    expect(second).toMatch(/^0x[0-9a-fA-F]{40}$/)
+    await expect(page.locator('#password')).toHaveCount(0)
 
-    // Each account's keys are its own: the first's where Ark always kept them, the second's under its id.
-    const keys = await chrome.run<string[]>('chrome.storage.local.get(null).then((all) => Object.keys(all))')
-    expect(keys).toContain('vault')
-    expect(keys.filter((k) => /^acct:[0-9a-f-]+:vault$/.test(k))).toHaveLength(1)
-    expect(keys).toEqual(expect.arrayContaining(['accounts', 'current']))
-
-    // Back to the first: still unlocked in this session, its own vault.
+    // Searched, and switched at once.
     await page.click('#accounts')
-    await page.locator('.account-row:not(.current) button.use').click()
-    await expect(page.locator('#accounts')).toHaveText('Account 1', { timeout: 10_000 })
-    await expect(page.locator('.fact > span').first()).toHaveText(first)
+    await expect(rows).toHaveCount(2)
+    await page.fill('#account-search', first.slice(2, 12).toLowerCase())
+    await expect(rows).toHaveCount(1)
+    await rows.first().locator('button.account-use').click()
+    await expect(page.locator('.fact > span').first()).toHaveText(first, { timeout: 10_000 })
 
-    // One lock locks both; one password opens both.
-    // Locked, Ark shows nothing of its accounts and offers nothing but its password: no account chip, no address,
-    // no name, and its pages are told none of them.
+    // One lock locks all; one password opens all. Locked, nothing of the accounts is shown or told.
     await page.click('#lock')
     await expect(page.getByText('Ark is locked. Its password opens every account.')).toBeVisible()
-    await expect(page.locator('#accounts')).toBeHidden()
+    await expect(page.locator('#accounts')).toHaveCount(0)
     await expect(page.locator('.fact')).toHaveCount(0)
-    const body = await page.locator('body').innerText()
-    expect(body).not.toContain(first.slice(2, 10))
-    expect(body).not.toContain('Account 1')
+    expect(await page.locator('body').innerText()).not.toContain(first.slice(2, 10))
     const told = await page.evaluate(() => (globalThis as unknown as { chrome: { runtime: { sendMessage: (m: unknown) => Promise<{ value: Record<string, unknown> }> } } }).chrome.runtime.sendMessage({ type: 'ark:state' }))
     expect(told.value.locked).toBe(true)
     expect(told.value.accounts).toBeUndefined()
@@ -83,23 +77,47 @@ test('chrome: two accounts, switched, renamed and one removed', async () => {
     await page.fill('#password', FIRST)
     await page.click('#unlock')
     await expect(page.locator('.fact > span').first()).toHaveText(first, { timeout: 20_000 })
-    await page.click('#accounts')
-    await page.locator('.account-row:not(.current) button.use').click()
-    await expect(page.locator('.fact > span').first()).toHaveText(second, { timeout: 10_000 })
 
-    // Renamed, then removed; the first, locked, is the one in use again.
+    // Deleted after it asks, naming it; Cancel keeps it.
     await page.click('#accounts')
-    await page.locator('.account-row.current').getByRole('button', { name: 'Rename' }).click()
-    await page.fill('#account-name', 'Savings')
-    await page.getByRole('button', { name: 'Save' }).click()
-    await expect(page.locator('.account-row.current b')).toHaveText('Savings')
-    await page.locator('.account-row.current').getByRole('button', { name: 'Remove' }).click()
-    await page.click('#remove-account')
-    await expect(page.locator('.account-row')).toHaveCount(1, { timeout: 10_000 })
-    await expect(page.locator('.account-row.current b')).toHaveText('Account 1')
-    const after = await chrome.run<string[]>('chrome.storage.local.get(null).then((all) => Object.keys(all))')
-    expect(after.filter((k) => k.startsWith('acct:'))).toHaveLength(0)
-    expect(after).toContain('vault')
+    const secondRow = page.locator('.account-row', { hasText: second })
+    await secondRow.locator('button.trash').click()
+    await expect(page.locator('.account-menu .line')).toHaveText(`Are you sure you want to delete ${second}?`)
+    await page.click('#delete-cancel')
+    await expect(rows).toHaveCount(2)
+    await secondRow.locator('button.trash').click()
+    await page.click('#delete-account')
+    await expect(rows).toHaveCount(1, { timeout: 10_000 })
+    // Added again, it is the same account: the seed's account 1 again.
+    await page.click('#add-account')
+    await expect(page.locator('.fact > span').first()).toHaveText(second, { timeout: 20_000 })
+
+    // The backup: the seed, and the accounts made from it.
+    const backup = await chrome.run<{ ok: boolean; value: { sealed: string } }>(`globalThis.arkTest.handle({ type: 'ark:export' })`)
+    expect(backup.ok).toBe(true)
+
+    // Every account deleted: Ark is as new.
+    for (let n = 2; n > 0; n--) {
+      // The dropdown stays open after a delete, for the next.
+      if (!(await page.locator('#account-search').count())) await page.click('#accounts')
+      await expect(rows).toHaveCount(n)
+      await rows.first().locator('button.trash').click()
+      await page.click('#delete-account')
+      if (n > 1) await expect(rows).toHaveCount(n - 1, { timeout: 10_000 })
+    }
+    await expect(page.locator('#again')).toBeVisible({ timeout: 10_000 })
+    const left = await chrome.run<string[]>('chrome.storage.local.get(null).then((all) => Object.keys(all))')
+    expect(left.filter((k) => !['settings', 'accounts', 'current'].includes(k))).toEqual([])
+
+    // Restored from the backup, both accounts are made again, the same.
+    await page.click('#import')
+    await page.locator('input[type=file]').setInputFiles({ name: 'ark-backup.json', mimeType: 'application/json', buffer: Buffer.from(backup.value.sealed) })
+    await page.fill('#password', FIRST)
+    await page.click('#import')
+    await expect(page.locator('.fact > span').first()).toHaveText(first, { timeout: 30_000 })
+    await page.click('#accounts')
+    await expect(rows).toHaveCount(2)
+    await expect(page.locator('.account-row', { hasText: second })).toHaveCount(1)
   } finally {
     await chrome.close()
   }

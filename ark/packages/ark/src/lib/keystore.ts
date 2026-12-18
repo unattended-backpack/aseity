@@ -8,7 +8,8 @@
 import { core } from './core'
 import { fromHex, toHex } from './hex'
 import { randomBytes } from './random'
-import type { Secrets } from './types'
+import type { Secrets, Seeded } from './types'
+import { secretsOf } from './derive'
 import { it, its, signer } from './name'
 
 /** The secrets opened, and what seals them again without the password. */
@@ -19,6 +20,8 @@ export interface Opened {
   /** The keystore's header: Argon2id's cost and salt. */
   header: string
   sealed: string
+  /** Ark's seed, when Ark is made with this keystore: its first account is the seed's account 0. */
+  seed?: string
 }
 
 const encode = (secrets: Secrets): Uint8Array => new TextEncoder().encode(JSON.stringify(secrets))
@@ -49,20 +52,54 @@ export function readSecrets(plaintext: Uint8Array): Secrets {
   return value as Secrets
 }
 
-/** A new vault: a leanSPHINCS key and a relay seed, sealed under the password. */
+/** Ark made: a new seed, and its account 0 (a leanSPHINCS key and a relay seed from it), sealed under the password. */
 export async function create(password: string): Promise<Opened> {
   const ark = await core()
-  const secret = randomBytes(32)
-  const secrets: Secrets = {
-    version: KEYSTORE_VERSION,
-    account: ark.accountAddress(ark.publicKey(secret)),
-    keys: [toHex(secret)],
-    relaySeed: toHex(randomBytes(32)),
-  }
+  const seed = toHex(randomBytes(32))
+  const secrets = await secretsOf(seed, 0)
   const header = ark.keystoreNewHeader(randomBytes(16))
   const key = ark.keystoreDerive(new TextEncoder().encode(password), header)
   const sealed = ark.keystoreSeal(key, header, randomBytes(24), encode(secrets))
-  return { secrets, key: toHex(key), header, sealed }
+  return { secrets, key: toHex(key), header, sealed, seed }
+}
+
+/** Checks what a backup holds: a seed, and the accounts made from it. */
+export function readSeeded(plaintext: Uint8Array): Seeded {
+  const value = JSON.parse(new TextDecoder().decode(plaintext)) as Omit<Partial<Seeded>, 'version'> & { version?: number }
+  if (value.version === 1 || value.version === 2) {
+    throw new Error(`this backup is of one account, from before ${its()} accounts all came from one seed: it cannot be restored here`)
+  }
+  const ok =
+    value.version === 3 &&
+    typeof value.seed === 'string' &&
+    /^0x[0-9a-f]{64}$/.test(value.seed) &&
+    Array.isArray(value.accounts) &&
+    value.accounts.every((a) => Number.isInteger(a?.index) && a.index >= 0 && Number.isInteger(a?.keys) && a.keys >= 1 && a.keys <= 1024)
+  if (!ok) throw new Error(`the backup opened, but does not hold ${its()} seed`)
+  return value as Seeded
+}
+
+/** Opens a backup with its password: the seed and the accounts it holds, and the key that opened it. */
+export async function openBackup(sealed: string, password: string): Promise<{ seeded: Seeded; key: string; header: string }> {
+  const ark = await core()
+  let plaintext: Uint8Array
+  let key: Uint8Array
+  let header: string
+  try {
+    header = ark.keystoreHeader(sealed)
+    key = ark.keystoreDerive(new TextEncoder().encode(password), header)
+    plaintext = ark.keystoreOpen(key, sealed)
+  } catch (error) {
+    const text = error instanceof Error ? error.message : String(error)
+    throw new Error(text.replace('an Ark keystore', !signer.name ? 'a backup' : `${/^[AEIOU]/i.test(signer.name) ? 'an' : 'a'} ${signer.name} backup`))
+  }
+  return { seeded: readSeeded(plaintext), key: toHex(key), header }
+}
+
+/** Seals a backup under the key already derived. */
+export async function sealSeeded(seeded: Seeded, key: string, header: string): Promise<string> {
+  const ark = await core()
+  return ark.keystoreSeal(fromHex(key), header, randomBytes(24), new TextEncoder().encode(JSON.stringify(seeded)))
 }
 
 /** Opens a keystore with its password. */

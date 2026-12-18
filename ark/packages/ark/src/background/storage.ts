@@ -18,9 +18,12 @@ export const MAIN = 'main'
 /**
  * What every account shares: the list of accounts, the one in use, the chain and its nodes, the sites connected,
  * and Ark's one password: its keystores' header (`keyring`, Argon2id's cost and salt, not secret) and, unlocked,
- * the key it derives (`keyring-key`, in session storage), which opens every account's keystore.
+ * the key it derives (`keyring-key`, in session storage), which opens every account's keystore; and Ark's seed, which
+ * gives every account: sealed under that password (`seed`), opened while Ark is (`seed-open`, in session storage), and
+ * whether its backup was saved (`backed-up`).
  */
-const GLOBAL = new Set(['accounts', 'current', 'settings', 'permissions', 'keyring', 'keyring-key'])
+export const SHARED = new Set(['accounts', 'current', 'settings', 'permissions', 'keyring', 'keyring-key', 'seed', 'seed-open', 'backed-up'])
+const GLOBAL = SHARED
 
 /** The account in use, once read. */
 let scope: string | undefined
