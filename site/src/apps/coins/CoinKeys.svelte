@@ -4,7 +4,7 @@
   import { number, plural, short } from '../../lib/format';
   import { hub } from '../../lib/hub.svelte';
   import { wallets } from '../../lib/wallets.svelte';
-  import { drawer } from '../../lib/drawer.svelte';
+  import { connection } from '../../lib/connect.svelte';
   import { worth } from './held';
   import { wallets as embedded } from '../../lib/embedded/wallets.svelte';
   import { lastShape } from '../../lib/shape';
@@ -55,7 +55,7 @@
       </table>
     </div>
   {:else}
-    <p class="note">Each of the wallet's accounts holds a coin key: <button type="button" class="copy" onclick={() => drawer.show(true)}>make one in the wallet</button>.</p>
+    <p class="note">Each of the wallet's accounts holds a coin key: <button type="button" class="copy" onclick={() => connection.showWallet()}>make one in the wallet</button>.</p>
   {/if}
   <p class="note slot">{failed}</p>
   <p class="note low-note">Each embedded wallet's key on this machine, disclosed from its coin secret: one per machine, so no key links a wallet's coins across machines. A payer pays one by its key; spending its coins needs its wallet unlocked.</p>

@@ -53,9 +53,11 @@
       showArk = true;
       ui?.takeOver(id);
     });
-    // A request declined because the reader switched to the extension: the views come back, and the extension's card.
+    // A request declined because the reader switched to the extension: the views come back, and with the extension in
+    // use the drawer shuts, as it has nothing of its own to show.
     wallets.onDeclined = (ids) => {
       showArk = false;
+      if (extension) drawer.show(false);
       for (const id of ids) void ui?.answered(id);
     };
     // No top bar: the drawer opens straight onto Ark's views. The theme is the page's; the top right button shuts it.
@@ -136,7 +138,7 @@
   };
 
   const extension = $derived(account.chosen === account.arkId);
-  /** The page's own Ark shown, not the extension's card: while a request waits in it, or it is the wallet in use. */
+  /** The page's own Ark shown: while a request waits in it, or it is the wallet in use. The extension shows itself. */
   let showArk = $state(false);
   const arkShown = $derived(!extension || showArk);
 
@@ -145,16 +147,5 @@
 <aside id="wallet-drawer" class="wallet-drawer" class:open={drawer.open} class:dragging style:width="{drawer.width}px" aria-label="Wallet" inert={!drawer.open}>
   <!-- svelte-ignore a11y_no_noninteractive_element_interactions, a11y_no_noninteractive_tabindex -->
   <div class="grip" role="separator" aria-orientation="vertical" aria-label="Drag to resize the wallet" tabindex="0" onpointerdown={grab} onkeydown={nudge}></div>
-  {#if extension && !showArk}
-    <section class="extension-card">
-      <h2>Sending from the Ark extension</h2>
-      {#if account.using}
-        <p class="mono">{account.using.address}</p>
-        <p class="soft">Each request opens Ark's own window, or its side panel, to approve. Its node and its operators for this hub are chosen there, in its settings.</p>
-      {:else}
-        <p class="soft">This page is not connected to Ark. Press Connect, at the top right, and Ark asks you, in its own window, to connect it. Once you do, the page sends from its account in use.</p>
-      {/if}
-    </section>
-  {/if}
   <div class="ark" class:hidden={!arkShown} bind:this={host}></div>
 </aside>

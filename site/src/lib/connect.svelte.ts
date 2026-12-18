@@ -176,6 +176,16 @@ class Connection {
     return this.check(true);
   }
 
+  /**
+   * Shows the wallet in use, for the reader to act in: the page's own Ark in its drawer (shut again, if `toggle` and it
+   * is open); the Ark extension in its own window, or its side panel. The extension not connected: asked to connect.
+   */
+  showWallet(toggle = false) {
+    if (account.chosen !== account.arkId) return toggle ? drawer.toggle() : drawer.show(true);
+    if (!account.using) return void this.openWallet();
+    account.open().catch((error) => (this.problem = messageOf(error)));
+  }
+
   #none() {
     this.decided = false;
     link.useChosen([]);

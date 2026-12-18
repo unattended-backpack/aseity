@@ -131,8 +131,18 @@ interface Answered {
  */
 const approvals = new Map<
   string,
-  { approval: Approval; resolve: (answer: Answered) => void; keep?: (answer: Answered) => Promise<void>; keeping?: boolean; closed?: boolean; windowId?: number; panel?: Port }
+  { approval: Approval; resolve: (answer: Answered) => void; keep?: (answer: Answered) => Promise<void>; keeping?: boolean; closed?: boolean; windowId?: number; panel?: Port; reread?: () => Promise<Line[]> }
 >()
+
+/**
+ * Reads again the lines of every request waiting that can be: what is known of a hub's contracts changes with the hub
+ * the holder chooses, and a send asked while that choice waited is shown as it reads after it.
+ */
+async function rereadWaiting(): Promise<void> {
+  for (const pending of approvals.values()) {
+    if (pending.reread) pending.approval.lines = await pending.reread().catch(() => pending.approval.lines)
+  }
+}
 
 export const pendingApprovals = (): Approval[] => [...approvals.values()].map((a) => a.approval)
 
@@ -201,17 +211,17 @@ export function presentWith(show: (id: string) => void): void {
  * Asks the holder: where the host shows requests, if it does; in the side panel, if one shows Ark in the page's
  * window; else in Ark's own window. A window, or a panel, closed without an answer declines.
  */
-async function ask(approval: Omit<Approval, 'id'>): Promise<boolean> {
-  return (await asking(approval)).approved
+async function ask(approval: Omit<Approval, 'id'>, reread?: () => Promise<Line[]>): Promise<boolean> {
+  return (await asking(approval, undefined, reread)).approved
 }
 
 /** Asks the holder, as `ask` does: the whole answer, with what was chosen. */
-async function asking(approval: Omit<Approval, 'id'>, keep?: (answer: Answered) => Promise<void>): Promise<Answered> {
+async function asking(approval: Omit<Approval, 'id'>, keep?: (answer: Answered) => Promise<void>, reread?: () => Promise<Line[]>): Promise<Answered> {
   if ([...approvals.values()].filter((a) => a.approval.origin === approval.origin).length >= 4) {
     throw new RpcError(-32002, 'This page already has requests waiting for the holder.')
   }
   const id = crypto.randomUUID()
-  const answer = new Promise<Answered>((resolve) => approvals.set(id, { approval: { ...approval, id }, resolve, ...(keep ? { keep } : {}) }))
+  const answer = new Promise<Answered>((resolve) => approvals.set(id, { approval: { ...approval, id }, resolve, ...(keep ? { keep } : {}), ...(reread ? { reread } : {}) }))
   if (presenter) {
     presenter(id)
     return answer
@@ -310,8 +320,8 @@ async function connected(origin: string): Promise<string> {
 export async function sendCalls(origin: string, calls: Call[], lead: Line[] = [], title = SENDING): Promise<string> {
   if (calls.length === 0 || calls.length > 16) throw new RpcError(-32602, `${it(true)} sends one to sixteen calls at a time.`)
   const { account: vaultAddress } = await vault.state()
-  const lines = await describeCalls(vaultAddress!, calls)
-  const approved = await ask({ origin, kind: 'send', title, lines: [...lead, ...lines], data: calls.map((c) => c.data) })
+  const describe = async () => [...lead, ...(await describeCalls(vaultAddress!, calls))]
+  const approved = await ask({ origin, kind: 'send', title, lines: await describe(), data: calls.map((c) => c.data) }, describe)
   if (!approved) throw rejected()
   const sent = await vault.send(calls, origin)
   if (!sent.hash) throw new RpcError(-32603, sent.notice ?? 'Nothing was sent.')
@@ -328,14 +338,13 @@ async function approveSequence(origin: string, calls: Call[], groups?: number[],
   if (calls.length > SEQUENCE_MOST) throw new RpcError(-32602, `${it(true)} sends at most ${SEQUENCE_MOST} calls one after another.`)
   const { account: vaultAddress } = await vault.state()
   const count = groups?.length ?? calls.length
-  const lines: Line[] = [
+  const head: Line[] = [
     ...lead,
     { text: groups ? `${calls.length} calls in ${count} transactions, sent one after another: each once the one before it has landed.` : `${calls.length} transactions, sent one after another: each once the one before it has landed.`, warning: false },
     { text: `${it(true)} stops at the first that fails, and sends none after it.`, warning: false },
   ]
-  const read = await describeCalls(vaultAddress!, calls)
-  read.forEach((line, k) => lines.push({ ...line, text: `${k + 1}. ${line.text}` }))
-  const approved = await ask({ origin, kind: 'send', title: SENDING, lines, data: calls.map((c) => c.data) })
+  const describe = async () => [...head, ...(await describeCalls(vaultAddress!, calls)).map((line, k) => ({ ...line, text: `${k + 1}. ${line.text}` }))]
+  const approved = await ask({ origin, kind: 'send', title: SENDING, lines: await describe(), data: calls.map((c) => c.data) }, describe)
   if (!approved) throw rejected()
 }
 
@@ -392,6 +401,7 @@ async function hubRequest(origin: string, method: string, raw: unknown): Promise
     if (!answer.approved) return
     const { ticked, given } = chosenOf(answer)
     await vault.connectHub(chainId, hub, given, ticked, origin)
+    await rereadWaiting()
   }
   const answer = await asking({
     origin,

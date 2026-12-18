@@ -29,7 +29,7 @@
   import { proverCall } from '../../lib/prover';
   import NoteLine from '../../components/NoteLine.svelte';
   import { wallets } from '../../lib/wallets.svelte';
-  import { drawer } from '../../lib/drawer.svelte';
+  import { connection } from '../../lib/connect.svelte';
   import { mintMessage, transferPayload, withdrawPayload } from '../../lib/wasm';
   import { pick, worth } from './held';
   import { wallets as embedded } from '../../lib/embedded/wallets.svelte';
@@ -118,7 +118,7 @@
 <section>
   <h2>Post a message</h2>
   <!-- A line kept for this: the wallet's accounts are read after the page is drawn. -->
-  <p class="note slot">{#if !listed}<Skeleton chars={56} />{:else if none}Coins are held by the coin keys of the wallet's accounts: <button type="button" class="copy" onclick={() => drawer.show(true)}>make one</button>{/if}</p>
+  <p class="note slot">{#if !listed}<Skeleton chars={56} />{:else if none}Coins are held by the coin keys of the wallet's accounts: <button type="button" class="copy" onclick={() => connection.showWallet()}>make one</button>{/if}</p>
   <div class="field">
     <label>
       <span>Deposit, a new coin for</span>

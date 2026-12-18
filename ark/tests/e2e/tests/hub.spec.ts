@@ -48,7 +48,11 @@ test('chrome: the pcs page connects to Ark and the vault posts to a machine', as
         for (const a of await bg.run<{ id: string; kind: string; lines?: { text: string }[]; hub?: { operators: string[] } }[]>('globalThis.arkTest.approvals()')) {
           if (seen.has(a.id)) continue
           seen.add(a.id)
-          if (a.kind === 'send') sends.push((a.lines ?? []).map((l) => l.text))
+          // A send as the holder reads it when they answer it: after a hub's request answered before it.
+          if (a.kind === 'send') {
+            const now = (await bg.run<(typeof a)[]>('globalThis.arkTest.approvals()')).find((b) => b.id === a.id) ?? a
+            sends.push((now.lines ?? []).map((l) => l.text))
+          }
           // The hub's request: the holder ticks every operator the page suggests (none is ticked for them).
           const choice = a.kind === 'hub' ? `, ${JSON.stringify({ operators: a.hub?.operators ?? [] })}` : ''
           await bg.run(`globalThis.arkTest.decide(${JSON.stringify(a.id)}, true${choice})`)
@@ -124,7 +128,11 @@ test('chrome: the pcs page\'s own Connect and Post send through Ark', async () =
         for (const a of await bg.run<{ id: string; kind: string; lines?: { text: string }[]; hub?: { operators: string[] } }[]>('globalThis.arkTest.approvals()')) {
           if (seen.has(a.id)) continue
           seen.add(a.id)
-          if (a.kind === 'send') sends.push((a.lines ?? []).map((l) => l.text))
+          // A send as the holder reads it when they answer it: after a hub's request answered before it.
+          if (a.kind === 'send') {
+            const now = (await bg.run<(typeof a)[]>('globalThis.arkTest.approvals()')).find((b) => b.id === a.id) ?? a
+            sends.push((now.lines ?? []).map((l) => l.text))
+          }
           // The hub's request: the holder ticks every operator the page suggests (none is ticked for them).
           const choice = a.kind === 'hub' ? `, ${JSON.stringify({ operators: a.hub?.operators ?? [] })}` : ''
           await bg.run(`globalThis.arkTest.decide(${JSON.stringify(a.id)}, true${choice})`)
@@ -314,6 +322,13 @@ test('chrome: connecting to an Ark with no vault opens it to make one', async ()
     await bg.run(`globalThis.arkTest.decide(${JSON.stringify(asked.id)}, true, ${JSON.stringify({ node, operators: asked.hub!.operators })})`)
     await expect(tab.locator('.card').first()).toBeVisible({ timeout: 30_000 })
     await expect(tab.locator('#account')).toHaveText(/0x[0-9a-f]{4}…[0-9a-f]{4}/)
+    // With the extension in use, the wallet's button opens Ark itself, in its own window: the drawer stays shut.
+    await w.close()
+    const again = bg.context.waitForEvent('page', { predicate: (p) => p.url().includes('/popup.html'), timeout: 15_000 })
+    await tab.locator('#account').click()
+    const shown = await again
+    await expect(shown.locator('section.page')).toContainText(origin)
+    await expect(tab.locator('aside.wallet-drawer.open')).toHaveCount(0)
   } finally {
     await bg.close()
   }

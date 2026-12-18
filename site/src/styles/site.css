@@ -396,8 +396,6 @@ body { margin-right: var(--wallet-drawer, 0px); transition: margin-right 160ms e
 .wallet-drawer .grip { position: absolute; left: -5px; top: 0; bottom: 0; width: 10px; cursor: ew-resize; z-index: 1; }
 .wallet-drawer .grip:hover, .wallet-drawer .grip:focus-visible, .wallet-drawer.dragging .grip { background: linear-gradient(90deg, transparent 4px, var(--hover) 4px, var(--hover) 6px, transparent 6px); outline: none; }
 .wallet-drawer .drawer-note { flex: none; margin: 6px 14px 10px; font-size: 13px; color: var(--red); }
-.wallet-drawer .extension-card { margin: 12px 14px; }
-.wallet-drawer .extension-card .mono { overflow-wrap: anywhere; }
 .wallet-drawer .ark.hidden { display: none; }
 .wallet-drawer .ark { flex: 1 1 auto; min-height: 0; }
 @media (max-width: 720px) { body { margin-right: 0; } .wallet-drawer { width: 100vw !important; } .wallet-drawer .grip { display: none; } }
