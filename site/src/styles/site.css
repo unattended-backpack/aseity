@@ -231,12 +231,18 @@ button:disabled { opacity: 0.4; cursor: default; }
 /* The tables. */
 .tables section { margin-top: 16px; }
 table { width: 100%; border-collapse: collapse; }
-th { text-align: left; font-size: 12px; font-weight: 400; color: var(--soft); background: var(--head); padding: 6px 8px; border-bottom: 1px solid var(--rule); white-space: nowrap; }
-td { padding: 7px 8px; border-bottom: 1px solid var(--rule); vertical-align: top; }
+/* A table's head and its rows share one padding, the head's words on the same line as the cells under them; the head stays
+   at the top of a table that scrolls, opaque over what passes under it. */
+th { text-align: left; font-size: 12px; line-height: 20px; font-weight: 400; color: var(--soft); background: linear-gradient(var(--head), var(--head)), var(--panel);
+  padding: 7px 10px; border-bottom: 1px solid var(--rule); white-space: nowrap; vertical-align: middle; position: sticky; top: 0; z-index: 1; }
+td { padding: 7px 10px; border-bottom: 1px solid var(--rule); vertical-align: top; }
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 tr.msg { cursor: pointer; } tr.msg:hover td { background: var(--well); }
 td.clip { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 12.5px; }
 .scroll { overflow-x: auto; }
+/* Messages and settlements: a window of their own height, scrolling within itself however many there are. */
+.tables .scroll { max-height: 460px; overflow: auto; scrollbar-gutter: stable; border-bottom: 1px solid var(--rule); }
+.tables .scroll tr:last-child td { border-bottom: 0; }
 .wide td { white-space: nowrap; }
 .badge { display: inline-block; font-size: 11.5px; line-height: 18px; padding: 0 8px; white-space: nowrap; text-transform: capitalize; }
 /* Vigil's colours keep Vigil's meanings: grey for nothing yet, purple for on Ethereum, blue for safe, green for finalized.
@@ -349,6 +355,31 @@ select:disabled, input:disabled { opacity: 0.5; }
 .copy { padding: 0 8px; font-size: 11px; line-height: 18px; border-width: 1px; color: var(--soft); }
 .more { margin-top: 12px; padding: 2px 10px; font-size: 12px; }
 .stack { margin-top: 16px; }
+/* What the hub is: a paragraph or two at the top, at reading width. */
+section.intro { padding: 20px 22px; }
+section.intro p { margin: 0 0 12px; max-width: 92ch; line-height: 1.6; }
+section.intro p:last-child { margin-bottom: 0; }
+/* Post's and Settle's button, with what it does beside it (under it, when too narrow). */
+.act { display: flex; align-items: center; gap: 8px 16px; flex-wrap: wrap; }
+.act > button { flex: none; }
+.act .act-help { margin: 0; flex: 1 1 280px; min-height: 40px; display: flex; align-items: center; }
+/* The hub's machines: full-width rows, every kind alike, in a list of a fixed height that scrolls within itself. */
+.machines-lead { margin-top: 16px; }
+section.machine-list { padding: 0; height: 520px; overflow-y: auto; scrollbar-gutter: stable; }
+a.machine-row { display: flex; flex-direction: column; gap: 6px; padding: 14px 18px; color: inherit; border-bottom: 1px solid var(--rule); transition: background-color 0.15s; }
+a.machine-row:hover { text-decoration: none; background: color-mix(in srgb, var(--link) 6%, transparent); }
+a.machine-row:hover .use { border-color: var(--hover); }
+.machine-row h3 { font-size: 16px; line-height: 24px; font-weight: 400; margin: 0; }
+.machine-row h3 .badge { margin-left: 10px; vertical-align: 1px; }
+.machine-row .mr-line { display: flex; align-items: center; justify-content: space-between; gap: 4px 16px; }
+.machine-row .use { border: 2px solid var(--line); padding: 2px 10px; font-size: 12.5px; color: var(--link); white-space: nowrap; transition: border-color 0.15s; }
+.machine-row .mr-chips { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 16px; font-size: 12.5px; color: var(--soft); }
+.machine-row .mr-chips > span { display: inline-flex; align-items: center; gap: 6px; }
+.machine-row .mr-about { margin: 0; font-size: 12.5px; color: var(--soft); }
+.machine-row .mr-low { font-size: 12px; color: var(--soft); }
+.machine-row .mr-held { margin-left: auto; color: var(--ink); white-space: nowrap; font-variant-numeric: tabular-nums; }
+.machine-list .machine-none { margin: 18px; }
+.machine-list .more-machines { margin: 12px 0; }
 .about { margin: 0; max-width: 88ch; }
 /* On the hub's own view a landing's steps run across the page, its line through their marks. */
 @media (min-width: 901px) {

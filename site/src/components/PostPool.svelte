@@ -45,9 +45,10 @@
 
 <section>
   <h2>Post</h2>
-  <div class="row">
+  <!-- The button, and what it does beside it; under them, how the last press went. -->
+  <div class="act">
     <button type="button" class="primary post-pool" id="post-pool" class:busy={note.busy} disabled={!unset && (!ready || !pool.length)} onclick={unset ? setOperator : go}>{label}</button>
+    <p class="note act-help">{help}</p>
   </div>
-  <p class="note slot3">{help}</p>
-  <NoteLine {note} lines={2} />
+  <NoteLine {note} />
 </section>

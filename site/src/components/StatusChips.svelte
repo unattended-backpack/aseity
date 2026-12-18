@@ -6,9 +6,10 @@
   import { says, telescope, type Head } from '../lib/ladder';
   import Badge from './Badge.svelte';
 
-  let { heads, onpick }: { heads: Head[]; onpick?: (index: number) => void } = $props();
+  let { heads, onpick, whole = false }: { heads: Head[]; onpick?: (index: number) => void; whole?: boolean } = $props();
 
-  const chips = $derived(telescope(heads));
+  // `whole`: every chip given, none telescoped away (the hub's list of machines).
+  const chips = $derived(whole ? heads : telescope(heads));
   const title = (h: Head) => says(h, hub.ethereum, hub.ethereumTrouble);
 </script>
 

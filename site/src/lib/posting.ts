@@ -29,7 +29,7 @@ const VAULT_MACHINE = '0x75c60225';
  * `machine()` is the machine. Any account or contract may create a machine, and a post holding wei sent to anything
  * else would lose it.
  */
-async function vaultOf(machine: number): Promise<Hex> {
+export async function vaultOf(machine: number): Promise<Hex> {
   const creator = hub.state?.machines[machine]?.creator;
   if (!creator || !hub.cfg) throw new Error('machine ' + machine + ' has no creator this page has seen');
   const call = (data: string) => hub.rpc<Hex>('eth_call', [{ to: creator, data }, 'latest']).catch(() => '0x' as Hex);
