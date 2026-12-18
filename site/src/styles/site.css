@@ -127,11 +127,11 @@ h2 { font-size: 13px; line-height: 20px; text-transform: uppercase; letter-spaci
   .panel { top: 100%; left: 0; width: auto; } }
 :root[data-theme=dark] .theme .moon, :root[data-theme=light] .theme .sun { display: none; }
 /* The chain, then how far along its messages are, in one line: Vigil's top bar. */
-.status { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; min-height: 34px; background: var(--panel); border: 1px solid var(--rule); padding: 5px 14px;
+div.status { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; min-height: 34px; background: var(--panel); border: 1px solid var(--rule); padding: 5px 14px;
   font-size: 12.5px; color: var(--soft); white-space: nowrap; margin-bottom: 16px; }
 .status .chain { display: flex; align-items: baseline; }
 .status .machine { margin-left: auto; }
-.heads { display: flex; align-items: center; gap: 4px 20px; padding-left: 20px; border-left: 1px solid var(--line); }
+.heads { display: flex; align-items: center; gap: 4px 20px; }
 .heads button { display: flex; align-items: center; gap: 8px; border: 0; padding: 0; color: var(--soft); }
 .heads button b { font-weight: 400; color: var(--link); }
 .heads button:hover:not(:disabled) b { color: var(--ink); }
@@ -139,7 +139,7 @@ h2 { font-size: 13px; line-height: 20px; text-transform: uppercase; letter-spaci
 .heads button:disabled { opacity: 1; }
 .heads button:disabled b { color: var(--soft); }
 @media (max-width: 1100px) { .status .machine { display: none; } }
-@media (max-width: 860px) { .status, .heads { flex-wrap: wrap; } .heads { border: 0; padding: 0; } .status .machine { display: inline; margin-left: 0; } }
+@media (max-width: 860px) { div.status, .heads { flex-wrap: wrap; } .heads { border: 0; padding: 0; } .status .machine { display: inline; margin-left: 0; } }
 /* A status square, beside its word: set on the text's baseline, then raised so that its middle is the middle of the
    capitals (`cap`), not of the line's box, which sits lower. What holds it aligns by baseline. */
 .dot { display: inline-block; flex: none; position: relative; top: calc(4px - 0.5cap); width: 8px; height: 8px; background: var(--grey); margin-right: 8px; }
@@ -266,10 +266,8 @@ a:focus-visible { outline: 2px solid var(--hover); outline-offset: 2px; }
 [hidden] { display: none !important; }
 td, .card, .fact, .details { font-variant-ligatures: none; }
 h1 a { color: inherit; }
-.status .facts { display: flex; gap: 4px 20px; flex-wrap: wrap; padding-left: 20px; border-left: 1px solid var(--line); }
-.status .hub { margin-left: auto; display: flex; align-items: center; gap: 4px; }
-@media (max-width: 1100px) { .status .hub { display: none; } }
-@media (max-width: 860px) { .status { flex-wrap: wrap; } .status .facts { border: 0; padding: 0; } .status .hub { display: inline; margin-left: 0; } }
+.status .facts { display: flex; gap: 4px 20px; flex-wrap: wrap; }
+@media (max-width: 860px) { div.status { flex-wrap: wrap; } }
 .notice { border: 1px solid var(--line); color: var(--soft); padding: 8px 14px; margin-bottom: 16px; font-size: 12.5px; }
 
 /* Every machine found on the hub, and the hub itself: the way from one to another. */
@@ -450,12 +448,9 @@ button.deposit { min-width: calc(20ch + 28px); }
 .alarms { position: sticky; bottom: 0; z-index: 20; margin-top: 16px; }
 .alarms .alarm, .alarms .notice { margin: 8px 0 0; box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.12); }
 .alarms .notice { background: var(--bg); }
-/* The node's and the operator's words in the status line keep the width of their longest (the square, then "Node not
-   answering.", "Operator not answering."), so that nothing beside them moves; the two sit closer than the rest. Where
-   one can be set, its words are the link that sets it. */
+/* The node's and the operator's words in the status line, each as wide as it says, the line's one gap between them and
+   after them. Where one can be set, its words are the link that sets it. */
 .status .said { display: inline-block; }
-.status .node { min-width: calc(16px + 19ch); margin-right: -8px; }
-.status .operator { min-width: calc(16px + 23ch); }
 /* A link that acts in the page (No node., No operator.): the link's colour, no button's box. */
 button.link { border: 0; padding: 0; font: inherit; color: var(--link); background: transparent; cursor: pointer; }
 button.link:hover:not(:disabled) { text-decoration: underline; border-color: transparent; }

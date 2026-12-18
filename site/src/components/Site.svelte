@@ -23,7 +23,6 @@
   import Theme from './Theme.svelte';
   import Loading from './loading/Loading.svelte';
   import Skeleton from './Skeleton.svelte';
-  import { appOf } from '../apps';
   import { known } from '../lib/known.svelte';
   import { CAP, keepShape, lastShape, machineShape, shapeOf } from '../lib/shape';
   import { wallets as coins } from '../lib/wallets.svelte';
@@ -31,7 +30,7 @@
   const model = $derived(hub.model);
   const at = $derived(route.machine);
   const machine = $derived(at === null ? null : (model?.machines[at] ?? null));
-  const title = $derived(at === null ? 'Aseity' : 'Machine ' + at + (machine ? ': ' + machine.name : ''));
+  const title = $derived(at === null ? 'Aseity' : at + (machine ? ': ' + machine.name : ''));
 
   // Until a wallet gives the page a node to read through, the page asks nothing of any node or operator: it says how to
   // choose them, in the wallet.
@@ -106,8 +105,8 @@
   <!-- A machine's name is read from the chain: until then it is skeleton, and what its app is, the app it ran last time. -->
   <h1 id="title">
     {#if at === null}Aseity<small>ontological execution</small>
-    {:else if ready}{title}{#if machine}<small>{machine.app.about}</small>{/if}
-    {:else}Machine {at}: <Skeleton chars={10} /><small>{appOf(kind?.kind ?? null).about}</small>{/if}
+    {:else if ready}{title}
+    {:else}{at}: <Skeleton chars={10} />{/if}
   </h1>
   <div class="tools">
     <Theme />

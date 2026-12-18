@@ -2,15 +2,12 @@
 // The whole site is this page: what it shows is found on the chain as it runs, so it is drawn in the browser. Until its
 // script runs, the page stands as that script will first draw it: in skeleton, the view the address names, shaped as it
 // was when last drawn in this browser (lib/shape.ts).
-import { APPS, appOf } from '../apps';
 import Site from '../components/Site.svelte';
 import Loading from '../components/loading/Loading.svelte';
 import LoadingTop from '../components/loading/LoadingTop.svelte';
 import Base from '../layouts/Base.astro';
 import { DEFAULT, DEFAULT_MACHINE, SHAPE } from '../lib/shape';
 
-const abouts = Object.fromEntries(Object.entries(APPS).map(([kind, app]) => [kind, app.about]));
-const strange = appOf(null).about;
 ---
 
 <Base title="Aseity">
@@ -42,7 +39,7 @@ const strange = appOf(null).about;
       <LoadingTop />
       <noscript><style>.sk-fallback { visibility: visible !important; }</style><div class="notice">This page reads the chain in your browser, which needs JavaScript.</div></noscript>
       <div><Loading at="every" shape={DEFAULT} /></div>
-      <script is:inline define:vars={{ abouts, strange }}>
+      <script is:inline>
         // Each list cut to the length it had, each alternative chosen, and a machine's title: before anything is drawn.
         (() => {
           const { shape, machine, index } = window.__shape;
@@ -67,8 +64,7 @@ const strange = appOf(null).about;
           for (const node of scope.querySelectorAll('[data-sk-unless]')) if (shown(node) && counts[node.dataset.skUnless]) node.remove();
           if (index !== null) {
             const title = document.getElementById('title-sk');
-            const about = machine.kind && abouts[machine.kind] ? abouts[machine.kind] : strange;
-            title.replaceChildren('Machine ' + index + ': ', Object.assign(document.createElement('span'), { className: 'sk', textContent: ' ' }), Object.assign(document.createElement('small'), { textContent: about }));
+            title.replaceChildren(index + ': ', Object.assign(document.createElement('span'), { className: 'sk', textContent: ' ' }));
             title.querySelector('.sk').style.width = '10ch';
           }
         })();

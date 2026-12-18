@@ -155,6 +155,12 @@ test('chrome: the pcs page\'s own Connect and Post send through Ark', async () =
     const mined = (await tx.textContent())!.toLowerCase()
     done = true
     await answering
+    if (process.env.ARK_SHOT) {
+      await tab.setViewportSize({ width: 1280, height: 900 })
+      await tab.waitForTimeout(4000)
+      await tab.evaluate(() => { for (const e of [document.scrollingElement, document.body, document.documentElement]) if (e) e.scrollTop = 0 })
+      await tab.screenshot({ path: process.env.ARK_SHOT + '.machine.png', clip: { x: 0, y: 0, width: 1280, height: 260 } })
+    }
     // Through the hub the holder chose operators for, the machine's vault is known by the hub, and the call named.
     expect(sends).toHaveLength(1)
     expect(sends[0]).toHaveLength(1)
