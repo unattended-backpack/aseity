@@ -437,19 +437,25 @@ let shownWindow: { id: number; closed: Promise<void> } | null = null
 async function openArk(origin: string): Promise<boolean> {
   if (!(await permitted(origin))) throw unauthorized()
   if (presenter || panelFor(origin)) return true
-  const shown = await showArk()
+  const shown = await showArk(origin)
   if (!shown) return false
   await shown.closed
   return true
 }
 
-/** Ark's own window, shown (focused, if it is already): its closing, or null if no window could be opened. */
-async function showArk(): Promise<{ closed: Promise<void> } | null> {
+/**
+ * Ark's own window, shown for `origin`'s page (focused, if it is already): its closing, or null if no window could be
+ * opened. It follows the window of the page that opened it, as a side panel there would, not its own, which has no page.
+ */
+async function showArk(origin: string): Promise<{ closed: Promise<void> } | null> {
   if (shownWindow) {
     await browser.windows.update(shownWindow.id, { focused: true }).catch(() => undefined)
     return shownWindow
   }
-  const opened = await browser.windows.create({ url: browser.runtime.getURL('/popup.html?window'), type: 'popup', width: 480, height: 640 })
+  const from = [...ports].filter(([, o]) => o === origin).at(-1)?.[0].sender?.tab?.windowId
+  const page = from ?? (await browser.windows.getLastFocused({ windowTypes: ['normal'] }).catch(() => undefined))?.id
+  const url = browser.runtime.getURL(page === undefined ? '/popup.html?window' : `/popup.html?window&for=${page}`)
+  const opened = await browser.windows.create({ url, type: 'popup', width: 480, height: 640 })
   if (opened?.id === undefined) return null
   const id = opened.id
   const closed = new Promise<void>((resolve) => {
@@ -479,7 +485,7 @@ async function vaultMade(origin: string): Promise<void> {
   if (presenter) throw new RpcError(4100, `${it(true)} has no vault yet: open ${it()} to make one.`)
   let gone = false
   if (!panelFor(origin)) {
-    const shown = await showArk()
+    const shown = await showArk(origin)
     if (!shown) throw new RpcError(4100, `${it(true)} has no vault yet: open ${it()} to make one.`)
     void shown.closed.then(() => (gone = true))
   }

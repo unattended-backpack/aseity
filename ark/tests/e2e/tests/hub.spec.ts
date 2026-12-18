@@ -296,6 +296,8 @@ test('chrome: connecting to an Ark with no vault opens it to make one', async ()
     expect((await waiting()).map((a) => a.kind)).toEqual(['connect'])
     await bg.run(`globalThis.arkTest.decide(${JSON.stringify((await waiting())[0]!.id)}, true)`)
     expect(await bg.run<unknown>('globalThis.again')).toEqual([expect.stringMatching(/^0x[0-9a-fA-F]{40}$/)])
+    // Ark's window shows the page that opened it, as its side panel would, not its own window's none.
+    await expect(w.locator('section.page')).toContainText(origin)
     await expect.poll(async () => (await waiting()).map((a) => a.kind), { timeout: 20_000 }).toEqual(['hub'])
     const asked = (await waiting())[0]!
     await bg.run(`globalThis.arkTest.decide(${JSON.stringify(asked.id)}, true, ${JSON.stringify({ node, operators: asked.hub!.operators })})`)

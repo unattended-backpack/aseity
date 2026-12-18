@@ -5,9 +5,13 @@ import type { Pages } from './app'
 // Which website the holder is looking at, for Ark's views beside it (the side panel, the popup). It needs no
 // permission of the browser's: the tabs' events carry no address, and the page's own port says which site it is.
 
-/** Follows the active tab of this window: `changed` is told its website, or null for none, now and as it changes. */
+/**
+ * Follows the active tab of this window, or, in Ark's own window opened for a page, of that page's window (`for`):
+ * `changed` is told its website, or null for none, now and as it changes.
+ */
 export function pages(): Pages {
-  const windowId = browser.windows.getCurrent().then((w) => w.id!)
+  const opener = Number(new URLSearchParams(location.search).get('for') ?? NaN)
+  const windowId = Number.isInteger(opener) ? Promise.resolve(opener) : browser.windows.getCurrent().then((w) => w.id!)
   let asked = 0
   return {
     windowId,
