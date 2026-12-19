@@ -14,7 +14,7 @@
   import SkSettle from './SkSettle.svelte';
   import SkTable from './SkTable.svelte';
   import SkWallet from './SkWallet.svelte';
-  import { settlementColumns } from '../../lib/columns';
+  import { SETTLEMENT_COLUMNS } from '../../lib/columns';
 
   let { m }: { m: MachineShape } = $props();
   const all = every();
@@ -47,11 +47,11 @@
       <span class="in-view"><Skeleton chars={20} /></span>
     </div>
     <div class="scroll holders">
-      <table>
+      <table class="stack-sm">
         <thead><tr><th>Owner</th><th class="num">Coins</th><th class="num">Balance</th><th>Share</th></tr></thead>
         <tbody data-sk-list="holders">
           {#each { length: m.holders }}
-            <tr data-sk-item><td class="nowrap"><Skeleton chars={11} /></td><td class="num"><Skeleton chars={3} /></td><td class="num"><Skeleton chars={8} /></td><td><div class="share sk"></div></td></tr>
+            <tr data-sk-item><td class="nowrap" data-head="Owner"><Skeleton chars={11} /></td><td class="num" data-head="Coins"><Skeleton chars={3} /></td><td class="num" data-head="Balance"><Skeleton chars={8} /></td><td data-head="Share"><div class="share sk"></div></td></tr>
           {/each}
           {#if !m.holders || all}<tr class="empty-row" data-sk-unless="holders"><td colspan="4" class="empty"><Skeleton chars={13} /></td></tr>{/if}
         </tbody>
@@ -94,12 +94,12 @@
           it names may have it sent anywhere; anyone else can only send it to that address.
         </p>
         {#if m.exits || all}
-          <table data-sk-if="exits">
+          <div class="scroll window" data-sk-if="exits"><table class="fixed stack-md"><colgroup><col style:width="calc(6ch + 20px)" /><col /><col style:width="calc(22ch + 20px)" /><col style:width="calc(16ch + 20px)" /></colgroup>
             <thead><tr><th class="num">#</th><th>To</th><th class="num">Amount</th><th></th></tr></thead>
             <tbody data-sk-list="exits">
-              {#each { length: m.exits }}<tr data-sk-item><td class="num"><Skeleton chars={2} /></td><td class="mono"><Skeleton chars={42} /></td><td class="num"><Skeleton chars={12} /></td><td><Skeleton chars={8} /></td></tr>{/each}
+              {#each { length: m.exits }}<tr data-sk-item><td class="num" data-head="#"><Skeleton chars={2} /></td><td class="exit-to" data-head="To"><span class="mono fill"><Skeleton chars={42} /></span></td><td class="num" data-head="Amount"><Skeleton chars={12} /></td><td data-head=""><Skeleton chars={8} /></td></tr>{/each}
             </tbody>
-          </table>
+          </table></div>
         {/if}
         {#if !m.exits || all}<p class="note" data-sk-unless="exits">No exit yet.</p>{/if}
         <div class="field pin-tool"><button type="button" class="pin sk" disabled>Pin the Settled State</button><span class="note"><Skeleton chars={32} /></span></div>
@@ -130,6 +130,5 @@
 {/if}
 <div class="tables">
   <SkTable title="Messages" list="rows" rows={m.rows} columns={appOf(kind).columns} />
-  {#if m.costs || all}<div class="contents" data-sk-if="costs"><SkTable title="Settlements" list="settlements" rows={m.settlements} wide columns={settlementColumns(true)} /></div>{/if}
-  {#if !m.costs || all}<div class="contents" data-sk-unless="costs"><SkTable title="Settlements" list="settlements" rows={m.settlements} wide columns={settlementColumns(false)} /></div>{/if}
+  <SkTable title="Settlements" list="settlements" rows={m.settlements} wide columns={SETTLEMENT_COLUMNS} />
 </div>

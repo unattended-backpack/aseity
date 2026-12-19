@@ -8,6 +8,8 @@
 :root {
   color-scheme: light;
   --face: "GeistMono-Regular", Consolas, monaco, monospace;
+  /* The one space between panels, above and below: the header, the status bar, each box, the footer's rule. */
+  --gap: 12px;
   --mono: var(--face);
   --bg: #faebd2;                                          /* Bone White */
   --panel: #eddfc7;                                       /* Vigil's tiles: Madness Black at 6% on Bone White */
@@ -73,7 +75,7 @@ body { margin: 0; height: 100%; overflow-y: auto; scrollbar-gutter: stable; disp
 ::-webkit-scrollbar-corner { background: transparent; }
 @supports not selector(::-webkit-scrollbar) { * { scrollbar-width: thin; scrollbar-color: var(--thumb) transparent; } }
 .mono, pre, textarea, input[type=text], .fact span, td.clip, .cell b, .cell u { font-variant-ligatures: none; }
-main { width: 100%; max-width: 1240px; margin: 0 auto; padding: 20px 20px 32px; flex: 1 0 auto; }
+main { width: 100%; max-width: 1240px; margin: 0 auto; padding: 20px 20px var(--gap); flex: 1 0 auto; }
 section { background: var(--panel); border: 1px solid var(--rule); padding: 16px 18px; min-width: 0; }
 h1 { font-size: 24px; line-height: 32px; margin: 0; font-weight: 400; color: var(--ink); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 h1 small { color: var(--soft); font-size: 13px; line-height: 1; margin-left: 12px; }
@@ -88,7 +90,7 @@ button.copy-text.copied { animation: copied 1.6s ease-in forwards; }
 .soft { color: var(--soft); }
 
 /* The title, and the theme in the upper right. */
-.top { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: 12px; }
+.top { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin-bottom: var(--gap); }
 /* Vigil's toggle: the bare icon of the theme a click brings, 20px, in the link colour. The padding is for the finger. */
 .tools { flex: none; display: flex; align-items: center; gap: 4px; }
 .icon { flex: none; border: 0; padding: 6px; line-height: 0; color: var(--link); }
@@ -134,7 +136,7 @@ button.copy-text.copied { animation: copied 1.6s ease-in forwards; }
 :root[data-theme=dark] .theme .moon, :root[data-theme=light] .theme .sun { display: none; }
 /* The chain, then how far along its messages are, in one line: Vigil's top bar. */
 div.status { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px; min-height: 34px; background: var(--panel); border: 1px solid var(--rule); padding: 5px 14px;
-  font-size: 12.5px; color: var(--soft); white-space: nowrap; margin-bottom: 16px; }
+  font-size: 12.5px; color: var(--soft); white-space: nowrap; margin-bottom: var(--gap); }
 .status .chain { display: flex; align-items: baseline; }
 .status .machine { margin-left: auto; }
 .heads { display: flex; align-items: center; gap: 4px 20px; }
@@ -150,7 +152,7 @@ div.status { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px;
    capitals (`cap`), not of the line's box, which sits lower. What holds it aligns by baseline. */
 .dot { display: inline-block; flex: none; position: relative; top: calc(4px - 0.5cap); width: 8px; height: 8px; background: var(--grey); margin-right: 8px; }
 .dot.ok { background: var(--green); } .dot.bad { background: var(--red); }
-.alarm { background: var(--alarm); color: var(--ink); padding: 10px 14px; margin-bottom: 16px; }
+.alarm { background: var(--alarm); color: var(--ink); padding: 10px 14px; margin-bottom: var(--gap); }
 
 .fact { margin: 0; min-width: 0; }
 .fact b, .fact span { display: block; }
@@ -194,10 +196,10 @@ div.status { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 20px;
 .scale { display: flex; justify-content: space-between; font-size: 10px; line-height: 14px; color: var(--soft); margin-top: 2px; }
 
 /* Posting and settling side by side, one height between them. */
-.actions { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; margin-top: 16px; align-items: stretch; }
+.actions { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--gap) 16px; margin-top: var(--gap); align-items: stretch; }
 @media (max-width: 900px) { .actions { grid-template-columns: minmax(0, 1fr); } }
 .actions section { display: flex; flex-direction: column; }
-.actions .side { display: flex; flex-direction: column; gap: 16px; min-width: 0; }
+.actions .side { display: flex; flex-direction: column; gap: var(--gap); min-width: 0; }
 label { display: block; font-size: 12px; color: var(--soft); margin: 10px 0 4px; }
 input[type=checkbox] { accent-color: var(--accent); vertical-align: -2px; }
 textarea, input[type=text] { width: 100%; font-family: var(--mono); font-size: 13px; line-height: 20px; color: var(--ink); background: var(--well);
@@ -235,7 +237,7 @@ button:disabled { opacity: 0.4; cursor: default; }
 .bar div { height: 100%; background: var(--accent); width: 0; transition: width 0.4s; }
 
 /* The tables. */
-.tables section { margin-top: 16px; }
+.tables section { margin-top: var(--gap); }
 table { width: 100%; border-collapse: collapse; }
 /* A table's head and its rows share one padding, the head's words on the same line as the cells under them; the head stays
    at the top of a table that scrolls, opaque over what passes under it. */
@@ -245,10 +247,14 @@ td { padding: 7px 10px; border-bottom: 1px solid var(--rule); vertical-align: to
 td.num, th.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
 tr.msg { cursor: pointer; } tr.msg:hover td { background: var(--well); }
 td.clip { max-width: 260px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 12.5px; }
-.scroll { overflow-x: auto; }
+/* A table's box: as wide as its column, never scrolling sideways (a table too wide for it stacks, below). */
+.scroll { container-type: inline-size; overflow-x: hidden; }
 /* Messages and settlements: a window of their own height, scrolling within itself however many there are. */
-.tables .scroll { max-height: 460px; overflow: auto; scrollbar-gutter: stable; border-bottom: 1px solid var(--rule); }
-.tables .scroll tr:last-child td { border-bottom: 0; }
+.tables .scroll, .scroll.window { max-height: 460px; overflow-y: auto; scrollbar-gutter: stable; border-bottom: 1px solid var(--rule); }
+.tables .scroll tr:last-child td, .scroll.window tr:last-child td { border-bottom: 0; }
+.scroll.window { margin-top: 12px; }
+/* An exit's account: whole where it fits, else its start and end (Fitted). */
+.exit-to .fill { display: block; white-space: nowrap; overflow: hidden; min-width: 0; flex: 1 1 0; }
 .wide td { white-space: nowrap; }
 .badge { display: inline-block; font-size: 11.5px; line-height: 18px; padding: 0 8px; white-space: nowrap; text-transform: capitalize; }
 /* Vigil's colours keep Vigil's meanings: grey for nothing yet, purple for on Ethereum, blue for safe, green for finalized.
@@ -280,7 +286,7 @@ td, .card, .fact, .details { font-variant-ligatures: none; }
 h1 a { color: inherit; }
 .status .facts { display: flex; gap: 4px 20px; flex-wrap: wrap; }
 @media (max-width: 860px) { div.status { flex-wrap: wrap; } }
-.notice { border: 1px solid var(--line); color: var(--soft); padding: 8px 14px; margin-bottom: 16px; font-size: 12.5px; }
+.notice { border: 1px solid var(--line); color: var(--soft); padding: 8px 14px; margin-bottom: var(--gap); font-size: 12.5px; }
 
 /* Every machine found on the hub, and the hub itself: the way from one to another. */
 .folded summary { cursor: pointer; list-style: none; display: flex; align-items: center; gap: 8px; }
@@ -290,7 +296,7 @@ h1 a { color: inherit; }
 .folded summary h2 { margin: 0; }
 .folded details[open] summary { margin-bottom: 12px; }
 .note.tx { display: flex; align-items: center; gap: 6px; }
-.back { margin-bottom: 12px; font-size: 13px; }
+.back { margin-bottom: var(--gap); font-size: 13px; }
 /* The directory: a card a machine, the odd last one as wide as the page so no hole is left beside it. */
 .lead { display: flex; align-items: baseline; gap: 4px 16px; flex-wrap: wrap; margin: 0 0 10px; }
 .lead h2 { margin: 0; }
@@ -300,7 +306,7 @@ h1 a { color: inherit; }
 .card .pulse, .card-sk .pulse { display: flex; align-items: center; gap: 12px; }
 .card .use, .card-sk .use { border: 2px solid var(--line); padding: 2px 10px; font-size: 12.5px; color: var(--link); white-space: nowrap; transition: border-color 0.15s; }
 a.card:hover .use { border-color: var(--hover); }
-.cards { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 16px; }
+.cards { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: var(--gap) 16px; }
 .cards > :last-child:nth-child(odd) { grid-column: 1 / -1; }
 @media (max-width: 900px) { .cards { grid-template-columns: minmax(0, 1fr); } }
 a.card, .card-sk { display: flex; flex-direction: column; gap: 12px; background: var(--panel); border: 1px solid var(--rule); padding: 14px 18px; color: inherit; min-width: 0; transition: border-color 0.15s; }
@@ -340,7 +346,7 @@ select:disabled, input:disabled { opacity: 0.5; }
 .grow { flex: 1 1 auto; }
 .copy { padding: 0 8px; font-size: 11px; line-height: 18px; border-width: 1px; color: var(--soft); }
 .more { margin-top: 12px; padding: 2px 10px; font-size: 12px; }
-.stack { margin-top: 16px; }
+.stack { margin-top: var(--gap); }
 /* What the hub is: a paragraph or two at the top, at reading width. */
 section.intro { padding: 20px 22px; display: grid; grid-template-columns: 240px minmax(0, 1fr); gap: 24px; align-items: center; }
 section.intro .hero { display: block; width: 240px; height: 200px; }
@@ -353,7 +359,7 @@ section.intro p:last-child { margin-bottom: 0; }
 .act > button { flex: none; }
 .act .act-help { margin: 0; flex: 1 1 280px; min-height: 40px; display: flex; align-items: center; }
 /* The hub's machines: full-width rows, every kind alike, in a list of a fixed height that scrolls within itself. */
-section.machines-box { margin-top: 16px; padding-bottom: 0; }
+section.machines-box { margin-top: var(--gap); padding-bottom: 0; }
 section.machines-box .lead { margin-bottom: 12px; }
 /* The rows run to the box's edges, as tall as they are up to a limit, past which they scroll. */
 .machine-list { margin: 0 -18px; max-height: 520px; overflow-y: auto; border-top: 1px solid var(--rule); }
@@ -375,7 +381,7 @@ a.machine-row:hover { text-decoration: none; background: color-mix(in srgb, var(
 .machine-row .mr-held { margin-left: auto; color: var(--ink); white-space: nowrap; font-variant-numeric: tabular-nums; }
 .machine-list .machine-none { margin: 16px; }
 .machine-list .more-machines { margin: 12px 0; }
-.about { margin: 0; max-width: 88ch; }
+.about { margin: 0; }
 /* On the hub's own view a landing's steps run across the page, its line through their marks. */
 @media (min-width: 901px) {
   .across .steps { flex-direction: row; gap: 16px; }
@@ -415,7 +421,7 @@ td a { white-space: nowrap; }
    own. Its left edge is dragged to resize it. */
 body { margin-right: var(--wallet-drawer, 0px); transition: margin-right 160ms ease; }
 .wallet-drawer { position: fixed; top: 0; right: 0; bottom: 0; z-index: 40; display: flex; flex-direction: column;
-  min-width: 430px; background: var(--bg); border-left: 2px solid var(--line); transform: translateX(100%); transition: transform 160ms ease;
+  min-width: 320px; background: var(--bg); border-left: 2px solid var(--line); transform: translateX(100%); transition: transform 160ms ease;
   box-shadow: -8px 0 24px rgba(0, 0, 0, 0.12); }
 .wallet-drawer.open { transform: none; }
 .wallet-drawer.dragging, body:has(.wallet-drawer.dragging) { transition: none; user-select: none; }
@@ -459,8 +465,8 @@ button.busy::after { background-image: linear-gradient(90deg, transparent 0%, tr
 /* A settlement's sending bar has its place before any is sent. */
 .bar.idle { visibility: hidden; }
 /* Buttons whose words change keep the width of their longest. */
-button.settle { min-width: calc(27ch + 36px); }
-button.post-pool { min-width: calc(30ch + 36px); }
+/* Post and Settle stand one above the other: one width, which their longest labels fit. */
+button.settle, button.post-pool { width: calc(30ch + 36px); white-space: nowrap; }
 button.pin { min-width: calc(23ch + 28px); }
 /* A copy icon's box (Copy.svelte), not there yet. */
 span.sk.icon-sk { width: 24px; height: 24px; vertical-align: middle; }
@@ -474,7 +480,7 @@ button.deposit { min-width: calc(20ch + 28px); }
 :root:not([data-kind=brainfuck]) [data-sk-kind=brainfuck], :root:not([data-kind=coins]) [data-sk-kind=coins],
 :root:not([data-kind=shielded]) [data-sk-kind=shielded], :root:not([data-kind=other]) [data-sk-kind=other] { display: none !important; }
 /* What is wrong, held to the foot of the window over the page (Site.svelte): said or gone, it moves nothing. */
-.alarms { position: sticky; bottom: 0; z-index: 20; margin-top: 16px; }
+.alarms { position: sticky; bottom: 0; z-index: 20; }
 .alarms .alarm, .alarms .notice { margin: 8px 0 0; box-shadow: 0 -4px 16px rgba(0, 0, 0, 0.12); }
 .alarms .notice { background: var(--bg); }
 /* The node's and the operator's words in the status line, each as wide as it says, the line's one gap between them and
@@ -488,12 +494,20 @@ th.status, td.status { width: 104px; }
 /* The page as it loads is shown once its script has cut it to shape (index.astro). */
 :root:not([data-cut]) .sk-fallback { visibility: hidden; }
 /* Tables laid out by their columns' widths, not their cells' (lib/columns.ts): nothing that fills a cell moves a column.
-   Narrower than this, a table scrolls in its box. A cell kept on one line elsewhere wraps here rather than spill. */
-table.fixed { table-layout: fixed; min-width: 720px; }
+   A cell kept on one line elsewhere wraps here rather than spill. */
+table.fixed { table-layout: fixed; }
 table.fixed td.nowrap, table.fixed.wide td { white-space: normal; overflow-wrap: anywhere; }
 table.fixed td.one-line { white-space: nowrap; overflow-wrap: normal; }
+.settled-machines { display: block; flex: 1 1 0; min-width: 0; white-space: nowrap; overflow: hidden; }
+tr.settled-list td { white-space: normal; overflow-wrap: normal; color: var(--soft); }
+/* Narrower than its columns fit, a table stacks: each row a block, each cell a line of it under its column's name. It
+   never scrolls sideways and hides nothing. Each table stacks below its own width: holders (sm), settlements (md),
+   messages (lg). */
+@container (max-width: 419px) { table.stack-sm, table.stack-sm tbody, table.stack-sm tr, table.stack-sm td { display: block; width: auto; } table.stack-sm thead, table.stack-sm colgroup { display: none; } table.stack-sm tr { padding: 6px 0; border-bottom: 1px solid var(--rule); } table.stack-sm td { display: flex; flex-wrap: wrap; gap: 0 12px; align-items: baseline; border: 0; padding: 2px 0; text-align: left; min-width: 0; } table.stack-sm td[data-head]::before { content: attr(data-head); flex: 0 0 12ch; color: var(--soft); font-size: 12px; } table.stack-sm td.empty, table.stack-sm tr.open td, table.stack-sm tr.settled-list td { display: block; } }
+@container (max-width: 559px) { table.stack-md, table.stack-md tbody, table.stack-md tr, table.stack-md td { display: block; width: auto; } table.stack-md thead, table.stack-md colgroup { display: none; } table.stack-md tr { padding: 6px 0; border-bottom: 1px solid var(--rule); } table.stack-md td { display: flex; flex-wrap: wrap; gap: 0 12px; align-items: baseline; border: 0; padding: 2px 0; text-align: left; min-width: 0; } table.stack-md td[data-head]::before { content: attr(data-head); flex: 0 0 12ch; color: var(--soft); font-size: 12px; } table.stack-md td.empty, table.stack-md tr.open td, table.stack-md tr.settled-list td { display: block; } }
+@container (max-width: 719px) { table.stack-lg, table.stack-lg tbody, table.stack-lg tr, table.stack-lg td { display: block; width: auto; } table.stack-lg thead, table.stack-lg colgroup { display: none; } table.stack-lg tr { padding: 6px 0; border-bottom: 1px solid var(--rule); } table.stack-lg td { display: flex; flex-wrap: wrap; gap: 0 12px; align-items: baseline; border: 0; padding: 2px 0; text-align: left; min-width: 0; } table.stack-lg td[data-head]::before { content: attr(data-head); flex: 0 0 12ch; color: var(--soft); font-size: 12px; } table.stack-lg td.empty, table.stack-lg tr.open td, table.stack-lg tr.settled-list td { display: block; } }
 /* Boxes that scroll keep their scrollbar's room from the first frame: a bar that comes with the content moves nothing. */
-.scroll.holders { max-height: 420px; overflow: auto; }
+.scroll.holders { max-height: 420px; overflow-y: auto; }
 .scroll.holders, .tight { scrollbar-gutter: stable; }
 /* An amount's box with its unit inside it, at the right (the shielded wallet's Ether). */
 .unit-box { position: relative; display: block; }
@@ -501,7 +515,7 @@ table.fixed td.one-line { white-space: nowrap; overflow-wrap: normal; }
 .unit-box .unit { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); font-size: 12px; color: var(--soft); pointer-events: none; }
 .pin-tool { margin-top: 14px; align-items: center; }
 /* A machine's details, then its own view under them: the gap between boxes. */
-.machine-details { margin-bottom: 16px; }
+.machine-details { margin-bottom: var(--gap); }
 /* Toasts (Toasts.svelte): at the bottom left, over the page, the newest lowest, the stack growing upwards; a press
    dismisses one. A success's edge green, an error's red, work under way's the rule's. */
 .toasts { position: fixed; left: 16px; bottom: 16px; z-index: 60; display: flex; flex-direction: column; gap: 8px; width: min(440px, calc(100vw - 32px)); pointer-events: none; }

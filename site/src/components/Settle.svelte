@@ -88,15 +88,14 @@
     bar?: number;
   }
   const steps = $derived.by<Step[]>(() => {
-    if (!landing) return STEPS.map(([title, detail]) => ({ mark: '', title, detail }));
+    // Once a landing is over, done or failed, the steps stand as they are before one: nothing of it stays. A failure is
+    // said in a toast.
+    if (!landing || failed || landing.stage === 'done') return STEPS.map(([title, detail]) => ({ mark: '', title, detail }));
     const st = landing.stats;
-    const done = landing.stage === 'done';
-    const at = { leaves: 0, closing: 1, planning: 1, ready: 2, sending: 2, stopped: 2, done: 3, failed: -1 }[landing.stage];
+    const at = { leaves: 0, closing: 1, planning: 1, ready: 2, sending: 2, stopped: 2, failed: -1 }[landing.stage];
     // It waits for whoever reads the page.
     const waits = landing.stage === 'ready' || landing.stage === 'stopped';
-    // Where a failed landing stopped: a root on its way had its leaves and its proof.
-    const failedAt = st.root_bytes ? 2 : st.leaves ? 1 : 0;
-    const marked = (i: number) => (failed ? (i < failedAt ? 'done' : i === failedAt ? 'failed' : '') : at > i || done ? 'done' : at !== i ? '' : !waits ? 'now' : here && settling.error ? 'failed' : '');
+    const marked = (i: number) => (at > i ? 'done' : at !== i ? '' : !waits ? 'now' : here && settling.error ? 'failed' : '');
     const on = landing.steps.map((x) => x.machine);
     const of = plural(st.messages, 'message') + ' on ' + (on.length > 4 ? plural(on.length, 'machine') : (on.length === 1 ? 'machine ' : 'machines ') + listed(on));
     const sent = waits || (here && landing.stage === 'sending')
@@ -107,8 +106,8 @@
     const said: [title: string, detail: string][] = [
       [landing.steps.length && st.messages ? STEPS[0][0] + ': ' + of : STEPS[0][0], at === 0 ? (landing.leaves_proven ? plural(landing.leaves_proven, 'leaf', 'leaves') + ' proven, waiting for the rest' : landing.note) : st.leaves ? plural(st.leaves, 'leaf', 'leaves') : ''],
       [STEPS[1][0], at === 1 ? landing.note || 'working out the transactions' : st.root_bytes ? plural(st.joins, 'join') + ', root of ' + number(st.root_cycles) + ' cycles, ' + number(st.root_bytes) + ' bytes, ' + seconds(st.prove_seconds) : ''],
-      [STEPS[2][0], at === 2 ? sent : done && st.transactions ? plural(st.transactions, 'transaction') + ', ' + number(st.gas) + ' gas, ' + seconds(st.land_seconds) : ''],
-      [STEPS[3][0], done && on.length ? 'The hub holds where ' + (on.length === 1 ? 'machine ' + on[0] + ' stood' : 'each machine stood') + ' after those messages.' : ''],
+      [STEPS[2][0], at === 2 ? sent : ''],
+      [STEPS[3][0], ''],
     ];
     return said.map(([title, detail], i) => ({
       mark: marked(i),
@@ -118,8 +117,6 @@
     }));
   });
 
-  // Once a landing is over, what it did stays, under its own name: the button above is for the next one.
-  const last = $derived(landing && (failed || landing.stage === 'done') && count ? (failed ? 'The settlement that failed:' : 'The last settlement:') : '');
   // How long a landing under way has taken, beside the button.
   const so = $derived(
     !landing || failed ? ''
@@ -141,7 +138,7 @@
   <h2>Settle</h2>
   <div class="act">
     <button type="button" class="primary settle" id="settle" class:busy={phase === 'asked' || phase === 'sending'} disabled={still} onclick={clicked}>{label}</button>{#if out}<button type="button" id="settle-out" onclick={out.go}>{out.label}</button>{/if}
-    <p class="note act-help">{#if asking}<Skeleton chars={60} />{:else if cost}<span class:bad={poor}>{cost}</span>{/if}{#if so}{cost || asking ? ' ' : ''}{so}{/if}{#if last}{cost || asking || so ? ' ' : ''}{last}{/if}</p>
+    <p class="note act-help">{#if asking}<Skeleton chars={60} />{:else if cost}<span class:bad={poor}>{cost}</span>{/if}{#if so}{cost || asking ? ' ' : ''}{so}{/if}</p>
   </div>
   <ul class="steps" id="landing">
     {#each steps as { mark, title, detail, bar }, i}

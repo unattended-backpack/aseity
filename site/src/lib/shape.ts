@@ -16,8 +16,6 @@ export interface MachineShape {
   exits: number;
   rows: number;
   settlements: number;
-  /** Whether its settlements' table shows what each cost (lib/columns.ts). */
-  costs: boolean;
   /** Of a coins machine: who holds its coins. */
   holders: number;
 }
@@ -30,7 +28,6 @@ export interface Shape {
   /** The hub's tables. */
   rows: number;
   settlements: number;
-  costs: boolean;
   machines: Record<string, MachineShape>;
 }
 
@@ -41,8 +38,8 @@ export interface Shape {
 export const CAP = { cards: 12, rows: 12, settlements: 6, exits: 10, holders: 10, chips: 5 };
 const cap = (n: number, most: number) => Math.max(0, Math.min(most, n));
 
-export const DEFAULT: Shape = { cards: 2, more: false, rows: 3, settlements: 1, costs: false, machines: {} };
-export const DEFAULT_MACHINE: MachineShape = { kind: 'brainfuck', tip: true, chips: 1, exits: 0, rows: 3, settlements: 1, costs: false, holders: 1 };
+export const DEFAULT: Shape = { cards: 2, more: false, rows: 3, settlements: 1, machines: {} };
+export const DEFAULT_MACHINE: MachineShape = { kind: 'brainfuck', tip: true, chips: 1, exits: 0, rows: 3, settlements: 1, holders: 1 };
 
 export function lastShape(): Shape {
   try {
@@ -79,7 +76,6 @@ export function shapeOf(model: Model, cards: number, more: boolean): Shape {
       exits: cap(m.exits.length, CAP.exits),
       rows: cap(m.rows.length, CAP.rows),
       settlements: cap(settled.length, CAP.settlements),
-      costs: settled.some((g) => g.stats),
       holders: cap(new Set((tip?.coins ?? []).map((c) => c.owner)).size, CAP.holders),
     };
   }
@@ -88,7 +84,6 @@ export function shapeOf(model: Model, cards: number, more: boolean): Shape {
     more,
     rows: cap(model.rows.length, CAP.rows),
     settlements: cap(model.settlements.length, CAP.settlements),
-    costs: model.settlements.some((g) => g.stats),
     machines,
   };
 }

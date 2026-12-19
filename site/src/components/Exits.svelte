@@ -10,6 +10,7 @@
   import type { Hex } from '../lib/types';
   import { pinCalldata } from '../lib/wasm';
   import type { Machine } from '../lib/survey';
+  import Fitted from './Fitted.svelte';
   import Skeleton from './Skeleton.svelte';
   import { untrack } from 'svelte';
 
@@ -94,16 +95,17 @@
     it names may have it sent anywhere; anyone else can only send it to that address.
   </p>
   {#if m.exits.length}
-    <table>
+    <div class="scroll window">
+    <table class="fixed stack-md"><colgroup><col style:width="calc(6ch + 20px)" /><col /><col style:width="calc(22ch + 20px)" /><col style:width="calc(16ch + 20px)" /></colgroup>
       <thead><tr><th class="num">#</th><th>To</th><th class="num">Amount</th><th></th></tr></thead>
       <tbody>
         {#each m.exits as e (e.index)}
           {@const p = under(e.index)}
           <tr>
-            <td class="num">{e.index}</td>
-            <td class="mono">{e.to}</td>
-            <td class="num">{etherExact(e.value)} Ether</td>
-            <td>
+            <td class="num" data-head="#">{e.index}</td>
+            <td class="exit-to" data-head="To"><Fitted value={e.to} /></td>
+            <td class="num" data-head="Amount">{etherExact(e.value)} Ether</td>
+            <td data-head="">
               {#if !p}Not settled yet
               {:else if paid[e.index] === undefined}<Skeleton chars={8} />
               {:else if paid[e.index]}Paid
@@ -113,6 +115,7 @@
         {/each}
       </tbody>
     </table>
+    </div>
   {:else}
     <p class="note">No exit yet.</p>
   {/if}

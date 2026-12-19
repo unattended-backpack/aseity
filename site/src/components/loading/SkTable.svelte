@@ -20,12 +20,12 @@
 <section>
   <h2>{title}</h2>
   <div class="scroll">
-    <table class="fixed" class:wide>
+    <table class="fixed {wide ? 'stack-md' : 'stack-lg'}" class:wide>
       <colgroup>{#each columns as c}<col style:width={widthOf(c)} />{/each}</colgroup>
       <thead><tr>{#each columns as c}<th class={c.kind === 'num' || c.kind === 'status' ? c.kind : ''}>{c.head}</th>{/each}</tr></thead>
       <tbody data-sk-list={list}>
         {#each { length: rows }}
-          <tr data-sk-item>{#each columns as c}<td class={c.kind === 'num' || c.kind === 'status' ? c.kind : ''}><Skeleton chars={skeletonChars(c)} /></td>{/each}</tr>
+          <tr data-sk-item>{#each columns as c}<td class={c.kind === 'num' || c.kind === 'status' ? c.kind : ''} data-head={c.head}><Skeleton chars={skeletonChars(c)} /></td>{/each}</tr>
         {/each}
         {#if !rows || all}<tr class="empty-row" data-sk-unless={list}><td colspan={columns.length} class="empty"><Skeleton chars={24} /></td></tr>{/if}
       </tbody>

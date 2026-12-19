@@ -31,7 +31,7 @@
     : !pool.length ? 'Nothing to Post'
     : 'Post ' + plural(pool.length, 'Entry', 'Entries') + ' as a Batch');
   const help = $derived(
-    !pool.length ? 'Entries handed to the operator wait in its pool until a batch carries them. A batch orders them on the chain; a settlement takes them in later.'
+    !pool.length ? 'Entries handed to the operator wait in its pool, where only the operator holds them. Posting writes them to Ethereum as one batch: their order is then fixed and anyone can read them, so none can be lost or dropped, and a settlement can take them in.'
     : 'The pool holds ' + listed(machines.map((m) => number(pool.filter((x) => x === m).length) + ' on machine ' + m)) + '. Any account may post it.'
       + (proving ? ' The operator is still proving ' + plural(proving, 'entry', 'entries') + ' for the batch: a post now waits for ' + (proving === 1 ? 'it' : 'them') + ', seconds each.' : ''));
 

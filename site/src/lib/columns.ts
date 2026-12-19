@@ -26,19 +26,10 @@ export const HUB_COLUMNS: Column[] = [
   { head: 'Result', kind: 'line', text: (e) => appOf(e.kind).did(e) },
 ];
 
-/** The settlements' table: what each cost, when the operator or this browser says, else its transaction. */
-export const settlementColumns = (costs: boolean): { head: string; kind?: 'num' | 'status'; chars?: number }[] => [
+/** The settlements' table: what the chain says of each, so every viewer sees the same. */
+export const SETTLEMENT_COLUMNS: { head: string; kind?: 'num' | 'status'; chars?: number }[] = [
   { head: 'Block', kind: 'num', chars: 10 },
   { head: 'Status', kind: 'status' },
   { head: 'Machines' },
-  ...(costs
-    ? [
-        { head: 'Messages', kind: 'num' as const, chars: 9 },
-        { head: 'Leaves', kind: 'num' as const, chars: 8 },
-        { head: 'Transactions', kind: 'num' as const, chars: 13 },
-        { head: 'Gas', kind: 'num' as const, chars: 13 },
-        { head: 'Joins and root', kind: 'num' as const, chars: 15 },
-        { head: 'Landing', kind: 'num' as const, chars: 9 },
-      ]
-    : [{ head: 'Transaction', chars: 15 }]),
+  { head: 'Transaction', chars: 15 },
 ];

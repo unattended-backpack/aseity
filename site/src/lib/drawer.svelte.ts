@@ -2,9 +2,9 @@
 // reader opens it; how wide, kept for the next. The page beside it makes room for it, and scrolls on its own.
 
 const WIDTH = 'wallet-drawer-width';
-// Wide enough for a whole address on one line: 42 characters of the 14px face (353px), inside the drawer's edge, the
-// views' padding, a box's padding and a scrollbar (72px); and for the settings' descriptions on two lines each (444).
-export const NARROWEST = 444;
+// As narrow as Chrome lets Ark's side panel be, so that Ark has one narrowest width wherever it is drawn, and is made to
+// fit it: its addresses shrink to their line by the drawer's width (`cqw`), as in the panel by the panel's.
+export const NARROWEST = 320;
 export const WIDEST = 760;
 
 const kept = (key: string): string | null => {

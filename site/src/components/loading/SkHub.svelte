@@ -7,7 +7,7 @@
   import SkPostPool from './SkPostPool.svelte';
   import SkSettle from './SkSettle.svelte';
   import SkTable from './SkTable.svelte';
-  import { HUB_COLUMNS, settlementColumns } from '../../lib/columns';
+  import { HUB_COLUMNS, SETTLEMENT_COLUMNS } from '../../lib/columns';
   import { every } from './every';
 
   let { shape }: { shape: Shape } = $props();
@@ -25,8 +25,7 @@
 <div class="stack across"><SkSettle /></div>
 <div class="tables">
   <SkTable title="Messages" list="rows" rows={shape.rows} columns={HUB_COLUMNS} />
-  {#if shape.costs || all}<div class="contents" data-sk-if="costs"><SkTable title="Settlements" list="settlements" rows={shape.settlements} wide columns={settlementColumns(true)} /></div>{/if}
-  {#if !shape.costs || all}<div class="contents" data-sk-unless="costs"><SkTable title="Settlements" list="settlements" rows={shape.settlements} wide columns={settlementColumns(false)} /></div>{/if}
+  <SkTable title="Settlements" list="settlements" rows={shape.settlements} wide columns={SETTLEMENT_COLUMNS} />
 </div>
 <section class="machines-box">
   <div class="lead">

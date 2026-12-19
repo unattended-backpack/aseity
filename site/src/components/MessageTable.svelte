@@ -26,19 +26,19 @@
 
 {#snippet cell(c: Column, e: Message)}
   {#if c.kind === 'status'}
-    <td class="status"><Badge name={e.badge} title={e.pooled ? 'Handed to the operator; no batch has carried it yet' : e.landed ? 'Its proof landed in block ' + number(e.landed.at.block) : undefined} /></td>
+    <td class="status" data-head={c.head}><Badge name={e.badge} title={e.pooled ? 'Handed to the operator; no batch has carried it yet' : e.landed ? 'Its proof landed in block ' + number(e.landed.at.block) : undefined} /></td>
   {:else if c.kind === 'machine'}
-    <td class="nowrap"><a href={hrefOf(e.machine)}>{e.machine} {appOf(e.kind).name}</a></td>
+    <td class="nowrap" data-head={c.head}><a href={hrefOf(e.machine)}>{e.machine} {appOf(e.kind).name}</a></td>
   {:else}
     {@const words = c.text?.(e, wallets.who)}
-    <td class={c.kind} title={c.kind === 'line' ? words : undefined}>{#if words}{words}{:else}<span class="soft">{c.none}</span>{/if}</td>
+    <td class={c.kind} data-head={c.head} title={c.kind === 'line' ? words : undefined}>{#if words}{words}{:else}<span class="soft">{c.none}</span>{/if}</td>
   {/if}
 {/snippet}
 
 <section>
   <h2>Messages</h2>
   <div class="scroll">
-    <table class="fixed">
+    <table class="fixed stack-lg">
       <colgroup>{#each columns as c}<col style:width={widthOf(c)} />{/each}</colgroup>
       <thead><tr>{#each columns as c}<th class={c.kind === 'num' ? 'num' : c.kind === 'status' ? 'status' : ''}>{c.head}</th>{/each}</tr></thead>
       <tbody>

@@ -26,16 +26,16 @@
     <span class="in-view">{etherExact(tip.held ?? '0')} Ether in {plural(tip.live, 'coin')}</span>
   </div>
   <div class="scroll holders">
-    <table>
+    <table class="stack-sm">
       <thead><tr><th>Owner</th><th class="num">Coins</th><th class="num">Balance</th><th>Share</th></tr></thead>
       <tbody>
         {#each holders as { owner, coins, sum } (owner)}
           {@const mine = wallets.of(owner)}
           <tr>
-            <td class="nowrap" title={owner}>{#if mine}{mine.name}{:else}<span class="mono">{short(owner)}</span>{/if}</td>
-            <td class="num">{number(coins)}</td>
-            <td class="num">{etherExact(sum)} Ether</td>
-            <td><div class="share" title="{share(sum).toFixed(1)}%"><div style:width="{share(sum)}%"></div></div></td>
+            <td class="nowrap" data-head="Owner" title={owner}>{#if mine}{mine.name}{:else}<span class="mono">{short(owner)}</span>{/if}</td>
+            <td class="num" data-head="Coins">{number(coins)}</td>
+            <td class="num" data-head="Balance">{etherExact(sum)} Ether</td>
+            <td data-head="Share"><div class="share" title="{share(sum).toFixed(1)}%"><div style:width="{share(sum)}%"></div></div></td>
           </tr>
         {:else}
           <tr class="empty-row"><td colspan="4" class="empty">No coins yet.</td></tr>

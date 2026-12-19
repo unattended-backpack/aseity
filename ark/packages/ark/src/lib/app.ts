@@ -851,13 +851,15 @@ function historyRows(s: State, from: 'home' | 'history'): HTMLElement[] {
 const square = (e: Entry): HTMLElement => h('i', { class: `dot ${e.status === 'landed' ? 'ok' : e.status === 'reverted' ? 'bad' : ''}`, 'aria-hidden': 'true' })
 const standing = (e: Entry): string => (e.status === 'landed' ? 'Success' : e.status === 'reverted' ? 'Failure' : e.status === 'replaced' ? 'Replaced' : 'Pending')
 
-/** How long ago it was sent: 12s ago, 63m ago, 5h ago; a day or more, the date and time, in the holder's own. */
+/** How long ago it was sent: 12s ago, 63m ago, 5h ago; a day or more, the date and the time, in the holder's own, with
+ * no comma between. */
 function ago(sent: number): string {
   const age = Math.max(0, Math.floor(Date.now() / 1000) - sent)
   if (age < 60) return `${age}s ago`
   if (age < 3600) return `${Math.floor(age / 60)}m ago`
   if (age < 86400) return `${Math.floor(age / 3600)}h ago`
-  return new Date(sent * 1000).toLocaleString()
+  const at = new Date(sent * 1000)
+  return `${at.toLocaleDateString()} ${at.toLocaleTimeString()}`
 }
 
 /**
@@ -887,7 +889,7 @@ function entryRow(e: Entry, from: 'home' | 'history'): HTMLElement {
   return h(
     'button',
     { type: 'button', class: `entry-row ${e.status}`, 'data-key': e.hash, 'data-hash': e.hash, 'aria-label': `${standing(e)}, ${ago(e.sent)}`, onclick: () => go({ name: 'entry', hash: e.hash, from }) },
-    h('span', { class: 'entry-top' }, square(e), h('span', { class: 'entry-when' }, ago(e.sent)), values.length ? h('span', { class: 'entry-value' }, `${ether(total, 18)} Ether`) : false),
+    h('span', { class: 'entry-top' }, square(e), h('span', { class: 'entry-when' }, ago(e.sent)), values.length ? fit(h('span', { class: 'entry-value' }, `${ether(total, 18)} Ether`), 1, 10) : false),
     // Each whole on one line, made smaller as it must be, but never past readable: narrower still, it wraps.
     fit(h('span', { class: 'entry-line' }, h('span', { class: 'entry-icon', title: 'To', 'aria-label': 'To' }, '→'), to.length > 1 ? `${to[0]} and ${to.length - 1} more` : to[0] ?? ''), 1, 10),
     fit(h('span', { class: 'entry-line' }, h('span', { class: 'entry-icon', title: 'Function', 'aria-label': 'Function' }, 'ƒ'), called.join(', ')), 1, 10),

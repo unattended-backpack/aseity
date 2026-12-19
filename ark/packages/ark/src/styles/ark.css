@@ -148,10 +148,13 @@ button.entry-row:first-child { border-top-color: transparent; }
 button.entry-row:hover:not(:disabled), button.entry-row:focus-visible { border-color: var(--rule); background: color-mix(in srgb, var(--link) 8%, transparent); outline: none; }
 button.entry-row:first-child:hover, button.entry-row:first-child:focus-visible { border-top-color: transparent; }
 button.entry-row.replaced { opacity: 0.55; }
-.entry-top { display: flex; align-items: baseline; gap: 0; font-size: 12px; line-height: 18px; }
+/* When, never broken; the value at the right, made smaller as it must be (fit), and narrower still, on a line of its
+   own, whole. Ark's narrowest is 320px, where the date and the time always fit. */
+.entry-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0; font-size: 12px; line-height: 18px; }
 .entry-top .dot { top: 0; align-self: center; }
-.entry-when { color: var(--soft); }
-.entry-value { margin-left: auto; padding-left: 12px; white-space: nowrap; }
+.entry-when { color: var(--soft); white-space: nowrap; }
+.entry-value { margin-left: auto; padding-left: 12px; white-space: nowrap; flex: 0 1 auto; min-width: 0; overflow: hidden; }
+.entry-value[data-fit-wrap] { flex-basis: 100%; text-align: right; overflow: visible; }
 .entry-line { display: block; white-space: nowrap; font-size: 12px; line-height: 1.5em; font-variant-numeric: tabular-nums; }
 .entry-line[data-fit-wrap] { white-space: normal; overflow-wrap: anywhere; }
 .entry-label { color: var(--soft); margin-right: 0.6em; }
