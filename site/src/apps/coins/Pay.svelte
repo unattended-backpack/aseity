@@ -114,8 +114,6 @@
 
 <section>
   <h2>Post a message</h2>
-  <!-- A line kept for this: the wallet's accounts are read after the page is drawn. -->
-  <p class="note slot">{#if !listed}<Skeleton chars={56} />{:else if none}Coins are held by the coin keys of the wallet's accounts: <button type="button" class="copy" onclick={() => connection.showWallet()}>make one</button>{/if}</p>
   <div class="field">
     <label>
       <span>Deposit, a new coin for</span>
@@ -155,5 +153,5 @@
   <div class="field" style="margin-top:10px">
     <label><span>Amount</span><span class="unit-box"><input type="text" inputmode="decimal" spellcheck="false" aria-label="Amount, in Ether" disabled={none} bind:value={draft.amount} /><span class="unit">Ether</span></span></label>
   </div>
-  <button type="button" class="primary wide-button" class:busy={note.busy && doing === 'pay'} disabled={!handing || note.busy || none} onclick={pay}>{!handing ? 'Connect to an Operator to Transfer' : withdrawing ? 'Prove the Withdrawal and Hand It to the Operator' : 'Prove the Transfer and Hand It to the Operator'}</button>
+  <button type="button" class="primary wide-button" class:busy={note.busy && doing === 'pay'} disabled={!handing || note.busy || none} onclick={pay}>{!handing ? 'Connect to an Operator to Transfer' : withdrawing ? 'Withdraw' : 'Transfer'}</button>
 </section>

@@ -39,7 +39,7 @@ test('a cancel pays its entry back, and one of no open entry of its poster chang
   assert.deepEqual(parts.get(0), { role: 'commitment', state: 'cancelled', entry: 0, by: 1 });
   assert.deepEqual(parts.get(1), { role: 'cancel', of: 0 });
   assert.deepEqual(parts.get(2), { role: 'cancel', of: null });
-  assert.equal(came(parts.get(1)!, 4), 'the wei of #0 paid back to its poster, exit 4');
+  assert.equal(came(parts.get(1)!, 4), 'the Ether of #0 paid back to its poster, exit 4');
   assert.equal(came(parts.get(2)!), "no open entry of its poster's at that index: nothing changed");
 });
 
@@ -55,10 +55,10 @@ test('coins and shielded say a private commitment as what it is, and what came o
     asks: { what: 'neither' as const }, outcome: { did: 'escrowed' as const, index: 0 } };
   const message = { ...waiting, part: partsOf([waiting]).get(0) };
   assert.equal(coins.asks(message, who), 'a private commitment, escrow entry 0, waiting for its reveal');
-  assert.equal(coins.did(message), 'its 100 wei held in the escrow until a reveal claims it or its poster cancels');
+  assert.equal(coins.did(message), 'its 0.0000000000000001 Ether held in the escrow until a reveal claims it or its poster cancels');
   assert.equal(shielded.asks(message as never, who), 'a private commitment, escrow entry 0, waiting for its reveal');
   const deposit = { ...entry(1, 'queued', 64, 0), first: '0x', asks: { what: 'deposit' as const, owner: '0xa', salt: '0x', id: '0x01' },
     outcome: { did: 'deposited' as const, id: '0x0123456789ab', value: '100' } };
   assert.equal(coins.asks(deposit, who), 'deposit to 0xa');
-  assert.equal(coins.did(deposit), 'a coin of 100, 0x01234567');
+  assert.equal(coins.did(deposit), 'a coin of 0.0000000000000001 Ether, 0x01234567');
 });

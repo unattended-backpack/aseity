@@ -46,7 +46,6 @@
       <span class="in-view"><Skeleton chars={20} /></span>
     </div>
     <div class="coinstrip">{#each { length: 12 }}<div class="coin sk"></div>{/each}</div>
-    <p class="note">Each coin is named by an id that the message making it fixes, wherever that message lands in the inbox. Spending a coin marks its id spent for good, so the same transfer never counts twice, and a transfer can spend change that is not settled yet. Coins of this browser's wallets come first, outlined.</p>
   </section>
   <div class="actions">
     <section>
@@ -74,7 +73,6 @@
   <div class="stack">
     <section>
       <h2>Post a message</h2>
-      <p class="note slot"><Skeleton chars={56} /></p>
       <div class="field">
         <label><span>Deposit, a new coin for</span><select aria-label="Who the new coin is for" disabled></select></label>
         <label><span>Amount</span><span class="unit-box"><input type="text" aria-label="The Ether deposited" value="0.1" disabled /><span class="unit">Ether</span></span></label>
@@ -89,7 +87,7 @@
       <div class="field" style="margin-top:10px">
         <label><span>Amount</span><span class="unit-box"><input type="text" aria-label="Amount, in Ether" value="0.01" disabled /><span class="unit">Ether</span></span></label>
       </div>
-      <button type="button" class="primary wide-button sk" disabled>Prove the Transfer and Hand It to the Operator</button>
+      <button type="button" class="primary wide-button sk" disabled>Transfer</button>
     </section>
   </div>
 {:else if kind === 'shielded'}

@@ -38,10 +38,10 @@ test('coins worth ether: wei past a JavaScript number, exactly', () => {
 
 test("the coins: this browser's first, then the largest, then by id", () => {
   const coins = [
-    { id: '0x03', owner: '0xb', value: 5 },
-    { id: '0x01', owner: '0xb', value: 9 },
-    { id: '0x02', owner: '0xa', value: 1 },
-    { id: '0x00', owner: '0xb', value: 5 },
+    { id: '0x03', owner: '0xb', value: '5' },
+    { id: '0x01', owner: '0xb', value: '9' },
+    { id: '0x02', owner: '0xa', value: '1' },
+    { id: '0x00', owner: '0xb', value: '5' },
   ];
   const alice = (key: string) => (key === '0xa' ? { name: 'Alice', secret: '', key } : undefined);
   const cells = cellsOf(coins, alice);

@@ -7,15 +7,17 @@
   let { tip }: { tip: CoinsTip } = $props();
 
   const holders = $derived.by(() => {
-    const owners = new Map<string, { owner: string; coins: number; sum: number }>();
+    const owners = new Map<string, { owner: string; coins: number; sum: bigint }>();
     for (const coin of tip.coins) {
-      const held = owners.get(coin.owner) ?? { owner: coin.owner, coins: 0, sum: 0 };
+      const held = owners.get(coin.owner) ?? { owner: coin.owner, coins: 0, sum: 0n };
       held.coins += 1;
-      held.sum += coin.value;
+      held.sum += BigInt(coin.value);
       owners.set(coin.owner, held);
     }
-    return [...owners.values()].sort((a, b) => b.sum - a.sum);
+    return [...owners.values()].sort((a, b) => (b.sum > a.sum ? 1 : b.sum < a.sum ? -1 : 0));
   });
+  // Each holder's share of what the vault holds for the coins, in percent.
+  const share = (sum: bigint) => (BigInt(tip.held ?? '0') > 0n ? Number((sum * 10000n) / BigInt(tip.held)) / 100 : 0);
 </script>
 
 <section>
@@ -29,8 +31,8 @@
           <tr>
             <td class="nowrap" title={owner}>{#if mine}{mine.name}{:else}<span class="mono">{short(owner)}</span>{/if}</td>
             <td class="num">{number(coins)}</td>
-            <td class="num">{etherExact(String(sum))} Ether</td>
-            <td><div class="share" title="{((100 * sum) / tip.supply).toFixed(1)}%"><div style:width="{(100 * sum) / tip.supply}%"></div></div></td>
+            <td class="num">{etherExact(sum)} Ether</td>
+            <td><div class="share" title="{share(sum).toFixed(1)}%"><div style:width="{share(sum)}%"></div></div></td>
           </tr>
         {:else}
           <tr class="empty-row"><td colspan="4" class="empty">No coins yet.</td></tr>

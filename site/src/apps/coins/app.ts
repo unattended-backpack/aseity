@@ -29,13 +29,15 @@ export interface Payment extends Entry {
 export interface Coin {
   id: Hex;
   owner: Hex;
-  value: number;
+  /** Wei, as decimal text. */
+  value: string;
 }
 
 export interface CoinsTip extends Tip {
   /** The coins not spent, and what they are worth. */
   live: number;
-  supply: number;
+  /** The Ether the vault holds for them, in wei as decimal text. */
+  held: string;
   /** The first of those coins, by id. */
   coins: Coin[];
 }

@@ -19,13 +19,13 @@ export const tag = (id: string) => id.slice(0, 10);
 export function cellsOf(coins: Coin[], walletOf: (key: string) => Wallet | undefined): Cell[] {
   const mine = (coin: Coin) => (walletOf(coin.owner) ? 0 : 1);
   return [...coins]
-    .sort((a, b) => mine(a) - mine(b) || b.value - a.value || (a.id < b.id ? -1 : 1))
+    .sort((a, b) => mine(a) - mine(b) || (BigInt(b.value) > BigInt(a.value) ? 1 : BigInt(b.value) < BigInt(a.value) ? -1 : 0) || (a.id < b.id ? -1 : 1))
     .map((coin) => {
       const wallet = walletOf(coin.owner);
       return {
-        id: coin.id, kind: 'live' + (wallet ? ' mine' : ''), value: etherExact(String(coin.value)),
+        id: coin.id, kind: 'live' + (wallet ? ' mine' : ''), value: etherExact(coin.value),
         owner: wallet ? wallet.name : short(coin.owner).slice(0, 10) + '…',
-        title: 'Coin ' + coin.id + ': ' + number(coin.value) + ', owned by ' + (wallet ? wallet.name + ', ' : '') + coin.owner,
+        title: 'Coin ' + coin.id + ': ' + etherExact(coin.value) + ' Ether, owned by ' + (wallet ? wallet.name + ', ' : '') + coin.owner,
       };
     });
 }
