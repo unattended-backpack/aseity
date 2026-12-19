@@ -1,6 +1,6 @@
 <!-- Who holds the coins. -->
 <script lang="ts">
-  import { etherExact, number, short } from '../../lib/format';
+  import { etherExact, number, plural, short } from '../../lib/format';
   import { wallets } from '../../lib/wallets.svelte';
   import type { CoinsTip } from './app';
 
@@ -21,7 +21,10 @@
 </script>
 
 <section>
-  <h2>Holders</h2>
+  <div class="tape-head">
+    <h2>Holders</h2>
+    <span class="in-view">{etherExact(tip.held ?? '0')} Ether in {plural(tip.live, 'coin')}</span>
+  </div>
   <div class="scroll holders">
     <table>
       <thead><tr><th>Owner</th><th class="num">Coins</th><th class="num">Balance</th><th>Share</th></tr></thead>

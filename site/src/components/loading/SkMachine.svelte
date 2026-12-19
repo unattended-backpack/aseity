@@ -40,16 +40,12 @@
     <SkPostForm first="Program" firstHint="+[>+<-]>." second="Program Input" secondHint="bytes the program reads" secondText examples={EXAMPLES} />
   </div>
 {:else if kind === 'coins'}
-  <section>
-    <div class="tape-head">
-      <h2>Coins</h2>
-      <span class="in-view"><Skeleton chars={20} /></span>
-    </div>
-    <div class="coinstrip">{#each { length: 12 }}<div class="coin sk"></div>{/each}</div>
-  </section>
   <SkCoinsAccount />
   <section>
-    <h2>Holders</h2>
+    <div class="tape-head">
+      <h2>Holders</h2>
+      <span class="in-view"><Skeleton chars={20} /></span>
+    </div>
     <div class="scroll holders">
       <table>
         <thead><tr><th>Owner</th><th class="num">Coins</th><th class="num">Balance</th><th>Share</th></tr></thead>

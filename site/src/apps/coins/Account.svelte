@@ -63,6 +63,8 @@
   // What the key holds, as it will be once the entries the operator holds are posted.
   const owned = $derived(key ? hub.coinsOf(machine, key) : []);
   const held = $derived(worth(owned));
+  // The most one transfer or withdrawal can move: it spends at most two coins, so the two largest.
+  const most = $derived(worth([...owned].sort((a, b) => (BigInt(b[1]) > BigInt(a[1]) ? 1 : BigInt(b[1]) < BigInt(a[1]) ? -1 : 0)).slice(0, 2)));
 
   const handing = $derived(link.phase === 'open');
   // Until the wallet is known and has given the key, or refused it, what the account holds is a skeleton.
@@ -136,7 +138,7 @@
 
   <div class="held">
     <span class="sum">{#if key}{etherExact(held)} Ether{:else if waiting}<Skeleton chars={7} />{:else}? Ether{/if}</span>
-    <span class="note">spendable{#if key}, in {number(owned.length)} {owned.length === 1 ? 'coin' : 'coins'}{:else if waiting}<Skeleton chars={12} />{/if}</span>
+    <span class="note">spendable{#if key}, in {number(owned.length)} {owned.length === 1 ? 'coin' : 'coins'}{#if most < held}; at most {etherExact(most)} Ether in one transfer, the two largest{/if}{:else if waiting}<Skeleton chars={12} />{/if}</span>
   </div>
 
   <hr class="split" />
