@@ -80,6 +80,7 @@
   /** The button whose work is under way, for its band. */
   let pressed = $state('');
   const press = (name: string, work: () => unknown) => ((pressed = name), work());
+  const spending = $derived(notes.filter((n) => n.standing === 'spending').reduce((sum, n) => sum + BigInt(n.value), 0n));
   const spent = $derived((wallet.balance?.notes ?? []).length - notes.length);
 
   // What is under way, what came of it, and its transaction: one toast, said in place.
@@ -102,6 +103,30 @@
     if (tx) untrack(() => toastTx(toastAt, tx));
   });
 
+  // The address as wide as its line: whole when it fits, else its start and end either side of an ellipsis.
+  let addressWidth = $state(0);
+  let addressEl: HTMLElement | undefined = $state();
+  // Measured again once the page's fonts are in: before, the width is a stand-in font's.
+  let fontsIn = $state(false);
+  $effect(() => void document.fonts.ready.then(() => (fontsIn = true)));
+  const fitted = $derived.by(() => {
+    const a = wallet.address ?? '';
+    void fontsIn;
+    let charWidth = 8;
+    if (addressEl) {
+      const probe = document.createElement('span');
+      probe.style.cssText = 'position:absolute;visibility:hidden;white-space:nowrap';
+      probe.textContent = a.slice(4, 104) || '0'.repeat(100);
+      addressEl.appendChild(probe);
+      charWidth = probe.getBoundingClientRect().width / probe.textContent.length || 8;
+      probe.remove();
+    }
+    const room = Math.floor(addressWidth / charWidth) - 1;
+    if (!addressWidth || a.length <= room) return a;
+    const keep = Math.max(16, room - 1);
+    return a.slice(0, Math.ceil(keep * 0.6)) + '…' + a.slice(a.length - Math.floor(keep * 0.4));
+  });
+
   // How many notes it showed last, kept in this browser: while they are read, as many lines stand for them, so that
   // what comes moves nothing under it.
   const NOTES = $derived('shielded-notes:' + machine);
@@ -116,39 +141,28 @@
   <div class="address">
     <span class="label">Address</span>
     {#if wallet.address}
-      <span class="mono" title={wallet.address}>{wallet.address.slice(0, 18)}…{wallet.address.slice(-10)}</span>
+      <span class="mono fill" title={wallet.address} bind:clientWidth={addressWidth} bind:this={addressEl}>{fitted}</span>
       <Copy value={wallet.address} icon />
     {:else if waiting}
-      <span class="mono"><Skeleton chars={29} /></span><span class="sk icon-sk"></span>
+      <span class="mono fill"><Skeleton chars={29} /></span><span class="sk icon-sk"></span>
     {:else if !reason}
       <span class="note">asking {who}</span>
     {/if}
   </div>
-  <p class="note slot3">
-    {#if reason}{reason}
-    {:else}Give the address to a payer: a note sealed to it opens only under {who}'s key. It is the owner and an ML-KEM-768 key, {#if wallet.address}{number((wallet.address.length - 4) / 2)}{:else}<Skeleton chars={5} />{/if} bytes.{/if}
-  </p>
+  {#if reason}<p class="note">{reason}</p>{/if}
 
   <div class="held">
     <span class="sum">{#if wallet.balance}{etherExact(wallet.balance.spendable)} Ether{:else if waiting}<Skeleton chars={7} />{:else}? Ether{/if}</span>
     <span class="note">spendable{#if wallet.balance}, in {number(notes.filter((n) => n.standing === 'spendable').length)} notes{spent ? `; ${number(spent)} spent` : ''}{:else if waiting}<Skeleton chars={18} />{/if}</span>
-    <button type="button" class="link" disabled={off} onclick={() => wallet.refresh()}>Read Again</button>
   </div>
-  <ul class="balance-parts">
-    {#if wallet.balance}
-      {@const b = wallet.balance}
-      {@const spending = notes.filter((n) => n.standing === 'spending').reduce((sum, n) => sum + BigInt(n.value), 0n)}
-      <li><span class="mono">{etherExact(b.ready_value ?? '0')} Ether</span> ready now, in {number(b.ready ?? 0)} {b.ready === 1 ? 'note' : 'notes'}: as many payments can go at once, and the most one moves is <span class="mono">{etherExact(b.most ?? '0')} Ether</span></li>
+  {#if wallet.balance && (spending > 0n || BigInt(wallet.balance.incoming ?? '0') > 0n)}
+    <ul class="balance-parts">
       {#if spending > 0n}<li><span class="mono">{etherExact(spending)} Ether</span> being spent by your transactions not yet in the run</li>{/if}
-      {#if BigInt(b.incoming ?? '0') > 0n}
-        <li><span class="mono">{etherExact(b.incoming ?? '0')} Ether</span> coming back to you, as change or a split's notes: spendable once their batch is posted{wallet.optimistic ? '' : ' and a landing decides it (or tick the box below to spend after the post)'}</li>
+      {#if BigInt(wallet.balance.incoming ?? '0') > 0n}
+        <li><span class="mono">{etherExact(wallet.balance.incoming ?? '0')} Ether</span> coming back to you, as change or a split's notes: spendable once their batch is posted{wallet.optimistic ? '' : ' and a landing decides it (or tick the box below to spend after the post)'}</li>
       {/if}
-    {:else if waiting}
-      <li><Skeleton chars={60} /></li>
-    {:else}
-      <li>Read once {who} and an operator are both there.</li>
-    {/if}
-  </ul>
+    </ul>
+  {/if}
   {#if notes.length}
     <ul class="notes">
       {#each notes as n}
@@ -180,9 +194,28 @@
   <hr class="split" />
   <div class="field">
     <label><span>Deposit</span><span class="unit-box"><input type="text" inputmode="decimal" aria-label="Ether to deposit" bind:value={depositEther} /><span class="unit">Ether</span></span></label>
-    <button type="button" class:busy={wallet.busy && pressed === 'deposit'} disabled={off || !ok(depositEther)} onclick={() => press('deposit', () => wallet.deposit(wei(depositEther)))}>Deposit Through the Vault</button>
+    <button type="button" class:busy={wallet.busy && pressed === 'deposit'} disabled={off || !ok(depositEther)} onclick={() => press('deposit', () => wallet.deposit(wei(depositEther)))}>Deposit</button>
   </div>
-  <p class="note">{who}'s vault sends the Ether to the machine's vault. The chain sees it go in; the machine makes two notes of it, about half each, yours, and nothing on the chain says so. Two notes let two payments go at once.</p>
+  <p class="note">Transparently deposit Ether to the shielded pool. The deposit automatically splits into two equal notes.</p>
+
+  <hr class="split" />
+  <label><span>Deposit Privately</span><input type="text" spellcheck="false" placeholder="a shielded address: shld…" aria-label="The shielded address paid privately" bind:value={privateTo} /></label>
+  <div class="field" style="margin-top:10px">
+    <label><span>Amount</span><span class="unit-box"><input type="text" inputmode="decimal" aria-label="Ether paid privately" bind:value={privateEther} /><span class="unit">Ether</span></span></label>
+    <button type="button" class:busy={wallet.busy && pressed === 'private'} disabled={off || !ok(privateEther) || !shielded(privateTo)} onclick={() => press('private', () => wallet.private(privateTo.trim(), wei(privateEther)))}>Commit to Deposit</button>
+  </div>
+  <p class="note">New Ether, straight from the vault to a payee: {who} makes the payment and posts only its commitment, so the chain sees Ether go in and no payee. Once the operator has read it, {who} proves the reveal, an entry naming the escrow's entry, and hands it over; the next batch posted carries it. Until then a cancel pays the Ether back to this vault.</p>
+  {#if wallet.balance?.private.length}
+    <ul class="notes">
+      {#each wallet.balance.private as p}
+        <li>{p.what}: {p.revealed ? 'revealed, waiting for a settlement' : p.escrowed ? 'its commitment is in the escrow, to reveal or cancel' : 'its commitment is not in the escrow yet'} <span class="dim">{short(p.c)}</span></li>
+      {/each}
+    </ul>
+  {/if}
+  <div class="row">
+    <button type="button" class:busy={wallet.busy && pressed === 'reveal'} disabled={off || !wallet.balance?.private.length} onclick={() => press('reveal', () => wallet.reveal())}>Reveal</button>
+    <button type="button" class:busy={wallet.busy && pressed === 'cancel'} disabled={off} onclick={() => press('cancel', () => wallet.cancel())}>Cancel What This Vault Escrowed</button>
+  </div>
 
   <hr class="split" />
   <div class="row">
@@ -209,23 +242,5 @@
   </div>
   <p class="note">The Ether leaves the machine as an exit to that account, paid once a settlement takes the transaction in.</p>
 
-  <hr class="split" />
-  <label><span>Pay privately to</span><input type="text" spellcheck="false" placeholder="a shielded address: shld…" aria-label="The shielded address paid privately" bind:value={privateTo} /></label>
-  <div class="field" style="margin-top:10px">
-    <label><span>Amount</span><span class="unit-box"><input type="text" inputmode="decimal" aria-label="Ether paid privately" bind:value={privateEther} /><span class="unit">Ether</span></span></label>
-    <button type="button" class:busy={wallet.busy && pressed === 'private'} disabled={off || !ok(privateEther) || !shielded(privateTo)} onclick={() => press('private', () => wallet.private(privateTo.trim(), wei(privateEther)))}>Prove and Post the Commitment</button>
-  </div>
-  <p class="note">New Ether, straight from the vault to a payee: {who} makes the payment and posts only its commitment, so the chain sees Ether go in and no payee. Once the operator has read it, {who} proves the reveal, an entry naming the escrow's entry, and hands it over; the next batch posted carries it. Until then a cancel pays the Ether back to this vault.</p>
-  {#if wallet.balance?.private.length}
-    <ul class="notes">
-      {#each wallet.balance.private as p}
-        <li>{p.what}: {p.revealed ? 'revealed, waiting for a settlement' : p.escrowed ? 'its commitment is in the escrow, to reveal or cancel' : 'its commitment is not in the escrow yet'} <span class="dim">{short(p.c)}</span></li>
-      {/each}
-    </ul>
-  {/if}
-  <div class="row">
-    <button type="button" class:busy={wallet.busy && pressed === 'reveal'} disabled={off || !wallet.balance?.private.length} onclick={() => press('reveal', () => wallet.reveal())}>Reveal</button>
-    <button type="button" class:busy={wallet.busy && pressed === 'cancel'} disabled={off} onclick={() => press('cancel', () => wallet.cancel())}>Cancel What This Vault Escrowed</button>
-  </div>
 
 </section>

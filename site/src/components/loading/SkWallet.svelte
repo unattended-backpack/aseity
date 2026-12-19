@@ -14,25 +14,34 @@
   <h2>Your shielded wallet</h2>
   <div class="address">
     <span class="label">Address</span>
-    <span class="mono"><Skeleton chars={29} /></span><span class="sk icon-sk"></span>
+    <span class="mono fill"><Skeleton chars={29} /></span><span class="sk icon-sk"></span>
   </div>
-  <p class="note slot3">Give the address to a payer: a note sealed to it opens only under {who}'s key. It is the owner and an ML-KEM-768 key, <Skeleton chars={5} /> bytes.</p>
 
   <div class="held">
     <span class="sum"><Skeleton chars={8} /></span>
     <span class="note">spendable<Skeleton chars={18} /></span>
-    <button type="button" class="link" disabled>Read Again</button>
   </div>
-  <ul class="balance-parts"><li><Skeleton chars={60} /></li></ul>
   <!-- As many lines as notes it showed last in this browser (Wallet.svelte): none, the first time. -->
   {#if lastNotes}<ul class="notes">{#each { length: lastNotes }}<li><Skeleton chars={40} /></li>{/each}</ul>{/if}
 
   <hr class="split" />
   <div class="field">
     <label><span>Deposit</span><span class="unit-box"><input type="text" aria-label="Ether to deposit" value="0.1" disabled /><span class="unit">Ether</span></span></label>
-    <button type="button" disabled>Deposit Through the Vault</button>
+    <button type="button" disabled>Deposit</button>
   </div>
-  <p class="note">{who}'s vault sends the Ether to the machine's vault. The chain sees it go in; the machine makes two notes of it, about half each, yours, and nothing on the chain says so. Two notes let two payments go at once.</p>
+  <p class="note">Transparently deposit Ether to the shielded pool. The deposit automatically splits into two equal notes.</p>
+
+  <hr class="split" />
+  <label><span>Deposit Privately</span><input type="text" placeholder="a shielded address: shld…" aria-label="The shielded address paid privately" disabled /></label>
+  <div class="field" style="margin-top:10px">
+    <label><span>Amount</span><span class="unit-box"><input type="text" aria-label="Ether paid privately" value="0.005" disabled /><span class="unit">Ether</span></span></label>
+    <button type="button" disabled>Commit to Deposit</button>
+  </div>
+  <p class="note">New Ether, straight from the vault to a payee: {who} makes the payment and posts only its commitment, so the chain sees Ether go in and no payee. Once the operator has read it, {who} proves the reveal, an entry naming the escrow's entry, and hands it over; the next batch posted carries it. Until then a cancel pays the Ether back to this vault.</p>
+  <div class="row">
+    <button type="button" disabled>Reveal</button>
+    <button type="button" disabled>Cancel What This Vault Escrowed</button>
+  </div>
 
   <hr class="split" />
   <div class="row">
@@ -59,16 +68,5 @@
   </div>
   <p class="note">The Ether leaves the machine as an exit to that account, paid once a settlement takes the transaction in.</p>
 
-  <hr class="split" />
-  <label><span>Pay privately to</span><input type="text" placeholder="a shielded address: shld…" aria-label="The shielded address paid privately" disabled /></label>
-  <div class="field" style="margin-top:10px">
-    <label><span>Amount</span><span class="unit-box"><input type="text" aria-label="Ether paid privately" value="0.005" disabled /><span class="unit">Ether</span></span></label>
-    <button type="button" disabled>Prove and Post the Commitment</button>
-  </div>
-  <p class="note">New Ether, straight from the vault to a payee: {who} makes the payment and posts only its commitment, so the chain sees Ether go in and no payee. Once the operator has read it, {who} proves the reveal, an entry naming the escrow's entry, and hands it over; the next batch posted carries it. Until then a cancel pays the Ether back to this vault.</p>
-  <div class="row">
-    <button type="button" disabled>Reveal</button>
-    <button type="button" disabled>Cancel What This Vault Escrowed</button>
-  </div>
 
 </section>
