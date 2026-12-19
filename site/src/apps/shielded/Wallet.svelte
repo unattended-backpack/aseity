@@ -3,6 +3,7 @@
   import { retoast, toastTx } from '../../lib/toasts.svelte';
   import { untrack } from 'svelte';
   import Copy from '../../components/Copy.svelte';
+  import Fitted from '../../components/Fitted.svelte';
   import { hub } from '../../lib/hub.svelte';
   import { account } from '../../lib/account.svelte';
   import { etherExact, number, short, weiOfEther } from '../../lib/format';
@@ -103,30 +104,6 @@
     if (tx) untrack(() => toastTx(toastAt, tx));
   });
 
-  // The address as wide as its line: whole when it fits, else its start and end either side of an ellipsis.
-  let addressWidth = $state(0);
-  let addressEl: HTMLElement | undefined = $state();
-  // Measured again once the page's fonts are in: before, the width is a stand-in font's.
-  let fontsIn = $state(false);
-  $effect(() => void document.fonts.ready.then(() => (fontsIn = true)));
-  const fitted = $derived.by(() => {
-    const a = wallet.address ?? '';
-    void fontsIn;
-    let charWidth = 8;
-    if (addressEl) {
-      const probe = document.createElement('span');
-      probe.style.cssText = 'position:absolute;visibility:hidden;white-space:nowrap';
-      probe.textContent = a.slice(4, 104) || '0'.repeat(100);
-      addressEl.appendChild(probe);
-      charWidth = probe.getBoundingClientRect().width / probe.textContent.length || 8;
-      probe.remove();
-    }
-    const room = Math.floor(addressWidth / charWidth) - 1;
-    if (!addressWidth || a.length <= room) return a;
-    const keep = Math.max(16, room - 1);
-    return a.slice(0, Math.ceil(keep * 0.6)) + '…' + a.slice(a.length - Math.floor(keep * 0.4));
-  });
-
   // How many notes it showed last, kept in this browser: while they are read, as many lines stand for them, so that
   // what comes moves nothing under it.
   const NOTES = $derived('shielded-notes:' + machine);
@@ -141,7 +118,7 @@
   <div class="address">
     <span class="label">Address</span>
     {#if wallet.address}
-      <span class="mono fill" title={wallet.address} bind:clientWidth={addressWidth} bind:this={addressEl}>{fitted}</span>
+      <Fitted value={wallet.address} />
       <Copy value={wallet.address} icon />
     {:else if waiting}
       <span class="mono fill"><Skeleton chars={29} /></span><span class="sk icon-sk"></span>

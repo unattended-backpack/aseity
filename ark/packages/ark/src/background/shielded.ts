@@ -70,7 +70,7 @@ function localProver(): Promise<Prover> {
 }
 
 /** One call of the prover: JSON in, JSON out. */
-async function prove<T>(name: string, input: unknown): Promise<T> {
+export async function prove<T>(name: string, input: unknown): Promise<T> {
   const text = JSON.stringify(input)
   if (import.meta.env.MANIFEST_VERSION === 3) {
     await openOffscreen()

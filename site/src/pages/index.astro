@@ -51,7 +51,7 @@ import { DEFAULT, DEFAULT_MACHINE, SHAPE } from '../lib/shape';
           const counts = at === 'hub'
             ? { cards: shape.cards.length, rows: shape.rows, settlements: shape.settlements, more: shape.more ? 1 : 0, costs: shape.costs ? 1 : 0 }
             : { chips: machine.chips, rows: machine.rows, settlements: machine.settlements, exits: machine.exits, holders: machine.holders,
-                keys: shape.keys, tip: machine.tip ? 1 : 0, costs: machine.costs ? 1 : 0 };
+                tip: machine.tip ? 1 : 0, costs: machine.costs ? 1 : 0 };
           const scope = document.currentScript.parentElement;
           const shown = (node) => !node.closest('[data-sk-at]') || node.closest('[data-sk-at]').dataset.skAt === at;
           for (const list of scope.querySelectorAll('[data-sk-list]')) {

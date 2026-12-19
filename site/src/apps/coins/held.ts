@@ -1,6 +1,7 @@
 // The coins of a coins machine, each named by its id: fixed by the message that made it, never used twice.
 import { etherExact, number, short } from '../../lib/format.ts';
-import type { Wallet } from '../../lib/types';
+/** Whose a key is, by name, where known. */
+type Named = { name: string } | undefined;
 import type { Coin } from './app';
 
 /** A coin as a cell of the strip. */
@@ -16,7 +17,7 @@ export interface Cell {
 export const tag = (id: string) => id.slice(0, 10);
 
 /** The coins as cells: this browser's wallets' first, then the largest, then by id. */
-export function cellsOf(coins: Coin[], walletOf: (key: string) => Wallet | undefined): Cell[] {
+export function cellsOf(coins: Coin[], walletOf: (key: string) => Named): Cell[] {
   const mine = (coin: Coin) => (walletOf(coin.owner) ? 0 : 1);
   return [...coins]
     .sort((a, b) => mine(a) - mine(b) || (BigInt(b.value) > BigInt(a.value) ? 1 : BigInt(b.value) < BigInt(a.value) ? -1 : 0) || (a.id < b.id ? -1 : 1))

@@ -14,6 +14,7 @@ import type { Call, Line, Price } from '../lib/types'
 import * as batch from './batch'
 import { panelIn } from './panel'
 import * as shielded from './shielded'
+import * as coins from './coins'
 import * as vault from './vault'
 import { describeCalls } from './ours'
 import { readLocal, writeLocal } from './storage'
@@ -715,6 +716,11 @@ async function handle(origin: string, method: string, params: unknown): Promise<
         await connected(origin)
         await needChain()
         return shielded.handle(origin, method, list(params)[0])
+      }
+      if (method.startsWith('pcs_coins')) {
+        await connected(origin)
+        await needChain()
+        return coins.handle(origin, method, list(params)[0])
       }
       if (READS.has(method)) {
         if (!Array.isArray(params)) throw new RpcError(-32602, 'params is a list')

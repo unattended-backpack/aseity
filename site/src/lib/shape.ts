@@ -31,8 +31,6 @@ export interface Shape {
   rows: number;
   settlements: number;
   costs: boolean;
-  /** The wallet's accounts with a coin key: a row each under Coin keys. */
-  keys: number;
   machines: Record<string, MachineShape>;
 }
 
@@ -40,10 +38,10 @@ export interface Shape {
  * The most of each a skeleton has. Past these the page is long already, and what grows is below what is first seen; the
  * page as it loads holds a skeleton of each this long, cut to what was kept (index.astro), so they stay few.
  */
-export const CAP = { cards: 12, rows: 12, settlements: 6, exits: 10, holders: 10, keys: 6, chips: 5 };
+export const CAP = { cards: 12, rows: 12, settlements: 6, exits: 10, holders: 10, chips: 5 };
 const cap = (n: number, most: number) => Math.max(0, Math.min(most, n));
 
-export const DEFAULT: Shape = { cards: [false, false], more: false, rows: 3, settlements: 1, costs: false, keys: 1, machines: {} };
+export const DEFAULT: Shape = { cards: [false, false], more: false, rows: 3, settlements: 1, costs: false, machines: {} };
 export const DEFAULT_MACHINE: MachineShape = { kind: 'brainfuck', tip: true, chips: 1, exits: 0, rows: 3, settlements: 1, costs: false, holders: 1 };
 
 export function lastShape(): Shape {
@@ -66,9 +64,9 @@ export const machineShape = (shape: Shape, machine: number): MachineShape => sha
 
 /**
  * The shape of the page as `model` draws it: the directory's first page of `cards` (each true if small), and every
- * machine's view. `keys` is how many of the wallet's accounts hold a coin key.
+ * machine's view.
  */
-export function shapeOf(model: Model, cards: boolean[], more: boolean, keys: number): Shape {
+export function shapeOf(model: Model, cards: boolean[], more: boolean): Shape {
   const machines: Record<string, MachineShape> = {};
   for (const m of model.machines) {
     const tip = (m.pending?.tip ?? m.tip) as { coins?: { owner: string }[] } | null;
@@ -90,7 +88,6 @@ export function shapeOf(model: Model, cards: boolean[], more: boolean, keys: num
     rows: cap(model.rows.length, CAP.rows),
     settlements: cap(model.settlements.length, CAP.settlements),
     costs: model.settlements.some((g) => g.stats),
-    keys: cap(keys, CAP.keys),
     machines,
   };
 }

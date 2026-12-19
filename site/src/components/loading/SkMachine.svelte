@@ -4,7 +4,7 @@
 <script lang="ts">
   import { APPS, appOf } from '../../apps';
   import { EXAMPLES } from '../../apps/brainfuck/tape';
-  import CoinKeysSkeleton from '../../apps/coins/CoinKeysSkeleton.svelte';
+  import SkCoinsAccount from './SkCoinsAccount.svelte';
   import { listed, number } from '../../lib/format';
   import type { MachineShape } from '../../lib/shape';
   import Skeleton from '../Skeleton.svelte';
@@ -16,7 +16,7 @@
   import SkWallet from './SkWallet.svelte';
   import { settlementColumns } from '../../lib/columns';
 
-  let { m, keys }: { m: MachineShape; keys: number } = $props();
+  let { m }: { m: MachineShape } = $props();
   const all = every();
   const kind = $derived(m.kind && APPS[m.kind] ? m.kind : null);
 </script>
@@ -47,49 +47,22 @@
     </div>
     <div class="coinstrip">{#each { length: 12 }}<div class="coin sk"></div>{/each}</div>
   </section>
-  <div class="actions">
-    <section>
-      <h2>Coin keys</h2>
-      {#if keys || all}<div class="contents" data-sk-if="keys"><CoinKeysSkeleton rows={keys} /></div>{/if}
-      {#if !keys || all}<p class="note" data-sk-unless="keys">Each of the wallet's accounts holds a coin key: <button type="button" class="copy" disabled>make one in the wallet</button>.</p>{/if}
-      <p class="note low-note">Each embedded wallet's key on this machine, disclosed from its coin secret: one per machine, so no key links a wallet's coins across machines. A payer pays one by its key; spending its coins needs its wallet unlocked.</p>
-    </section>
-    <section>
-      <h2>Holders</h2>
-      <div class="scroll holders">
-        <table>
-          <thead><tr><th>Owner</th><th class="num">Coins</th><th class="num">Balance</th><th>Share</th></tr></thead>
-          <tbody data-sk-list="holders">
-            {#each { length: m.holders }}
-              <tr data-sk-item><td class="nowrap"><Skeleton chars={11} /></td><td class="num"><Skeleton chars={3} /></td><td class="num"><Skeleton chars={8} /></td><td><div class="share sk"></div></td></tr>
-            {/each}
-            {#if !m.holders || all}<tr class="empty-row" data-sk-unless="holders"><td colspan="4" class="empty"><Skeleton chars={13} /></td></tr>{/if}
-          </tbody>
-        </table>
-      </div>
-      <p class="note slot"></p>
-    </section>
-  </div>
-  <div class="stack">
-    <section>
-      <h2>Post a message</h2>
-      <div class="field">
-        <label><span>Deposit, a new coin for</span><select aria-label="Who the new coin is for" disabled></select></label>
-        <label><span>Amount</span><span class="unit-box"><input type="text" aria-label="The Ether deposited" value="0.1" disabled /><span class="unit">Ether</span></span></label>
-        <button type="button" class="deposit sk" disabled>Deposit</button>
-      </div>
-      <hr class="split" />
-      <div class="field">
-        <label><span>From</span><select aria-label="Who pays" disabled></select></label>
-        <label><span>To</span><select aria-label="Who is paid" disabled></select></label>
-      </div>
-      <label><span>Their key on this machine</span><input type="text" aria-label="The key paid" disabled /></label>
-      <div class="field" style="margin-top:10px">
-        <label><span>Amount</span><span class="unit-box"><input type="text" aria-label="Amount, in Ether" value="0.01" disabled /><span class="unit">Ether</span></span></label>
-      </div>
-      <button type="button" class="primary wide-button sk" disabled>Transfer</button>
-    </section>
-  </div>
+  <SkCoinsAccount />
+  <section>
+    <h2>Holders</h2>
+    <div class="scroll holders">
+      <table>
+        <thead><tr><th>Owner</th><th class="num">Coins</th><th class="num">Balance</th><th>Share</th></tr></thead>
+        <tbody data-sk-list="holders">
+          {#each { length: m.holders }}
+            <tr data-sk-item><td class="nowrap"><Skeleton chars={11} /></td><td class="num"><Skeleton chars={3} /></td><td class="num"><Skeleton chars={8} /></td><td><div class="share sk"></div></td></tr>
+          {/each}
+          {#if !m.holders || all}<tr class="empty-row" data-sk-unless="holders"><td colspan="4" class="empty"><Skeleton chars={13} /></td></tr>{/if}
+        </tbody>
+      </table>
+    </div>
+    <p class="note slot"></p>
+  </section>
 {:else if kind === 'shielded'}
   <section>
     <h2>Shielded coins</h2>

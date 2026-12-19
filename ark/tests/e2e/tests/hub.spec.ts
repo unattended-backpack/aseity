@@ -651,3 +651,82 @@ test('chrome: a call Ark cannot read is said plainly, its data shown whole, at t
     await bg.close()
   }
 })
+
+test('chrome: Coins is the account in use\'s: Ark gives its key, and makes and proves a transfer and a withdrawal', async () => {
+  const state = await (await fetch(page + '/api/state')).json()
+  const coins = state.hub.machines.findIndex((m: { kind: string }) => m.kind === 'coins')
+  expect(coins).toBeGreaterThanOrEqual(0)
+
+  const bg = await launchChrome()
+  try {
+    await expect.poll(() => bg.run<boolean>('typeof globalThis.arkTest === "object"'), { timeout: 15_000 }).toBe(true)
+    await bg.run('globalThis.arkTest.reset()')
+    const created = await bg.run<Answer<{ account: string }>>(`globalThis.arkTest.create(${JSON.stringify(PASSWORD)})`)
+    if (!created.ok) throw new Error(created.error)
+    const given = await bg.run<Answer<{ status: { head: string } }>>(`globalThis.arkTest.handle(${JSON.stringify({ type: 'ark:node', url: node })})`)
+    if (!given.ok) throw new Error(given.error)
+    const { account } = created.value
+    for (const to of [account, given.value.status.head]) cast('send', to, '--value', '1ether', '--rpc-url', node, '--private-key', FUNDER)
+
+    // Every approval approved; what Ark said of each coins payment, kept.
+    let done = false
+    const said: string[][] = []
+    const answering = (async () => {
+      const seen = new Set<string>()
+      while (!done) {
+        for (const a of await bg.run<{ id: string; kind: string; title?: string; lines?: { text: string }[]; hub?: { operators: string[] } }[]>('globalThis.arkTest.approvals()')) {
+          if (seen.has(a.id)) continue
+          seen.add(a.id)
+          if (a.kind === 'shielded') said.push([a.title ?? '', ...(a.lines ?? []).map((l) => l.text)])
+          const choice = a.kind === 'hub' ? `, ${JSON.stringify({ operators: a.hub?.operators ?? [] })}` : ''
+          await bg.run(`globalThis.arkTest.decide(${JSON.stringify(a.id)}, true${choice})`)
+        }
+        await new Promise((r) => setTimeout(r, 300))
+      }
+    })()
+
+    const tab = await bg.context.newPage()
+    await tab.goto(page + '/#/machine/' + coins)
+    await tab.locator('#use-injected').click()
+    const box = tab.locator('section.shielded-wallet').filter({ has: tab.getByRole('heading', { name: 'Coins Account' }) })
+    // Ark gives the account's key, shown whole where it fits.
+    const key = box.locator('.address .mono.fill')
+    await expect(key).toHaveAttribute('title', /^0x[0-9a-f]{64}$/, { timeout: 30_000 })
+    const mine = (await key.getAttribute('title'))!
+    await expect(box.locator('.held .sum')).toHaveText('0 Ether')
+
+    const sum = box.locator('.held .sum')
+    const lastToast = tab.locator('.toast').last()
+    // A deposit, posted through the vault: one coin of it.
+    await box.getByLabel('Ether to deposit').fill('0.1')
+    await box.getByRole('button', { name: 'Deposit', exact: true }).click()
+    await expect(sum).toHaveText('0.1 Ether', { timeout: 90_000 })
+    await expect(box.locator('.held .note')).toHaveText('spendable, in 1 coin')
+
+    // A transfer to another key: Ark asks, proves, and the page hands it over; the change comes back at once.
+    const other = '0x' + '22'.repeat(32)
+    await box.getByLabel('The key paid').fill(other)
+    await box.getByLabel('Ether transferred').fill('0.01')
+    await box.getByRole('button', { name: 'Transfer', exact: true }).click()
+    await expect(lastToast).toHaveClass(/good/, { timeout: 120_000 })
+    await expect(sum).toHaveText('0.09 Ether', { timeout: 60_000 })
+
+    // A withdrawal to the vault's own account, the same way.
+    await box.getByLabel('Ether withdrawn').fill('0.02')
+    await box.getByRole('button', { name: 'Withdraw', exact: true }).click()
+    await expect(lastToast).toHaveClass(/good/, { timeout: 120_000 })
+    await expect(sum).toHaveText('0.07 Ether', { timeout: 60_000 })
+
+    done = true
+    await answering
+    expect(said.map((s) => s[0])).toEqual(['A page asks for a coins payment', 'A page asks for a coins withdrawal'])
+    expect(said[0][1]).toBe(`Pay 10000000000000000 wei (0.01 Ether) from your coins on machine ${coins} to the key 0x22222222...22222222, on chain 1337.`)
+    expect(said[1][1]).toBe(`Withdraw 20000000000000000 wei (0.02 Ether) from your coins on machine ${coins} to ${account.toLowerCase()}, on chain 1337.`)
+    expect(said[1]).not.toContain('That account is not this vault.')
+    // Holders names the account's key as the account.
+    await expect(tab.locator('.holders td[title="' + mine + '"]')).not.toHaveText(/^0x/)
+    if (process.env.ARK_SHOT) await box.screenshot({ path: process.env.ARK_SHOT + '.coins.png' })
+  } finally {
+    await bg.close()
+  }
+})

@@ -1,10 +1,9 @@
 <script lang="ts">
   import type { Machine, Model } from '../../lib/survey';
   import type { CoinsTip } from './app';
-  import CoinKeys from './CoinKeys.svelte';
+  import Account from './Account.svelte';
   import CoinStrip from './CoinStrip.svelte';
   import Holders from './Holders.svelte';
-  import Pay from './Pay.svelte';
 
   let { machine }: { model: Model; machine: Machine } = $props();
 
@@ -13,10 +12,5 @@
 </script>
 
 <CoinStrip {tip} />
-<div class="actions">
-  <CoinKeys machine={machine.index} />
-  <Holders {tip} />
-</div>
-<div class="stack">
-  <Pay machine={machine.index} />
-</div>
+<Account machine={machine.index} />
+<Holders {tip} />

@@ -124,6 +124,8 @@ pub fn call(name: &[u8], input: &[u8]) -> Result<Vec<u8>, String> {
         }
         b"selftest" => selftest(input),
         b"coins.entry" => coins_entry(input),
+        b"coins.key" => coins_key(input),
+        b"coins.send" => coins_send(input),
         name if name.starts_with(b"shielded.") => {
             let input: serde_json::Value = serde_json::from_slice(input).map_err(|e| format!("the input is no JSON: {e}"))?;
             wallet::call(&name[b"shielded.".len()..], &input).map(|answer| answer.to_string().into_bytes())
@@ -138,17 +140,84 @@ pub fn call(name: &[u8], input: &[u8]) -> Result<Vec<u8>, String> {
 /// key's; the payload is the transfer's (`transferPayload`).
 fn coins_entry(input: &[u8]) -> Result<Vec<u8>, String> {
     let v: serde_json::Value = serde_json::from_slice(input).map_err(|_| "the input is no JSON")?;
-    let unhex = |name: &str| -> Result<Vec<u8>, String> {
-        let text = v[name].as_str().ok_or(format!("no {name}"))?.trim_start_matches("0x");
-        (0..text.len()).step_by(2).map(|i| u8::from_str_radix(text.get(i..i + 2).unwrap_or("x"), 16).map_err(|_| format!("{name} is no hex"))).collect()
+    let (place, secret) = coins_place(&v)?;
+    coins_proven(&place, &secret, &unhex_field(&v, "payload")?)
+}
+
+/// The key of a coin secret on a machine: `{chain, hub, machine, secret}`, answered with `{key}` (hex). A wallet that
+/// keeps the secret, such as Ark, gives the page its key so that it can be paid and its coins found.
+fn coins_key(input: &[u8]) -> Result<Vec<u8>, String> {
+    let v: serde_json::Value = serde_json::from_slice(input).map_err(|_| "the input is no JSON")?;
+    let (place, secret) = coins_place(&v)?;
+    Ok(serde_json::json!({ "key": format!("0x{}", hex(&coins::public_key(&place, &secret))) }).to_string().into_bytes())
+}
+
+/// A transfer or a withdrawal made and proven here from what the wallet approved: `{chain, hub, machine, secret,
+/// coins: [a, b], to, amount, withdraw}`, the coins' ids hex (the same twice for one), `to` a key (32 bytes) or for a
+/// withdrawal an L1 account (20 bytes), `amount` wei as a decimal string. Answered as `coins.entry` is.
+fn coins_send(input: &[u8]) -> Result<Vec<u8>, String> {
+    let v: serde_json::Value = serde_json::from_slice(input).map_err(|_| "the input is no JSON")?;
+    let (place, secret) = coins_place(&v)?;
+    let word = |text: &serde_json::Value, what: &str| -> Result<[u8; 32], String> {
+        unhex_text(text.as_str().ok_or(format!("no {what}"))?, what)?.try_into().map_err(|_| format!("{what} is 32 bytes"))
     };
+    let spent = [word(&v["coins"][0], "a coin")?, word(&v["coins"][1], "a coin")?];
+    let amount = wei_word(v["amount"].as_str().ok_or("no amount")?)?;
+    let to = unhex_field(&v, "to")?;
+    let transfer = if v["withdraw"].as_bool() == Some(true) {
+        coins::Transfer::withdraw(spent, &to.try_into().map_err(|_| "an account is 20 bytes")?, amount)
+    } else {
+        coins::Transfer::send(spent, to.try_into().map_err(|_| "a key is 32 bytes")?, amount)
+    };
+    coins_proven(&place, &secret, &transfer.payload())
+}
+
+/// Where a coins call is, and whose secret it holds.
+fn coins_place(v: &serde_json::Value) -> Result<(coins::Place, [u8; 32]), String> {
     let place = coins::Place {
         chain: v["chain"].as_u64().ok_or("no chain")?,
-        hub: unhex("hub")?.try_into().map_err(|_| "a hub is 20 bytes")?,
+        hub: unhex_field(v, "hub")?.try_into().map_err(|_| "a hub is 20 bytes")?,
         machine: v["machine"].as_u64().ok_or("no machine")?,
     };
-    let secret: [u8; 32] = unhex("secret")?.try_into().map_err(|_| "a secret is 32 bytes")?;
-    let (entry, proof) = coinsapp::entry_of(&place, &secret, &unhex("payload")?, &mut rand::rng())?;
+    let secret: [u8; 32] = unhex_field(v, "secret")?.try_into().map_err(|_| "a secret is 32 bytes")?;
+    Ok((place, secret))
+}
+
+fn unhex_field(v: &serde_json::Value, name: &str) -> Result<Vec<u8>, String> {
+    unhex_text(v[name].as_str().ok_or(format!("no {name}"))?, name)
+}
+
+fn unhex_text(text: &str, name: &str) -> Result<Vec<u8>, String> {
+    let text = text.trim_start_matches("0x");
+    if text.len() % 2 == 1 {
+        return Err(format!("{name} is no hex"));
+    }
+    (0..text.len()).step_by(2).map(|i| u8::from_str_radix(text.get(i..i + 2).unwrap_or("x"), 16).map_err(|_| format!("{name} is no hex"))).collect()
+}
+
+/// Wei, a decimal string, as a big-endian `uint256`.
+fn wei_word(text: &str) -> Result<[u8; 32], String> {
+    if text.is_empty() || text.len() > 78 || !text.bytes().all(|b| b.is_ascii_digit()) {
+        return Err("the amount is wei, a decimal number".into());
+    }
+    let mut word = [0u8; 32];
+    for digit in text.bytes() {
+        let mut carry = u32::from(digit - b'0');
+        for byte in word.iter_mut().rev() {
+            let at = u32::from(*byte) * 10 + carry;
+            *byte = at as u8;
+            carry = at >> 8;
+        }
+        if carry != 0 {
+            return Err("the amount is more than a uint256".into());
+        }
+    }
+    Ok(word)
+}
+
+/// A coins payload proven under `secret`, as an operator's `entry` frame takes it.
+fn coins_proven(place: &coins::Place, secret: &[u8; 32], payload: &[u8]) -> Result<Vec<u8>, String> {
+    let (entry, proof) = coinsapp::entry_of(place, secret, payload, &mut rand::rng())?;
     Ok(serde_json::json!({
         "entry": {
             "machine": entry.machine, "kind": entry.kind, "pid": format!("0x{}", hex(&entry.pid)),
@@ -225,6 +294,31 @@ mod tests {
         assert!(proof.verify(coinsapp::spend_program()), "the credential verifies");
         let read = aseity::posted::Outputs::read(&outputs).expect("the outputs read");
         assert_eq!((read.machine, read.tags.len(), read.key.is_some()), (1, 1, true));
+    }
+
+    /// A wallet's key is the coins crate's, and a transfer or a withdrawal it approves is made and proven here as the
+    /// coins crate writes its payload, the amount exact.
+    #[test]
+    fn coins_key_and_send_are_the_coins_crates() {
+        let place = coins::Place { chain: 1337, hub: [0x11; 20], machine: 1 };
+        let base = serde_json::json!({ "chain": 1337, "hub": format!("0x{}", "11".repeat(20)), "machine": 1, "secret": format!("0x{}", "a1".repeat(32)) });
+        let key: serde_json::Value = serde_json::from_slice(&call(b"coins.key", base.to_string().as_bytes()).unwrap()).unwrap();
+        assert_eq!(key["key"], format!("0x{}", hex(&coins::public_key(&place, &[0xa1; 32]))));
+        let (a, b) = ([3u8; 32], [4u8; 32]);
+        let ask = |to: String, withdraw: bool| {
+            let mut v = base.clone();
+            v["coins"] = serde_json::json!([format!("0x{}", hex(&a)), format!("0x{}", hex(&b))]);
+            v["to"] = serde_json::Value::String(to);
+            v["amount"] = serde_json::Value::String("100000000000000001".into());
+            v["withdraw"] = serde_json::Value::Bool(withdraw);
+            let answer: serde_json::Value = serde_json::from_slice(&call(b"coins.send", v.to_string().as_bytes()).unwrap()).unwrap();
+            answer["entry"]["payload"].as_str().unwrap().to_string()
+        };
+        let amount = wei_word("100000000000000001").unwrap();
+        assert_eq!(u64::from_be_bytes(amount[24..].try_into().unwrap()), 100_000_000_000_000_001);
+        assert_eq!(ask(format!("0x{}", "22".repeat(20)), true), format!("0x{}", hex(&coins::Transfer::withdraw([a, b], &[0x22; 20], amount).payload())));
+        assert_eq!(ask(format!("0x{}", "33".repeat(32)), false), format!("0x{}", hex(&coins::Transfer::send([a, b], [0x33; 32], amount).payload())));
+        assert!(wei_word("1e18").is_err() && wei_word("").is_err());
     }
 
     #[test]

@@ -1,12 +1,11 @@
 // The embedded wallet: Ark, run by this page itself (ark/packages/ark/src: its vaults, relay chains, batches,
 // keystores and shielded wallets, on the page's storage, extension.ts), its views shown in the wallet drawer
 // (WalletDrawer.svelte), the same views as Ark's popup. Ark holds several accounts, each a leanSPHINCS smart account
-// sealed under its own password; the page sends from the one in use. Each also holds a coin secret, derived from its
-// first key, whose key on each coins machine its coins are held by (`../wallets.svelte.ts`).
+// sealed under its own password; the page sends from the one in use. Ark derives each account's coin secret itself
+// (ark/packages/ark/src/background/coins.ts).
 import * as batch from '../../../../ark/packages/ark/src/background/batch';
 import { answer } from '../../../../ark/packages/ark/src/background/handler';
 import * as provider from '../../../../ark/packages/ark/src/background/provider';
-import { readSessionOf } from '../../../../ark/packages/ark/src/background/storage';
 import * as vault from '../../../../ark/packages/ark/src/background/vault';
 import { askWith } from '../../../../ark/packages/ark/src/lib/ask';
 import type { Request } from '../../../../ark/packages/ark/src/lib/messages';
@@ -27,13 +26,6 @@ export interface Embedded {
 /** What, done in the drawer, is choosing the page's own Ark to connect through. */
 const READS = new Set(['ark:ping', 'ark:status', 'ark:gas', 'ark:gas-limit']);
 const CHOOSING = new Set(['ark:create', 'ark:unlock', 'ark:vault-new', 'ark:account-adopt', 'ark:account-switch', 'ark:account-new', 'ark:restore']);
-
-/** The coin secret of an account: SHA-256 of a label and its first leanSPHINCS secret. Its backup holds it, so. */
-async function coinSecretOf(first: string): Promise<Uint8Array> {
-  const label = new TextEncoder().encode('pcs/coins/v1');
-  const secret = Uint8Array.from(first.slice(2).match(/../g)!.map((b) => parseInt(b, 16)));
-  return new Uint8Array(await crypto.subtle.digest('SHA-256', new Uint8Array([...label, ...secret])));
-}
 
 class Wallets {
   /** Ark's state of the account in use, as its views see it. */
@@ -156,11 +148,5 @@ class Wallets {
     return chosen?.length ? chosen : undefined;
   }
 
-  /** An account's coin secret, while it is unlocked: what signs its coins' transfers. */
-  async coinSecret(id: string): Promise<Uint8Array> {
-    const opened = await readSessionOf<{ secrets: { keys: string[] } }>(id, 'unlocked');
-    if (!opened) throw new Error((this.of(id)?.name ?? 'that account') + ' is locked: unlock it in the wallet drawer to sign');
-    return coinSecretOf(opened.secrets.keys[0]!);
-  }
 }
 export const wallets = new Wallets();

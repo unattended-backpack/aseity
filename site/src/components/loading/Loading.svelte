@@ -13,7 +13,7 @@
   // Drawn once, as the page loads: `at` does not change.
   // svelte-ignore state_referenced_locally
   if (at === 'every') drawEvery();
-  const longest: Shape = { cards: Array(CAP.cards).fill(false), more: true, rows: CAP.rows, settlements: CAP.settlements, costs: false, keys: CAP.keys, machines: {} };
+  const longest: Shape = { cards: Array(CAP.cards).fill(false), more: true, rows: CAP.rows, settlements: CAP.settlements, costs: false, machines: {} };
   const of = (kind: string | null): MachineShape => ({ kind, tip: true, chips: CAP.chips, exits: CAP.exits, rows: CAP.rows, settlements: CAP.settlements, costs: false, holders: CAP.holders });
 </script>
 
@@ -21,12 +21,12 @@
   <div class="contents" data-sk-at="welcome"><SkWelcome /></div>
   <div class="contents" data-sk-at="hub"><SkHub shape={longest} /></div>
   {#each ['brainfuck', 'coins', 'shielded', 'other'] as kind}
-    <div class="contents" data-sk-at="machine" data-sk-kind={kind}><SkMachine m={of(kind === 'other' ? null : kind)} keys={CAP.keys} /></div>
+    <div class="contents" data-sk-at="machine" data-sk-kind={kind}><SkMachine m={of(kind === 'other' ? null : kind)} /></div>
   {/each}
 {:else if at === 'welcome'}
   <SkWelcome />
 {:else if at === 'hub'}
   <SkHub {shape} />
 {:else}
-  <SkMachine m={machine} keys={shape.keys} />
+  <SkMachine m={machine} />
 {/if}

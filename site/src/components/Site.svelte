@@ -26,7 +26,6 @@
   import Skeleton from './Skeleton.svelte';
   import { known } from '../lib/known.svelte';
   import { CAP, keepShape, lastShape, machineShape, shapeOf } from '../lib/shape';
-  import { wallets as coins } from '../lib/wallets.svelte';
 
   const model = $derived(hub.model);
   const at = $derived(route.machine);
@@ -92,11 +91,10 @@
   });
   const kind = $derived(at === null ? null : machineShape(shape, at));
   $effect(() => {
-    // Kept once the wallet has read its accounts too: the coin keys' rows are theirs.
-    if (!ready || !model || wallets.state === null) return;
+    if (!ready || !model) return;
     const cards = [...model.machines].sort((a, b) => b.posted - a.posted || b.index - a.index).slice(0, CAP.cards)
       .map((m) => model.machines.length > 6 && !m.messages.length);
-    keepShape(shapeOf(model, cards, model.machines.length > CAP.cards, coins.list.length));
+    keepShape(shapeOf(model, cards, model.machines.length > CAP.cards));
   });
 </script>
 
