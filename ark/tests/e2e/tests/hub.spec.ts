@@ -652,7 +652,9 @@ test('chrome: a call Ark cannot read is said plainly, its data shown whole, at t
   }
 })
 
-test('chrome: Coins is the account in use\'s: Ark gives its key, and makes and proves a transfer and a withdrawal', async () => {
+test('chrome: Coins is the account in use\'s: Ark gives its key, and makes and proves a transfer and a withdrawal, paid once settled with no pin', async () => {
+  // It settles too, which proves a batch and aggregates.
+  test.setTimeout(1_200_000)
   const state = await (await fetch(page + '/api/state')).json()
   const coins = state.hub.machines.findIndex((m: { kind: string }) => m.kind === 'coins')
   expect(coins).toBeGreaterThanOrEqual(0)
@@ -716,6 +718,21 @@ test('chrome: Coins is the account in use\'s: Ark gives its key, and makes and p
     await box.getByRole('button', { name: 'Withdraw', exact: true }).click()
     await expect(lastToast).toHaveClass(/good/, { timeout: 120_000 })
     await expect(sum).toHaveText('0.07 Ether', { timeout: 60_000 })
+
+    // Posted and settled, the withdrawal is an exit, withdrawn under the settled state with no pin.
+    const exits = tab.locator('section').filter({ has: tab.getByRole('heading', { name: 'Exits' }) })
+    const row = exits.locator('tbody tr').filter({ hasText: account.toLowerCase() }).last()
+    await tab.locator('#post-pool').click()
+    await expect(row).toContainText('Not settled yet', { timeout: 120_000 })
+    const settle = tab.locator('#settle')
+    await settle.click()
+    await expect(settle).toHaveText(/^Settle in/, { timeout: 600_000 })
+    await settle.click()
+    await expect(row.getByRole('button', { name: 'Withdraw' })).toBeVisible({ timeout: 300_000 })
+    await expect(exits.locator('.pin-tool .note')).toHaveText('None pinned yet')
+    await row.getByRole('button', { name: 'Withdraw' }).click()
+    await expect(row).toContainText('Paid', { timeout: 120_000 })
+    await expect(exits.locator('.pin-tool .note')).toHaveText('None pinned yet')
 
     done = true
     await answering

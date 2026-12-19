@@ -108,10 +108,10 @@ abstract contract HubAddresses is
 
   /// The hub's salt, written by `make salts`.
   bytes32 internal constant HUB_SALT =
-    0x03506d0e208e5d034187bd000000000000000000000000000000000000000000;
+    0xbafc1e86708b9902a4254e000000000000000000000000000000000000000000;
 
   /// The address the hub's salt gives.
-  address internal constant HUB = 0x000000008fDA0205633d4363C9430FFd398357a6;
+  address internal constant HUB = 0x00000000aD436C4afa8a90295C600731b49BdC50;
 
 
   /**
