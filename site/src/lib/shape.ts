@@ -23,8 +23,8 @@ export interface MachineShape {
 }
 
 export interface Shape {
-  /** The directory's first page: a card a machine, each true if it is small (no glance). */
-  cards: boolean[];
+  /** How many cards the directory's first page holds. */
+  cards: number;
   /** Whether there are more machines than the first page shows. */
   more: boolean;
   /** The hub's tables. */
@@ -41,13 +41,14 @@ export interface Shape {
 export const CAP = { cards: 12, rows: 12, settlements: 6, exits: 10, holders: 10, chips: 5 };
 const cap = (n: number, most: number) => Math.max(0, Math.min(most, n));
 
-export const DEFAULT: Shape = { cards: [false, false], more: false, rows: 3, settlements: 1, costs: false, machines: {} };
+export const DEFAULT: Shape = { cards: 2, more: false, rows: 3, settlements: 1, costs: false, machines: {} };
 export const DEFAULT_MACHINE: MachineShape = { kind: 'brainfuck', tip: true, chips: 1, exits: 0, rows: 3, settlements: 1, costs: false, holders: 1 };
 
 export function lastShape(): Shape {
   try {
     const kept = JSON.parse(localStorage.getItem(SHAPE) || 'null');
-    if (kept && Array.isArray(kept.cards) && typeof kept.machines === 'object') return { ...DEFAULT, ...kept };
+    if (kept && (typeof kept.cards === 'number' || Array.isArray(kept.cards)) && typeof kept.machines === 'object')
+      return { ...DEFAULT, ...kept, cards: Array.isArray(kept.cards) ? kept.cards.length : kept.cards };
   } catch { /* none kept */ }
   return DEFAULT;
 }
@@ -63,10 +64,10 @@ export function keepShape(shape: Shape) {
 export const machineShape = (shape: Shape, machine: number): MachineShape => shape.machines[machine] ?? DEFAULT_MACHINE;
 
 /**
- * The shape of the page as `model` draws it: the directory's first page of `cards` (each true if small), and every
+ * The shape of the page as `model` draws it: the directory's first page of `cards` cards, and every
  * machine's view.
  */
-export function shapeOf(model: Model, cards: boolean[], more: boolean): Shape {
+export function shapeOf(model: Model, cards: number, more: boolean): Shape {
   const machines: Record<string, MachineShape> = {};
   for (const m of model.machines) {
     const tip = (m.pending?.tip ?? m.tip) as { coins?: { owner: string }[] } | null;
@@ -83,7 +84,7 @@ export function shapeOf(model: Model, cards: boolean[], more: boolean): Shape {
     };
   }
   return {
-    cards: cards.slice(0, CAP.cards),
+    cards: Math.min(cards, CAP.cards),
     more,
     rows: cap(model.rows.length, CAP.rows),
     settlements: cap(model.settlements.length, CAP.settlements),

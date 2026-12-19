@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { knownCells, reader, RING, ring } from '../src/apps/brainfuck/tape.ts';
-import { cellsOf, pick, worth } from '../src/apps/coins/held.ts';
+import { pick, worth } from '../src/apps/coins/held.ts';
 import { number } from '../src/lib/format.ts';
 
 const hashes = { configuration: '0x', inbox: '0x', position: 0 };
@@ -36,16 +36,3 @@ test('coins worth ether: wei past a JavaScript number, exactly', () => {
   assert.equal(number('1000000000000000001'), '1,000,000,000,000,000,001');
 });
 
-test("the coins: this browser's first, then the largest, then by id", () => {
-  const coins = [
-    { id: '0x03', owner: '0xb', value: '5' },
-    { id: '0x01', owner: '0xb', value: '9' },
-    { id: '0x02', owner: '0xa', value: '1' },
-    { id: '0x00', owner: '0xb', value: '5' },
-  ];
-  const alice = (key: string) => (key === '0xa' ? { name: 'Alice', secret: '', key } : undefined);
-  const cells = cellsOf(coins, alice);
-  assert.deepEqual(cells.map((c) => c.id), ['0x02', '0x01', '0x00', '0x03']);
-  assert.deepEqual([cells[0].kind, cells[0].owner], ['live mine', 'Alice']);
-  assert.equal(cells[1].kind, 'live');
-});

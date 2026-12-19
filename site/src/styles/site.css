@@ -314,21 +314,6 @@ a.card:hover { border-color: var(--hover); text-decoration: none; }
 .badge.new { color: var(--amber); background: var(--amber-bg); }
 .badge.app { color: var(--grey); background: var(--grey-bg); text-transform: none; }
 
-/* A glance at a machine's state: a run of cells the width of its card, cut off where the card ends. */
-.glance { display: flex; gap: 4px; overflow: hidden; background: var(--well); border: 1px solid var(--line); padding: 8px; height: 76px; align-items: stretch; }
-.glance .cell { position: static; flex: 0 0 44px; height: auto; }
-.glance .coin { position: static; flex: 0 0 84px; height: auto; }
-.glance p { margin: auto; color: var(--soft); font-size: 12.5px; text-align: center; }
-
-/* A coin of a coins machine, as a card's glance shows it. */
-.coin { flex: 0 0 92px; height: 62px; border: 1px solid var(--rule); text-align: center; padding: 3px 4px 4px; overflow: hidden; }
-.coin i, .coin b, .coin u { display: block; font-style: normal; font-weight: 400; text-decoration: none; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.coin i { font-size: 10px; line-height: 14px; color: var(--soft); }
-.coin b { font-size: 15px; line-height: 22px; }
-.coin u { font-size: 10.5px; line-height: 16px; color: var(--soft); }
-.coin.live { background: var(--panel); border-color: var(--line); }
-.coin.mine { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
-.coin.mine u { color: var(--link); }
 .share { height: 4px; background: var(--track); min-width: 90px; margin-top: 8px; }
 .share div { height: 100%; background: var(--accent); }
 

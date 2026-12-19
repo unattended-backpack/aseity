@@ -92,9 +92,7 @@
   const kind = $derived(at === null ? null : machineShape(shape, at));
   $effect(() => {
     if (!ready || !model) return;
-    const cards = [...model.machines].sort((a, b) => b.posted - a.posted || b.index - a.index).slice(0, CAP.cards)
-      .map((m) => model.machines.length > 6 && !m.messages.length);
-    keepShape(shapeOf(model, cards, model.machines.length > CAP.cards));
+    keepShape(shapeOf(model, model.machines.length, model.machines.length > CAP.cards));
   });
 </script>
 

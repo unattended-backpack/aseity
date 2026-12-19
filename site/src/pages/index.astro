@@ -23,7 +23,8 @@ import { DEFAULT, DEFAULT_MACHINE, SHAPE } from '../lib/shape';
             connected = localStorage.getItem('connected') === '1';
             shape = JSON.parse(localStorage.getItem(SHAPE) || 'null');
           } catch { /* nothing kept */ }
-          if (!shape || !Array.isArray(shape.cards) || typeof shape.machines !== 'object') shape = DEFAULT;
+          if (shape && Array.isArray(shape.cards)) shape.cards = shape.cards.length;
+          if (!shape || typeof shape.cards !== 'number' || typeof shape.machines !== 'object') shape = DEFAULT;
           const found = /^#\/machine\/(\d{1,9})$/.exec(location.hash);
           const root = document.documentElement;
           root.dataset.at = !connected ? 'welcome' : found ? 'machine' : 'hub';
@@ -49,7 +50,7 @@ import { DEFAULT, DEFAULT_MACHINE, SHAPE } from '../lib/shape';
           document.documentElement.dataset.cut = '';
           if (at === 'welcome') return;
           const counts = at === 'hub'
-            ? { cards: shape.cards.length, rows: shape.rows, settlements: shape.settlements, more: shape.more ? 1 : 0, costs: shape.costs ? 1 : 0 }
+            ? { cards: shape.cards, rows: shape.rows, settlements: shape.settlements, more: shape.more ? 1 : 0, costs: shape.costs ? 1 : 0 }
             : { chips: machine.chips, rows: machine.rows, settlements: machine.settlements, exits: machine.exits, holders: machine.holders,
                 tip: machine.tip ? 1 : 0, costs: machine.costs ? 1 : 0 };
           const scope = document.currentScript.parentElement;
@@ -58,7 +59,6 @@ import { DEFAULT, DEFAULT_MACHINE, SHAPE } from '../lib/shape';
             if (!shown(list)) continue;
             const items = [...list.children].filter((node) => node.hasAttribute('data-sk-item'));
             items.slice(counts[list.dataset.skList] ?? items.length).forEach((node) => node.remove());
-            if (list.dataset.skList === 'cards') items.forEach((card, i) => shape.cards[i] && card.querySelector('[data-sk-glance]')?.remove());
           }
           for (const node of scope.querySelectorAll('[data-sk-if]')) if (shown(node) && !counts[node.dataset.skIf]) node.remove();
           for (const node of scope.querySelectorAll('[data-sk-unless]')) if (shown(node) && counts[node.dataset.skUnless]) node.remove();
