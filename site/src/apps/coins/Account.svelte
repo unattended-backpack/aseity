@@ -144,10 +144,10 @@
     <label><span>Deposit</span><span class="unit-box"><input type="text" inputmode="decimal" spellcheck="false" aria-label="Ether to deposit" bind:value={draft.deposit} /><span class="unit">Ether</span></span></label>
     <button type="button" class:busy={note.busy && pressed === 'deposit'} disabled={off || !canPost() || wei(draft.deposit) === null} onclick={deposit}>Deposit</button>
   </div>
-  <p class="note">Transparently deposit Ether to this account's coins. The deposit makes one coin of it.</p>
+  <p class="note">Transparently deposit Ether to this machine.</p>
 
   <hr class="split" />
-  <label><span>Transfer to</span><input type="text" spellcheck="false" placeholder="a key on this machine: 0x and 64 hex digits" aria-label="The key paid" bind:value={draft.payTo} /></label>
+  <label><span>Transfer to</span><input type="text" spellcheck="false" placeholder="a key" aria-label="The key paid" bind:value={draft.payTo} /></label>
   <div class="field" style="margin-top:10px">
     <label><span>Amount</span><span class="unit-box"><input type="text" inputmode="decimal" spellcheck="false" aria-label="Ether transferred" bind:value={draft.payEther} /><span class="unit">Ether</span></span></label>
     <button type="button" class="primary" class:busy={note.busy && pressed === 'transfer'} disabled={off || !handing || wei(draft.payEther) === null || !/^0x[0-9a-fA-F]{64}$/.test(draft.payTo.trim())} onclick={() => send(false)}>Transfer</button>
