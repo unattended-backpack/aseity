@@ -9,7 +9,6 @@
   import Exits from './Exits.svelte';
   import MachineFacts from './MachineFacts.svelte';
   import MessageTable from './MessageTable.svelte';
-  import PendingNote from './PendingNote.svelte';
   import PostPool from './PostPool.svelte';
   import Settle from './Settle.svelte';
   import Settlements from './Settlements.svelte';
@@ -26,7 +25,6 @@
 </script>
 
 <Details {machine} />
-<PendingNote {machine} />
 <View {model} {machine} />
 <div class="stack"><PostPool /></div>
 <div class="stack across"><Settle {model} /></div>
