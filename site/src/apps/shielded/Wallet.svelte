@@ -137,7 +137,7 @@
 </script>
 
 <section class="shielded-wallet">
-  <h2>Your shielded wallet</h2>
+  <h2>Shielded Account</h2>
   <div class="address">
     <span class="label">Address</span>
     {#if wallet.address}
@@ -204,7 +204,7 @@
     <label><span>Amount</span><span class="unit-box"><input type="text" inputmode="decimal" aria-label="Ether paid privately" bind:value={privateEther} /><span class="unit">Ether</span></span></label>
     <button type="button" class:busy={wallet.busy && pressed === 'private'} disabled={off || !ok(privateEther) || !shielded(privateTo)} onclick={() => press('private', () => wallet.private(privateTo.trim(), wei(privateEther)))}>Commit to Deposit</button>
   </div>
-  <p class="note">New Ether, straight from the vault to a payee: {who} makes the payment and posts only its commitment, so the chain sees Ether go in and no payee. Once the operator has read it, {who} proves the reveal, an entry naming the escrow's entry, and hands it over; the next batch posted carries it. Until then a cancel pays the Ether back to this vault.</p>
+  <p class="note">Privately deposit Ether directly to a shielded account. This requires a second step: the Ether first waits in escrow under a commitment that does not name the account, so the chain sees Ether go in and no payee. Once the operator has read the commitment, Reveal hands over a proof of the payment and the next batch carries it into the pool. Until then, Cancel returns the Ether to your vault.</p>
   {#if wallet.balance?.private.length}
     <ul class="notes">
       {#each wallet.balance.private as p}
@@ -214,7 +214,7 @@
   {/if}
   <div class="row">
     <button type="button" class:busy={wallet.busy && pressed === 'reveal'} disabled={off || !wallet.balance?.private.length} onclick={() => press('reveal', () => wallet.reveal())}>Reveal</button>
-    <button type="button" class:busy={wallet.busy && pressed === 'cancel'} disabled={off} onclick={() => press('cancel', () => wallet.cancel())}>Cancel What This Vault Escrowed</button>
+    <button type="button" class:busy={wallet.busy && pressed === 'cancel'} disabled={off} onclick={() => press('cancel', () => wallet.cancel())}>Cancel</button>
   </div>
 
   <hr class="split" />
