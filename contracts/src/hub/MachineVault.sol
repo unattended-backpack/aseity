@@ -4,7 +4,8 @@ pragma solidity ^0.8.31;
 import { Hub } from "./Hub.sol";
 import { Codec } from "../machine/Codec.sol";
 
-/// A withdrawal reads a configuration the hub never pinned for the machine.
+/// A withdrawal reads a configuration the machine neither stands at nor had
+/// pinned on the hub.
 error NotPinned ();
 
 /// A withdrawal names an exit the configuration's outbox does not hold.
@@ -61,9 +62,11 @@ struct Envelope {
   The machine's configuration holds an outbox: a Merkle tree of depth 32 whose
   leaf `i` is exit `i`, `H(to, value)`. The standard library of the machine's
   guest appends an exit only out of the wei it holds, so the exits of the
-  machine never come to more than was posted into it. Once a configuration is
-  pinned on the hub (`Hub.pin`), anyone shows an exit under it and the vault
-  pays it once (`withdraw`).
+  machine never come to more than was posted into it. Anyone shows an exit
+  under the configuration the machine stands at, or under one pinned on the
+  hub (`Hub.pin`), and the vault pays it once (`withdraw`). The outbox only
+  grows, so an exit stays under every later configuration; a pin keeps a
+  withdrawal good while settlements move the machine on.
 
   It holds an escrow too: a tree of the same depth whose leaf `i` is the
   entry of a private message's commitment, a message posted with an empty
@@ -278,14 +281,15 @@ contract MachineVault {
   }
 
   /**
-    Pay exit `index` of a pinned configuration, once. An exit names its account
+    Pay exit `index` of the configuration the machine stands at, or of one
+    pinned, once. An exit names its account
     as a word, which the vault reads as the address in its low twenty bytes:
     the vault sends there, or, when that account calls, to whichever account it
     names, so an account that cannot take ether is not stranded. A send that
     fails reverts, and the exit stays unpaid.
 
-    @param _e A configuration of the machine the hub pinned; reverts with
-      `NotPinned` otherwise.
+    @param _e The configuration the machine stands at on the hub, or one the
+      hub pinned for it; reverts with `NotPinned` otherwise.
     @param _index The exit's index; reverts with `NoExit` unless it is below
       `exits` and the leaf climbs to `outbox`, and with `Paid` if it was paid.
     @param _to The account the exit names, as a word.
@@ -301,7 +305,11 @@ contract MachineVault {
     bytes32[DEPTH] calldata _path,
     address _payee
   ) external {
-    if (!hub.pinned(machine, configuration(_e))) {
+    bytes32 _configuration = configuration(_e);
+    if (
+      _configuration != hub.configurationOf(machine) &&
+      !hub.pinned(machine, _configuration)
+    ) {
       revert NotPinned();
     }
     if (

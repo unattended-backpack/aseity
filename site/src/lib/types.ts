@@ -93,7 +93,8 @@ export interface ReplicaMachine {
   created: At;
   posted: number;
   unsettled: number;
-  settled: { configuration: Hex; position: number | null };
+  /** Where its last settlement took it, opened if this page can: what a withdrawal reads with no pin. */
+  settled: { configuration: Hex; position: number | null; envelope?: Envelope | null };
   /** The state with every message run: its shape is the app's. Null for a machine not followed. */
   tip: Tip | null;
   alarm: string | null;

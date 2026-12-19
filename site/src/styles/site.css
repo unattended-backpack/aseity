@@ -493,10 +493,7 @@ table.fixed td.nowrap, table.fixed.wide td { white-space: normal; overflow-wrap:
 .unit-box { position: relative; display: block; }
 .unit-box input { display: block; padding-right: 58px; }
 .unit-box .unit { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); font-size: 12px; color: var(--soft); pointer-events: none; }
-.exit-steps { margin: 12px 0; padding-left: 22px; display: flex; flex-direction: column; gap: 12px; }
-.exit-steps li { color: var(--soft); font-size: 13px; line-height: 20px; }
-.exit-steps li b { color: var(--ink); font-weight: 400; }
-.exit-steps .field { margin-top: 8px; align-items: center; }
+.pin-tool { margin-top: 14px; align-items: center; }
 /* A machine's details, then its own view under them: the gap between boxes. */
 .machine-details { margin-bottom: 16px; }
 /* Toasts (Toasts.svelte): at the bottom left, over the page, the newest lowest, the stack growing upwards; a press

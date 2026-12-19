@@ -90,19 +90,9 @@
         <h2>Exits</h2>
         <p class="about">
           An exit is Ether this machine pays out of its vault to an address: a withdrawal of its coins, for one. Its messages
-          make exits; the vault pays one in two steps, and anyone can take either.
+          make exits. Once a settlement takes an exit in, anyone can withdraw it, and the vault pays each exit once. The address
+          it names may have it sent anywhere; anyone else can only send it to that address.
         </p>
-        <ol class="exit-steps">
-          <li>
-            <b>Pin the Settled State.</b> The vault pays only exits held in a state the hub has pinned: one settled. Once a settlement
-            moves the machine on, pin again to pay the exits it made.
-            <div class="field"><button type="button" class="pin sk" disabled>Pin the Settled State</button><span class="note"><Skeleton chars={32} /></span></div>
-          </li>
-          <li>
-            <b>Withdraw.</b> Each exit under a pin is paid once. The address it names may have it sent anywhere; anyone else can
-            only send it to that address.
-          </li>
-        </ol>
         {#if m.exits || all}
           <table data-sk-if="exits">
             <thead><tr><th class="num">#</th><th>To</th><th class="num">Amount</th><th></th></tr></thead>
@@ -112,6 +102,12 @@
           </table>
         {/if}
         {#if !m.exits || all}<p class="note" data-sk-unless="exits">No exit yet.</p>{/if}
+        <div class="field pin-tool"><button type="button" class="pin sk" disabled>Pin the Settled State</button><span class="note"><Skeleton chars={32} /></span></div>
+        <p class="note">
+          Optional. A withdrawal reads the state the machine is settled at. If a settlement lands first, the withdrawal fails,
+          costs only its gas, and is sent again under the new state. A pin keeps a state good for withdrawals forever, for a
+          machine that settles faster than a withdrawal lands.
+        </p>
       </section>
     </div>
     <div class="stack">

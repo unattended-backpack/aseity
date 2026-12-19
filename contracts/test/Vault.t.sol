@@ -83,6 +83,12 @@ contract VaultTest is Test {
 
   /// Put the machine at `configuration`, as a settlement would, and pin it.
   function settleAt (bytes32 _configuration) internal {
+    standAt(_configuration);
+    hub.pin(vault.machine());
+  }
+
+  /// Put the machine at `configuration`, as a settlement would, unpinned.
+  function standAt (bytes32 _configuration) internal {
     // `machines` is slot 0 of the hub: a dynamic array of five-word structs.
     bytes32 _first = keccak256(abi.encode(uint256(0)));
     uint256 _index = vault.machine();
@@ -91,7 +97,7 @@ contract VaultTest is Test {
     );
     (, bytes32 _now, , , ) = hub.machines(_index);
     assertEq(_now, _configuration, "the machine stands where it was put");
-    hub.pin(_index);
+    assertEq(hub.configurationOf(_index), _configuration);
   }
 
   function test_the_vault_creates_and_alone_posts () public {
@@ -216,6 +222,8 @@ contract VaultTest is Test {
     vm.expectRevert(NotPinned.selector);
     vault.withdraw(_e, 0, w(_alice), 1 ether, _path0, address(0));
     settleAt(vault.configuration(_e));
+    // The machine moves on: the pin keeps the configuration good.
+    standAt(keccak256("elsewhere"));
 
     vm.expectRevert(NoExit.selector);
     vault.withdraw(_e, 0, w(_alice), 2 ether, _path0, address(0));
@@ -252,5 +260,33 @@ contract VaultTest is Test {
     settleAt(vault.configuration(_fewer));
     vm.expectRevert(NoExit.selector);
     vault.withdraw(_fewer, 2, w(address(_carol)), 3 ether, _path2, address(0));
+  }
+
+  function test_the_configuration_the_machine_stands_at_needs_no_pin () public {
+    address _alice = makeAddr("alice");
+    vm.deal(address(vault), 10 ether);
+    bytes32[] memory _leaves = new bytes32[](2);
+    _leaves[0] = vault.exit(w(_alice), 1 ether);
+    _leaves[1] = vault.exit(w(_alice), 2 ether);
+    (bytes32 _root, bytes32[32] memory _path0) = outbox(_leaves, 0);
+    (, bytes32[32] memory _path1) = outbox(_leaves, 1);
+    Envelope memory _e = Envelope({
+      app: APP, inbox: keccak256("inbox"), held: 3 ether, outbox: _root,
+      exits: 2, escrow: Codec.hash(vault.empty(), 0), posted: vault.POSTED_EMPTY()
+    });
+    uint256 _m = vault.machine();
+
+    standAt(vault.configuration(_e));
+    vault.withdraw(_e, 0, w(_alice), 1 ether, _path0, address(0));
+    assertEq(_alice.balance, 1 ether);
+    assertFalse(hub.pinned(_m, vault.configuration(_e)), "paid with no pin");
+
+    // Once the machine moves on, the configuration is good only if pinned.
+    standAt(keccak256("elsewhere"));
+    vm.expectRevert(NotPinned.selector);
+    vault.withdraw(_e, 1, w(_alice), 2 ether, _path1, address(0));
+
+    vm.expectRevert(UnknownMachine.selector);
+    hub.configurationOf(_m + 1);
   }
 }

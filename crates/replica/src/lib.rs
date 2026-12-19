@@ -670,11 +670,14 @@ impl Followed {
         self.follow.as_ref().map_or(&[], |follow| &follow.standard().outbox.owed)
     }
 
-    /// What `MachineVault.withdraw` is shown to pay exit `index` under the pinned configuration `configuration`:
-    /// the envelope, the exit and its path. `None` if the configuration is not pinned, or holds no such exit.
+    /// What `MachineVault.withdraw` is shown to pay exit `index` under `configuration`, the one the machine stands at
+    /// or one pinned: the envelope, the exit and its path. `None` if it is neither, or holds no such exit.
     pub fn exit_proof(&self, configuration: &Word, index: u64) -> Option<(Envelope, Word, Word, [Word; aseity::DEPTH])> {
-        let pin = self.pins.iter().find(|pin| pin.configuration == *configuration)?;
-        let envelope = pin.envelope.or_else(|| self.envelope_of(configuration))?;
+        let pin = self.pins.iter().find(|pin| pin.configuration == *configuration);
+        if pin.is_none() && self.settled != *configuration {
+            return None;
+        }
+        let envelope = pin.and_then(|pin| pin.envelope).or_else(|| self.envelope_of(configuration))?;
         if index >= envelope.exits {
             return None;
         }
@@ -1205,12 +1208,12 @@ impl Replica {
         Some(())
     }
 
-    /// The calldata of `MachineVault.withdraw` for exit `index` of `machine` under the pinned `configuration`,
-    /// paying `payee` when the exit's own account sends it; and what it pays, as JSON.
+    /// The calldata of `MachineVault.withdraw` for exit `index` of `machine` under `configuration`, the one it stands at
+    /// or one pinned, paying `payee` when the exit's own account sends it; and what it pays, as JSON.
     pub fn withdrawal(&self, machine: u64, configuration: &Word, index: u64, payee: &[u8; 20]) -> Result<(Vec<u8>, Value), String> {
         let followed = self.machines.get(usize::try_from(machine).map_err(|_| "no such machine")?).ok_or("no such machine")?;
         let (envelope, to, value, path) =
-            followed.exit_proof(configuration, index).ok_or("no such exit under a configuration pinned for that machine")?;
+            followed.exit_proof(configuration, index).ok_or("no such exit under the configuration that machine stands at or one pinned")?;
         let mut calldata = keccak256::hash(WITHDRAW.as_bytes())[..4].to_vec();
         calldata.extend(envelope.abi());
         calldata.extend(aseity_word(index));
@@ -1327,6 +1330,8 @@ impl Replica {
             "settled": {
                 "configuration": hex(&followed.settled), "position": followed.position, "inbox": hex(&followed.settled_inbox),
                 "queue": followed.taken, "messages": followed.settled_count,
+                // Opened: what a withdrawal reads with no pin.
+                "envelope": followed.envelope_of(&followed.settled).map(|e| e.json()),
             },
             "tip": tip, "alarm": followed.alarm,
             // With the entries an operator holds and has not posted: the tip, and what each would do.

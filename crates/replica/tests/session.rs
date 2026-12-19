@@ -96,9 +96,15 @@ fn the_session_is_rebuilt_from_its_logs() {
     for log in &all[cut..] {
         replica.take_rpc_log(log).unwrap();
     }
+    // Before any pin, each exit the session owes is shown under the configuration its machine stands at.
+    let finals = words(&session["final_configurations"]);
+    for machine in session["exit_machine"].as_array().unwrap().iter().map(|m| m.as_u64().unwrap() as usize) {
+        assert_eq!(replica.machines[machine].settled, finals[machine], "machine {machine} stands where the session left it");
+        assert!(replica.machines[machine].pins.iter().all(|pin| pin.configuration != finals[machine]), "not pinned there");
+        assert!(replica.machines[machine].exit_proof(&finals[machine], 0).is_some(), "an exit under where machine {machine} stands");
+    }
     // Every machine pinned where the session leaves it: each opens to the words the reference gives, and every exit
     // the session owes is one a vault pays under its pin.
-    let finals = words(&session["final_configurations"]);
     for (k, configuration) in finals.iter().enumerate() {
         let pin = logs::pinned(&hub, k as u64, configuration, 80, k as u64);
         replica.take_rpc_log(&pin).unwrap();

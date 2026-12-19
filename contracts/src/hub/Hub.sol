@@ -768,6 +768,24 @@ contract Hub {
   }
 
   /**
+    The configuration `machine` stands at: where its last settlement took it,
+    or its genesis. A withdrawal reads it without a pin.
+
+    @param _machine The machine's index; reverts with `UnknownMachine` unless it
+      was created.
+
+    @return _ Its current configuration.
+  */
+  function configurationOf (
+    uint256 _machine
+  ) external view returns (bytes32) {
+    if (_machine >= machines.length) {
+      revert UnknownMachine();
+    }
+    return machines[_machine].configuration;
+  }
+
+  /**
     Where `machine` settles: this chain, this contract, its index. A proof made
     for another settles nothing of it.
 
