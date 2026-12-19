@@ -40,5 +40,5 @@ export const settlementColumns = (costs: boolean): { head: string; kind?: 'num' 
         { head: 'Joins and root', kind: 'num' as const, chars: 15 },
         { head: 'Landing', kind: 'num' as const, chars: 9 },
       ]
-    : [{ head: 'Transaction', chars: 14 }]),
+    : [{ head: 'Transaction', chars: 15 }]),
 ];

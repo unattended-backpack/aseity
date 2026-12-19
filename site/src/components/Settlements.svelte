@@ -1,6 +1,7 @@
 <!-- The settlements, all of them or those that moved one machine. -->
 <script lang="ts">
-  import { listed, number, plural, seconds, short } from '../lib/format';
+  import { brief, listed, number, plural, seconds } from '../lib/format';
+  import CopyText from './CopyText.svelte';
   import { HINT } from '../lib/ladder';
   import { hrefOf } from '../lib/route.svelte';
   import type { Model } from '../lib/survey';
@@ -36,7 +37,7 @@
               {/if}
             </td>
             {#if !costs}
-              <td class="mono" title={g.tx}>{short(g.tx)}</td>
+              <td class="one-line"><CopyText value={g.tx} text={brief(g.tx)} /></td>
             {:else if g.stats}
               <td class="num">{number(g.stats.messages)}</td>
               <td class="num">{number(g.stats.leaves)}</td>

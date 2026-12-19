@@ -7,6 +7,8 @@ export const number = (n: number | string | bigint) =>
 export const plural = (n: number, one: string, many = one + 's') => number(n) + ' ' + (n === 1 ? one : many);
 export const listed = (items: (string | number)[]) =>
   items.length < 2 ? items.join('') : items.slice(0, -1).join(', ') + ' and ' + items[items.length - 1];
+/** A hash as the wallet shows it in brief: 0x and its first six digits, and its last six. */
+export const brief = (hex: string) => (hex.length > 18 ? hex.slice(0, 8) + '…' + hex.slice(-6) : hex);
 export const short = (hex: Hex | null | undefined) => (hex && hex.length > 22 ? hex.slice(0, 10) + '…' + hex.slice(-8) : hex || '');
 export const seconds = (s: number) =>
   s >= 60 ? Math.floor(s / 60) + ' min ' + Math.round(s % 60) + ' s' : (s < 10 ? s.toFixed(1) : Math.round(s)) + ' s';
