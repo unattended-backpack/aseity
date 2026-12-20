@@ -32,7 +32,7 @@
       );
     } else if (m.settled.inbox) {
       // A machine this page does not run: the inbox the hub holds, as far as it has settled.
-      out.push({ label: 'Inbox', value: m.settled.inbox, words: 'The hash of all machine inbox messages from Ethereum, as settled to Ethereum.' });
+      out.push({ label: 'Inbox', value: m.settled.inbox, words: 'The hash of all machine inbox messages from Ethereum.' });
     }
     return out;
   });
