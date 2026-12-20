@@ -93,13 +93,13 @@ export interface ReplicaMachine {
   created: At;
   posted: number;
   unsettled: number;
-  /** Where its last settlement took it, opened if this page can: what a withdrawal reads with no pin. */
+  /** Where its last settlement took it, opened if this page can: what an execution reads with no pin. */
   /** Where the hub has settled it to: its configuration, and the inbox that configuration states. */
   settled: { configuration: Hex; position: number | null; inbox?: Hex; envelope?: Envelope | null };
   /** The state with every message run: its shape is the app's. Null for a machine not followed. */
   tip: Tip | null;
   alarm: string | null;
-  /** The configurations pinned on the hub, each opened if this page can: what a withdrawal reads. */
+  /** The configurations pinned on the hub, each opened if this page can: what an execution reads. */
   pins: Pin[];
   /** Every exit the run has made, in the outbox's order. */
   exits: Exit[];
@@ -146,9 +146,16 @@ export interface Pin {
 
 export interface Exit {
   index: number;
+  /** The account it calls. */
   to: Hex;
   /** Wei, as a decimal string. */
   value: string;
+  /** The data it calls with: `0x` for a payment. */
+  data: Hex;
+  /** The account inside the machine it is from: zero for the machine itself. */
+  origin: Hex;
+  /** The account that may give it up. */
+  owner: Hex;
 }
 
 export interface Tip {

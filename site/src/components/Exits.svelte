@@ -1,5 +1,5 @@
-<!-- What a machine pays out: its exits, each withdrawn under the state the machine is settled at, or a pinned one
-     (Pinned States). The standard's, for every kind. -->
+<!-- What a machine does on Ethereum: its exits, each a call executed under the state the machine is settled at, or a
+     pinned one (Pinned States), or given up by its owner. The standard's, for every kind. -->
 <script lang="ts">
   import { account } from '../lib/account.svelte';
   import { etherExact } from '../lib/format';
@@ -7,9 +7,10 @@
   import { kept } from '../lib/kept';
   import { Note } from '../lib/note.svelte';
   import { canPost } from '../lib/posting';
-  import type { Hex } from '../lib/types';
+  import type { Exit, Hex } from '../lib/types';
   import { sendNoted } from '../lib/send';
   import type { Machine } from '../lib/survey';
+  import CopyText from './CopyText.svelte';
   import Fitted from './Fitted.svelte';
   import Skeleton from './Skeleton.svelte';
   import { untrack } from 'svelte';
@@ -17,7 +18,7 @@
   let { machine: m }: { machine: Machine } = $props();
 
   const note = $derived(kept('machine ' + m.index + ' exits', () => new Note()));
-  // The state a withdrawal of each exit reads: the one the machine is settled at, which the vault reads with no pin,
+  // The state an execution of each exit reads: the one the machine is settled at, which the vault reads with no pin,
   // or else the last pin that holds it. The outbox only grows, so a settled exit stays under every later state.
   const under = (index: number): { configuration: Hex } | undefined =>
     m.settled.envelope && m.settled.envelope.exits > index ? m.settled
@@ -35,48 +36,59 @@
       if (untrack(() => paid[k]) || !under(k)) continue;
       hub.rpc<Hex>('eth_call', [{ to: vault, data: PAID + k.toString(16).padStart(64, '0') }, 'latest'])
         .then((word) => (paid[k] = BigInt(word) !== 0n))
-        // Not read: the withdrawal is offered, and its gas, worked out first, says if it was paid.
+        // Not read: the execution is offered, and its gas, worked out first, says if it was done.
         .catch(() => (paid[k] ??= false));
     }
   });
 
-  /** The exit whose withdrawal the note is at work on. */
+  /** The exit whose execution or giving up the note is at work on. */
   let doing = $state<number | null>(null);
   const send = (what: string, tx: { to: Hex; data: Hex }) => sendNoted(note, what, tx);
 
-  // A withdrawal reads the state the machine is settled at. If a settlement moves it on before the withdrawal lands,
-  // the vault refuses it and pays nothing; it is built again against the new state and sent once more.
-  const withdraw = async (index: number) => {
+  // An execution reads the state the machine is settled at. If a settlement moves it on before the execution lands,
+  // the vault refuses it and nothing is done; it is built again against the new state and sent once more. A call that
+  // fails changes nothing either, and its error is said.
+  const execute = async (index: number) => {
     const once = async () => {
       const p = under(index);
-      if (!p || !hub.replica || !account.using) return null;
+      if (!p || !hub.replica) return null;
       doing = index;
-      const out = JSON.parse(hub.replica.withdrawal(m.index, p.configuration, index, account.using.address));
-      return { at: p.configuration, sent: await send('Withdrew ' + etherExact(out.exit.value) + ' Ether', { to: out.to, data: out.data }) };
+      const out = JSON.parse(hub.replica.execution(m.index, p.configuration, index));
+      return { at: p.configuration, sent: await send('Executed exit ' + index, { to: out.to, data: out.data }) };
     };
     const first = await once();
     if (!first || first.sent) return;
     await hub.tick();
     if (m.settled.configuration === first.at) return;
-    note.say('The machine settled again before the withdrawal landed; withdrawing under the state it stands at now');
+    note.say('The machine settled again before the execution landed; executing under the state it stands at now');
     await once();
   };
+  // Its owner gives an exit up, its Ether sent to the owner.
+  const abandon = (index: number) => {
+    const p = under(index);
+    if (!p || !hub.replica || !account.using) return;
+    doing = index;
+    const out = JSON.parse(hub.replica.abandonment(m.index, p.configuration, index, account.using.address));
+    void send('Gave up exit ' + index, { to: out.to, data: out.data });
+  };
+  const owns = (e: Exit) => !!account.using && account.using.address.toLowerCase() === e.owner.toLowerCase();
 </script>
 
 {#if m.tip}
 <section>
   <h2>Exits</h2>
   <p class="about">
-    An exit is Ether this machine pays out of its vault to an address: a withdrawal of its coins, for one. Its messages
-    make exits. Once a settlement takes an exit in, anyone can withdraw it, and the vault pays each exit once. The address
-    it names may have it sent anywhere; anyone else can only send it to that address. A withdrawal reads the state the
-    machine is settled at, or one pinned under Pinned States. If a settlement lands first, the withdrawal fails, costs
-    only its gas, and is sent again under the new state.
+    An exit is a call this machine makes on Ethereum out of the Ether it holds: a payment to an address, such as a
+    withdrawal of its coins, or a call to a contract with data, which the contract is told came from an account inside
+    the machine. Its messages make exits. Once a settlement takes an exit in, anyone can execute it, once. A call that
+    fails, short of gas or refused, changes nothing and can be executed again; only the exit's owner can give it up, and
+    have its Ether sent to itself. An execution reads the state the machine is settled at, or one pinned under Pinned
+    States.
   </p>
   {#if m.exits.length}
     <div class="scroll window">
-    <table class="fixed stack-md"><colgroup><col style:width="calc(6ch + 20px)" /><col /><col style:width="calc(22ch + 20px)" /><col style:width="calc(16ch + 20px)" /></colgroup>
-      <thead><tr><th class="num">#</th><th>To</th><th class="num">Amount</th><th></th></tr></thead>
+    <table class="fixed stack-lg"><colgroup><col style:width="calc(6ch + 20px)" /><col /><col style:width="calc(22ch + 20px)" /><col /><col /><col /><col style:width="calc(22ch + 36px)" /></colgroup>
+      <thead><tr><th class="num">#</th><th>To</th><th class="num">Amount</th><th>Data</th><th>Origin</th><th>Owner</th><th></th></tr></thead>
       <tbody>
         {#each m.exits as e (e.index)}
           {@const p = under(e.index)}
@@ -84,11 +96,14 @@
             <td class="num" data-head="#">{e.index}</td>
             <td class="exit-to" data-head="To"><Fitted value={e.to} /></td>
             <td class="num" data-head="Amount">{etherExact(e.value)} Ether</td>
-            <td data-head="">
+            <td class="one-line" data-head="Data">{#if e.data === '0x'}<span class="soft">none</span>{:else}<CopyText value={e.data} fill />{/if}</td>
+            <td class="one-line" data-head="Origin">{#if /^0x0*$/.test(e.origin)}<span class="soft">the machine</span>{:else}<CopyText value={e.origin} fill />{/if}</td>
+            <td class="exit-to" data-head="Owner"><Fitted value={e.owner} /></td>
+            <td class="one-line" data-head="">
               {#if !p}Not settled yet
               {:else if paid[e.index] === undefined}<Skeleton chars={8} />
-              {:else if paid[e.index]}Paid
-              {:else}<button type="button" class="copy" class:busy={note.busy && doing === e.index} disabled={!canPost() || note.busy} onclick={() => withdraw(e.index)}>Withdraw</button>{/if}
+              {:else if paid[e.index]}Done
+              {:else}<button type="button" class="copy" class:busy={note.busy && doing === e.index} disabled={!canPost() || note.busy} onclick={() => execute(e.index)}>Execute</button>{#if owns(e)}{' '}<button type="button" class="copy" disabled={!canPost() || note.busy} onclick={() => abandon(e.index)}>Give Up</button>{/if}{/if}
             </td>
           </tr>
         {/each}

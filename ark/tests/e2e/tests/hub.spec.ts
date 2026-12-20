@@ -719,22 +719,25 @@ test('chrome: Coins is the account in use\'s: Ark gives its key, and makes and p
     await expect(lastToast).toHaveClass(/good/, { timeout: 120_000 })
     await expect(sum).toHaveText('0.07 Ether', { timeout: 60_000 })
 
-    // Posted and settled, the withdrawal is an exit, withdrawn under the settled state with no pin.
+    // Posted and settled, the withdrawal is an exit, executed under the settled state with no pin.
     const exits = tab.locator('section').filter({ has: tab.getByRole('heading', { name: 'Exits' }) })
-    const row = exits.locator('tbody tr').filter({ hasText: account.toLowerCase() }).last()
+    // The To cell may show the address shortened to fit; its title holds it whole.
+    const row = exits.locator('tbody tr').filter({ has: tab.locator('td.exit-to [title="' + account.toLowerCase() + '"]') }).last()
     await tab.locator('#post-pool').click()
     await expect(row).toContainText('Not settled yet', { timeout: 120_000 })
     const settle = tab.locator('#settle')
     await settle.click()
     await expect(settle).toHaveText(/^Settle in/, { timeout: 600_000 })
     await settle.click()
-    await expect(row.getByRole('button', { name: 'Withdraw' })).toBeVisible({ timeout: 300_000 })
+    await expect(row.getByRole('button', { name: 'Execute' })).toBeVisible({ timeout: 300_000 })
+    // The exit pays the account itself, its owner: it may give it up as well.
+    await expect(row.getByRole('button', { name: 'Give Up' })).toBeVisible()
     const pins = tab.locator('section').filter({ has: tab.getByRole('heading', { name: 'Pinned States' }) })
     const first = pins.locator('tbody tr').first()
     await expect(first).toContainText('settled, not pinned')
     const before = await pins.locator('tbody tr').count()
-    await row.getByRole('button', { name: 'Withdraw' }).click()
-    await expect(row).toContainText('Paid', { timeout: 120_000 })
+    await row.getByRole('button', { name: 'Execute' }).click()
+    await expect(row).toContainText('Done', { timeout: 120_000 })
     await expect(first).toContainText('settled, not pinned')
 
     // Pinned: the settled state's row becomes the pin's, with its transaction; pressed, it is Verify a Fact's state.

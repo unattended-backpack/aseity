@@ -108,17 +108,18 @@
       <section>
         <h2>Exits</h2>
         <p class="about">
-          An exit is Ether this machine pays out of its vault to an address: a withdrawal of its coins, for one. Its messages
-          make exits. Once a settlement takes an exit in, anyone can withdraw it, and the vault pays each exit once. The address
-          it names may have it sent anywhere; anyone else can only send it to that address. A withdrawal reads the state the
-          machine is settled at, or one pinned under Pinned States. If a settlement lands first, the withdrawal fails, costs
-          only its gas, and is sent again under the new state.
+          An exit is a call this machine makes on Ethereum out of the Ether it holds: a payment to an address, such as a
+          withdrawal of its coins, or a call to a contract with data, which the contract is told came from an account inside
+          the machine. Its messages make exits. Once a settlement takes an exit in, anyone can execute it, once. A call that
+          fails, short of gas or refused, changes nothing and can be executed again; only the exit's owner can give it up, and
+          have its Ether sent to itself. An execution reads the state the machine is settled at, or one pinned under Pinned
+          States.
         </p>
         {#if m.exits || all}
-          <div class="scroll window" data-sk-if="exits"><table class="fixed stack-md"><colgroup><col style:width="calc(6ch + 20px)" /><col /><col style:width="calc(22ch + 20px)" /><col style:width="calc(16ch + 20px)" /></colgroup>
-            <thead><tr><th class="num">#</th><th>To</th><th class="num">Amount</th><th></th></tr></thead>
+          <div class="scroll window" data-sk-if="exits"><table class="fixed stack-lg"><colgroup><col style:width="calc(6ch + 20px)" /><col /><col style:width="calc(22ch + 20px)" /><col /><col /><col /><col style:width="calc(22ch + 36px)" /></colgroup>
+            <thead><tr><th class="num">#</th><th>To</th><th class="num">Amount</th><th>Data</th><th>Origin</th><th>Owner</th><th></th></tr></thead>
             <tbody data-sk-list="exits">
-              {#each { length: m.exits }}<tr data-sk-item><td class="num" data-head="#"><Skeleton chars={2} /></td><td class="exit-to" data-head="To"><span class="mono fill"><Skeleton chars={42} /></span></td><td class="num" data-head="Amount"><Skeleton chars={12} /></td><td data-head=""><Skeleton chars={8} /></td></tr>{/each}
+              {#each { length: m.exits }}<tr data-sk-item><td class="num" data-head="#"><Skeleton chars={2} /></td><td class="exit-to" data-head="To"><span class="mono fill"><Skeleton chars={14} /></span></td><td class="num" data-head="Amount"><Skeleton chars={12} /></td><td class="one-line" data-head="Data"><Skeleton chars={8} /></td><td class="one-line" data-head="Origin"><Skeleton chars={11} /></td><td class="exit-to" data-head="Owner"><span class="mono fill"><Skeleton chars={14} /></span></td><td class="one-line" data-head=""><Skeleton chars={8} /></td></tr>{/each}
             </tbody>
           </table></div>
         {/if}
