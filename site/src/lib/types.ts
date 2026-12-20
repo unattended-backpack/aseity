@@ -124,7 +124,7 @@ export interface PooledEntry {
   proven?: boolean;
 }
 
-/** A configuration of the standard, opened: what `MachineVault.withdraw` is shown. */
+/** A configuration of the standard, opened: what `MachineVault.execute` is shown. */
 export interface Envelope {
   app: Hex;
   inbox: Hex;

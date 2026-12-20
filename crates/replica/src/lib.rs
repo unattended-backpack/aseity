@@ -326,7 +326,7 @@ impl Queued {
 }
 
 /// A configuration of the standard, opened: its kind's word and its standard ledger's words, which
-/// `MachineVault.withdraw` reads an exit under.
+/// `MachineVault.execute` reads an exit under.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Envelope {
     pub app: Word,
@@ -365,7 +365,7 @@ impl Envelope {
         })
     }
 
-    /// Its seven words, as `MachineVault.withdraw` takes the struct.
+    /// Its seven words, as `MachineVault.execute` takes the struct.
     fn abi(&self) -> Vec<u8> {
         [self.app, self.inbox, self.held, self.outbox, aseity_word(self.exits), self.escrow, self.posted].concat()
     }
@@ -673,7 +673,7 @@ impl Followed {
         self.follow.as_ref().map_or(&[], |follow| &follow.standard().outbox.owed)
     }
 
-    /// What `MachineVault.withdraw` is shown to pay exit `index` under `configuration`, the one the machine stands at
+    /// What `MachineVault.execute` is shown to make exit `index` under `configuration`, the one the machine stands at
     /// or one pinned: the envelope, the exit and its path. `None` if it is neither, or holds no such exit.
     pub fn exit_proof(&self, configuration: &Word, index: u64) -> Option<(Envelope, aseity::Exit, [Word; aseity::DEPTH])> {
         let pin = self.pins.iter().find(|pin| pin.configuration == *configuration);
@@ -695,6 +695,47 @@ impl Followed {
         }
         Some((envelope, exits[index as usize].clone(), outbox.path(index)))
     }
+}
+
+/// The calldata of `MachineVault.execute` for exit `index` of the configuration `envelope` opens, whose siblings are
+/// `path`: the head, then the data's length and its bytes, padded to a word.
+pub fn execute_calldata(envelope: &Envelope, index: u64, exit: &aseity::Exit, path: &[Word; aseity::DEPTH]) -> Vec<u8> {
+    let mut calldata = keccak256::hash(EXECUTE.as_bytes())[..4].to_vec();
+    calldata.extend(envelope.abi());
+    calldata.extend(aseity_word(index));
+    calldata.extend(exit.to);
+    calldata.extend(exit.value);
+    // The data's offset, past the head: the envelope's seven words, the index, to and value, the offset itself, origin,
+    // owner and the path.
+    calldata.extend(aseity_word(32 * (7 + 3 + 1 + 2 + aseity::DEPTH as u64)));
+    calldata.extend(exit.origin);
+    calldata.extend(exit.owner);
+    for sibling in path {
+        calldata.extend(sibling);
+    }
+    calldata.extend(aseity_word(exit.data.len() as u64));
+    calldata.extend(&exit.data);
+    calldata.resize(calldata.len() + (32 - exit.data.len() % 32) % 32, 0);
+    calldata
+}
+
+/// The calldata of `MachineVault.abandon` for exit `index`, as `execute_calldata`, its data named by its digest and its
+/// wei sent to `payee`.
+pub fn abandon_calldata(envelope: &Envelope, index: u64, exit: &aseity::Exit, path: &[Word; aseity::DEPTH], payee: &[u8; 20]) -> Vec<u8> {
+    let mut calldata = keccak256::hash(ABANDON.as_bytes())[..4].to_vec();
+    calldata.extend(envelope.abi());
+    calldata.extend(aseity_word(index));
+    calldata.extend(exit.to);
+    calldata.extend(exit.value);
+    calldata.extend(aseity::flat(&exit.data));
+    calldata.extend(exit.origin);
+    calldata.extend(exit.owner);
+    for sibling in path {
+        calldata.extend(sibling);
+    }
+    calldata.extend([0u8; 12]);
+    calldata.extend(payee);
+    calldata
 }
 
 pub struct Replica {
@@ -1214,43 +1255,14 @@ impl Replica {
     /// the machine is settled at or one pinned, and the exit as JSON.
     pub fn execution(&self, machine: u64, configuration: &Word, index: u64) -> Result<(Vec<u8>, Value), String> {
         let (envelope, exit, path) = self.exit_of(machine, configuration, index)?;
-        let mut calldata = keccak256::hash(EXECUTE.as_bytes())[..4].to_vec();
-        calldata.extend(envelope.abi());
-        calldata.extend(aseity_word(index));
-        calldata.extend(exit.to);
-        calldata.extend(exit.value);
-        // The data's offset, past the head: the envelope's seven words, the index, to and value, the offset itself,
-        // origin, owner and the path.
-        calldata.extend(aseity_word(32 * (7 + 3 + 1 + 2 + aseity::DEPTH as u64)));
-        calldata.extend(exit.origin);
-        calldata.extend(exit.owner);
-        for sibling in path {
-            calldata.extend(sibling);
-        }
-        calldata.extend(aseity_word(exit.data.len() as u64));
-        calldata.extend(&exit.data);
-        calldata.resize(calldata.len() + (32 - exit.data.len() % 32) % 32, 0);
-        Ok((calldata, Self::exit_json(index, &exit)))
+        Ok((execute_calldata(&envelope, index, &exit, &path), Self::exit_json(index, &exit)))
     }
 
     /// The calldata of `MachineVault.abandon` for exit `index` of `machine` under `configuration`, its wei sent to
     /// `payee`: only the exit's owner may send it.
     pub fn abandonment(&self, machine: u64, configuration: &Word, index: u64, payee: &[u8; 20]) -> Result<(Vec<u8>, Value), String> {
         let (envelope, exit, path) = self.exit_of(machine, configuration, index)?;
-        let mut calldata = keccak256::hash(ABANDON.as_bytes())[..4].to_vec();
-        calldata.extend(envelope.abi());
-        calldata.extend(aseity_word(index));
-        calldata.extend(exit.to);
-        calldata.extend(exit.value);
-        calldata.extend(aseity::flat(&exit.data));
-        calldata.extend(exit.origin);
-        calldata.extend(exit.owner);
-        for sibling in path {
-            calldata.extend(sibling);
-        }
-        calldata.extend([0u8; 12]);
-        calldata.extend(payee);
-        Ok((calldata, Self::exit_json(index, &exit)))
+        Ok((abandon_calldata(&envelope, index, &exit, &path, payee), Self::exit_json(index, &exit)))
     }
 
     fn exit_of(&self, machine: u64, configuration: &Word, index: u64) -> Result<(Envelope, aseity::Exit, [Word; aseity::DEPTH]), String> {

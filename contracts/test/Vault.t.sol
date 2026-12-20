@@ -425,8 +425,9 @@ contract VaultTest is Test {
   }
 
   /// The vault never calls the hub, which takes its word for a message's
-  /// origin and wei, nor itself; data goes only to code, and a target is an
-  /// address. Each such exit is its owner's to give up.
+  /// origin and wei, nor itself; data goes only to code. Each such exit is its
+  /// owner's to give up. A word wider than an address names the address in its
+  /// low twenty bytes.
   function test_the_vault_calls_neither_the_hub_nor_itself () public {
     vm.deal(address(vault), 1 ether);
     address _owner = makeAddr("owner");
@@ -448,8 +449,8 @@ contract VaultTest is Test {
     vault.execute(_e, 1, w(address(vault)), 0, "", 0, w(_owner), _p[1]);
     vm.expectRevert(NoTarget.selector);
     vault.execute(_e, 2, w(_account), 0, _data, 0, w(_owner), _p[2]);
-    vm.expectRevert(NoTarget.selector);
     vault.execute(_e, 3, _wide, 0, "", 0, w(_owner), _p[3]);
+    assertTrue(vault.paid(3), "the wide word's address was called");
     (, , , uint256 _messages, ) = hub.machines(vault.machine());
     assertEq(_messages, 0, "nothing was posted");
 

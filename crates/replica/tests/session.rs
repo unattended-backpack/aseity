@@ -123,7 +123,7 @@ fn the_session_is_rebuilt_from_its_logs() {
         assert_eq!(aseity::Outbox::climb(&exit.leaf(), 0, &path), envelope.outbox);
         let (calldata, _) = replica.execution(*machine, &finals[*machine as usize], 0).unwrap();
         assert_eq!(calldata.len(), 4 + 32 * (7 + 3 + 1 + 2 + 32 + 1), "the head, and the empty data's length");
-        assert_eq!(calldata[..4], keccak256::hash(replica::EXECUTE.as_bytes())[..4]);
+        assert_eq!(calldata[..4], [0x7c, 0x71, 0x2d, 0xb2], "MachineVault.execute's selector (forge inspect)");
         let (calldata, _) = replica.abandonment(*machine, &finals[*machine as usize], 0, &[0xee; 20]).unwrap();
         assert_eq!(calldata.len(), 4 + 32 * (7 + 3 + 3 + 32 + 1));
     }

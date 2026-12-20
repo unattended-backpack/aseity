@@ -22,7 +22,7 @@ error NotSent ();
 /// origin and wei from.
 error Forbidden ();
 
-/// An exit's target is not an address, or carries data and has no code.
+/// An exit carries data and its target has no code.
 error NoTarget ();
 
 /// Only an exit's owner gives it up.
@@ -344,9 +344,9 @@ contract MachineVault {
       hub pinned for it; reverts with `NotPinned` otherwise.
     @param _index The exit's index; reverts with `NoExit` unless it is below
       `exits` and the leaf climbs to `outbox`, and with `Paid` if it is done.
-    @param _to The account it calls, as a word; reverts with `NoTarget` unless
-      it is an address, which has code if the exit carries data, and with
-      `Forbidden` if it is the hub or this vault.
+    @param _to The account it calls, as a word, read as the address in its low
+      twenty bytes; reverts with `NoTarget` if the exit carries data and that
+      address has no code, and with `Forbidden` if it is the hub or this vault.
     @param _value The wei it sends.
     @param _data The data it calls with.
     @param _origin The account inside the machine it is from.
@@ -366,9 +366,6 @@ contract MachineVault {
     open(
       _e, _index, exit(_to, _value, Codec.flat(_data), _origin, _owner), _path
     );
-    if (uint256(_to) >> 160 != 0) {
-      revert NoTarget();
-    }
     address _target = address(uint160(uint256(_to)));
     if (_target == address(hub) || _target == address(this)) {
       revert Forbidden();
@@ -400,8 +397,9 @@ contract MachineVault {
     @param _value The wei it sends.
     @param _data The digest of the data it calls with (`Codec.flat`).
     @param _origin The account inside the machine it is from.
-    @param _owner The account that may give it up; reverts with `NotOwner`
-      unless it is the caller.
+    @param _owner The account that may give it up, as a word, read as the
+      address in its low twenty bytes; reverts with `NotOwner` unless it is the
+      caller.
     @param _path The leaf's siblings, the lowest first.
     @param _payee Where its wei goes; reverts with `NotSent` if it takes none.
   */
@@ -416,7 +414,7 @@ contract MachineVault {
     bytes32[DEPTH] calldata _path,
     address _payee
   ) external {
-    if (_owner != word(msg.sender)) {
+    if (address(uint160(uint256(_owner))) != msg.sender) {
       revert NotOwner();
     }
     open(_e, _index, exit(_to, _value, _data, _origin, _owner), _path);

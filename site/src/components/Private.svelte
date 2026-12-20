@@ -30,7 +30,7 @@
   {#if part.state === 'claimed'}
     <Fact label="Claimed by" value={'a reveal in the batch #' + number(part.by ?? 0) + ': its ' + (e.value ? etherExact(e.value) + ' ' : '') + 'Ether went as the reveal says'} />
   {:else if part.state === 'cancelled'}
-    <Fact label="Cancelled by" value={'#' + number(part.by ?? 0) + ': its ' + (e.value ? etherExact(e.value) + ' ' : '') + 'Ether went back to ' + (e.origin ?? 'its poster') + ' as an exit, which that account withdraws under Exits'} />
+    <Fact label="Cancelled by" value={'#' + number(part.by ?? 0) + ': its ' + (e.value ? etherExact(e.value) + ' ' : '') + 'Ether went back to ' + (e.origin ?? 'its poster') + ' as an exit, executed under Exits'} />
   {:else}
     <Fact label="Waiting" value="the escrow holds its Ether until a reveal in a batch claims it, or its poster cancels it" />
     <button type="button" class:busy={note.busy} disabled={!canPost() || !poster || note.busy} onclick={() => note.cancel(e.machine, part.entry)}>
