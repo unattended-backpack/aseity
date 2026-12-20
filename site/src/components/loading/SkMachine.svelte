@@ -87,20 +87,19 @@
   <section>
     <h2>Pinned States</h2>
     <p class="about">
-      A pin records on the hub, for good, that this machine stood at a state. A withdrawal and a fact can read the state
-      the machine is settled at with no pin, until a settlement moves it on; a pinned state stays readable forever. A pin
-      pins the state the machine is settled at.{#if m.tip || all}<span data-sk-if="tip"> Press a row to look up a fact at its state.</span>{/if}
+      The current state of a machine can be pinned. This records the state such that it remains an available anchor for
+      proof generation even if state advances.
     </p>
     <div class="scroll window">
       <table class="fixed stack-md">
-        <colgroup><col style:width="calc(10ch + 16px)" /><col /><col style:width="calc(20ch + 16px)" /></colgroup>
+        <colgroup><col style:width="calc(10ch + 16px)" /><col /><col /></colgroup>
         <thead><tr><th class="num">Block</th><th>State</th><th>Transaction</th></tr></thead>
         <tbody data-sk-list="pins">
           {#each { length: m.pins }}<tr data-sk-item><td class="num" data-head="Block"><Skeleton chars={8} /></td><td class="one-line" data-head="State"><Skeleton chars={15} /></td><td class="one-line" data-head="Transaction"><Skeleton chars={15} /></td></tr>{/each}
         </tbody>
       </table>
     </div>
-    <div class="field pin-tool"><button type="button" class="pin sk" disabled>Pin the State</button></div>
+    <div class="field pin-tool"><button type="button" class="pin sk" disabled>Pin</button></div>
   </section>
 </div>
 {#if m.tip || all}

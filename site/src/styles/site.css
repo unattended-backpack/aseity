@@ -85,6 +85,8 @@ h2 { font-size: 13px; line-height: 20px; text-transform: uppercase; letter-spaci
 /* A value that copies itself when pressed (CopyText.svelte): green a moment, then its own color; nothing moves. */
 button.copy-text { border: 0; padding: 0; background: transparent; color: var(--ink); text-align: left; cursor: copy; white-space: nowrap; }
 button.copy-text:hover { color: var(--link); }
+button.copy-text.fill-copy { display: block; width: 100%; min-width: 0; flex: 1 1 0; overflow: hidden; }
+button.copy-text.fill-copy .fill { display: block; white-space: nowrap; overflow: hidden; }
 button.copy-text.copied { animation: copied 1.6s ease-in forwards; }
 @keyframes copied { 0%, 50% { color: var(--green); } }
 .soft { color: var(--soft); }
@@ -467,7 +469,7 @@ button.busy::after { background-image: linear-gradient(90deg, transparent 0%, tr
 /* Buttons whose words change keep the width of their longest. */
 /* Post and Settle stand one above the other: one width, which their longest labels fit. */
 button.settle, button.post-pool { width: calc(30ch + 36px); white-space: nowrap; }
-button.pin { min-width: calc(23ch + 28px); }
+button.pin { width: 100%; }
 /* A copy icon's box (Copy.svelte), not there yet. */
 span.sk.icon-sk { width: 24px; height: 24px; vertical-align: middle; }
 button.deposit { min-width: calc(20ch + 28px); }

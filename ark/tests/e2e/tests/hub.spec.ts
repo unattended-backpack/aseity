@@ -738,8 +738,8 @@ test('chrome: Coins is the account in use\'s: Ark gives its key, and makes and p
     await expect(first).toContainText('settled, not pinned')
 
     // Pinned: the settled state's row becomes the pin's, with its transaction; pressed, it is Verify a Fact's state.
-    await pins.getByRole('button', { name: 'Pin the State' }).click()
-    await expect(pins.getByRole('button', { name: 'State Pinned' })).toBeVisible({ timeout: 120_000 })
+    await pins.getByRole('button', { name: 'Pin', exact: true }).click()
+    await expect(pins.getByRole('button', { name: 'Pinned', exact: true })).toBeVisible({ timeout: 120_000 })
     await expect(first).not.toContainText('settled, not pinned')
     await expect(pins.locator('tbody tr')).toHaveCount(before)
     await first.locator('td.num').click()
