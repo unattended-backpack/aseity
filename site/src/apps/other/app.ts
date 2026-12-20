@@ -11,5 +11,5 @@ export const other: App<RawEntry> = {
   unit: (n) => plural(n, 'step'),
   end: () => Infinity,
   asks: (e) => (text(e.first).slice(0, 200) || 'nothing') + (size(e.second) ? ' and ' + plural(size(e.second), 'byte') : ''),
-  did: () => 'not run here',
+  did: () => 'unknown',
 };
