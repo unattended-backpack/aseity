@@ -729,10 +729,21 @@ test('chrome: Coins is the account in use\'s: Ark gives its key, and makes and p
     await expect(settle).toHaveText(/^Settle in/, { timeout: 600_000 })
     await settle.click()
     await expect(row.getByRole('button', { name: 'Withdraw' })).toBeVisible({ timeout: 300_000 })
-    await expect(exits.locator('.pin-tool .note')).toHaveText('None pinned yet')
+    const pins = tab.locator('section').filter({ has: tab.getByRole('heading', { name: 'Pinned States' }) })
+    const first = pins.locator('tbody tr').first()
+    await expect(first).toContainText('settled, not pinned')
+    const before = await pins.locator('tbody tr').count()
     await row.getByRole('button', { name: 'Withdraw' }).click()
     await expect(row).toContainText('Paid', { timeout: 120_000 })
-    await expect(exits.locator('.pin-tool .note')).toHaveText('None pinned yet')
+    await expect(first).toContainText('settled, not pinned')
+
+    // Pinned: the settled state's row becomes the pin's, with its transaction; pressed, it is Verify a Fact's state.
+    await pins.getByRole('button', { name: 'Pin the State' }).click()
+    await expect(pins.getByRole('button', { name: 'State Pinned' })).toBeVisible({ timeout: 120_000 })
+    await expect(first).not.toContainText('settled, not pinned')
+    await expect(pins.locator('tbody tr')).toHaveCount(before)
+    await first.locator('td.num').click()
+    await expect(tab.locator('#fact-at')).toHaveValue(/^0x[0-9a-f]{64}$/)
 
     done = true
     await answering

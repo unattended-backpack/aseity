@@ -14,6 +14,8 @@ export interface MachineShape {
   tip: boolean;
   chips: number;
   exits: number;
+  /** The rows of its pinned states: each pin, and the settled state if it is not pinned. */
+  pins: number;
   rows: number;
   settlements: number;
   /** Of a coins machine: who holds its coins. */
@@ -35,11 +37,11 @@ export interface Shape {
  * The most of each a skeleton has. Past these the page is long already, and what grows is below what is first seen; the
  * page as it loads holds a skeleton of each this long, cut to what was kept (index.astro), so they stay few.
  */
-export const CAP = { cards: 12, rows: 12, settlements: 6, exits: 10, holders: 10, chips: 5 };
+export const CAP = { cards: 12, rows: 12, settlements: 6, exits: 10, pins: 10, holders: 10, chips: 5 };
 const cap = (n: number, most: number) => Math.max(0, Math.min(most, n));
 
 export const DEFAULT: Shape = { cards: 2, more: false, rows: 3, settlements: 1, machines: {} };
-export const DEFAULT_MACHINE: MachineShape = { kind: 'brainfuck', tip: true, chips: 1, exits: 0, rows: 3, settlements: 1, holders: 1 };
+export const DEFAULT_MACHINE: MachineShape = { kind: 'brainfuck', tip: true, chips: 1, exits: 0, pins: 1, rows: 3, settlements: 1, holders: 1 };
 
 export function lastShape(): Shape {
   try {
@@ -74,6 +76,7 @@ export function shapeOf(model: Model, cards: number, more: boolean): Shape {
       tip: !!m.tip,
       chips: cap(telescope(m.heads).length, CAP.chips),
       exits: cap(m.exits.length, CAP.exits),
+      pins: cap(m.pins.length + (m.pins.some((p) => p.configuration === m.settled.configuration) ? 0 : 1), CAP.pins),
       rows: cap(m.rows.length, CAP.rows),
       settlements: cap(settled.length, CAP.settlements),
       holders: cap(new Set((tip?.coins ?? []).map((c) => c.owner)).size, CAP.holders),

@@ -14,7 +14,7 @@
   // svelte-ignore state_referenced_locally
   if (at === 'every') drawEvery();
   const longest: Shape = { cards: CAP.cards, more: true, rows: CAP.rows, settlements: CAP.settlements, machines: {} };
-  const of = (kind: string | null): MachineShape => ({ kind, tip: true, chips: CAP.chips, exits: CAP.exits, rows: CAP.rows, settlements: CAP.settlements, holders: CAP.holders });
+  const of = (kind: string | null): MachineShape => ({ kind, tip: true, chips: CAP.chips, exits: CAP.exits, pins: CAP.pins, rows: CAP.rows, settlements: CAP.settlements, holders: CAP.holders });
 </script>
 
 {#if at === 'every'}

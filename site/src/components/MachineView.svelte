@@ -10,6 +10,7 @@
   import Exits from './Exits.svelte';
   import MachineFacts from './MachineFacts.svelte';
   import MessageTable from './MessageTable.svelte';
+  import PinnedStates from './PinnedStates.svelte';
   import PostPool from './PostPool.svelte';
   import Settle from './Settle.svelte';
   import Settlements from './Settlements.svelte';
@@ -29,6 +30,7 @@
 <View {model} {machine} />
 <div class="stack"><PostPool /></div>
 <div class="stack across"><Settle {model} /></div>
+<div class="stack"><PinnedStates {machine} /></div>
 <div class="stack"><Exits {machine} /></div>
 <div class="stack"><MachineFacts {machine} /></div>
 <div class="tables">

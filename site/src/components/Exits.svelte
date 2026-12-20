@@ -1,14 +1,14 @@
-<!-- What a machine pays out: its exits, each withdrawn under the state the machine is settled at, and a pin, which
-     keeps a state good for a withdrawal after the machine moves on. The standard's, for every kind. -->
+<!-- What a machine pays out: its exits, each withdrawn under the state the machine is settled at, or a pinned one
+     (Pinned States). The standard's, for every kind. -->
 <script lang="ts">
   import { account } from '../lib/account.svelte';
-  import { etherExact, number, plural, short } from '../lib/format';
+  import { etherExact } from '../lib/format';
   import { hub } from '../lib/hub.svelte';
   import { kept } from '../lib/kept';
   import { Note } from '../lib/note.svelte';
   import { canPost } from '../lib/posting';
   import type { Hex } from '../lib/types';
-  import { pinCalldata } from '../lib/wasm';
+  import { sendNoted } from '../lib/send';
   import type { Machine } from '../lib/survey';
   import Fitted from './Fitted.svelte';
   import Skeleton from './Skeleton.svelte';
@@ -22,7 +22,6 @@
   const under = (index: number): { configuration: Hex } | undefined =>
     m.settled.envelope && m.settled.envelope.exits > index ? m.settled
     : [...m.pins].reverse().find((p) => p.envelope && p.envelope.exits > index);
-  const pinnedHere = $derived(m.pins.some((p) => p.configuration === m.settled.configuration));
 
   /** `MachineVault.paid(index)`: whether exit `index` was paid. */
   const PAID = '0xefa51cda';
@@ -41,32 +40,10 @@
     }
   });
 
-  /** What the note is at work on: the pin, or an exit's withdrawal. */
-  let doing = $state<'pin' | number | null>(null);
-  /** Send `tx`, and say how it went: true once a block has taken it. */
-  async function send(what: string, tx: { to: Hex; data: Hex }): Promise<boolean> {
-    if (note.busy) return false;
-    note.busy = true;
-    try {
-      note.say('Waiting for ' + (account.using?.name ?? 'the wallet'));
-      const hash = await account.send(tx);
-      note.say('Sent, waiting for a block: ' + short(hash));
-      const at = Date.now();
-      const receipt = await account.mined(hash, () => Date.now() - at > 180_000);
-      if (!receipt) throw new Error('no block has taken ' + short(hash) + ' in three minutes');
-      note.say(what + ' in block ' + number(receipt.block) + '.', 'good');
-      note.tx = receipt.hash;
-      void hub.tick();
-      note.busy = false;
-      return true;
-    } catch (error) {
-      note.say('Not sent: ' + (error instanceof Error ? error.message : String(error)), 'bad');
-    }
-    note.busy = false;
-    return false;
-  }
+  /** The exit whose withdrawal the note is at work on. */
+  let doing = $state<number | null>(null);
+  const send = (what: string, tx: { to: Hex; data: Hex }) => sendNoted(note, what, tx);
 
-  const pin = () => ((doing = 'pin'), send('Pinned', { to: hub.cfg!.hub, data: pinCalldata(m.index) }));
   // A withdrawal reads the state the machine is settled at. If a settlement moves it on before the withdrawal lands,
   // the vault refuses it and pays nothing; it is built again against the new state and sent once more.
   const withdraw = async (index: number) => {
@@ -92,7 +69,9 @@
   <p class="about">
     An exit is Ether this machine pays out of its vault to an address: a withdrawal of its coins, for one. Its messages
     make exits. Once a settlement takes an exit in, anyone can withdraw it, and the vault pays each exit once. The address
-    it names may have it sent anywhere; anyone else can only send it to that address.
+    it names may have it sent anywhere; anyone else can only send it to that address. A withdrawal reads the state the
+    machine is settled at, or one pinned under Pinned States. If a settlement lands first, the withdrawal fails, costs
+    only its gas, and is sent again under the new state.
   </p>
   {#if m.exits.length}
     <div class="scroll window">
@@ -119,16 +98,5 @@
   {:else}
     <p class="note">No exit yet.</p>
   {/if}
-  <div class="field pin-tool">
-    <button type="button" class="pin" class:busy={note.busy && doing === 'pin'} disabled={!canPost() || note.busy || pinnedHere} onclick={pin}>
-      {pinnedHere ? 'Settled State Pinned' : 'Pin the Settled State'}
-    </button>
-    <span class="note">{m.pins.length ? plural(m.pins.length, 'state') + ' pinned; the last in block ' + number(m.pins[m.pins.length - 1].at.block) : 'None pinned yet'}</span>
-  </div>
-  <p class="note">
-    Optional. A withdrawal reads the state the machine is settled at. If a settlement lands first, the withdrawal fails,
-    costs only its gas, and is sent again under the new state. A pin keeps a state good for withdrawals forever, for a
-    machine that settles faster than a withdrawal lands.
-  </p>
 </section>
 {/if}

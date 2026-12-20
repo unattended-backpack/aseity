@@ -83,6 +83,26 @@
 {/if}
 <div class="stack"><SkPostPool /></div>
 <div class="stack across"><SkSettle /></div>
+<div class="stack">
+  <section>
+    <h2>Pinned States</h2>
+    <p class="about">
+      A pin records on the hub, for good, that this machine stood at a state. A withdrawal and a fact can read the state
+      the machine is settled at with no pin, until a settlement moves it on; a pinned state stays readable forever. A pin
+      pins the state the machine is settled at.{#if m.tip || all}<span data-sk-if="tip"> Press a row to look up a fact at its state.</span>{/if}
+    </p>
+    <div class="scroll window">
+      <table class="fixed stack-md">
+        <colgroup><col style:width="calc(10ch + 16px)" /><col /><col style:width="calc(20ch + 16px)" /></colgroup>
+        <thead><tr><th class="num">Block</th><th>State</th><th>Transaction</th></tr></thead>
+        <tbody data-sk-list="pins">
+          {#each { length: m.pins }}<tr data-sk-item><td class="num" data-head="Block"><Skeleton chars={8} /></td><td class="one-line" data-head="State"><Skeleton chars={15} /></td><td class="one-line" data-head="Transaction"><Skeleton chars={15} /></td></tr>{/each}
+        </tbody>
+      </table>
+    </div>
+    <div class="field pin-tool"><button type="button" class="pin sk" disabled>Pin the State</button></div>
+  </section>
+</div>
 {#if m.tip || all}
   <div class="contents" data-sk-if="tip">
     <div class="stack">
@@ -91,7 +111,9 @@
         <p class="about">
           An exit is Ether this machine pays out of its vault to an address: a withdrawal of its coins, for one. Its messages
           make exits. Once a settlement takes an exit in, anyone can withdraw it, and the vault pays each exit once. The address
-          it names may have it sent anywhere; anyone else can only send it to that address.
+          it names may have it sent anywhere; anyone else can only send it to that address. A withdrawal reads the state the
+          machine is settled at, or one pinned under Pinned States. If a settlement lands first, the withdrawal fails, costs
+          only its gas, and is sent again under the new state.
         </p>
         {#if m.exits || all}
           <div class="scroll window" data-sk-if="exits"><table class="fixed stack-md"><colgroup><col style:width="calc(6ch + 20px)" /><col /><col style:width="calc(22ch + 20px)" /><col style:width="calc(16ch + 20px)" /></colgroup>
@@ -102,12 +124,6 @@
           </table></div>
         {/if}
         {#if !m.exits || all}<p class="note" data-sk-unless="exits">No exit yet.</p>{/if}
-        <div class="field pin-tool"><button type="button" class="pin sk" disabled>Pin the Settled State</button><span class="note"><Skeleton chars={32} /></span></div>
-        <p class="note">
-          Optional. A withdrawal reads the state the machine is settled at. If a settlement lands first, the withdrawal fails,
-          costs only its gas, and is sent again under the new state. A pin keeps a state good for withdrawals forever, for a
-          machine that settles faster than a withdrawal lands.
-        </p>
       </section>
     </div>
     <div class="stack">
@@ -122,7 +138,7 @@
         <div class="field">
           <label><span>Fact Program</span><input type="text" placeholder="0x and 64 hex digits" disabled /></label>
           <label><span>Statement</span><input type="text" placeholder="0x and 64 hex digits" disabled /></label>
-          <label><span>State (the Settled State if empty)</span><input type="text" disabled /></label>
+          <label><span>State (the settled state if empty)</span><input type="text" disabled /></label>
         </div>
       </section>
     </div>
