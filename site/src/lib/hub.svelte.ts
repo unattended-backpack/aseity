@@ -174,7 +174,8 @@ class Hub {
       if (log.topics[0]?.toLowerCase() !== marker) continue;
       const upload = uploadOf.get(log.transactionHash);
       if (!upload) continue;
-      const found = await this.rpc<Log[]>('eth_getLogs', [{ address: uploads, fromBlock: '0x' + cfg.from.toString(16), toBlock: 'latest', topics: [entryTopic, upload, log.topics[1]] }]);
+      // Its entries were appended before the batch closed: looked for up to its block, in as few spans as the node takes.
+      const found = await this.#logsOver({ address: uploads, topics: [entryTopic, upload, log.topics[1]] }, cfg.from, Number(log.blockNumber));
       const calls: Hex[] = [];
       for (const e of found) {
         // `Entry(id, machine, kind, index, word)`.
@@ -185,6 +186,29 @@ class Hub {
       }
       log.batchEntries = calls;
     }
+  }
+
+  /** The blocks one filtered eth_getLogs may span, by node: whole until a node refuses as many. */
+  #spans = new Map<string, number>();
+
+  /** The logs a filter finds from one block to another, in spans as wide as the node takes, narrowed when it refuses. */
+  async #logsOver(filter: { address: Hex; topics: (Hex | null)[] }, from: number, to: number): Promise<Log[]> {
+    const found: Log[] = [];
+    while (from <= to) {
+      const span = this.#spans.get(reads.mark) ?? Infinity;
+      const end = Math.min(from + span - 1, to);
+      try {
+        found.push(...(await this.rpc<Log[]>('eth_getLogs', [{ ...filter, fromBlock: '0x' + from.toString(16), toBlock: '0x' + end.toString(16) }])));
+      } catch (error) {
+        const allowed = tooWide(error);
+        const asked = end - from + 1;
+        if (allowed === null || asked === 1) throw error;
+        this.#spans.set(reads.mark, allowed > 0 && allowed < asked ? allowed : Math.ceil(asked / 2));
+        continue;
+      }
+      from = end + 1;
+    }
+    return found;
   }
 
   #refresh(replica: Replica) {

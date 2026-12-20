@@ -7,6 +7,7 @@ const refused = (message: string, code?: number) => Object.assign(new Error(mess
 test('a node that allows fewer blocks says how many, or is asked for half', () => {
   assert.equal(tooWide(refused('log query range must not exceed 25 blocks', -32000)), 25);
   assert.equal(tooWide(refused('block range is too wide: max 10,000 blocks')), 10000);
+  assert.equal(tooWide(refused('query exceeds max block range 100000.', -32602)), 100000);
   assert.equal(tooWide(refused('query returned more than 10000 results', -32005)), 0);
   assert.equal(tooWide(refused('Log response size exceeded. You can make eth_getLogs requests with up to a 2K block range')), 0);
   assert.equal(tooWide(refused('too many requests', 429)), null);
