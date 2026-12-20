@@ -1,7 +1,7 @@
 # A stand-in kind on the machine standard, for the hub's own tests: its word never changes, and it takes the
 # messages the prover gives, each by its two streams' digests, which the inbox binds. After each it asks for the
-# exit the prover names, which the standard makes only out of what the machine holds. A commitment or a cancel the
-# standard rules on alone.
+# exit the prover names, a payment or a call with data, which the standard makes only out of what the machine holds.
+# A commitment or a cancel the standard rules on alone.
 from snark_lib import *
 
 def app_leaf(out, led, dom_0, dom_1):
@@ -37,7 +37,8 @@ def app_leaf(out, led, dom_0, dom_1):
             if special == 1:
                 as_wei(mid, nxt, d[0], d[1], d[2], d[3], o0, o1, v0, v1, paid, 0)
             else:
-                ask = StackBuf(5)
+                # The exit: its target, wei, data's digest, origin and owner, two cells each.
+                ask = StackBuf(11)
                 hint_witness(ask, "stub_ask")
-                as_exit(mid, nxt, ask[0], ask[1], ask[2], ask[3], ask[4])
+                as_call(mid, nxt, ask[0], ask[1], ask[2], ask[3], ask[4], ask[5], ask[6], ask[7], ask[8], ask[9], ask[10])
     return run * count ** (2 * AS_CELLS)

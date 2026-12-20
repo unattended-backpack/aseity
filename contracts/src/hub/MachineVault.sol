@@ -4,18 +4,29 @@ pragma solidity ^0.8.31;
 import { Hub } from "./Hub.sol";
 import { Codec } from "../machine/Codec.sol";
 
-/// A withdrawal reads a configuration the machine neither stands at nor had
-/// pinned on the hub.
+/// An exit is read under a configuration the machine neither stands at nor
+/// had pinned on the hub.
 error NotPinned ();
 
-/// A withdrawal names an exit the configuration's outbox does not hold.
+/// An exit named is not one the configuration's outbox holds.
 error NoExit ();
 
-/// An exit was paid before.
+/// An exit was executed or given up before.
 error Paid ();
 
-/// The vault could not send what an exit pays.
+/// The vault could not send what an exit gives up to its payee.
 error NotSent ();
+
+/// An exit's target is the hub or this vault, which the vault never calls: the
+/// vault is its machine's creator, the one account the hub takes a message's
+/// origin and wei from.
+error Forbidden ();
+
+/// An exit's target is not an address, or carries data and has no code.
+error NoTarget ();
+
+/// Only an exit's owner gives it up.
+error NotOwner ();
 
 /// A post's first byte string is a cancel's, which only `cancel` posts.
 error Reserved ();
@@ -60,13 +71,17 @@ struct Envelope {
   holding the ether sent, and the inbox commits to both.
 
   The machine's configuration holds an outbox: a Merkle tree of depth 32 whose
-  leaf `i` is exit `i`, `H(to, value)`. The standard library of the machine's
-  guest appends an exit only out of the wei it holds, so the exits of the
-  machine never come to more than was posted into it. Anyone shows an exit
-  under the configuration the machine stands at, or under one pinned on the
-  hub (`Hub.pin`), and the vault pays it once (`withdraw`). The outbox only
-  grows, so an exit stays under every later configuration; a pin keeps a
-  withdrawal good while settlements move the machine on.
+  leaf `i` is exit `i` (`exit`), a call the machine makes on L1: its target,
+  the wei it sends, its data, the account inside the machine it is from, and
+  the L1 account that may give it up. A payment is a call with no data. The
+  standard library of the machine's guest appends an exit only out of the wei
+  it holds, so the exits of the machine never come to more than was posted
+  into it. Anyone shows an exit under the configuration the machine stands
+  at, or under one pinned on the hub (`Hub.pin`), and the vault executes it
+  once (`execute`): only a call that succeeds is done, so an exit too short of
+  gas is executed again with more. Its owner alone gives it up (`abandon`).
+  The outbox only grows, so an exit stays under every later configuration; a
+  pin keeps an exit good while settlements move the machine on.
 
   It holds an escrow too: a tree of the same depth whose leaf `i` is the
   entry of a private message's commitment, a message posted with an empty
@@ -97,22 +112,38 @@ contract MachineVault {
   /// The machine's index on the hub.
   uint256 public immutable machine;
 
-  /// The exits paid, by index.
+  /// The exits done, executed or given up, by index.
   mapping (
     uint256 _index => bool _paid
   ) public paid;
 
+  /// The origin of the exit whose call is under way: what `origin` says.
+  bytes32 private transient current;
+
   /**
-    Exit `index` was paid: `value` wei, owed to `to`, sent to `payee`.
+    Exit `index` was executed: its call of `to`, with `value` wei, succeeded.
 
     @param index The exit's index in the outbox.
-    @param to The account the exit names.
-    @param payee The account paid: `to`, or one `to` named.
-    @param value The wei paid.
+    @param to The account called.
+    @param value The wei sent.
   */
-  event Withdrawn (
+  event Executed (
     uint256 indexed index,
     address indexed to,
+    uint256 value
+  );
+
+  /**
+    Exit `index` was given up by its owner, its wei sent to `payee`.
+
+    @param index The exit's index in the outbox.
+    @param owner The exit's owner.
+    @param payee The account paid.
+    @param value The wei paid.
+  */
+  event Abandoned (
+    uint256 indexed index,
+    address indexed owner,
     address payee,
     uint256 value
   );
@@ -230,16 +261,36 @@ contract MachineVault {
   /**
     The leaf of an exit.
 
-    @param _to The account the exit pays, as a word.
-    @param _value The wei it pays.
+    @param _to The account the exit calls, as a word.
+    @param _value The wei it sends.
+    @param _data The digest of the data it calls with (`Codec.flat`).
+    @param _origin The account inside the machine it is from.
+    @param _owner The account that may give it up, as a word.
 
-    @return _ `H(to, value)`.
+    @return _ `H(H(to, value), H(H(data, origin), owner))`.
   */
   function exit (
     bytes32 _to,
-    uint256 _value
+    uint256 _value,
+    bytes32 _data,
+    bytes32 _origin,
+    bytes32 _owner
   ) public pure returns (bytes32) {
-    return Codec.hash(_to, bytes32(_value));
+    return Codec.hash(
+      Codec.hash(_to, bytes32(_value)),
+      Codec.hash(Codec.hash(_data, _origin), _owner)
+    );
+  }
+
+  /**
+    The account inside the machine the exit whose call is under way is from:
+    what a target asks, with the vault as its caller, to know who in the
+    machine called it. Zero outside a call, and for a payment.
+
+    @return _ The origin.
+  */
+  function origin () external view returns (bytes32) {
+    return current;
   }
 
   /**
@@ -281,30 +332,117 @@ contract MachineVault {
   }
 
   /**
-    Pay exit `index` of the configuration the machine stands at, or of one
-    pinned, once. An exit names its account
-    as a word, which the vault reads as the address in its low twenty bytes:
-    the vault sends there, or, when that account calls, to whichever account it
-    names, so an account that cannot take ether is not stranded. A send that
-    fails reverts, and the exit stays unpaid.
+    Execute exit `index` of the configuration the machine stands at, or of one
+    pinned, once: call its target with its wei and its data, and nothing else.
+    Anyone executes it. The call has all the gas the caller gives, and if it
+    fails, this reverts with the target's own error: nothing is written, and
+    the exit waits to be executed again. So no gas a caller gives decides an
+    exit's fate, and none of a gas schedule's prices is assumed here. While the
+    call is under way `origin` says who in the machine it is from.
 
     @param _e The configuration the machine stands at on the hub, or one the
       hub pinned for it; reverts with `NotPinned` otherwise.
     @param _index The exit's index; reverts with `NoExit` unless it is below
-      `exits` and the leaf climbs to `outbox`, and with `Paid` if it was paid.
-    @param _to The account the exit names, as a word.
-    @param _value The wei it pays.
+      `exits` and the leaf climbs to `outbox`, and with `Paid` if it is done.
+    @param _to The account it calls, as a word; reverts with `NoTarget` unless
+      it is an address, which has code if the exit carries data, and with
+      `Forbidden` if it is the hub or this vault.
+    @param _value The wei it sends.
+    @param _data The data it calls with.
+    @param _origin The account inside the machine it is from.
+    @param _owner The account that may give it up.
     @param _path The leaf's siblings, the lowest first.
-    @param _payee Where to send when `to` calls; ignored otherwise.
   */
-  function withdraw (
+  function execute (
     Envelope calldata _e,
     uint256 _index,
     bytes32 _to,
     uint256 _value,
+    bytes calldata _data,
+    bytes32 _origin,
+    bytes32 _owner,
+    bytes32[DEPTH] calldata _path
+  ) external {
+    open(
+      _e, _index, exit(_to, _value, Codec.flat(_data), _origin, _owner), _path
+    );
+    if (uint256(_to) >> 160 != 0) {
+      revert NoTarget();
+    }
+    address _target = address(uint160(uint256(_to)));
+    if (_target == address(hub) || _target == address(this)) {
+      revert Forbidden();
+    }
+    if (_data.length != 0 && _target.code.length == 0) {
+      revert NoTarget();
+    }
+    bytes32 _outer = current;
+    current = _origin;
+    (bool _done, bytes memory _out) = _target.call{ value: _value }(_data);
+    if (!_done) {
+      assembly ("memory-safe") {
+        revert(add(_out, 0x20), mload(_out))
+      }
+    }
+    current = _outer;
+    emit Executed(_index, _target, _value);
+  }
+
+  /**
+    Give up exit `index` of the configuration the machine stands at, or of one
+    pinned: its owner alone, for a call that cannot succeed, or a payment it
+    would have sent elsewhere. Its wei goes to `payee`, with no data; the exit
+    is done.
+
+    @param _e The configuration, as `execute` reads it.
+    @param _index The exit's index, as `execute` reads it.
+    @param _to The account the exit calls, as a word.
+    @param _value The wei it sends.
+    @param _data The digest of the data it calls with (`Codec.flat`).
+    @param _origin The account inside the machine it is from.
+    @param _owner The account that may give it up; reverts with `NotOwner`
+      unless it is the caller.
+    @param _path The leaf's siblings, the lowest first.
+    @param _payee Where its wei goes; reverts with `NotSent` if it takes none.
+  */
+  function abandon (
+    Envelope calldata _e,
+    uint256 _index,
+    bytes32 _to,
+    uint256 _value,
+    bytes32 _data,
+    bytes32 _origin,
+    bytes32 _owner,
     bytes32[DEPTH] calldata _path,
     address _payee
   ) external {
+    if (_owner != word(msg.sender)) {
+      revert NotOwner();
+    }
+    open(_e, _index, exit(_to, _value, _data, _origin, _owner), _path);
+    (bool _sent, ) = _payee.call{ value: _value }("");
+    if (!_sent) {
+      revert NotSent();
+    }
+    emit Abandoned(_index, msg.sender, _payee, _value);
+  }
+
+  /**
+    Mark exit `index`, whose leaf is `leaf`, done: it must be one the
+    configuration `e` holds, which the machine stands at or had pinned, and not
+    done before.
+
+    @param _e The configuration.
+    @param _index The exit's index.
+    @param _leaf The exit's leaf.
+    @param _path The leaf's siblings, the lowest first.
+  */
+  function open (
+    Envelope calldata _e,
+    uint256 _index,
+    bytes32 _leaf,
+    bytes32[DEPTH] calldata _path
+  ) private {
     bytes32 _configuration = configuration(_e);
     if (
       _configuration != hub.configurationOf(machine) &&
@@ -315,7 +453,7 @@ contract MachineVault {
     if (
       _index >= _e.exits ||
       _index >> DEPTH != 0 ||
-      climb(exit(_to, _value), _index, _path) != _e.outbox
+      climb(_leaf, _index, _path) != _e.outbox
     ) {
       revert NoExit();
     }
@@ -323,12 +461,5 @@ contract MachineVault {
       revert Paid();
     }
     paid[_index] = true;
-    address _account = address(uint160(uint256(_to)));
-    address _dest = msg.sender == _account ? _payee : _account;
-    (bool _sent, ) = _dest.call{ value: _value }("");
-    if (!_sent) {
-      revert NotSent();
-    }
-    emit Withdrawn(_index, _account, _dest, _value);
   }
 }

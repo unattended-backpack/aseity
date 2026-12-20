@@ -444,9 +444,40 @@ impl Posting {
 }
 
 
-/// The leaf of an exit of `value` wei to `to`: `H(to, value)`.
+/// An exit: a call the vault makes once a settlement takes it in (`MachineVault.execute`), of `value` wei to `to`
+/// with the bytes `data`, which the target is told came from `origin`, an account inside the machine. A payment is an
+/// exit with no data. Only `owner`, an L1 account, may give it up (`MachineVault.abandon`), and have its wei sent where
+/// it says. `to` and `owner` are addresses as words.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Exit {
+    pub to: Word,
+    pub value: Word,
+    pub data: Vec<u8>,
+    pub origin: Word,
+    pub owner: Word,
+}
+
+impl Exit {
+    /// A payment of `value` wei to `to`: no data, from the machine itself (origin zero), which `to` may give up.
+    pub fn payment(to: &Word, value: &Word) -> Self {
+        Self { to: *to, value: *value, data: Vec::new(), origin: ZERO, owner: *to }
+    }
+
+    /// Its leaf in the outbox ([`call_leaf`]).
+    pub fn leaf(&self) -> Word {
+        call_leaf(&self.to, &self.value, &flat(&self.data), &self.origin, &self.owner)
+    }
+}
+
+/// The leaf of an exit whose data's digest is `data` (`flat`): `H(H(to, value), H(H(data, origin), owner))`, as the
+/// vault hashes it (`MachineVault.exit`) and the guest (`as_call`).
+pub fn call_leaf(to: &Word, value: &Word, data: &Word, origin: &Word, owner: &Word) -> Word {
+    h(&h(to, value), &h(&h(data, origin), owner))
+}
+
+/// The leaf of a payment of `value` wei to `to` ([`Exit::payment`]).
 pub fn exit_leaf(to: &Word, value: &Word) -> Word {
-    h(to, value)
+    Exit::payment(to, value).leaf()
 }
 
 /// The nodes of each height of a tree of depth [`DEPTH`] over `leaves`, from the leaves up, each level as long as it
@@ -482,9 +513,9 @@ fn path_of(leaves: &[Word], index: u64) -> [Word; DEPTH] {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Outbox {
     pub leaves: Vec<Word>,
-    /// Each exit's account and wei, as its leaf hashes them: what a withdrawal shows the vault. Kept by a replica;
-    /// no guest reads it.
-    pub owed: Vec<(Word, Word)>,
+    /// Each exit whole, as its leaf hashes it: what an execution shows the vault. Kept by a replica; no guest reads
+    /// it.
+    pub owed: Vec<Exit>,
 }
 
 impl Outbox {
@@ -497,7 +528,7 @@ impl Outbox {
         self.leaves.len() as u64
     }
 
-    /// The siblings of leaf `index`, the lowest first: what `MachineVault.withdraw` climbs, and what the guest
+    /// The siblings of leaf `index`, the lowest first: what `MachineVault.execute` climbs, and what the guest
     /// climbs to append there.
     pub fn path(&self, index: u64) -> [Word; DEPTH] {
         path_of(&self.leaves, index)
@@ -959,17 +990,23 @@ impl Ledger {
     /// Ask for an exit of `value` wei to `to`, if `want`: it is made if the purse holds the value and the outbox has
     /// room, as `as_exit` decides, and the hints that guest function reads are written. Whether it was made.
     pub fn exit(&mut self, want: bool, to: &Word, value: &Word, hints: &mut Hints) -> bool {
+        self.call(want, Exit::payment(to, value), hints)
+    }
+
+    /// Ask for the exit `exit`, if `want`: a call with its data, made as an exit is (`as_call`), out of the purse.
+    /// Whether it was made.
+    pub fn call(&mut self, want: bool, exit: Exit, hints: &mut Hints) -> bool {
         if !want || self.outbox.exits() >= MAX_EXITS {
             return false;
         }
-        let Some(left) = sub(&self.held, value) else {
+        let Some(left) = sub(&self.held, &exit.value) else {
             return false;
         };
         let index = self.outbox.exits();
         let path = self.outbox.path(index);
         hints.push("as_path", path.iter().flat_map(cells).collect());
-        self.outbox.leaves.push(exit_leaf(to, value));
-        self.outbox.owed.push((*to, *value));
+        self.outbox.leaves.push(exit.leaf());
+        self.outbox.owed.push(exit);
         self.held = left;
         true
     }
@@ -1011,7 +1048,7 @@ mod tests {
         let (first, second) = (flat(CANCEL), flat(&index));
         let taken = ledger.take(&cancel, &first, &second, &mut Hints::default());
         assert_eq!(ledger.wei(&first, &second, &index, &taken, true, &mut Hints::default()), Wei::Cancelled(Some(0), true));
-        assert_eq!(ledger.outbox.owed, vec![(bob, number(1))]);
+        assert_eq!(ledger.outbox.owed, vec![Exit::payment(&bob, &number(1))]);
         assert_eq!(ledger.claim(&c, 1, &mut Hints::default()), Some((alice, number(3))));
         assert_eq!(ledger.held, number(3), "Bob's wei went out by his cancel; Alice's stays held, for the kind's rule");
     }
@@ -1036,7 +1073,7 @@ mod tests {
         }
         assert_eq!(ledger.escrow.under(&c), vec![(0, alice, number(3))], "the entry stays open");
         assert_eq!(ledger.outbox.owed.len(), 6);
-        assert!(ledger.outbox.owed.iter().all(|(o, v)| *o == alice && *v == number(2)));
+        assert!(ledger.outbox.owed.iter().all(|e| *e == Exit::payment(&alice, &number(2))));
     }
 
     use super::*;
@@ -1117,15 +1154,17 @@ mod vectors {
             hex(&ledger.outbox.root()),
             hex(&ledger.configuration(&[0x22; 32])),
             hex(&Ledger::default().posted_word()),
+            hex(&Exit { to: address(&[0xc0; 20]), value: number(5), data: b"pcs/call".to_vec(), origin: [0x0c; 32], owner: address(&[0xd0; 20]) }.leaf()),
         ];
         assert_eq!(
             got,
             [
                 "2b032d8e2421ea16da92bbbacdb40d9e8a4da9b7f4682d7ba11cc3e5b36fe36e",
                 "27ae5ba08d7291c96c8cbddcc148bf48a6d68c7974b94356f53754ef6171d757",
-                "0f84afb8e7067249d6e27128d2e1e46fafff18ffe20e1d6434966e00f02b319d",
-                "35b2478f2936272e7d629abf3ba21216b56087581168dd3893aa0a81b79faa2d",
+                "1b73bdd6fe5dbde279779f03ef776151206b4fd504da7a460b26dc1bbc4779ce",
+                "894bfd7641bc1a2cdfd3d0f7cf5b4e1caaf350ec56f052e75a5f6220706dcdf3",
                 "00a587685dbad4c2600b732e3721609dcbf23bd8bbec460ca22a3e25b24e48d4",
+                "bcbdd437b8f1af885da55a54df96cf633e4e0136fe70860c054ab59e3bf85139",
             ]
         );
     }

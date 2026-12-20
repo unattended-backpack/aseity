@@ -118,12 +118,14 @@ fn the_session_is_rebuilt_from_its_logs() {
     let owed: Vec<u64> = session["exit_machine"].as_array().unwrap().iter().map(|m| m.as_u64().unwrap()).collect();
     for (k, machine) in owed.iter().enumerate() {
         let followed = &replica.machines[*machine as usize];
-        let (envelope, to, value, path) = followed.exit_proof(&finals[*machine as usize], 0).expect("the exit is shown");
-        assert_eq!((to, value), (words(&session["exit_to"])[k], words(&session["exit_value"])[k]));
-        assert_eq!(aseity::Outbox::climb(&aseity::exit_leaf(&to, &value), 0, &path), envelope.outbox);
-        let (calldata, _) = replica.withdrawal(*machine, &finals[*machine as usize], 0, &[0xee; 20]).unwrap();
-        assert_eq!(calldata.len(), 4 + 32 * (7 + 3 + 32 + 1));
-        assert_eq!(calldata[..4], [0x6a, 0x97, 0xaf, 0x7d], "MachineVault.withdraw's selector (forge inspect)");
+        let (envelope, exit, path) = followed.exit_proof(&finals[*machine as usize], 0).expect("the exit is shown");
+        assert_eq!(exit, aseity::Exit::payment(&words(&session["exit_to"])[k], &words(&session["exit_value"])[k]));
+        assert_eq!(aseity::Outbox::climb(&exit.leaf(), 0, &path), envelope.outbox);
+        let (calldata, _) = replica.execution(*machine, &finals[*machine as usize], 0).unwrap();
+        assert_eq!(calldata.len(), 4 + 32 * (7 + 3 + 1 + 2 + 32 + 1), "the head, and the empty data's length");
+        assert_eq!(calldata[..4], keccak256::hash(replica::EXECUTE.as_bytes())[..4]);
+        let (calldata, _) = replica.abandonment(*machine, &finals[*machine as usize], 0, &[0xee; 20]).unwrap();
+        assert_eq!(calldata.len(), 4 + 32 * (7 + 3 + 3 + 32 + 1));
     }
     assert!(replica.machines[2].exit_proof(&finals[2], 0).is_none(), "machine 2 owes no exit");
 

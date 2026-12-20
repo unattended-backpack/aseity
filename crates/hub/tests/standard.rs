@@ -1,7 +1,7 @@
 //! The machine standard (`aseity`) in a proof: a stand-in kind takes messages through the vault, deposits and
 //! commitments and cancels, and asks for exits, and its leaf proves exactly the ledger the Rust standard computes.
 
-use aseity::{CANCEL, Entry, Hints, Ledger, Word, address, cells, flat, gpow, number};
+use aseity::{CANCEL, Entry, Exit, Hints, Ledger, Word, address, cells, flat, gpow, number};
 use hub::*;
 use isa::Prover;
 use lean_vm_core::StableProver;
@@ -20,11 +20,11 @@ struct Message {
     first: Word,
     second: Word,
     stream: Vec<u8>,
-    ask: Option<(Word, Word)>,
+    ask: Option<Exit>,
 }
 
 fn message(entry: Entry, first: Word, second: Word, ask: Option<(Word, Word)>) -> Message {
-    Message { entry, first, second, stream: Vec::new(), ask }
+    Message { entry, first, second, stream: Vec::new(), ask: ask.map(|(to, value)| Exit::payment(&to, &value)) }
 }
 
 /// The ledger the run ends with, its ends, and the leaf's witness.
@@ -44,15 +44,13 @@ fn run(from: &Ledger, messages: &[Message]) -> (Ledger, Ends, Witness, Vec<bool>
             made.push(false);
             continue;
         }
-        let (want, to, value) = match message.ask {
-            Some((to, value)) => (true, to, value),
-            None => (false, [0; 32], [0; 32]),
+        let (want, exit) = match &message.ask {
+            Some(exit) => (true, exit.clone()),
+            None => (false, Exit::default()),
         };
-        hints.push(
-            "stub_ask",
-            [vec![verifier::E::new(u64::from(want), 0, 0)], cells(&to).to_vec(), cells(&value).to_vec()].concat(),
-        );
-        made.push(ledger.exit(want, &to, &value, &mut hints));
+        let words = [exit.to, exit.value, flat(&exit.data), exit.origin, exit.owner];
+        hints.push("stub_ask", [vec![verifier::E::new(u64::from(want), 0, 0)], words.iter().flat_map(cells).collect()].concat());
+        made.push(ledger.call(want, exit, &mut hints));
     }
     let ends = Ends::of(&APP, from, &APP, &ledger);
     (ledger, ends, hints.0, made)
@@ -73,11 +71,17 @@ fn deposits_and_exits_prove_as_the_standard_computes() {
         // Two queued messages of no value ask nothing.
         message(Entry::Queued { origin: bob, value: [0; 32] }, [5; 32], [6; 32], None),
         message(Entry::Queued { origin: alice, value: [0; 32] }, [7; 32], [0; 32], None),
+        // A deposit of six wei, two of them sent on as a call with data, from Alice's account in the machine, which
+        // Bob may give up.
+        Message {
+            ask: Some(Exit { to: address(&[0xc0; 20]), value: number(2), data: b"pcs/call: any bytes at all".to_vec(), origin: [0x0a; 32], owner: bob }),
+            ..message(Entry::Queued { origin: alice, value: number(6) }, [9; 32], [10; 32], None)
+        },
     ];
     let (ledger, ends, witness, made) = run(&Ledger::default(), &messages);
-    assert_eq!(made, [true, false, true, false, false]);
-    assert_eq!(ledger.outbox.exits(), 2);
-    assert_eq!(ledger.held, { let mut v = number(4); v[0] = 1; v });
+    assert_eq!(made, [true, false, true, false, false, true]);
+    assert_eq!(ledger.outbox.exits(), 3);
+    assert_eq!(ledger.held, { let mut v = number(8); v[0] = 1; v });
     let (proof, stats) = KIND.prove_leaf::<StableProver>(&DOMAIN, ends, witness.clone(), 1).expect("the leaf proves");
     println!("standard stand-in: {} messages, {} cycles", messages.len(), stats.cycles);
     assert!(proof.verify(&KIND));
@@ -136,7 +140,7 @@ fn the_escrow_takes_commitments_and_pays_cancels() {
     assert_eq!(ledger.escrow.count(), 4);
     let open: Vec<_> = ledger.escrow.open().map(|(i, _, o, v)| (i, o, v)).collect();
     assert_eq!(open, [(0, eve, number(1)), (3, eve, number(3))], "only Eve's entries are open: her copy of c took nothing");
-    assert_eq!(ledger.outbox.owed, [(bob, number(7)), (alice, number(10)), (alice, number(4))]);
+    assert_eq!(ledger.outbox.owed, [aseity::Exit::payment(&bob, &number(7)), aseity::Exit::payment(&alice, &number(10)), aseity::Exit::payment(&alice, &number(4))]);
     assert_eq!(ledger.held, number(4));
     let (proof, stats) = KIND.prove_leaf::<StableProver>(&DOMAIN, ends, witness.clone(), 1).expect("the leaf proves");
     println!("escrow stand-in: {} messages, {} cycles", messages.len(), stats.cycles);

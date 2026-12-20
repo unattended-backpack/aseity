@@ -3,7 +3,8 @@ pragma solidity ^0.8.31;
 
 import { Hub, NotCreator, UnknownMachine } from "../src/hub/Hub.sol";
 import {
-  MachineVault, Envelope, NotPinned, NoExit, Paid, NotSent, Reserved
+  MachineVault, Envelope, NotPinned, NoExit, Paid, NotSent, Reserved,
+  Forbidden, NoTarget, NotOwner
 } from "../src/hub/MachineVault.sol";
 import { Codec } from "../src/machine/Codec.sol";
 import { Verifier, Program } from "../src/verifier/Verifier.sol";
@@ -14,6 +15,45 @@ contract Refuser {
   function call (address _to, bytes calldata _data) external {
     (bool _ok, ) = _to.call(_data);
     require(_ok, "the call failed");
+  }
+}
+
+/// A target an exit calls: it writes `writes` fresh slots, so a call given
+/// too little gas fails, and records what it was sent and who in the machine
+/// it is from. Told to, it refuses, or executes another exit while it runs.
+contract Target {
+  error Nope ();
+
+  bool public refuse;
+  bytes public nested;
+  bytes32 public seenOrigin;
+  uint256 public seenValue;
+  bytes public seenData;
+  uint256 public filled;
+  mapping (uint256 => uint256) private slots;
+
+  function setRefuse (bool _refuse) external {
+    refuse = _refuse;
+  }
+
+  function setNested (bytes calldata _nested) external {
+    nested = _nested;
+  }
+
+  function hit (uint256 _writes) external payable {
+    if (refuse) {
+      revert Nope();
+    }
+    for (uint256 k = 0; k < _writes; ++k) {
+      slots[filled++] = 1;
+    }
+    if (nested.length != 0) {
+      (bool _ok, ) = msg.sender.call(nested);
+      require(_ok, "the nested execution failed");
+    }
+    seenOrigin = MachineVault(msg.sender).origin();
+    seenValue = msg.value;
+    seenData = msg.data;
   }
 }
 
@@ -170,12 +210,12 @@ contract VaultTest is Test {
       "the empty outbox"
     );
     bytes32[] memory _leaves = new bytes32[](2);
-    _leaves[0] = vault.exit(w(_alice), 1);
-    _leaves[1] = vault.exit(w(_bob), 2);
+    _leaves[0] = pay(_alice, 1);
+    _leaves[1] = pay(_bob, 2);
     (bytes32 _root, ) = outbox(_leaves, 0);
     assertEq(
       _root,
-      0x0f84afb8e7067249d6e27128d2e1e46fafff18ffe20e1d6434966e00f02b319d,
+      0x1b73bdd6fe5dbde279779f03ef776151206b4fd504da7a460b26dc1bbc4779ce,
       "an outbox of two exits"
     );
     assertEq(
@@ -185,8 +225,18 @@ contract VaultTest is Test {
         held: 3, outbox: _root, exits: 2,
         escrow: Codec.hash(vault.empty(), 0), posted: vault.POSTED_EMPTY()
       })),
-      0x35b2478f2936272e7d629abf3ba21216b56087581168dd3893aa0a81b79faa2d,
+      0x894bfd7641bc1a2cdfd3d0f7cf5b4e1caaf350ec56f052e75a5f6220706dcdf3,
       "a configuration"
+    );
+    assertEq(
+      vault.exit(
+        w(address(bytes20(hex"c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0"))), 5,
+        flatOf("pcs/call"),
+        bytes32(uint256(0x0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c0c)),
+        w(address(bytes20(hex"d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0d0")))
+      ),
+      0xbcbdd437b8f1af885da55a54df96cf633e4e0136fe70860c054ab59e3bf85139,
+      "a call's leaf"
     );
   }
 
@@ -201,55 +251,94 @@ contract VaultTest is Test {
     hub.pin(_m + 1);
   }
 
-  function test_exits_are_paid_once () public {
+  /// `Codec.flat` of a stream: its chunks of 272 bytes, zero-padded, then its
+  /// length's eight bytes, little-endian, in a word.
+  function flatOf (bytes memory _s) internal pure returns (bytes32) {
+    uint256 _padded = (_s.length + 271) / 272 * 272;
+    bytes memory _out = new bytes(_padded + 32);
+    for (uint256 k = 0; k < _s.length; ++k) {
+      _out[k] = _s[k];
+    }
+    for (uint256 k = 0; k < 8; ++k) {
+      _out[_padded + k] = bytes1(uint8(_s.length >> (8 * k)));
+    }
+    return keccak256(_out);
+  }
+
+  /// The leaf of a payment of `value` wei to `to`: no data, from the machine
+  /// itself, which `to` may give up.
+  function pay (address _to, uint256 _value) internal view returns (bytes32) {
+    return vault.exit(w(_to), _value, flatOf(""), 0, w(_to));
+  }
+
+  /// A configuration whose outbox holds `leaves`, and the path of each.
+  function holding (
+    bytes32[] memory _leaves,
+    uint256 _held
+  ) internal view returns (Envelope memory _e, bytes32[32][] memory _paths) {
+    (bytes32 _root, ) = outbox(_leaves, 0);
+    _paths = new bytes32[32][](_leaves.length);
+    for (uint256 k = 0; k < _leaves.length; ++k) {
+      (, _paths[k]) = outbox(_leaves, k);
+    }
+    _e = Envelope({
+      app: APP, inbox: keccak256("inbox"), held: _held, outbox: _root,
+      exits: _leaves.length, escrow: Codec.hash(vault.empty(), 0),
+      posted: vault.POSTED_EMPTY()
+    });
+  }
+
+  function test_payments_are_executed_once () public {
     address _alice = makeAddr("alice");
     address _bob = makeAddr("bob");
     Refuser _carol = new Refuser();
     vm.deal(address(vault), 10 ether);
 
     bytes32[] memory _leaves = new bytes32[](3);
-    _leaves[0] = vault.exit(w(_alice), 1 ether);
-    _leaves[1] = vault.exit(w(_bob), 2 ether);
-    _leaves[2] = vault.exit(w(address(_carol)), 3 ether);
-    (bytes32 _root, bytes32[32] memory _path0) = outbox(_leaves, 0);
-    (, bytes32[32] memory _path1) = outbox(_leaves, 1);
-    (, bytes32[32] memory _path2) = outbox(_leaves, 2);
-    Envelope memory _e = Envelope({
-      app: APP, inbox: keccak256("inbox"), held: 4 ether, outbox: _root,
-      exits: 3, escrow: Codec.hash(vault.empty(), 0), posted: vault.POSTED_EMPTY()
-    });
+    _leaves[0] = pay(_alice, 1 ether);
+    _leaves[1] = pay(_bob, 2 ether);
+    _leaves[2] = pay(address(_carol), 3 ether);
+    (Envelope memory _e, bytes32[32][] memory _p) = holding(_leaves, 4 ether);
+    bytes32 _empty = flatOf("");
 
     vm.expectRevert(NotPinned.selector);
-    vault.withdraw(_e, 0, w(_alice), 1 ether, _path0, address(0));
+    vault.execute(_e, 0, w(_alice), 1 ether, "", 0, w(_alice), _p[0]);
     settleAt(vault.configuration(_e));
     // The machine moves on: the pin keeps the configuration good.
     standAt(keccak256("elsewhere"));
 
     vm.expectRevert(NoExit.selector);
-    vault.withdraw(_e, 0, w(_alice), 2 ether, _path0, address(0));
+    vault.execute(_e, 0, w(_alice), 2 ether, "", 0, w(_alice), _p[0]);
     vm.expectRevert(NoExit.selector);
-    vault.withdraw(_e, 1, w(_alice), 1 ether, _path0, address(0));
+    vault.execute(_e, 1, w(_alice), 1 ether, "", 0, w(_alice), _p[0]);
+    vm.expectRevert(NoExit.selector);
+    vault.execute(_e, 0, w(_alice), 1 ether, "", 0, w(_bob), _p[0]);
 
-    // Anyone sends an exit to the account it names.
-    vault.withdraw(_e, 0, w(_alice), 1 ether, _path0, address(this));
+    // Anyone executes a payment: the account it names is paid.
+    vault.execute(_e, 0, w(_alice), 1 ether, "", 0, w(_alice), _p[0]);
     assertEq(_alice.balance, 1 ether);
     vm.expectRevert(Paid.selector);
-    vault.withdraw(_e, 0, w(_alice), 1 ether, _path0, address(0));
+    vault.execute(_e, 0, w(_alice), 1 ether, "", 0, w(_alice), _p[0]);
 
-    // The account itself names another.
+    // Its owner alone gives one up, and names where its wei goes.
     address _elsewhere = makeAddr("elsewhere");
+    vm.expectRevert(NotOwner.selector);
+    vault.abandon(_e, 1, w(_bob), 2 ether, _empty, 0, w(_bob), _p[1], _elsewhere);
     vm.prank(_bob);
-    vault.withdraw(_e, 1, w(_bob), 2 ether, _path1, _elsewhere);
+    vault.abandon(_e, 1, w(_bob), 2 ether, _empty, 0, w(_bob), _p[1], _elsewhere);
     assertEq(_elsewhere.balance, 2 ether);
     assertEq(_bob.balance, 0);
+    vm.expectRevert(Paid.selector);
+    vault.execute(_e, 1, w(_bob), 2 ether, "", 0, w(_bob), _p[1]);
 
-    // An account that takes no ether: sent to it, the exit stays unpaid; it
-    // names another and is paid.
-    vm.expectRevert(NotSent.selector);
-    vault.withdraw(_e, 2, w(address(_carol)), 3 ether, _path2, address(0));
+    // An account that takes no ether: executed, it reverts and stays open; its
+    // owner gives it up to another.
+    vm.expectRevert();
+    vault.execute(_e, 2, w(address(_carol)), 3 ether, "", 0, w(address(_carol)), _p[2]);
     assertFalse(vault.paid(2));
     _carol.call(address(vault), abi.encodeCall(
-      MachineVault.withdraw, (_e, 2, w(address(_carol)), 3 ether, _path2, _elsewhere)
+      MachineVault.abandon,
+      (_e, 2, w(address(_carol)), 3 ether, _empty, 0, w(address(_carol)), _p[2], _elsewhere)
     ));
     assertEq(_elsewhere.balance, 5 ether);
     assertTrue(vault.paid(2));
@@ -259,34 +348,138 @@ contract VaultTest is Test {
     _fewer.exits = 2;
     settleAt(vault.configuration(_fewer));
     vm.expectRevert(NoExit.selector);
-    vault.withdraw(_fewer, 2, w(address(_carol)), 3 ether, _path2, address(0));
+    vault.execute(_fewer, 2, w(address(_carol)), 3 ether, "", 0, w(address(_carol)), _p[2]);
   }
 
   function test_the_configuration_the_machine_stands_at_needs_no_pin () public {
     address _alice = makeAddr("alice");
     vm.deal(address(vault), 10 ether);
     bytes32[] memory _leaves = new bytes32[](2);
-    _leaves[0] = vault.exit(w(_alice), 1 ether);
-    _leaves[1] = vault.exit(w(_alice), 2 ether);
-    (bytes32 _root, bytes32[32] memory _path0) = outbox(_leaves, 0);
-    (, bytes32[32] memory _path1) = outbox(_leaves, 1);
-    Envelope memory _e = Envelope({
-      app: APP, inbox: keccak256("inbox"), held: 3 ether, outbox: _root,
-      exits: 2, escrow: Codec.hash(vault.empty(), 0), posted: vault.POSTED_EMPTY()
-    });
+    _leaves[0] = pay(_alice, 1 ether);
+    _leaves[1] = pay(_alice, 2 ether);
+    (Envelope memory _e, bytes32[32][] memory _p) = holding(_leaves, 3 ether);
     uint256 _m = vault.machine();
 
     standAt(vault.configuration(_e));
-    vault.withdraw(_e, 0, w(_alice), 1 ether, _path0, address(0));
+    vault.execute(_e, 0, w(_alice), 1 ether, "", 0, w(_alice), _p[0]);
     assertEq(_alice.balance, 1 ether);
     assertFalse(hub.pinned(_m, vault.configuration(_e)), "paid with no pin");
 
     // Once the machine moves on, the configuration is good only if pinned.
     standAt(keccak256("elsewhere"));
     vm.expectRevert(NotPinned.selector);
-    vault.withdraw(_e, 1, w(_alice), 2 ether, _path1, address(0));
+    vault.execute(_e, 1, w(_alice), 2 ether, "", 0, w(_alice), _p[1]);
 
     vm.expectRevert(UnknownMachine.selector);
     hub.configurationOf(_m + 1);
+  }
+
+  /// A call given too little gas fails, and so does its execution: nothing is
+  /// written, and it is executed again with more. No gas price is assumed.
+  function test_a_call_short_of_gas_is_executed_again () public {
+    Target _t = new Target();
+    vm.deal(address(vault), 1 ether);
+    bytes memory _data = abi.encodeCall(Target.hit, (40));
+    bytes32 _from = keccak256("an account in the machine");
+    address _owner = makeAddr("owner");
+    bytes32[] memory _leaves = new bytes32[](1);
+    _leaves[0] = vault.exit(w(address(_t)), 0.5 ether, flatOf(_data), _from, w(_owner));
+    (Envelope memory _e, bytes32[32][] memory _p) = holding(_leaves, 1 ether);
+    standAt(vault.configuration(_e));
+
+    vm.expectRevert();
+    vault.execute{ gas: 300_000 }(_e, 0, w(address(_t)), 0.5 ether, _data, _from, w(_owner), _p[0]);
+    assertFalse(vault.paid(0), "a call that failed leaves the exit open");
+    assertEq(_t.filled(), 0);
+
+    vault.execute(_e, 0, w(address(_t)), 0.5 ether, _data, _from, w(_owner), _p[0]);
+    assertTrue(vault.paid(0));
+    assertEq(_t.filled(), 40);
+    assertEq(_t.seenOrigin(), _from, "the target is told who in the machine called");
+    assertEq(_t.seenValue(), 0.5 ether);
+    assertEq(_t.seenData(), _data);
+    assertEq(address(_t).balance, 0.5 ether);
+    assertEq(vault.origin(), bytes32(0), "no origin outside a call");
+  }
+
+  /// A target that refuses: the execution reverts with its own error, and the
+  /// exit's owner gives it up.
+  function test_a_refused_call_keeps_its_error_and_is_given_up () public {
+    Target _t = new Target();
+    _t.setRefuse(true);
+    vm.deal(address(vault), 1 ether);
+    bytes memory _data = abi.encodeCall(Target.hit, (0));
+    address _owner = makeAddr("owner");
+    bytes32[] memory _leaves = new bytes32[](1);
+    _leaves[0] = vault.exit(w(address(_t)), 1 ether, flatOf(_data), 0, w(_owner));
+    (Envelope memory _e, bytes32[32][] memory _p) = holding(_leaves, 1 ether);
+    standAt(vault.configuration(_e));
+
+    vm.expectRevert(Target.Nope.selector);
+    vault.execute(_e, 0, w(address(_t)), 1 ether, _data, 0, w(_owner), _p[0]);
+    vm.prank(_owner);
+    vault.abandon(_e, 0, w(address(_t)), 1 ether, flatOf(_data), 0, w(_owner), _p[0], _owner);
+    assertEq(_owner.balance, 1 ether);
+    vm.expectRevert(Paid.selector);
+    vault.execute(_e, 0, w(address(_t)), 1 ether, _data, 0, w(_owner), _p[0]);
+  }
+
+  /// The vault never calls the hub, which takes its word for a message's
+  /// origin and wei, nor itself; data goes only to code, and a target is an
+  /// address. Each such exit is its owner's to give up.
+  function test_the_vault_calls_neither_the_hub_nor_itself () public {
+    vm.deal(address(vault), 1 ether);
+    address _owner = makeAddr("owner");
+    address _account = makeAddr("account");
+    bytes memory _post = abi.encodeCall(Hub.post, (vault.machine(), _owner, 1 ether, "a", "b"));
+    bytes memory _data = abi.encodeCall(Target.hit, (0));
+    bytes32 _wide = bytes32(uint256(1) << 160 | uint256(uint160(_account)));
+    bytes32[] memory _leaves = new bytes32[](4);
+    _leaves[0] = vault.exit(w(address(hub)), 0, flatOf(_post), 0, w(_owner));
+    _leaves[1] = vault.exit(w(address(vault)), 0, flatOf(""), 0, w(_owner));
+    _leaves[2] = vault.exit(w(_account), 0, flatOf(_data), 0, w(_owner));
+    _leaves[3] = vault.exit(_wide, 0, flatOf(""), 0, w(_owner));
+    (Envelope memory _e, bytes32[32][] memory _p) = holding(_leaves, 1 ether);
+    standAt(vault.configuration(_e));
+
+    vm.expectRevert(Forbidden.selector);
+    vault.execute(_e, 0, w(address(hub)), 0, _post, 0, w(_owner), _p[0]);
+    vm.expectRevert(Forbidden.selector);
+    vault.execute(_e, 1, w(address(vault)), 0, "", 0, w(_owner), _p[1]);
+    vm.expectRevert(NoTarget.selector);
+    vault.execute(_e, 2, w(_account), 0, _data, 0, w(_owner), _p[2]);
+    vm.expectRevert(NoTarget.selector);
+    vault.execute(_e, 3, _wide, 0, "", 0, w(_owner), _p[3]);
+    (, , , uint256 _messages, ) = hub.machines(vault.machine());
+    assertEq(_messages, 0, "nothing was posted");
+
+    vm.prank(_owner);
+    vault.abandon(_e, 0, w(address(hub)), 0, flatOf(_post), 0, w(_owner), _p[0], _owner);
+    assertTrue(vault.paid(0));
+  }
+
+  /// A target that executes another exit while it runs: each call is told its
+  /// own origin, and the outer one's is back once the inner one is done.
+  function test_a_nested_execution_keeps_each_origin () public {
+    Target _outer = new Target();
+    Target _inner = new Target();
+    vm.deal(address(vault), 1 ether);
+    bytes memory _data = abi.encodeCall(Target.hit, (1));
+    bytes32 _a = keccak256("a");
+    bytes32 _b = keccak256("b");
+    address _owner = makeAddr("owner");
+    bytes32[] memory _leaves = new bytes32[](2);
+    _leaves[0] = vault.exit(w(address(_outer)), 0, flatOf(_data), _a, w(_owner));
+    _leaves[1] = vault.exit(w(address(_inner)), 0, flatOf(_data), _b, w(_owner));
+    (Envelope memory _e, bytes32[32][] memory _p) = holding(_leaves, 1 ether);
+    standAt(vault.configuration(_e));
+    _outer.setNested(abi.encodeCall(
+      MachineVault.execute, (_e, 1, w(address(_inner)), 0, _data, _b, w(_owner), _p[1])
+    ));
+
+    vault.execute(_e, 0, w(address(_outer)), 0, _data, _a, w(_owner), _p[0]);
+    assertEq(_inner.seenOrigin(), _b);
+    assertEq(_outer.seenOrigin(), _a, "the outer call's origin, after the inner one");
+    assertTrue(vault.paid(0) && vault.paid(1));
   }
 }

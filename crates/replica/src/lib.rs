@@ -125,8 +125,11 @@ pub fn appended_entry(input: &[u8], word: &Word) -> Option<aseity::posted::Entry
 
 /// `Hub.pin(machine)`: anyone pins a machine's configuration, so its exits can be withdrawn under it.
 pub const PIN: &str = "pin(uint256)";
-/// `MachineVault.withdraw(envelope, index, to, value, path, payee)`.
-pub const WITHDRAW: &str = "withdraw((bytes32,bytes32,uint256,bytes32,uint256,bytes32,bytes32),uint256,bytes32,uint256,bytes32[32],address)";
+/// `MachineVault.execute(envelope, index, to, value, data, origin, owner, path)`: anyone makes an exit's call.
+pub const EXECUTE: &str = "execute((bytes32,bytes32,uint256,bytes32,uint256,bytes32,bytes32),uint256,bytes32,uint256,bytes,bytes32,bytes32,bytes32[32])";
+/// `MachineVault.abandon(envelope, index, to, value, data, origin, owner, path, payee)`: an exit's owner gives it up,
+/// its data named by its digest.
+pub const ABANDON: &str = "abandon((bytes32,bytes32,uint256,bytes32,uint256,bytes32,bytes32),uint256,bytes32,uint256,bytes32,bytes32,bytes32,bytes32[32],address)";
 /// `MachineVault.post`: a message is posted through its machine's vault, which holds the wei it sends.
 pub const POST: &str = "post(bytes,bytes)";
 /// The bytes of a stream shown in a state, at most: the whole of it is a message's own to ask for.
@@ -665,14 +668,14 @@ impl Followed {
             || self.stands.get(configuration).is_some_and(|at| self.position.is_some_and(|settled| *at <= settled))
     }
 
-    /// Every exit the run has made, in the outbox's order: each one's account and wei.
-    pub fn exits(&self) -> &[(Word, Word)] {
+    /// Every exit the run has made, in the outbox's order.
+    pub fn exits(&self) -> &[aseity::Exit] {
         self.follow.as_ref().map_or(&[], |follow| &follow.standard().outbox.owed)
     }
 
     /// What `MachineVault.withdraw` is shown to pay exit `index` under `configuration`, the one the machine stands at
     /// or one pinned: the envelope, the exit and its path. `None` if it is neither, or holds no such exit.
-    pub fn exit_proof(&self, configuration: &Word, index: u64) -> Option<(Envelope, Word, Word, [Word; aseity::DEPTH])> {
+    pub fn exit_proof(&self, configuration: &Word, index: u64) -> Option<(Envelope, aseity::Exit, [Word; aseity::DEPTH])> {
         let pin = self.pins.iter().find(|pin| pin.configuration == *configuration);
         if pin.is_none() && self.settled != *configuration {
             return None;
@@ -684,14 +687,13 @@ impl Followed {
         let exits = self.exits();
         let first = usize::try_from(envelope.exits).ok().filter(|n| *n <= exits.len())?;
         let outbox = aseity::Outbox {
-            leaves: exits[..first].iter().map(|(to, value)| aseity::exit_leaf(to, value)).collect(),
+            leaves: exits[..first].iter().map(aseity::Exit::leaf).collect(),
             owed: exits[..first].to_vec(),
         };
         if outbox.root() != envelope.outbox {
             return None;
         }
-        let (to, value) = exits[index as usize];
-        Some((envelope, to, value, outbox.path(index)))
+        Some((envelope, exits[index as usize].clone(), outbox.path(index)))
     }
 }
 
@@ -1208,24 +1210,60 @@ impl Replica {
         Some(())
     }
 
-    /// The calldata of `MachineVault.withdraw` for exit `index` of `machine` under `configuration`, the one it stands at
-    /// or one pinned, paying `payee` when the exit's own account sends it; and what it pays, as JSON.
-    pub fn withdrawal(&self, machine: u64, configuration: &Word, index: u64, payee: &[u8; 20]) -> Result<(Vec<u8>, Value), String> {
-        let followed = self.machines.get(usize::try_from(machine).map_err(|_| "no such machine")?).ok_or("no such machine")?;
-        let (envelope, to, value, path) =
-            followed.exit_proof(configuration, index).ok_or("no such exit under the configuration that machine stands at or one pinned")?;
-        let mut calldata = keccak256::hash(WITHDRAW.as_bytes())[..4].to_vec();
+    /// The calldata of `MachineVault.execute` for exit `index` of `machine` under `configuration`, the configuration
+    /// the machine is settled at or one pinned, and the exit as JSON.
+    pub fn execution(&self, machine: u64, configuration: &Word, index: u64) -> Result<(Vec<u8>, Value), String> {
+        let (envelope, exit, path) = self.exit_of(machine, configuration, index)?;
+        let mut calldata = keccak256::hash(EXECUTE.as_bytes())[..4].to_vec();
         calldata.extend(envelope.abi());
         calldata.extend(aseity_word(index));
-        calldata.extend(to);
-        calldata.extend(value);
+        calldata.extend(exit.to);
+        calldata.extend(exit.value);
+        // The data's offset, past the head: the envelope's seven words, the index, to and value, the offset itself,
+        // origin, owner and the path.
+        calldata.extend(aseity_word(32 * (7 + 3 + 1 + 2 + aseity::DEPTH as u64)));
+        calldata.extend(exit.origin);
+        calldata.extend(exit.owner);
+        for sibling in path {
+            calldata.extend(sibling);
+        }
+        calldata.extend(aseity_word(exit.data.len() as u64));
+        calldata.extend(&exit.data);
+        calldata.resize(calldata.len() + (32 - exit.data.len() % 32) % 32, 0);
+        Ok((calldata, Self::exit_json(index, &exit)))
+    }
+
+    /// The calldata of `MachineVault.abandon` for exit `index` of `machine` under `configuration`, its wei sent to
+    /// `payee`: only the exit's owner may send it.
+    pub fn abandonment(&self, machine: u64, configuration: &Word, index: u64, payee: &[u8; 20]) -> Result<(Vec<u8>, Value), String> {
+        let (envelope, exit, path) = self.exit_of(machine, configuration, index)?;
+        let mut calldata = keccak256::hash(ABANDON.as_bytes())[..4].to_vec();
+        calldata.extend(envelope.abi());
+        calldata.extend(aseity_word(index));
+        calldata.extend(exit.to);
+        calldata.extend(exit.value);
+        calldata.extend(aseity::flat(&exit.data));
+        calldata.extend(exit.origin);
+        calldata.extend(exit.owner);
         for sibling in path {
             calldata.extend(sibling);
         }
         calldata.extend([0u8; 12]);
         calldata.extend(payee);
-        let shown = json!({ "envelope": envelope.json(), "index": index, "to": hex(&to[12..]), "value": wei(&value) });
-        Ok((calldata, shown))
+        Ok((calldata, Self::exit_json(index, &exit)))
+    }
+
+    fn exit_of(&self, machine: u64, configuration: &Word, index: u64) -> Result<(Envelope, aseity::Exit, [Word; aseity::DEPTH]), String> {
+        let followed = self.machines.get(usize::try_from(machine).map_err(|_| "no such machine")?).ok_or("no such machine")?;
+        followed.exit_proof(configuration, index).ok_or_else(|| "no such exit under the configuration that machine stands at or one pinned".to_string())
+    }
+
+    /// An exit as the page shows it: its target, wei, data, origin and owner.
+    pub fn exit_json(index: u64, exit: &aseity::Exit) -> Value {
+        json!({
+            "index": index, "to": hex(&exit.to[12..]), "value": wei(&exit.value), "data": hex(&exit.data),
+            "origin": hex(&exit.origin), "owner": hex(&exit.owner[12..]),
+        })
     }
 
     /// The calldata of `Hub.pin(machine)`.
@@ -1352,9 +1390,7 @@ impl Replica {
                 "configuration": hex(&pin.configuration), "at": pin.at.json(),
                 "envelope": pin.envelope.or_else(|| followed.envelope_of(&pin.configuration)).map(|e| e.json()),
             })).collect::<Vec<_>>(),
-            "exits": followed.exits().iter().take(1024).enumerate().map(|(k, (to, value))| json!({
-                "index": k, "to": hex(&to[12..]), "value": wei(value),
-            })).collect::<Vec<_>>(),
+            "exits": followed.exits().iter().take(1024).enumerate().map(|(k, exit)| Self::exit_json(k as u64, exit)).collect::<Vec<_>>(),
         })
     }
 

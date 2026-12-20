@@ -77,15 +77,27 @@ impl Replica {
         self.0.machines.get(machine as usize).map(|followed| replica::hex(&followed.domain))
     }
 
-    /// What withdraws exit `index` of a machine under the configuration `configuration` (hex) pinned for it, as
-    /// JSON text: `{ to, data, exit }`, `to` the machine's vault (its creator), `data` the calldata of
-    /// `MachineVault.withdraw` paying `payee` (hex) if the exit's own account sends it, `exit` what it pays.
-    pub fn withdrawal(&self, machine: u32, configuration: &str, index: f64, payee: &str) -> Result<String, JsError> {
+    /// What executes exit `index` of a machine under the configuration `configuration` (hex), the one it is settled
+    /// at or one pinned, as JSON text: `{ to, data, exit }`, `to` the machine's vault (its creator), `data` the calldata
+    /// of `MachineVault.execute`, which anyone sends, and `exit` the exit.
+    pub fn execution(&self, machine: u32, configuration: &str, index: f64) -> Result<String, JsError> {
+        let configuration = replica::unhex_word(configuration).map_err(fail)?;
+        let (data, exit) = self.0.execution(machine.into(), &configuration, index as u64).map_err(fail)?;
+        Ok(self.sent(machine, &data, exit))
+    }
+
+    /// What gives up exit `index` of a machine under `configuration`, its wei sent to `payee` (hex), as JSON text, as
+    /// `execution` gives it: only the exit's owner may send it (`MachineVault.abandon`).
+    pub fn abandonment(&self, machine: u32, configuration: &str, index: f64, payee: &str) -> Result<String, JsError> {
         let configuration = replica::unhex_word(configuration).map_err(fail)?;
         let payee: [u8; 20] = replica::unhex(payee).map_err(fail)?.try_into().map_err(|_| fail("an address is 20 bytes"))?;
-        let (data, exit) = self.0.withdrawal(machine.into(), &configuration, index as u64, &payee).map_err(fail)?;
+        let (data, exit) = self.0.abandonment(machine.into(), &configuration, index as u64, &payee).map_err(fail)?;
+        Ok(self.sent(machine, &data, exit))
+    }
+
+    fn sent(&self, machine: u32, data: &[u8], exit: serde_json::Value) -> String {
         let vault = self.0.machines.get(machine as usize).map(|followed| replica::hex(&followed.creator));
-        Ok(serde_json::json!({ "to": vault, "data": replica::hex(&data), "exit": exit }).to_string())
+        serde_json::json!({ "to": vault, "data": replica::hex(data), "exit": exit }).to_string()
     }
 
     /// Where the hub stated that program `program` made `fact` (hex), as JSON text, or null: `{ root, index, path }`,

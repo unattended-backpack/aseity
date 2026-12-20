@@ -618,7 +618,9 @@ contract HubTest is
       uint256 _n;
       for (uint256 i = 0; i < _machines.length; ++i) {
         if (_machines[i] == k) {
-          _leaves[_n++] = vaults[k].exit(_tos[i], uint256(_values[i]));
+          _leaves[_n++] = vaults[k].exit(
+            _tos[i], uint256(_values[i]), keccak256(new bytes(32)), 0, _tos[i]
+          );
         }
       }
       assertEq(_n, _e.exits, "every exit the machine owes is listed");
@@ -633,10 +635,10 @@ contract HubTest is
         (, bytes32[32] memory _path) = outbox(_leaves, _n);
         address _to = address(uint160(uint256(_tos[i])));
         uint256 _before = _to.balance;
-        vaults[k].withdraw(_e, _n, _tos[i], uint256(_values[i]), _path, address(0));
+        vaults[k].execute(_e, _n, _tos[i], uint256(_values[i]), "", 0, _tos[i], _path);
         assertEq(_to.balance, _before + uint256(_values[i]), "the exit is paid");
         vm.expectRevert(Paid.selector);
-        vaults[k].withdraw(_e, _n, _tos[i], uint256(_values[i]), _path, address(0));
+        vaults[k].execute(_e, _n, _tos[i], uint256(_values[i]), "", 0, _tos[i], _path);
         ++_n;
       }
       // Every message posted was consumed: what the vault holds is the purse.

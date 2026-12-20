@@ -222,7 +222,7 @@ fn a_commitment_waits_until_its_poster_cancels_it() {
     assert_eq!(ledger.escrowed(&c, 0), Some(aseity::number(5)), "another account's cancel does nothing");
     settle(&mut ledger, &cancel(0, origin()));
     assert_eq!(ledger.escrowed(&c, 0), None);
-    assert_eq!(ledger.standard.outbox.owed, vec![(origin(), aseity::number(5))]);
+    assert_eq!(ledger.standard.outbox.owed, vec![aseity::Exit::payment(&origin(), &aseity::number(5))]);
     assert_eq!(ledger.held(), aseity::ZERO);
 
     // Wei too much for a note: no reveal claims it, and it waits for its cancel.

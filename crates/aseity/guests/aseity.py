@@ -269,10 +269,10 @@ def as_flat_word(c0, c1):
     return d[0], d[1]
 
 
-# Append the exit `H(to, value)` at the outbox's next index, from the ledger at `cur` into the one at `nxt`, whose
-# purse is `(d0, d1)`. The prover gives the leaf's siblings: the empty leaf climbs by them to the root before, which
-# binds them, and the exit's leaf to the root after.
-def as_append(cur, nxt, t0, t1, v0, v1, d0, d1):
+# Append the exit whose leaf is `(l0, l1)` at the outbox's next index, from the ledger at `cur` into the one at `nxt`,
+# whose purse is `(d0, d1)`. The prover gives the leaf's siblings: the empty leaf climbs by them to the root before,
+# which binds them, and the exit's leaf to the root after.
+def as_append(cur, nxt, l0, l1, d0, d1):
     bits = as_count(cur[GEN ** 6])
     path = StackBuf(2 * AS_DEPTH)
     hint_witness(path, "as_path")
@@ -280,7 +280,8 @@ def as_append(cur, nxt, t0, t1, v0, v1, d0, d1):
     new = StackBuf(2 * AS_DEPTH + 2)
     old[0] = 0
     old[1] = 0
-    keccak([t0, t1], [v0, v1], new[0:2])
+    new[0] = l0
+    new[1] = l1
     for k in unroll(0, AS_DEPTH):
         b = bits[k]
         s0 = path[2 * k]
@@ -317,10 +318,26 @@ def as_append(cur, nxt, t0, t1, v0, v1, d0, d1):
     return
 
 
-# Ask for an exit of `(v0, v1)` wei to `(t0, t1)`, if `want` (0 or 1, the kind's to compute), from the ledger at
-# `cur` into the one at `nxt`. It is made if the purse holds the value and the outbox has room; otherwise the
-# ledger is copied. Returns whether it was made.
-def as_exit(cur, nxt, want, t0, t1, v0, v1):
+# The leaf of an exit: a call of `(v0, v1)` wei to `(t0, t1)` with the data whose digest (`flat`) is `(a0, a1)`, from
+# `(o0, o1)`, an account inside the machine, given up only by `(w0, w1)`. `H(H(to, value), H(H(data, origin), owner))`,
+# as the vault hashes it (`MachineVault.exit`).
+def as_call_leaf(t0, t1, v0, v1, a0, a1, o0, o1, w0, w1):
+    tv = StackBuf(2)
+    keccak([t0, t1], [v0, v1], tv)
+    ao = StackBuf(2)
+    keccak([a0, a1], [o0, o1], ao)
+    aow = StackBuf(2)
+    keccak(ao, [w0, w1], aow)
+    leaf = StackBuf(2)
+    keccak(tv, aow, leaf)
+    return leaf[0], leaf[1]
+
+
+# Ask for an exit that calls `(t0, t1)` with `(v0, v1)` wei and the data whose digest is `(a0, a1)`, from `(o0, o1)`,
+# given up only by `(w0, w1)` (`as_call_leaf`), if `want` (0 or 1, the kind's to compute), from the ledger at `cur`
+# into the one at `nxt`. It is made if the purse holds the value and the outbox has room; otherwise the ledger is
+# copied. Returns whether it was made. The data is the kind's to make public: a stream it took, whose digest it read.
+def as_call(cur, nxt, want, t0, t1, v0, v1, a0, a1, o0, o1, w0, w1):
     assert want * want == want
     made = StackBuf(1)
     if want == 1:
@@ -332,7 +349,8 @@ def as_exit(cur, nxt, want, t0, t1, v0, v1):
             full[0] = 0
         ok = (1 + borrow) * (1 + full[0])
         if ok == 1:
-            as_append(cur, nxt, t0, t1, v0, v1, d0, d1)
+            l0, l1 = as_call_leaf(t0, t1, v0, v1, a0, a1, o0, o1, w0, w1)
+            as_append(cur, nxt, l0, l1, d0, d1)
             made[0] = 1
         else:
             as_keep(cur, nxt)
@@ -341,6 +359,14 @@ def as_exit(cur, nxt, want, t0, t1, v0, v1):
         as_keep(cur, nxt)
         made[0] = 0
     return made[0]
+
+
+# Ask for an exit of `(v0, v1)` wei to `(t0, t1)`, if `want`: a payment, a call with no data (whose digest is `flat`
+# of the empty stream, its length's two cells), from the machine itself (origin zero), which `to` may give up.
+def as_exit(cur, nxt, want, t0, t1, v0, v1):
+    e = StackBuf(2)
+    keccak_cells([0, 0], e)
+    return as_call(cur, nxt, want, t0, t1, v0, v1, e[0], e[1], 0, 0, t0, t1)
 
 
 # The escrow's leaf of an entry: the commitment's second digest `(s0, s1)`, its account, its wei.

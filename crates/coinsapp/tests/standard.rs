@@ -143,7 +143,7 @@ fn a_commitment_waits_until_its_poster_cancels_it() {
     assert_eq!(ledger.owned(&a).len(), 1, "the deposit made its coin");
     assert_eq!(
         ledger.standard.outbox.owed,
-        vec![(address(&ALICE_L1), number(5)), (address(&ALICE_L1), number(2))],
+        vec![aseity::Exit::payment(&address(&ALICE_L1), &number(5)), aseity::Exit::payment(&address(&ALICE_L1), &number(2))],
         "the cancelled entry is paid back, and the garbled cancel's own wei"
     );
     let open: Vec<_> = ledger.standard.escrow.open().map(|(i, _, _, value)| (i, value)).collect();
