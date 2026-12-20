@@ -153,6 +153,8 @@ export interface Exit {
 export interface Tip {
   configuration: Hex;
   inbox: Hex;
+  /** The outbox's root at the tip. */
+  outbox?: Hex;
   position: number;
 }
 

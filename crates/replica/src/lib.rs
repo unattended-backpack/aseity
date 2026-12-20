@@ -1318,7 +1318,14 @@ impl Replica {
 
     fn machine_json(&self, followed: &Followed) -> Value {
         let tip = match (&followed.follow, followed.tip()) {
-            (Some(follow), Some(position)) => follow.tip(position),
+            (Some(follow), Some(position)) => {
+                let mut tip = follow.tip(position);
+                // The outbox at the tip, beside the inbox the kind shows.
+                if let Value::Object(fields) = &mut tip {
+                    fields.insert("outbox".into(), json!(hex(&follow.standard().outbox.root())));
+                }
+                tip
+            }
             _ => Value::Null,
         };
         let skipped = followed.skipped;

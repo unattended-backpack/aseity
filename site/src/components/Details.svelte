@@ -28,6 +28,7 @@
       out.push(
         { label: 'Pending State', value: m.tip.configuration, words: "The machine's state including proofs not yet settled to Ethereum." },
         { label: 'Inbox', value: m.tip.inbox, words: 'The hash of all machine inbox messages from Ethereum.' },
+        { label: 'Outbox', value: m.tip.outbox ?? null, words: 'The hash of all machine outbox messages to Ethereum.' },
       );
     }
     return out;
