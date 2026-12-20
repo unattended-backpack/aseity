@@ -1,8 +1,8 @@
 // A shielded coins machine: notes nobody can link, spent by transactions each proven in zero knowledge.
-import { etherExact, number, plural, short } from '../../lib/format.ts';
+import { etherExact, number, plural } from '../../lib/format.ts';
 import type { Entry, Hex, Tip } from '../../lib/types';
 import { asked, came, partOf } from '../../lib/private.ts';
-import { REJECTED, wholeBatch, type App, type Column } from '../app.ts';
+import { REJECTED, wholeBatch, type App } from '../app.ts';
 
 /** What a transaction published: all the chain, or anyone, learns of it. */
 export interface Published {
@@ -83,15 +83,6 @@ const applied: App<Shielding>['did'] = (e) =>
   : e.transaction.mint ? 'two notes made, one of them worth the mint'
   : 'two notes spent, two made';
 
-const columns: Column<Shielding>[] = [
-  { head: '#', kind: 'num', chars: 6, text: (e) => number(e.index) },
-  { head: 'Status', kind: 'status' },
-  { head: 'Message', kind: 'line', text: asks },
-  { head: 'Nullifiers', kind: 'nowrap', chars: 24, text: (e) => (e.transaction ? e.transaction.nullifiers : e.tags ?? []).map(short).join(' '), none: 'none' },
-  { head: 'Commitments', kind: 'nowrap', chars: 24, text: (e) => (e.transaction ? e.transaction.commitments : e.commitments ?? []).map(short).join(' '), none: 'none' },
-  { head: 'Block', kind: 'num', chars: 10, text: (e) => (e.at.block ? number(e.at.block) : ''), none: 'pooled' },
-];
-
 export const shielded: App<Shielding> = {
   name: 'Shielded coins',
   about: 'notes nobody can link, each spend proven in zero knowledge',
@@ -99,5 +90,4 @@ export const shielded: App<Shielding> = {
   end: (e) => e.index + 1,
   asks,
   did,
-  columns,
 };

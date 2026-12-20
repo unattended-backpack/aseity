@@ -1,7 +1,7 @@
 import { clipped, number, plural } from '../../lib/format.ts';
 import type { Entry, Hex, Tip } from '../../lib/types';
 import { asked, came, partOf } from '../../lib/private.ts';
-import { REJECTED, wholeBatch, type App, type Column } from '../app.ts';
+import { REJECTED, wholeBatch, type App } from '../app.ts';
 
 /** A program posted to a Brainfuck machine, and what running it did. */
 export interface Program extends Entry {
@@ -42,17 +42,6 @@ function ran(e: Program) {
   return (partOf(e) && partOf(e)?.role !== 'reveal' ? ended(e) : [e.output_len ? clipped(e.output, e.output_len) : e.end === 'halted' ? 'no output' : '', e.end === 'halted' ? '' : e.end].filter(Boolean).join('; '));
 }
 
-const COLUMNS: Column<Program>[] = [
-  { head: '#', kind: 'num', chars: 6, text: (e) => number(e.index) },
-  { head: 'Status', kind: 'status' },
-  { head: 'Program', kind: 'clip', text: program, none: 'empty' },
-  { head: 'Input', kind: 'clip', text: (e) => (partOf(e) || wholeBatch(e) ? '' : clipped(e.input, e.input_len)), none: 'none' },
-  { head: 'Output', kind: 'clip', text: (e) => (wholeBatch(e) ? '' : clipped(e.output, e.output_len)), none: 'none' },
-  { head: 'Ended', kind: 'nowrap', text: ended },
-  { head: 'Micro-steps', kind: 'num', chars: 11, text: (e) => number(e.steps) },
-  { head: 'Block', kind: 'num', chars: 10, text: (e) => (e.at.block ? number(e.at.block) : ''), none: 'pooled' },
-];
-
 export const brainfuck: App<Program> = {
   name: 'Brainfuck',
   about: 'each message is a program, run on the tape the last one left',
@@ -60,5 +49,4 @@ export const brainfuck: App<Program> = {
   end: (e) => e.start + e.steps,
   asks: (e) => (wholeBatch(e) ? REJECTED : partOf(e) ? program(e) : (e.program_len ? clipped(e.program, e.program_len) : 'an empty program') + (e.input_len ? ' on ' + clipped(e.input, e.input_len) : '')),
   did: (e) => (wholeBatch(e) ? 'nothing' : (e as { pooled?: boolean }).pooled ? 'once posted: ' + ran(e) : ran(e)),
-  columns: COLUMNS,
 };

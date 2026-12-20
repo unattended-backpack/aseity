@@ -34,6 +34,4 @@ export interface App<E extends Entry = any> {
   /** A message, and what came of it, a line each. */
   asks(e: E, who: Who): string;
   did(e: E): string;
-  /** Its table of messages. */
-  columns: Column<E>[];
 }

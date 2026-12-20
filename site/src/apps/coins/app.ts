@@ -2,7 +2,7 @@ import { etherExact, listed, number, plural } from '../../lib/format.ts';
 import { asked, came, partOf } from '../../lib/private.ts';
 import { tag } from './held.ts';
 import type { Entry, Hex, Tip } from '../../lib/types';
-import { REJECTED, wholeBatch, type App, type Column } from '../app.ts';
+import { REJECTED, wholeBatch, type App } from '../app.ts';
 
 /**
  * A message to a coins machine: what it asks for, and what it did. Wei are decimal strings. A private commitment or a
@@ -75,14 +75,6 @@ const done: App<Payment>['did'] = (e) => {
     : o.did;
 };
 
-const columns: Column<Payment>[] = [
-  { head: '#', kind: 'num', chars: 6, text: (e) => number(e.index) },
-  { head: 'Status', kind: 'status' },
-  { head: 'Message', kind: 'line', text: asks },
-  { head: 'Result', kind: 'line', text: did },
-  { head: 'Block', kind: 'num', chars: 10, text: (e) => (e.at.block ? number(e.at.block) : ''), none: 'pooled' },
-];
-
 export const coins: App<Payment> = {
   name: 'Coins',
   about: 'coins owned by leanSPHINCS keys, deposited and sent by messages',
@@ -90,5 +82,4 @@ export const coins: App<Payment> = {
   end: (e) => e.index + 1,
   asks,
   did,
-  columns,
 };

@@ -2,7 +2,7 @@
      had them when last drawn, or a Brainfuck machine's on a first visit. What is known without the chain (headings,
      what each part is for, the steps of a landing) stands as it is; the rest is skeleton. -->
 <script lang="ts">
-  import { APPS, appOf } from '../../apps';
+  import { APPS } from '../../apps';
   import { EXAMPLES } from '../../apps/brainfuck/tape';
   import SkCoinsAccount from './SkCoinsAccount.svelte';
   import { listed, number } from '../../lib/format';
@@ -14,7 +14,7 @@
   import SkSettle from './SkSettle.svelte';
   import SkTable from './SkTable.svelte';
   import SkWallet from './SkWallet.svelte';
-  import { SETTLEMENT_COLUMNS } from '../../lib/columns';
+  import { MACHINE_COLUMNS, SETTLEMENT_COLUMNS } from '../../lib/columns';
 
   let { m }: { m: MachineShape } = $props();
   const all = every();
@@ -129,6 +129,6 @@
   </div>
 {/if}
 <div class="tables">
-  <SkTable title="Messages" list="rows" rows={m.rows} columns={appOf(kind).columns} />
+  <SkTable title="Messages" list="rows" rows={m.rows} columns={MACHINE_COLUMNS} />
   <SkTable title="Settlements" list="settlements" rows={m.settlements} wide columns={SETTLEMENT_COLUMNS} />
 </div>

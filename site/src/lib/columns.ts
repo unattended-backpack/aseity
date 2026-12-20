@@ -26,6 +26,10 @@ export const HUB_COLUMNS: Column[] = [
   { head: 'Result', kind: 'line', text: (e) => appOf(e.kind).did(e) },
 ];
 
+/** A machine's table of messages: the hub's, its machine column aside. Every machine has the same; what is its own
+ *  is the words of Message and Result (its app's `asks` and `did`) and what a row opens to (its `Opened`). */
+export const MACHINE_COLUMNS: Column[] = HUB_COLUMNS.filter((c) => c.kind !== 'machine');
+
 /** The settlements' table: what the chain says of each, so every viewer sees the same. */
 export const SETTLEMENT_COLUMNS: { head: string; kind?: 'num' | 'status'; chars?: number }[] = [
   { head: 'Block', kind: 'num', chars: 10 },

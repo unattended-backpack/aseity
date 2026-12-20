@@ -5,6 +5,7 @@
   import { readEscrows } from '../lib/escrow.svelte';
   import { hub } from '../lib/hub.svelte';
   import type { Machine, Model } from '../lib/survey';
+  import { MACHINE_COLUMNS } from '../lib/columns';
   import Details from './Details.svelte';
   import Exits from './Exits.svelte';
   import MachineFacts from './MachineFacts.svelte';
@@ -31,6 +32,6 @@
 <div class="stack"><Exits {machine} /></div>
 <div class="stack"><MachineFacts {machine} /></div>
 <div class="tables">
-  <MessageTable view={'machine ' + machine.index} columns={machine.app.columns} messages={machine.rows} />
+  <MessageTable view={'machine ' + machine.index} columns={MACHINE_COLUMNS} messages={machine.rows} />
   <Settlements {model} only={machine.index} />
 </div>
