@@ -24,7 +24,4 @@
   <Fact label="Amount" value={a.amount === null ? 'not a number' : etherExact(String(a.amount)) + ' Ether'} />
 {/if}
 <Fact label="Result" value={coins.did(e)} />
-{#if e.first !== undefined}<Fact label={'First part, ' + plural(e.first_len, 'byte')} value={all && e.first_len <= 512 ? all.first : e.first.slice(0, 514) + ' …'} />{/if}
-{#if e.second_len}
-  <Fact label={(a.what === 'transfer' || a.what === 'withdrawal' ? 'Signature, ' : 'Second part, ') + plural(e.second_len, 'byte')} value={(all ? all.second.slice(0, 258) : '') + (e.second_len > 128 ? ' …' : '')} />
-{/if}
+{#if e.message !== undefined}<Fact label={'Message, ' + plural(e.message_len, 'byte')} value={!e.message_len ? 'none' : (all?.message ?? e.message).slice(0, 1026) + (e.message_len > 512 ? ' …' : '')} />{/if}

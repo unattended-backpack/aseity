@@ -77,7 +77,7 @@ class Operator {
   // A Brainfuck program handed over whole: the operator makes it an entry of its next batch.
   async hand(machine, first, second) {
     const mark = this.frames.length;
-    this.say({ type: "submit", machine, first: W.toHex(first), second: W.toHex(second) });
+    this.say({ type: "submit", machine, program: W.toHex(first), input: W.toHex(second) });
     return this.next("an answer to submit", (f) => this.frames.indexOf(f) >= mark && (f.type === "entry" || (f.type === "error" && f.about === "submit")), 120);
   }
   async settle() {
@@ -144,9 +144,9 @@ class Operator {
   const selector = (await rpc("web3_sha3", [W.toHex(Buffer.from("machines(uint256)"))])).slice(0, 10);
   const held = async (machine) => "0x" + (await rpc("eth_call", [{ to: cfg.hub, data: selector + machine.toString(16).padStart(64, "0") }, "latest"])).slice(66, 130);
   // A post goes through the machine's vault (its creator), holding the wei sent: a deposit's 100.
-  const post = async (machine, a, b, value = "0x0") => {
+  const post = async (machine, message, value = "0x0") => {
     const vault = (await ops[0].state()).hub.machines[machine].creator;
-    const sent = await sendTx({ to: vault, data: W.postCalldata(a, b), value });
+    const sent = await sendTx({ to: vault, data: W.postCalldata(message), value });
     for (const op of ops) op.say({ type: "posted", tx: sent.hash });
     return sent;
   };
@@ -197,7 +197,7 @@ class Operator {
     check(peers[2].includes(peerOf.B), "C, told of A alone, found B through it");
 
     // On the chain: Alice mints. C is asked at once, and its root carries the mint alone.
-    await post(cs, W.mintMessage(alice, crypto.getRandomValues(new Uint8Array(16))), new Uint8Array(0), DEPOSIT);
+    await post(cs, W.mintMessage(alice, crypto.getRandomValues(new Uint8Array(16))), DEPOSIT);
     for (const op of ops) await until(`${op.name} to see the mint`, async () => (await op.state()).hub.timeline.some((e) => e.machine === cs), 60);
     const rootC = C.settle();
     await until("C to take up its settlement", async () => (await C.state()).landing, 30);
@@ -243,11 +243,11 @@ class Operator {
     // A race that lands while the other is still proving: C's next root is made ready and all of it sent but its
     // settle; A is asked, with a message posted meanwhile; C's settle lands. A's landing stays in place, and lands
     // the rest from where C left the machine.
-    await post(bf, text(",[.,]"), text("posted"));
+    await post(bf, W.brainfuckMessage(text(",[.,]"), text("posted")));
     for (const op of ops) await until(`${op.name} to see the new post`, async () => (await op.state()).hub.unsettled === 1, 60);
     const rootC3 = await C.settle();
     for (const tx of rootC3.transactions.slice(0, -1)) await sendTx(tx);
-    await post(bf, text(",[.,]"), text("meanwhile"));
+    await post(bf, W.brainfuckMessage(text(",[.,]"), text("meanwhile")));
     for (const op of ops) await until(`${op.name} to see the second post`, async () => (await op.state()).hub.unsettled === 2, 60);
     const rootA3 = A.settle();
     await sendTx(rootC3.transactions[rootC3.transactions.length - 1]);
@@ -269,8 +269,8 @@ class Operator {
     check(true, "every operator follows it, no alarm");
 
     // Two more, posted; all three prove both. The coins one's proof is then spoiled in every operator's files.
-    await post(bf, text(",[.,]"), text("late"));
-    await post(cs, W.mintMessage(alice, crypto.getRandomValues(new Uint8Array(16))), new Uint8Array(0), DEPOSIT);
+    await post(bf, W.brainfuckMessage(text(",[.,]"), text("late")));
+    await post(cs, W.mintMessage(alice, crypto.getRandomValues(new Uint8Array(16))), DEPOSIT);
     const proven = await Promise.all(ops.map((op) => until(`${op.name} to prove the two`, async () => {
       const s = await op.state();
       const open = s.hub.timeline.filter((e) => e.status !== "settled");

@@ -147,6 +147,16 @@ impl Kind for Brainfuck {
     fn start(&self, _domain: &Word) -> Box<dyn Follow> {
         Box::new(BrainfuckMachine { machine: Machine::on_standard() })
     }
+    /// One message whole: its bytes and, if they are a program and its input, each of them.
+    fn message(&self, taken: &Taken, detail: &Value) -> Value {
+        let mut out = json!({ "message": hex(&taken.message) });
+        if let Some((program, input)) = machine::parse(&taken.message).filter(|_| aseity::tagged(&taken.message).is_none()) {
+            out["program"] = json!(hex(&program));
+            out["input"] = json!(hex(&input));
+        }
+        merge(&mut out, detail);
+        out
+    }
 }
 
 /// A Brainfuck machine on the machine standard: its inbox is the standard's, and it pays back whatever wei a

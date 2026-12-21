@@ -19,8 +19,8 @@
 {:else if e.entry !== undefined && e.tags}
   <Fact label={e.entry_kind === 'reveal' ? 'Tags, which mark the reveal spent' : 'Nullifiers, which mark the spent notes'} value={e.tags.join(' ')} />
   {#if e.commitments}<Fact label="Commitments to the notes made" value={e.commitments.join(' ')} />{/if}
-{:else if e.first !== undefined}
-  <Fact label={'First part, ' + plural(e.first_len, 'byte')} value={e.first} />
+{:else if e.message !== undefined}
+  <Fact label={'Message, ' + plural(e.message_len, 'byte')} value={!e.message_len ? 'none' : e.message + (e.message_len * 2 + 2 > e.message.length ? ' …' : '')} />
 {/if}
 <Fact label="Result" value={shielded.did(e)} />
 {#if e.after}<Fact label="Configuration after" value={e.after} />{/if}

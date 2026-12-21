@@ -78,27 +78,16 @@ pub fn message_id(commitment: &Word) -> String {
     format!("0x{}", hex(commitment))
 }
 
-/// The calldata of `MachineVault.post(first, second)` for a 32-byte first or second stream and an empty other.
-fn post_calldata(first: Option<&Word>, second: Option<&Word>) -> Vec<u8> {
-    let mut calldata = keccak256::hash(b"post(bytes,bytes)")[..4].to_vec();
-    let heads: &[u64] = match (first, second) {
-        (Some(_), None) => &[64, 128, 32],
-        (None, Some(_)) => &[64, 96, 0, 32],
-        _ => unreachable!("one stream of 32 bytes"),
-    };
-    for &n in heads {
+/// The calldata of `MachineVault.post(message)`.
+fn post_calldata(message: &[u8]) -> Vec<u8> {
+    let mut calldata = keccak256::hash(b"post(bytes)")[..4].to_vec();
+    for n in [32, message.len() as u64] {
         let mut word = [0u8; 32];
         word[24..].copy_from_slice(&n.to_be_bytes());
         calldata.extend(word);
     }
-    match (first, second) {
-        (Some(first), None) => {
-            calldata.extend(first);
-            calldata.extend([0u8; 32]);
-        }
-        (None, Some(second)) => calldata.extend(second),
-        _ => unreachable!(),
-    }
+    calldata.extend(message);
+    calldata.resize(calldata.len() + message.len().div_ceil(32) * 32 - message.len(), 0);
     calldata
 }
 
@@ -599,7 +588,7 @@ impl Wallet {
         let rcm = deposit_rcm(&self.key, self.deposit_count);
         let named = inner(&shielded::address(&self.key), &rcm);
         self.deposit_count += 1;
-        Post { calldata: post_calldata(Some(&named), None), value: amount, names: named }
+        Post { calldata: post_calldata(&named), value: amount, names: named }
     }
 
     /// The notes this wallet can spend now: of value, not being spent, and under an anchor it may name (without
@@ -858,7 +847,7 @@ impl Wallet {
             "recipe": recipe, "blind": hex(&blind), "c": hex(&c), "deposit": amount.to_string(),
             "what": format!("private payment of {amount} to {named}"),
         }));
-        Ok(Post { calldata: post_calldata(None, Some(&c)), value: amount, names: c })
+        Ok(Post { calldata: post_calldata(&aseity::commit_message(&c)), value: amount, names: c })
     }
 
     /// The transaction of a private payment, from what [`Self::private`] kept: the same bytes each time, so its
@@ -1032,4 +1021,21 @@ fn seal_to(recipient: &Recipient, value: u128, rcm: &Word, rng: &mut impl Crypto
     let mut m = [0u8; 32];
     rng.fill_bytes(&mut m);
     recipient.seal(value, rcm, m)
+}
+
+#[cfg(test)]
+mod calldata {
+    /// `MachineVault.post(bytes)`, as forge names it, of a private commitment's 48-byte message: its offset, its
+    /// length and its bytes, padded to whole words.
+    #[test]
+    fn a_post_is_the_abi_of_one_message() {
+        let c = [0xcc; 32];
+        let data = super::post_calldata(&aseity::commit_message(&c));
+        assert_eq!(data[..4], [0xba, 0xf9, 0xb3, 0x69]);
+        assert_eq!(data.len(), 4 + 32 + 32 + 64);
+        assert_eq!(data[4 + 31], 32);
+        assert_eq!(data[4 + 63], 48);
+        assert_eq!(data[68..68 + 48], aseity::commit_message(&c)[..]);
+        assert!(data[68 + 48..].iter().all(|b| *b == 0));
+    }
 }

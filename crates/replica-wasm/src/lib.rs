@@ -166,9 +166,8 @@ pub fn public_key(chain: u32, hub: &[u8], machine: u32, secret: &[u8]) -> Result
     Ok(coins::public_key(&place(chain, hub, machine)?, &key(secret, "a secret")?).to_vec())
 }
 
-/// A deposit's first stream: posted through the vault with wei, it makes a coin of that many wei to `owner`, under
-/// the id `salt` (16 bytes the page picks, fresh each time: a deposit whose id has been used is paid back). Its
-/// second stream is empty.
+/// A deposit's message: posted through the vault with wei, it makes a coin of that many wei to `owner`, under the id
+/// `salt` (16 bytes the page picks, fresh each time: a deposit whose id has been used is paid back).
 #[wasm_bindgen(js_name = mintMessage)]
 pub fn mint_message(owner: &[u8], salt: &[u8]) -> Result<Vec<u8>, JsError> {
     let salt: [u8; 16] = salt.try_into().map_err(|_| JsError::new("a salt is 16 bytes"))?;

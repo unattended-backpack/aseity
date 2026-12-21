@@ -337,7 +337,7 @@ impl Message {
         self.input_tree.root()
     }
 
-    /// What the inbox chains: the hash of the two streams' digests.
+    /// What the inbox of a machine off the standard chains: the hash of the program's digest and the input's.
     pub fn commitment(&self) -> Word {
         hash(&flat(&self.program), &flat(&self.input))
     }

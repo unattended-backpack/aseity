@@ -91,7 +91,7 @@
     return note.post(machine, () => {
       const sum = wei(draft.deposit);
       if (sum === null) throw new Error('a deposit is a number of Ether above none, to 18 places');
-      return { first: mintMessage(bytes(key), crypto.getRandomValues(new Uint8Array(16))), second: new Uint8Array(0), value: '0x' + sum.toString(16) };
+      return { message: mintMessage(bytes(key), crypto.getRandomValues(new Uint8Array(16))), value: '0x' + sum.toString(16) };
     });
   };
 

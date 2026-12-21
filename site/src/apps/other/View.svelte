@@ -20,6 +20,6 @@
   </p>
 </section>
 <div class="stack">
-  <PostForm machine={machine.index} first="First part" firstHint="the message's first string of bytes" second="Second part" secondHint="its second"
+  <PostForm machine={machine.index} label="Message" hint="the bytes the machine reads"
     note="What they mean is up to the machine's app." />
 </div>

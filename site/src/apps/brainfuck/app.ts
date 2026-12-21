@@ -3,12 +3,17 @@ import type { Entry, Hex, Tip } from '../../lib/types';
 import { asked, came, partOf } from '../../lib/private.ts';
 import { REJECTED, wholeBatch, type App } from '../app.ts';
 
-/** A program posted to a Brainfuck machine, and what running it did. */
+/**
+ * A message posted to a Brainfuck machine, and what running it did: a program and its input, laid out in the one
+ * message the machine reads. Bytes that are none, or a commitment's or a cancel's, run nothing: they have no program.
+ */
 export interface Program extends Entry {
-  program: Hex;
+  program?: Hex;
   program_len: number;
-  input: Hex;
+  input?: Hex;
   input_len: number;
+  message?: Hex;
+  message_len: number;
   output: Hex;
   output_len: number;
   end: string;
@@ -25,12 +30,13 @@ export interface BrainfuckTip extends Tip {
   nonzero: number;
 }
 
-// A private commitment's streams are an empty program and its 32 bytes, and a cancel's are the cancel tag and an
-// index: each is said as what it is. A Brainfuck machine takes no reveal: a commitment waits for its cancel.
+// A private commitment and a cancel run nothing, and each is said as what it is. A Brainfuck machine takes no reveal: a
+// commitment waits for its cancel.
+const code = (e: Program) => (e.program === undefined ? clipped(e.message ?? '0x', e.message_len) : e.program_len ? clipped(e.program, e.program_len) : 'an empty program');
 const program = (e: Program) => {
   if (wholeBatch(e)) return REJECTED;
   const part = partOf(e);
-  return part && part.role !== 'reveal' ? asked(part) : part ? asked(part) + ': ' + clipped(e.program, e.program_len) : clipped(e.program, e.program_len);
+  return part && part.role !== 'reveal' ? asked(part) : part ? asked(part) + ': ' + code(e) : code(e);
 };
 const ended = (e: Program) => {
   if (wholeBatch(e)) return '';
@@ -47,6 +53,6 @@ export const brainfuck: App<Program> = {
   about: 'each message is a program, run on the tape the last one left',
   unit: (n) => plural(n, 'micro-step'),
   end: (e) => e.start + e.steps,
-  asks: (e) => (wholeBatch(e) ? REJECTED : partOf(e) ? program(e) : (e.program_len ? clipped(e.program, e.program_len) : 'an empty program') + (e.input_len ? ' on ' + clipped(e.input, e.input_len) : '')),
+  asks: (e) => (wholeBatch(e) ? REJECTED : partOf(e) ? program(e) : code(e) + (e.input_len && e.input ? ' on ' + clipped(e.input, e.input_len) : '')),
   did: (e) => (wholeBatch(e) ? 'nothing' : (e as { pooled?: boolean }).pooled ? 'once posted: ' + ran(e) : ran(e)),
 };

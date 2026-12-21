@@ -187,7 +187,7 @@ fn recipient(to: &str) -> (Recipient, String) {
     }
 }
 
-/// A deposit to the wallet: its `rcm` is kept, and the calldata of `MachineVault.post(inner, "")` printed, to be sent
+/// A deposit to the wallet: its `rcm` is kept, and the calldata of `MachineVault.post(inner)` printed, to be sent
 /// to the machine's vault with the wei by any L1 wallet. Its note is found in the run once the message is taken.
 fn deposit(name: &str, wei: u128) {
     let mut wallet = load(name);

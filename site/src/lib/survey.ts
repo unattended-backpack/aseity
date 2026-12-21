@@ -24,8 +24,7 @@ export type Message<E extends Entry = Entry> = E & {
 /** A message as the hub logged it, of a machine whose app the replica does not run. */
 export interface RawEntry extends Entry {
   kind: null;
-  first: Hex;
-  second: Hex;
+  message: Hex;
 }
 
 export interface Machine extends Omit<ReplicaMachine, 'app'> {
@@ -189,8 +188,10 @@ export function posted(log: Log): RawEntry {
   const stream = (at: number): Hex => '0x' + take(word(at) + 32, word(word(at)));
   const at: At = { block: Number(log.blockNumber), tx: log.transactionHash };
   const index = word(0);
+  // `Posted(machine, index, commitment, origin, value, message)`: the machine in a topic, the rest in the data.
   return {
     machine: Number(BigInt(log.topics[1])), kind: null, index, id: 'q' + index, queued: index, source: 'queued',
-    accumulator: '0x' + take(32, 32), first: stream(64), second: stream(96), at, settled: false,
+    accumulator: '0x' + take(32, 32), origin: '0x' + take(64 + 12, 20), value: BigInt('0x' + take(96, 32)).toString(),
+    message: stream(128), at, settled: false,
   };
 }

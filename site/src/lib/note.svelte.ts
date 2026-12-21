@@ -3,10 +3,9 @@ import { cancel, post } from './posting';
 import { retoast, toastTx } from './toasts.svelte';
 import type { Hex } from './types';
 
-/** A message's two strings of bytes, and words to add once it is posted. */
-export interface Streams {
-  first: Uint8Array;
-  second: Uint8Array;
+/** A message's bytes, and words to add once it is posted. */
+export interface Made {
+  message: Uint8Array;
   more?: string;
   /** The wei it holds, sent with it through the vault. */
   value?: Hex;
@@ -51,14 +50,14 @@ export class Note {
     this.busy = false;
   }
 
-  /** Post a message and say how it went. `make` gives its two strings, and may add words to what is said. */
-  async post(machine: number, make: () => Streams | Promise<Streams>) {
+  /** Post a message and say how it went. `make` gives its bytes, and may add words to what is said. */
+  async post(machine: number, make: () => Made | Promise<Made>) {
     if (this.busy) return;
     this.busy = true;
     try {
-      const { first, second, more = '', value } = await make();
+      const { message, more = '', value } = await make();
       this.say('Sending the post to the chain');
-      const receipt = await post(machine, first, second, (words) => this.say(words), value);
+      const receipt = await post(machine, message, (words) => this.say(words), value);
       this.say('Posted in block ' + number(receipt.block) + ' for ' + number(receipt.gas) + ' gas' + more + '.', 'good');
       this.tx = receipt.hash;
     } catch (error) {

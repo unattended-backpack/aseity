@@ -9,9 +9,9 @@ import { REJECTED, wholeBatch, type App } from '../app.ts';
  * cancel says what the escrow did with it.
  */
 export interface Payment extends Entry {
-  first: Hex;
-  first_len: number;
-  second_len: number;
+  /** A message through the vault: its first bytes, and how many it has. */
+  message?: Hex;
+  message_len: number;
   asks:
     | { what: 'deposit'; owner: Hex; salt: Hex; id: Hex }
     | { what: 'transfer' | 'withdrawal'; coins: Hex[]; owner: Hex | null; to: Hex; amount: string | null }

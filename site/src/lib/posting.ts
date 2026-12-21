@@ -40,9 +40,9 @@ export async function vaultOf(machine: number): Promise<Hex> {
   return creator;
 }
 
-/** Post a message to a machine: two strings of bytes, whose meaning is the app's. `say` is told how it goes. */
-export function post(machine: number, first: Uint8Array, second: Uint8Array, say: (words: string) => void, value: Hex = '0x0'): Promise<Receipt> {
-  return call(machine, postCalldata(first, second), say, value);
+/** Post a message to a machine: a string of bytes, whose meaning is the app's. `say` is told how it goes. */
+export function post(machine: number, message: Uint8Array, say: (words: string) => void, value: Hex = '0x0'): Promise<Receipt> {
+  return call(machine, postCalldata(message), say, value);
 }
 
 /** `MachineVault.cancel(uint256)`. */

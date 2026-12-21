@@ -14,12 +14,12 @@
 
   const part = $derived(e.part);
   const note = new Note();
-  // The commitment `c`: a commitment's second stream. The replica names it.
+  // The commitment `c`: the word after a commitment's tag. The replica names it.
   const c = $derived.by(() => {
     if (!part || part.role === 'reveal') return null;
     if (e.escrow?.did === 'escrowed' && e.escrow.c) return e.escrow.c;
-    const second = hub.whole(e.machine, e.id)?.second;
-    return second && second.length === 66 ? second : null;
+    const message = hub.whole(e.machine, e.id)?.message;
+    return message && message.length === 2 + 2 * 48 ? '0x' + message.slice(2 + 32) : null;
   });
   const poster = $derived(!!e.origin && account.using?.address?.toLowerCase() === e.origin.toLowerCase());
 </script>

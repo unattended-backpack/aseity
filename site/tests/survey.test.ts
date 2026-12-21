@@ -51,7 +51,7 @@ test('one root that settles several machines is one settlement', () => {
 });
 
 test('a machine not followed: its messages are the raw ones, settled as far into the queue as a settlement says', () => {
-  const raw = [0, 1, 2].map((i) => ({ ...message(0, null, i, 10 + i, false), kind: null, first: '0x', second: '0x' }) as RawEntry);
+  const raw = [0, 1, 2].map((i) => ({ ...message(0, null, i, 10 + i, false), kind: null, message: '0x' }) as RawEntry);
   const s = sources({ raw: new Map([[0, raw]]) });
   s.state.machines = [machine(0, null, '0xelse', 'Mystery'), machine(1, null, '0xbf', 'Brainfuck')];
   s.state.settlements = [settlement(0, 30, null, 2)];
@@ -76,10 +76,10 @@ test('the mark changes when what is shown does, and only then', () => {
 });
 
 test('a Posted log', () => {
-  // index, accumulator, and where each of the two strings starts; then each string's length and its bytes, padded.
-  const data = '0x' + word(7) + 'ab'.repeat(32) + word(128) + word(192) + word(3) + '616263'.padEnd(64, '0') + word(0);
+  // index, commitment, origin, value, and where the message starts; then its length and its bytes, padded.
+  const data = '0x' + word(7) + 'ab'.repeat(32) + '0'.repeat(24) + 'a1'.repeat(20) + word(1000) + word(160) + word(3) + '616263'.padEnd(64, '0');
   const e = posted({ topics: ['0x', '0x' + word(5)], data, blockNumber: '0x10', transactionHash: '0xdead' });
-  assert.deepEqual(e, { machine: 5, kind: null, index: 7, id: 'q7', queued: 7, source: 'queued', accumulator: '0x' + 'ab'.repeat(32), first: '0x616263', second: '0x', at: { block: 16, tx: '0xdead' }, settled: false });
+  assert.deepEqual(e, { machine: 5, kind: null, index: 7, id: 'q7', queued: 7, source: 'queued', accumulator: '0x' + 'ab'.repeat(32), origin: '0x' + 'a1'.repeat(20), value: '1000', message: '0x616263', at: { block: 16, tx: '0xdead' }, settled: false });
 });
 
 test('a private commitment and the reveal that claims its escrowed wei name each other in the survey', () => {
@@ -87,7 +87,7 @@ test('a private commitment and the reveal that claims its escrowed wei name each
   s.state.machines = [machine(0, 'coins', '0xc0')];
   const c = '0x' + 'cd'.repeat(32);
   s.state.timeline = [
-    { ...message(0, 'coins', 0, 10, false), first_len: 0, second_len: 32, escrow: { did: 'escrowed', index: 0, c } },
+    { ...message(0, 'coins', 0, 10, false), message_len: 48, escrow: { did: 'escrowed', index: 0, c } },
     { ...message(0, 'coins', 1, 11, false), source: 'marker' as const, id: '0xr', queued: null, escrow: { did: 'claimed', index: 0, indices: [0] } },
   ] as never;
   const { all } = survey(s);

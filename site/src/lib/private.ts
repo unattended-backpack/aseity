@@ -1,5 +1,5 @@
-// Private messages through the vault. A commitment is posted through the vault with wei (its first stream empty, its
-// second the 32-byte commitment `c`): the standard holds the wei in its escrow, as an entry under `c`. On a machine
+// Private messages through the vault. A commitment is posted through the vault with wei (a message of the tag cell
+// "pcs/priv" and the 32-byte commitment `c`): the standard holds the wei in its escrow, as an entry under `c`. On a machine
 // whose kind has a reveal (shielded coins), the reveal is an entry of a later batch: it claims the entry, and the wei
 // goes as the kind says. An entry no reveal claims waits until its poster cancels it, through the vault, by its index;
 // the cancel pays the wei back as an exit.

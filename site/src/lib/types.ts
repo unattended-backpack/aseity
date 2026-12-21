@@ -64,7 +64,7 @@ export interface Entry {
   escrow?: EscrowDid | null;
 }
 
-/** What a message did to the escrow: a commitment's wei went in as entry `index` (its `c` given when 32 bytes), a
+/** What a message did to the escrow: a commitment's wei went in as entry `index` (its `c` given), a
  *  batch's reveals claimed some, a cancel paid one back, or a cancel found no open entry of its poster's. */
 export type EscrowDid =
   | { did: 'escrowed'; index: number; c?: Hex }

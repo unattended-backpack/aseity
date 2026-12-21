@@ -63,7 +63,8 @@ test('chrome: the pcs page connects to Ark and the vault posts to a machine', as
 
     const tab = await bg.context.newPage()
     await tab.goto(page!)
-    const data = cast('calldata', 'post(bytes,bytes)', '0x' + Buffer.from('+++.').toString('hex'), '0x')
+    // A Brainfuck message: a head of the program's length and the input's, then the program padded to whole cells.
+    const data = cast('calldata', 'post(bytes)', '0x04' + '00'.repeat(15) + Buffer.from('+++.').toString('hex') + '00'.repeat(12))
     const result = await tab.evaluate(async ({ vault, data }) => {
       const found: { info: { name: string }; provider: { request(a: { method: string; params?: unknown[] }): Promise<unknown> } }[] = []
       addEventListener('eip6963:announceProvider', (e) => found.push((e as CustomEvent).detail))

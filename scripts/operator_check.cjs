@@ -175,8 +175,8 @@ const text = (s) => new TextEncoder().encode(s);
   const replica = new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps));
   replica.takeLogs(JSON.stringify(await chainLogs(replica)));
   const vaults = JSON.parse(replica.state()).machines.map((m) => m.creator);
-  const post = async (machine, a, b, value = "0x0") => {
-    const sent = await sendTx({ to: vaults[machine], data: W.postCalldata(a, b), value });
+  const post = async (machine, message, value = "0x0") => {
+    const sent = await sendTx({ to: vaults[machine], data: W.postCalldata(message), value });
     say({ type: "posted", tx: sent.hash });
     return sent;
   };
@@ -188,8 +188,8 @@ const text = (s) => new TextEncoder().encode(s);
   const at = Date.now();
   const gas = [];
   // The program holds 7 wei, which a Brainfuck machine pays back: an exit, withdrawn once the machine is pinned.
-  gas.push((await post(bf, text(",[.,]"), text("keyless"), "0x7")).gas);
-  gas.push((await post(cs, W.mintMessage(alice, crypto.getRandomValues(new Uint8Array(16))), new Uint8Array(0), "0x64")).gas);
+  gas.push((await post(bf, W.brainfuckMessage(text(",[.,]"), text("keyless")), "0x7")).gas);
+  gas.push((await post(cs, W.mintMessage(alice, crypto.getRandomValues(new Uint8Array(16))), "0x64")).gas);
   console.log(`two posts from the wallet: ${gas.join(", ")} gas`);
   await next("two proofs", () => frames.filter((f) => f.type === "proof").length >= before + 2, 180);
   const proofs = frames.filter((f) => f.type === "proof").slice(-2);
@@ -296,21 +296,22 @@ const text = (s) => new TextEncoder().encode(s);
   check(shown.pins.length === 1 && shown.pins[0].configuration === pinned && shown.pins[0].envelope?.exits === 1,
     "a reader of the chain finds the pin, and opens the pinned configuration: one exit");
   const payee = "0x" + "be".repeat(20);
-  const withdraw = JSON.parse(exiting.withdrawal(bf, pinned, 0, payee));
-  check(withdraw.exit.value === "7" && withdraw.exit.to === account.toLowerCase(), `the exit pays 7 wei to the account that posted: ${withdraw.exit.to}`);
+  // The exit is a payment to the account that posted, which owns it: given up by it, its wei go where it says.
+  const withdraw = JSON.parse(exiting.abandonment(bf, pinned, 0, payee));
+  check(withdraw.exit.value === "7" && withdraw.exit.to === account.toLowerCase() && withdraw.exit.owner === account.toLowerCase(), `the exit pays 7 wei to the account that posted, its owner: ${withdraw.exit.to}`);
   await sendTx({ to: withdraw.to, data: withdraw.data });
   const paid = BigInt(await rpc("eth_getBalance", [payee, "latest"]));
-  check(paid === 7n, `the vault paid it to the payee the account named: ${paid} wei`);
+  check(paid === 7n, `the vault paid it to the payee its owner named: ${paid} wei`);
   let refusedAgain = null;
-  try { await sendTx({ to: withdraw.to, data: withdraw.data }); } catch (e) { refusedAgain = e.message; }
-  check(refusedAgain !== null, "and not twice");
+  try { await sendTx({ to: withdraw.to, data: JSON.parse(exiting.execution(bf, pinned, 0)).data }); } catch (e) { refusedAgain = e.message; }
+  check(refusedAgain !== null, "and it is not executed after");
 
   // A third batch: Bob pays Alice 10 of his 30, an entry his own credential signs, and a Brainfuck program handed
   // over whole, which the operator makes an entry under a credential of its own. Alice's mint handed over off the
   // chain is refused: a coins machine takes a message through its vault, or as an entry.
   const hand = async (machine, first, second) => {
     const mark = frames.length;
-    say({ type: "submit", machine, first: W.toHex(first), second: W.toHex(second) });
+    say({ type: "submit", machine, program: W.toHex(first), input: W.toHex(second) });
     return next("an answer to submit", (f) => frames.indexOf(f) >= mark && (f.type === "entry" || (f.type === "error" && f.about === "submit")), 120);
   };
   const reader = new W.Replica(cfg.chain, cfg.hub, JSON.stringify(cfg.apps));
@@ -355,7 +356,7 @@ const text = (s) => new TextEncoder().encode(s);
   const bfOutput = JSON.parse(later.state()).machines[bf].tip.output_tail;
   check(Buffer.from(bfOutput.slice(2), "hex").toString().endsWith("whole"), `the program handed over whole ran on the machine: ${Buffer.from(bfOutput.slice(2), "hex").toString()}`);
 
-  // Through the vault, a commitment: an empty first stream and a 32-byte second, holding 5 wei, which the standard's
+  // Through the vault, a commitment: the tag "pcs/priv" and a 32-byte commitment, holding 5 wei, which the standard's
   // escrow holds. A Brainfuck machine takes no reveal: it waits, settled, until its poster cancels it through the
   // vault, which pays the 5 wei back.
   const readBf = async () => {
@@ -363,7 +364,7 @@ const text = (s) => new TextEncoder().encode(s);
     reader.takeLogs(JSON.stringify(await chainLogs(reader)));
     return JSON.parse(reader.state()).machines[bf];
   };
-  await post(bf, new Uint8Array(0), crypto.getRandomValues(new Uint8Array(32)), "0x5");
+  await post(bf, W.fromHex(W.commitMessage(W.toHex(crypto.getRandomValues(new Uint8Array(32))))), "0x5");
   const fourth = await settleOnce("asked for the commitment");
   for (const tx of fourth.transactions) await sendTx(tx);
   const waiting = await readBf();

@@ -16,9 +16,9 @@ export interface Published {
 
 /** A message to a shielded machine: a transaction it applied, or anything else, which it passed. */
 export interface Shielding extends Entry {
-  first: Hex;
-  first_len: number;
-  second_len: number;
+  /** A message through the vault: its first bytes, and how many it has. */
+  message?: Hex;
+  message_len: number;
   transaction: Published | null;
   /** The configuration it left the machine at. */
   after: Hex;

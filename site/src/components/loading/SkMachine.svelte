@@ -37,7 +37,7 @@
     <div class="scale">{#each [0, 8192, 16384, 24576, 32767] as mark}<span>{number(mark)}</span>{/each}</div>
   </section>
   <div class="stack">
-    <SkPostForm first="Program" firstHint="+[>+<-]>." second="Program Input" secondHint="bytes the program reads" secondText examples={EXAMPLES} />
+    <SkPostForm label="Program" hint="+[>+<-]>." input={{ label: 'Program Input', hint: 'bytes the program reads' }} examples={EXAMPLES} />
   </div>
 {:else if kind === 'coins'}
   <SkCoinsAccount />
@@ -78,7 +78,7 @@
     </p>
   </section>
   <div class="stack">
-    <SkPostForm first="First part" firstHint="the message's first string of bytes" second="Second part" secondHint="its second" note="What they mean is up to the machine's app." />
+    <SkPostForm label="Message" hint="the bytes the machine reads" note="What they mean is up to the machine's app." />
   </div>
 {/if}
 <div class="stack"><SkPostPool /></div>

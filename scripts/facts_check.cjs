@@ -179,7 +179,7 @@ class Operator {
   // Each through the machine's vault, which alone posts to the hub.
   const vaults = (await A.state()).hub.machines.map((m) => m.creator);
   for (const machine of machines) {
-    const sent = await sendTx({ to: vaults[machine], data: W.postCalldata(Buffer.from(",[.,]"), Buffer.from([0x61 + (machine % 26)])) });
+    const sent = await sendTx({ to: vaults[machine], data: W.postCalldata(W.brainfuckMessage(Buffer.from(",[.,]"), Buffer.from([0x61 + (machine % 26)]))) });
     A.say({ type: "posted", tx: sent.hash });
   }
   t0 = Date.now();

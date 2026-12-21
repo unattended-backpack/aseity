@@ -127,8 +127,8 @@ class Hub {
     return this.state && this.replica ? JSON.parse(this.replica.ownedPending(machine, bytes(key))) : [];
   }
 
-  /** A message whole: the lists hold only the first bytes of a long one. */
-  whole(machine: number, id: string): { first: string; second: string; output?: string } | null {
+  /** A message whole, and its program and input if it is a Brainfuck machine's: the lists hold only the first bytes of a long one. */
+  whole(machine: number, id: string): { message: string; program?: string; input?: string; output?: string } | null {
     const found = this.replica?.message(machine, id);
     return found ? JSON.parse(found) : null;
   }
