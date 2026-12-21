@@ -24,9 +24,10 @@ const NAMES: Record<string, string> = {
   '0x372b7f42': 'appendEntry',
   '0x5c79f4ff': 'appendEntries',
   '0x36489243': 'closeBatch',
-  '0x72efd405': 'post',
+  '0xbaf9b369': 'post',
   '0x40e58ee5': 'cancel',
-  '0x6a97af7d': 'withdraw',
+  '0x7c712db2': 'execute',
+  '0xf4e7fd48': 'abandon',
 }
 
 /** The function a call's data calls: its name if Ark knows it, else its selector; none for data that names none. */

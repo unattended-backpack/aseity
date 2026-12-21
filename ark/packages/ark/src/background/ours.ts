@@ -43,9 +43,10 @@ const FUNCTIONS: Record<string, { role: Role; signature: string; say: (c: Call, 
   '0x372b7f42': { role: 'uploads', signature: 'appendEntry', say: (c, w) => `Add an entry for machine ${uint(c.data, 1)} to your upload ${uint(c.data, 0)} at the hub's uploads ${w}` },
   '0x5c79f4ff': { role: 'uploads', signature: 'appendEntries', say: (c, w) => `Add entries to your upload ${uint(c.data, 0)} at the hub's uploads ${w}` },
   '0x36489243': { role: 'uploads', signature: 'closeBatch', say: (c, w) => `Close upload ${uint(c.data, 1)} of \`${address(c.data, 0)}\` as a batch at the hub's uploads ${w}` },
-  '0x72efd405': { role: 'vault', signature: 'post', say: (_c, w, m) => `Post a message to machine ${m} through its vault ${w}` },
+  '0xbaf9b369': { role: 'vault', signature: 'post', say: (_c, w, m) => `Post a message to machine ${m} through its vault ${w}` },
   '0x40e58ee5': { role: 'vault', signature: 'cancel', say: (c, w, m) => `Cancel entry ${uint(c.data, 0)} of machine ${m}'s escrow through its vault ${w}` },
-  '0x6a97af7d': { role: 'vault', signature: 'withdraw', say: (c, w, m) => `Withdraw machine ${m}'s exit ${uint(c.data, 7)}, ${ether(uint(c.data, 9)).replace(/\.?0+$/, '')} Ether, to \`${address(c.data, 8)}\` through its vault ${w}` },
+  '0x7c712db2': { role: 'vault', signature: 'execute', say: (c, w, m) => `Execute machine ${m}'s exit ${uint(c.data, 7)}, ${ether(uint(c.data, 9)).replace(/\.?0+$/, '')} Ether to \`${address(c.data, 8)}\`, through its vault ${w}` },
+  '0xf4e7fd48': { role: 'vault', signature: 'abandon', say: (c, w, m) => `Give up machine ${m}'s exit ${uint(c.data, 7)}, its ${ether(uint(c.data, 9)).replace(/\.?0+$/, '')} Ether sent to \`${address(c.data, 45)}\`, through its vault ${w}` },
 }
 
 /** The hubs the holder chose operators for on chain `chainId`. */
