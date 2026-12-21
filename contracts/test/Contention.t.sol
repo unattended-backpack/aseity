@@ -88,8 +88,8 @@ contract ContentionTest is Test {
   }
 
   function test_a_checkpoint_survives_a_rival_landing_the_prefix () public {
-    hub.post(plain, address(this), 0, "one", "1");
-    hub.post(plain, address(this), 0, "two", "2");
+    hub.post(plain, address(this), 0, "one1");
+    hub.post(plain, address(this), 0, "two2");
     (bytes32 _c0, ) = hub.queue(plain, 0);
     (bytes32 _c1, ) = hub.queue(plain, 1);
     bytes32 _i1 = Codec.hash(0, _c0);

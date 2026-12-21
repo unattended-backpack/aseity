@@ -1,5 +1,5 @@
 # A stand-in kind on the machine standard, for the hub's own tests: its word never changes, and it takes the
-# messages the prover gives, each by its two streams' digests, which the inbox binds. After each it asks for the
+# messages the prover gives, each read whole (`as_stream`), which the inbox binds. After each it asks for the
 # exit the prover names, a payment or a call with data, which the standard makes only out of what the machine holds.
 # A commitment or a cancel the standard rules on alone.
 from snark_lib import *
@@ -30,12 +30,11 @@ def app_leaf(out, led, dom_0, dom_1):
             as_entry_take(cur, mid, rec, applied)
             as_keep(mid, nxt)
         else:
-            d = StackBuf(4)
-            hint_witness(d, "stub_digests")
-            o0, o1, v0, v1, paid = as_take(cur, mid, d[0], d[1], d[2], d[3])
-            special = as_special(d[0], d[1])
+            data, word, d0, d1 = as_stream()
+            o0, o1, v0, v1, paid = as_take(cur, mid, d0, d1)
+            special = as_special(data, word)
             if special == 1:
-                as_wei(mid, nxt, d[0], d[1], d[2], d[3], o0, o1, v0, v1, paid, 0)
+                as_wei(mid, nxt, data, word, o0, o1, v0, v1, paid, 0)
             else:
                 # The exit: its target, wei, data's digest, origin and owner, two cells each.
                 ask = StackBuf(11)

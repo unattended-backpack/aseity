@@ -372,7 +372,7 @@ pub fn prove_reveal(
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Message {
     /// A message posted through the machine's vault from `origin`, bringing `value` wei.
-    Queued { first: Vec<u8>, second: Vec<u8>, origin: Word, value: Word },
+    Queued { message: Vec<u8>, origin: Word, value: Word },
     /// A batch's marker for this machine.
     Marker { batch: Word, e_m: Word, verdict: Verdict },
     /// An entry of the open batch.
@@ -389,8 +389,8 @@ impl Message {
             Message::Entry(entry) => {
                 ledger.take_entry(entry, &mut aseity::Hints::default());
             }
-            Message::Queued { first, second, origin, value } => {
-                ledger.take(domain, Entry::Queued { origin: *origin, value: *value }, first, second);
+            Message::Queued { message, origin, value } => {
+                ledger.take(domain, Entry::Queued { origin: *origin, value: *value }, message);
             }
         }
     }
@@ -434,21 +434,21 @@ pub fn leaf_streams_on(ledger: &Ledger, message: &Message, domain: &Word) -> Str
     };
     h.push("sh_what", vec![number(what)]);
     match message {
-        Message::Queued { first, second, origin, value } => {
+        Message::Queued { message, origin, value } => {
             let entry = Entry::Queued { origin: *origin, value: *value };
-            h.stream(first);
-            h.push("sh_second", word_cells(&coins::flat(second)).to_vec());
-            let taken = after.standard.take(&entry, &coins::flat(first), &coins::flat(second), &mut told);
+            h.stream(message);
+            let taken = after.standard.take(&entry, &coins::flat(message), &mut told);
             let small = taken.value[..16] == [0; 16];
-            if taken.paid && first.len() == shielded::DEPOSIT_BYTES && small && ledger.count + 2 < shielded::CAPACITY {
+            let shaped = message.len() == shielded::DEPOSIT_BYTES && aseity::tagged(message).is_none();
+            if taken.paid && shaped && small && ledger.count + 2 < shielded::CAPACITY {
                 let value = u128::from_be_bytes(taken.value[16..].try_into().unwrap());
                 let (values, rhos) = (shielded::deposit_values(value), shielded::deposit_rhos(domain, &ledger.standard.inbox));
-                let inner: shielded::Word = first[..].try_into().unwrap();
+                let inner: shielded::Word = message[..].try_into().unwrap();
                 let cms = [0, 1].map(|k| shielded::note_commitment(&inner, values[k], &rhos[k]));
                 make_hints(ledger, &cms, &mut h);
                 h.push("sh_hist_append", path_cells(&ledger.history.path(ledger.records.len() as u32)));
             } else {
-                after.standard.wei(&coins::flat(first), &coins::flat(second), second, &taken, taken.paid, &mut told);
+                after.standard.wei(message, &taken, taken.paid, &mut told);
             }
         }
         Message::Marker { batch, e_m, verdict } => {

@@ -87,8 +87,8 @@ fn encode(entry: &Entry) -> String {
             let credential = entry.credential.as_ref().expect("a spend travels with its credential");
             format!("entry {head} {leaf} {} {}- {}- {}", e.kind, hex(&e.outputs), hex(&e.payload), hex(&credential.proof))
         }
-        Message::Queued { first, second, origin, value } => {
-            format!("queued {head} {leaf} {}- {}- {} {}", hex(first), hex(second), hex(origin), hex(value))
+        Message::Queued { message, origin, value } => {
+            format!("queued {head} {leaf} {}- {} {}", hex(message), hex(origin), hex(value))
         }
     }
 }
@@ -115,7 +115,7 @@ fn decode(line: &str) -> Entry {
             credential = Some(hub::CredentialProof { program: spend_program().id(), outputs, proof: unhex(f[8]) });
             Message::Entry(entry)
         }
-        "queued" => Message::Queued { first: stream(f[5]), second: stream(f[6]), origin: word(f[7]), value: word(f[8]) },
+        "queued" => Message::Queued { message: stream(f[5]), origin: word(f[6]), value: word(f[7]) },
         other => panic!("no message is {other}"),
     };
     let proof = hub::LeafProof { program: app().id(), domain: domain(), ends, proof: unhex(f[4]) };
@@ -288,8 +288,7 @@ fn deposit(name: &str, wei: u128) {
     let (values, rhos) = (shielded::deposit_values(wei), shielded::deposit_rhos(&domain(), &ledger.accumulator()));
     let notes = [0, 1].map(|k| Note { owner: address(&wallet.key), value: values[k], rho: rhos[k], rcm });
     let message = Message::Queued {
-        first: inner(&notes[0].owner, &rcm).to_vec(),
-        second: vec![],
+        message: inner(&notes[0].owner, &rcm).to_vec(),
         origin: aseity::address(&DEPOSITOR),
         value: aseity::number(wei),
     };
@@ -369,7 +368,7 @@ fn balance(name: &str) {
 fn junk(text: &str) {
     let ledger = replay();
     let origin = aseity::address(&DEPOSITOR);
-    let message = Message::Queued { first: text.as_bytes().to_vec(), second: vec![], origin, value: [0; 32] };
+    let message = Message::Queued { message: text.as_bytes().to_vec(), origin, value: [0; 32] };
     post(&ledger, message, None);
     println!("a message of {} bytes through the vault: the machine passes it, and nothing but its inbox moves", text.len());
 }
@@ -396,8 +395,8 @@ fn show_chain() {
                 None => println!("{i:>3}  an entry refused, its refusal proven  verified in {elapsed:.0} ms"),
             },
             (Message::Marker { .. }, Ok(())) => println!("{i:>3}  a batch's marker  verified in {elapsed:.0} ms"),
-            (Message::Queued { value, first, .. }, Ok(())) if *value == [0; 32] => {
-                println!("{i:>3}  pass  a message of {} bytes  verified in {elapsed:.0} ms", first.len())
+            (Message::Queued { value, message, .. }, Ok(())) if *value == [0; 32] => {
+                println!("{i:>3}  pass  a message of {} bytes  verified in {elapsed:.0} ms", message.len())
             }
             (Message::Queued { value, .. }, Ok(())) => {
                 println!("{i:>3}  deposit of {} wei  verified in {elapsed:.0} ms", replica_wei(value))

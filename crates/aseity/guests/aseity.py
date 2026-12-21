@@ -14,12 +14,14 @@
 # with `exits` and `entries` the uint256 words of the counts, `s` a number cell, and `inbox` the inbox word
 # (`as_inbox`): the accumulator alone while `vacc` is zero, `H(acc | vacc)` once it is not (`Hub.inboxWord`).
 #
-# The escrow holds the wei of private messages through the vault. A queued message whose first stream is empty is a
-# commitment: its wei goes into the escrow under its second stream's digest, and its kind does nothing. A reveal,
-# an entry of a later batch of a kind that has one, names the entry and claims it (`as_claim`), or is refused
-# (`as_escrow_absent`): the leaf is cleared, and the kind uses the wei by its own rule. A queued message whose first stream is the tag "pcs/cncl" is a cancel, its second
-# stream the 32-byte number of an entry (the vault posts no other with that tag): an entry its poster made is
-# cleared, and its wei paid back with the cancel's. Nothing else touches the escrow, and an entry waits as long as
+# A queued message is one string of bytes, which the kind loads whole (`as_stream`); its head is its first cell.
+# The escrow holds the wei of private messages through the vault. A queued message of 48 bytes whose head is the tag
+# "pcs/priv" is a commitment: its wei goes into the escrow under the digest of the word after the tag, and its kind
+# does nothing. A reveal, an entry of a later batch of a kind that has one, names the entry and claims it
+# (`as_claim`), or is refused (`as_escrow_absent`): the leaf is cleared, and the kind uses the wei by its own rule. A
+# queued message of 48 bytes whose head is the tag "pcs/cncl" is a cancel, the word after the tag the number of an
+# entry (the vault posts no other with that head): an entry its poster made is cleared, and its wei paid back with
+# the cancel's. A message of either head and any other length pays back its own wei. Nothing else touches the escrow, and an entry waits as long as
 # its poster lets it. A kind threads ledgers through its messages: `as_take` takes a queued
 # message into one ledger from the one before, `as_exit` appends an exit, or copies the ledger when none is made.
 #
@@ -42,12 +44,12 @@ AS_MAX_EXITS = 4294967295
 # The tag of an unsettled inbox, "pcs/runs": a span that ends with a batch open states `H(inbox, "pcs/runs")`, which
 # no settlement takes (the hub's wrapper).
 AS_TAG_RUNS = 8317714695082697584
-# A private message's commitment's tag, "pcs/priv" (`as_commit`).
+# A private message's commitment's tag, "pcs/priv" (`as_commit`), and the head of the message that escrows it.
 AS_TAG_PRIV = 8532476795188110192
-# A cancel's first stream, "pcs/cncl" (`as_wei`).
+# The head of a cancel, "pcs/cncl" (`as_wei`).
 AS_TAG_CANCEL = 7810207551067480944
 # A stream's chunk in cells, the cells of a sponge's state, and one more than the chunks of the longest stream the
-# inbox takes (32,767 bytes): a cancel's second stream is read whole (`as_stream_word`).
+# inbox takes (32,767 bytes), which `as_stream` reads whole.
 AS_CHUNK = 17
 AS_STATE = 13
 AS_CHUNKS = 122
@@ -224,20 +226,18 @@ def as_keep(cur, nxt):
     return
 
 
-# Take a queued message whose streams' digests are `(f0, f1)` and `(s0, s1)`, from the ledger at `cur` into the one
-# at `mid`. The prover gives its origin and its value; the commitment is built from what it says and folded into the
-# inbox, which binds it. Its value goes into the purse. Returns the origin and the value, and whether the message
-# held any wei. The machine computes `(f0, f1)` from the first stream it loads.
-def as_take(cur, mid, f0, f1, s0, s1):
+# Take a queued message whose bytes' digest is `(d0, d1)`, from the ledger at `cur` into the one at `mid`. The prover
+# gives its origin and its value; the commitment is built from what it says and folded into the inbox, which binds
+# it. Its value goes into the purse. Returns the origin and the value, and whether the message held any wei. The
+# kind computes `(d0, d1)` from the message it loads (`as_stream`).
+def as_take(cur, mid, d0, d1):
     assert cur[GEN ** 19] == 0
     fr = StackBuf(4)
     hint_witness(fr, "as_from")
-    inner = StackBuf(2)
-    keccak([f0, f1], [s0, s1], inner)
     ov = StackBuf(2)
     keccak([fr[0], fr[1]], [fr[2], fr[3]], ov)
     c = StackBuf(2)
-    keccak(inner, ov, c)
+    keccak([d0, d1], ov, c)
     paid = 1 + as_zero(fr[2]) * as_zero(fr[3])
     if paid == 1:
         n0, n1 = as_add(cur[GEN ** 2], cur[GEN ** 3], fr[2], fr[3])
@@ -253,8 +253,8 @@ def as_take(cur, mid, f0, f1, s0, s1):
 
 
 # A private message's commitment: `H(payload | blind | "pcs/priv")`, the payload a word the kind's private run
-# computes of what it hides, the blind the poster's. Posted through the vault as a queued message's second stream,
-# its first empty: the standard puts its wei in the escrow (`as_wei`), and a reveal claims it (`as_claim`).
+# computes of what it hides, the blind the poster's. Posted through the vault after the tag "pcs/priv": the standard
+# puts its wei in the escrow (`as_wei`), and a reveal claims it (`as_claim`).
 def as_commit(p0, p1, b0, b1):
     c = StackBuf(2)
     keccak_cells([p0, p1, b0, b1, AS_TAG_PRIV], c)
@@ -560,68 +560,46 @@ def as_cancel(cur, nxt, w0, w1, o0, o1, v0, v1, paid):
     return
 
 
-# 1 if a queued message of first digest `(f0, f1)` is a commitment or a cancel, whose wei the standard alone rules on
-# (`as_wei`), else 0.
-def as_special(f0, f1):
-    empty = StackBuf(2)
-    keccak_cells([0, 0], empty)
-    tag = StackBuf(2)
-    keccak_cells([AS_TAG_CANCEL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0], tag)
-    return 1 + (1 + as_zero(f0 + empty[0]) * as_zero(f1 + empty[1])) * (1 + as_zero(f0 + tag[0]) * as_zero(f1 + tag[1]))
+# Whether the queued message the kind loaded (`as_stream`: its cells at `data`, its length `word`) is a commitment and
+# whether it is a cancel, of any length: two cells, each 1 or 0. An empty message is neither: it has no cell to read.
+def as_heads(data, word):
+    out = StackBuf(2)
+    if word == 0:
+        out[0] = 0
+        out[1] = 0
+    else:
+        out[0] = as_zero(data[1] + AS_TAG_PRIV)
+        out[1] = as_zero(data[1] + AS_TAG_CANCEL)
+    return out[0], out[1]
 
 
-# A stream of digest `(s0, s1)` read whole: the prover gives its chunks (a power of GEN), its length and its bytes,
-# and their digest must be the one the inbox holds, which ends in the length. Returns 1 and the stream's word if it
-# is 32 bytes long, else 0 (and the word means nothing): no prover makes a stream of another length read as a word,
-# or a word as another length.
-def as_stream_word(s0, s1):
-    out = StackBuf(3)
-    chunks = hint_witness("as_chunks")
-    assert log(chunks) < AS_CHUNKS
-    word = hint_witness("as_length")
-    data = HeapBuf((chunks * GEN) ** AS_CHUNK)
-    chain = HeapBuf((chunks * GEN) ** AS_STATE)
-    for k in unroll(0, AS_STATE):
-        chain[GEN ** k] = 0
-    for i in mul_range(1, chunks):
-        st = chain * i ** AS_STATE
-        nx = st * GEN ** AS_STATE
-        blk = data * i ** AS_CHUNK
-        hint_witness(blk[0:AS_CHUNK], "as_block")
-        keccak_cells(blk[0:AS_CHUNK], nx[0:AS_STATE], state=st[0:AS_STATE], final=0)
-    last = chain * chunks ** AS_STATE
-    d = StackBuf(2)
-    keccak_cells([word, 0], d, state=last[0:AS_STATE])
-    assert d[0] == s0
-    assert d[1] == s1
-    out[0] = as_zero(word + 32)
-    out[1] = data[1]
-    out[2] = data[GEN]
-    return out[0], out[1], out[2]
+# 1 if the queued message the kind loaded is the standard's, a commitment or a cancel of any length, whose wei it
+# alone rules on (`as_wei`), else 0.
+def as_special(data, word):
+    is_commit, is_cancel = as_heads(data, word)
+    return is_commit + is_cancel
 
 
 # The wei of a queued message the kind took (`as_take` gave the account, the wei and `paid`), from the ledger at
-# `mid` into the one at `nxt`. A commitment goes into the escrow, and a cancel cancels if its second stream is a
-# 32-byte number; a cancel of any other second stream pays back its wei. For any other message the kind's rule holds,
-# an exit of the wei back to its account if `want`. Returns 1 for a commitment or a cancel, which the kind does
-# nothing with, else 0. The first digest is the kind's own, of the stream it loaded, so the inbox binds which a
-# message is.
-def as_wei(mid, nxt, f0, f1, s0, s1, o0, o1, v0, v1, paid, want):
+# `mid` into the one at `nxt`. The message is the one the kind loaded (`as_stream`), its cells at `data` and its
+# length `word`. A commitment goes into the escrow and a cancel cancels; a message of either head and another length
+# pays back its wei. For any other message the kind's rule holds, an exit of the wei back to its account if `want`.
+# Returns 1 for a message of either head, which the kind does nothing with, else 0.
+def as_wei(mid, nxt, data, word, o0, o1, v0, v1, paid, want):
     special = StackBuf(1)
-    empty = StackBuf(2)
-    keccak_cells([0, 0], empty)
-    tag = StackBuf(2)
-    keccak_cells([AS_TAG_CANCEL, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 8, 0], tag)
-    is_commit = as_zero(f0 + empty[0]) * as_zero(f1 + empty[1])
-    is_cancel = as_zero(f0 + tag[0]) * as_zero(f1 + tag[1])
+    is_commit, is_cancel = as_heads(data, word)
+    whole = as_zero(word + 48)
     if is_commit == 1:
-        as_escrow_put(mid, nxt, s0, s1, o0, o1, v0, v1, paid)
+        if whole == 1:
+            s0, s1 = as_flat_word(data[GEN], data[GEN ** 2])
+            as_escrow_put(mid, nxt, s0, s1, o0, o1, v0, v1, paid)
+        else:
+            as_exit(mid, nxt, paid, o0, o1, v0, v1)
         special[0] = 1
     else:
         if is_cancel == 1:
-            is_word, w0, w1 = as_stream_word(s0, s1)
-            if is_word == 1:
-                as_cancel(mid, nxt, w0, w1, o0, o1, v0, v1, paid)
+            if whole == 1:
+                as_cancel(mid, nxt, data[GEN], data[GEN ** 2], o0, o1, v0, v1, paid)
             else:
                 as_exit(mid, nxt, paid, o0, o1, v0, v1)
             special[0] = 1
@@ -863,9 +841,9 @@ def as_tags_set(cur, nxt, r0, r1, gs):
     return
 
 
-# A stream read whole: the prover gives its chunks, its
-# length and its bytes, and they hash to the digest returned, as the inbox hashes a stream (`as_stream_word`). The
-# bytes, in cells, the chunks as `g^c`, and the length.
+# A stream read whole: the prover gives its chunks, its length and its bytes, and they hash to the digest returned,
+# as the inbox hashes a stream (`flat`): a queued message, or an entry's outputs or payload. The bytes, in cells, the
+# length, and the digest.
 def as_stream():
     chunks = hint_witness("as_chunks")
     assert log(chunks) < AS_CHUNKS

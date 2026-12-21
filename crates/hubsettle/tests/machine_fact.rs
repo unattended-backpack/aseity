@@ -96,8 +96,7 @@ fn a_shielded_reserve_is_a_fact_that_names_no_note() {
     for (key, rcm, value) in [(bob, [4; 32], ether / 5), (alice, [3; 32], 2 * ether)] {
         rhos.push(shielded::deposit_rhos(&domain, &ledger.accumulator())[0]);
         let deposit = Message::Queued {
-            first: shielded::inner(&shielded::address(&key), &rcm).to_vec(),
-            second: vec![],
+            message: shielded::inner(&shielded::address(&key), &rcm).to_vec(),
             origin: aseity::address(&[0xa1; 20]),
             value: number(value),
         };

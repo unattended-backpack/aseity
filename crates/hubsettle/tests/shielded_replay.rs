@@ -15,12 +15,12 @@ fn the_shielded_state_is_rebuilt_from_the_chain_alone() {
     let bytes = |value: &Value| unhex(value.as_str().unwrap()).unwrap();
     let session = read("session.json");
     let word = |value: &Value| -> [u8; 32] { bytes(value).try_into().unwrap() };
-    let queued: Vec<(Vec<u8>, Vec<u8>, aseity::Entry)> = (0..session["post_machine"].as_array().unwrap().len())
+    let queued: Vec<(Vec<u8>, aseity::Entry)> = (0..session["post_machine"].as_array().unwrap().len())
         .filter(|&k| session["post_machine"][k].as_u64() == Some(MACHINE))
         .map(|k| {
             let origin = aseity::address(&bytes(&session["post_origin"][k]).try_into().unwrap());
             let entry = aseity::Entry::Queued { origin, value: word(&session["post_value"][k]) };
-            (bytes(&session["post_first"][k]), bytes(&session["post_second"][k]), entry)
+            (bytes(&session["post_message"][k]), entry)
         })
         .collect();
     let domain = word(&session["domains"][MACHINE as usize]);
@@ -36,8 +36,8 @@ fn the_shielded_state_is_rebuilt_from_the_chain_alone() {
         // A step walks the queue, up to where the settlement left it.
         let reached = land["queue"][at].as_u64().unwrap() as usize;
         while taken < reached {
-            let (first, second, posted) = &queued[taken];
-            ledger.take(&domain, *posted, first, second);
+            let (message, posted) = &queued[taken];
+            ledger.take(&domain, *posted, message);
             taken += 1;
         }
         assert_eq!(ledger.config().to_vec(), bytes(&land["after"][at]), "{name}: settled where the replay stands");

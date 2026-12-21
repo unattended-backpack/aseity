@@ -8,10 +8,11 @@
 //! pointer its leaf (`bf_cell`) and its siblings. A leaf is given by its first cell: its second is zero in every
 //! tree. The siblings of every climb share the one stream, in the order the guest climbs.
 //!
-//! A message consumed is given as its two streams, the program then the input, each as its length
+//! A message consumed off the standard is given as its two streams, the program then the input, each as its length
 //! (`bf_len`), the number of chunks it is hashed in (`bf_chunks`) and those chunks, seventeen cells each
 //! (`bf_block`): the bytes as posted, zero-padded to whole chunks. The guest hashes and decodes them and builds
-//! the two trees itself.
+//! the two trees itself. On the standard a message is one string of bytes, which the standard's stream reads whole
+//! (`as_stream`), and the guest builds the trees from its cells.
 
 use crate::{Config, Machine, Word};
 use verifier::{Digest, E};
@@ -95,7 +96,7 @@ fn first(leaf: &Word) -> Vec<E> {
 /// What a micro-step of a message weighs in a leaf, in the guest's cycles, at most: an opcode fetched, a cell read
 /// and written, an input byte read. The dearest kind measured, an input byte read, is 1,324.
 pub const STEP_WEIGHT: u64 = 1_400;
-/// What consuming a message weighs, at most: the tables and the two streams' fixed work, the standard's take and,
+/// What consuming a message weighs, at most: the tables and the message's fixed work, the standard's take and,
 /// for a message that brings wei, its exit up the outbox's path (12,509 measured for two empty streams paid back,
 /// the leaf's own work with it), then each chunk hashed, decoded and put under its tree, whole whatever it holds of
 /// the stream (11,194 measured for a stream of one chunk, fewer a chunk in longer ones).
@@ -142,10 +143,6 @@ pub fn leaf_cut(machine: &mut Machine, n: u64, weight: u64, per_message: bool) -
         steps += 1;
         if let Some(what) = step.what {
             whats.push(vec![E::new(what, 0, 0)]);
-            if let Some((program, input)) = &step.message {
-                stream_hints(program, &mut lens, &mut chunks, &mut blocks);
-                stream_hints(input, &mut lens, &mut chunks, &mut blocks);
-            }
             standard.extend(step.standard.expect("an idle micro-step on the standard tells the standard's functions"));
             continue;
         }

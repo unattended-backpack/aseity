@@ -2861,6 +2861,7 @@ version = "0.0.0"
 dependencies = [
  "aseity",
  "coins",
+ "machine",
  "replica",
  "serde_json",
  "wasm-bindgen",

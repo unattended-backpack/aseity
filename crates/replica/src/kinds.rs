@@ -7,7 +7,7 @@
 
 use crate::{Taken, Word, clip, hex, wei};
 use coins::{Ledger, Outcome, Why};
-use machine::{End, Machine, Message};
+use machine::{End, Machine};
 use serde_json::{Value, json};
 use std::sync::Arc;
 
@@ -32,12 +32,22 @@ pub trait Kind: Send + Sync {
     }
     /// A machine of the kind, at its genesis, settling at `domain`.
     fn start(&self, domain: &Word) -> Box<dyn Follow>;
-    /// One message whole, for a page that asks for it: its streams, and whatever the kind kept of it beside its
-    /// view in the run (`detail`).
+    /// One message whole, for a page that asks for it: its bytes, and whatever the kind kept of it beside its view
+    /// in the run (`detail`).
     fn message(&self, taken: &Taken, detail: &Value) -> Value {
-        let mut out = json!({ "first": hex(&taken.first), "second": hex(&taken.second) });
+        let mut out = json!({ "message": hex(&taken.message) });
         merge(&mut out, detail);
         out
+    }
+}
+
+/// What the standard reads of a message whose head is one of its tags (`aseity::tagged`): which, and the word after
+/// the tag if the message is as long as one; null for a message that is the kind's.
+pub fn tagged_json(tagged: Option<aseity::Tagged>) -> Value {
+    match tagged {
+        Some(aseity::Tagged::Commit(word)) => json!({ "head": "commit", "word": word.map(|w| hex(&w)) }),
+        Some(aseity::Tagged::Cancel(word)) => json!({ "head": "cancel", "word": word.map(|w| hex(&w)) }),
+        None => Value::Null,
     }
 }
 
@@ -147,7 +157,7 @@ struct BrainfuckMachine {
 
 /// Post `taken` to a Brainfuck machine: a batch's marker and its entries, or a message (`program`). `None` if it is
 /// none the machine can consume.
-fn post_taken(machine: &mut Machine, taken: &Taken) -> Option<()> {
+fn post_taken(machine: &mut Machine, taken: &Taken) {
     match &taken.batch {
         Some(b) => {
             machine.post_marker(b.batch, b.e_m, b.verdict);
@@ -156,9 +166,8 @@ fn post_taken(machine: &mut Machine, taken: &Taken) -> Option<()> {
                 machine.post_entry(entry.clone());
             }
         }
-        None => machine.post(program(taken)?),
+        None => machine.post_queued(taken.posting()),
     }
-    Some(())
 }
 
 /// Run a Brainfuck machine until it is idle with nothing queued: its micro-steps, its output and how it ended.
@@ -178,32 +187,16 @@ fn drain(machine: &mut Machine) -> (u64, Vec<u8>, Option<&'static str>) {
     (steps, output, end)
 }
 
-/// The message a Brainfuck machine takes for `taken`.
-fn program(taken: &Taken) -> Option<Message> {
-    let mut message = Message::new(&taken.first, &taken.second).ok()?;
-    message.entry = taken.entry;
-    Some(message)
-}
-
 impl Follow for BrainfuckMachine {
     fn push(&mut self, taken: &Taken) -> Pushed {
         let machine = &mut self.machine;
         let exits = machine.standard.as_ref().map_or(0, |ledger| ledger.outbox.exits());
         // A batch: its marker, then each entry its verdict lets through, the machine run dry after each, as one run
         // of the whole would be (it takes what is queued in order). Each entry's own steps and output, for a page.
-        let alarm = match &taken.batch {
-            Some(b) => {
-                machine.post_marker(b.batch, b.e_m, b.verdict);
-                None
-            }
-            None => match post_taken(machine, taken) {
-                Some(()) => None,
-                None => {
-                    machine.post(Message::new(b"", b"").unwrap());
-                    Some(format!("message {} is none a Brainfuck machine can consume", taken.id()))
-                }
-            },
-        };
+        match &taken.batch {
+            Some(b) => machine.post_marker(b.batch, b.e_m, b.verdict),
+            None => post_taken(machine, taken),
+        }
         let (mut steps, mut output, mut end) = (0, Vec::new(), "running");
         let mut tally = |(s, o, e): (u64, Vec<u8>, Option<&'static str>)| {
             steps += s;
@@ -243,14 +236,23 @@ impl Follow for BrainfuckMachine {
                     "batch": hex(&b.batch), "entries": runs,
                     "output": clip(&output), "output_len": output.len(), "end": end,
                 }),
-                None => json!({
-                    "program": clip(&taken.first), "program_len": taken.first.len(),
-                    "input": clip(&taken.second), "input_len": taken.second.len(),
-                    "output": clip(&output), "output_len": output.len(), "end": end, "refund": refund,
-                }),
+                // A program and its input, as the message lays them out; bytes that are none, or a commitment or a
+                // cancel, run nothing.
+                None => match machine::parse(&taken.message).filter(|_| aseity::tagged(&taken.message).is_none()) {
+                    Some((program, input)) => json!({
+                        "program": clip(&program), "program_len": program.len(),
+                        "input": clip(&input), "input_len": input.len(),
+                        "message_len": taken.message.len(),
+                        "output": clip(&output), "output_len": output.len(), "end": end, "refund": refund,
+                    }),
+                    None => json!({
+                        "message": clip(&taken.message), "message_len": taken.message.len(),
+                        "output": "0x", "output_len": 0, "end": "not a program", "refund": refund,
+                    }),
+                },
             },
             detail: json!({ "output": hex(&output) }),
-            alarm,
+            alarm: None,
         })
     }
 
@@ -269,7 +271,7 @@ impl Follow for BrainfuckMachine {
     fn envelope_at(&self, run: &[&Taken], position: u64) -> Option<(Word, aseity::Ledger)> {
         let mut machine = Machine::on_standard();
         for taken in run {
-            post_taken(&mut machine, taken)?;
+            post_taken(&mut machine, taken);
         }
         (machine.run(position) == position).then(|| (machine.config.hash(), machine.standard.clone().expect("on the standard")))
     }
@@ -295,7 +297,7 @@ impl Follow for BrainfuckMachine {
             return Some(0);
         }
         for taken in run {
-            post_taken(&mut machine, taken)?;
+            post_taken(&mut machine, taken);
         }
         let mut steps = 0;
         while machine.step().is_some() {
@@ -441,13 +443,13 @@ impl Follow for CoinsMachine {
             });
         }
         let ledger = &mut self.ledger;
-        let outcome = ledger.consume(&taken.first, &taken.second, taken.entry);
-        let first = &taken.first;
+        let outcome = ledger.consume(&taken.message, taken.entry);
+        let bytes = &taken.message;
         // What the message asks for, read as each kind reads it, whatever came of it.
-        let asks = if first.len() == coins::MINT_BYTES {
+        let asks = if bytes.len() == coins::MINT_BYTES {
             json!({
-                "what": "deposit", "owner": hex(&first[16..48]), "salt": hex(&first[48..64]),
-                "id": hex(&coins::mint_id(first[16..48].try_into().unwrap(), first[48..64].try_into().unwrap())),
+                "what": "deposit", "owner": hex(&bytes[16..48]), "salt": hex(&bytes[48..64]),
+                "id": hex(&coins::mint_id(bytes[16..48].try_into().unwrap(), bytes[48..64].try_into().unwrap())),
             })
         } else {
             json!({ "what": "neither" })
@@ -460,7 +462,7 @@ impl Follow for CoinsMachine {
             after: ledger.configuration(),
             accumulator: ledger.accumulator(),
             view: json!({
-                "first": clip(first), "first_len": first.len(), "second_len": taken.second.len(),
+                "message": clip(bytes), "message_len": bytes.len(),
                 "asks": asks, "outcome": did,
             }),
             detail: Value::Null,
@@ -535,9 +537,9 @@ impl Kind for Shielded {
     fn start(&self, domain: &Word) -> Box<dyn Follow> {
         Box::new(ShieldedMachine { ledger: shielded::Ledger::default(), domain: *domain, transactions: 0 })
     }
-    /// A message through the vault: its first stream, and its second's length.
+    /// A message through the vault: its bytes.
     fn message(&self, taken: &Taken, _detail: &Value) -> Value {
-        json!({ "first": hex(&taken.first), "second_len": taken.second.len() })
+        json!({ "message": hex(&taken.message) })
     }
 }
 
@@ -585,7 +587,7 @@ impl Follow for ShieldedMachine {
                 alarm: None,
             });
         }
-        let outcome = ledger.take(&self.domain, taken.entry, &taken.first, &taken.second);
+        let outcome = ledger.take(&self.domain, taken.entry, &taken.message);
         // A deposit's two notes: their commitments and the first's slot, which its owner's wallet finds by the inner
         // commitment it posted.
         let did = match outcome {
@@ -601,13 +603,10 @@ impl Follow for ShieldedMachine {
             after,
             accumulator: ledger.accumulator(),
             view: json!({
-                "first": clip(&taken.first), "first_len": taken.first.len(), "second_len": taken.second.len(),
+                "message": clip(&taken.message), "message_len": taken.message.len(),
                 "outcome": did, "after": hex(&after),
                 // A commitment's or a cancel's: what a wallet replays the escrow from.
-                "escrow_streams": shielded::Escrowed::of(&taken.first, &taken.second).map(|e| json!({
-                    "second_digest": hex(&e.second),
-                    "second": (e.stream.len() == 32).then(|| hex(&e.stream)),
-                })),
+                "tagged": tagged_json(aseity::tagged(&taken.message)),
             }),
             detail: Value::Null,
             alarm: None,

@@ -52,18 +52,10 @@ const TIP: u128 = 5_000_000_000;
 /// A message posted to the shielded machine, as its leaf takes it.
 fn shielded_queued(posting: &Posting) -> Shielded {
     Shielded::Queued {
-        first: posting.first.clone(),
-        second: posting.second.clone(),
+        message: posting.message.clone(),
         origin: origin_of(posting),
         value: value_of(posting),
     }
-}
-
-/// A Brainfuck message, as `posting` posts it.
-fn program(posting: &Posting) -> Message {
-    let mut message = Message::new(&posting.first, &posting.second).expect("a message within the limits");
-    message.entry = posting.entry;
-    message
 }
 
 /// A 32-byte word from its hex, with or without `0x`.
@@ -127,7 +119,7 @@ fn probe() {
     let coin = [0x5a; 32];
     let mut ledger = Ledger::with(&[(coin, coins::Coin { owner: alice, value: number(100) })]);
     // A transfer is a posted entry since step 6c; the probe proves a vault message, a deposit's bytes with no wei.
-    let message: coinsapp::witness::Message = Posting::queued(&coins::mint(&alice, &[1; 16]), &[], account(&ALICE_L1), [0; 32]).into();
+    let message: coinsapp::witness::Message = Posting::queued(&coins::mint(&alice, &[1; 16]), account(&ALICE_L1), [0; 32]).into();
     let mut said = 0;
     let tell = |report: &Report, said: &mut usize| {
         for (kind, cycles, bytes, seconds) in &report.proofs[*said..] {
@@ -180,14 +172,15 @@ fn parity(args: &[String]) {
     init();
     let plan = Plan::default();
     let domains: Vec<Word> = (0..N).map(|i| domain(chain_id, &contract, i as u64)).collect();
-    let posts: Vec<(Vec<u8>, Vec<u8>)> = (0..N).map(|i| (ECHO.to_vec(), vec![b'a' + i as u8])).collect();
+    let inputs: Vec<Vec<u8>> = (0..N).map(|i| vec![b'a' + i as u8]).collect();
+    let posts: Vec<Vec<u8>> = inputs.iter().map(|input| machine::payload(ECHO, input)).collect();
     // Each machine on the standard, its message posted from no account with no wei, as `Parity.t.sol` posts it.
     let genesis = Machine::on_standard().configuration();
-    let mut machines: Vec<Machine> = posts
+    let mut machines: Vec<Machine> = inputs
         .iter()
-        .map(|(first, second)| {
+        .map(|input| {
             let mut machine = Machine::on_standard();
-            machine.post(Message::queued(first, second, [0; 32], [0; 32]).unwrap());
+            machine.post(Message::queued(ECHO, input, [0; 32], [0; 32]).unwrap());
             machine
         })
         .collect();
@@ -197,7 +190,7 @@ fn parity(args: &[String]) {
     let steps: Vec<Step> = (0..N)
         .map(|i| {
             let posted = aseity::Entry::Queued { origin: [0; 32], value: [0; 32] };
-            let commitment = posted.commitment(&coins::flat(&posts[i].0), &coins::flat(&posts[i].1));
+            let commitment = posted.commitment(&coins::flat(&posts[i]));
             step(i as u64, &nodes[i], Point::start([0; 32], 0), &[commitment])
         })
         .collect();
@@ -240,15 +233,14 @@ fn parity(args: &[String]) {
     let list = |words: &[[u8; 32]]| format!("[{}]", words.iter().map(|w| hex(w)).collect::<Vec<_>>().join(", "));
     let json = format!(
         "{{\n\"chain_id\": {chain_id},\n\"contract\": {},\n\"vault\": {},\n\"domains\": {},\n\"kind\": {},\n\"genesis\": {},\n\
-         \"post_first\": [{}],\n\"post_second\": [{}],\n\"configurations\": {},\n\"lock_program\": {},\n\"lock\": {},\n\
+         \"post_message\": [{}],\n\"configurations\": {},\n\"lock_program\": {},\n\"lock\": {},\n\
          \"to\": {},\n\"amount\": \"{AMOUNT}\",\n\"facts\": {}\n}}\n",
         hex(&contract),
         hex(&vault),
         list(&domains),
         hex(&brainfuck().id()),
         hex(&genesis),
-        posts.iter().map(|post| hex(&post.0)).collect::<Vec<_>>().join(", "),
-        posts.iter().map(|post| hex(&post.1)).collect::<Vec<_>>().join(", "),
+        posts.iter().map(|post| hex(post)).collect::<Vec<_>>().join(", "),
         list(&machines.iter().map(|machine| machine.configuration()).collect::<Vec<_>>()),
         hex(&lock().id()),
         hex(&lock_of(&SECRET)),
@@ -488,7 +480,9 @@ fn main() {
     // What is posted through the vaults, in the chain's order: the machine, and the message as its inbox takes it,
     // from an L1 account and with the wei it sent. Each deposit's salt is its own, so each makes a coin of its own id.
     let (from_alice, from_bob) = (account(&ALICE_L1), account(&BOB_L1));
-    let queued = |first: &[u8], second: &[u8], from: Word, wei: u128| Posting::queued(first, second, from, number(wei));
+    let queued = |message: &[u8], from: Word, wei: u128| Posting::queued(message, from, number(wei));
+    // A Brainfuck message: a program and its input, in the one string of bytes the machine reads (`machine::payload`).
+    let bf = |program: &[u8], input: &[u8], from: Word, wei: u128| queued(&machine::payload(program, input), from, wei);
     let salts = [[1u8; 16], [2u8; 16], [3u8; 16]];
     let (alice_1, alice_2, bob_3) =
         (coins::mint_id(&alice, &salts[0]), coins::mint_id(&alice, &salts[1]), coins::mint_id(&bob3, &salts[2]));
@@ -498,23 +492,22 @@ fn main() {
     let back = Transfer::send([bob_3; 2], alice3, number(100));
     let [paid, change] = pay.outputs(&domains[1], &alice);
     let posts: Vec<(usize, Posting)> = vec![
-        (0, queued(HELLO, b"", from_alice, 0)),
-        (1, queued(&coins::mint(&alice, &salts[0]), b"", from_alice, 100)),
-        (2, queued(ECHO, b"lean", from_bob, 0)),
-        // A deposit's second stream is ignored.
-        (1, queued(&coins::mint(&alice, &salts[1]), b"a note", from_alice, 100)),
-        (3, queued(&coins::mint(&bob3, &salts[2]), b"", from_bob, 100)),
+        (0, bf(HELLO, b"", from_alice, 0)),
+        (1, queued(&coins::mint(&alice, &salts[0]), from_alice, 100)),
+        (2, bf(ECHO, b"lean", from_bob, 0)),
+        (1, queued(&coins::mint(&alice, &salts[1]), from_alice, 100)),
+        (3, queued(&coins::mint(&bob3, &salts[2]), from_bob, 100)),
         // Sent with wei, which Brainfuck pays back.
-        (0, queued(ECHO, b"hub", from_alice, TIP)),
+        (0, bf(ECHO, b"hub", from_alice, TIP)),
         // Alice's two coins, 130 of their 200 to Bob; Bob's coin on machine 3 to Alice, twice: payloads only.
-        (1, queued(&pay.payload(), b"", from_alice, 0)),
-        (3, queued(&back.payload(), b"", from_bob, 0)),
-        (3, queued(&back.payload(), b"", from_bob, 0)),
-        (2, queued(HELLO, b"", from_bob, 0)),
-        (2, queued(b"+.", b"", from_bob, 0)),
-        (4, queued(JUNK, b"", from_alice, 0)),
+        (1, queued(&pay.payload(), from_alice, 0)),
+        (3, queued(&back.payload(), from_bob, 0)),
+        (3, queued(&back.payload(), from_bob, 0)),
+        (2, bf(HELLO, b"", from_bob, 0)),
+        (2, bf(b"+.", b"", from_bob, 0)),
+        (4, queued(JUNK, from_alice, 0)),
         // Carol's deposit of 100 wei to herself, posted from Bob's account: the note's owner stays hidden.
-        (4, queued(&shielded::inner(&shielded::address(&CAROL), &CAROL_RCM), b"", from_bob, 100)),
+        (4, queued(&shielded::inner(&shielded::address(&CAROL), &CAROL_RCM), from_bob, 100)),
     ];
     let of = |index: usize| -> Vec<Posting> { posts.iter().filter(|post| post.0 == index).map(|post| post.1.clone()).collect() };
     let coins_of = |postings: &[Posting]| -> Vec<coinsapp::witness::Message> { postings.iter().cloned().map(Into::into).collect() };
@@ -551,7 +544,7 @@ fn main() {
     let mut accumulators = Vec::new();
     for (index, posting) in &posts {
         if *index == 0 || *index == 2 {
-            brainfuck_machines[index / 2].post(program(posting));
+            brainfuck_machines[index / 2].post_queued(posting.clone());
         }
         heads[*index] = coins::hash(&heads[*index], &posting.commitment());
         accumulators.push(heads[*index]);
@@ -645,7 +638,7 @@ fn main() {
     // message is a deposit of the bytes machine 3 was sent first, from Bob with no wei: it does nothing.
     let mut report = Report::default();
     let mut liar = Ledger::default();
-    let forged_mint = Posting::queued(&coins::mint(&bob, &salts[2]), b"", from_bob, number(0));
+    let forged_mint = Posting::queued(&coins::mint(&bob, &salts[2]), from_bob, number(0));
     let node = coins_span(&mut liar, &domains[1], &[forged_mint.clone().into()], &plan, &mut report);
     let forged_steps = [step(1, &node, Point::start([0; 32], 0), &[forged_mint.commitment()])];
     let forged = root(&[node], &plan, &mut report);
@@ -662,7 +655,7 @@ fn main() {
     other[19] ^= 1;
     let mut report = Report::default();
     let mut again = Machine::on_standard();
-    again.post(program(&posts[0].1));
+    again.post_queued(posts[0].1.clone());
     let node = brainfuck_span(&mut again, FIRST, &domain(chain_id, &other, 0), &plan, &mut report);
     let elsewhere_steps = [step(0, &node, Point::start([0; 32], 0), &[queues[0][0]])];
     let elsewhere = root(&[node], &plan, &mut report);
@@ -711,7 +704,7 @@ fn main() {
     }
     let json = format!(
         "{{\n\"chain_id\": {chain_id},\n\"contract\": {},\n\"domains\": {},\n\"apps\": {},\n\"geneses\": {},\n\
-         \"post_machine\": [{}],\n\"post_first\": [{}],\n\"post_second\": [{}],\n\"post_origin\": [{}],\n\"post_value\": {},\n\"commitments\": {},\n\
+         \"post_machine\": [{}],\n\"post_message\": [{}],\n\"post_origin\": [{}],\n\"post_value\": {},\n\"commitments\": {},\n\
          \"configurations\": {},\n\"final_configurations\": {},\n\"queues\": [{}],\n\"inboxes\": {},\n\"outputs\": [{}],\n\"keys\": {},\n\
          \"app_words\": {},\n\"final_apps\": {},\n\"final_inboxes\": {},\n\"final_held\": {},\n\"final_outboxes\": {},\n\
          \"final_exits\": [{}],\n\"final_escrows\": {},\n\"final_posted\": {},\n\"exit_machine\": [{}],\n\"exit_to\": {},\n\"exit_value\": {},\n\
@@ -721,8 +714,7 @@ fn main() {
         list(&apps),
         list(&geneses),
         posts.iter().map(|post| post.0.to_string()).collect::<Vec<_>>().join(", "),
-        posts.iter().map(|post| hex(&post.1.first)).collect::<Vec<_>>().join(", "),
-        posts.iter().map(|post| hex(&post.1.second)).collect::<Vec<_>>().join(", "),
+        posts.iter().map(|post| hex(&post.1.message)).collect::<Vec<_>>().join(", "),
         posts.iter().map(|post| hex(&origin_of(&post.1)[12..])).collect::<Vec<_>>().join(", "),
         list(&posts.iter().map(|post| value_of(&post.1)).collect::<Vec<_>>()),
         list(&posts.iter().map(|post| post.1.commitment()).collect::<Vec<_>>()),

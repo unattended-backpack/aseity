@@ -211,40 +211,33 @@ impl Machine {
                     snapshots.push((ledger.count, ledger.commitments.clone(), decided));
                 }
             } else {
-                // A message through the vault: its first stream matters only if it is 32 bytes, a deposit's inner
-                // commitment, which the state shows whole.
+                // A message through the vault: its bytes matter only if they are 32, a deposit's inner commitment,
+                // which the state shows whole, or if they are the standard's, a commitment or a cancel.
                 let origin: [u8; 20] = unhex(entry["origin"].as_str().unwrap_or_default())
                     .ok()
                     .and_then(|bytes| bytes.try_into().ok())
                     .ok_or_else(|| format!("message {at} has no origin"))?;
                 let value = wei(entry["value"].as_str().unwrap_or_default()).map_err(|why| format!("message {at}: {why}"))?;
                 let taken = aseity::Entry::Queued { origin: aseity::address(&origin), value };
-                let inner: Option<Word> = if entry["first_len"].as_u64() == Some(shielded::DEPOSIT_BYTES as u64) {
-                    Some(word(&entry["first"])?)
+                let tagged = &entry["tagged"];
+                let tagged = if tagged.is_null() {
+                    None
+                } else {
+                    let word = if tagged["word"].is_null() { None } else { Some(word(&tagged["word"])?) };
+                    Some(if tagged["head"] == "commit" { aseity::Tagged::Commit(word) } else { aseity::Tagged::Cancel(word) })
+                };
+                let inner: Option<Word> = if entry["message_len"].as_u64() == Some(shielded::DEPOSIT_BYTES as u64) && tagged.is_none() {
+                    Some(word(&entry["message"])?)
                 } else {
                     None
                 };
                 let before = ledger.accumulator();
-                // A commitment's or a cancel's streams, for the escrow.
-                let escrow = &entry["escrow_streams"];
-                let escrow = if escrow.is_null() {
-                    None
-                } else {
-                    let second = word(&escrow["second_digest"])?;
-                    let stream = match escrow["second"].as_str() {
-                        Some(_) => word(&escrow["second"])?.to_vec(),
-                        None => Vec::new(),
-                    };
-                    let first =
-                        if entry["first_len"].as_u64() == Some(0) { aseity::flat(b"") } else { aseity::flat(aseity::CANCEL) };
-                    Some((first, second, stream))
-                };
                 let did = ledger.take_known(
                     &domain,
                     taken,
                     &commitment,
                     inner.as_ref(),
-                    escrow.as_ref().map(|(f, s, w)| (f, s, w.as_slice())),
+                    tagged,
                     &mut aseity::Hints::default(),
                 );
                 if let Taken::Deposited { commitments, slot } = did {

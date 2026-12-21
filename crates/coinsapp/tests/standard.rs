@@ -10,8 +10,8 @@ use coinsapp::spend_program;
 use coinsapp::witness::Message;
 use common::*;
 
-fn queued(first: &[u8], value: u128) -> Posting {
-    Posting::queued(first, b"", address(&ALICE_L1), number(value))
+fn queued(message: &[u8], value: u128) -> Posting {
+    Posting::queued(message, address(&ALICE_L1), number(value))
 }
 
 #[test]
@@ -58,7 +58,7 @@ fn wei_comes_in_moves_and_leaves() {
     assert_eq!(ledger.standard.outbox.leaves[1], aseity::exit_leaf(&address(&ALICE_L1), &number(ether / 10)));
     assert_eq!(ledger.standard.held, number(ether - ether / 10));
     // An old transfer's bytes posted with wei: refunded, and nothing moves.
-    let posting = Posting { first: vec![1; 176], second: vec![2; 5_696], entry: Entry::Queued { origin: address(&ALICE_L1), value: number(7) } };
+    let posting = Posting { message: [vec![1; 176], vec![2; 5_696]].concat(), entry: Entry::Queued { origin: address(&ALICE_L1), value: number(7) } };
     post(&mut ledger, &[Message::from(posting)]);
     assert_eq!(ledger.owned(&b), vec![(paid, number(ether / 3))]);
     assert_eq!(ledger.standard.outbox.exits(), 3);
@@ -128,11 +128,12 @@ fn the_coins_ledger_passes_the_standards_harness() {
 fn a_commitment_waits_until_its_poster_cancels_it() {
     let a = key(&ALICE);
     let mut ledger = Ledger::default();
-    let commitment = Posting::queued(b"", &[0xcc; 32], address(&ALICE_L1), number(9));
-    let cancel = Posting::queued(aseity::CANCEL, &aseity::index_word(2), address(&ALICE_L1), number(0));
-    // A cancel whose number is no 32-byte word, which no vault posts: its own 2 wei go back, and the escrow stays.
-    let garbled = Posting::queued(aseity::CANCEL, &[1, 2, 3, 4, 5], address(&ALICE_L1), number(2));
-    let postings: Vec<Message> = [commitment, queued(&mint(&a, &[8; 16]), 3), queued(b"", 4), queued(b"", 5), cancel, garbled]
+    let commitment = queued(&aseity::commit_message(&[0xcc; 32]), 9);
+    let cancel = queued(&aseity::cancel_message(2), 0);
+    // A cancel of another length, which no vault posts: its own 2 wei go back, and the escrow stays.
+    let garbled = queued(&[&aseity::tag_cell(aseity::TAG_CANCEL)[..], &[1, 2, 3, 4, 5]].concat(), 2);
+    let postings: Vec<Message> =
+        [commitment, queued(&mint(&a, &[8; 16]), 3), queued(&aseity::commit_message(&[0xdd; 32]), 4), queued(&aseity::commit_message(&[0xee; 32]), 5), cancel, garbled]
         .into_iter()
         .map(Message::from)
         .collect();

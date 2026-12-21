@@ -67,18 +67,18 @@ pub fn pay(x: u8, y: u8, to: Key, amount: u128) -> Transfer {
 }
 
 /// A message posted through the vault from Alice's L1 account, holding `value` wei.
-pub fn paid(first: &[u8], second: &[u8], value: u128) -> Message {
-    Message::Vault(Posting::queued(first, second, address(&ALICE_L1), number(value)))
+pub fn paid(message: &[u8], value: u128) -> Message {
+    Message::Vault(Posting::queued(message, address(&ALICE_L1), number(value)))
 }
 
 /// The deposit of `value` wei for `owner`, under the salt `salt(n)`.
 pub fn deposit(owner: &Key, n: u8, value: u128) -> Message {
-    paid(&coins::mint(owner, &salt(n)), b"", value)
+    paid(&coins::mint(owner, &salt(n)), value)
 }
 
 /// A message through the vault that holds no wei.
-pub fn unpaid(first: &[u8], second: &[u8]) -> Message {
-    Message::Vault(Posting::queued(first, second, address(&ALICE_L1), ZERO))
+pub fn unpaid(message: &[u8]) -> Message {
+    Message::Vault(Posting::queued(message, address(&ALICE_L1), ZERO))
 }
 
 /// The entry of `transfer` by the holder of `secret`, under the nonce `[x; 32]`.

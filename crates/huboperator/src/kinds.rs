@@ -7,7 +7,7 @@
 use coins::Ledger;
 use replica::Taken;
 use hubsettle::{NodeProof, Plan, Report};
-use machine::{Machine, Message};
+use machine::Machine;
 use replica::Word;
 use std::collections::VecDeque;
 
@@ -67,9 +67,7 @@ impl Prove for BrainfuckProver {
             }
             return Ok(());
         }
-        let mut message = Message::new(&taken.first, &taken.second).map_err(|_| "a message is longer than a message may be")?;
-        message.entry = taken.entry;
-        self.machine.post(message);
+        self.machine.post_queued(taken.posting());
         Ok(())
     }
     fn configuration(&self) -> Word {
@@ -155,7 +153,7 @@ fn take_coins(ledger: &mut Ledger, domain: &Word, taken: &Taken) {
         return;
     }
     let posting = &taken.posting();
-    ledger.consume(&posting.first, &posting.second, posting.entry);
+    ledger.consume(&posting.message, posting.entry);
 }
 
 impl ProverKind for Coins {
@@ -213,7 +211,7 @@ fn take_shielded(ledger: &mut shielded::Ledger, domain: &Word, taken: &Taken) {
         return;
     }
     let posting = &taken.posting();
-    ledger.take(domain, posting.entry, &posting.first, &posting.second);
+    ledger.take(domain, posting.entry, &posting.message);
 }
 
 impl ProverKind for Shielded {
@@ -254,7 +252,7 @@ impl Prove for ShieldedProver {
             }
             None => {
                 let aseity::Entry::Queued { origin, value } = taken.entry;
-                vec![shieldedapp::Message::Queued { first: taken.first.clone(), second: taken.second.clone(), origin, value }]
+                vec![shieldedapp::Message::Queued { message: taken.message.clone(), origin, value }]
             }
         };
         let mut level = Vec::new();

@@ -34,7 +34,7 @@ fn the_session_is_rebuilt_from_its_logs() {
     all.push(logs::created(&hub, 5, &[9; 32], &[9; 20], &geneses[0], "unknown", 10, 5));
     all.push(logs::created(&hub, 6, &apps[1], &[6; 20], &geneses[0], "elsewhere", 10, 6));
     let machines: Vec<u64> = session["post_machine"].as_array().unwrap().iter().map(|m| m.as_u64().unwrap()).collect();
-    let (firsts, seconds) = (streams(&session["post_first"]), streams(&session["post_second"]));
+    let messages = streams(&session["post_message"]);
     let commitments = words(&session["commitments"]);
     let origins: Vec<Word> = session["post_origin"]
         .as_array()
@@ -47,12 +47,12 @@ fn the_session_is_rebuilt_from_its_logs() {
     for (k, machine) in machines.iter().enumerate() {
         let index = queues[*machine as usize].len() as u64;
         let entry = aseity::Entry::Queued { origin: origins[k], value: values[k] };
-        assert_eq!(entry.commitment(&aseity::flat(&firsts[k]), &aseity::flat(&seconds[k])), commitments[k]);
+        assert_eq!(entry.commitment(&aseity::flat(&messages[k])), commitments[k]);
         queues[*machine as usize].push(commitments[k]);
-        all.push(logs::posted(&hub, *machine, index, &entry, &firsts[k], &seconds[k], 20 + k as u64, 0));
+        all.push(logs::posted(&hub, *machine, index, &entry, &messages[k], 20 + k as u64, 0));
     }
     let nobody = aseity::Entry::Queued { origin: origins[0], value: [0; 32] };
-    all.push(logs::posted(&hub, 5, 0, &nobody, b"to nobody", b"", 31, 0));
+    all.push(logs::posted(&hub, 5, 0, &nobody, b"to nobody", 31, 0));
     // Each root's steps settled: each walks its machine's queue.
     let land_root = |all: &mut Vec<Value>, block: u64, name: &str| {
         let land = read(&format!("{name}.land.json"));
@@ -69,8 +69,8 @@ fn the_session_is_rebuilt_from_its_logs() {
     let keys = words(&session["keys"]);
     let late = coins::mint(&keys[1], &[9; 16]);
     let late_entry = aseity::Entry::Queued { origin: origins[4], value: aseity::number(100) };
-    queues[1].push(late_entry.commitment(&aseity::flat(&late), &aseity::flat(b"")));
-    all.push(logs::posted(&hub, 1, 3, &late_entry, &late, b"", 65, 0));
+    queues[1].push(late_entry.commitment(&aseity::flat(&late)));
+    all.push(logs::posted(&hub, 1, 3, &late_entry, &late, 65, 0));
 
     let mut replica = Replica::new(settings.clone());
     // Settled as far as the first settlement, then the rest: a page sees the chain in pieces.

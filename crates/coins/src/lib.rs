@@ -36,8 +36,8 @@
 //!
 //! Every message has an outcome, and the outcome is a function of the message and the state alone.
 //!
-//! - **Deposit.** A message through the vault that holds wei and whose first stream is 64 bytes: a zero cell, a key
-//!   and a salt. A coin of the wei it holds is made for the key under the deposit's id. The second stream is ignored.
+//! - **Deposit.** A message through the vault that holds wei and is 64 bytes: a zero cell, a key and a salt. A coin
+//!   of the wei it holds is made for the key under the deposit's id.
 //!   Any other message through the vault that holds wei is refunded to its account, and a message through the vault
 //!   that holds none does nothing.
 //! - **Transfer.** An entry of a posted batch, of kind [`SPEND`], whose payload is 144 bytes ([`Transfer::payload`]):
@@ -75,9 +75,9 @@ pub use aseity::posted::Place;
 pub const DEPTH: usize = 256;
 /// The bytes a stream is hashed in chunks of (`Codec.flat`).
 pub use aseity::CHUNK;
-/// The longest stream the inbox takes.
+/// The longest message the inbox takes.
 pub const MAX_BYTES: usize = 32_767;
-/// The bytes of a deposit's first stream.
+/// The bytes of a deposit.
 pub const MINT_BYTES: usize = 64;
 /// The bytes of a transfer's or a withdrawal's payload.
 pub const PAYLOAD_BYTES: usize = 144;
@@ -346,7 +346,7 @@ impl Transfer {
     }
 }
 
-/// A deposit's first stream: the coin's key and salt.
+/// A deposit's message: the coin's key and salt after the deposit's kind.
 pub fn mint(owner: &Key, salt: &[u8; 16]) -> Vec<u8> {
     let mut out = cell(KIND_DEPOSIT).to_vec();
     out.extend_from_slice(owner);
@@ -434,27 +434,27 @@ impl Ledger {
 
     /// Consume a message through the vault.
     pub fn take(&mut self, posting: &Posting) -> Outcome {
-        self.consume(&posting.first, &posting.second, posting.entry)
+        self.consume(&posting.message, posting.entry)
     }
 
-    /// Consume a message through the vault, of these streams.
-    pub fn consume(&mut self, first: &[u8], second: &[u8], entry: Entry) -> Outcome {
-        let taken = self.standard.take(&entry, &flat(first), &flat(second), &mut Hints::default());
-        if first.is_empty() || first == aseity::CANCEL {
-            return Outcome::Escrow(self.standard.wei(&flat(first), &flat(second), second, &taken, false, &mut Hints::default()));
+    /// Consume a message through the vault, of these bytes.
+    pub fn consume(&mut self, message: &[u8], entry: Entry) -> Outcome {
+        let taken = self.standard.take(&entry, &flat(message), &mut Hints::default());
+        if aseity::tagged(message).is_some() {
+            return Outcome::Escrow(self.standard.wei(message, &taken, false, &mut Hints::default()));
         }
         if taken.paid {
-            return self.deposit_or_refund(first, &taken.origin, &taken.value);
+            return self.deposit_or_refund(message, &taken.origin, &taken.value);
         }
-        if first.len() == MINT_BYTES {
-            return Outcome::Nothing(if first[..16] == cell(KIND_DEPOSIT) { Why::Unpaid } else { Why::Kind });
+        if message.len() == MINT_BYTES {
+            return Outcome::Nothing(if message[..16] == cell(KIND_DEPOSIT) { Why::Unpaid } else { Why::Kind });
         }
         Outcome::Nothing(Why::Shape)
     }
 
     /// Wei a message holds: its deposit's coin, or paid back to `origin`.
-    fn deposit_or_refund(&mut self, first: &[u8], origin: &Word, value: &Word) -> Outcome {
-        let why = match self.deposit(first, value) {
+    fn deposit_or_refund(&mut self, message: &[u8], origin: &Word, value: &Word) -> Outcome {
+        let why = match self.deposit(message, value) {
             Ok(id) => return Outcome::Deposited { id },
             Err(why) => why,
         };
@@ -466,15 +466,15 @@ impl Ledger {
     }
 
     /// A deposit of `value` wei: the coin's id, made, or why it was not.
-    fn deposit(&mut self, first: &[u8], value: &Word) -> Result<Id, Why> {
-        if first.len() != MINT_BYTES {
+    fn deposit(&mut self, message: &[u8], value: &Word) -> Result<Id, Why> {
+        if message.len() != MINT_BYTES {
             return Err(Why::Shape);
         }
-        if first[..16] != cell(KIND_DEPOSIT) {
+        if message[..16] != cell(KIND_DEPOSIT) {
             return Err(Why::Kind);
         }
-        let owner: Key = first[16..48].try_into().unwrap();
-        let id = mint_id(&owner, first[48..64].try_into().unwrap());
+        let owner: Key = message[16..48].try_into().unwrap();
+        let id = mint_id(&owner, message[48..64].try_into().unwrap());
         if self.used(&id) {
             return Err(Why::Used);
         }
@@ -597,7 +597,7 @@ mod tests {
 
     /// A deposit of `value` wei from Alice's L1 account.
     fn deposit(ledger: &mut Ledger, owner: &Key, salt: &[u8; 16], value: u128) -> Outcome {
-        ledger.consume(&mint(owner, salt), b"", Entry::Queued { origin: aseity::address(&ALICE_L1), value: number(value) })
+        ledger.consume(&mint(owner, salt), Entry::Queued { origin: aseity::address(&ALICE_L1), value: number(value) })
     }
 
     /// A batch whose entries are `entries`, accepted: what each came to.
@@ -656,7 +656,7 @@ mod tests {
         let root = ledger.tree.root();
         assert_eq!(deposit(&mut ledger, &a, &salt(1), 5), Outcome::Refunded { why: Why::Used, exit: 0 });
         let unpaid = Entry::Queued { origin: aseity::address(&ALICE_L1), value: ZERO };
-        assert_eq!(ledger.consume(&mint(&a, &salt(3)), b"", unpaid), Outcome::Nothing(Why::Unpaid));
+        assert_eq!(ledger.consume(&mint(&a, &salt(3)), unpaid), Outcome::Nothing(Why::Unpaid));
         assert_eq!(ledger.tree.root(), root);
         assert_eq!(ledger.standard.held, number(200));
         // Both coins, 130 of their 200 to Bob.
@@ -720,7 +720,7 @@ mod tests {
     #[test]
     fn an_old_transfer_through_the_vault_is_of_no_kind() {
         let mut ledger = Ledger::default();
-        let posting = Posting::queued(&[1u8; 176], b"", aseity::address(&ALICE_L1), ZERO);
+        let posting = Posting::queued(&[1u8; 176], aseity::address(&ALICE_L1), ZERO);
         assert_eq!(ledger.take(&posting), Outcome::Nothing(Why::Shape));
     }
 

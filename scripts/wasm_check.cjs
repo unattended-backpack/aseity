@@ -36,8 +36,10 @@ const fact = JSON.parse(replica.machineFact(session.holding_program, session.hol
 check(fact?.fact === session.holding_fact && fact.index === 1 && fact.machines[0]?.machine === 1 && fact.machines[0].pinned, "a fact about machine 1, read back with its path");
 // Machine 0's exit, under the configuration the session pinned it at: the tip Brainfuck paid back to Alice.
 const finals = session.final_configurations;
-const out = JSON.parse(replica.withdrawal(0, finals[0], 0, "0x" + "ee".repeat(20)));
-check(out.exit.to === "0x" + "a1".repeat(20) && out.exit.value === BigInt(session.exit_value[0]).toString() && out.data.length === 2 + 2 * (4 + 32 * 43), "an exit, shown to the vault under its pin");
+const out = JSON.parse(replica.execution(0, finals[0], 0));
+check(out.exit.to === "0x" + "a1".repeat(20) && out.exit.data === "0x" && out.exit.value === BigInt(session.exit_value[0]).toString() && out.data.length === 2 + 2 * (4 + 32 * 46), "an exit, executed under its pin");
+const gave = JSON.parse(replica.abandonment(0, finals[0], 0, "0x" + "ee".repeat(20)));
+check(gave.data.length === 2 + 2 * (4 + 32 * 46) && gave.data.slice(0, 10) === "0xf4e7fd48", "an exit, given up by its owner");
 check(wasm.pinCalldata(3) === "0xb2e8ef1a" + (3).toString(16).padStart(64, "0"), "a pin's calldata: Hub.pin(3)");
 for (let k = 0; k < 4; k++) check(replica.domain(k) === session.domains[k], `machine ${k}'s domain`);
 
@@ -50,15 +52,15 @@ const bob = wasm.fromHex(session.keys[1]);
 // The session's mints: salts 1 and 2 to Alice on machine 1 (hubsettle), and its transfer's payload through the vault.
 const salt = (n) => new Uint8Array(16).fill(n);
 const [one, two] = [wasm.mintId(alice, salt(1)), wasm.mintId(alice, salt(2))];
-check(wasm.toHex(wasm.mintMessage(alice, salt(1))) === session.post_first[1], "a mint");
-check(wasm.toHex(wasm.transferPayload(one, two, bob, "130")) === session.post_first[6], "a transfer's payload");
+check(wasm.toHex(wasm.mintMessage(alice, salt(1))) === session.post_message[1], "a mint");
+check(wasm.toHex(wasm.transferPayload(one, two, bob, "130")) === session.post_message[6], "a transfer's payload");
 // A transfer's payload through the vault is a message of no kind: Bob's one coin is the mint posted after the third
 // settlement.
 const bobs = JSON.parse(replica.owned(1, bob));
 check(bobs.length === 1 && bobs[0][1] === "100", "the coins a key holds, by id");
 const message = JSON.parse(replica.message(1, "q2"));
-check(message.first === session.post_first[6] && message.queued === 2, "a message through the vault, whole");
-fs.writeFileSync(path.join(root, "target/wasm-node/calldata.txt"), wasm.postCalldata(wasm.fromHex(session.post_first[6]), new Uint8Array(0)));
+check(message.message === session.post_message[6] && message.queued === 2, "a message through the vault, whole");
+fs.writeFileSync(path.join(root, "target/wasm-node/calldata.txt"), wasm.postCalldata(wasm.fromHex(session.post_message[6])));
 let threw = false;
 try { wasm.publicKey(session.chain_id, hubBytes, 1, new Uint8Array(31)); } catch { threw = true; }
 check(threw, "a secret of another length is refused");

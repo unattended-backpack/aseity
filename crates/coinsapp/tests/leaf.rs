@@ -16,9 +16,9 @@ fn deposits_and_a_transfer_prove() {
     let (a, b) = (key(&ALICE), key(&BOB));
     let mut ledger = Ledger::default();
     println!("no messages: {} cycles", post(&mut ledger, &[]).0);
-    // Two deposits of 100 wei, the second with a second stream the machine ignores.
+    // Two deposits of 100 wei.
     let (one, two) = (mint_id(&a, &salt(1)), mint_id(&a, &salt(2)));
-    let (cycles, said) = post(&mut ledger, &[deposit(&a, 1, 100), paid(&mint(&a, &salt(2)), b"ignored", 100)]);
+    let (cycles, said) = post(&mut ledger, &[deposit(&a, 1, 100), deposit(&a, 2, 100)]);
     println!("two deposits: {cycles} cycles");
     assert_eq!(said, [Outcome::Deposited { id: one }, Outcome::Deposited { id: two }]);
     // Both coins, 130 of their 200 to Bob, in a batch that a rejected one primes.
@@ -86,14 +86,14 @@ fn streams_of_no_kind_do_nothing() {
     let mut kind_one = mint(&a, &salt(1));
     kind_one[0] = 1;
     let messages = vec![
-        unpaid(&noise(8, 1), b""),
-        unpaid(&noise(1, 176), &noise(2, 5_696)),
-        unpaid(&noise(3, 64), b""),
-        unpaid(&noise(4, 3_000), &noise(5, 17)),
-        unpaid(&kind_one, b""),
-        paid(&noise(6, 100), b"", 0),
-        paid(&noise(7, 176), b"", 9),
-        paid(&kind_one, b"", 11),
+        unpaid(&noise(8, 1)),
+        unpaid(&[noise(1, 176), noise(2, 5_696)].concat()),
+        unpaid(&noise(3, 64)),
+        unpaid(&[noise(4, 3_000), noise(5, 17)].concat()),
+        unpaid(&kind_one),
+        paid(&noise(6, 100), 0),
+        paid(&noise(7, 176), 9),
+        paid(&kind_one, 11),
     ];
     let (cycles, said) = post(&mut ledger, &messages);
     println!("eight messages of no kind: {cycles} cycles");

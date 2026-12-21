@@ -123,10 +123,9 @@ contract ParityTest is
       assertEq(hub.create(_kind, _genesis, "machine"), k);
       assertEq(hub.domain(k), _domains[k]);
     }
-    bytes[] memory _former = vm.parseJsonBytesArray(session, ".post_first");
-    bytes[] memory _latter = vm.parseJsonBytesArray(session, ".post_second");
-    for (uint256 k = 0; k < _former.length; ++k) {
-      hub.post(k, address(0), 0, _former[k], _latter[k]);
+    bytes[] memory _messages = vm.parseJsonBytesArray(session, ".post_message");
+    for (uint256 k = 0; k < _messages.length; ++k) {
+      hub.post(k, address(0), 0, _messages[k]);
     }
   }
 

@@ -74,12 +74,13 @@
 //! - A batch's marker and its entries: the standard opens and closes the batch, reads each entry, and refuses what
 //!   it refuses (`aseity::Refusal`); a spend it takes applies unless the kind refuses it ([`Unapplied`]), and either
 //!   way the leaf proves the outcome. At the batch's last entry the history records its end.
-//! - A queued message that brings wei is a deposit if its first stream is 32 bytes, an inner commitment: the machine
+//! - A queued message that brings wei is a deposit if it is 32 bytes, an inner commitment: the machine
 //!   makes two notes of that inner commitment in the next two slots, the wei it brought split between them, the
 //!   first the larger half ([`deposit_values`]), each with its own `rho` from the inbox's accumulator before it
 //!   ([`deposit_rhos`]). So one deposit is two notes, which two spends can each spend at once, in one batch. Any
 //!   other message that brings wei, a value of 2^128 or more, or a deposit the trees have no room for, is paid back
 //!   to its account.
+//! - A private commitment or a cancel the standard rules on alone (`aseity::tagged`).
 //! - Any other message changes nothing but the inbox ([`Ledger::take`]).
 
 use aseity::posted::Verdict;
@@ -102,7 +103,7 @@ pub const TAG_INNER: u64 = u64::from_le_bytes(*b"shld/inr");
 pub const TAG_DEPOSIT: u64 = u64::from_le_bytes(*b"shld/dep");
 pub const TAG_RESERVE: u64 = u64::from_le_bytes(*b"shld/rsv");
 pub const TAG_HISTORY: u64 = u64::from_le_bytes(*b"shld/his");
-/// The bytes of a deposit's first stream: the inner commitment of the note it makes.
+/// The bytes of a deposit: the inner commitment of the note it makes.
 pub const DEPOSIT_BYTES: usize = 32;
 /// The kind of a spend's entry.
 pub const SPEND: u64 = 1;
@@ -374,26 +375,6 @@ pub enum Taken {
     Passed,
 }
 
-/// A message the standard's escrow rules on when it is posted through the vault: a commitment (its first stream
-/// empty) or a cancel. Its streams' digests and its second stream.
-pub struct Escrowed {
-    pub first: Word,
-    pub second: Word,
-    pub stream: Vec<u8>,
-}
-
-impl Escrowed {
-    /// The escrow's part of a message of these streams, if it is a commitment or a cancel.
-    pub fn of(first: &[u8], second: &[u8]) -> Option<Self> {
-        (first.is_empty() || first == aseity::CANCEL)
-            .then(|| Self { first: coins::flat(first), second: coins::flat(second), stream: second.to_vec() })
-    }
-
-    pub fn streams(&self) -> (&Word, &Word, &[u8]) {
-        (&self.first, &self.second, &self.stream)
-    }
-}
-
 /// Wei as a note's value: none if it is too much for one.
 pub fn note_value(value: &Word) -> Option<u128> {
     (value[..16] == [0; 16]).then(|| u128::from_be_bytes(value[16..].try_into().unwrap()))
@@ -555,35 +536,36 @@ impl Ledger {
     }
 
     /// Consume a queued message, posted through the vault, on the machine of `domain`.
-    pub fn take(&mut self, domain: &Word, entry: Entry, first: &[u8], second: &[u8]) -> Taken {
-        self.take_hinted(domain, entry, first, second, &mut Hints::default())
+    pub fn take(&mut self, domain: &Word, entry: Entry, message: &[u8]) -> Taken {
+        self.take_hinted(domain, entry, message, &mut Hints::default())
     }
 
     /// [`Ledger::take`], telling `hints` what the standard's guest functions are told.
-    pub fn take_hinted(&mut self, domain: &Word, entry: Entry, first: &[u8], second: &[u8], hints: &mut Hints) -> Taken {
-        let commitment = entry.commitment(&coins::flat(first), &coins::flat(second));
-        let inner = (first.len() == DEPOSIT_BYTES).then(|| first.try_into().unwrap());
-        let escrow = Escrowed::of(first, second);
-        self.take_known(domain, entry, &commitment, inner, escrow.as_ref().map(Escrowed::streams), hints)
+    pub fn take_hinted(&mut self, domain: &Word, entry: Entry, message: &[u8], hints: &mut Hints) -> Taken {
+        let commitment = entry.commitment(&coins::flat(message));
+        let inner = (message.len() == DEPOSIT_BYTES).then(|| message.try_into().unwrap());
+        self.take_known(domain, entry, &commitment, inner, aseity::tagged(message), hints)
     }
 
-    /// [`Ledger::take`] of a message known by its commitment, by its first stream only if that is 32 bytes (an inner
-    /// commitment), and by its streams' digests and its second stream only if it is the escrow's (a commitment or a
-    /// cancel, [`Escrowed`]): what a reader of a run whose long streams are cut short replays.
+    /// [`Ledger::take`] of a message known by its commitment, by its bytes only if it is 32 bytes long (an inner
+    /// commitment), and by what the standard reads of it if it is the standard's (a commitment or a cancel,
+    /// `aseity::tagged`): what a reader of a run whose long messages are cut short replays.
     pub fn take_known(
         &mut self,
         domain: &Word,
         entry: Entry,
         commitment: &Word,
         inner: Option<&Word>,
-        escrow: Option<(&Word, &Word, &[u8])>,
+        tagged: Option<aseity::Tagged>,
         hints: &mut Hints,
     ) -> Taken {
         let accumulator = self.standard.inbox;
-        if let Some((first, second, stream)) = escrow {
-            assert_eq!(entry.commitment(first, second), *commitment, "the escrow's streams are the message's");
-            let taken = self.standard.take(&entry, first, second, hints);
-            self.standard.wei(first, second, stream, &taken, false, hints);
+        if let Some(tagged) = tagged {
+            if let aseity::Tagged::Commit(Some(c)) = tagged {
+                assert_eq!(entry.commitment(&coins::flat(&aseity::commit_message(&c))), *commitment, "the commitment is the message's");
+            }
+            let taken = self.standard.take_committed(&entry, commitment, hints);
+            self.standard.wei_tagged(Some(tagged), &taken, false, hints);
             return Taken::Passed;
         }
         let taken = self.standard.take_committed(&entry, commitment, hints);

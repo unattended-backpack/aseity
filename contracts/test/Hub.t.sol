@@ -188,8 +188,7 @@ contract HubTest is
   function post () private {
     uint256[] memory _machines =
       vm.parseJsonUintArray(session, ".post_machine");
-    bytes[] memory _former = vm.parseJsonBytesArray(session, ".post_first");
-    bytes[] memory _latter = vm.parseJsonBytesArray(session, ".post_second");
+    bytes[] memory _messages = vm.parseJsonBytesArray(session, ".post_message");
     address[] memory _origins = vm.parseJsonAddressArray(session, ".post_origin");
     bytes32[] memory _values = vm.parseJsonBytes32Array(session, ".post_value");
     bytes32[] memory _commitments =
@@ -198,7 +197,7 @@ contract HubTest is
       uint256 _value = uint256(_values[k]);
       hoax(_origins[k], _value);
       assertEq(
-        vaults[_machines[k]].post{ value: _value }(_former[k], _latter[k]),
+        vaults[_machines[k]].post{ value: _value }(_messages[k]),
         _commitments[k],
         "a message commits as the reference"
       );
@@ -483,14 +482,13 @@ contract HubTest is
       );
     uint256[] memory _machines =
       vm.parseJsonUintArray(session, ".post_machine");
-    bytes[] memory _former = vm.parseJsonBytesArray(session, ".post_first");
-    bytes[] memory _latter = vm.parseJsonBytesArray(session, ".post_second");
+    bytes[] memory _messages = vm.parseJsonBytesArray(session, ".post_message");
     address[] memory _origins = vm.parseJsonAddressArray(session, ".post_origin");
     bytes32[] memory _values = vm.parseJsonBytes32Array(session, ".post_value");
     for (uint256 k = 0; k < _machines.length; ++k) {
       if (_machines[k] == 0) {
         hub.post(
-          _other, _origins[k], uint256(_values[k]), _former[k], _latter[k]
+          _other, _origins[k], uint256(_values[k]), _messages[k]
         );
       }
     }
@@ -531,12 +529,10 @@ contract HubTest is
   /// What a post refuses.
   function test_posts () public {
     vm.expectRevert(UnknownMachine.selector);
-    hub.post(5, address(0), 0, "", "");
+    hub.post(5, address(0), 0, "");
     bytes memory _over = new bytes(32768);
     vm.expectRevert(TooLong.selector);
-    vaults[0].post(_over, "");
-    vm.expectRevert(TooLong.selector);
-    vaults[1].post("", _over);
+    vaults[0].post(_over);
     post();
 
     // The words of a list of one and of two differ by more than their count.

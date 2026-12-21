@@ -19,7 +19,7 @@
 //! - `entry {entry, proof}`: a posted entry and its credential's proof (a shielded spend or reveal, a coins
 //!   transfer). The operator checks the proof and pools the entry for its next batch, and answers `entry {word}`, the
 //!   entry's message word, or an error. Nothing binds it to post the entry: anyone may post a batch of their own.
-//! - `submit {machine, first, second}`: a Brainfuck program and its input, handed over whole. The operator makes it
+//! - `submit {machine, program, input}`: a Brainfuck program and its input, handed over whole. The operator makes it
 //!   an entry under its own credential and pools it, and answers `entry {machine, word}`, or an error.
 //! - `post-entries {}`: prove the pool's aggregate, and answer `batch {entries, transactions, ...}`: the transactions
 //!   that upload and post it, for the page's account to send.
@@ -438,14 +438,14 @@ fn client(shared: &Arc<Shared>, stream: TcpStream) {
                             _ => out.push(error("proof", "a message is named by its machine and its id")),
                         }
                     }
-                    // A Brainfuck program and its input, whole (`first` and `second`, in hex): made an entry under a
+                    // A Brainfuck program and its input, whole (`program` and `input`, in hex): made an entry under a
                     // credential of this operator's and taken into the pool of entries (`entries::brainfuck`).
                     Some("submit") => {
                         let stream = |name: &str| body[name].as_str().map(unhex).transpose().ok().flatten();
-                        let asked = (body["machine"].as_u64(), stream("first"), stream("second").or(Some(Vec::new())));
+                        let asked = (body["machine"].as_u64(), stream("program"), stream("input").or(Some(Vec::new())));
                         match asked {
                             _ if submitted >= MAX_WAITING => out.push(error("submit", "this page has handed over enough messages")),
-                            (Some(machine), Some(first), Some(second)) => match crate::entries::brainfuck(shared, machine, &first, &second) {
+                            (Some(machine), Some(program), Some(input)) => match crate::entries::brainfuck(shared, machine, &program, &input) {
                                 Ok(word) => {
                                     submitted += 1;
                                     out.push(Frame::Text(
@@ -454,7 +454,7 @@ fn client(shared: &Arc<Shared>, stream: TcpStream) {
                                 }
                                 Err(message) => out.push(error("submit", &message)),
                             },
-                            _ => out.push(error("submit", "a message is its machine and its streams, in hex")),
+                            _ => out.push(error("submit", "a message is its machine, its program and its input, in hex")),
                         }
                     }
                     Some("state") => {

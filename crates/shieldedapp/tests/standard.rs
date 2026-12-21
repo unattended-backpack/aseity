@@ -31,8 +31,7 @@ fn wei_comes_in_moves_in_secret_and_leaves() {
     let rho = rhos[0];
     assert_eq!(rho, deposit_rho(&domain(), &ledger.accumulator()), "the first note's rho is the deposit's");
     let deposit = Message::Queued {
-        first: inner(&address(&alice), &rcm).to_vec(),
-        second: b"a note to self".to_vec(),
+        message: inner(&address(&alice), &rcm).to_vec(),
         origin: from,
         value: number(2 * ETHER),
     };
@@ -42,9 +41,9 @@ fn wei_comes_in_moves_in_secret_and_leaves() {
     assert_eq!(ledger.commitments.leaf(0), note.commitment());
     let other = Note { rho: rhos[1], ..note };
     assert_eq!(ledger.commitments.leaf(1), other.commitment());
-    let junk = Message::Queued { first: vec![9; 40], second: vec![], origin: from, value: number(7) };
+    let junk = Message::Queued { message: vec![9; 40], origin: from, value: number(7) };
     println!("refund: {} cycles", settled(&mut ledger, &junk));
-    let pass = Message::Queued { first: vec![9; 32], second: vec![], origin: from, value: number(0) };
+    let pass = Message::Queued { message: vec![9; 32], origin: from, value: number(0) };
     println!("pass: {} cycles", settled(&mut ledger, &pass));
     assert_eq!(ledger.standard.outbox.exits(), 1);
     for message in batch(1, Verdict::Accepted, &[dud()]) {
@@ -81,14 +80,13 @@ fn the_longest_message_is_consumed() {
     let from = account(&[0xa1; 20]);
     let mut ledger = Ledger::default();
     let longest = Message::Queued {
-        first: vec![0xee; MAX_BYTES],
-        second: vec![0xdd; MAX_BYTES],
+        message: vec![0xee; MAX_BYTES],
         origin: from,
         value: number(1_000_000_007),
     };
     println!("longest, refunded: {} cycles", settled(&mut ledger, &longest));
     assert_eq!(ledger.standard.outbox.leaves, [aseity::exit_leaf(&from, &number(1_000_000_007))]);
-    let unpaid = Message::Queued { first: vec![0xee; MAX_BYTES], second: vec![0xdd; MAX_BYTES], origin: from, value: number(0) };
+    let unpaid = Message::Queued { message: vec![0xee; MAX_BYTES], origin: from, value: number(0) };
     println!("longest, passed: {} cycles", settled(&mut ledger, &unpaid));
     assert_eq!(ledger.standard.outbox.exits(), 1);
 }
@@ -102,7 +100,7 @@ fn a_deposit_splits_in_the_leaf_as_in_the_reference() {
     for (k, value) in [1u128, 7, 1_000_000_007, u128::MAX].into_iter().enumerate() {
         let first = inner(&address(&[0xa1; 32]), &[k as u8; 32]).to_vec();
         let count = ledger.count;
-        settled(&mut ledger, &Message::Queued { first, second: vec![], origin: from, value: number(value) });
+        settled(&mut ledger, &Message::Queued { message: first, origin: from, value: number(value) });
         assert_eq!(ledger.count, count + 2, "a deposit of {value} makes two notes");
     }
 }
@@ -117,4 +115,19 @@ fn a_rejected_batch_records_nothing() {
         settled(&mut ledger, &message);
     }
     assert_eq!(ledger.records.len(), records, "a rejected batch's close records no anchor");
+}
+
+/// A message of a deposit's length whose head is the standard's tag is the standard's, whatever wei it brings: it
+/// makes no note, and its wei goes back.
+#[test]
+fn a_tagged_message_of_a_deposits_length_makes_no_note() {
+    let from = account(&[0xa1; 20]);
+    let mut ledger = Ledger::default();
+    for tag in [aseity::TAG_PRIV, aseity::TAG_CANCEL] {
+        let bytes = [&aseity::tag_cell(tag)[..], &[7u8; 16]].concat();
+        assert_eq!(bytes.len(), shielded::DEPOSIT_BYTES);
+        settled(&mut ledger, &Message::Queued { message: bytes, origin: from, value: number(5) });
+    }
+    assert_eq!(ledger.count, 0, "no note");
+    assert_eq!(ledger.standard.outbox.leaves, [aseity::exit_leaf(&from, &number(5)), aseity::exit_leaf(&from, &number(5))]);
 }

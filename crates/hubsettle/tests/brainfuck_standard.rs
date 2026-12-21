@@ -43,15 +43,17 @@ fn brainfuck_runs_and_refunds_on_the_standard() {
 }
 
 /// What a leaf that consumes one message costs, against what `leaf_within` weighs it at: the weight must bound the
-/// cycles, or a leaf the planner thinks fits may not prove. Measured for an empty message and for the longest the hub
-/// takes (`Codec.MAX_BYTES` in each stream), each sent with wei and paid back.
+/// cycles, or a leaf the planner thinks fits may not prove. Measured for an empty message, which runs nothing, for an
+/// empty program, and for the longest message the hub takes (`Codec.MAX_BYTES`), a program and a little input, each
+/// sent with wei and paid back.
 #[test]
 fn a_paid_load_weighs_no_more_than_its_weight() {
     let alice = address(&[0xa1; 20]);
-    let longest = vec![b'+'; machine::MAX_BYTES];
-    for (name, program, input) in [("empty", &b""[..], &b""[..]), ("longest", &longest[..], &longest[..])] {
+    let longest = machine::payload(&vec![b'+'; machine::MAX_BYTES - 31], &[b'x'; 15]);
+    assert_eq!(longest.len(), machine::MAX_BYTES);
+    for (name, bytes) in [("empty", Vec::new()), ("no program", machine::payload(b"", b"")), ("longest", longest)] {
         let mut machine = Machine::on_standard();
-        machine.post(Message::queued(program, input, alice, number(1_000_000_007)).unwrap());
+        machine.post_queued(aseity::Posting::queued(&bytes, alice, number(1_000_000_007)));
         let chunks = machine.next_load().unwrap() as u64;
         let weight = machine::witness::LOAD_WEIGHT + machine::witness::CHUNK_WEIGHT * chunks;
         let leaf = machine::witness::leaf_within(&mut machine, 1, u64::MAX);
@@ -63,14 +65,43 @@ fn a_paid_load_weighs_no_more_than_its_weight() {
         println!("{name}: {chunks} chunks, {} cycles, weighed {weight}", stats.cycles);
         assert!(stats.cycles as u64 <= weight, "{name}: {} cycles, weighed {weight}", stats.cycles);
         let ledger = machine.standard.as_ref().unwrap();
-        if program.is_empty() {
-            // An empty first stream is a commitment: the escrow holds its wei.
-            assert!(ledger.outbox.leaves.is_empty(), "{name}: held");
-            assert_eq!(ledger.escrow.open().map(|(_, _, o, v)| (o, v)).collect::<Vec<_>>(), [(alice, number(1_000_000_007))]);
-        } else {
-            assert_eq!(ledger.outbox.leaves, [aseity::exit_leaf(&alice, &number(1_000_000_007))], "{name}: paid back");
-        }
+        assert_eq!(ledger.outbox.leaves, [aseity::exit_leaf(&alice, &number(1_000_000_007))], "{name}: paid back");
+        assert_eq!(machine.config.mode == machine::Mode::Idle, name == "empty", "{name}: runs if it parses");
     }
+}
+
+/// A message's bytes decide what it does, whoever posted them: a commitment's wei goes into the escrow and it runs
+/// nothing; bytes that are no program and input run nothing and are paid back; a program and input run.
+#[test]
+fn a_message_runs_only_if_it_is_a_program_and_input() {
+    let alice = address(&[0xa1; 20]);
+    let mut machine = Machine::on_standard();
+    let genesis = machine.configuration();
+    let posts = [
+        aseity::commit_message(&[0xc1; 32]),
+        b"+.".to_vec(),
+        [&machine::payload(b"+.", b"")[..], b"!"].concat(),
+        machine::payload(b"++.", b""),
+    ];
+    for bytes in &posts {
+        machine.post_queued(aseity::Posting::queued(bytes, alice, number(3)));
+    }
+    let mut ends = Vec::new();
+    loop {
+        let leaf = machine::witness::leaf_within(&mut machine, 512, 4_000_000);
+        if leaf.steps == 0 {
+            break;
+        }
+        let span = leaf_span(&leaf);
+        let (proof, _) = brainfuck().prove_leaf::<StableProver>(&DOMAIN, span, leaf.streams, 1).expect("the leaf proves");
+        assert!(proof.verify(brainfuck()));
+        ends.push(span);
+    }
+    assert_eq!(ends[0].before, genesis);
+    assert_eq!(machine.output, [2], "only the last ran");
+    let ledger = machine.standard.as_ref().unwrap();
+    assert_eq!(ledger.escrow.open().map(|(_, _, o, v)| (o, v)).collect::<Vec<_>>(), [(alice, number(3))]);
+    assert_eq!(ledger.outbox.leaves.len(), 3, "the three others paid back");
 }
 
 /// Every cell the standard tells a Brainfuck leaf (`as_ledger`, `as_from`, `as_path`), changed one at a time, is

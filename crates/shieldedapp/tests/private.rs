@@ -35,12 +35,12 @@ fn bringing(ledger: &Ledger, to: Word, deposit: u128, seed: u8) -> Transaction {
 
 /// The commitment `c`, posted through the vault from `from` with `value` wei.
 fn committed(c: Word, from: Word, value: u128) -> Message {
-    Message::Queued { first: vec![], second: c.to_vec(), origin: from, value: aseity::number(value) }
+    Message::Queued { message: aseity::commit_message(&c), origin: from, value: aseity::number(value) }
 }
 
 /// A cancel of the escrow's entry `index`, posted through the vault from `from`.
 fn cancel(index: u64, from: Word) -> Message {
-    Message::Queued { first: aseity::CANCEL.to_vec(), second: aseity::index_word(index).to_vec(), origin: from, value: aseity::ZERO }
+    Message::Queued { message: aseity::cancel_message(index), origin: from, value: aseity::ZERO }
 }
 
 fn anchored() -> Ledger {
@@ -87,7 +87,7 @@ fn a_reveal_claims_its_escrowed_wei() {
     settle(&mut ledger, &committed(c, origin(), 9));
     assert_eq!(ledger.held(), aseity::number(9));
     assert_eq!(ledger.escrowed(&c, 0), Some(aseity::number(9)));
-    settle(&mut ledger, &Message::Queued { first: b"between".to_vec(), second: vec![], origin: origin(), value: aseity::ZERO });
+    settle(&mut ledger, &Message::Queued { message: b"between".to_vec(), origin: origin(), value: aseity::ZERO });
     settle(&mut ledger, &committed(word(0xcc), origin(), 4));
 
     settled(&mut ledger, 2, &[entry]);
@@ -230,7 +230,7 @@ fn a_commitment_waits_until_its_poster_cancels_it() {
     let mine = tx.reveal(&BLIND, 1);
     let mut huge = aseity::number(9);
     huge[0] = 1;
-    ledger.take(&domain(), aseity::Entry::Queued { origin: origin(), value: huge }, b"", &mine.c);
+    ledger.take(&domain(), aseity::Entry::Queued { origin: origin(), value: huge }, &aseity::commit_message(&mine.c));
     let entry = tx.reveal_entry(&reveal_program().id(), &mine);
     assert_eq!(outcomes(&ledger, &[entry]), [Some(Unapplied::Escrow)]);
 }

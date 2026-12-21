@@ -283,15 +283,15 @@ def sh_deposit(cfg, res, inner, v1, dom_0, dom_1, acc0, acc1):
     return
 
 
-# A message through the vault: taken as the standard takes it, and then as its streams say.
+# A message through the vault: taken as the standard takes it, and then as its bytes say. A commitment or a cancel
+# is the standard's whatever its length, and makes no note.
 def sh_message(cfg, res, data, led, mid, nxt, dom_0, dom_1):
     made = HeapBuf(SH_CFG)
     f0, f1, chunks, word = sh_stream(data)
-    second = StackBuf(2)
-    hint_witness(second, "sh_second")
-    o0, o1, v0, v1, paid = as_take(led, mid, f0, f1, second[0], second[1])
+    o0, o1, v0, v1, paid = as_take(led, mid, f0, f1)
     cb, cw, next2, room = sh_counts(cfg[GEN ** 2])
-    deposit = paid * as_zero(word + const(SH_DEPOSIT_BYTES)) * as_zero(v0) * room
+    special = as_special(data, word)
+    deposit = paid * as_zero(word + const(SH_DEPOSIT_BYTES)) * as_zero(v0) * room * (1 + special)
     if deposit == 1:
         # The deposit's note, then the root after it recorded as an anchor.
         sh_deposit(cfg, made, data, v1, dom_0, dom_1, led[1], led[GEN])
@@ -302,7 +302,7 @@ def sh_message(cfg, res, data, led, mid, nxt, dom_0, dom_1):
             res[GEN ** k] = cfg[GEN ** k]
         # A commitment's wei goes into the escrow, and a cancel cancels; any other wei that makes no note goes back to
         # its account, and with none, nothing is paid.
-        special = as_wei(mid, nxt, f0, f1, second[0], second[1], o0, o1, v0, v1, paid, paid)
+        ruled = as_wei(mid, nxt, data, word, o0, o1, v0, v1, paid, paid)
     return
 
 

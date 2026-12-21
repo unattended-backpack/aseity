@@ -44,8 +44,9 @@
 //!
 //! On the hub Brainfuck runs on the standard (`aseity`, [`Machine::on_standard`]): the inbox is the standard's,
 //! which commits to each message posted through the vault with the L1 account it is from and the wei it holds, and
-//! to each batch's marker; a batch's entries are messages too ([`KIND_MESSAGE`]). The configuration's own inbox word
-//! stays zero. Brainfuck keeps no value: whatever wei a message holds goes straight
+//! to each batch's marker; a batch's entries are messages too ([`KIND_MESSAGE`]). A message is one string of
+//! bytes, a program and its input as [`payload`] lays them out; one that is not runs nothing. The configuration's own
+//! inbox word stays zero. Brainfuck keeps no value: whatever wei a message holds goes straight
 //! back to its account as an exit, the moment the message is consumed. The configuration's hash is the standard's
 //! envelope around [`Config::hash`] ([`Machine::configuration`]).
 //!
@@ -243,7 +244,7 @@ pub const KIND_MESSAGE: u64 = 1;
 /// tags, and anyone may replay a message, which runs it again.
 pub const RULES: aseity::Rules = aseity::Rules { repeatable: true };
 
-/// The payload of a message posted as an entry: a 16-byte head, the program's length then the input's, each eight
+/// The bytes of a message on the standard, posted through the vault or as an entry: a 16-byte head, the program's length then the input's, each eight
 /// bytes with the low one first; the program, zero-padded to a multiple of 16 bytes; then the input.
 pub fn payload(program: &[u8], input: &[u8]) -> Vec<u8> {
     let mut out = Vec::with_capacity(16 + program.len().div_ceil(16) * 16 + input.len());
@@ -282,10 +283,12 @@ pub fn credential(place: &aseity::posted::Place, secret: &Word, x: &Word, payloa
     }
 }
 
-/// What waits in a machine's inbox: a message through the vault, a batch's marker, or an entry of a batch.
+/// What waits in a machine's inbox: a message, a batch's marker, or an entry of a batch. On the standard a
+/// [`Item::Message`] is posted through the vault as its [`payload`], and [`Item::Queued`] is any bytes so posted.
 #[derive(Clone)]
 pub enum Item {
     Message(Message),
+    Queued(aseity::Posting),
     Marker { batch: Word, e_m: Word, verdict: aseity::posted::Verdict },
     Entry(aseity::posted::Entry),
 }
@@ -320,7 +323,8 @@ impl Message {
         })
     }
 
-    /// A message posted through the machine's vault, from `origin`, holding `value` wei.
+    /// A message posted through the machine's vault, from `origin`, holding `value` wei: on the standard, its
+    /// [`payload`].
     pub fn queued(program: &[u8], input: &[u8], origin: Word, value: Word) -> Result<Self, TooLong> {
         Ok(Self { entry: aseity::Entry::Queued { origin, value }, ..Self::new(program, input)? })
     }
@@ -555,6 +559,12 @@ impl Machine {
         self.pending.push_back(Item::Marker { batch, e_m, verdict });
     }
 
+    /// Queue the bytes of a message posted through the vault, whatever they are. Only a machine on the standard takes
+    /// them.
+    pub fn post_queued(&mut self, posting: aseity::Posting) {
+        self.pending.push_back(Item::Queued(posting));
+    }
+
     /// Queue an entry of the open batch. Only a machine on the standard takes one.
     pub fn post_entry(&mut self, entry: aseity::posted::Entry) {
         self.pending.push_back(Item::Entry(entry));
@@ -570,7 +580,9 @@ impl Machine {
     pub fn next_load(&self) -> Option<usize> {
         match self.config.mode {
             Mode::Idle => self.pending.front().map(|item| match item {
-                Item::Message(message) => message.program.len().div_ceil(CHUNK) + message.input.len().div_ceil(CHUNK),
+                Item::Message(message) if self.standard.is_none() => message.program.len().div_ceil(CHUNK) + message.input.len().div_ceil(CHUNK),
+                Item::Message(message) => payload(&message.program, &message.input).len().div_ceil(CHUNK),
+                Item::Queued(posting) => posting.message.len().div_ceil(CHUNK),
                 Item::Marker { .. } => 0,
                 Item::Entry(entry) => entry.payload.len().div_ceil(CHUNK) + entry.outputs.len().div_ceil(CHUNK) + 1,
             }),
@@ -599,8 +611,15 @@ impl Machine {
     pub fn step(&mut self) -> Option<Step> {
         let mut step = Step::default();
         if self.config.mode == Mode::Idle {
-            let message = match self.pending.pop_front()? {
-                Item::Message(message) => message,
+            let posting = match self.pending.pop_front()? {
+                Item::Message(message) if self.standard.is_none() => {
+                    self.config.inbox = hash(&self.config.inbox, &message.commitment());
+                    step.message = Some((message.program.clone(), message.input.clone()));
+                    self.load(message, &mut step);
+                    return Some(step);
+                }
+                Item::Message(message) => aseity::Posting { message: payload(&message.program, &message.input), entry: message.entry },
+                Item::Queued(posting) => posting,
                 Item::Marker { batch, e_m, verdict } => {
                     let ledger = self.standard.as_mut().expect("a batch reaches a machine on the standard");
                     let mut hints = aseity::Hints::default();
@@ -621,20 +640,16 @@ impl Machine {
                     return Some(step);
                 }
             };
-            match &mut self.standard {
-                Some(ledger) => {
-                    let mut hints = aseity::Hints::default();
-                    // Brainfuck keeps no value: a message's wei goes back to its account. A commitment's goes into
-                    // the escrow, and a cancel cancels; their programs (none, and "pcs/cncl") do nothing.
-                    let (first, second) = (flat(&message.program), flat(&message.input));
-                    let taken = ledger.take(&message.entry, &first, &second, &mut hints);
-                    ledger.wei(&first, &second, &message.input, &taken, taken.paid, &mut hints);
-                    step.standard = Some(hints);
-                    step.what = Some(0);
-                }
-                None => self.config.inbox = hash(&self.config.inbox, &message.commitment()),
-            }
-            step.message = Some((message.program.clone(), message.input.clone()));
+            // Brainfuck keeps no value: a message's wei goes back to its account. A commitment's goes into the escrow,
+            // and a cancel cancels; they run nothing, and nor does a message that is no program and input.
+            let ledger = self.standard.as_mut().expect("bytes posted through the vault reach a machine on the standard");
+            let mut hints = aseity::Hints::default();
+            aseity::stream_hints(&mut hints, &posting.message);
+            let taken = ledger.take(&posting.entry, &aseity::flat(&posting.message), &mut hints);
+            let wei = ledger.wei(&posting.message, &taken, taken.paid, &mut hints);
+            (step.what, step.standard) = (Some(0), Some(hints));
+            let Some((program, input)) = parse(&posting.message).filter(|_| !wei.special()) else { return Some(step) };
+            let message = Message::new(&program, &input).expect("a parsed message's program and input fit");
             self.load(message, &mut step);
             return Some(step);
         }

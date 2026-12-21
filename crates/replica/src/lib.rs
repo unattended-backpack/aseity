@@ -26,7 +26,7 @@ pub type Word = [u8; 32];
 
 /// The events of `Hub.sol`.
 pub const CREATED: &str = "Created(uint256,bytes32,address,bytes32,string)";
-pub const POSTED: &str = "Posted(uint256,uint256,bytes32,address,uint256,bytes,bytes)";
+pub const POSTED: &str = "Posted(uint256,uint256,bytes32,address,uint256,bytes)";
 pub const SETTLED: &str = "Settled(uint256,bytes32,bytes32,bytes32,uint256)";
 pub const PINNED: &str = "Pinned(uint256,bytes32)";
 pub const STATED: &str = "Stated(bytes32,bytes32,bytes32,uint256)";
@@ -131,7 +131,7 @@ pub const EXECUTE: &str = "execute((bytes32,bytes32,uint256,bytes32,uint256,byte
 /// its data named by its digest.
 pub const ABANDON: &str = "abandon((bytes32,bytes32,uint256,bytes32,uint256,bytes32,bytes32),uint256,bytes32,uint256,bytes32,bytes32,bytes32,bytes32[32],address)";
 /// `MachineVault.post`: a message is posted through its machine's vault, which holds the wei it sends.
-pub const POST: &str = "post(bytes,bytes)";
+pub const POST: &str = "post(bytes)";
 /// The bytes of a stream shown in a state, at most: the whole of it is a message's own to ask for.
 pub const CLIP: usize = 2048;
 
@@ -171,22 +171,18 @@ pub fn domain(chain_id: u64, hub: &[u8; 20], index: u64) -> Word {
     machine::hash(&machine::domain(chain_id, hub), &word)
 }
 
-/// The calldata of `MachineVault.post(first, second)`, sent to the machine's vault.
-pub fn post_calldata(first: &[u8], second: &[u8]) -> Vec<u8> {
+/// The calldata of `MachineVault.post(message)`, sent to the machine's vault.
+pub fn post_calldata(message: &[u8]) -> Vec<u8> {
     let number = |n: usize| {
         let mut word = [0u8; 32];
         word[24..].copy_from_slice(&(n as u64).to_be_bytes());
         word
     };
-    let padded = |len: usize| len.div_ceil(32) * 32;
     let mut out = topic(POST)[..4].to_vec();
-    out.extend(number(64));
-    out.extend(number(64 + 32 + padded(first.len())));
-    for stream in [first, second] {
-        out.extend(number(stream.len()));
-        out.extend(stream);
-        out.resize(out.len() + padded(stream.len()) - stream.len(), 0);
-    }
+    out.extend(number(32));
+    out.extend(number(message.len()));
+    out.extend(message);
+    out.resize(out.len() + message.len().div_ceil(32) * 32 - message.len(), 0);
     out
 }
 
@@ -258,15 +254,14 @@ impl std::fmt::Debug for Settings {
     }
 }
 
-/// A message of a machine's run, as it is consumed: its index in the queue, its streams, what the inbox commits to
-/// of it, and where its bytes were logged.
+/// A message of a machine's run, as it is consumed: its index in the queue, its bytes, what the inbox commits to of
+/// it, and where its bytes were logged.
 #[derive(Clone, Debug)]
 pub struct Taken {
     pub index: u64,
     /// How the inbox takes it: with the account that posted it and the wei it holds.
     pub entry: Entry,
-    pub first: Vec<u8>,
-    pub second: Vec<u8>,
+    pub message: Vec<u8>,
     pub commitment: Word,
     pub at: At,
     /// For a posted batch's marker: the batch and the machine's entries of it.
@@ -281,7 +276,7 @@ impl Taken {
 
     /// The posting a prover consumes.
     pub fn posting(&self) -> aseity::Posting {
-        aseity::Posting { first: self.first.clone(), second: self.second.clone(), entry: self.entry }
+        aseity::Posting { message: self.message.clone(), entry: self.entry }
     }
 }
 
@@ -294,8 +289,7 @@ pub struct Queued {
     /// The account that posted it through the vault, as a word, and the wei it sent.
     pub origin: Word,
     pub value: Word,
-    pub first: Vec<u8>,
-    pub second: Vec<u8>,
+    pub message: Vec<u8>,
     /// For a posted batch's marker: the batch and the machine's entries of it.
     pub batch: Option<Batched>,
 }
@@ -311,8 +305,7 @@ impl Queued {
         Taken {
             index: self.index,
             entry: self.entry(),
-            first: self.first.clone(),
-            second: self.second.clone(),
+            message: self.message.clone(),
             commitment: self.commitment,
             at: self.at.clone(),
             batch: self.batch.clone(),
@@ -430,7 +423,7 @@ impl Escrowed {
         if taken.batch.is_some() {
             return (!cleared.is_empty()).then_some(Self::Claimed(cleared));
         }
-        let cancel = taken.first == aseity::CANCEL;
+        let cancel = matches!(aseity::tagged(&taken.message), Some(aseity::Tagged::Cancel(_)));
         match cleared.first().copied() {
             Some(i) => Some(Self::Cancelled(i)),
             None if after.entries.len() > before.entries.len() => Some(Self::Put(before.entries.len() as u64)),
@@ -927,8 +920,7 @@ impl Replica {
         let taken = Taken {
             index: followed.posted,
             entry: Entry::Queued { origin: [0; 32], value: [0; 32] },
-            first: Vec::new(),
-            second: Vec::new(),
+            message: Vec::new(),
             commitment: aseity::posted::marker(&e_m, &e_m),
             at: At::default(),
             batch: Some(batched),
@@ -1100,11 +1092,10 @@ impl Replica {
             commitment,
             origin: [0; 32],
             value: [0; 32],
-            first: Vec::new(),
-            second: Vec::new(),
+            message: Vec::new(),
             batch: Some(batched.clone()),
         });
-        followed.push(Taken { index, entry, first: Vec::new(), second: Vec::new(), commitment, at, batch: Some(batched) });
+        followed.push(Taken { index, entry, message: Vec::new(), commitment, at, batch: Some(batched) });
         self.timeline.push((machine, index));
         Some(())
     }
@@ -1169,7 +1160,7 @@ impl Replica {
         let commitment: Word = data.get(32..64)?.try_into().ok()?;
         let origin: Word = data.get(64..96)?.try_into().ok()?;
         let value: Word = data.get(96..128)?.try_into().ok()?;
-        let (first, second) = (bytes_at(data, 128)?, bytes_at(data, 160)?);
+        let message = bytes_at(data, 128)?;
         let followed = self.machines.get_mut(usize::try_from(machine).ok()?)?;
         if index != followed.posted {
             followed.alarm = Some(format!("message {index} was logged where message {} belongs", followed.posted));
@@ -1179,7 +1170,7 @@ impl Replica {
             return Some(());
         }
         let entry = Entry::Queued { origin, value };
-        if entry.commitment(&aseity::flat(&first), &aseity::flat(&second)) != commitment {
+        if entry.commitment(&aseity::flat(&message)) != commitment {
             followed.alarm = Some(format!("message {index} commits otherwise than the hub logged"));
         }
         followed.queue.push(Queued {
@@ -1188,11 +1179,10 @@ impl Replica {
             commitment,
             origin,
             value,
-            first: first.clone(),
-            second: second.clone(),
+            message: message.clone(),
             batch: None,
         });
-        followed.push(Taken { index, entry, first, second, commitment, at, batch: None });
+        followed.push(Taken { index, entry, message, commitment, at, batch: None });
         self.timeline.push((machine, index));
         Some(())
     }
@@ -1448,8 +1438,8 @@ impl Replica {
         out["index"] = json!(k);
         out["escrow"] = m.escrow.as_ref().map_or(Value::Null, Escrowed::json);
         // A commitment's `c`, which its reveal names: a page finds the entry a payment of its own is under by it.
-        if matches!(m.escrow, Some(Escrowed::Put(_))) && m.taken.second.len() == 32 {
-            out["escrow"]["c"] = json!(hex(&m.taken.second));
+        if let (Some(Escrowed::Put(_)), Some(aseity::Tagged::Commit(Some(c)))) = (&m.escrow, aseity::tagged(&m.taken.message)) {
+            out["escrow"]["c"] = json!(hex(&c));
         }
         Some(out)
     }
@@ -1552,26 +1542,21 @@ pub mod logs {
         machine: u64,
         message: u64,
         entry: &Entry,
-        first: &[u8],
-        second: &[u8],
+        bytes: &[u8],
         block: u64,
         index: u64,
     ) -> Value {
-        let padded = |len: usize| len.div_ceil(32) * 32;
         let Entry::Queued { origin, value } = entry;
-        let commitment = entry.commitment(&aseity::flat(first), &aseity::flat(second));
+        let commitment = entry.commitment(&aseity::flat(bytes));
         let mut data = Vec::new();
         data.extend(number(message));
         data.extend(commitment);
         data.extend(origin);
         data.extend(value);
-        data.extend(number(192));
-        data.extend(number(192 + 32 + padded(first.len()) as u64));
-        for stream in [first, second] {
-            data.extend(number(stream.len() as u64));
-            data.extend(stream);
-            data.resize(data.len() + padded(stream.len()) - stream.len(), 0);
-        }
+        data.extend(number(160));
+        data.extend(number(bytes.len() as u64));
+        data.extend(bytes);
+        data.resize(data.len() + bytes.len().div_ceil(32) * 32 - bytes.len(), 0);
         log(hub, &[topic(POSTED), number(machine)], &data, block, index)
     }
 
@@ -1695,12 +1680,12 @@ pub fn selftest() -> Result<String, String> {
     let wallet = aseity::address(&[0xa1; 20]);
     let deposit = Entry::Queued { origin: wallet, value: aseity::number(100) };
     let unpaid = Entry::Queued { origin: wallet, value: [0; 32] };
-    ensure(ledger.consume(&coins::mint(&a, &salt), &[], deposit) == Outcome::Deposited { id: minted }, "a deposit")?;
+    ensure(ledger.consume(&coins::mint(&a, &salt), deposit) == Outcome::Deposited { id: minted }, "a deposit")?;
     ensure(
-        ledger.consume(&coins::mint(&a, &salt), &[], deposit) == Outcome::Refunded { why: Why::Used, exit: 0 },
+        ledger.consume(&coins::mint(&a, &salt), deposit) == Outcome::Refunded { why: Why::Used, exit: 0 },
         "a deposit again, refunded",
     )?;
-    ensure(ledger.consume(&coins::mint(&a, &[8; 16]), &[], unpaid) == Outcome::Nothing(Why::Unpaid), "a deposit of nothing")?;
+    ensure(ledger.consume(&coins::mint(&a, &[8; 16]), unpaid) == Outcome::Nothing(Why::Unpaid), "a deposit of nothing")?;
     let mut hints = aseity::Hints::default();
     let mut batch = |ledger: &mut Ledger, id: u8, entries: &[&aseity::posted::Entry]| -> Vec<Outcome> {
         let e_m = entries.iter().fold([0; 32], |e, x| aseity::posted::entries_step(&e, &x.hash()));
@@ -1917,10 +1902,10 @@ mod tests {
 
     #[test]
     fn calldata_is_the_abi_of_post() {
-        let data = post_calldata(b"abc", &[7u8; 33]);
+        let data = post_calldata(&[7u8; 33]);
         assert_eq!(&data[..4], &topic(POST)[..4]);
-        assert_eq!(data.len(), 4 + 32 * 2 + (32 + 32) + (32 + 64));
-        assert_eq!(bytes_at(&data[4..], 0).unwrap(), b"abc");
-        assert_eq!(bytes_at(&data[4..], 32).unwrap(), vec![7u8; 33]);
+        assert_eq!(data.len(), 4 + 32 + 32 + 64);
+        assert_eq!(bytes_at(&data[4..], 0).unwrap(), vec![7u8; 33]);
+        assert_eq!(post_calldata(b"").len(), 4 + 32 + 32);
     }
 }

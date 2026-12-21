@@ -5,36 +5,20 @@
 # configuration, seven cells after its sixteen, and only consuming a message touches it.
 #
 # The kind's word is the root of the configuration's eight words (`bf_hash`), whose inbox word stays zero here: the
-# inbox is the standard's. A message through the vault is taken as the standard takes it (`as_take`), and whatever
-# wei it holds goes straight back to its account (`as_exit`): Brainfuck keeps no value. A batch's entries are
-# messages too (`bf_entry`).
+# inbox is the standard's. A message is a program and its input in one string of bytes (`bf_payload`). One through
+# the vault is taken as the standard takes it (`as_take`), and whatever wei it holds goes straight back to its account
+# (`as_exit`): Brainfuck keeps no value. A batch's entries are messages too (`bf_entry`).
 
 
-# An idle machine takes the next message: `bf_consume`, with the inbox the standard's, the ledger going from `led`
-# to `nled`.
+# An idle machine takes the next message through the vault, read whole (`as_stream`), as the standard takes it, the
+# ledger going from `led` to `nled`. A commitment's wei goes into the escrow and a cancel cancels, and they run nothing;
+# any other message's wei goes back to its account, and it runs if it is a program and its input (`bf_payload`).
 def bf_take(cfg, nxt, led, nled):
-    tab = bf_tables()
-    pd0, pd1, pr0, pr1 = bf_load(tab, tab * GEN ** BF_BYTES, GEN ** 9)
-    id0, id1, ir0, ir1 = bf_load(tab, tab * GEN ** (2 * BF_BYTES), 0)
+    data, word, d0, d1 = as_stream()
     mid = HeapBuf(AS_CELLS)
-    o0, o1, v0, v1, paid = as_take(led, mid, pd0, pd1, id0, id1)
-    # A commitment's wei goes into the escrow and a cancel cancels (their programs do nothing); any other message's
-    # goes back to its account.
-    special = as_wei(mid, nled, pd0, pd1, id0, id1, o0, o1, v0, v1, paid, paid)
-    for k in unroll(BF_TAPE, BF_PROGRAM):
-        nxt[GEN ** k] = cfg[GEN ** k]
-    nxt[GEN ** BF_PROGRAM] = pr0
-    nxt[GEN ** (BF_PROGRAM + 1)] = pr1
-    nxt[GEN ** BF_INPUT] = ir0
-    nxt[GEN ** (BF_INPUT + 1)] = ir1
-    nxt[GEN ** BF_INBOX] = cfg[GEN ** BF_INBOX]
-    nxt[GEN ** (BF_INBOX + 1)] = cfg[GEN ** (BF_INBOX + 1)]
-    nxt[GEN ** BF_DP] = 1
-    nxt[GEN ** BF_IP] = 1
-    nxt[GEN ** BF_MODE] = 1
-    nxt[GEN ** BF_NEST] = 1
-    nxt[GEN ** BF_CURSOR] = 1
-    nxt[GEN ** BF_STEPS] = GEN ** BF_BUDGET
+    o0, o1, v0, v1, paid = as_take(led, mid, d0, d1)
+    special = as_wei(mid, nled, data, word, o0, o1, v0, v1, paid, paid)
+    ran = bf_payload(cfg, nxt, data, word, 1 + special)
     return
 
 
@@ -67,41 +51,41 @@ def bf_tree(raw, counts, odd, pad):
     return level[1], level[GEN]
 
 
-# An idle machine takes the open batch's next entry (plan v4, step 6d): the standard reads it (`as_entry_read`,
-# repeatable, so no tag is looked up), and it applies if the standard takes it, it is of the message kind and its
-# payload parses (`payload` of `lib.rs`): a head cell of the program's length (its low eight bytes) and the input's
-# (its high eight), each below 2^15, then the program in whole cells and the input, the payload exactly as long as
-# they say. Everything is read off the payload: the prover has no say in whether it applies. Applied, its program and
-# its input are loaded from the payload's own cells, which the standard hashed, and it runs as a message through the
-# vault would; refused, the configuration stays and only the cursor moves.
-def bf_entry(cfg, nxt, led, nled):
-    cp_counts = HeapBuf(BF_DEPTH + 1)
-    ci_counts = HeapBuf(BF_DEPTH + 1)
-    cc_counts = HeapBuf(BF_DEPTH + 1)
-    rec = as_entry_read(led, 1)
-    pay = rec[GEN ** 7]
-    hb = as_cell_bits(pay[1])
-    small = 1
-    for k in unroll(15, 64):
-        small = small * (1 + hb[k]) * (1 + hb[k + 64])
-    # g to each length, from its fifteen low bits, the top one first.
-    gp = 1
-    gi = 1
-    for j in unroll(0, BF_DEPTH):
-        gp = gp * gp * (1 + hb[BF_DEPTH - 1 - j] * (GEN + 1))
-        gi = gi * gi * (1 + hb[64 + BF_DEPTH - 1 - j] * (GEN + 1))
-    wp, oddp = bf_length(gp, cp_counts)
-    wi, oddi = bf_length(gi, ci_counts)
-    cp = cp_counts[GEN ** 4]
-    ci = ci_counts[GEN ** 4]
-    wc, oddc = bf_length(cp, cc_counts)
-    total = bf_add64(as_add64(wc * const(16), 16), wi)
-    fits = as_zero(total + rec[GEN ** 8])
-    kind = as_zero(rec[GEN ** 13] + BF_KIND_MESSAGE)
-    applied = rec[GEN ** 0] * kind * small * fits
-    as_entry_take(led, nled, rec, applied)
-    if applied == 1:
-        bf_entry_load(nxt, pay, cp, ci, cp_counts, ci_counts, oddp, oddi)
+# A message's bytes, its cells at `pay` and its length `word`, run if `allowed` and they parse (`payload` of
+# `lib.rs`): a head cell of the program's length (its low eight bytes) and the input's (its high eight), each below
+# 2^15, then the program in whole cells and the input, exactly as long as they say. Everything is read off the bytes:
+# the prover has no say in whether it runs. Run, its program and its input are loaded from its own cells, which the
+# standard hashed, and the machine starts on them; else the configuration stays. An empty message has no head, and
+# does not run. Returns 1 if it runs, else 0.
+def bf_payload(cfg, nxt, pay, word, allowed):
+    ran = StackBuf(1)
+    if word == 0:
+        ran[0] = 0
+    else:
+        cp_counts = HeapBuf(BF_DEPTH + 1)
+        ci_counts = HeapBuf(BF_DEPTH + 1)
+        cc_counts = HeapBuf(BF_DEPTH + 1)
+        hb = as_cell_bits(pay[1])
+        small = 1
+        for k in unroll(15, 64):
+            small = small * (1 + hb[k]) * (1 + hb[k + 64])
+        # g to each length, from its fifteen low bits, the top one first.
+        gp = 1
+        gi = 1
+        for j in unroll(0, BF_DEPTH):
+            gp = gp * gp * (1 + hb[BF_DEPTH - 1 - j] * (GEN + 1))
+            gi = gi * gi * (1 + hb[64 + BF_DEPTH - 1 - j] * (GEN + 1))
+        wp, oddp = bf_length(gp, cp_counts)
+        wi, oddi = bf_length(gi, ci_counts)
+        cp = cp_counts[GEN ** 4]
+        ci = ci_counts[GEN ** 4]
+        wc, oddc = bf_length(cp, cc_counts)
+        total = bf_add64(as_add64(wc * const(16), 16), wi)
+        fits = as_zero(total + word)
+        ran[0] = allowed * small * fits
+        if ran[0] == 1:
+            bf_entry_load(nxt, pay, cp, ci, cp_counts, ci_counts, oddp, oddi)
+    if ran[0] == 1:
         for k in unroll(BF_TAPE, BF_PROGRAM):
             nxt[GEN ** k] = cfg[GEN ** k]
         nxt[GEN ** BF_INBOX] = cfg[GEN ** BF_INBOX]
@@ -114,6 +98,17 @@ def bf_entry(cfg, nxt, led, nled):
         nxt[GEN ** BF_STEPS] = GEN ** BF_BUDGET
     else:
         bf_stay(cfg, nxt)
+    return ran[0]
+
+
+# An idle machine takes the open batch's next entry (plan v4, step 6d): the standard reads it (`as_entry_read`,
+# repeatable, so no tag is looked up), and it applies if the standard takes it, it is of the message kind and its
+# payload runs (`bf_payload`); refused, the configuration stays and only the cursor moves.
+def bf_entry(cfg, nxt, led, nled):
+    rec = as_entry_read(led, 1)
+    kind = as_zero(rec[GEN ** 13] + BF_KIND_MESSAGE)
+    applied = bf_payload(cfg, nxt, rec[GEN ** 7], rec[GEN ** 8], rec[GEN ** 0] * kind)
+    as_entry_take(led, nled, rec, applied)
     return
 
 

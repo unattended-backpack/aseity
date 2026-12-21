@@ -149,19 +149,19 @@ contract VaultTest is Test {
     assertEq(vault.empty(), zeros()[32], "the empty outbox");
 
     vm.expectRevert(NotCreator.selector);
-    hub.post(_m, address(this), 0, "a", "b");
+    hub.post(_m, address(this), 0, "ab");
     vm.expectRevert(UnknownMachine.selector);
-    hub.post(_m + 1, address(this), 0, "a", "b");
+    hub.post(_m + 1, address(this), 0, "ab");
 
     address _alice = makeAddr("alice");
     vm.deal(_alice, 1 ether);
     vm.prank(_alice);
-    bytes32 _c = vault.post{ value: 0.25 ether }("a", "b");
-    assertEq(_c, hub.queued(_alice, 0.25 ether, "a", "b"));
+    bytes32 _c = vault.post{ value: 0.25 ether }("ab");
+    assertEq(_c, hub.queued(_alice, 0.25 ether, "ab"));
     assertEq(_c, Codec.hash(
-      Codec.hash(keccak256(pad("a")), keccak256(pad("b"))),
+      keccak256(pad("ab")),
       Codec.hash(bytes32(uint256(uint160(_alice))), bytes32(uint256(0.25 ether)))
-    ), "H(H(flat, flat), H(origin, value))");
+    ), "H(flat(message), H(origin, value))");
     assertEq(address(vault).balance, 0.25 ether, "the vault holds it");
     assertEq(address(hub).balance, 0, "the hub holds nothing");
     (bytes32 _queued, ) = hub.queue(_m, 0);
@@ -173,20 +173,29 @@ contract VaultTest is Test {
     vm.deal(_alice, 1 ether);
     vm.startPrank(_alice);
     vm.expectRevert(Reserved.selector);
-    vault.post("pcs/cncl", abi.encode(uint256(3)));
-    // A first byte string that only starts with the tag is any message.
-    vault.post("pcs/cncl!", "");
+    vault.post(abi.encodePacked(bytes16("pcs/cncl"), uint256(3)));
+    // A head of the tag is reserved whatever follows, or if nothing does.
+    vm.expectRevert(Reserved.selector);
+    vault.post("pcs/cncl");
+    vm.expectRevert(Reserved.selector);
+    vault.post(abi.encodePacked(bytes16("pcs/cncl"), "anything"));
+    // A head that only starts with the tag is any message.
+    vault.post("pcs/cncl!");
+    vault.post(abi.encodePacked(bytes15("pcs/cncl"), uint8(1)));
     bytes32 _c = vault.cancel{ value: 2 }(3);
     vm.stopPrank();
-    assertEq(_c, hub.queued(_alice, 2, "pcs/cncl", abi.encode(uint256(3))), "a cancel names its entry in 32 bytes");
-    (bytes32 _queued, ) = hub.queue(vault.machine(), 1);
+    assertEq(_c, hub.queued(_alice, 2, abi.encodePacked(bytes16("pcs/cncl"), uint256(3))), "a cancel is its tag cell and its entry's number");
+    assertEq(abi.encodePacked(vault.CANCEL(), uint256(3)).length, 48);
+    (bytes32 _queued, ) = hub.queue(vault.machine(), 2);
     assertEq(_queued, _c);
   }
 
   /// `Codec.flat` of a one-byte stream: one chunk, then its length.
   function pad (bytes memory _s) internal pure returns (bytes memory) {
     bytes memory _out = new bytes(272 + 32);
-    _out[0] = _s[0];
+    for (uint256 k = 0; k < _s.length; ++k) {
+      _out[k] = _s[k];
+    }
     _out[272] = bytes1(uint8(_s.length));
     return _out;
   }
@@ -197,11 +206,10 @@ contract VaultTest is Test {
     address _bob = address(bytes20(hex"b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0b0"));
     assertEq(
       Codec.hash(
-        Codec.hash(bytes32(uint256(0x0101010101010101010101010101010101010101010101010101010101010101)),
-          bytes32(uint256(0x0202020202020202020202020202020202020202020202020202020202020202))),
+        bytes32(uint256(0x0101010101010101010101010101010101010101010101010101010101010101)),
         Codec.hash(bytes32(uint256(uint160(_alice))), bytes32(uint256(1 ether)))
       ),
-      0x2b032d8e2421ea16da92bbbacdb40d9e8a4da9b7f4682d7ba11cc3e5b36fe36e,
+      0x9b3c514369a0bea6ee7629128459b1b7c9d26f9d78c3715c67adba58e0955c30,
       "a queued commitment"
     );
     assertEq(
@@ -432,7 +440,7 @@ contract VaultTest is Test {
     vm.deal(address(vault), 1 ether);
     address _owner = makeAddr("owner");
     address _account = makeAddr("account");
-    bytes memory _post = abi.encodeCall(Hub.post, (vault.machine(), _owner, 1 ether, "a", "b"));
+    bytes memory _post = abi.encodeCall(Hub.post, (vault.machine(), _owner, 1 ether, "ab"));
     bytes memory _data = abi.encodeCall(Target.hit, (0));
     bytes32 _wide = bytes32(uint256(1) << 160 | uint256(uint160(_account)));
     bytes32[] memory _leaves = new bytes32[](4);

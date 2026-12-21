@@ -14,8 +14,8 @@
 //!   standard takes, of the transfer's kind and length with keyed outputs of one tag: each coin spent, its leaf
 //!   (`cs_leaf`), siblings (`cs_path`) and, if it holds a coin, the coin (`cs_coin`); then for each coin it would make
 //!   whose value is not zero, its id's leaf and siblings.
-//! - Through the vault: its two streams, each as its chunk count (`cs_chunks`), its length (`cs_length`) and its
-//!   chunks (`cs_block`); its account and wei as the standard takes them (`as_from`). For a deposit-shaped message
+//! - Through the vault: its bytes, as their chunk count (`cs_chunks`), their length (`cs_length`) and their chunks
+//!   (`cs_block`); its account and wei as the standard takes them (`as_from`). For a deposit-shaped message
 //!   that holds wei, its id's leaf and siblings.
 //!
 //! Every exit made, a refund's or a withdrawal's, pops its siblings in the outbox (`as_path`).
@@ -129,14 +129,14 @@ fn make(hints: &mut Hints, ledger: &mut Ledger, id: &Id, owner: &Key, value: &Wo
 }
 
 /// Wei a message holds: a deposit-shaped message's coin, made if its id is free, or paid back.
-fn deposit_or_refund(hints: &mut Hints, ledger: &mut Ledger, first: &[u8], origin: &Word, value: &Word) {
+fn deposit_or_refund(hints: &mut Hints, ledger: &mut Ledger, message: &[u8], origin: &Word, value: &Word) {
     let mut made = false;
-    if first.len() == MINT_BYTES {
+    if message.len() == MINT_BYTES {
         let mut deposited = ledger.clone();
-        let owner: Key = first[16..48].try_into().unwrap();
-        let id = coins::mint_id(&owner, first[48..64].try_into().unwrap());
+        let owner: Key = message[16..48].try_into().unwrap();
+        let id = coins::mint_id(&owner, message[48..64].try_into().unwrap());
         let free = make(hints, &mut deposited, &id, &owner, value);
-        if first[..16] == cell(0) && free {
+        if message[..16] == cell(0) && free {
             ledger.tree = deposited.tree;
             ledger.coins = deposited.coins;
             made = true;
@@ -149,16 +149,15 @@ fn deposit_or_refund(hints: &mut Hints, ledger: &mut Ledger, first: &[u8], origi
 
 /// A message through the vault.
 fn vault(hints: &mut Hints, ledger: &mut Ledger, posting: &Posting) {
-    let (first, second) = (posting.first.as_slice(), posting.second.as_slice());
+    let message = posting.message.as_slice();
     hints.push("cs_what", vec![E::new(0, 0, 0)]);
-    stream(hints, first);
-    stream(hints, second);
-    let taken = ledger.standard.take(&posting.entry, &flat(first), &flat(second), hints);
-    if first.is_empty() || first == aseity::CANCEL {
+    stream(hints, message);
+    let taken = ledger.standard.take(&posting.entry, &flat(message), hints);
+    if aseity::tagged(message).is_some() {
         // A commitment, or a cancel: the standard's escrow rules on its wei.
-        ledger.standard.wei(&flat(first), &flat(second), second, &taken, false, hints);
+        ledger.standard.wei(message, &taken, false, hints);
     } else if taken.paid {
-        deposit_or_refund(hints, ledger, first, &taken.origin, &taken.value);
+        deposit_or_refund(hints, ledger, message, &taken.origin, &taken.value);
     }
 }
 

@@ -92,8 +92,8 @@ contract HubSession is
     }
     uint256[] memory _machines =
       vm.parseJsonUintArray(_session, ".post_machine");
-    bytes[] memory _former = vm.parseJsonBytesArray(_session, ".post_first");
-    bytes[] memory _latter = vm.parseJsonBytesArray(_session, ".post_second");
+    bytes[] memory _messages =
+      vm.parseJsonBytesArray(_session, ".post_message");
     bytes32[] memory _commitments =
       vm.parseJsonBytes32Array(_session, ".commitments");
     /*
@@ -107,7 +107,7 @@ contract HubSession is
     for (uint256 k = 0; k < _machines.length; ++k) {
       vm.broadcast();
       bytes32 _commitment = hub.post(
-        _machines[k], _origins[k], uint256(_values[k]), _former[k], _latter[k]
+        _machines[k], _origins[k], uint256(_values[k]), _messages[k]
       );
       require(
         _commitment == _commitments[k],

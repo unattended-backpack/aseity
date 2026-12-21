@@ -235,10 +235,22 @@ pub fn private_commitment(payload: &str, blind: &str) -> Result<String, JsError>
     Ok(replica::hex(&aseity::private_commitment(&payload, &blind)))
 }
 
-/// The calldata of `MachineVault.post(first, second)`, as hex: sent to the machine's vault.
+/// The calldata of `MachineVault.post(message)`, as hex: sent to the machine's vault.
 #[wasm_bindgen(js_name = postCalldata)]
-pub fn post_calldata(first: &[u8], second: &[u8]) -> String {
-    replica::hex(&replica::post_calldata(first, second))
+pub fn post_calldata(message: &[u8]) -> String {
+    replica::hex(&replica::post_calldata(message))
+}
+
+/// The message that puts its wei in the escrow under the private commitment `c` (`aseity::commit_message`), as hex.
+#[wasm_bindgen(js_name = commitMessage)]
+pub fn commit_message(c: &str) -> Result<String, JsError> {
+    Ok(replica::hex(&aseity::commit_message(&replica::unhex_word(c).map_err(fail)?)))
+}
+
+/// A Brainfuck message: a program and its input in the one string of bytes the machine reads (`machine::payload`).
+#[wasm_bindgen(js_name = brainfuckMessage)]
+pub fn brainfuck_message(program: &[u8], input: &[u8]) -> Vec<u8> {
+    machine::payload(program, input)
 }
 
 /// The calldata of `Hub.pin(machine)`, as hex: sent to the hub, by anyone.

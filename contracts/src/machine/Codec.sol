@@ -3,7 +3,7 @@ pragma solidity ^0.8.31;
 
 import { F } from "../verifier/F.sol";
 
-/// A program or an input longer than `Codec.MAX_BYTES`.
+/// A message longer than `Codec.MAX_BYTES`.
 error TooLong ();
 
 /**
@@ -27,8 +27,8 @@ library Codec {
   uint256 internal constant DEPTH = 15;
 
   /**
-    The longest program, and the longest input: one leaf is left for the padding
-    that ends it.
+    The longest message, and the longest program or input in one: one leaf is
+    left for the padding that ends it.
   */
   uint256 internal constant MAX_BYTES = (1 << DEPTH) - 1;
 
@@ -177,17 +177,16 @@ library Codec {
   }
 
   /**
-    What the inbox hashes of a program or an input (`flat` of `crates/machine`):
+    What the inbox hashes of a message (`flat` of `crates/aseity`):
     Keccak-256 of its bytes, zero-padded to whole chunks of `CHUNK` bytes (none
     for an empty stream), then 32 bytes that start with its length,
     little-endian, and are zero after. The length tells a stream's last zero
     bytes from the padding; the chunks are what a guest absorbs without a block
-    whose length it would learn only as it runs. The machine builds the stream's
-    tree itself, in the proof that consumes the message. The limit on the length
-    is what keeps that possible: a longer stream has no tree, and no proof could
-    take it in, which would stop the machine at that message for good.
+    whose length it would learn only as it runs. The limit on the length is
+    what keeps a proof able to take every message in: one too long for any
+    would stop the machine at that message for good.
 
-    @param _stream The program's or the input's bytes, at most `MAX_BYTES` long;
+    @param _stream The bytes, at most `MAX_BYTES` long;
       reverts with `TooLong` otherwise.
 
     @return _ The stream's digest, as the inbox chains it.

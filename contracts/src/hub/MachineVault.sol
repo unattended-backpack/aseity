@@ -28,7 +28,7 @@ error NoTarget ();
 /// Only an exit's owner gives it up.
 error NotOwner ();
 
-/// A post's first byte string is a cancel's, which only `cancel` posts.
+/// A post's head is a cancel's tag, which only `cancel` posts.
 error Reserved ();
 
 /**
@@ -84,8 +84,9 @@ struct Envelope {
   pin keeps an exit good while settlements move the machine on.
 
   It holds an escrow too: a tree of the same depth whose leaf `i` is the
-  entry of a private message's commitment, a message posted with an empty
-  first byte string, its ether kept for the reveal that claims it: an entry
+  entry of a private message's commitment, a message of 48 bytes, the tag
+  cell `PRIVATE` then the commitment, its ether kept for the reveal that
+  claims it: an entry
   of a later batch, of a kind whose machine has one. Its poster
   takes it back with a cancel (`cancel`), which no operator can keep from
   the machine.
@@ -97,8 +98,15 @@ contract MachineVault {
   /// The depth of the outbox and of the escrow.
   uint256 public constant DEPTH = 32;
 
-  /// A cancel's first byte string, "pcs/cncl".
-  bytes8 public constant CANCEL = "pcs/cncl";
+  /**
+    A message's head is its first sixteen bytes, zero-padded. A message of 48
+    bytes whose head is one of these tags is the standard's, not the kind's:
+    `PRIVATE` then a private commitment puts its ether in the escrow, and
+    `CANCEL` then an entry's number cancels it. Of any other length, either
+    pays its ether back.
+  */
+  bytes16 public constant PRIVATE = "pcs/priv";
+  bytes16 public constant CANCEL = "pcs/cncl";
 
   /// The posted part's word of a machine's first configuration: the spent-tag
   /// tree holding only its head, no batch open
@@ -175,19 +183,18 @@ contract MachineVault {
   /**
     Post a message to the machine, from the caller, holding the ether sent.
 
-    @param _first The message's first byte string.
-    @param _second The message's second byte string.
+    @param _message The message's bytes; reverts with `Reserved` if its head
+      is `CANCEL`.
 
     @return _ What the inbox commits to of the message.
   */
   function post (
-    bytes calldata _first,
-    bytes calldata _second
+    bytes calldata _message
   ) external payable returns (bytes32) {
-    if (_first.length == 8 && bytes8(_first) == CANCEL) {
+    if (bytes16(_message) == CANCEL) {
       revert Reserved();
     }
-    return hub.post(machine, msg.sender, msg.value, _first, _second);
+    return hub.post(machine, msg.sender, msg.value, _message);
   }
 
   /**
@@ -203,8 +210,7 @@ contract MachineVault {
     uint256 _index
   ) external payable returns (bytes32) {
     return hub.post(
-      machine, msg.sender, msg.value, abi.encodePacked(CANCEL),
-      abi.encode(_index)
+      machine, msg.sender, msg.value, abi.encodePacked(CANCEL, _index)
     );
   }
 

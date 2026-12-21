@@ -178,11 +178,11 @@ fn no_message_through_the_vault_is_taken_inside_a_batch() {
     hints.push("stub_before", cells(&APP).to_vec());
     hints.push("stub_messages", vec![gpow(1)]);
     hints.push("stub_what", vec![number_cell(0)]);
-    hints.push("stub_digests", [cells(&w(1)), cells(&w(2))].concat());
+    aseity::stream_hints(&mut hints, b"a message through the vault");
     let mut after = open.clone();
     let mut sink = Hints::default();
     let queued = aseity::Entry::Queued { origin: w(3), value: [0; 32] };
-    after.inbox = aseity::h(&open.inbox, &queued.commitment(&w(1), &w(2)));
+    after.inbox = aseity::h(&open.inbox, &queued.commitment(&aseity::flat(b"a message through the vault")));
     sink.push("as_from", [cells(&w(3)), cells(&[0; 32])].concat());
     hints.extend(sink);
     let ends = Ends::of(&APP, &open, &APP, &after);

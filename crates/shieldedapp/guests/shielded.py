@@ -57,7 +57,7 @@ SH_HEAD = 15
 # in, a word each (six cells).
 SH_REVEAL_BYTES = 1552
 SH_REVEAL_CELLS = 97
-# A deposit's first stream: an inner commitment.
+# A deposit's message: an inner commitment.
 SH_DEPOSIT_BYTES = 32
 # The cells of the kind's configuration: the commitment root, the count, the history's root, its count.
 SH_CFG = 6

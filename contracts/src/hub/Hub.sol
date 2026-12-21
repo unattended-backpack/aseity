@@ -223,8 +223,8 @@ contract Hub {
   );
 
   /**
-    Message `index` of `machine` was posted to its queue: its two strings,
-    whole, and what the inbox commits to of it. The queue's messages are
+    Message `index` of `machine` was posted to its queue: its bytes, whole,
+    and what the inbox commits to of it. The queue's messages are
     consumed in the order of these logs.
 
     @param machine The machine's index.
@@ -232,8 +232,7 @@ contract Hub {
     @param commitment What the inbox commits to of the message.
     @param origin The L1 account the creator posted the message for.
     @param value The wei the creator holds for the message.
-    @param first The message's first byte string, as posted.
-    @param second The message's second byte string, as posted.
+    @param message The message's bytes, as posted.
   */
   event Posted (
     uint256 indexed machine,
@@ -241,8 +240,7 @@ contract Hub {
     bytes32 commitment,
     address origin,
     uint256 value,
-    bytes first,
-    bytes second
+    bytes message
   );
 
   /**
@@ -678,13 +676,14 @@ contract Hub {
   }
 
   /**
-    Post a message to `machine` for `origin`, holding `value` wei for it: two
-    byte strings, each at most `Codec.MAX_BYTES` long. Only the machine's
+    Post a message to `machine` for `origin`, holding `value` wei for it: a
+    string of bytes at most `Codec.MAX_BYTES` long, which the hub keeps and
+    never reads; what it means is the machine's. Only the machine's
     creator posts, which for a machine of the standard is its vault
     (`MachineVault`): the hub believes the origin and the value the creator
     gives, and holds no ether itself. The inbox commits to
 
-      H(H(flat(first), flat(second)), H(origin, value))
+      H(flat(message), H(origin, value))
 
     which no batch's marker can be (`Posted.marker`).
 
@@ -692,8 +691,7 @@ contract Hub {
       was created, and with `NotCreator` unless the caller created it.
     @param _origin The L1 account the message is from.
     @param _value The wei held for the message.
-    @param _first The message's first byte string.
-    @param _second The message's second byte string.
+    @param _message The message's bytes.
 
     @return _ What the inbox commits to of the message.
   */
@@ -701,8 +699,7 @@ contract Hub {
     uint256 _machine,
     address _origin,
     uint256 _value,
-    bytes calldata _first,
-    bytes calldata _second
+    bytes calldata _message
   ) public returns (bytes32) {
     if (_machine >= machines.length) {
       revert UnknownMachine();
@@ -711,12 +708,12 @@ contract Hub {
       revert NotCreator();
     }
     Machine storage m = machines[_machine];
-    bytes32 _commitment = queued(_origin, _value, _first, _second);
+    bytes32 _commitment = queued(_origin, _value, _message);
     uint256 _index = m.messages++;
     queue[_machine][_index] =
       Queued({ commitment: _commitment, time: uint64(block.timestamp) });
     emit Posted(
-      _machine, _index, _commitment, _origin, _value, _first, _second
+      _machine, _index, _commitment, _origin, _value, _message
     );
     return _commitment;
   }
@@ -726,19 +723,17 @@ contract Hub {
 
     @param _origin The L1 account the message is from.
     @param _value The wei held for it.
-    @param _first The message's first byte string.
-    @param _second The message's second byte string.
+    @param _message The message's bytes.
 
-    @return _ `H(H(flat(first), flat(second)), H(origin, value))`.
+    @return _ `H(flat(message), H(origin, value))`.
   */
   function queued (
     address _origin,
     uint256 _value,
-    bytes calldata _first,
-    bytes calldata _second
+    bytes calldata _message
   ) public pure returns (bytes32) {
     return Codec.hash(
-      Codec.hash(Codec.flat(_first), Codec.flat(_second)),
+      Codec.flat(_message),
       Codec.hash(bytes32(uint256(uint160(_origin))), bytes32(_value))
     );
   }

@@ -43,7 +43,7 @@ fn a_message_that_brings_nothing_is_passed() {
     given(&mut ledger, word(1), ETHER, 10);
     let (as_deposit, _) = deposit(&ledger, word(2), 0, 11);
     let anything =
-        Message::Queued { first: b"anything at all".to_vec(), second: vec![0xff; 300], origin: origin(), value: ZERO };
+        Message::Queued { message: [&b"anything at all"[..], &[0xff; 300]].concat(), origin: origin(), value: ZERO };
     for message in [anything, as_deposit] {
         let before = ledger.clone();
         let (leaf, _) = prove_leaf(&ledger, &message, &domain());
@@ -60,9 +60,9 @@ fn a_paid_message_that_is_no_deposit_is_paid_back() {
     let mut huge = [0u8; 32];
     huge[15] = 1;
     let all = [
-        Message::Queued { first: vec![9; 40], second: vec![], origin: origin(), value: aseity::number(7) },
-        Message::Queued { first: vec![9; 32], second: b"too much".to_vec(), origin: origin(), value: huge },
-        Message::Queued { first: vec![1; shielded::MESSAGE_BYTES], second: vec![], origin: origin(), value: aseity::number(3) },
+        Message::Queued { message: vec![9; 40], origin: origin(), value: aseity::number(7) },
+        Message::Queued { message: vec![9; 32], origin: origin(), value: huge },
+        Message::Queued { message: vec![1; shielded::MESSAGE_BYTES], origin: origin(), value: aseity::number(3) },
     ];
     for (i, message) in all.iter().enumerate() {
         settle(&mut ledger, message);
@@ -77,7 +77,7 @@ fn a_deposits_value_is_public_and_its_owner_hidden() {
     let ledger = Ledger::default();
     let (alice, bob) = (word(1), word(2));
     let (message, note) = deposit(&ledger, alice, ETHER, 10);
-    let Message::Queued { first, value, .. } = &message else { unreachable!() };
+    let Message::Queued { message: first, value, .. } = &message else { unreachable!() };
     assert_eq!((first.as_slice(), *value), (note.inner().as_slice(), aseity::number(2 * ETHER)), "two notes of an ether each");
     assert!(!first.windows(32).any(|w| w == shielded::address(&alice)));
     let honest = after(&ledger, &message);
@@ -103,7 +103,7 @@ fn a_deposit_and_a_refund_are_not_the_provers_to_swap() {
     let mut start = Ledger::default();
     given(&mut start, word(3), ETHER, 9);
     let (dep, _) = deposit(&start, word(1), ETHER, 10);
-    let junk = Message::Queued { first: vec![9; 40], second: vec![], origin: origin(), value: aseity::number(ETHER) };
+    let junk = Message::Queued { message: vec![9; 40], origin: origin(), value: aseity::number(ETHER) };
     let (dep_streams, junk_streams) = (leaf_streams_on(&start, &dep, &domain()), leaf_streams_on(&start, &junk, &domain()));
     let (deposited, refunded) = (after(&start, &dep), after(&start, &junk));
     assert_eq!(refusal(&dep_streams, ends(&start, &deposited)), None);
@@ -193,11 +193,11 @@ fn every_cell_the_leaf_is_told_is_bound() {
     // holds wei and has paid some out, so none of its cells is zero by chance.
     let mut ledger = Ledger::default();
     let (note, slot) = given(&mut ledger, word(1), 100, 9);
-    Message::Queued { first: vec![9; 40], second: vec![], origin: origin(), value: aseity::number(5) }
+    Message::Queued { message: vec![9; 40], origin: origin(), value: aseity::number(5) }
         .consume(&mut ledger, &domain());
     ended(&mut ledger, 1);
     let (dep, _) = deposit(&ledger, word(2), 70, 10);
-    let refund = Message::Queued { first: vec![9; 40], second: vec![], origin: origin(), value: aseity::number(7) };
+    let refund = Message::Queued { message: vec![9; 40], origin: origin(), value: aseity::number(7) };
     let spend = pay_out(&ledger, note, slot, word(1), word(1), &[0xa2; 20], 30, 11).entry(&spend_program().id());
     let messages = batch(2, Verdict::Accepted, &[spend]);
     let mut open = ledger.clone();

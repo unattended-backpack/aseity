@@ -125,7 +125,7 @@ fn the_prover_has_no_say() {
     let (dep_leaf, deposited) = honest(&start, &dep);
     let mut long = mint(&b, &salt(1));
     long.push(0);
-    let none = [paid(&long, b"", 100)];
+    let none = [paid(&long, 100)];
     let (none_leaf, nowhere) = honest(&start, &none);
     assert_eq!(nowhere.standard.outbox.exits(), 1);
     let mut would = deposited.clone();
@@ -136,7 +136,7 @@ fn the_prover_has_no_say() {
     let mut refunded = start.clone();
     let Message::Vault(posting) = &dep[0] else { unreachable!() };
     let mut unused = Hints::default();
-    refunded.standard.take(&posting.entry, &flat(&posting.first), &flat(&posting.second), &mut unused);
+    refunded.standard.take(&posting.entry, &flat(&posting.message), &mut unused);
     assert!(refunded.standard.exit(true, &address(&ALICE_L1), &number(100), &mut unused));
     let told = replaced(&dep_leaf.streams, "as_path", entries(&none_leaf.streams, "as_path").to_vec());
     refused("a deposit proven as refunded", &mut kinds, &domain(), claim(&dep_leaf, &refunded), &padded(&told));
@@ -214,7 +214,7 @@ fn spent_ids_stay_spent() {
     let (free_leaf, _) = honest(&Ledger::default(), &again);
     let mut revived = live.clone();
     let Message::Vault(posting) = &again[0] else { unreachable!() };
-    revived.standard.take(&posting.entry, &flat(&posting.first), &flat(&posting.second), &mut Hints::default());
+    revived.standard.take(&posting.entry, &flat(&posting.message), &mut Hints::default());
     let mut lied = honest_leaf.streams.clone();
     for name in ["cs_leaf", "cs_path"] {
         lied = replaced(&lied, name, entries(&free_leaf.streams, name).to_vec());

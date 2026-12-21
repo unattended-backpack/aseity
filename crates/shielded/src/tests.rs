@@ -28,7 +28,7 @@ fn queued(value: u128) -> Entry {
 fn deposits(ledger: &mut Ledger, key: SpendingKey, value: u128, seed: u8) -> ([Note; 2], u32) {
     let (values, rhos) = (deposit_values(value), deposit_rhos(&domain(), &ledger.accumulator()));
     let notes = [0, 1].map(|k| Note { owner: address(&key), value: values[k], rho: rhos[k], rcm: word(seed) });
-    let Taken::Deposited { commitments, slot } = ledger.take(&domain(), queued(value), &notes[0].inner(), b"") else {
+    let Taken::Deposited { commitments, slot } = ledger.take(&domain(), queued(value), &notes[0].inner()) else {
         panic!("a deposit makes notes")
     };
     assert_eq!(commitments, notes.map(|note| note.commitment()));
@@ -241,14 +241,14 @@ fn a_deposit_is_two_notes_each_spent_on_its_own_in_one_batch() {
 fn what_is_no_deposit_is_paid_back_or_passed() {
     let mut ledger = Ledger::default();
     let origin = aseity::address(&[0xee; 20]);
-    assert_eq!(ledger.take(&domain(), queued(5), &[7; 33], b""), Taken::Refunded { exit: Some(0) });
+    assert_eq!(ledger.take(&domain(), queued(5), &[7; 33]), Taken::Refunded { exit: Some(0) });
     let mut huge = [0u8; 32];
     huge[15] = 1;
     let entry = Entry::Queued { origin, value: huge };
-    assert_eq!(ledger.take(&domain(), entry, &[7; 32], b""), Taken::Refunded { exit: Some(1) });
+    assert_eq!(ledger.take(&domain(), entry, &[7; 32]), Taken::Refunded { exit: Some(1) });
     assert_eq!((ledger.held(), ledger.count), (ZERO, 0));
     let before = ledger.clone();
-    assert_eq!(ledger.take(&domain(), queued(0), &[7; 32], b""), Taken::Passed);
+    assert_eq!(ledger.take(&domain(), queued(0), &[7; 32]), Taken::Passed);
     assert_eq!((ledger.count, ledger.app()), (before.count, before.app()));
     assert_ne!(ledger.inbox(), before.inbox());
 }
@@ -299,7 +299,7 @@ fn a_reveal_claims_its_escrow_and_spends_from_the_same_list_as_a_spend() {
     spent.deposit = 7;
     spent.outputs[1].value += 7;
     let reveal = spent.reveal(&word(0xbb), 0);
-    ledger.take(&domain(), commit, b"", &reveal.c);
+    ledger.take(&domain(), commit, &aseity::commit_message(&reveal.c));
     assert_eq!(ledger.escrowed(&reveal.c, 0), Some(aseity::number(7)));
     let refused = batch(&mut ledger, 3, &[spent.reveal_entry(&PID, &reveal)]);
     assert_eq!(refused[0].standard.refusal, Some(aseity::Refusal::Spent));
@@ -312,7 +312,7 @@ fn a_reveal_claims_its_escrow_and_spends_from_the_same_list_as_a_spend() {
     opened.outputs[0].value = 7;
     opened.check_opened().unwrap();
     let right = opened.reveal(&word(0xbc), 1);
-    ledger.take(&domain(), commit, b"", &right.c);
+    ledger.take(&domain(), commit, &aseity::commit_message(&right.c));
     let far = Reveal { index: [0xff; 32], ..right };
     let other = opened.reveal(&word(0xbc), 0);
     let greedy = Reveal { deposit: aseity::number(8), ..right };

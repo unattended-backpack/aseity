@@ -1,8 +1,8 @@
 # The coins app's leaf, compiled under the hub's app wrapper, on the machine standard (`as_*`, crates/aseity).
 #
 # It proves what `crates/coins` computes: the machine consumes the messages the prover gives, in order. Each is a
-# batch's marker, an entry of the open batch, or a message through the vault, as its two streams were posted. Everything a poster controls is read from the streams
-# and the entries, which the inbox binds, and every outcome is computed: a message that is not a deposit, a transfer
+# batch's marker, an entry of the open batch, or a message through the vault, as its bytes were posted. Everything a
+# poster controls is read from those bytes and the entries, which the inbox binds, and every outcome is computed: a message that is not a deposit, a transfer
 # or a withdrawal, or one that fails any check, moves the ledger's inbox and nothing else, and one that holds wei and
 # makes no coin of it pays the wei back to its account. No check a poster can fail is an assertion, since a failed
 # assertion is a message no proof can pass, and the machine would stop there for good.
@@ -27,7 +27,7 @@ CS_STATE = 13
 CS_CHUNKS = 122
 # One more than the messages of a leaf.
 CS_MESSAGES = 1025
-# The length of a deposit's first stream, of a transfer's payload, and of keyed outputs with one tag.
+# The length of a deposit's message, of a transfer's payload, and of keyed outputs with one tag.
 CS_MINT_BYTES = 64
 CS_PAYLOAD_BYTES = 144
 CS_KEYED_BYTES = 224
@@ -227,7 +227,7 @@ def cs_make(r0, r1, i0, i1, k0, k1, v0, v1):
     return out[0], out[1], out[2]
 
 
-# A deposit of the wei `v0, v1`: the first stream is a zero cell, a key and a salt. Returns the root after and 1,
+# A deposit of the wei `v0, v1`: its message is a zero cell, a key and a salt. Returns the root after and 1,
 # or the root as it was and 0 if no coin is made.
 def cs_deposit(r0, r1, body, v0, v1):
     k0 = body[GEN]
@@ -312,8 +312,8 @@ def cs_entry(r0, r1, cur, mid, nxt, dom_0, dom_1):
     return out[0], out[1]
 
 
-# Wei a message through the vault holds, (v0, v1) from (o0, o1): a deposit's coin if its first stream at `body`, of
-# length `short` says so, else paid back. From the ledger at `mid` into the one at `nxt`; returns the root after.
+# Wei a message through the vault holds, (v0, v1) from (o0, o1): a deposit's coin if its bytes at `body`, of a
+# deposit's length if `short`, say so, else paid back. From the ledger at `mid` into the one at `nxt`; returns the root after.
 def cs_paid(r0, r1, body, short, mid, nxt, o0, o1, v0, v1):
     out = StackBuf(3)
     if short == 1:
@@ -382,16 +382,15 @@ def cs_message(cfg, nxt, dom_0, dom_1):
         out[1] = n1
     else:
         f0, f1, body, chunks1, len1 = cs_stream()
-        g0, g1, sig, chunks2, len2 = cs_stream()
         # A deposit's length: one chunk.
         short = cs_zk(len1 + const(CS_MINT_BYTES)) * cs_zk(chunks1 + GEN)
-        o0, o1, v0, v1, paid = as_take(led, mid, f0, f1, g0, g1)
-        special = as_special(f0, f1)
+        o0, o1, v0, v1, paid = as_take(led, mid, f0, f1)
+        special = as_special(body, len1)
         if special == 1:
             # A commitment, or a cancel: the standard's escrow rules on its wei, and the coins are as they were.
             out[0] = r0
             out[1] = r1
-            ruled = as_wei(mid, after, f0, f1, g0, g1, o0, o1, v0, v1, paid, 0)
+            ruled = as_wei(mid, after, body, len1, o0, o1, v0, v1, paid, 0)
         elif paid == 1:
             d0, d1 = cs_paid(r0, r1, body, short, mid, after, o0, o1, v0, v1)
             out[0] = d0
