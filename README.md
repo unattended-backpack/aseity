@@ -8,17 +8,6 @@ Aseity is a hub on Ethereum for machines: programs whose every step is proven wi
 
 The operator holds no keys and can settle nothing on its own. It can only prove what the chain already holds. A machine's state is whatever its inbox makes it; anyone can rebuild it from the chain's logs, and the frontend does so in the browser.
 
-## Ethereum
-
-Aseity is live on Ethereum mainnet.
-
-- Hub: [`0x00000000e1dc444350cac1d4ba4fb7346a6c5cd7`](https://etherscan.io/address/0x00000000e1dc444350cac1d4ba4fb7346a6c5cd7)
-- Frontend: [`https://aseity.gwei.domains`](https://aseity.gwei.domains)
-
-The hub runs two machines. Machine 0 is a Brainfuck interpreter. Machine 1 holds toy coins owned by post-quantum leanSPHINCS keys.
-
-Posting a message costs between 96,000 and 335,000 gas. Settling costs some 110 to 130 million gas over about eighteen transactions, whatever the number of machines and messages beneath the root; the frontend shows the cost before anything is sent.
-
 ## How It Works
 
 A machine is a leanVM program and the hash of its configuration. Each message moves it one step, and each step is proven in a leaf of the proof tree. The tree's join verifies the leaves of any program, checks each against the program its machine names, and chains each machine's steps into one statement per machine. The root states a step for each machine it settles.
@@ -55,7 +44,7 @@ Run `make init` to create `.env`, then set the public chain's node, the deployer
 4. `make deploy-operator` builds the operator's image, checks that it proves this tree's join, and starts it on the droplet behind Caddy, which serves its WebSocket over TLS.
 5. `make ipfs` builds the frontend, adds it to IPFS, and prints the ENS contenthash that points at it.
 
-`make deploy-hub` records the hub it deployed on the machine that ran it, in `artifacts/public`, which is not committed. To serve or publish an existing deployment from anywhere else, set `HUB` and `HUB_BLOCK` in `.env`; for the hub on mainnet these are `0x00000000e1dc444350cac1d4ba4fb7346a6c5cd7` and `26591085`.
+`make deploy-hub` records the hub it deployed on the machine that ran it, in `artifacts/public`, which is not committed. To serve or publish an existing deployment from anywhere else, set `HUB` and `HUB_BLOCK` in `.env`.
 
 A change to any contract changes its address. Run `make salts` to mine new ones before deploying it.
 
