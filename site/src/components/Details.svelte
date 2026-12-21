@@ -24,16 +24,16 @@
       { label: 'Domain', value: m.domain, words: 'The signature domain unique to this specific machine.' },
       { label: 'State', value: m.settled.configuration, words: "The machine's state as settled to Ethereum." },
     ];
-    if (m.tip) {
-      out.push(
-        { label: 'Pending State', value: m.tip.configuration, words: "The machine's state including proofs not yet settled to Ethereum." },
-        { label: 'Inbox', value: m.tip.inbox, words: 'The hash of all machine inbox messages from Ethereum.' },
-        { label: 'Outbox', value: m.tip.outbox ?? null, words: 'The hash of all machine outbox messages to Ethereum.' },
-      );
-    } else if (m.settled.inbox) {
-      // A machine this page does not run: the inbox the hub holds, as far as it has settled.
-      out.push({ label: 'Inbox', value: m.settled.inbox, words: 'The hash of all machine inbox messages from Ethereum.' });
-    }
+    // A machine the page does not run: the state its unsettled messages lead to, and its outbox, stand only inside
+    // hashes the chain holds, and the page cannot work them out without its program.
+    const unknown = "Not known: this page does not run this machine's program.";
+    out.push(
+      { label: 'Pending State', value: m.tip ? m.tip.configuration : unknown, words: "The machine's state including proofs not yet settled to Ethereum." },
+      m.tip
+        ? { label: 'Inbox', value: m.tip.inbox, words: 'The hash of all machine inbox messages from Ethereum.' }
+        : { label: 'Inbox', value: m.settled.inbox ?? unknown, words: 'The hash of all machine inbox messages from Ethereum, as far as the machine has settled.' },
+      { label: 'Outbox', value: m.tip ? (m.tip.outbox ?? null) : unknown, words: 'The hash of all machine outbox messages to Ethereum.' },
+    );
     return out;
   });
 </script>

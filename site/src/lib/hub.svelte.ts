@@ -188,11 +188,16 @@ class Hub {
     }
   }
 
+  /** The logs a filter finds from one block to another: `#logsOver`, for a part of the page that reads its own logs. */
+  logs(filter: { address: Hex; topics: (Hex | Hex[] | null)[] }, from: number, to: number): Promise<Log[]> {
+    return this.#logsOver(filter, from, to);
+  }
+
   /** The blocks one filtered eth_getLogs may span, by node: whole until a node refuses as many. */
   #spans = new Map<string, number>();
 
   /** The logs a filter finds from one block to another, in spans as wide as the node takes, narrowed when it refuses. */
-  async #logsOver(filter: { address: Hex; topics: (Hex | null)[] }, from: number, to: number): Promise<Log[]> {
+  async #logsOver(filter: { address: Hex; topics: (Hex | Hex[] | null)[] }, from: number, to: number): Promise<Log[]> {
     const found: Log[] = [];
     while (from <= to) {
       const span = this.#spans.get(reads.mark) ?? Infinity;

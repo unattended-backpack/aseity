@@ -10,7 +10,7 @@ export const SHAPE = 'page-shape';
 export interface MachineShape {
   /** The app it runs: the name the replica gives it, or null for one the page does not run. */
   kind: string | null;
-  /** Whether the page runs it (it has a tip): then its exits and facts are shown. */
+  /** Whether the page runs it (it has a tip): then its exits are its run's, else those its vault's logs say it paid. */
   tip: boolean;
   chips: number;
   exits: number;

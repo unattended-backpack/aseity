@@ -1,10 +1,12 @@
 <!-- What a machine does on Ethereum: its exits, each a call executed under the state the machine is settled at, or a
-     pinned one (Pinned States), or given up by its owner. The standard's, for every kind. -->
+     pinned one (Pinned States), or given up by its owner. The standard's, for every kind. For a machine the page does not
+     run, the exits its vault has paid, as its logs say: the rest stand in an outbox the chain holds only as a hash. -->
 <script lang="ts">
   import { account } from '../lib/account.svelte';
   import { etherExact } from '../lib/format';
   import { hub } from '../lib/hub.svelte';
   import { kept } from '../lib/kept';
+  import { paidExits, readPaidExits } from '../lib/paidexits.svelte';
   import { Note } from '../lib/note.svelte';
   import { canPost } from '../lib/posting';
   import type { Exit, Hex } from '../lib/types';
@@ -71,10 +73,16 @@
     const out = JSON.parse(hub.replica.abandonment(m.index, p.configuration, index, account.using.address));
     void send('Gave up exit ' + index, { to: out.to, data: out.data });
   };
+  // A machine the page does not run: what its vault's logs say it paid, read again as the chain moves on.
+  $effect(() => {
+    void hub.head;
+    if (!m.tip) void readPaidExits(m.index, m.created.block);
+  });
+  const logged = $derived(paidExits.of[m.index]);
+
   const owns = (e: Exit) => !!account.using && account.using.address.toLowerCase() === e.owner.toLowerCase();
 </script>
 
-{#if m.tip}
 <section>
   <h2>Exits</h2>
   <p class="about">
@@ -85,7 +93,37 @@
     have its Ether sent to itself. An execution reads the state the machine is settled at, or one pinned under Pinned
     States.
   </p>
-  {#if m.exits.length}
+  {#if !m.tip}
+    <p class="about">
+      This page does not run this machine's program. Its exits stand in its outbox, which the chain holds only inside the
+      hash of its state, so the page lists the exits its vault has paid: executed, or given up by their owner. Whoever runs
+      the program can execute the others, or give them up, through its vault.
+    </p>
+    {#if logged === undefined}
+      <p class="note"><Skeleton chars={34} /></p>
+    {:else if logged.length}
+      <div class="scroll window">
+      <table class="fixed stack-lg"><colgroup><col style:width="calc(6ch + 20px)" /><col /><col style:width="calc(22ch + 20px)" /><col /><col /><col /><col style:width="calc(22ch + 36px)" /></colgroup>
+        <thead><tr><th class="num">#</th><th>To</th><th class="num">Amount</th><th>Data</th><th>Origin</th><th>Owner</th><th></th></tr></thead>
+        <tbody>
+          {#each logged as e (e.index)}
+            <tr>
+              <td class="num" data-head="#">{e.index}</td>
+              <td class="exit-to" data-head="To"><Fitted value={e.executed ? e.executed.to : e.abandoned!.payee} /></td>
+              <td class="num" data-head="Amount">{etherExact(e.value)} Ether</td>
+              <td class="one-line" data-head="Data"><span class="soft">not logged</span></td>
+              <td class="one-line" data-head="Origin"><span class="soft">not logged</span></td>
+              <td class="exit-to" data-head="Owner">{#if e.abandoned}<Fitted value={e.abandoned.owner} />{:else}<span class="soft">not logged</span>{/if}</td>
+              <td class="one-line" data-head="">{e.executed ? 'Executed' : 'Given up'}</td>
+            </tr>
+          {/each}
+        </tbody>
+      </table>
+      </div>
+    {:else}
+      <p class="note">No exit executed or given up yet.</p>
+    {/if}
+  {:else if m.exits.length}
     <div class="scroll window">
     <table class="fixed stack-lg"><colgroup><col style:width="calc(6ch + 20px)" /><col /><col style:width="calc(22ch + 20px)" /><col /><col /><col /><col style:width="calc(22ch + 36px)" /></colgroup>
       <thead><tr><th class="num">#</th><th>To</th><th class="num">Amount</th><th>Data</th><th>Origin</th><th>Owner</th><th></th></tr></thead>
@@ -114,4 +152,3 @@
     <p class="note">No exit yet.</p>
   {/if}
 </section>
-{/if}

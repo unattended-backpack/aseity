@@ -102,9 +102,7 @@
     <div class="field pin-tool"><button type="button" class="pin sk" disabled>Pin</button></div>
   </section>
 </div>
-{#if m.tip || all}
-  <div class="contents" data-sk-if="tip">
-    <div class="stack">
+<div class="stack">
       <section>
         <h2>Exits</h2>
         <p class="about">
@@ -115,6 +113,18 @@
           have its Ether sent to itself. An execution reads the state the machine is settled at, or one pinned under Pinned
           States.
         </p>
+        {#if !m.tip || all}
+          <div class="contents" data-sk-unless="tip">
+            <p class="about">
+              This page does not run this machine's program. Its exits stand in its outbox, which the chain holds only inside the
+              hash of its state, so the page lists the exits its vault has paid: executed, or given up by their owner. Whoever runs
+              the program can execute the others, or give them up, through its vault.
+            </p>
+            <p class="note"><Skeleton chars={34} /></p>
+          </div>
+        {/if}
+        {#if m.tip || all}
+        <div class="contents" data-sk-if="tip">
         {#if m.exits || all}
           <div class="scroll window" data-sk-if="exits"><table class="fixed stack-lg"><colgroup><col style:width="calc(6ch + 20px)" /><col /><col style:width="calc(22ch + 20px)" /><col /><col /><col /><col style:width="calc(22ch + 36px)" /></colgroup>
             <thead><tr><th class="num">#</th><th>To</th><th class="num">Amount</th><th>Data</th><th>Origin</th><th>Owner</th><th></th></tr></thead>
@@ -124,6 +134,8 @@
           </table></div>
         {/if}
         {#if !m.exits || all}<p class="note" data-sk-unless="exits">No exit yet.</p>{/if}
+        </div>
+        {/if}
       </section>
     </div>
     <div class="stack">
@@ -142,8 +154,6 @@
         </div>
       </section>
     </div>
-  </div>
-{/if}
 <div class="tables">
   <SkTable title="Messages" list="rows" rows={m.rows} columns={MACHINE_COLUMNS} />
   <SkTable title="Settlements" list="settlements" rows={m.settlements} wide columns={SETTLEMENT_COLUMNS} />

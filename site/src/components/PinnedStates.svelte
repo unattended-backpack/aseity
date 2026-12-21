@@ -25,9 +25,9 @@
   ]);
 
   const pin = () => sendNoted(note, 'Pinned', { to: hub.cfg!.hub, data: pinCalldata(m.index) });
-  // A row pressed gives its state to Verify a Fact, which the page shows for a machine it runs.
+  // A row pressed gives its state to Verify a Fact.
   function pressed(event: MouseEvent, configuration: Hex) {
-    if (!m.tip || (event.target as Element).closest('button')) return;
+    if ((event.target as Element).closest('button')) return;
     factAt.of[m.index] = configuration;
     document.getElementById('fact-at')?.scrollIntoView({ block: 'center', behavior: 'smooth' });
   }
@@ -46,7 +46,7 @@
       <tbody data-pins>
         {#each rows as r (r.configuration)}
           <!-- svelte-ignore a11y_click_events_have_key_events -->
-          <tr class:pick={!!m.tip} onclick={(event) => pressed(event, r.configuration)}>
+          <tr class="pick" onclick={(event) => pressed(event, r.configuration)}>
             <td class="num" data-head="Block">{number(r.block)}</td>
             <td class="one-line" data-head="State"><CopyText value={r.configuration} fill /></td>
             <td class="one-line" data-head="Transaction">{#if r.at}<CopyText value={r.at.tx} fill />{:else}<span class="soft">settled, not pinned</span>{/if}</td>

@@ -34,7 +34,6 @@
   const here = $derived(read && typeof read === 'object' ? read.machines.find((x) => x.machine === m.index) : undefined);
 </script>
 
-{#if m.tip}
 <section>
     <h2>Verify a Fact</h2>
     <p class="about">
@@ -63,4 +62,3 @@
       <p class="note mono">path [{read.path.join(', ')}] <Copy value={JSON.stringify(read)} icon /></p>
     {/if}
 </section>
-{/if}
