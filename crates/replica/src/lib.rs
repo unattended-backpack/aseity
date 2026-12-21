@@ -29,6 +29,10 @@ pub const CREATED: &str = "Created(uint256,bytes32,address,bytes32,string)";
 pub const POSTED: &str = "Posted(uint256,uint256,bytes32,address,uint256,bytes)";
 pub const SETTLED: &str = "Settled(uint256,bytes32,bytes32,bytes32,uint256)";
 pub const PINNED: &str = "Pinned(uint256,bytes32)";
+/// `Hub.Opened`: a configuration a settlement moved a machine to, opened.
+pub const OPENED: &str = "Opened(uint256,bytes32,bytes32,bytes32,uint256,bytes32,uint256,bytes32,bytes32)";
+/// `Hub.Owed`: an exit a settlement took into a machine's outbox, whole.
+pub const OWED: &str = "Owed(uint256,uint256,bytes32,uint256,bytes32,bytes32,bytes)";
 pub const STATED: &str = "Stated(bytes32,bytes32,bytes32,uint256)";
 /// `Hub.Marker`: a posted batch's marker in a machine's queue (plan v4).
 pub const MARKER: &str = "Marker(uint256,uint256,bytes32,bytes32,bytes32)";
@@ -364,6 +368,74 @@ impl Envelope {
     }
 }
 
+/// What a settlement publishes of a step beside it (`Opening` in `Hub.sol`): the configuration it reaches, opened,
+/// and the exits its outbox gained from `from` on, with the outbox's nodes left of `from` (`edge`), so that the hub
+/// can check them against the outbox's root and every exit stands on the chain.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Opening {
+    pub envelope: Envelope,
+    /// How many exits the outbox held where the step starts: the first new exit's index.
+    pub from: u64,
+    /// At each height `k` where bit `k` of `from` is set, the lowest first, the node left of leaf `from`'s path.
+    pub edge: Vec<Word>,
+    pub exits: Vec<aseity::Exit>,
+}
+
+impl Opening {
+    /// The opening of the configuration `ledger` stands at, under the kind's word `app`, for a step that started
+    /// where the outbox held `from` exits.
+    pub fn of(app: &Word, ledger: &aseity::Ledger, from: u64) -> Self {
+        Self::within(Envelope::of(app, ledger), &ledger.outbox, from).expect("a step's outbox only grows")
+    }
+
+    /// The opening of `envelope` for a step that started at `from` exits, its exits read from `outbox`, which holds
+    /// them all and may hold later ones: none if it holds too few, or `from` is past the envelope's count.
+    pub fn within(envelope: Envelope, outbox: &aseity::Outbox, from: u64) -> Option<Self> {
+        if from > envelope.exits || outbox.exits() < envelope.exits || (outbox.owed.len() as u64) < envelope.exits {
+            return None;
+        }
+        // The nodes left of leaf `from` are over the exits before it alone: later exits change none of them.
+        let path = outbox.path(from);
+        let edge = (0..aseity::DEPTH).filter(|k| (from >> k) & 1 == 1).map(|k| path[k]).collect();
+        let exits = outbox.owed[from as usize..envelope.exits as usize].to_vec();
+        Some(Self { envelope, from, edge, exits })
+    }
+
+    /// As a root's `land.json` lists it, for `HubLander` to read: the envelope's seven words, the edge, and each
+    /// exit's parts in lists of their own.
+    pub fn json(&self) -> Value {
+        let e = &self.envelope;
+        let envelope: Vec<String> = [e.app, e.inbox, e.held, e.outbox, aseity_word(e.exits), e.escrow, e.posted].iter().map(|w| hex(w)).collect();
+        json!({
+            "envelope": envelope,
+            "edge": self.edge.iter().map(|w| hex(w)).collect::<Vec<_>>(),
+            "to": self.exits.iter().map(|x| hex(&x.to)).collect::<Vec<_>>(),
+            "value": self.exits.iter().map(|x| hex(&x.value)).collect::<Vec<_>>(),
+            "data": self.exits.iter().map(|x| hex(&x.data)).collect::<Vec<_>>(),
+            "origin": self.exits.iter().map(|x| hex(&x.origin)).collect::<Vec<_>>(),
+            "owner": self.exits.iter().map(|x| hex(&x.owner)).collect::<Vec<_>>(),
+        })
+    }
+
+    /// One as [`Opening::json`] writes it, with `from` the count of exits before its own.
+    pub fn from_json(value: &Value, from: u64) -> Option<Self> {
+        let words = |key: &str| -> Option<Vec<Word>> { value[key].as_array()?.iter().map(|w| unhex_word(w.as_str()?).ok()).collect() };
+        let e = words("envelope")?;
+        let envelope = Envelope { app: e[0], inbox: e[1], held: e[2], outbox: e[3], exits: number(&e[4])?, escrow: e[5], posted: e[6] };
+        let (to, value_, origin, owner) = (words("to")?, words("value")?, words("origin")?, words("owner")?);
+        let data: Vec<Vec<u8>> = value["data"].as_array()?.iter().map(|d| unhex(d.as_str()?).ok()).collect::<Option<_>>()?;
+        let exits = (0..to.len())
+            .map(|k| aseity::Exit { to: to[k], value: value_[k], data: data[k].clone(), origin: origin[k], owner: owner[k] })
+            .collect();
+        Some(Self { envelope, from, edge: words("edge")?, exits })
+    }
+
+    /// The bytes it adds to a settlement's calldata, about: its words, and each exit's five words and data.
+    pub fn size(&self) -> usize {
+        32 * (7 + 4 + self.edge.len()) + self.exits.iter().map(|x| 32 * 8 + x.data.len().div_ceil(32) * 32).sum::<usize>()
+    }
+}
+
 /// A number as a big-endian word, as the EVM has it.
 fn aseity_word(n: u64) -> Word {
     let mut word = [0; 32];
@@ -498,6 +570,11 @@ pub struct Followed {
     genesis_envelope: Option<Envelope>,
     /// The configurations pinned on the hub, in the chain's order.
     pub pins: Vec<Pin>,
+    /// Every configuration a settlement moved it to, opened as the settlement published it (`Hub.Opened`), which the
+    /// hub checked: what the chain says the machine holds and owes, the page running its program or not.
+    pub opened: HashMap<Word, Envelope>,
+    /// Every exit settlements took into its outbox, whole, in the outbox's order (`Hub.Owed`).
+    pub published: Vec<aseity::Exit>,
     /// What created it, and alone posts to it: on the standard, the machine's vault, which anyone posts through.
     pub creator: [u8; 20],
     pub genesis: Word,
@@ -640,6 +717,10 @@ impl Followed {
     /// A configuration of the run, opened: at the genesis, after a message, or (for a kind that counts micro-steps)
     /// inside one, which the kind runs again to find.
     pub fn envelope_of(&self, configuration: &Word) -> Option<Envelope> {
+        // What a settlement published, which the hub checked, for any machine; and else what the run says.
+        if let Some(envelope) = self.opened.get(configuration) {
+            return Some(*envelope);
+        }
         let follow = self.follow.as_ref()?;
         let found = if self.genesis_envelope.is_some_and(|e| e.hash() == *configuration) {
             self.genesis_envelope
@@ -654,6 +735,13 @@ impl Followed {
 
     /// Whether a settlement has taken the machine to `configuration`, or past it: its genesis, a configuration pinned,
     /// or one its settled run ended a message at. Not one it is only projected to reach.
+    /// What a settlement publishes of this machine's step from `before` to `after` ([`Opening`]): none if the run
+    /// cannot open both.
+    pub fn opening(&self, before: &Word, after: &Word) -> Option<Opening> {
+        let from = self.envelope_of(before)?.exits;
+        Opening::within(self.envelope_of(after)?, &self.follow.as_ref()?.standard().outbox, from)
+    }
+
     pub fn stood_at(&self, configuration: &Word) -> bool {
         self.settled == *configuration
             || self.genesis == *configuration
@@ -664,6 +752,12 @@ impl Followed {
     /// Every exit the run has made, in the outbox's order.
     pub fn exits(&self) -> &[aseity::Exit] {
         self.follow.as_ref().map_or(&[], |follow| &follow.standard().outbox.owed)
+    }
+
+    /// Every exit known of it: the run's, which holds those not settled yet too, or, for a machine not run, those
+    /// settlements published.
+    pub fn known_exits(&self) -> &[aseity::Exit] {
+        if self.exits().len() >= self.published.len() { self.exits() } else { &self.published }
     }
 
     /// What `MachineVault.execute` is shown to make exit `index` under `configuration`, the one the machine stands at
@@ -677,7 +771,8 @@ impl Followed {
         if index >= envelope.exits {
             return None;
         }
-        let exits = self.exits();
+        // The exits settlements published, which every settled exit is among; and else the run's.
+        let exits = if self.published.len() as u64 >= envelope.exits { &self.published[..] } else { self.exits() };
         let first = usize::try_from(envelope.exits).ok().filter(|n| *n <= exits.len())?;
         let outbox = aseity::Outbox {
             leaves: exits[..first].iter().map(aseity::Exit::leaf).collect(),
@@ -751,7 +846,7 @@ pub struct Replica {
     pub verdicts: HashMap<Word, aseity::posted::Verdict>,
     /// Each machine as it would be with the entries an operator holds posted, in one batch, after its run.
     pending: HashMap<u64, Pending>,
-    topics: [Word; 9],
+    topics: [Word; 11],
 }
 
 /// A machine as it would be with entries not yet posted (an operator's pool) posted as one accepted batch after its
@@ -871,6 +966,8 @@ impl Replica {
                 topic(MARKER),
                 topic(MESSAGES),
                 topic(VERDICT),
+                topic(OPENED),
+                topic(OWED),
             ],
             settings,
             machines: Vec::new(),
@@ -947,8 +1044,8 @@ impl Replica {
     }
 
     /// The topics a filter for the hub's logs names, in the order `Created`, `Posted`, `Settled`, `Skipped`,
-    /// `Pinned`, `Stated`, `Marker`, `Messages`, `Verdict`.
-    pub fn topics(&self) -> [Word; 9] {
+    /// `Pinned`, `Stated`, `Marker`, `Messages`, `Verdict`, `Opened`, `Owed`.
+    pub fn topics(&self) -> [Word; 11] {
         self.topics
     }
 
@@ -1000,6 +1097,8 @@ impl Replica {
             Some(first) if *first == self.topics[6] => self.marker(topics, data, at, entries),
             Some(first) if *first == self.topics[7] => self.messages_batch(topics, data, at),
             Some(first) if *first == self.topics[8] => self.verdict(topics, data),
+            Some(first) if *first == self.topics[9] => self.opened(topics, data),
+            Some(first) if *first == self.topics[10] => self.owed(topics, data),
             _ => None,
         };
         if taken.is_none() {
@@ -1042,6 +1141,8 @@ impl Replica {
             stands: HashMap::new(),
             genesis_envelope: None,
             pins: Vec::new(),
+            opened: HashMap::new(),
+            published: Vec::new(),
             posted: 0,
             queue: Vec::new(),
             settled: genesis,
@@ -1329,6 +1430,46 @@ impl Replica {
         Some(())
     }
 
+    fn opened(&mut self, topics: &[Word], data: &[u8]) -> Option<()> {
+        let machine = number(topics.get(1)?)?;
+        let word = |k: usize| -> Option<Word> { data.get(32 * k..32 * k + 32)?.try_into().ok() };
+        let configuration = word(0)?;
+        let envelope = Envelope {
+            app: word(1)?,
+            inbox: word(2)?,
+            held: word(3)?,
+            outbox: word(4)?,
+            exits: number(&word(5)?)?,
+            escrow: word(6)?,
+            posted: word(7)?,
+        };
+        let followed = self.machines.get_mut(usize::try_from(machine).ok()?)?;
+        if envelope.hash() != configuration {
+            followed.alarm = Some("a settlement published an opening of another configuration".to_string());
+            return None;
+        }
+        followed.opened.insert(configuration, envelope);
+        // A pin taken before its configuration was published is opened now.
+        for pin in followed.pins.iter_mut().filter(|pin| pin.configuration == configuration) {
+            pin.envelope = Some(envelope);
+        }
+        Some(())
+    }
+
+    fn owed(&mut self, topics: &[Word], data: &[u8]) -> Option<()> {
+        let machine = number(topics.get(1)?)?;
+        let index = number(topics.get(2)?)?;
+        let word = |k: usize| -> Option<Word> { data.get(32 * k..32 * k + 32)?.try_into().ok() };
+        let exit = aseity::Exit { to: word(0)?, value: word(1)?, origin: word(2)?, owner: word(3)?, data: bytes_at(data, 128)? };
+        let followed = self.machines.get_mut(usize::try_from(machine).ok()?)?;
+        if index != followed.published.len() as u64 {
+            followed.alarm = Some("a settlement published an exit out of the outbox's order".to_string());
+            return None;
+        }
+        followed.published.push(exit);
+        Some(())
+    }
+
     /// One message, whole: its streams and (for a program) its output. `id` is `q<index>` or a commitment.
     pub fn message(&self, machine: u64, id: &str) -> Option<Value> {
         let followed = self.machines.get(usize::try_from(machine).ok()?)?;
@@ -1392,7 +1533,7 @@ impl Replica {
                 "configuration": hex(&pin.configuration), "at": pin.at.json(),
                 "envelope": pin.envelope.or_else(|| followed.envelope_of(&pin.configuration)).map(|e| e.json()),
             })).collect::<Vec<_>>(),
-            "exits": followed.exits().iter().take(1024).enumerate().map(|(k, exit)| Self::exit_json(k as u64, exit)).collect::<Vec<_>>(),
+            "exits": followed.known_exits().iter().take(1024).enumerate().map(|(k, exit)| Self::exit_json(k as u64, exit)).collect::<Vec<_>>(),
         })
     }
 
@@ -1578,6 +1719,22 @@ pub mod logs {
         ]
         .concat();
         log(hub, &[topic(SETTLED), number(machine)], &data, block, index)
+    }
+
+    /// The logs a settlement makes publishing `opening` of a step of `machine` (`Hub._open`): `Opened`, then an
+    /// `Owed` for each exit, numbered from the opening's `from`.
+    pub fn opening(hub: &[u8; 20], machine: u64, opening: &Opening, block: u64, index: u64) -> Vec<Value> {
+        let e = &opening.envelope;
+        let data = [e.hash(), e.app, e.inbox, e.held, e.outbox, number(e.exits), e.escrow, e.posted].concat();
+        let mut out = vec![log(hub, &[topic(OPENED), number(machine)], &data, block, index)];
+        for (k, exit) in opening.exits.iter().enumerate() {
+            let mut data = [exit.to, exit.value, exit.origin, exit.owner, number(160), number(exit.data.len() as u64)].concat();
+            data.extend(&exit.data);
+            data.resize(data.len() + exit.data.len().div_ceil(32) * 32 - exit.data.len(), 0);
+            let at = opening.from + k as u64;
+            out.push(log(hub, &[topic(OWED), number(machine), number(at)], &data, block, index + 1 + k as u64));
+        }
+        out
     }
 
     /// The calldata of `Uploads.appendEntry` for `entry`, in the upload of nonce `nonce`.

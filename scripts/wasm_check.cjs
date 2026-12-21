@@ -31,7 +31,7 @@ const [, replayMs] = timed(() => {
   replica.takeLogs(JSON.stringify(logs.slice(9)));
 });
 check(replica.state() === read("replica.json"), `the session's ${logs.length} logs rebuild the native replica's state (${replayMs.toFixed(0)} ms)`);
-check(JSON.parse(replica.topics()).length === 9, "nine topics of the hub's events");
+check(JSON.parse(replica.topics()).length === 11, "eleven topics of the hub's events, Opened and Owed among them");
 const fact = JSON.parse(replica.machineFact(session.holding_program, session.holding_configuration, session.holding_statement));
 check(fact?.fact === session.holding_fact && fact.index === 1 && fact.machines[0]?.machine === 1 && fact.machines[0].pinned, "a fact about machine 1, read back with its path");
 // Machine 0's exit, under the configuration the session pinned it at: the tip Brainfuck paid back to Alice.

@@ -3,6 +3,8 @@ pragma solidity ^0.8.31;
 
 import { Hub, Fact, Step as Move, NothingSettled } from "../src/hub/Hub.sol";
 import { Codec } from "../src/machine/Codec.sol";
+import { Opening } from "../src/hub/Outbox.sol";
+import { Opened } from "./Opened.sol";
 import { Verifier, Program } from "../src/verifier/Verifier.sol";
 import { Test } from "forge-std/Test.sol";
 
@@ -45,15 +47,30 @@ contract ContentionTest is Test {
     (, , _i, , ) = hub.machines(_machine);
   }
 
+  /// The name of each configuration a step here reaches, by its hash (`Opened`).
+  mapping (bytes32 => bytes32) internal labels;
+
+  /// The configuration a name stands for: the genesis as it is, any other the
+  /// hash of an envelope that owes nothing (`Opened`).
+  function named (
+    bytes32 _label
+  ) internal returns (bytes32 _configuration) {
+    if (_label == GENESIS) {
+      return GENESIS;
+    }
+    _configuration = Opened.configuration(_label);
+    labels[_configuration] = _label;
+  }
+
   function step (
     uint256 _machine,
     bytes32 _before,
     bytes32 _after,
     bytes32 _consumed,
     uint256 _queue
-  ) internal pure returns (Move memory) {
+  ) internal returns (Move memory) {
     return Move({
-      machine: _machine, before: _before, afterwards: _after,
+      machine: _machine, before: named(_before), afterwards: named(_after),
       consumed: _consumed, queue: _queue
     });
   }
@@ -82,8 +99,13 @@ contract ContentionTest is Test {
     Move[] memory _steps,
     Fact[] memory _facts
   ) internal {
+    Opening[] memory _openings = new Opening[](_steps.length);
+    for (uint256 k = 0; k < _steps.length; ++k) {
+      _openings[k] = Opened.opening(labels[_steps[k].afterwards]);
+    }
     hub.settleTree(
-      _steps, _facts, shape(_steps.length, _facts.length), new uint256[](0), 0
+      _steps, _facts, shape(_steps.length, _facts.length), new uint256[](0), 0,
+      _openings
     );
   }
 
@@ -108,7 +130,7 @@ contract ContentionTest is Test {
     _two[0] = step(plain, GENESIS, "x1", _i1, 1);
     _two[1] = step(plain, "x1", "x2", _i2, 2);
     settle(_two, new Fact[](0));
-    assertEq(config(plain), "x2");
+    assertEq(config(plain), Opened.configuration("x2"));
     assertEq(inboxOf(plain), _i2);
   }
 }

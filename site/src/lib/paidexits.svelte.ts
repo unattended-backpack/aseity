@@ -1,6 +1,6 @@
 // The exits a machine's vault has paid, read from its logs: `Executed(index, to, value)` and `Abandoned(index, owner,
-// payee, value)`. For a machine this page does not run, these are all it can know of its exits: the rest stand in its
-// outbox, which the chain carries only inside the hash of its state. Read through the node in use, as the chain moves on.
+// payee, value)`, which say of each settled exit whether it was executed or given up (Outbox.svelte). Read through the
+// node in use, as the chain moves on.
 import { hub } from './hub.svelte';
 import { vaultOf } from './posting';
 import type { Hex } from './types';

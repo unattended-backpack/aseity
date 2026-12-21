@@ -2,6 +2,8 @@
 pragma solidity ^0.8.31;
 
 import { Fact, Hub, Level, Step as Move } from "../src/hub/Hub.sol";
+import { Opening } from "../src/hub/Outbox.sol";
+import { Openings } from "./Openings.sol";
 import { Program } from "../src/verifier/Verifier.sol";
 import { FakeVerifier } from "../test/fakes/FakeVerifier.sol";
 import { Planner } from "./Planner.sol";
@@ -149,12 +151,14 @@ abstract contract HubLander is
     @param facts The part's facts.
     @param shape The part's shape.
     @param levels The lists above it, the lowest first.
+    @param openings What it publishes of each of its steps.
   */
   struct Part {
     Move[] steps;
     Fact[] facts;
     bytes shape;
     Level[] levels;
+    Opening[] openings;
   }
 
   /**
@@ -185,6 +189,7 @@ abstract contract HubLander is
     @param _json The root's `land.json`.
     @param _steps The root's steps.
     @param _facts The root's facts.
+    @param _openings The root's openings, one for each step.
     @param _k Which part.
 
     @return _part The part.
@@ -193,14 +198,17 @@ abstract contract HubLander is
     string memory _json,
     Move[] memory _steps,
     Fact[] memory _facts,
+    Opening[] memory _openings,
     uint256 _k
   ) internal pure returns (Part memory _part) {
     string memory _at = string.concat(".parts[", vm.toString(_k), "]");
     uint256[] memory _s = vm.parseJsonUintArray(_json, string.concat(_at, ".steps"));
     uint256[] memory _f = vm.parseJsonUintArray(_json, string.concat(_at, ".facts"));
     _part.steps = new Move[](_s[1] - _s[0]);
+    _part.openings = new Opening[](_s[1] - _s[0]);
     for (uint256 i = 0; i < _part.steps.length; ++i) {
       _part.steps[i] = _steps[_s[0] + i];
+      _part.openings[i] = _openings[_s[0] + i];
     }
     _part.facts = new Fact[](_f[1] - _f[0]);
     for (uint256 i = 0; i < _part.facts.length; ++i) {
@@ -226,26 +234,28 @@ abstract contract HubLander is
     @param _json The root's `land.json`.
     @param _steps The root's steps.
     @param _facts The root's facts.
+    @param _openings The root's openings, one for each step.
 
     @return _parts The parts, in order.
   */
   function partsOf (
     string memory _json,
     Move[] memory _steps,
-    Fact[] memory _facts
+    Fact[] memory _facts,
+    Opening[] memory _openings
   ) internal view returns (Part[] memory _parts) {
     if (!vm.keyExistsJson(_json, ".part_count")) {
       // A root written without its parts is one part, the whole tree.
       _parts = new Part[](1);
       _parts[0] = Part({
         steps: _steps, facts: _facts, shape: shapeOf(_json, _steps.length),
-        levels: new Level[](0)
+        levels: new Level[](0), openings: _openings
       });
       return _parts;
     }
     _parts = new Part[](vm.parseJsonUint(_json, ".part_count"));
     for (uint256 k = 0; k < _parts.length; ++k) {
-      _parts[k] = partOf(_json, _steps, _facts, k);
+      _parts[k] = partOf(_json, _steps, _facts, _openings, k);
     }
   }
 
@@ -304,7 +314,8 @@ abstract contract HubLander is
     Fact[] memory _facts = factsOf(_json);
     bytes memory _shape = shapeOf(_json, _steps.length);
     uint256[] memory _claim = vm.parseJsonUintArray(_json, ".claim");
-    Part[] memory _parts = partsOf(_json, _steps, _facts);
+    Opening[] memory _openings = Openings.read(_json, _steps.length);
+    Part[] memory _parts = partsOf(_json, _steps, _facts, _openings);
     bytes32 _top = hub.tree(_steps, _facts, _shape);
     /*
       A tree of one part settles by one call. A wider one lands, unless it has,
@@ -312,7 +323,7 @@ abstract contract HubLander is
     */
     if (_parts.length == 1 && _parts[0].levels.length == 0) {
       vm.broadcast();
-      hub.settleTree(_steps, _facts, _shape, _claim, _link);
+      hub.settleTree(_steps, _facts, _shape, _claim, _link, _openings);
       ++_countOutput;
     } else {
       if (!hub.landed(_top)) {
@@ -327,7 +338,7 @@ abstract contract HubLander is
         vm.broadcast();
         hub.applyPart(
           _top, _parts[k].steps, _parts[k].facts, _parts[k].shape,
-          _parts[k].levels
+          _parts[k].levels, _parts[k].openings
         );
         ++_countOutput;
       }
@@ -367,7 +378,8 @@ abstract contract HubLander is
     Fact[] memory _facts = factsOf(_json);
     bytes memory _shape = shapeOf(_json, _steps.length);
     uint256[] memory _claim = vm.parseJsonUintArray(_json, ".claim");
-    Part[] memory _parts = partsOf(_json, _steps, _facts);
+    Opening[] memory _openings = Openings.read(_json, _steps.length);
+    Part[] memory _parts = partsOf(_json, _steps, _facts, _openings);
     bytes32 _top = hub.tree(_steps, _facts, _shape);
     require(
       !vm.keyExistsJson(_json, ".top") ||

@@ -1057,7 +1057,7 @@ fn close(shared: &Arc<Shared>, provers: &mut [Option<Prover>]) -> bool {
         let root = hubsettle::root_of(&tree, plan, &mut report);
         Ok((root, steps, targets, tree))
     }));
-    let (root, steps, targets, tree) = match proven {
+    let (root, mut steps, targets, tree) = match proven {
         Ok(Ok(proven)) => proven,
         Ok(Err(error)) => {
             fail(shared, error);
@@ -1068,6 +1068,22 @@ fn close(shared: &Arc<Shared>, provers: &mut [Option<Prover>]) -> bool {
             return true;
         }
     };
+    // What the settlement publishes of each step: the configuration it reaches, opened, and the exits it takes in,
+    // which the hub checks and logs so that every exit stands on the chain.
+    {
+        let state = lock(shared);
+        for step in &mut steps {
+            let followed = &state.replica.machines[step.machine as usize];
+            match followed.opening(&step.ends.before, &step.ends.after) {
+                Some(opening) => step.opening = Some(opening),
+                None => {
+                    drop(state);
+                    fail(shared, format!("machine {}: the run cannot open where its step ends", step.machine));
+                    return true;
+                }
+            }
+        }
+    }
     if hub::fake::passes(&root.proof) {
         say("FAKE_PROOFS=1: the root is its claim and nothing more");
     } else if let Err(error) = root.verify(&hub::commitment(plan.program_rate)) {

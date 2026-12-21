@@ -26,9 +26,9 @@ const address = (data: string, i: number): string => '0x' + word(data, i).slice(
 
 /** What each of the contracts' functions a page sends does, by selector: its role, its signature, and its words. */
 const FUNCTIONS: Record<string, { role: Role; signature: string; say: (c: Call, where: string, machine?: bigint) => string }> = {
-  '0x0d534205': { role: 'hub', signature: 'settleTree', say: (_c, w) => `Settle machine steps on the hub ${w}` },
+  '0x0503b557': { role: 'hub', signature: 'settleTree', say: (_c, w) => `Settle machine steps on the hub ${w}` },
   '0x011ee053': { role: 'hub', signature: 'land', say: (_c, w) => `Land a settlement's tree on the hub ${w}` },
-  '0x9c550cc4': { role: 'hub', signature: 'applyPart', say: (_c, w) => `Apply part of a landed settlement on the hub ${w}` },
+  '0xc391cf23': { role: 'hub', signature: 'applyPart', say: (_c, w) => `Apply part of a landed settlement on the hub ${w}` },
   '0x51ba4828': { role: 'hub', signature: 'postMessages', say: (_c, w) => `Post the messages of your closed upload to their machines on the hub ${w}` },
   '0xb2e8ef1a': { role: 'hub', signature: 'pin', say: (c, w) => `Pin machine ${uint(c.data, 0)}'s configuration on the hub ${w}, so that its exits can be paid` },
   '0x565c9a49': { role: 'hub', signature: 'record', say: (_c, w) => `Record a proven fact for good on the hub ${w}` },

@@ -191,7 +191,10 @@ fn parity(args: &[String]) {
         .map(|i| {
             let posted = aseity::Entry::Queued { origin: [0; 32], value: [0; 32] };
             let commitment = posted.commitment(&coins::flat(&posts[i]));
-            step(i as u64, &nodes[i], Point::start([0; 32], 0), &[commitment])
+            let mut step = step(i as u64, &nodes[i], Point::start([0; 32], 0), &[commitment]);
+            let ledger = machines[i].standard.as_ref().expect("on the standard");
+            hubsettle::open(&mut step, &machines[i].config.hash(), ledger, &mut 0);
+            step
         })
         .collect();
     for (i, machine) in machines.iter().enumerate() {
@@ -566,7 +569,11 @@ fn main() {
         brainfuck_span(&mut brainfuck_machines[0], FIRST, &domains[0], &plan, &mut report),
         coins_span(&mut ledgers[0], &domains[1], &coins_of(&of(1)[..2]), &plan, &mut report),
     ];
-    let first_steps = [queued(0, &nodes[0]), queued(1, &nodes[1])];
+    let mut first_steps = [queued(0, &nodes[0]), queued(1, &nodes[1])];
+    // Each machine's exits where the hub holds it settled: an opening publishes those its step adds.
+    let mut settled = [0u64; 5];
+    hubsettle::open(&mut first_steps[0], &brainfuck_machines[0].config.hash(), brainfuck_machines[0].standard.as_ref().unwrap(), &mut settled[0]);
+    hubsettle::open(&mut first_steps[1], &ledgers[0].tree.root(), &ledgers[0].standard, &mut settled[1]);
     let first = root(&nodes, &plan, &mut report);
     write(out, "first", &first, &first_steps, &report);
     assert_eq!(first_steps[1].ends.inbox, accumulators[3]);
@@ -586,8 +593,16 @@ fn main() {
         brainfuck_span(&mut brainfuck_machines[0], u64::MAX, &domains[0], &plan, &mut report),
         shielded_span(&mut vault, &domains[4], &of(4).iter().map(shielded_queued).collect::<Vec<_>>(), &plan, &mut report),
     ];
-    let second_steps =
+    let mut second_steps =
         [queued(3, &nodes[0]), queued(1, &nodes[1]), queued(2, &nodes[2]), queued(0, &nodes[3]), queued(4, &nodes[4])];
+    {
+        let [three, one, two, zero, four] = &mut second_steps;
+        hubsettle::open(three, &ledgers[1].tree.root(), &ledgers[1].standard, &mut settled[3]);
+        hubsettle::open(one, &ledgers[0].tree.root(), &ledgers[0].standard, &mut settled[1]);
+        hubsettle::open(two, &brainfuck_machines[1].config.hash(), brainfuck_machines[1].standard.as_ref().unwrap(), &mut settled[2]);
+        hubsettle::open(zero, &brainfuck_machines[0].config.hash(), brainfuck_machines[0].standard.as_ref().unwrap(), &mut settled[0]);
+        hubsettle::open(four, &vault.app(), &vault.standard, &mut settled[4]);
+    }
     let second = root(&nodes, &plan, &mut report);
     write(out, "second", &second, &second_steps, &report);
     assert_eq!(second_steps[1].ends.before, first_steps[1].ends.after);
@@ -619,7 +634,8 @@ fn main() {
     // The third: machine 2 alone, to the end.
     let mut report = Report::default();
     let node = brainfuck_span(&mut brainfuck_machines[1], u64::MAX, &domains[2], &plan, &mut report);
-    let third_steps = [queued(2, &node)];
+    let mut third_steps = [queued(2, &node)];
+    hubsettle::open(&mut third_steps[0], &brainfuck_machines[1].config.hash(), brainfuck_machines[1].standard.as_ref().unwrap(), &mut settled[2]);
     let third = root(&[node], &plan, &mut report);
     write(out, "third", &third, &third_steps, &report);
     assert_eq!(third_steps[0].ends.before, second_steps[2].ends.after);
@@ -640,7 +656,8 @@ fn main() {
     let mut liar = Ledger::default();
     let forged_mint = Posting::queued(&coins::mint(&bob, &salts[2]), from_bob, number(0));
     let node = coins_span(&mut liar, &domains[1], &[forged_mint.clone().into()], &plan, &mut report);
-    let forged_steps = [step(1, &node, Point::start([0; 32], 0), &[forged_mint.commitment()])];
+    let mut forged_steps = [step(1, &node, Point::start([0; 32], 0), &[forged_mint.commitment()])];
+    hubsettle::open(&mut forged_steps[0], &liar.tree.root(), &liar.standard, &mut 0);
     let forged = root(&[node], &plan, &mut report);
     write(out, "forged", &forged, &forged_steps, &report);
     let held = |index: usize| -> Vec<Word> {
@@ -657,7 +674,8 @@ fn main() {
     let mut again = Machine::on_standard();
     again.post_queued(posts[0].1.clone());
     let node = brainfuck_span(&mut again, FIRST, &domain(chain_id, &other, 0), &plan, &mut report);
-    let elsewhere_steps = [step(0, &node, Point::start([0; 32], 0), &[queues[0][0]])];
+    let mut elsewhere_steps = [step(0, &node, Point::start([0; 32], 0), &[queues[0][0]])];
+    hubsettle::open(&mut elsewhere_steps[0], &again.config.hash(), again.standard.as_ref().unwrap(), &mut 0);
     let elsewhere = root(&[node], &plan, &mut report);
     write(out, "otherhub", &elsewhere, &elsewhere_steps, &report);
     assert_eq!(elsewhere_steps[0].ends, first_steps[0].ends, "the same span, stated elsewhere");

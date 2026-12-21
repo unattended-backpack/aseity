@@ -53,13 +53,20 @@ fn the_session_is_rebuilt_from_its_logs() {
     }
     let nobody = aseity::Entry::Queued { origin: origins[0], value: [0; 32] };
     all.push(logs::posted(&hub, 5, 0, &nobody, b"to nobody", 31, 0));
-    // Each root's steps settled: each walks its machine's queue.
-    let land_root = |all: &mut Vec<Value>, block: u64, name: &str| {
+    // Each root's steps settled: each walks its machine's queue, and publishes what it reaches and the exits it took
+    // in (`Hub._open`), counted from where the hub holds the machine.
+    let mut counts = [0u64; 7];
+    let mut land_root = |all: &mut Vec<Value>, block: u64, name: &str| {
         let land = read(&format!("{name}.land.json"));
         let (before, after, inbox) = (words(&land["before"]), words(&land["after"]), words(&land["inbox"]));
         for (k, machine) in land["machines"].as_array().unwrap().iter().enumerate() {
+            let machine = machine.as_u64().unwrap();
             let reached = Point { accumulator: inbox[k], queue: land["queue"][k].as_u64().unwrap() };
-            all.push(logs::settled(&hub, machine.as_u64().unwrap(), &before[k], &after[k], &reached, block + 1, k as u64));
+            all.push(logs::settled(&hub, machine, &before[k], &after[k], &reached, block + 1, 100 * k as u64));
+            let opening = replica::Opening::from_json(&land["openings"][k], counts[machine as usize]).expect("an opening");
+            assert_eq!(opening.envelope.hash(), after[k], "the opening is where the step ends");
+            counts[machine as usize] = opening.envelope.exits;
+            all.extend(logs::opening(&hub, machine, &opening, block + 1, 100 * k as u64 + 1));
         }
     };
     for (block, name) in [(40, "first"), (50, "second"), (60, "third")] {
@@ -269,6 +276,22 @@ fn the_session_is_rebuilt_from_its_logs() {
     replica.take_rpc_log(&odd).unwrap();
     assert_eq!(replica.strays, 2);
     assert_eq!(replica.state()["machines"], state["machines"]);
+
+    // A replica that runs none of these programs still reads every settled exit from what the settlements published,
+    // opens each machine where it settled, and makes the same execution: the outbox needs no machine's program.
+    let mut blind = Replica::new(Settings::of_apps(session["chain_id"].as_u64().unwrap(), hub, &json!({})).unwrap());
+    for log in &written {
+        blind.take_rpc_log(log).unwrap();
+    }
+    for (k, machine) in owed.iter().enumerate() {
+        let (m, at) = (*machine as usize, &finals[*machine as usize]);
+        assert!(blind.machines[m].follow.is_none(), "machine {m} is not run");
+        assert_eq!(blind.machines[m].envelope_of(at), replica.machines[m].envelope_of(at), "machine {m} opens alike");
+        assert_eq!(blind.machines[m].known_exits()[0], aseity::Exit::payment(&words(&session["exit_to"])[k], &words(&session["exit_value"])[k]));
+        assert_eq!(blind.execution(*machine, at, 0).unwrap(), replica.execution(*machine, at, 0).unwrap());
+        assert_eq!(blind.state()["machines"][m]["exits"], replica.state()["machines"][m]["exits"]);
+    }
+    assert!(blind.machines.iter().all(|m| m.alarm.is_none()), "nothing published disagrees with the hub's rules");
 
     std::fs::write(dir.join("logs.json"), serde_json::to_string(&written).unwrap()).unwrap();
     std::fs::write(dir.join("replica.json"), serde_json::to_string(&state).unwrap()).unwrap();

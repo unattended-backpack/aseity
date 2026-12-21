@@ -373,18 +373,25 @@ impl Tree {
         }
     }
 
-    /// The gas the hub takes to apply it, by [`STEP_GAS`] and [`FACT_GAS`].
-    fn weight(&self) -> u64 {
+    /// The gas the hub takes to apply it, by [`STEP_GAS`] and [`FACT_GAS`], and `extra` more for each step from
+    /// the `first` on: what publishing its opening takes ([`opening_gas`]).
+    fn weight(&self, first: usize, extra: &[u64]) -> u64 {
         let (steps, facts) = self.counts();
-        steps as u64 * STEP_GAS + facts as u64 * FACT_GAS
+        let published: u64 = (first..first + steps).map(|k| extra.get(k).copied().unwrap_or(0)).sum();
+        steps as u64 * STEP_GAS + facts as u64 * FACT_GAS + published
     }
 
     /// The parts a settlement of this tree applies in, each in one transaction of at most `budget` gas by
     /// [`Tree::weight`]: the whole tree if it fits, and otherwise runs of neighbouring subtrees, a subtree too heavy
     /// for one split the same way (`Hub.applyPart`). Parts cover the leaves in order, each once.
     pub fn parts(&self, budget: u64) -> Vec<Part> {
+        self.parts_publishing(budget, &[])
+    }
+
+    /// [`Tree::parts`], each step weighing `extra` more, by its place: the gas its opening takes to publish.
+    pub fn parts_publishing(&self, budget: u64, extra: &[u64]) -> Vec<Part> {
         let mut out = Vec::new();
-        split(self, &[], (0, 0), budget, &mut out);
+        split(self, &[], (0, 0), budget, extra, &mut out);
         out
     }
 
@@ -438,6 +445,13 @@ pub const FACT_GAS: u64 = 4_000;
 /// leaves room for the estimate's error and the part's levels.
 pub const PART_GAS: u64 = 8_000_000;
 
+/// The gas publishing an opening takes in a settlement, about (`Hub._open`): its calldata, the hashes that check it
+/// against the configuration and the outbox, the `Opened` log, and each exit's leaf and `Owed` log.
+pub fn opening_gas(opening: &replica::Opening) -> u64 {
+    let data: u64 = opening.exits.iter().map(|x| x.data.len() as u64).sum();
+    16 * opening.size() as u64 + 12_000 + 6_000 * opening.exits.len() as u64 + 24 * data
+}
+
 /// The Merkle root a settlement keeps of a set of facts' words (`Hub.factRoot`): the words, zeros up to the next
 /// power of two, each pair hashed a level at a time. One word is its own root.
 pub fn fact_root(words: &[Word]) -> Word {
@@ -475,10 +489,10 @@ pub struct Part {
 }
 
 /// [`Tree::parts`] of `tree`, whose leaves start at `at` (steps, facts) and which stands below `above`.
-fn split(tree: &Tree, above: &[(Vec<Word>, usize)], at: (usize, usize), budget: u64, out: &mut Vec<Part>) {
+fn split(tree: &Tree, above: &[(Vec<Word>, usize)], at: (usize, usize), budget: u64, extra: &[u64], out: &mut Vec<Part>) {
     let (steps, facts) = tree.counts();
     let children = match tree {
-        Tree::List(children, _) if tree.weight() > budget => children,
+        Tree::List(children, _) if tree.weight(at.0, extra) > budget => children,
         _ => {
             out.push(Part {
                 steps: at.0..at.0 + steps,
@@ -498,16 +512,16 @@ fn split(tree: &Tree, above: &[(Vec<Word>, usize)], at: (usize, usize), budget: 
     let (mut k, mut at) = (0, at);
     while k < children.len() {
         let (from, start) = (k, at);
-        if children[k].weight() > budget {
-            split(&children[k], &level(k, k + 1), at, budget, out);
+        if children[k].weight(at.0, extra) > budget {
+            split(&children[k], &level(k, k + 1), at, budget, extra, out);
             let (s, f) = children[k].counts();
             at = (at.0 + s, at.1 + f);
             k += 1;
             continue;
         }
         let (mut weight, mut shape) = (0, Vec::new());
-        while k < children.len() && weight + children[k].weight() <= budget {
-            weight += children[k].weight();
+        while k < children.len() && weight + children[k].weight(at.0, extra) <= budget {
+            weight += children[k].weight(at.0, extra);
             shape.extend(children[k].shape());
             let (s, f) = children[k].counts();
             at = (at.0 + s, at.1 + f);
@@ -624,6 +638,19 @@ pub struct Step {
     pub machine: u64,
     pub ends: Ends,
     pub reached: replica::run::Point,
+    /// What a settlement publishes of it ([`replica::Opening`]): set by whoever holds the machine's ledger where the
+    /// step ends, before its root is written.
+    pub opening: Option<replica::Opening>,
+}
+
+/// Give `step` its opening: the configuration `ledger` stands at under the kind's word `app`, which must be where the
+/// step ends, and the exits from `settled` on, the count the hub holds for the machine; `settled` becomes the
+/// count where the step ends.
+pub fn open(step: &mut Step, app: &Word, ledger: &aseity::Ledger, settled: &mut u64) {
+    let opening = replica::Opening::of(app, ledger, *settled);
+    assert_eq!(opening.envelope.hash(), step.ends.after, "machine {}: the ledger opens to where the step ends", step.machine);
+    *settled = opening.envelope.exits;
+    step.opening = Some(opening);
 }
 
 /// The step a node of one machine proves, over the queue's messages from `from` whose commitments are `consumed`.
@@ -649,7 +676,7 @@ pub fn step_crossing(
     let reached = consumed.iter().fold(from, |at, commitment| at.after(commitment));
     let vacc_after = crossed.iter().fold(*vacc, |v, (batch, verdict)| aseity::posted::verdict_step(&v, batch, *verdict));
     assert_eq!(aseity::inbox_word(&reached.accumulator, &vacc_after), ends.inbox, "the walk chains to the inbox the node consumes");
-    (Step { machine, ends, reached }, vacc_after)
+    (Step { machine, ends, reached, opening: None }, vacc_after)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -665,7 +692,7 @@ pub fn landing_json_tree(root: &RootProof, steps: &[Step], tree: &Tree) -> Strin
     let quoted = |word: &Word| format!("\"0x{}\"", hex(word));
     let words = |of: &dyn Fn(&(Word, Word)) -> Word| facts.iter().map(|fact| quoted(&of(fact))).collect::<Vec<_>>().join(", ");
     let parts: Vec<String> = tree
-        .parts(PART_GAS)
+        .parts_publishing(PART_GAS, &steps.iter().map(|step| step.opening.as_ref().map_or(0, opening_gas)).collect::<Vec<_>>())
         .iter()
         .map(|part| {
             let levels: Vec<String> = part
@@ -742,12 +769,14 @@ pub fn landing_json(root: &RootProof, steps: &[Step]) -> String {
         .collect();
     let list = |of: &dyn Fn(&Step) -> String| steps.iter().map(of).collect::<Vec<_>>().join(", ");
     format!(
-        "{{\n\"machines\": [{}],\n\"before\": [{}],\n\"after\": [{}],\n\"inbox\": [{}],\n\"queue\": [{}],\n\"public_input\": \"0x{}\",\n\"claim\": [{}]\n}}\n",
+        "{{\n\"machines\": [{}],\n\"before\": [{}],\n\"after\": [{}],\n\"inbox\": [{}],\n\"queue\": [{}],\n\"openings\": [{}],\n\"public_input\": \"0x{}\",\n\"claim\": [{}]\n}}\n",
         list(&|step| step.machine.to_string()),
         list(&|step| format!("\"0x{}\"", hex(&step.ends.before))),
         list(&|step| format!("\"0x{}\"", hex(&step.ends.after))),
         list(&|step| format!("\"0x{}\"", hex(&step.ends.inbox))),
         list(&|step| step.reached.queue.to_string()),
+        // What the hub checks and logs of each step that applies: every exit the step took in, published.
+        list(&|step| step.opening.as_ref().expect("a step to land has its opening").json().to_string()),
         hex(&root.public_input()),
         claim.join(", ")
     )

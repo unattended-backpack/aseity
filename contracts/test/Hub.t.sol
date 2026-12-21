@@ -11,6 +11,8 @@ import {
 import { MachineFact } from "../src/hub/MachineFact.sol";
 import { Codec, TooLong } from "../src/machine/Codec.sol";
 import { Shapes } from "./Shapes.sol";
+import { Opening } from "../src/hub/Outbox.sol";
+import { Openings } from "../script/Openings.sol";
 import { StageBus } from "../src/verifier/StageBus.sol";
 import { StageEnd } from "../src/verifier/StageEnd.sol";
 import { StageKeccak } from "../src/verifier/StageKeccak.sol";
@@ -61,6 +63,11 @@ contract HubTest is
     bytes32 publicInput;
     uint256[] claim;
   }
+
+  /// The `land.json` of the root that lists a step reaching a configuration, by `H(machine, afterwards)`, and the
+  /// step's place in it, plus one: where its opening is read (`opened`).
+  mapping (bytes32 => string) private lands;
+  mapping (bytes32 => uint256) private places;
 
   /// Where `cargo run --release -p hubsettle` writes the roots and the session.
   string constant DIR = "../artifacts/hub/";
@@ -147,7 +154,7 @@ contract HubTest is
   */
   function root (
     string memory _name
-  ) private view returns (Root memory) {
+  ) private returns (Root memory) {
     Root memory _rOutput;
     string memory _json = vm.readFile(string.concat(DIR, _name, ".json"));
     string memory _land = vm.readFile(string.concat(DIR, _name, ".land.json"));
@@ -166,6 +173,9 @@ contract HubTest is
         consumed: _inbox[k],
         queue: _queue[k]
       });
+      bytes32 _key = keccak256(abi.encode(_machines[k], _afterwards[k]));
+      lands[_key] = _land;
+      places[_key] = k + 1;
     }
     _rOutput.publicInput = vm.parseJsonBytes32(_land, ".public_input");
     _rOutput.claim = vm.parseJsonUintArray(_land, ".claim");
@@ -288,8 +298,32 @@ contract HubTest is
     bytes32 _link
   ) private {
     hub.settleTree(
-      _steps, new Fact[](0), Shapes.canonical(_steps.length), _claim, _link
+      _steps, new Fact[](0), Shapes.canonical(_steps.length), _claim, _link,
+      opened(_steps)
     );
+  }
+
+  /**
+    What a settlement publishes of each of `_steps`: the opening the root that
+    lists the step gives it, or none for a step no root read lists, which must
+    not apply.
+
+    @param _steps The steps.
+
+    @return _openings One for each step.
+  */
+  function opened (
+    Move[] memory _steps
+  ) private view returns (Opening[] memory _openings) {
+    _openings = new Opening[](_steps.length);
+    for (uint256 k = 0; k < _steps.length; ++k) {
+      bytes32 _key = keccak256(abi.encode(_steps[k].machine, _steps[k].afterwards));
+      if (places[_key] != 0) {
+        _openings[k] = Openings.one(
+          lands[_key], string.concat(".openings[", vm.toString(places[_key] - 1), "]")
+        );
+      }
+    }
   }
 
   /**
@@ -679,7 +713,8 @@ contract HubTest is
     _stated[0] = Fact({ program: _programs[0], fact: _facts[0] });
     bytes32 _link = verify(_r);
     hub.settleTree(
-      _r.steps, _stated, vm.parseJsonBytes(_land, ".shape"), _r.claim, _link
+      _r.steps, _stated, vm.parseJsonBytes(_land, ".shape"), _r.claim, _link,
+      opened(_r.steps)
     );
     bytes32[] memory _words = new bytes32[](1);
     _words[0] = hub.factWord(_program, _facts[0]);

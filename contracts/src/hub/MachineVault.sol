@@ -3,6 +3,7 @@ pragma solidity ^0.8.31;
 
 import { Hub } from "./Hub.sol";
 import { Codec } from "../machine/Codec.sol";
+import { Envelope, Outbox } from "./Outbox.sol";
 
 /// An exit is read under a configuration the machine neither stands at nor
 /// had pinned on the hub.
@@ -30,31 +31,6 @@ error NotOwner ();
 
 /// A post's head is a cancel's tag, which only `cancel` posts.
 error Reserved ();
-
-/**
-  The configuration of a machine of the standard, opened: its hash is
-  `H(H(app, inbox), H(H(held, escrow), H(H(outbox, exits), posted)))`.
-
-  @param app The kind's own word.
-  @param inbox The inbox word: the accumulator of the messages consumed, with
-    the verdict chain once it is not zero (`Hub.inboxWord`).
-  @param held The wei deposited and not paid out.
-  @param outbox The root of the outbox.
-  @param exits How many exits the outbox holds.
-  @param escrow The escrow's word: `H(root, entries)`, of the root of its
-    tree and how many entries it has had.
-  @param posted The posted part's word: the spent tags, the batch cursor and
-    the latest batch end (`docs/posted-standard.md`), opaque to the vault.
-*/
-struct Envelope {
-  bytes32 app;
-  bytes32 inbox;
-  uint256 held;
-  bytes32 outbox;
-  uint256 exits;
-  bytes32 escrow;
-  bytes32 posted;
-}
 
 /**
   @custom:benediction DEVS BENEDICAT ET PROTEGAT CONTRACTVM MEVM
@@ -224,13 +200,7 @@ contract MachineVault {
   function configuration (
     Envelope memory _e
   ) public pure returns (bytes32) {
-    return Codec.hash(
-      Codec.hash(_e.app, _e.inbox),
-      Codec.hash(
-        Codec.hash(bytes32(_e.held), _e.escrow),
-        Codec.hash(Codec.hash(_e.outbox, bytes32(_e.exits)), _e.posted)
-      )
-    );
+    return Outbox.configuration(_e);
   }
 
   /**
@@ -257,11 +227,7 @@ contract MachineVault {
     @return _ The root.
   */
   function empty () public pure returns (bytes32) {
-    bytes32 _node;
-    for (uint256 k = 0; k < DEPTH; ++k) {
-      _node = Codec.hash(_node, _node);
-    }
-    return _node;
+    return Outbox.empty();
   }
 
   /**
@@ -282,10 +248,7 @@ contract MachineVault {
     bytes32 _origin,
     bytes32 _owner
   ) public pure returns (bytes32) {
-    return Codec.hash(
-      Codec.hash(_to, bytes32(_value)),
-      Codec.hash(Codec.hash(_data, _origin), _owner)
-    );
+    return Outbox.leaf(_to, _value, _data, _origin, _owner);
   }
 
   /**

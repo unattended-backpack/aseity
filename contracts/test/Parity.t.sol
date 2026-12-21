@@ -6,6 +6,8 @@ import {
   Hub, Step as Move, Fact, Level, NothingSettled, StepCount, BadShape,
   UnknownFacts, NotLanded, NotVerified } from "../src/hub/Hub.sol";
 import { Shapes } from "./Shapes.sol";
+import { Opening } from "../src/hub/Outbox.sol";
+import { Openings } from "../script/Openings.sol";
 import { FactVault, NotStated, Spent } from "../src/hub/FactVault.sol";
 import { StageBus } from "../src/verifier/StageBus.sol";
 import { StageEnd } from "../src/verifier/StageEnd.sol";
@@ -46,6 +48,7 @@ contract ParityTest is
     @param shape The tree's shape.
     @param publicInput The root's public input.
     @param claim The claim the root defers.
+    @param land The root's `land.json`, which lists each step's opening.
   */
   struct Root {
     bytes proof;
@@ -54,6 +57,7 @@ contract ParityTest is
     bytes shape;
     bytes32 publicInput;
     uint256[] claim;
+    string land;
   }
 
   /// Where `hubsettle parity` writes the roots.
@@ -168,6 +172,7 @@ contract ParityTest is
     _rOutput.shape = vm.parseJsonBytes(_land, ".shape");
     _rOutput.publicInput = vm.parseJsonBytes32(_land, ".public_input");
     _rOutput.claim = vm.parseJsonUintArray(_land, ".claim");
+    _rOutput.land = _land;
     assertEq(vm.parseJsonBytes32(_json, ".iv"), program.iv);
     assertEq(vm.parseJsonBytes32(_json, ".public_input"), _rOutput.publicInput);
     assertEq(
@@ -178,6 +183,29 @@ contract ParityTest is
       "the hub builds the root's public input from its tree"
     );
     return _rOutput;
+  }
+
+  /**
+    What a settlement publishes of each of `_steps`, each one of `_r`'s: the
+    opening `_r` lists for it.
+
+    @param _r The root.
+    @param _steps Steps of the root, in any order.
+
+    @return _openings One for each step.
+  */
+  function opened (
+    Root memory _r,
+    Move[] memory _steps
+  ) private pure returns (Opening[] memory _openings) {
+    _openings = new Opening[](_steps.length);
+    for (uint256 k = 0; k < _steps.length; ++k) {
+      for (uint256 j = 0; j < _r.steps.length; ++j) {
+        if (_r.steps[j].machine == _steps[k].machine && _r.steps[j].afterwards == _steps[k].afterwards) {
+          _openings[k] = Openings.one(_r.land, string.concat(".openings[", vm.toString(j), "]"));
+        }
+      }
+    }
   }
 
   /**
@@ -232,8 +260,9 @@ contract ParityTest is
     Root memory _r,
     bytes32 _link
   ) private {
+    Opening[] memory _openings = opened(_r, _r.steps);
     uint256 _left = gasleft();
-    hub.settleTree(_r.steps, _r.facts, _r.shape, _r.claim, _link);
+    hub.settleTree(_r.steps, _r.facts, _r.shape, _r.claim, _link, _openings);
     console.log(
       "  settleTree: %d steps, %d facts, %d gas", _r.steps.length,
       _r.facts.length, _left - gasleft()
@@ -328,7 +357,7 @@ contract ParityTest is
     vault.pay(to, amount, 2, _set, 1, _path);
 
     // Settled again, every step is skipped and the facts still stand: no revert.
-    hub.settleTree(_r.steps, _r.facts, _r.shape, _r.claim, _link);
+    hub.settleTree(_r.steps, _r.facts, _r.shape, _r.claim, _link, opened(_r, _r.steps));
     assertEq(hub.factSets(_set), 2);
   }
 
@@ -403,7 +432,7 @@ contract ParityTest is
     bytes32 _link = verify(_r);
     bytes memory _flat = Shapes.canonical(20);
     vm.expectRevert();
-    hub.settleTree(_r.steps, new Fact[](0), _flat, _r.claim, _link);
+    hub.settleTree(_r.steps, new Fact[](0), _flat, _r.claim, _link, opened(_r, _r.steps));
     assertEq(configuration(0), vm.parseJsonBytes32(session, ".genesis"));
   }
 
@@ -509,7 +538,7 @@ contract ParityTest is
 
     // Before the tree lands, nothing applies; a verification of it is needed to land.
     vm.expectRevert(NotLanded.selector);
-    hub.applyPart(_top, _a, one(_r.facts, 0), _shapeA, level(_aboveA, 0));
+    hub.applyPart(_top, _a, one(_r.facts, 0), _shapeA, level(_aboveA, 0), opened(_r, _a));
     vm.expectRevert(NotVerified.selector);
     hub.land(bytes32(uint256(_top) ^ 1), _r.claim, _link);
     uint256 _left = gasleft();
@@ -519,14 +548,15 @@ contract ParityTest is
 
     // Levels that put the half elsewhere, or a list too long, lead to no landed tree.
     vm.expectRevert(NotLanded.selector);
-    hub.applyPart(_top, _a, one(_r.facts, 0), _shapeA, level(_aboveB, 1));
+    hub.applyPart(_top, _a, one(_r.facts, 0), _shapeA, level(_aboveB, 1), opened(_r, _a));
     vm.expectRevert(BadShape.selector);
-    hub.applyPart(_top, _a, one(_r.facts, 0), _shapeA, level(_aboveA, 2));
+    hub.applyPart(_top, _a, one(_r.facts, 0), _shapeA, level(_aboveA, 2), opened(_r, _a));
     vm.expectRevert(BadShape.selector);
-    hub.applyPart(_top, _a, one(_r.facts, 0), _shapeA, level(new bytes32[](17), 0));
+    hub.applyPart(_top, _a, one(_r.facts, 0), _shapeA, level(new bytes32[](17), 0), opened(_r, _a));
 
+    Opening[] memory _openingsB = opened(_r, _b);
     _left = gasleft();
-    hub.applyPart(_top, _b, one(_r.facts, 1), _shapeB, level(_aboveB, 1));
+    hub.applyPart(_top, _b, one(_r.facts, 1), _shapeB, level(_aboveB, 1), _openingsB);
     console.log("  applyPart: 10 steps, 1 fact, %d gas", _left - gasleft());
     bytes32[] memory _configurations =
       vm.parseJsonBytes32Array(session, ".configurations");
@@ -534,7 +564,7 @@ contract ParityTest is
     for (uint256 k = 0; k < 20; ++k) {
       assertEq(configuration(k), k < 10 ? _genesis : _configurations[k], "the second half moves first");
     }
-    hub.applyPart(_top, _a, one(_r.facts, 0), _shapeA, level(_aboveA, 0));
+    hub.applyPart(_top, _a, one(_r.facts, 0), _shapeA, level(_aboveA, 0), opened(_r, _a));
     for (uint256 k = 0; k < 20; ++k) {
       assertEq(configuration(k), _configurations[k], "every machine moves");
     }
@@ -547,7 +577,7 @@ contract ParityTest is
     assertEq(to.balance, amount);
 
     // Again: every step is skipped, the fact stated again.
-    hub.applyPart(_top, _a, one(_r.facts, 0), _shapeA, level(_aboveA, 0));
+    hub.applyPart(_top, _a, one(_r.facts, 0), _shapeA, level(_aboveA, 0), opened(_r, _a));
     assertEq(configuration(0), _configurations[0]);
   }
 
@@ -567,20 +597,20 @@ contract ParityTest is
     vm.expectRevert(BadShape.selector);
     hub.tree(_r.steps, _r.facts, _forest);
     vm.expectRevert(BadShape.selector);
-    hub.applyPart(_top, _r.steps, _r.facts, _forest, new Level[](0));
+    hub.applyPart(_top, _r.steps, _r.facts, _forest, new Level[](0), opened(_r, _r.steps));
     vm.expectRevert(BadShape.selector);
-    hub.applyPart(_top, _r.steps, _r.facts, _forest, level(new bytes32[](2), 1));
-    hub.applyPart(_top, _r.steps, _r.facts, _forest, level(new bytes32[](2), 0));
+    hub.applyPart(_top, _r.steps, _r.facts, _forest, level(new bytes32[](2), 1), opened(_r, _r.steps));
+    hub.applyPart(_top, _r.steps, _r.facts, _forest, level(new bytes32[](2), 0), opened(_r, _r.steps));
     bytes32[] memory _configurations =
       vm.parseJsonBytes32Array(session, ".configurations");
     for (uint256 k = 0; k < 17; ++k) {
       assertEq(configuration(k), _configurations[k]);
     }
     vm.expectRevert(NothingSettled.selector);
-    hub.applyPart(_top, _r.steps, _r.facts, _forest, level(new bytes32[](2), 0));
+    hub.applyPart(_top, _r.steps, _r.facts, _forest, level(new bytes32[](2), 0), opened(_r, _r.steps));
 
     // The whole tree as one part, with no level, is the tree.
     vm.expectRevert(NothingSettled.selector);
-    hub.applyPart(_top, _r.steps, _r.facts, _r.shape, new Level[](0));
+    hub.applyPart(_top, _r.steps, _r.facts, _r.shape, new Level[](0), opened(_r, _r.steps));
   }
 }

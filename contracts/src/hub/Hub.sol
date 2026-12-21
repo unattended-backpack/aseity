@@ -5,6 +5,7 @@ import { Codec } from "../machine/Codec.sol";
 import { F } from "../verifier/F.sol";
 import { Verifier, Program } from "../verifier/Verifier.sol";
 import { Judge } from "./Judge.sol";
+import { Exit, Opening, Outbox } from "./Outbox.sol";
 import { Uploads } from "./Uploads.sol";
 
 /**
@@ -63,6 +64,11 @@ error UnknownUpload ();
 
 /// No step of a settlement applied.
 error NothingSettled ();
+
+/// A settlement's openings are not one for each step, or an applied step's
+/// opening does not hash to where it moves its machine, or does not publish
+/// exactly the exits its outbox gained (`Opening`).
+error BadOpening ();
 
 /// A machine's name is empty, or longer than `MAX_NAME` bytes.
 error BadName ();
@@ -262,6 +268,55 @@ contract Hub {
     bytes32 afterwards,
     bytes32 inbox,
     uint256 queue
+  );
+
+  /**
+    A settlement moved `machine` to the configuration `configuration`, which
+    opens to these words (`Opening`): what the machine holds and owes, for
+    anyone to read from the chain.
+
+    @param machine The machine's index.
+    @param configuration The configuration's hash.
+    @param app The kind's own word.
+    @param inbox The inbox word.
+    @param held The wei deposited and not paid out.
+    @param outbox The root of the outbox.
+    @param exits How many exits the outbox holds.
+    @param escrow The escrow's word.
+    @param posted The posted part's word.
+  */
+  event Opened (
+    uint256 indexed machine,
+    bytes32 configuration,
+    bytes32 app,
+    bytes32 inbox,
+    uint256 held,
+    bytes32 outbox,
+    uint256 exits,
+    bytes32 escrow,
+    bytes32 posted
+  );
+
+  /**
+    A settlement took exit `index` into `machine`'s outbox: a call the machine
+    makes on L1, which anyone executes through its vault.
+
+    @param machine The machine's index.
+    @param index The exit's index in the outbox.
+    @param to The account it calls, as a word.
+    @param value The wei it sends.
+    @param origin The account inside the machine it is from.
+    @param owner The account that may give it up, as a word.
+    @param data The data it calls with.
+  */
+  event Owed (
+    uint256 indexed machine,
+    uint256 indexed index,
+    bytes32 to,
+    uint256 value,
+    bytes32 origin,
+    bytes32 owner,
+    bytes data
   );
 
   /**
@@ -491,6 +546,12 @@ contract Hub {
 
   /// Every machine created, by index.
   Machine[] public machines;
+
+  /// How many exits each machine's outbox holds where it is settled: all of
+  /// them published (`Owed`).
+  mapping (
+    uint256 _machine => uint256 _exits
+  ) public exitCount;
 
   /// Every machine's queue, by position.
   mapping (
@@ -1235,16 +1296,19 @@ contract Hub {
       `NotVerified` unless a verification of this tree under them has
       finished, and with `NothingSettled` if no step applies and there is no
       fact.
+    @param _openings One for each step, in order: what a step that applies
+      publishes (`Opening`); reverts with `BadOpening` otherwise.
   */
   function settleTree (
     Step[] calldata _steps,
     Fact[] calldata _facts,
     bytes calldata _shape,
     uint256[] calldata _claim,
-    bytes32 _link
+    bytes32 _link,
+    Opening[] calldata _openings
   ) external {
     _verified(_tree(_steps, _facts, _shape), _claim, _link);
-    _apply(_steps, _facts);
+    _apply(_steps, _facts, _openings);
   }
 
   /**
@@ -1307,13 +1371,16 @@ contract Hub {
       reverts with `BadShape` on a list of more than `FANOUT` words or a place
       the part's words do not fit at. Reverts with `NothingSettled` if no step
       applies and there is no fact.
+    @param _openings One for each of the part's steps, as `settleTree` takes
+      them.
   */
   function applyPart (
     bytes32 _top,
     Step[] calldata _steps,
     Fact[] calldata _facts,
     bytes calldata _shape,
-    Level[] calldata _levels
+    Level[] calldata _levels,
+    Opening[] calldata _openings
   ) external {
     bytes32[] memory _words = _forest(_steps, _facts, _shape);
     bytes32 _at;
@@ -1342,7 +1409,7 @@ contract Hub {
     if (_at != _top || !landed[_top]) {
       revert NotLanded();
     }
-    _apply(_steps, _facts);
+    _apply(_steps, _facts, _openings);
   }
 
   /**
@@ -1468,8 +1535,12 @@ contract Hub {
   */
   function _apply (
     Step[] memory _steps,
-    Fact[] memory _facts
+    Fact[] memory _facts,
+    Opening[] calldata _openings
   ) private {
+    if (_openings.length != _steps.length) {
+      revert BadOpening();
+    }
     if (_facts.length > 0) {
       bytes32[] memory _words = new bytes32[](_facts.length);
       for (uint256 i = 0; i < _facts.length; ++i) {
@@ -1503,9 +1574,51 @@ contract Hub {
         _step.machine, _step.before, _step.afterwards, _step.consumed,
         _step.queue
       );
+      _open(_step, _openings[i]);
     }
     if (!_any) {
       revert NothingSettled();
+    }
+  }
+
+  /**
+    Publish what a step that applied moved its machine to: its configuration,
+    opened, and every exit its outbox gained, each logged (`Opened`, `Owed`).
+    The opening must hash to the configuration the step reaches, and the exits
+    must be exactly those from the count the hub holds for the machine to the
+    count the opening states, the outbox's root over them its root: so no exit
+    a settlement takes in goes unpublished. The step is proven; the opening
+    only shows what it proved, and is checked against it, never trusted.
+
+    @param _step The step, which applied.
+    @param _o Its opening; reverts with `BadOpening` unless it is the step's.
+  */
+  function _open (
+    Step memory _step,
+    Opening calldata _o
+  ) private {
+    if (Outbox.configuration(_o.envelope) != _step.afterwards) {
+      revert BadOpening();
+    }
+    uint256 _from = exitCount[_step.machine];
+    if (_o.envelope.exits != _from + _o.exits.length) {
+      revert BadOpening();
+    }
+    (bool _ok, bytes32 _root) = Outbox.root(_o.edge, _from, _o.exits);
+    if (!_ok || _root != _o.envelope.outbox) {
+      revert BadOpening();
+    }
+    exitCount[_step.machine] = _o.envelope.exits;
+    emit Opened(
+      _step.machine, _step.afterwards, _o.envelope.app, _o.envelope.inbox,
+      _o.envelope.held, _o.envelope.outbox, _o.envelope.exits,
+      _o.envelope.escrow, _o.envelope.posted
+    );
+    for (uint256 j = 0; j < _o.exits.length; ++j) {
+      Exit calldata _x = _o.exits[j];
+      emit Owed(
+        _step.machine, _from + j, _x.to, _x.value, _x.origin, _x.owner, _x.data
+      );
     }
   }
 

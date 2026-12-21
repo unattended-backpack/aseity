@@ -24,15 +24,17 @@
       { label: 'Domain', value: m.domain, words: 'The signature domain unique to this specific machine.' },
       { label: 'State', value: m.settled.configuration, words: "The machine's state as settled to Ethereum." },
     ];
-    // A machine the page does not run: the state its unsettled messages lead to, and its outbox, stand only inside
-    // hashes the chain holds, and the page cannot work them out without its program.
+    // A machine the page does not run: the state its unsettled messages lead to stands only inside a hash, and the page
+    // cannot work it out without its program; its inbox and outbox are as the last settlement left and published them.
     const unknown = "Not known: this page does not run this machine's program.";
     out.push(
       { label: 'Pending State', value: m.tip ? m.tip.configuration : unknown, words: "The machine's state including proofs not yet settled to Ethereum." },
       m.tip
         ? { label: 'Inbox', value: m.tip.inbox, words: 'The hash of all machine inbox messages from Ethereum.' }
         : { label: 'Inbox', value: m.settled.inbox ?? unknown, words: 'The hash of all machine inbox messages from Ethereum, as far as the machine has settled.' },
-      { label: 'Outbox', value: m.tip ? (m.tip.outbox ?? null) : unknown, words: 'The hash of all machine outbox messages to Ethereum.' },
+      m.tip
+        ? { label: 'Outbox', value: m.tip.outbox ?? null, words: 'The hash of all machine outbox messages to Ethereum.' }
+        : { label: 'Outbox', value: m.settled.envelope?.outbox ?? unknown, words: 'The hash of all machine outbox messages to Ethereum, as the last settlement published it.' },
     );
     return out;
   });

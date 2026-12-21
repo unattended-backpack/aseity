@@ -116,7 +116,7 @@
       note.say('Handing it to the operator');
       await handEntry(body);
       note.say(`Proven in ${((performance.now() - at) / 1000).toFixed(1)} s and handed to the operator: it enters the run once a batch carries it.`
-        + (withdraw ? ' Once settled it is an exit: pin it and withdraw under Exits.' : ''), 'good');
+        + (withdraw ? ' Once settled it is an exit: pin it and withdraw under Outbox.' : ''), 'good');
     });
   };
 

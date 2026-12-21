@@ -104,27 +104,21 @@
 </div>
 <div class="stack">
       <section>
-        <h2>Exits</h2>
+        <h2>Outbox</h2>
         <p class="about">
-          An exit is a call this machine makes on Ethereum out of the Ether it holds: a payment to an address, such as a
-          withdrawal of its coins, or a call to a contract with data, which the contract is told came from an account inside
-          the machine. Its messages make exits. Once a settlement takes an exit in, anyone can execute it, once. A call that
-          fails, short of gas or refused, changes nothing and can be executed again; only the exit's owner can give it up, and
-          have its Ether sent to itself. An execution reads the state the machine is settled at, or one pinned under Pinned
-          States.
+          The outbox holds the calls this machine makes on Ethereum out of the Ether it holds, its exits: a payment to an
+          address, such as a withdrawal of its coins, or a call to a contract with data, which the contract is told came from
+          an account inside the machine. Its messages make exits. Every settlement publishes the exits it takes in, and the hub
+          checks them against the state it settles, so every settled exit stands on Ethereum for anyone to read and execute,
+          once. A call that fails, short of gas or refused, changes nothing and can be executed again; only the exit's owner can
+          give it up, and have its Ether sent to itself. An execution reads the state the machine is settled at, or one pinned
+          under Pinned States.
         </p>
-        {#if !m.tip || all}
-          <div class="contents" data-sk-unless="tip">
-            <p class="about">
-              This page does not run this machine's program. Its exits stand in its outbox, which the chain holds only inside the
-              hash of its state, so the page lists the exits its vault has paid: executed, or given up by their owner. Whoever runs
-              the program can execute the others, or give them up, through its vault.
-            </p>
-            <p class="note"><Skeleton chars={34} /></p>
-          </div>
-        {/if}
-        {#if m.tip || all}
-        <div class="contents" data-sk-if="tip">
+        <div class="facts-grid">
+          <p class="fact"><b>Exits Settled</b><span><Skeleton chars={4} /></span></p>
+          <p class="fact"><b>Ether Held</b><span><Skeleton chars={12} /></span></p>
+          <p class="fact"><b>Root</b><span><Skeleton chars={20} /></span></p>
+        </div>
         {#if m.exits || all}
           <div class="scroll window" data-sk-if="exits"><table class="fixed stack-lg"><colgroup><col style:width="calc(6ch + 20px)" /><col /><col style:width="calc(22ch + 20px)" /><col /><col /><col /><col style:width="calc(22ch + 36px)" /></colgroup>
             <thead><tr><th class="num">#</th><th>To</th><th class="num">Amount</th><th>Data</th><th>Origin</th><th>Owner</th><th></th></tr></thead>
@@ -134,8 +128,6 @@
           </table></div>
         {/if}
         {#if !m.exits || all}<p class="note" data-sk-unless="exits">No exit yet.</p>{/if}
-        </div>
-        {/if}
       </section>
     </div>
     <div class="stack">

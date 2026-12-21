@@ -117,9 +117,9 @@ export function readRoot(frame: Record<string, unknown>): Root {
  * Hub.settleTree, Hub.land and Hub.applyPart: the calls to the hub a settlement makes. A tree that fits one transaction
  * settles by the first; a wider one lands by the second and applies in parts by the third.
  */
-const SETTLE_TREE = '0x0d534205';
+const SETTLE_TREE = '0x0503b557';
 const LAND = '0x011ee053';
-const APPLY_PART = '0x9c550cc4';
+const APPLY_PART = '0xc391cf23';
 
 /**
  * Why a settlement's transactions must not be sent, or null if they may. The operator that names them is not trusted with

@@ -7,7 +7,7 @@ const HUB = '0x' + 'aB'.repeat(20);
 const VERIFIER = '0x' + 'Cd'.repeat(20);
 const OTHER = '0x' + '11'.repeat(20);
 const advance = { to: VERIFIER, data: '0x7b67a6d7' + '00'.repeat(64), gas: '0x9d8c3f' };
-const settle = { to: HUB, data: '0x0d534205' + '00'.repeat(64), gas: '0x17135' };
+const settle = { to: HUB, data: '0x0503b557' + '00'.repeat(64), gas: '0x17135' };
 const root = (transactions: unknown[], more = {}) => readRoot({ id: 'root-1', steps: [{ machine: 0, before: '0x01', after: '0x02' }], transactions, ...more });
 
 test('a real settlement may be sent', () => {

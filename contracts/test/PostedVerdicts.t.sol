@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: LicenseRef-(SEPPUKU WITH VPL) WITH AGPL-3.0-only
 pragma solidity ^0.8.31;
 
+import { Opening } from "../src/hub/Outbox.sol";
+import { Opened } from "./Opened.sol";
 import {
   Hub, Fact, Level, Step as Move, UnknownBatch, Contrary
 } from "../src/hub/Hub.sol";
@@ -113,7 +115,7 @@ contract PostedVerdictsTest is Test {
     if (_batches.length > 1) {
       _shape[_batches.length] = bytes1(uint8(2 + _batches.length - 1));
     }
-    hub.settleTree(new Move[](0), _facts, _shape, new uint256[](0), 0);
+    hub.settleTree(new Move[](0), _facts, _shape, new uint256[](0), 0, new Opening[](0));
   }
 
   function list1 (bytes32 _x) internal pure returns (bytes32[] memory _l) {
@@ -134,7 +136,7 @@ contract PostedVerdictsTest is Test {
     }
     bytes32 _inbox = _batches.length == 0 ? _acc : Posted.inbox(_acc, _vacc);
     return Move({
-      machine: a, before: 0, afterwards: keccak256(abi.encode("after", _position)), consumed: _inbox,
+      machine: a, before: 0, afterwards: Opened.configuration(keccak256(abi.encode("after", _position))), consumed: _inbox,
       queue: _position
     });
   }
@@ -142,7 +144,10 @@ contract PostedVerdictsTest is Test {
   function settle (Move memory _step) internal {
     Move[] memory _steps = new Move[](1);
     _steps[0] = _step;
-    hub.settleTree(_steps, new Fact[](0), one(0x00), new uint256[](0), 0);
+    // The step reaches the configuration of an envelope that owes nothing, named by its queue position.
+    Opening[] memory _openings = new Opening[](1);
+    _openings[0] = Opened.opening(keccak256(abi.encode("after", _step.queue)));
+    hub.settleTree(_steps, new Fact[](0), one(0x00), new uint256[](0), 0, _openings);
   }
 
   function verdicts1 (uint8 _v) internal pure returns (uint8[] memory _l) {
@@ -245,7 +250,7 @@ contract PostedVerdictsTest is Test {
     bytes32[] memory _words = new bytes32[](2);
     _words[0] = hub.batchFacts(_first);
     _levels[0] = Level({ words: _words, place: 1 });
-    hub.applyPart(_top, new Move[](0), _part, one(0x01), _levels);
+    hub.applyPart(_top, new Move[](0), _part, one(0x01), _levels, new Opening[](0));
     assertEq(hub.verdicts(_second), 1);
     assertEq(hub.verdicts(_first), 0, "only the part's batch");
   }
@@ -264,7 +269,8 @@ contract PostedVerdictsTest is Test {
     bytes32 _acc = Codec.hash(Codec.hash(0, _c0), _c1);
     bytes32 _vacc = Posted.verdictStep(Posted.verdictStep(0, _first, 1), _second, 1);
     Move memory _fresh = Move({
-      machine: a, before: keccak256(abi.encode("after", uint256(1))), afterwards: keccak256("two"),
+      machine: a, before: Opened.configuration(keccak256(abi.encode("after", uint256(1)))),
+      afterwards: Opened.configuration(keccak256(abi.encode("after", uint256(2)))),
       consumed: Posted.inbox(_acc, Posted.verdictStep(0, _second, 1)), queue: 2
     });
     assertEq(hub.hindrance(_fresh), 2, "a chain restarted at the step does not match");
@@ -289,7 +295,7 @@ contract PostedVerdictsTest is Test {
     uint8[] memory _accepted = new uint8[](2);
     (_accepted[0], _accepted[1]) = (1, 1);
     Move memory _step = fold(2, _both, _accepted);
-    _step.before = keccak256(abi.encode("after", uint256(1)));
+    _step.before = Opened.configuration(keccak256(abi.encode("after", uint256(1))));
     assertEq(hub.hindrance(_step), 6, "a batch with no verdict yet is crossed by no step");
     assertEq(hub.verdicts(_junk), 0);
   }
