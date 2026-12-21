@@ -14,7 +14,7 @@
 </script>
 
 <section>
-  <h2>Post a message</h2>
+  <h2>Inbox</h2>
   {#if examples}
     <div class="chips">{#each examples as [name]}<button type="button" disabled>{name}</button>{/each}</div>
   {/if}

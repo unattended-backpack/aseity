@@ -26,24 +26,24 @@
   const label = $derived(
     unset ? 'Set Operator'
     : !open ? 'Connecting to the Operator'
-    : !account.using ? 'Connect a Wallet to Post'
-    : note.busy ? 'Posting'
-    : !pool.length ? 'Nothing to Post'
-    : 'Post ' + plural(pool.length, 'Entry', 'Entries') + ' as a Batch');
+    : !account.using ? 'Connect a Wallet to Batch'
+    : note.busy ? 'Batching'
+    : !pool.length ? 'Nothing to Batch'
+    : 'Batch ' + plural(pool.length, 'Entry', 'Entries'));
   const help = $derived(
-    !pool.length ? 'Entries handed to the operator wait in its pool, where only the operator holds them. Posting writes them to Ethereum as one batch: their order is then fixed and anyone can read them, so none can be lost or dropped, and a settlement can take them in.'
-    : 'The pool holds ' + listed(machines.map((m) => number(pool.filter((x) => x === m).length) + ' on machine ' + m)) + '. Any account may post it.'
-      + (proving ? ' The operator is still proving ' + plural(proving, 'entry', 'entries') + ' for the batch: a post now waits for ' + (proving === 1 ? 'it' : 'them') + ', seconds each.' : ''));
+    !pool.length ? 'Entries handed to the operator wait in its pool, where only the operator holds them. Batching writes them to Ethereum as one batch: their order is then fixed and anyone can read them, so none can be lost or dropped, and a settlement can take them in.'
+    : 'The pool holds ' + listed(machines.map((m) => number(pool.filter((x) => x === m).length) + ' on machine ' + m)) + '. Any account may batch it.'
+      + (proving ? ' The operator is still proving ' + plural(proving, 'entry', 'entries') + ' for the batch: batching now waits for ' + (proving === 1 ? 'it' : 'them') + ', seconds each.' : ''));
 
   const go = () => note.run(async () => {
     note.say('The operator proves the batch');
     const carried = await postPool((text) => note.say(text));
-    note.say('Posted a batch of ' + plural(carried, 'entry', 'entries') + ': the run takes it as the operator reads the chain.', 'good');
+    note.say('Batched ' + plural(carried, 'entry', 'entries') + ': the run takes it as the operator reads the chain.', 'good');
   });
 </script>
 
 <section>
-  <h2>Post</h2>
+  <h2>Operator's Pool</h2>
   <!-- The button, and what it does beside it; under them, how the last press went. -->
   <div class="act">
     <button type="button" class="primary post-pool" id="post-pool" class:busy={note.busy} disabled={!unset && (!ready || !pool.length)} onclick={unset ? setOperator : go}>{label}</button>

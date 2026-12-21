@@ -67,7 +67,7 @@
 </script>
 
 <section>
-  <h2>Post a message</h2>
+  <h2>Inbox</h2>
   {#if examples}
     <div class="chips">{#each examples as [name, a, b]}<button type="button" onclick={() => example(a, b)}>{name}</button>{/each}</div>
   {/if}
