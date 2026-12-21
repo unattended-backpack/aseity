@@ -10,11 +10,11 @@ import { proxy } from '../support/proxy'
 // a vault made and sealed; created on chain by its first send, through the
 // EntryPoint; two direct sends; a rotation, after which the new key signs; a
 // stall, which nothing resolves but the holder signing again at a fee they
-// chose; the lock. Then the backup Chrome exported opens in Firefox, to the
-// same vault, whose rotated key still signs there.
+// chose; the lock. Then the backup Chrome exported before the rotation opens in
+// Firefox, to the same vault: its seed makes the rotated key again, which signs.
 //
 // Each step goes through the background's own request handler, the one the
-// popup asks; the popup's markup has its own test (popup.spec.ts).
+// popup asks.
 
 const PASSWORD = 'correct horse battery staple'
 const FUND = 10n ** 16n
@@ -65,8 +65,10 @@ async function settled(bg: Background): Promise<State> {
 async function ready(bg: Background): Promise<void> {
   await expect.poll(() => bg.run<boolean>('typeof globalThis.arkTest === "object"'), { timeout: 15_000 }).toBe(true)
   await bg.run('globalThis.arkTest.reset()')
-  await ask(bg, { type: 'ark:settings', settings: { chainId: 1337, rpcUrl: local, lockMinutes: 30 } })
 }
+
+/** Gives Ark the node, once unlocked (it checks the node, and asks nothing locked): its chain is the one it answers. */
+const useNode = (bg: Background, url = local): Promise<State> => ask(bg, { type: 'ark:node', url })
 
 const pay = (to: string, value: bigint) => [{ to, value: value.toString(), data: '0x' }]
 const fresh = (): string => '0x' + randomBytes(20).toString('hex')
@@ -76,6 +78,7 @@ async function life(bg: Background): Promise<{ sealed: string; account: string }
   await ready(bg)
   let state = await hook(bg, `create(${JSON.stringify(PASSWORD)})`)
   expect(state.stage).toBe('unlocked')
+  state = await useNode(bg)
   const account = state.account!
   expect(state.status!.deployed).toBe(false)
   expect(state.status!.headIndex).toBe(0)
@@ -83,26 +86,79 @@ async function life(bg: Background): Promise<{ sealed: string; account: string }
   // The first send is refused until the head holds its fund, and says so.
   await setBalance(account, 10n ** 18n)
   const to = fresh()
-  expect(await refused(bg, { type: 'ark:send', calls: pay(to, MILLI) })).toMatch(/holds nothing/)
+  expect(await refused(bg, { type: 'ark:send', calls: pay(to, MILLI) })).toMatch(/the relay account cannot afford gas\./)
   await setBalance(state.status!.head, FUND)
 
   // Created through the EntryPoint, by its first send.
   const preview = await ask<{ lines: { text: string }[] }>(bg, { type: 'ark:preview', calls: pay(to, MILLI) })
-  expect(preview.lines[0]!.text).toContain('Send 0.001 ETH to')
-  expect(preview.lines.at(-1)!.text).toContain('next address')
-  state = await ask(bg, { type: 'ark:send', calls: pay(to, MILLI) })
+  expect(preview.lines[0]!.text).toContain('Send 0.001 Ether to')
+  // One line a call: the relay chain's fund is not among them.
+  expect(preview.lines).toHaveLength(1)
+  // At the price its Sign and Send view shows: the node's base fee doubled (the vault is not yet made), its priority
+  // fee, and the gas the node estimates before the key signs, with the room the core leaves; the transaction carries
+  // that limit, and pays at most that price.
+  type Gas = { base: string | null; priority: string; chosen: { base: string; priority: string } | null; created: boolean | null }
+  const first = await ask<Gas>(bg, { type: 'ark:gas' })
+  expect(first.created).toBe(false)
+  const firstLimit = await ask<string>(bg, { type: 'ark:gas-limit', calls: pay(to, MILLI) })
+  expect(BigInt(firstLimit)).toBeGreaterThan(100_000n)
+  const firstPrice = { base: (2n * BigInt(first.base!)).toString(), priority: first.priority, limit: firstLimit }
+  state = await ask(bg, { type: 'ark:send', calls: pay(to, MILLI), price: firstPrice })
   expect(state.history[0]!.kind).toBe('EntryPoint')
+  const creation = (await rpc('eth_getTransactionByHash', [state.history[0]!.hash])) as { gas: string; maxFeePerGas: string; maxPriorityFeePerGas: string }
+  expect(BigInt(creation.gas)).toBe(BigInt(firstLimit))
+  expect(BigInt(creation.maxFeePerGas)).toBe(BigInt(firstPrice.base) + BigInt(firstPrice.priority))
+  expect(BigInt(creation.maxPriorityFeePerGas)).toBe(BigInt(firstPrice.priority))
   state = await settled(bg)
   expect(state.status!.deployed).toBe(true)
   expect(await balance(to)).toBe(MILLI)
 
   // Two direct sends.
   for (const n of [2n, 3n]) {
-    await ask(bg, { type: 'ark:send', calls: pay(to, MILLI) })
+    // The second at a gas price of the holder's own: kept, the send goes at it (a direct send's legacy price, the
+    // base fee chosen and the priority fee on it), and the estimate is followed again once it is dropped.
+    const before = await ask<Gas>(bg, { type: 'ark:gas' })
+    expect(before.chosen).toBeNull()
+    expect(before.created).toBe(true)
+    expect(BigInt(before.base!)).toBeGreaterThan(0n)
+    const chosen = { base: (BigInt(before.base!) * 3n).toString(), priority: '300000000' }
+    // Either alone is kept alone: the other follows the node.
+    if (n === 2n) {
+      expect((await ask<Gas>(bg, { type: 'ark:gas-set', chosen: { priority: '300000000' } })).chosen).toEqual({ priority: '300000000' })
+      expect((await ask<Gas>(bg, { type: 'ark:gas-set', chosen: null })).chosen).toBeNull()
+    }
+    if (n === 3n) expect((await ask<Gas>(bg, { type: 'ark:gas-set', chosen })).chosen).toEqual(chosen)
+    // The first at the price its view shows: the limit estimated before the key signs is enough, and not far over; a
+    // limit below what the signed transaction needs is refused, and nothing is sent.
+    const limit = n === 2n ? await ask<string>(bg, { type: 'ark:gas-limit', calls: pay(to, MILLI) }) : null
+    if (n === 2n) {
+      const low = { base: ((BigInt(before.base!) * 9n) / 8n).toString(), priority: before.priority, limit: '30000' }
+      expect(await refused(bg, { type: 'ark:send', calls: pay(to, MILLI), price: low })).toMatch(/a gas limit of 30000 is below the \d+ this transaction needs; nothing was sent\./)
+    }
+    const price = limit ? { base: ((BigInt(before.base!) * 9n) / 8n).toString(), priority: before.priority, limit } : undefined
+    const sent = await ask<State>(bg, { type: 'ark:send', calls: pay(to, MILLI), ...(price ? { price } : {}) })
+    if (n === 2n) {
+      const tx = (await rpc('eth_getTransactionByHash', [sent.history[0]!.hash])) as { gas: string; gasPrice: string }
+      expect(BigInt(tx.gas)).toBe(BigInt(limit!))
+      expect(BigInt(tx.gasPrice)).toBe(BigInt(price!.base) + BigInt(price!.priority))
+      const receipt = (await rpc('eth_getTransactionReceipt', [sent.history[0]!.hash])) as { gasUsed: string; status: string } | null
+      if (receipt) {
+        expect(receipt.status).toBe('0x1')
+        expect(BigInt(receipt.gasUsed) * 6n / 5n).toBeGreaterThan(BigInt(limit!))
+      }
+    }
+    if (n === 3n) {
+      const tx = (await rpc('eth_getTransactionByHash', [sent.history[0]!.hash])) as { gasPrice: string }
+      expect(BigInt(tx.gasPrice)).toBe(BigInt(chosen.base) + BigInt(chosen.priority))
+      expect((await ask<Gas>(bg, { type: 'ark:gas-set', chosen: null })).chosen).toBeNull()
+    }
     state = await settled(bg)
     expect(await balance(to)).toBe(n * MILLI)
   }
   expect(state.history.filter((e) => e.kind === 'direct' && e.status === 'landed').length).toBe(2)
+
+  // The backup, before the rotation: the seed makes the rotated key again from it (the Firefox test below).
+  const early = await ask<{ sealed: string; account: string }>(bg, { type: 'ark:export' })
 
   // A rotation: the new key is sealed first, and signs once the rotation lands.
   const rotation = await ask<{ lines: { text: string }[] }>(bg, { type: 'ark:rotate-preview' })
@@ -149,7 +205,7 @@ async function life(bg: Background): Promise<{ sealed: string; account: string }
   state = await hook(bg, `unlock(${JSON.stringify(PASSWORD)})`)
   expect(state.stage).toBe('unlocked')
 
-  return ask<{ sealed: string; account: string }>(bg, { type: 'ark:export' })
+  return early
 }
 
 test.describe.serial('the vault', () => {
@@ -173,12 +229,13 @@ test.describe.serial('the vault', () => {
     }
   })
 
-  test("firefox: Chrome's backup opens to the same vault, and its rotated key signs", async () => {
+  test("firefox: Chrome's backup, from before the rotation, opens to the same vault, and its rotated key signs", async () => {
     expect(backup, 'the Chrome test ran first').toBeDefined()
     const bg = await launchFirefox()
     try {
       await ready(bg)
       let state = await hook(bg, `import(${JSON.stringify(backup!.sealed)}, ${JSON.stringify(PASSWORD)})`)
+      state = await useNode(bg)
       expect(state.account).toBe(backup!.account)
       expect(state.liveKey).toBe(1)
       const to = fresh()
@@ -200,8 +257,8 @@ for (const [name, launch] of [
     const bg = await launch()
     try {
       await ready(bg)
-      await ask(bg, { type: 'ark:settings', settings: { chainId: 1337, rpcUrl: node.url, lockMinutes: 30 } })
       let state = await hook(bg, `create(${JSON.stringify(PASSWORD)})`)
+      state = await useNode(bg, node.url)
       await setBalance(state.account!, 10n ** 18n)
       await setBalance(state.status!.head, FUND)
       const to = fresh()
@@ -211,7 +268,7 @@ for (const [name, launch] of [
       state = await ask(bg, { type: 'ark:state' })
       const lost = state.history[0]!
       expect(lost.status).toBe('pending')
-      expect(lost.lines[0]!.text).toContain('Send 0.001 ETH to')
+      expect(lost.lines[0]!.text).toContain('Send 0.001 Ether to')
       expect(await refused(bg, { type: 'ark:send', calls: pay(to, 1n) })).toMatch(/has not landed yet/)
       const fees = await ask<{ least: string }>(bg, { type: 'ark:fees', hash: lost.hash })
       state = await ask(bg, { type: 'ark:resign', hash: lost.hash, fee: fees.least })

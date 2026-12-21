@@ -3,18 +3,18 @@
 use std::marker::PhantomData;
 
 use crate::merkle::{Hash, hash_to_scalars};
-use crate::{FiatShamirState, Scalar, Search, grinding_bits};
+use crate::{FiatShamirState, Scalar, Search};
 
-/// Writes the proof's bytes, a scalar as the verifier's field element's two words and a Merkle opening as
-/// [`crate::merkle::open`] gives it. The verifier reads the scalars from the front and the openings from the back, so
-/// the openings follow the scalars, the last one first. A long grind searches on `S`.
+/// Writes the proof's bytes, a scalar as the verifier's field element's three words, a root as its 32 bytes and a
+/// Merkle opening as [`crate::merkle::open`] gives it. The verifier reads the scalars from the front and the openings
+/// from the back, so the openings follow the scalars, the last one first. A long grind searches on `S`.
 ///
 /// # Hidden scalars
 ///
-/// A zero-knowledge prover sends some scalars under a one-time pad (upstream's #620, ported to `main`).
+/// A zero-knowledge prover sends some scalars under a one-time pad (upstream's #620, ported to `main`; `crates/zk`).
 ///
 /// - While hiding is on, each scalar travels as `x + key`, the pad's next key, used once. A key is one element of
-///   `E`, so it pads one scalar: in `E`, addition is XOR of the two words.
+///   `E`, so it pads one scalar: in `E`, addition is XOR of the three limbs.
 /// - The state binds the padded value, which is all the proof carries.
 /// - A grind's nonce is public and travels in the clear. A root is no scalar of the protocol: sending one while hiding
 ///   is on panics, as do running out of keys and hiding without keys.
@@ -46,8 +46,8 @@ impl<F: Scalar> OneTimePad<F> {
     fn apply(&mut self, x: F) -> F {
         let key = *self.keys.get(self.used).expect("a key for every hidden scalar");
         self.used += 1;
-        let ([x0, x1], [k0, k1]) = (x.to_limbs(), key.to_limbs());
-        F::from_limbs([x0 ^ k0, x1 ^ k1])
+        let ([x0, x1, x2], [k0, k1, k2]) = (x.to_limbs(), key.to_limbs());
+        F::from_limbs([x0 ^ k0, x1 ^ k1, x2 ^ k2])
     }
 }
 
@@ -108,23 +108,12 @@ impl<F: Scalar, S: Search> ProverState<F, S> {
         self.pad.as_ref().map_or(0, |pad| pad.used)
     }
 
-    /// The scalars written so far, which a verifier may replay. The openings come at the end, in [`Self::into_proof`].
-    pub fn proof(&self) -> &[u8] {
-        &self.proof
-    }
-
-    /// The proof as it would end here, openings included: what a zero-knowledge prover replays to record its own
-    /// hidden section before the outer proof follows.
-    pub fn snapshot(&self) -> Vec<u8> {
-        let mut proof = self.proof.clone();
-        proof.extend(self.openings.iter().rev().flatten());
-        proof
-    }
-
     /// The proof as it stands: what [`Self::into_proof`] would return now. For a protocol that goes on past a proof
     /// it must first read back (a program opening, whose claim the verifier's own walk of the proof names).
     pub fn proof_so_far(&self) -> Vec<u8> {
-        self.snapshot()
+        let mut proof = self.proof.clone();
+        proof.extend(self.openings.iter().rev().flatten());
+        proof
     }
 
     pub fn into_proof(mut self) -> Vec<u8> {
@@ -132,8 +121,8 @@ impl<F: Scalar, S: Search> ProverState<F, S> {
         self.proof
     }
 
-    fn send(&mut self, [c0, c1]: [u64; 2]) {
-        self.proof.extend(verifier::E::new(c0, c1).to_bytes());
+    fn send(&mut self, [c0, c1, c2]: [u64; 3]) {
+        self.proof.extend(verifier::E::new(c0, c1, c2).to_bytes());
     }
 
     pub fn sample(&mut self) -> F {
@@ -150,10 +139,8 @@ impl<F: Scalar, S: Search> ProverState<F, S> {
     }
 
     /// Transmit a scalar into the proof AND bind it into the state (the two are
-    /// inseparable: you cannot send without binding).
+    /// inseparable: you cannot send without binding). While hiding is on, `x` travels, and is bound, as `x + key`.
     #[inline]
-    ///
-    /// While hiding is on, `x` travels, and is bound, as `x + key`.
     pub fn add_scalar(&mut self, x: F) {
         let x = match self.pad.as_mut().filter(|pad| pad.hiding) {
             Some(pad) => pad.apply(x),
@@ -169,16 +156,18 @@ impl<F: Scalar, S: Search> ProverState<F, S> {
         }
     }
 
-    /// Transmit a root as its two scalars, not as a byte string, so the recursion guest replays
-    /// one shape for every digest. Sending it is what binds it: no verifier absorbs a root
-    /// separately.
+    /// Transmit a root as its 32 bytes and bind it as its two halves ([`hash_to_scalars`]), so the recursion guest
+    /// replays one shape for every digest. Sending it is what binds it: no verifier absorbs a root separately.
     ///
     /// # Panics
     ///
     /// Panics while hiding is on: a padded root would bind nothing the verifier can check.
     pub fn add_root(&mut self, root: &Hash) {
         assert!(!self.is_hidden(), "a root travels in the clear");
-        self.add_scalars(&hash_to_scalars(root));
+        for half in hash_to_scalars(root) {
+            self.fs.observe(half);
+        }
+        self.proof.extend(root);
     }
 
     /// Send one sumcheck round polynomial, as its COEFFICIENTS, constant first.
@@ -191,9 +180,6 @@ impl<F: Scalar, S: Search> ProverState<F, S> {
     /// plain round has `h(0) + h(1) = Σ_{i≥1} c_i = claim`, which fixes `c_1`,
     /// and a round whose `eq` weight `r` was factored out has
     /// `(1 + r)·h(0) + r·h(1) = c_0 + r·Σ_{i≥1} c_i = claim`, which fixes `c_0`.
-    ///
-    /// Then the round's grind: the round's error is its degree over `|E|`, the degree of the whole round
-    /// polynomial, eq factor included.
     pub fn add_round_poly(&mut self, coeffs: &[F], eq: bool) {
         assert!(coeffs.len() >= 2, "a round polynomial has at least two coefficients");
         let fixed = usize::from(!eq);
@@ -202,7 +188,6 @@ impl<F: Scalar, S: Search> ProverState<F, S> {
                 self.add_scalar(c);
             }
         }
-        self.grind(grinding_bits((coeffs.len() - 1 + usize::from(eq)) as u128));
     }
 
     /// Proof-of-work grind of `bits` before the next challenge, which divides that verifier message's
@@ -211,24 +196,7 @@ impl<F: Scalar, S: Search> ProverState<F, S> {
     /// is nothing: no nonce, no permutation.
     pub fn grind(&mut self, bits: u32) {
         if let Some(nonce) = self.fs.grind::<S>(bits) {
-            self.send([nonce, 0]);
-        }
-    }
-
-    /// [`Self::grind`] of `bits > 0`, then [`Self::sample`], stepping past passing nonces whose challenge is not
-    /// `usable`: a verifier accepts any passing nonce.
-    pub fn grind_sample(&mut self, bits: u32, usable: impl Fn(F) -> bool) -> F {
-        let mut from = 0;
-        loop {
-            let mut fs = self.fs.clone();
-            let nonce = fs.grind_from::<S>(bits, from).expect("a grind of nonzero bits");
-            let challenge = fs.sample();
-            if usable(challenge) {
-                self.fs = fs;
-                self.send([nonce, 0]);
-                return challenge;
-            }
-            from = nonce + 1;
+            self.send([nonce, 0, 0]);
         }
     }
 }
@@ -243,12 +211,12 @@ mod tests {
 
     #[test]
     fn a_hidden_scalar_travels_padded_and_is_bound_as_sent() {
-        // Two keys; one scalar clear, two hidden around a grind and its challenge, one clear again.
+        // Two keys, every limb nonzero; one scalar clear, two hidden around a grind and its challenge, one clear again.
         //
         //     sent:   a        b + k0    nonce    c + k1    d
         //     hidden: no       yes       clear    yes       no
-        let keys = [E::new(10, 20), E::new(40, 50)];
-        let [a, b, c, d] = [1, 2, 3, 4].map(|i| E::new(i, 0));
+        let keys = [E::new(10, 20, 30), E::new(40, 50, 60)];
+        let [a, b, c, d] = [1, 2, 3, 4].map(|i| E::new(i, i << 8, i << 16));
         let mut ps = Prover::new([0; 4], [0; 4]);
         ps.set_keys(keys.to_vec());
         ps.add_scalar(a);
@@ -263,10 +231,13 @@ mod tests {
         assert_eq!(ps.keys_used(), 2);
         let proof = ps.into_proof();
 
-        // The verifier reads the padded values as they are, and draws the prover's challenge from them.
+        // The verifier reads the padded values as they are, every limb padded, and draws the prover's challenge from
+        // them.
         let mut t = Transcript::new(&proof, Digest([0; 32]), Digest([0; 32]), true);
         t.set_hidden(true);
-        assert_eq!(t.next_scalars(2).unwrap(), [a, b + keys[0]]);
+        let read = t.next_scalars(2).unwrap();
+        assert_eq!(read, [a, b + keys[0]]);
+        assert!(read[1].c0 != b.c0 && read[1].c1 != b.c1 && read[1].c2 != b.c2);
         t.grind_check(4).unwrap();
         assert_eq!(t.sample(), between);
         assert_eq!(t.next_scalar().unwrap(), c + keys[1]);

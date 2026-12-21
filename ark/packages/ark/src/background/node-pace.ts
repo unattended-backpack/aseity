@@ -1,6 +1,8 @@
 // Requests to a node, paced to its rate and asked again when it says to slow down. Public nodes refuse a burst: the
 // relay chain's settling and a send read the node in quick runs, and a refusal there would fail the holder's send.
 
+import { isSocket, socketPost } from '../lib/socket-rpc'
+
 /** Requests a second to one node, as the page asks a node it suggests: public nodes refuse more. */
 export const NODE_RATE = 10
 /** Waits, in seconds, before asking again a node that refused for the rate: about half a minute in all. */
@@ -57,11 +59,19 @@ export async function postPaced(url: string, body: string, timeoutMs: number, be
     let text: string
     let retryAfter: number
     try {
-      const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body, signal: AbortSignal.timeout(timeoutMs) })
-      status = response.status
-      text = await response.text()
-      retryAfter = Number(response.headers.get('retry-after'))
+      if (isSocket(url)) {
+        // A socket has no HTTP status: a refusal for the rate is in the JSON-RPC error, which `rateRefused` reads.
+        text = await socketPost(url, body, timeoutMs)
+        status = 200
+        retryAfter = 0
+      } else {
+        const response = await fetch(url, { method: 'POST', headers: { 'content-type': 'application/json' }, body, signal: AbortSignal.timeout(timeoutMs) })
+        status = response.status
+        text = await response.text()
+        retryAfter = Number(response.headers.get('retry-after'))
+      }
     } catch (error) {
+      if (isSocket(url)) throw error instanceof Error ? error : new Error('a failed connection')
       throw new Error(error instanceof DOMException && error.name === 'TimeoutError' ? `no answer within ${timeoutMs / 1000} seconds` : 'a failed connection')
     }
     const wait = waits[attempt]

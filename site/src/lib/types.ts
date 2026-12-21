@@ -16,6 +16,8 @@ export interface Config {
   operator: boolean;
   /** Where the operator answers over a WebSocket. */
   ws?: string;
+  /** Every operator the page suggests for its hub, beside its own (`ws`): offered in the wallet, none ticked. */
+  operators?: string[];
 }
 
 export interface At {
@@ -29,9 +31,8 @@ export interface Settlement {
   before: Hex;
   after: Hex;
   inbox: Hex;
-  /** The first queued message it left unconsumed, and whether its run carried messages nobody posted. */
+  /** The first queued message it left unconsumed. */
   queue: number;
-  batched: boolean;
   /** The messages its run consumed. */
   messages: number;
   /** How far it took the machine, in the machine's own steps; null if the replica never stood there. */
@@ -45,15 +46,12 @@ export interface Entry {
   kind: string | null;
   /** Its place in the machine's run. */
   index: number;
-  /** What names it: `q<index>` for a message posted to the queue, its commitment for one a run carried. */
+  /** What names it: `q<index>`, its index in the machine's queue. */
   id: string;
-  /** Its index in the machine's queue, or null for one a run carried. */
+  /** Its index in the machine's queue. */
   queued: number | null;
-  /**
-   * Posted to the queue, or carried by a run whole or witnessed (its signature never on the chain), or a reveal: the
-   * public stream that claims the escrow's entry of a private commitment posted through the vault.
-   */
-  source: 'queued' | 'whole' | 'witnessed' | 'reveal';
+  /** Posted through the machine's vault, or a posted batch's marker, which carries the batch's entries. */
+  source: 'queued' | 'marker';
   at: At;
   accumulator: Hex;
   settled: boolean;
@@ -62,18 +60,15 @@ export interface Entry {
   /** For a queued message, the account that posted it through the vault and the wei it holds, a decimal string. */
   origin?: Hex | null;
   value?: string | null;
-  /** For a reveal, the commitment `c` whose entry it claims, and the number of the entry it names. */
-  reveals?: Hex | null;
-  claims?: number | null;
   /** What it did to the standard's escrow, whatever the kind: null for a message that did nothing to it. */
   escrow?: EscrowDid | null;
 }
 
-/** What a message did to the escrow: a commitment's wei went in as entry `index` (its `c` given when 32 bytes), a
- *  reveal claimed one, a cancel paid one back, or a cancel found no open entry of its poster's. */
+/** What a message did to the escrow: a commitment's wei went in as entry `index` (its `c` given), a
+ *  batch's reveals claimed some, a cancel paid one back, or a cancel found no open entry of its poster's. */
 export type EscrowDid =
   | { did: 'escrowed'; index: number; c?: Hex }
-  | { did: 'claimed'; index: number }
+  | { did: 'claimed'; index: number; indices?: number[] }
   | { did: 'cancelled'; index: number }
   | { did: 'idle'; index: null };
 
@@ -98,19 +93,38 @@ export interface ReplicaMachine {
   created: At;
   posted: number;
   unsettled: number;
-  settled: { configuration: Hex; position: number | null };
+  /** Where its last settlement took it, opened if this page can: what an execution reads with no pin. */
+  /** Where the hub has settled it to: its configuration, and the inbox that configuration states. */
+  settled: { configuration: Hex; position: number | null; inbox?: Hex; envelope?: Envelope | null };
   /** The state with every message run: its shape is the app's. Null for a machine not followed. */
   tip: Tip | null;
   alarm: string | null;
-  /** The configurations pinned on the hub, each opened if this page can: what a withdrawal reads. */
+  /** The configurations pinned on the hub, each opened if this page can: what an execution reads. */
   pins: Pin[];
   /** Every exit the run has made, in the outbox's order. */
   exits: Exit[];
   /** The escrow's open entries at the tip; null for a machine not followed. */
   escrow?: EscrowEntry[] | null;
+  /**
+   * The machine as it would be with the entries the operator holds posted after its run, in one batch: its tip, and
+   * the app's view of each entry, in the pool's order. Null with none pending. Never the chain's word.
+   */
+  pending?: { tip: Tip | null; entries: Record<string, unknown>[] | null } | null;
 }
 
-/** A configuration of the standard, opened: what `MachineVault.withdraw` is shown. */
+/** An entry the operator holds and no batch has carried yet, its bytes in hex, and its message word. */
+export interface PooledEntry {
+  machine: number;
+  kind: number;
+  pid: Hex;
+  outputs: Hex;
+  payload: Hex;
+  word: Hex;
+  /** Whether the operator has proven its message node: a post waits for every entry's. */
+  proven?: boolean;
+}
+
+/** A configuration of the standard, opened: what `MachineVault.execute` is shown. */
 export interface Envelope {
   app: Hex;
   inbox: Hex;
@@ -120,6 +134,8 @@ export interface Envelope {
   exits: number;
   /** The escrow's word: `H(root, entries)`. */
   escrow: Hex;
+  /** The posted part's word: the spent tags and the batch cursor. */
+  posted: Hex;
 }
 
 export interface Pin {
@@ -130,14 +146,23 @@ export interface Pin {
 
 export interface Exit {
   index: number;
+  /** The account it calls. */
   to: Hex;
   /** Wei, as a decimal string. */
   value: string;
+  /** The data it calls with: `0x` for a payment. */
+  data: Hex;
+  /** The account inside the machine it is from: zero for the machine itself. */
+  origin: Hex;
+  /** The account that may give it up. */
+  owner: Hex;
 }
 
 export interface Tip {
   configuration: Hex;
   inbox: Hex;
+  /** The outbox's root at the tip. */
+  outbox?: Hex;
   position: number;
 }
 
@@ -209,23 +234,26 @@ export interface Operator {
   chain: { hub: Hex; error: string | null };
   prover: { busy: string | null };
   landing: Landing | null;
+  /** The machine of each entry in the operator's pool that no batch carried yet. */
+  pool?: number[];
+  /** Those entries whole, in the order a post carries them. */
+  pending?: PooledEntry[];
   /** The gossip network the operator is on, or null for one on none. */
   network?: Network | null;
   hub: {
-    machines: { index: number; prover: Prover | null }[];
+    machines: { index: number; kind?: string; prover: Prover | null }[];
     timeline: { machine: number; id: string; status: Status }[];
-    /** Messages handed to the operator and waiting for a settlement to carry them. */
-    pool?: { machine: number; id: string; source: string }[];
     landings: { moves: { machine: number; after: Hex }[]; stats: Stats }[];
   };
 }
 
-/** A log as eth_getLogs gives it; a `Staged` log with the `Hub.stage` calls of its transaction, which hold its entries. */
+/** A log as eth_getLogs gives it. */
 export interface Log {
   topics: Hex[];
   data: Hex;
   blockNumber: Hex;
   transactionHash: Hex;
-  stageCalls?: Hex[];
+  /** For a batch's `Marker`, the `appendEntry` calls of the machine's entries, which the log does not hold. */
+  batchEntries?: Hex[];
 }
 

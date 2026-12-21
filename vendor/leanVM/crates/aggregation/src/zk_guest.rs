@@ -1,21 +1,24 @@
-//! The zero-knowledge verifier in the guest (`guests/zk.py`, written beside this guest's helpers): its source, its
-//! placeholders, and the hints its `zk_verify_execution` takes for one proof.
+//! The zero-knowledge execution verifier in the guest (`guests/zk.py`, spliced after this guest's helpers and the
+//! leanPCS verifier's, `guests/lean_pcs.py`): its source, its placeholders, and the hints its `zk_verify_execution`
+//! takes for one proof.
 //!
-//! `zk_verify_execution(fsiv, pib, claim)` verifies a zero-knowledge execution proof of a program of the bytecode log
-//! it is compiled for, under the program's IV and public input it is given, and writes the fresh claim on the
-//! program's bytecode into `claim` for its caller to answer. Everything else it reads is a hint stream [`zk_hints`]
-//! makes from the proof.
+//! `zk_verify_execution(fsiv, pib, claim)` verifies a zero-knowledge execution proof (`lean_vm_core::cpu::ZkProof`) of
+//! a program of the bytecode log it is compiled for, under the program's IV and the public input it is given (each
+//! two cells, the digests' halves), and writes the fresh claim on the program's stacked bytecode, its point then its
+//! value, into `claim` for its caller to answer, as an aggregate defers a plain proof's. Everything else it reads is a
+//! hint stream [`zk_hints`] makes from the proof.
 
 use std::collections::BTreeMap;
 
 use isa::Program;
-use primitives::field::F128;
-use verifier::{Bytecode, Digest, E, Transcript, VerifierError, grinding_bits};
-use zk::keys::{KEY_SLOT, MASK_SLOT, MAX_LOG_ROWS};
-use zk::ops::Plain;
+use primitives::field::F192;
+use verifier::{Bytecode, E, VerifierError};
 
 /// The zero-knowledge verifier's zkDSL.
 pub const ZK_SOURCE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../guests/zk.py"));
+
+/// The key slots' images span `2^ZK_SLOT_LOG` slots: `zk::execution::N_KEY_SLOTS`.
+pub const ZK_SLOT_LOG: usize = zk::execution::N_KEY_SLOTS.trailing_zeros() as usize;
 
 /// The most auxiliary values the guest's tape holds.
 pub const ZK_AUX_CAP: usize = 1 << 12;
@@ -41,52 +44,94 @@ fn split(source: &str) -> (&str, &str) {
     source.split_at(at)
 }
 
-/// The zero-knowledge verifier's placeholders, into `map`.
-pub fn zk_placeholders(map: &mut BTreeMap<String, String>) {
-    let tau_bits: Vec<String> = (0..=MAX_LOG_ROWS)
-        .map(|l| grinding_bits(l as u128).to_string())
-        .collect();
-    let (tag_0, tag_1) = Digest(zk::execution::TRANSCRIPT_TAG).halves();
-    let grinds: Vec<String> = (0..=4096u128).map(|n| grinding_bits(n).to_string()).collect();
+/// This guest's helpers, the leanPCS verifier's and the zero-knowledge verifier's, constants first, ending in
+/// `def main():`: a `main`'s body (indented four spaces) follows.
+pub fn zk_prelude() -> String {
+    let (helpers, _) = super::guest::GUEST_SOURCE.split_once("\ndef main():").unwrap();
+    let (guest_constants, guest_functions) = split(helpers);
+    let (pcs_constants, pcs_functions) = split(zk_pcs::guest::SOURCE);
+    let (zk_constants, zk_functions) = split(ZK_SOURCE);
+    let pcs_constants = pcs_constants.replace("from snark_lib import *\n", "");
+    let zk_constants = zk_constants.replace("from snark_lib import *\n", "");
+    format!(
+        "{guest_constants}\n{pcs_constants}\n{zk_constants}\n{guest_functions}\n{pcs_functions}\n{zk_functions}\n\ndef main():\n"
+    )
+}
+
+/// The zero-knowledge pieces' placeholders, for slots of `2^slot_log` and at most `aux_cap` auxiliary values.
+pub fn zk_placeholders(map: &mut BTreeMap<String, String>, slot_log: usize, aux_cap: usize) {
+    let tables = verifier::layout::tables();
     for (name, value) in [
-        ("ZK_TAG_0", zkdsl_compiler::f128_literal(tag_0)),
-        ("ZK_TAG_1", zkdsl_compiler::f128_literal(tag_1)),
-        ("ZK_KEY_SLOT", KEY_SLOT.to_string()),
-        ("ZK_MASK_SLOT", MASK_SLOT.to_string()),
-        ("ZK_SLOT_LOG", (zk::execution::KEY_DATA_LOG - 1).to_string()),
-        ("ZK_AUX_CAP", ZK_AUX_CAP.to_string()),
-        ("ZK_KEY_LOG", verifier::ZK_KEY_LOG.to_string()),
-        ("ZK_GROWTH_LOG", verifier::whir::HIDING_GROWTH_LOG.to_string()),
-        ("ZK_FOLD0", verifier::INITIAL_FOLDING_FACTOR.to_string()),
-        ("ZK_TAU_BITS", format!("[{}]", tau_bits.join(", "))),
-        ("ZK_GB", format!("[{}]", grinds.join(", "))),
+        ("ZK_KEY_SLOT", zk::outer::KEY_SLOT),
+        ("ZK_MASK_SLOT", zk::outer::MASK_SLOT),
+        ("ZK_SLOT_LOG", slot_log),
+        ("ZK_SLOT_LO", slot_log - slot_log / 2),
+        ("ZK_AUX_CAP", aux_cap),
+        ("ZK_POWERS", verifier::n_xi_powers(&tables)),
+        ("ZK_COLS", tables.iter().map(|t| t.width()).sum()),
+    ] {
+        assert!(map.insert(format!("{name}_PLACEHOLDER"), value.to_string()).is_none());
+    }
+    let (tag_0, tag_1) = verifier::Digest(zk::execution::TRANSCRIPT_TAG).halves();
+    for (name, value) in [("ZK_TAG_0", tag_0), ("ZK_TAG_1", tag_1)] {
+        assert!(
+            map.insert(format!("{name}_PLACEHOLDER"), zkdsl_compiler::word_literal(value))
+                .is_none()
+        );
+    }
+}
+
+/// A shape of the commitment `C` the verifier accepts: the stack's log, `16..=29` (`zk::opening::committed_log` at
+/// most its `MAX_COMMITTED_LOG`), and the rate exponent it is opened at.
+pub type ZkShape = (usize, usize);
+
+/// The accepted shapes' placeholders: `zk_verify_execution` instantiates leanPCS's verifier for these alone, and
+/// refuses a proof of any other.
+///
+/// # Panics
+///
+/// On no shape, a repeated one, or one outside the admitted stack logs and rates.
+pub fn zk_shape_placeholders(map: &mut BTreeMap<String, String>, shapes: &[ZkShape]) {
+    assert!(!shapes.is_empty(), "at least one shape");
+    for (i, &(stack_log, rate)) in shapes.iter().enumerate() {
+        assert!(
+            (16..=29).contains(&stack_log)
+                && (verifier::MIN_LOG_INV_RATE..=verifier::MAX_LOG_INV_RATE).contains(&rate)
+                && zk::opening::committed_log(stack_log) <= zk::opening::MAX_COMMITTED_LOG
+                && !shapes[..i].contains(&(stack_log, rate)),
+            "shape {:?}",
+            (stack_log, rate)
+        );
+    }
+    let list = |f: fn(&ZkShape) -> usize| {
+        format!("[{}]", shapes.iter().map(|s| f(s).to_string()).collect::<Vec<_>>().join(", "))
+    };
+    for (name, value) in [
+        ("ZK_PCS_SHAPES", shapes.len().to_string()),
+        ("ZK_PCS_STACK", list(|s| s.0)),
+        ("ZK_PCS_RATE", list(|s| s.1)),
     ] {
         assert!(map.insert(format!("{name}_PLACEHOLDER"), value).is_none());
     }
 }
 
-/// This guest's helpers and the zero-knowledge verifier's, constants first, ending in `def main():`: a `main`'s body
-/// (indented four spaces) follows.
-pub fn zk_prelude() -> String {
-    let (helpers, _) = super::guest::GUEST_SOURCE.split_once("\ndef main():").unwrap();
-    let (guest_constants, guest_functions) = split(helpers);
-    let (zk_constants, zk_functions) = split(ZK_SOURCE);
-    let zk_constants = zk_constants.replace("from snark_lib import *\n", "");
-    format!("{guest_constants}\n{zk_constants}\n{guest_functions}\n{zk_functions}\n\ndef main():\n")
-}
-
-/// The placeholders of a program over [`zk_prelude`] that verifies proofs of bytecode log `kbc`.
-pub fn zk_placeholder_map(kbc: usize) -> BTreeMap<String, String> {
-    let mut map = super::placeholders::placeholder_map_zk(kbc);
-    zk_placeholders(&mut map);
+/// The placeholders of a program over [`zk_prelude`] that verifies proofs of bytecode log `kbc` of the accepted
+/// `shapes`: this guest's (its opening candidates from above the PCS floor), the leanPCS verifier's, and the
+/// zero-knowledge verifier's.
+pub fn zk_placeholder_map(kbc: usize, shapes: &[ZkShape]) -> BTreeMap<String, String> {
+    let mut map = super::placeholders::placeholder_map_above_floor(kbc);
+    map.extend(zk_pcs::guest::placeholders());
+    zk_placeholders(&mut map, ZK_SLOT_LOG, ZK_AUX_CAP);
+    zk_shape_placeholders(&mut map, shapes);
     map
 }
 
-/// The program [`zk_prelude`] then `main` make, verifying proofs of bytecode log `kbc`, each of `extra` an identifier
-/// replaced by its text.
-pub fn zk_program(main: &str, extra: &[(&str, String)], kbc: usize) -> Program {
+/// The program [`zk_prelude`] then `main` make, verifying proofs of bytecode log `kbc` of the accepted `shapes`, each
+/// of `extra` an identifier replaced by its text. The hub's apps prove at rate 1, so `[(m, 1)]` over the stack logs
+/// `m` its apps reach is its set.
+pub fn zk_program(main: &str, extra: &[(&str, String)], kbc: usize, shapes: &[ZkShape]) -> Program {
     let source = format!("{}{main}", zk_prelude());
-    let mut map = zk_placeholder_map(kbc);
+    let mut map = zk_placeholder_map(kbc, shapes);
     for (name, value) in extra {
         map.insert((*name).to_string(), value.clone());
     }
@@ -95,8 +140,11 @@ pub fn zk_program(main: &str, extra: &[(&str, String)], kbc: usize) -> Program {
     ))
 }
 
-fn words(values: &[E]) -> Vec<F128> {
-    values.iter().map(|&e| zk::to_f(e)).collect()
+/// A hint stream: its name and its entries.
+pub type ZkHint = (String, Vec<Vec<F192>>);
+
+fn words(values: &[E]) -> Vec<F192> {
+    values.iter().map(|&e| F192::new(e.c0, e.c1, e.c2)).collect()
 }
 
 fn padded(values: &[E], len: usize) -> Vec<E> {
@@ -105,66 +153,55 @@ fn padded(values: &[E], len: usize) -> Vec<E> {
     out
 }
 
-/// The hint streams `zk_verify_execution` reads for a zero-knowledge proof of `bytecode` under `public_input`, in the
-/// order it pops them: the proof's scalars and the outer proof's sent values, padded to the guest's caps; the
-/// placement hints of its announced layout; the stack's advice; the opening's Merkle paths. The proof is verified
-/// natively first, so a proof the native verifier refuses makes no hints.
+/// The hint streams `zk_verify_execution` reads for a zero-knowledge proof of `bytecode` under `public_input`, its
+/// `transcript` and leanPCS's `opening`: the transcript's scalars and the outer proof's auxiliary values, padded to the
+/// guest's caps; the placement hints of its announced layout; which of the accepted `shapes` the proof's is (the
+/// first, when none is: the guest refuses it); the opening's streams. Nothing is checked here (the
+/// guest checks it all): the proof is read as the native verifier reads it, so only a proof it cannot walk (sizes out
+/// of range, too short or too long) makes no hints.
 pub fn zk_hints(
     bytecode: &Bytecode,
     public_input: &[u8; 32],
-    proof: &[u8],
-) -> Result<Vec<(String, Vec<Vec<F128>>)>, VerifierError> {
-    let read = zk::execution::verify_rest(zk::execution::record(bytecode, public_input, proof, true)?)?;
-    let mut hidden = zk::execution::record(bytecode, public_input, proof, false)?;
-    let (_, sent, _) = zk::outer::read_claims(&mut hidden.transcript, &hidden.record)?;
-    let iv = zk::execution::transcript_iv(bytecode.fiat_shamir_iv());
-    let mut plain = Plain {
-        transcript: Transcript::new(proof, iv, Digest(*public_input), false),
+    transcript: &[u8],
+    opening: &[u8],
+    shapes: &[ZkShape],
+) -> Result<Vec<ZkHint>, VerifierError> {
+    let zk::execution::Closed {
+        record,
+        mut transcript,
+        layout,
+        opening: commitment,
+        claims,
+        ring,
+    } = zk::execution::record_closed(bytecode, public_input, transcript, false)?;
+    // The outer proof opens with the auxiliary values, sent hidden.
+    let aux_start = transcript.scalars_read();
+    let data = zk::opening::DataClaims {
+        layout: &layout,
+        columns: &claims,
+        ring: (&ring.0, &ring.1, ring.2),
     };
-    let (layout, log_inv_rate) = zk::walk::announced(&mut plain, bytecode)?;
-    let (data_log, _) = zk::execution::data_layout(layout.stack_lanes, layout.stack_log);
-    let stack_log = data_log + verifier::whir::HIDING_GROWTH_LOG;
+    let (claim, log_inv_rate) = commitment.claim(&mut transcript, &record, Some(data))?;
+    let read = transcript.finish()?;
+    let sent = &read.scalars[aux_start..aux_start + record.n_aux()];
     let stream = &read.scalars;
     if stream.len() > zk_constant("ZK_STREAM_CAP") || sent.len() > ZK_AUX_CAP {
         return Err(VerifierError::CommittedSize);
     }
-    let mut hints: Vec<(String, Vec<Vec<F128>>)> = vec![
-        (
-            "stream".into(),
-            vec![words(&padded(stream, zk_constant("ZK_STREAM_CAP")))],
-        ),
-        ("aux".into(), vec![words(&padded(&sent, ZK_AUX_CAP))]),
+    let mut hints: Vec<ZkHint> = vec![
+        ("stream".into(), vec![words(&padded(stream, zk_constant("ZK_STREAM_CAP")))]),
+        ("aux".into(), vec![words(&padded(sent, ZK_AUX_CAP))]),
     ];
     let rows: [usize; verifier::layout::N_TABLES] = std::array::from_fn(|t| stream[1 + t].c0 as usize);
     for (name, entry) in super::child::execution_placement_hints(layout.log_bytecode, layout.log_memory, rows) {
         hints.push((name.into(), vec![entry]));
     }
-    // The stack's advice: whether the plain stack's lanes and the key region fit its 2^m words, and if not, which bound
-    // its placed words pass (`zk_stack_log`).
-    let core = lean_vm_core::cpu::layout_of(layout.log_bytecode, layout.log_memory, rows);
-    let placed: u64 = core
-        .placements
-        .iter()
-        .filter(|p| p.n_vars != usize::MAX)
-        .map(|p| 1u64 << p.n_vars)
-        .sum();
-    let m = layout.stack_log;
-    let fits = data_log == m;
-    let past_key = placed > (1u64 << m) - (1u64 << verifier::ZK_KEY_LOG);
-    let which = !fits && !past_key;
-    let bit = |b: bool| if b { E::ONE } else { E::ZERO };
-    hints.push(("zk_stack".into(), vec![words(&[bit(fits), bit(which)])]));
-    // The opening's Merkle paths, level 0 queried q_0 times.
-    let (config, _, depth) = super::child::whir_levels(stack_log, log_inv_rate).ok_or(VerifierError::CommittedSize)?;
-    let mut queries = config.queries.to_vec();
-    queries[0] = verifier::zk_level0(stack_log, log_inv_rate)
-        .ok_or(VerifierError::CommittedSize)?
-        .0;
-    for (name, entry) in super::child::merkle_hints(&queries, &depth, 0, &read.openings) {
-        match hints.iter_mut().find(|(n, _)| n == name) {
-            Some((_, entries)) => entries.push(entry),
-            None => hints.push((name.to_string(), vec![entry])),
-        }
+    let shape = (shapes.iter())
+        .position(|&shape| shape == (layout.stack_log, log_inv_rate))
+        .unwrap_or(0);
+    hints.push(("zk_pcs_shape".into(), vec![vec![F192::from(verifier::layout::gpow(shape as u64))]]));
+    for (name, entries) in zk_pcs::guest::hints(&claim, log_inv_rate, opening)? {
+        hints.push((name, entries.iter().map(|e| words(e)).collect()));
     }
     Ok(hints)
 }

@@ -15,6 +15,13 @@ error NotPowerOfTwo ();
 error ProofExhausted ();
 
 /**
+  In a session over an upload, a read runs out of the windows the caller sent
+  while bytes are left between the cursors: the caller's fault, retried with
+  wider windows. Never a verdict.
+*/
+error SliceShort ();
+
+/**
   The grinding nonce fails: after it is absorbed, the sponge's output has a
   nonzero bit among the low bits the grind must clear.
 */
@@ -72,9 +79,6 @@ error WhirShape ();
   count per level of the fold ladder.
 */
 error QueryCountLadder ();
-
-/// The induced basis has the wrong dimensions.
-error InducedBasisDimensions ();
 
 /**
   At WHIR's final level, a queried row, folded at its point, is not the final

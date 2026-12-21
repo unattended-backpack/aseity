@@ -10,14 +10,18 @@ import { Test, console } from "forge-std/Test.sol";
   @author Tim Clancy <tim-clancy.gwei>
   @custom:terry "Is this too much voodoo for the next ten centuries?"
 
-  The vendored `ethereum/lean-sphincs` verifier, as this project builds it,
-  against the Rust signer of leanVM, case by case, on vectors `pqsa vectors`
-  writes: upstream's known answer, upstream's rejected cases (forgeries of
-  WOTS+C's target sum among them), and fresh signatures. Then that the build
-  is upstream's code, the inputs the account never sends, single-bit
-  mutations of a valid signature, and the gas of a verification.
+  The leanSPHINCS verifier at 160 bits, as `script/lean-sphincs/gen.py`
+  writes it, against the Rust reference of leanVM (`lean_sphincs::verify`),
+  case by case, on vectors `pqsa vectors` writes, each with the reference's
+  verdict: upstream's known answer and rejected cases (forgeries of WOTS+C's
+  target sum among them), the reference implementation's known answers, fresh
+  signatures of the account's messages and of arbitrary ones, crossed key
+  halves, and single-bit mutations of the key, the message and every region of
+  the signature. Then the inputs the reference cannot express (a signature of
+  the wrong length, nonzero bytes past a value), fuzzed bit flips, and the gas
+  of a verification.
 
-  @custom:date December 10th, 2026.
+  @custom:date December 16th, 2026.
 */
 contract LeanSphincsTest is
   Test {
@@ -26,9 +30,9 @@ contract LeanSphincsTest is
     One vector; fields in alphabetical order, as forge decodes JSON.
 
     @param expected The result the reference gives.
-    @param message The 36-byte message.
+    @param message The 40-byte message.
     @param name The case's name.
-    @param publicKey The 36-byte public key.
+    @param publicKey The 40-byte public key.
     @param signature The signature.
   */
   struct Case {
@@ -37,6 +41,26 @@ contract LeanSphincsTest is
     string name;
     bytes publicKey;
     bytes signature;
+  }
+
+  /**
+    One case with one bit flipped; fields in alphabetical order.
+
+    @param base The name of the case changed.
+    @param expected The result the reference gives.
+    @param field The field changed: 0 the public key, 1 the message, 2 the
+      signature.
+    @param mask The bit flipped.
+    @param name The mutation's name.
+    @param offset The byte of the field changed.
+  */
+  struct Mutation {
+    string base;
+    bool expected;
+    uint256 field;
+    uint256 mask;
+    string name;
+    uint256 offset;
   }
 
   /**
@@ -54,62 +78,91 @@ contract LeanSphincsTest is
     bytes32 tail;
   }
 
-  /// The verifier's artifact, `ethereum/lean-sphincs`'s contract.
+  /// The verifier's artifact.
   string internal constant VERIFIER_ARTIFACT =
     "src/vendor/lean-sphincs/LeanSphincs.sol:LeanSphincs";
 
-  /**
-    The hash of the verifier's runtime code without its trailing metadata, as
-    upstream's own `forge build` makes it at commit `28e21de`. The metadata
-    hashes the source's path, which differs here; every instruction must not.
-  */
-  bytes32 internal constant UPSTREAM_CODE_HASH =
-    0xb346119d9f63c0329ee49fe002624a0daca7f42a0124973ad890a01d35c26058;
+  /// The vectors.
+  string internal constant VECTORS = "test/vectors/verify.json";
 
   /// The bytes of a signature.
-  uint256 internal constant SIGNATURE_LENGTH = 5646;
+  uint256 internal constant SIGNATURE_LENGTH = 6772;
+
+  /// The bytes of a hash value, and of each half of a public key.
+  uint256 internal constant N = 20;
+
+  /// The bytes of a message.
+  uint256 internal constant MESSAGE_LENGTH = 40;
 
   /// The verifier under test.
   IPQVerifier internal verifier;
 
-  /// The vectors.
-  Case[] internal cases;
-
-  /// Deploy the verifier and load the vectors.
+  /// Deploy the verifier.
   function setUp () public {
     verifier = IPQVerifier(deployCode(VERIFIER_ARTIFACT));
-    string memory _json = vm.readFile("test/vectors/verify.json");
-    Case[] memory _loaded =
-      abi.decode(vm.parseJson(_json, ".cases"), (Case[]));
-    for (uint256 i = 0; i < _loaded.length; i++) {
-      cases.push(_loaded[i]);
-    }
   }
 
   /**
-    Split 36 bytes into two words: the first 32, then the last four at the start
-    of a word.
+    The vectors' cases.
 
-    @param _bytes The 36 bytes.
-    @param _from Where the second word starts: 32 for a message, 18 for a key.
-
-    @return _ The first word.
-    @return _ The second word.
+    @return _ The cases.
   */
-  function _words (
+  function _loadCases () internal view returns (Case[] memory) {
+    return abi.decode(vm.parseJson(vm.readFile(VECTORS), ".cases"), (Case[]));
+  }
+
+  /**
+    The vectors' mutations.
+
+    @return _ The mutations.
+  */
+  function _loadMutations () internal view returns (Mutation[] memory) {
+    return abi.decode(
+      vm.parseJson(vm.readFile(VECTORS), ".mutations"), (Mutation[])
+    );
+  }
+
+  /**
+    The bytes `_from` to `_from + _length` of `_bytes`, at the start of a word.
+
+    @param _bytes The bytes.
+    @param _from The first byte.
+    @param _length How many, at most 32.
+
+    @return _output The word.
+  */
+  function _word (
     bytes memory _bytes,
-    uint256 _from
-  ) internal pure returns (bytes32, bytes32) {
-    bytes32 _firstOutput;
-    bytes32 _secondOutput;
-    require(_bytes.length == 36, "not 36 bytes");
+    uint256 _from,
+    uint256 _length
+  ) internal pure returns (bytes32 _output) {
+    require(_from + _length <= _bytes.length, "out of range");
     assembly {
-      _firstOutput := mload(add(_bytes, 0x20))
-      _secondOutput := mload(add(add(_bytes, 0x20), _from))
+      _output := mload(add(add(_bytes, 0x20), _from))
     }
-    uint256 _keep = 36 - _from;
-    _secondOutput &= bytes32(~(type(uint256).max >> (8 * _keep)));
-    return (_firstOutput, _secondOutput);
+    _output &= bytes32(~(type(uint256).max >> (8 * _length)));
+  }
+
+  /**
+    A public key and a message as the verifier takes them.
+
+    @param _publicKey The 40-byte public key.
+    @param _message The 40-byte message.
+
+    @return _ Their words.
+  */
+  function _toWords (
+    bytes memory _publicKey,
+    bytes memory _message
+  ) internal pure returns (Words memory) {
+    require(_publicKey.length == 2 * N, "not a public key");
+    require(_message.length == MESSAGE_LENGTH, "not a message");
+    return Words(
+      _word(_publicKey, 0, N),
+      _word(_publicKey, N, N),
+      _word(_message, 0, 32),
+      _word(_message, 32, MESSAGE_LENGTH - 32)
+    );
   }
 
   /**
@@ -122,31 +175,7 @@ contract LeanSphincsTest is
   function _toWords (
     Case memory _case
   ) internal pure returns (Words memory) {
-    (bytes32 _seed, bytes32 _root) = _words(_case.publicKey, 18);
-    _seed &= bytes32(~uint256(type(uint112).max));
-    (bytes32 _message, bytes32 _tail) = _words(_case.message, 32);
-    return Words(_seed, _root, _message, _tail);
-  }
-
-  /**
-    The verifier's answer, or false if it reverts.
-
-    @param _words The case's words.
-    @param _signature The signature.
-
-    @return _ Whether it accepts.
-  */
-  function _accepts (
-    Words memory _words,
-    bytes memory _signature
-  ) internal view returns (bool) {
-    try verifier.verify(
-      _words.seed, _words.root, _words.message, _words.tail, _signature
-    ) returns (bool _valid) {
-      return _valid;
-    } catch {
-      return false;
-    }
+    return _toWords(_case.publicKey, _case.message);
   }
 
   /**
@@ -168,102 +197,171 @@ contract LeanSphincsTest is
   }
 
   /**
-    The vector of a name.
+    The case of a name.
 
+    @param _cases The cases.
     @param _name The name.
 
-    @return _ The vector.
+    @return _ The case.
   */
   function _case (
+    Case[] memory _cases,
     string memory _name
-  ) internal view returns (Case memory) {
-    for (uint256 i = 0; i < cases.length; i++) {
-      if (keccak256(bytes(cases[i].name)) == keccak256(bytes(_name))) {
-        return cases[i];
+  ) internal pure returns (Case memory) {
+    for (uint256 i = 0; i < _cases.length; i++) {
+      if (keccak256(bytes(_cases[i].name)) == keccak256(bytes(_name))) {
+        return _cases[i];
       }
     }
     revert(string.concat("no case ", _name));
   }
 
-  /// Every vector gives the result the Rust reference gives.
+  /**
+    The case of a name, from the vectors.
+
+    @param _name The name.
+
+    @return _ The case.
+  */
+  function _case (
+    string memory _name
+  ) internal view returns (Case memory) {
+    return _case(_loadCases(), _name);
+  }
+
+  /**
+    Every case gives the result the Rust reference gives, never a revert: 79
+    cases, 29 of them valid signatures.
+  */
   function test_vectors () public view {
-    assertEq(cases.length, 34);
-    for (uint256 i = 0; i < cases.length; i++) {
+    Case[] memory _all = _loadCases();
+    assertEq(_all.length, 79);
+    uint256 _accepted;
+    for (uint256 i = 0; i < _all.length; i++) {
+      bool _answer = _answers(_toWords(_all[i]), _all[i].signature);
+      assertEq(_answer, _all[i].expected, _all[i].name);
+      if (_answer) {
+        _accepted++;
+      }
+    }
+    assertEq(_accepted, 29);
+  }
+
+  /**
+    Every mutation gives the result the Rust reference gives, never a revert:
+    430 single-bit changes of each of two valid cases, over every byte of the
+    public key and the message, every 20-byte value of the signature and every
+    byte of each layer's counter.
+  */
+  function test_mutations () public view {
+    Case[] memory _all = _loadCases();
+    Mutation[] memory _changes = _loadMutations();
+    assertEq(_changes.length, 860);
+    for (uint256 i = 0; i < _changes.length; i++) {
+      Mutation memory _change = _changes[i];
+      Case memory _base = _case(_all, _change.base);
+      assertTrue(_base.expected, _change.base);
+      bytes memory _field = _change.field == 0
+        ? _base.publicKey
+        : _change.field == 1 ? _base.message : _base.signature;
+      _field[_change.offset] ^= bytes1(uint8(_change.mask));
       assertEq(
-        _accepts(_toWords(cases[i]), cases[i].signature), cases[i].expected,
-        cases[i].name
+        _answers(_toWords(_base), _base.signature), _change.expected,
+        _change.name
       );
+      _field[_change.offset] ^= bytes1(uint8(_change.mask));
     }
   }
 
-  /// The build is upstream's code, instruction for instruction.
-  function test_upstreamCode () public view {
-    bytes memory _code = address(verifier).code;
-    uint256 _metadata =
-      uint16(
-        bytes2(
-          abi.encodePacked(_code[_code.length - 2], _code[_code.length - 1])
-        )
-      ) + 2;
-    bytes memory _body = new bytes(_code.length - _metadata);
-    for (uint256 i = 0; i < _body.length; i++) {
-      _body[i] = _code[i];
-    }
-    assertEq(keccak256(_body), UPSTREAM_CODE_HASH);
-  }
-
-  /// Each of the target-sum forgeries is among the vectors, and fails.
+  /**
+    Each of the target-sum forgeries is among the vectors, and fails: upstream's
+    (every chain opened at its digit, the digits summing to 374 or 376) and the
+    reference implementation's.
+  */
   function test_targetSumForgeries () public view {
+    Case[] memory _all = _loadCases();
     string[3] memory _layers = ["0", "1", "2"];
     for (uint256 l = 0; l < 3; l++) {
-      for (uint256 s = 0; s < 2; s++) {
-        Case memory _forgery =
-          _case(
-            string.concat(
-              "upstream/reject/digit_sum_", s == 0 ? "339_" : "341_", _layers[l]
-            )
-          );
-        assertFalse(_accepts(_toWords(_forgery), _forgery.signature));
+      string[4] memory _names = [
+        string.concat("upstream/reject/digit_sum_374_", _layers[l]),
+        string.concat("upstream/reject/digit_sum_376_", _layers[l]),
+        string.concat("reference/python_sum_below_layer", _layers[l]),
+        string.concat("reference/python_sum_above_layer", _layers[l])
+      ];
+      for (uint256 s = 0; s < 4; s++) {
+        Case memory _forgery = _case(_all, _names[s]);
+        assertFalse(_forgery.expected);
+        assertFalse(_answers(_toWords(_forgery), _forgery.signature));
       }
     }
   }
 
   /**
-    A signature of the wrong length is refused, whether short, long, or empty,
-    by a `false`, never a revert.
+    A signature of the wrong length is refused, whether empty, a byte short, a
+    byte long, or a word long, by a `false`, never a revert.
   */
   function test_length () public view {
-    Case memory _valid = _case("fresh/0");
+    Case memory _valid = _case("fresh/0/0");
     Words memory _words = _toWords(_valid);
     assertTrue(_answers(_words, _valid.signature));
-    bytes memory _long = bytes.concat(_valid.signature, hex"00");
-    assertFalse(_answers(_words, _long));
+    assertFalse(_answers(_words, ""));
     bytes memory _short = new bytes(SIGNATURE_LENGTH - 1);
     for (uint256 i = 0; i < _short.length; i++) {
       _short[i] = _valid.signature[i];
     }
     assertFalse(_answers(_words, _short));
-    assertFalse(_answers(_words, ""));
+    assertFalse(_answers(_words, bytes.concat(_valid.signature, hex"00")));
+    assertFalse(_answers(_words, bytes.concat(_valid.signature, bytes32(0))));
   }
 
   /**
-    A word whose unused bytes are not zero is refused: the key's two words past
-    their 18 bytes, and the message's second word past its four. Refused by a
-    `false`, never a revert.
+    A word whose unused bytes are not zero is refused: each of the 12 bytes of
+    the key's two words past their 20, and each of the 24 bytes of the
+    message's second word past its eight, with its low bit and its high bit
+    set. Refused by a `false`, never a revert.
   */
   function test_padding () public view {
-    Case memory _valid = _case("fresh/1");
+    Case memory _valid = _case("fresh/1/1");
     Words memory _words = _toWords(_valid);
+    assertTrue(_words.tail != bytes32(0));
     assertTrue(_answers(_words, _valid.signature));
-    Words memory _bad = _toWords(_valid);
-    _bad.seed |= bytes32(uint256(1));
-    assertFalse(_answers(_bad, _valid.signature));
-    _bad = _toWords(_valid);
-    _bad.root |= bytes32(uint256(1));
-    assertFalse(_answers(_bad, _valid.signature));
-    _bad = _toWords(_valid);
-    _bad.tail |= bytes32(uint256(1));
-    assertFalse(_answers(_bad, _valid.signature));
+    for (uint256 b = 0; b < 32; b++) {
+      for (uint256 k = 0; k < 2; k++) {
+        bytes32 _bit = bytes32(uint256(k == 0 ? 1 : 0x80) << (8 * (31 - b)));
+        Words memory _bad = _toWords(_valid);
+        if (b >= N) {
+          _bad.seed |= _bit;
+          assertFalse(_answers(_bad, _valid.signature));
+          _bad = _toWords(_valid);
+          _bad.root |= _bit;
+          assertFalse(_answers(_bad, _valid.signature));
+        }
+        if (b >= MESSAGE_LENGTH - 32) {
+          _bad = _toWords(_valid);
+          _bad.tail |= _bit;
+          assertFalse(_answers(_bad, _valid.signature));
+        }
+      }
+    }
+  }
+
+  /**
+    A valid signature of an arbitrary message, its last eight bytes nonzero, is
+    accepted, as are the account's, whose last eight are zero.
+  */
+  function test_anyMessage () public view {
+    Case[] memory _all = _loadCases();
+    for (uint256 i = 0; i < 6; i++) {
+      for (uint256 j = 0; j < 3; j++) {
+        Case memory _valid = _case(
+          _all,
+          string.concat("fresh/", vm.toString(i), "/", vm.toString(j))
+        );
+        Words memory _words = _toWords(_valid);
+        assertEq(_words.tail == bytes32(0), j == 0);
+        assertTrue(_answers(_words, _valid.signature));
+      }
+    }
   }
 
   /**
@@ -274,38 +372,83 @@ contract LeanSphincsTest is
   function testFuzz_bitFlip (
     uint256 _bit
   ) public view {
-    Case memory _valid = _case("fresh/2");
+    Case memory _valid = _case("fresh/2/0");
     _bit = bound(_bit, 0, SIGNATURE_LENGTH * 8 - 1);
     bytes memory _signature = _valid.signature;
     _signature[_bit / 8] ^= bytes1(uint8(2 ** (_bit % 8)));
-    assertFalse(_accepts(_toWords(_valid), _signature));
+    assertFalse(_answers(_toWords(_valid), _signature));
   }
 
-  /// A signature under one key or of one message serves no other.
+  /**
+    Every single-bit change to a signed message or to the public key fails.
+
+    @param _bit The bit to flip, of the message then of the key.
+  */
+  function testFuzz_messageOrKeyFlip (
+    uint256 _bit
+  ) public view {
+    Case memory _valid = _case("fresh/3/2");
+    _bit = bound(_bit, 0, (MESSAGE_LENGTH + 2 * N) * 8 - 1);
+    if (_bit < MESSAGE_LENGTH * 8) {
+      _valid.message[_bit / 8] ^= bytes1(uint8(2 ** (_bit % 8)));
+    } else {
+      _bit -= MESSAGE_LENGTH * 8;
+      _valid.publicKey[_bit / 8] ^= bytes1(uint8(2 ** (_bit % 8)));
+    }
+    assertFalse(_answers(_toWords(_valid), _valid.signature));
+  }
+
+  /**
+    A signature under one key or of one message serves no other.
+  */
   function test_wrongKeyOrMessage () public view {
-    Case memory _a = _case("fresh/3");
-    Case memory _b = _case("fresh/4");
+    Case[] memory _all = _loadCases();
+    Case memory _a = _case(_all, "fresh/3/0");
+    Case memory _b = _case(_all, "fresh/4/0");
     Words memory _crossed = _toWords(_a);
     Words memory _other = _toWords(_b);
     _crossed.seed = _other.seed;
+    assertFalse(_answers(_crossed, _a.signature));
+    _crossed = _toWords(_a);
     _crossed.root = _other.root;
-    assertFalse(_accepts(_crossed, _a.signature));
+    assertFalse(_answers(_crossed, _a.signature));
     _crossed = _toWords(_a);
     _crossed.message = _other.message;
-    assertFalse(_accepts(_crossed, _a.signature));
+    assertFalse(_answers(_crossed, _a.signature));
   }
 
-  /// The gas of one verification, as an external call.
-  function test_gas () public view {
-    Case memory _valid = _case("upstream/known_answer");
-    Words memory _w = _toWords(_valid);
+  /**
+    The gas of one verification, as an external call from a frame of its own:
+    the caller's memory small, as an account's is.
+
+    @param _w The case's words.
+    @param _signature The signature.
+
+    @return _used The gas the call takes.
+    @return _ok Whether it accepts.
+  */
+  function measure (
+    Words calldata _w,
+    bytes calldata _signature
+  ) external view returns (uint256 _used, bool _ok) {
     uint256 _before = gasleft();
-    bool _ok =
-      verifier.verify(_w.seed, _w.root, _w.message, _w.tail, _valid.signature);
-    uint256 _used = _before - gasleft();
-    assertTrue(_ok);
-    console.log("leanSPHINCS verify gas (external call):", _used);
-    assertLt(_used, 100_000);
+    _ok = verifier.verify(_w.seed, _w.root, _w.message, _w.tail, _signature);
+    _used = _before - gasleft();
+  }
+
+  /**
+    The gas of one verification: of an account's message, then of the known
+    answer.
+  */
+  function test_gas () public view {
+    string[2] memory _names = ["fresh/0/0", "upstream/known_answer"];
+    for (uint256 i = 0; i < 2; i++) {
+      Case memory _valid = _case(_names[i]);
+      (uint256 _used, bool _ok) =
+        this.measure(_toWords(_valid), _valid.signature);
+      assertTrue(_ok);
+      console.log(_names[i], "verify gas (external call):", _used);
+      assertLt(_used, 120_000);
+    }
   }
 }
-

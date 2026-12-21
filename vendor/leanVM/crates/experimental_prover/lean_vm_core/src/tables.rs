@@ -5,7 +5,7 @@
 //!
 //! Columns are `K`-valued (`F64`). The pc/fp, operands, counts, opcodes and
 //! separators are single `K`-columns; a **machine word** (memory value) is
-//! 128-bit (`E = F128`), committed as TWO `K`-lane columns. Nothing a row
+//! 192-bit (`E = F192`), committed as THREE `K`-lane columns. Nothing a row
 //! DERIVES is a column at all: an operand address `fp·o`, an `XOR`/`MUL` result,
 //! the `DEREF` store, the `JUMP` successors are each written out as the degree-2
 //! bus coordinate that carries them (§sec:m3), which leaves `JUMP`'s is-nonzero
@@ -16,7 +16,7 @@
 use crate::cpu::{Jrow, Memory, Op, Rows, Trace};
 use crate::leaf::BusForm;
 use crate::leaf::Coord::{self, Col, Const, Prod, Scaled};
-use primitives::field::{F64, F128};
+use primitives::field::{F64, F192};
 use primitives::hash::STATE_LANES;
 use std::mem::MaybeUninit;
 use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
@@ -57,7 +57,7 @@ fn coord(form: &verifier::layout::Form) -> Coord {
     let mut terms: Vec<Coord> = (form.terms())
         .filter(|&(_, c)| c != verifier::E::ZERO)
         .map(|(monomial, c)| {
-            assert_eq!(c.c1, 0, "a flush's coefficients lie in K");
+            assert!(c.c1 == 0 && c.c2 == 0, "a flush's coefficients lie in K");
             let c = F64(c.c0);
             match *monomial {
                 [] => Const(c),
@@ -195,8 +195,8 @@ impl<'a> FillCtx<'a> {
         });
     }
 
-    /// The two `K`-lanes of the 128-bit word in memory cell `addr`.
-    fn limbs(&self, addr: u32) -> [F64; 2] {
+    /// The three `K`-lanes of the 192-bit word in memory cell `addr`.
+    fn limbs(&self, addr: u32) -> [F64; 3] {
         self.mem.word(addr as usize).to_limbs().map(F64)
     }
 }
@@ -228,21 +228,15 @@ pub trait Table: Sync {
     fn padding(&self) -> Vec<F64> {
         vec![F64::ZERO; self.n_committed_columns()]
     }
-    /// How many identities [`constraint`](Table::constraint) folds.
-    /// Sizes this table's slice of the batch's disjoint `xi`-range (§constraints).
-    /// Defaults to none, which is every table but `JUMP`: a relation whose value
-    /// rides the bus as a coordinate needs no identity to tie it (§sec:m3).
-    fn n_constraints(&self) -> usize {
-        0
-    }
     /// The table's identities as one degree-2 form over its columns, in local order
     /// (e.g. `jump::V_COND`), identity `i` weighted by `pows[i]`, this table's slice of
     /// the batch's `xi`-powers. The form vanishes on every valid row (§sec:air). The
-    /// slice is exactly [`n_constraints`](Table::n_constraints) long: an identity
+    /// slice is as long as the verifier's table has constraints, none but for `JUMP`, as a
+    /// relation whose value rides the bus as a coordinate needs no identity (§sec:m3): an identity
     /// indexed past its end panics rather than reaching into the next table's range.
     /// The default is the constraint-free case; a table that declares constraints and
     /// forgets to state them trips the assert instead of dropping them.
-    fn constraint(&self, pows: &[F128]) -> BusForm {
+    fn constraint(&self, pows: &[F192]) -> BusForm {
         assert!(pows.is_empty(), "a table with constraints must state them");
         BusForm::new(self.n_committed_columns())
     }
@@ -267,14 +261,14 @@ pub fn tables() -> [&'static dyn Table; N_TABLES] {
     ]
 }
 
-/// Each table's least log height: 0, but the Keccak reduction's block of steps for `KECCAK`.
-pub const TABLE_LOG_FLOORS: [usize; N_TABLES] = [0, 0, 0, 0, 0, crate::keccak::MIN_STEPS.ilog2() as usize];
+// The KECCAK table's least height is the Keccak reduction's block of steps.
+const _: () = assert!(crate::keccak::MIN_STEPS == 1 << verifier::layout::TABLE_LOG_FLOORS[verifier::layout::OP_KECCAK]);
 
 // ---- XOR / MUL ---------------------------------------------------------------
 
 /// `XOR` and `MUL_NATIVE` share their column layout, flushes, and fill; they
 /// differ only in the opcode tag and in how the destination cell's value rides
-/// the bus (`v_A + v_B` for `XOR`, `v_A·v_B` in `E = K[y]/(y²+x·y+1)` for `MUL`).
+/// the bus (`v_A + v_B` for `XOR`, `v_A·v_B` in `E = K[y]/(y³+y+1)` for `MUL`).
 /// Neither commits that value and neither has an identity: the destination's
 /// memory flush carries the result as a degree-≤2 coordinate over the operand
 /// lanes, so bus balance IS the assertion (§sec:m3).
@@ -283,13 +277,13 @@ struct Arith {
 }
 
 /// The read counts' columns, the rest being the verifier's `ARITH_COLUMNS` in order: `pc`, `fp`, the three
-/// offsets, then the two read words, two K-limbs each. The third word, the result, is derived (§sec:m3).
+/// offsets, then the two read words, three K-limbs each. The third word, the result, is derived (§sec:m3).
 mod arith {
-    pub const RA: usize = 9;
-    pub const RB: usize = 10;
-    pub const RC: usize = 11;
-    pub const RBC: usize = 12;
-    pub const N: usize = 13;
+    pub const RA: usize = 11;
+    pub const RB: usize = 12;
+    pub const RC: usize = 13;
+    pub const RBC: usize = 14;
+    pub const N: usize = 15;
 }
 
 impl Table for Arith {
@@ -313,8 +307,10 @@ impl Table for Arith {
                 ctx.g_at(c),
                 va[0],
                 va[1],
+                va[2],
                 vb[0],
                 vb[1],
+                vb[2],
                 ctx.g_at(r.ra),
                 ctx.g_at(r.rb),
                 ctx.g_at(r.rc),
@@ -328,12 +324,12 @@ impl Table for Arith {
 
 struct SetTable;
 
-/// The read counts' columns, after `pc`, `fp`, the offset and the stored immediate's two K-limbs, which ride the
+/// The read counts' columns, after `pc`, `fp`, the offset and the stored immediate's three K-limbs, which ride the
 /// bytecode's spare slots.
 mod set {
-    pub const R: usize = 5;
-    pub const RBC: usize = 6;
-    pub const N: usize = 7;
+    pub const R: usize = 6;
+    pub const RBC: usize = 7;
+    pub const N: usize = 8;
 }
 
 impl Table for SetTable {
@@ -352,13 +348,14 @@ impl Table for SetTable {
                 Op::Set { o, k } => (o, crate::cpu::from_scalar(k)),
                 op => unreachable!("a SET row's pc {} holds {op:?}", r.pc),
             };
-            let [k_lo, k_hi] = k.to_limbs().map(F64);
+            let [k0, k1, k2] = k.to_limbs().map(F64);
             [
                 ctx.g_at(r.pc),
                 ctx.g_at(r.fp),
                 ctx.g_at(o),
-                k_lo,
-                k_hi,
+                k0,
+                k1,
+                k2,
                 ctx.g_at(r.r),
                 ctx.g_at(r.bytecode_read),
             ]
@@ -374,11 +371,11 @@ struct DerefTable;
 /// pointer word is a single K-lane, so its extension limbs are not committed and its read carries literal zeros there;
 /// the store target is derived from the local cell, the flags, `pc` and `fp`.
 mod deref {
-    pub const R1: usize = 10;
-    pub const R2: usize = 11;
-    pub const R3: usize = 12;
-    pub const RBC: usize = 13;
-    pub const N: usize = 14;
+    pub const R1: usize = 11;
+    pub const R2: usize = 12;
+    pub const R3: usize = 13;
+    pub const RBC: usize = 14;
+    pub const N: usize = 15;
 }
 
 impl Table for DerefTable {
@@ -412,6 +409,7 @@ impl Table for DerefTable {
                 F64(p.c0),
                 v3[0],
                 v3[1],
+                v3[2],
                 ctx.g_at(r.r1),
                 ctx.g_at(r.r2),
                 ctx.g_at(r.r3),
@@ -451,9 +449,6 @@ impl Table for JumpTable {
         use jump::*;
         &[RC, RD, RF, RBC]
     }
-    fn n_constraints(&self) -> usize {
-        2 // the two indicator identities; the selections ride the state push
-    }
     /// `b = cond·w` and `cond·(b+1) = 0` (§sec:tab-jump), weighted `pows[0]` and `pows[1]`.
     ///
     /// The two relations together force `b = [cond ≠ 0]`: when `cond ≠ 0` the second
@@ -464,7 +459,7 @@ impl Table for JumpTable {
     /// The condition is `K`-valued, so both identities are single-lane. Its memory
     /// flush carries literal zeros above the low limb (`memory_k`), so a word outside
     /// `K` cannot balance the bus; the interpreter rejects one outright.
-    fn constraint(&self, pows: &[F128]) -> BusForm {
+    fn constraint(&self, pows: &[F192]) -> BusForm {
         use jump::*;
         let mut form = BusForm::new(N);
         form.coeffs[B] = pows[0];
@@ -535,9 +530,9 @@ impl Table for JumpTable {
 
 /// `KECCAK`: the Keccak-f\[1600\] permutation of a state whose rate lanes nine message cells give, the four `m` cells
 /// and `b8` addressed independently, the four `tail` cells consecutive, in the layout the flag `in_odd` names, and
-/// whose capacity lanes the four cells from `cap` give; under `val` input bytes 40..76 are the two value slots' `x`.
+/// whose capacity lanes the four cells from `cap` give; under `val` input bytes 42..82 are the two value slots' `x`.
 /// The input lanes are `q_keccak`'s slots, and the output and input words' claims go to the Keccak reduction
-/// ([`crate::cpu::keccak_value`]). The table has no identity.
+/// ([`verifier::layout::keccak_column`]). The table has no identity.
 struct KeccakTable;
 
 pub(crate) mod keccakt {
@@ -547,26 +542,36 @@ pub(crate) mod keccakt {
     pub const PC: usize = 0;
     pub const FP: usize = 1;
     pub const FLAG_WORD: usize = 2; // the flags, one word
-    pub const FILL1: usize = 3; // a placed write's partial limbs' other bytes
-    pub const O_M0: usize = 4; // the g-powers of the ten offset operands, as `isa::KeccakOp` orders them
+    pub const PART_B: usize = 3; // a placed write's bytes below its value in the limb it starts in
+    pub const PART_A: usize = 4; // a placed write's bytes past its value in the limb it ends in
+    pub const O_M0: usize = 5; // the g-powers of the ten offset operands, as `isa::KeccakOp` orders them
     pub const FILL: usize = O_M0 + 10; // the read limb that holds no lane
-    pub const FILL0: usize = FILL + 1; // a placed write's untouched limb
-    pub const V_IN: usize = FILL0 + 1; // the 25 input lanes, in lane order …
+    pub const FILL_B: usize = FILL + 1; // a placed write's limb wholly below its value
+    pub const FILL_A: usize = FILL_B + 1; // a placed write's limb wholly past its value
+    pub const V_IN: usize = FILL_A + 1; // the 25 input lanes, in lane order …
     pub const V_OUT: usize = V_IN + STATE_LANES; // … the output words
-    pub const V_INW: usize = V_OUT + OUTPUT_WORDS; // the input words: the flags, then words of the input and fill1
+    pub const V_INW: usize = V_OUT + OUTPUT_WORDS; // the input words: the flags, then words of the input and parts
     pub const R0: usize = V_INW + INPUT_WORDS; // a read count per cell, in flush order
     pub const RBC: usize = R0 + crate::keccak::ROW_CELLS;
     pub const N: usize = RBC + 1;
 }
+// Each table's columns as many as the verifier's, so its global columns start at `GLOBAL_COLUMN_BASES`.
+const _: () = {
+    use verifier::layout::{OP_DEREF, OP_JUMP, OP_MUL, OP_SET, OP_XOR, TABLE_WIDTHS};
+    assert!(arith::N == TABLE_WIDTHS[OP_XOR] && arith::N == TABLE_WIDTHS[OP_MUL]);
+    assert!(set::N == TABLE_WIDTHS[OP_SET] && deref::N == TABLE_WIDTHS[OP_DEREF] && jump::N == TABLE_WIDTHS[OP_JUMP]);
+    assert!(keccakt::N == TABLE_WIDTHS[verifier::layout::OP_KECCAK]);
+};
 // The KECCAK columns where the verifier expects them.
 const _: () = {
     use verifier::layout::{
-        KECCAK_CNT, KECCAK_FILL_COL, KECCAK_FILL0_COL, KECCAK_FILL1_COL, KECCAK_FLAG_COL, KECCAK_IN, KECCAK_INW,
-        KECCAK_OUT,
+        KECCAK_CNT, KECCAK_FILL_A_COL, KECCAK_FILL_B_COL, KECCAK_FILL_COL, KECCAK_FLAG_COL, KECCAK_IN, KECCAK_INW,
+        KECCAK_OUT, KECCAK_PART_A_COL, KECCAK_PART_B_COL,
     };
     assert!(keccakt::FLAG_WORD == KECCAK_FLAG_COL && keccakt::V_IN == KECCAK_IN && keccakt::V_OUT == KECCAK_OUT);
-    assert!(keccakt::FILL == KECCAK_FILL_COL && keccakt::FILL0 == KECCAK_FILL0_COL);
-    assert!(keccakt::FILL1 == KECCAK_FILL1_COL);
+    assert!(keccakt::FILL == KECCAK_FILL_COL && keccakt::FILL_B == KECCAK_FILL_B_COL);
+    assert!(keccakt::FILL_A == KECCAK_FILL_A_COL && keccakt::PART_B == KECCAK_PART_B_COL);
+    assert!(keccakt::PART_A == KECCAK_PART_A_COL);
     assert!(keccakt::V_INW == KECCAK_INW && keccakt::R0 == KECCAK_CNT);
 };
 
@@ -607,9 +612,11 @@ impl Table for KeccakTable {
                 v[FP] = ctx.g_at(r.fp);
                 v[O_M0..FILL].copy_from_slice(&k.offsets.map(|o| ctx.g_at(o)));
                 v[FLAG_WORD] = F64(word);
-                let [fill, fill0, fill1] = r.fill;
-                (v[FILL], v[FILL0], v[FILL1]) = (F64(fill), F64(fill0), F64(fill1));
-                v[V_INW..R0].copy_from_slice(&verifier::keccak::input_words(&inputs[j], word, fill1).map(F64));
+                let [fill_b, part_b, part_a, fill_a] = r.placed;
+                (v[FILL], v[FILL_B], v[FILL_A]) = (F64(r.fill), F64(fill_b), F64(fill_a));
+                (v[PART_B], v[PART_A]) = (F64(part_b), F64(part_a));
+                let input = verifier::keccak::input_words(&inputs[j], word, part_b, part_a);
+                v[V_INW..R0].copy_from_slice(&input.map(F64));
                 v[V_OUT..V_INW].copy_from_slice(&verifier::keccak::output_words(&outputs[j]).map(F64));
                 v[R0..RBC].copy_from_slice(&r.r.map(|c| ctx.g_at(c)));
                 v[RBC] = ctx.g_at(r.bytecode_read);
@@ -646,9 +653,9 @@ mod tests {
     const ROWS: usize = 4;
 
     /// The verifier's copy of an `E` element.
-    fn to_e(v: F128) -> E {
-        let [c0, c1] = v.to_limbs();
-        E::new(c0, c1)
+    fn to_e(v: F192) -> E {
+        let [c0, c1, c2] = v.to_limbs();
+        E::new(c0, c1, c2)
     }
 
     /// A table coordinate's value on one row of its local columns.
@@ -678,7 +685,10 @@ mod tests {
     /// `JUMP`'s two identities vanish on an honest row, taken or not.
     #[test]
     fn jump_identities_vanish_on_an_honest_row() {
-        let pows = powers(F128::new(0x9e37_79b9_7f4a_7c15, 0x1234_5678_9abc_def0), 2);
+        let pows = powers(
+            F192::new(0x9e37_79b9_7f4a_7c15, 0x1234_5678_9abc_def0, 0x0f1e_2d3c_4b5a_6978),
+            2,
+        );
         // The condition is K-valued (`memory_k` on its read, §sec:tab-jump), so the
         // pair is single-lane: `w = c⁻¹` in K too.
         for cond in [F64::ZERO, F64(0x9e37_79b9_7f4a_7c15)] {
@@ -687,10 +697,10 @@ mod tests {
             row[jump::V_COND] = cond;
             row[jump::W] = w;
             row[jump::B] = if cond.is_zero() { F64::ZERO } else { F64::ONE };
-            let row: Vec<F128> = row.into_iter().map(F128::from).collect();
+            let row: Vec<F192> = row.into_iter().map(F192::from).collect();
             assert_eq!(
                 JumpTable.constraint(&pows).eval(&row, false),
-                F128::ZERO,
+                F192::ZERO,
                 "cond = {cond:?}"
             );
         }
@@ -725,10 +735,10 @@ mod tests {
                 for (b, (ours, theirs)) in ours.iter().zip(theirs).enumerate() {
                     assert_eq!(ours.len(), theirs.len(), "table {t}: {side} block {b}'s arity");
                     for row in &rows {
-                        let lifted: Vec<E> = row.iter().map(|&v| E::new(v.0, 0)).collect();
+                        let lifted: Vec<E> = row.iter().map(|&v| E::from(verifier::K(v.0))).collect();
                         for (i, (coord, form)) in ours.iter().zip(theirs).enumerate() {
                             assert_eq!(
-                                E::new(coord_at(coord, row).0, 0),
+                                E::from(verifier::K(coord_at(coord, row).0)),
                                 form.evaluate(&lifted),
                                 "table {t}: {side} block {b}, coordinate {i}"
                             );
@@ -750,21 +760,16 @@ mod tests {
         let mut rng = StdRng::seed_from_u64(0x1de7_7171_e5a7_0000);
         for (t, (ours, theirs)) in tables().iter().zip(&theirs).enumerate() {
             assert_eq!(theirs.opcode, t, "the verifier lists table {t} in opcode order");
-            let padding: Vec<E> = ours.padding().into_iter().map(|v| E::new(v.0, 0)).collect();
+            let padding: Vec<E> = ours.padding().into_iter().map(|v| E::from(verifier::K(v.0))).collect();
             assert_eq!(padding, theirs.padding, "table {t}: padding row");
-            assert_eq!(
-                ours.n_constraints(),
-                theirs.n_constraints(),
-                "table {t}: identity count"
-            );
-            let pows: Vec<F128> = (0..ours.n_constraints()).map(|_| rng.random()).collect();
+            let pows: Vec<F192> = (0..theirs.n_constraints()).map(|_| rng.random()).collect();
             for _ in 0..ROWS {
-                let row: Vec<F128> = (0..ours.n_committed_columns()).map(|_| rng.random()).collect();
+                let row: Vec<F192> = (0..ours.n_committed_columns()).map(|_| rng.random()).collect();
                 let lifted: Vec<E> = row.iter().map(|&v| to_e(v)).collect();
                 let folded = (theirs.constraints)(&lifted)
                     .into_iter()
                     .zip(&pows)
-                    .fold(E::new(0, 0), |acc, (c, &w)| acc + to_e(w) * c);
+                    .fold(E::ZERO, |acc, (c, &w)| acc + to_e(w) * c);
                 assert_eq!(
                     to_e(ours.constraint(&pows).eval(&row, false)),
                     folded,

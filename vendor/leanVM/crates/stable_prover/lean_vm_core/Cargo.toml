@@ -17,6 +17,7 @@ verifier.workspace = true
 tracing.workspace = true
 rand.workspace = true
 zk = { path = "../../zk" }
+zk_pcs = { path = "../../zk_pcs" }
 
 [dev-dependencies]
 primitives = { package = "stable_primitives", path = "../primitives", features = ["test-util"] }

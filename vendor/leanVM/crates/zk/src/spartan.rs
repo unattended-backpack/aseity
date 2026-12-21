@@ -15,9 +15,15 @@
 //! - The final `(a, b, c)` are hidden by two dummy rows whose fresh operands sit in rows of their own.
 //!
 //! This is the eq-weighted MLE-check of the Binius64 construction, as upstream's `riscv-exploration` builds it.
+//!
+//! # No grinds
+//!
+//! Every challenge here is drawn without a grind: over `E = GF(2^192)` a message of degree `d < 2^64` errs with
+//! probability `d / 2^192 < 2^-128`, the verifier's `SECURITY_BITS`, as for every message of the plain proof outside
+//! the PCS.
 
 use primitives::transcript::ProverState;
-use verifier::{E, Transcript, VerifierError, grinding_bits};
+use verifier::{E, Transcript, VerifierError};
 
 use crate::{eq_table, to_e, to_f};
 
@@ -55,13 +61,6 @@ pub const fn log_rows(n_rows: usize) -> usize {
     if log == 0 { 1 } else { log }
 }
 
-/// The grinds before `tau` (the zerocheck is degree `l` in it), `alpha` (degree one) and `gamma` (degree two).
-fn tau_bits(l: usize) -> u32 {
-    grinding_bits(l as u128)
-}
-const ALPHA_DEGREE: u128 = 1;
-const GAMMA_DEGREE: u128 = 2;
-
 /// Prove that the sides `[A z, B z, C z]` satisfy `A z * B z = C z`, with the mask the caller committed.
 ///
 /// Sides that do not satisfy the rows give a proof the verifier refuses.
@@ -80,7 +79,6 @@ pub fn prove(ps: &mut ProverState, sides: [Vec<E>; 3], mask: &[E]) -> Claims {
     });
     let (g_c, g) = (mask[0], mask[1..].as_chunks::<2>().0);
 
-    ps.grind(tau_bits(l));
     let tau: Vec<E> = (0..l).map(|_| to_e(ps.sample())).collect();
     // sum_j tau_j g_j(1): the mask's share of the variables still free.
     let mut suffix = tau
@@ -88,7 +86,6 @@ pub fn prove(ps: &mut ProverState, sides: [Vec<E>; 3], mask: &[E]) -> Claims {
         .zip(g)
         .fold(E::ZERO, |acc, (&t, &[g0, g1])| acc + t * (g0 + g1));
     ps.add_scalar(to_f(g_c + suffix));
-    ps.grind(grinding_bits(ALPHA_DEGREE));
     let alpha = to_e(ps.sample());
 
     // g_c + sum_{j<i} g_j(r_j) r_j: the mask's share of the variables bound.
@@ -126,7 +123,6 @@ pub fn prove(ps: &mut ProverState, sides: [Vec<E>; 3], mask: &[E]) -> Claims {
 
     let [a, b, c] = [az[0], bz[0], cz[0]];
     ps.add_scalars(&[a, b, c].map(to_f));
-    ps.grind(grinding_bits(GAMMA_DEGREE));
     let gamma = to_e(ps.sample());
     let weight = mask_weight(&r);
     let value = mask.iter().zip(&weight).map(|(&g, &w)| g * w).sum();
@@ -143,10 +139,8 @@ pub fn prove(ps: &mut ProverState, sides: [Vec<E>; 3], mask: &[E]) -> Claims {
 /// Read the outer Spartan of a system of `n_rows` rows: the claims it leaves are what the caller checks.
 pub fn verify(t: &mut Transcript, n_rows: usize) -> Result<Claims, VerifierError> {
     let l = log_rows(n_rows);
-    t.grind_check(tau_bits(l))?;
     let tau = t.samples(l);
     let s_g = t.next_scalar()?;
-    t.grind_check(grinding_bits(ALPHA_DEGREE))?;
     let alpha = t.sample();
     // The system's sum is zero, so the claim is the mask's alone.
     let mut s = alpha * s_g;
@@ -159,9 +153,8 @@ pub fn verify(t: &mut Transcript, n_rows: usize) -> Result<Claims, VerifierError
     }
     let abc = t.next_scalars(3)?;
     let (a, b, c) = (abc[0], abc[1], abc[2]);
-    // s = F(r) + alpha g(r), so g(r) = (s + a b + c) / alpha. `alpha` is zero with probability 2^-128.
+    // s = F(r) + alpha g(r), so g(r) = (s + a b + c) / alpha. `alpha` is zero with probability 2^-192.
     let mask = (s + a * b + c) * alpha.inv();
-    t.grind_check(grinding_bits(GAMMA_DEGREE))?;
     let gamma = t.sample();
     Ok(Claims {
         rows: RowClaim {
@@ -202,7 +195,7 @@ mod tests {
     use verifier::Digest;
 
     fn random(rng: &mut StdRng) -> E {
-        E::new(rng.random(), rng.random())
+        E::new(rng.random(), rng.random(), rng.random())
     }
 
     fn sides(rng: &mut StdRng, n: usize) -> [Vec<E>; 3] {
@@ -267,12 +260,12 @@ mod tests {
         let (m1, m2) = (mask(), mask());
         let (_, first) = run(s.clone(), &m1);
         let (_, second) = run(s, &m2);
-        // A grind's nonce is small, and two proofs may well find the same one: only the scalars count.
-        let nonce = |chunk: &[u8]| chunk[4..].iter().all(|&b| b == 0);
-        let n = first.len() / 16;
+        // Every message is scalars, 24 bytes each: the mask's sum, two a round, then (a, b, c).
+        assert_eq!(first.len(), 24 * (1 + 2 * l + 3));
+        let n = first.len() / 24;
         for i in 0..n - 3 {
-            let (x, y) = (&first[16 * i..16 * (i + 1)], &second[16 * i..16 * (i + 1)]);
-            assert!(nonce(x) || x != y, "scalar {i}");
+            let (x, y) = (&first[24 * i..24 * (i + 1)], &second[24 * i..24 * (i + 1)]);
+            assert_ne!(x, y, "scalar {i}");
         }
     }
 }

@@ -2,7 +2,7 @@
 pragma solidity ^0.8.31;
 
 import { Tables } from "../generated/Tables.sol";
-import { GkrLayer, BusCountZero, BytecodeShare, AnnouncedTableSizes,
+import { GkrLayer, BusCountZero, BytecodeShare,
 AnnouncedHighLimb, PcsInverseRate, WrongStage } from "./Errors.sol";
 import { F } from "./F.sol";
 import { P } from "./P.sol";
@@ -89,7 +89,6 @@ contract StageBus is
       Lay.check(_head);
       (uint256 _stackLog, ) = Lay.stackShape(_head);
       _head[Hd.ROOT] = uint256(T.digest(_t));
-      T.grind(_t, Tables.OOD_GRINDING_BITS);
       _s.oodz = T.samples(_t, _stackLog);
       _head[Hd.OOD_VALUE] = T.scalar(_t);
       _s.phase = Ph.BUS_HEAD;
@@ -97,7 +96,7 @@ contract StageBus is
   }
 
   /**
-    The grind and the fingerprint `(weights, beta)`, then the GKR's roots: the
+    The fingerprint `(weights, beta)`, then the GKR's roots: the
     push and pull trees' one, the count tree's.
 
     @param _s The state, advanced in place.
@@ -110,11 +109,6 @@ contract StageBus is
     unchecked {
       (, uint256 _depth) = Lay.busSide(Tables.PUSH, true, _s.head);
 
-      // The announced sizes' caps keep the depth far below this.
-      if (_depth >= 64) {
-        revert AnnouncedTableSizes();
-      }
-      T.grind(_t, T.grindingBits(1 << _depth));
       _s.w = T.samples(_t, SLOTS + 1);
       uint256 _shared = T.scalar(_t);
       uint256 _count = T.scalar(_t);
@@ -144,7 +138,6 @@ contract StageBus is
       uint256 _width = 1 << _levels;
 
       // The combiner batches the trees' claims, degree N_TREES - 1 in it.
-      T.grind(_t, T.grindingBits(N_TREES - 1));
       uint256 _combiner = T.sample(_t);
       uint256 _claim = P.polyEval(_s.x, 0, N_TREES, _combiner);
       uint256[] memory x;
@@ -169,7 +162,6 @@ contract StageBus is
         are zeta's first coordinates, which the table sumcheck's zerocheck also
         reads, `levels` more.
       */
-      T.grind(_t, T.grindingBits(_layer == _levels ? _levels << 1 : _levels));
       uint256[] memory y = T.samples(_t, _levels);
       uint256[] memory _child = new uint256[](_width);
       for (uint256 _tree = 0; _tree < N_TREES; ++_tree) {
@@ -218,12 +210,12 @@ contract StageBus is
         The memory image, each array's final count, the bytecode's share: the
         values the fingerprints read.
       */
-      uint256[] memory _read = new uint256[](5);
+      uint256[] memory _read = new uint256[](6);
       uint256[] memory _vals = new uint256[](Vl.WORDS);
-      for (uint256 k = 0; k < 4; ++k) {
+      for (uint256 k = 0; k < 5; ++k) {
         _read[k] = _vals[Vl.FRAMEWORK + k] = T.scalar(_t);
       }
-      _read[4] = T.scalar(_t);
+      _read[5] = T.scalar(_t);
       {
 
         /*
@@ -231,7 +223,7 @@ contract StageBus is
           slot down to one evaluation of the stacked bytecode, checked last.
         */
         (uint256[] memory _slot, uint256 _claim) = T.sumcheck(
-          _t, _read[4], 3, Tables.BUS_BITS
+          _t, _read[5], 3, Tables.BUS_BITS
         );
         uint256 _bytecodeValue = T.scalar(_t);
         if (
@@ -260,8 +252,8 @@ contract StageBus is
     memory, the bytecode.
 
     @param _w The tuple weights.
-    @param _read The values the fingerprints read: two of the memory image, each
-      array's final count, the bytecode's share.
+    @param _read The values the fingerprints read: the memory image's three
+      limbs, each array's final count, the bytecode's share.
     @param _pc The boundary state's pc, as a power of the generator.
     @param _memoryCount The memory's count on this side: one on push, its final
       count on pull.
@@ -291,10 +283,10 @@ contract StageBus is
     _fOutput[0] = _w[0] ^ F.mul(_w[1], _pc) ^ _w[2];
     _fOutput[1] = F.mulK(_w[0], 2) ^ F.mul(_w[1], _memoryIndex) ^ F.mul(
       _w[2], _memoryCount
-    ) ^ F.mul(_w[3], _read[0]) ^ F.mul(_w[4], _read[1]);
+    ) ^ F.mul(_w[3], _read[0]) ^ F.mul(_w[4], _read[1]) ^ F.mul(_w[5], _read[2]);
     _fOutput[2] = F.mulK(_w[0], 4) ^ F.mul(_w[1], _bytecodeIndex) ^ F.mul(
       _w[2], _bytecodeCount
-    ) ^ _read[4];
+    ) ^ _read[5];
     return _fOutput;
   }
 
@@ -304,8 +296,8 @@ contract StageBus is
     rows; then every table block's selector at zeta.
 
     @param _s The state at the bus's leaves.
-    @param _read The values the fingerprints read: two of the memory image, each
-      array's final count, the bytecode's share.
+    @param _read The values the fingerprints read: the memory image's three
+      limbs, each array's final count, the bytecode's share.
     @param _logMemory The memory's log size.
     @param _logBytecode The bytecode's log size in instructions.
 
@@ -362,7 +354,7 @@ contract StageBus is
           w, _read, 1, 1, 1, _memoryIndex, _bytecodeIndex
         );
         _framework[1] = fingerprints(
-          w, _read, F.gpow((1 << _logBytecode) - 1), _read[2], _read[3],
+          w, _read, F.gpow((1 << _logBytecode) - 1), _read[3], _read[4],
           _memoryIndex, _bytecodeIndex
         );
       }

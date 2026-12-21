@@ -1,7 +1,7 @@
 //! The verifier's arithmetic as a trait, so that one walk runs plain (every value public, every check made) or
 //! recorded (hidden values a graph, the checks on them rows).
 
-use verifier::{E, Transcript, VerifierError};
+use verifier::{Digest, E, K, Transcript, VerifierError};
 
 /// Arithmetic over the inner verifier's values, and its transcript.
 pub trait Ops {
@@ -22,21 +22,23 @@ pub trait Ops {
 
     /// The next scalar: hidden if the transcript is in its hidden section.
     fn next_scalar(&mut self) -> Result<Self::V, VerifierError>;
+    /// The next digest: a commitment's root, always in the clear.
+    fn next_digest(&mut self) -> Result<Digest, VerifierError>;
     fn sample(&mut self) -> E;
     fn grind_check(&mut self, bits: u32) -> Result<(), VerifierError>;
     fn checked(&self) -> bool;
     fn set_hidden(&mut self, hidden: bool);
     fn is_hidden(&self) -> bool;
     fn scalars_read(&self) -> usize;
-    /// Read the opened rows at `queries` against `root`.
+    /// Read the opened rows at `queries` of a tree of `2^height` leaves against `root`.
     fn merkle(
         &mut self,
-        root: verifier::Digest,
-        block_length: u64,
+        root: Digest,
+        height: usize,
         queries: &[u64],
         row_words: usize,
         leaf_words: usize,
-    ) -> Result<Vec<Vec<verifier::K>>, VerifierError>;
+    ) -> Result<Vec<Vec<K>>, VerifierError>;
 
     fn next_scalars(&mut self, count: usize) -> Result<Vec<Self::V>, VerifierError> {
         (0..count).map(|_| self.next_scalar()).collect()
@@ -87,6 +89,9 @@ pub trait Ops {
 /// The transcript methods of an [`Ops`] whose transcript is the field `transcript`.
 macro_rules! forward_transcript {
     () => {
+        fn next_digest(&mut self) -> Result<verifier::Digest, VerifierError> {
+            self.transcript.next_digest()
+        }
         fn sample(&mut self) -> E {
             self.transcript.sample()
         }
@@ -108,13 +113,12 @@ macro_rules! forward_transcript {
         fn merkle(
             &mut self,
             root: verifier::Digest,
-            block_length: u64,
+            height: usize,
             queries: &[u64],
             row_words: usize,
             leaf_words: usize,
         ) -> Result<Vec<Vec<verifier::K>>, VerifierError> {
-            self.transcript
-                .merkle(root, block_length, queries, row_words, leaf_words)
+            self.transcript.merkle(root, height, queries, row_words, leaf_words)
         }
     };
 }

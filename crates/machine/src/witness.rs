@@ -1,17 +1,18 @@
 //! What the step guest (`guests/machine.py`) is told: the reference machine's micro-steps as the guest's hint
 //! streams.
 //!
-//! The guest's `bf_leaf` takes nothing but hints. It pops, in this order: the number of micro-steps
+//! The guest's leaf (`app_leaf` of `guests/standard.py`) takes nothing but hints. It pops, in this order: the number of micro-steps
 //! (`bf_steps`), the sixteen cells of the configuration before (`bf_config`), then for each micro-step either
 //! the message consumed or the opcode under the instruction pointer (`bf_op`) and its siblings (`bf_path`), then
 //! for `,` the input's leaf (`bf_byte`) and its siblings, then for an opcode that reads the cell under the data
 //! pointer its leaf (`bf_cell`) and its siblings. A leaf is given by its first cell: its second is zero in every
 //! tree. The siblings of every climb share the one stream, in the order the guest climbs.
 //!
-//! A message consumed is given as its two streams, the program then the input, each as its length
+//! A message consumed off the standard is given as its two streams, the program then the input, each as its length
 //! (`bf_len`), the number of chunks it is hashed in (`bf_chunks`) and those chunks, seventeen cells each
 //! (`bf_block`): the bytes as posted, zero-padded to whole chunks. The guest hashes and decodes them and builds
-//! the two trees itself.
+//! the two trees itself. On the standard a message is one string of bytes, which the standard's stream reads whole
+//! (`as_stream`), and the guest builds the trees from its cells.
 
 use crate::{Config, Machine, Word};
 use verifier::{Digest, E};
@@ -19,7 +20,7 @@ use verifier::{Digest, E};
 /// Named hint streams, as a prover takes them: each `hint_witness` of a name pops that stream's next entry.
 pub type Streams = Vec<(String, Vec<Vec<E>>)>;
 
-/// A run of micro-steps, as `bf_leaf` proves it.
+/// A run of micro-steps, as the guest's leaf proves it.
 #[derive(Clone, Debug)]
 pub struct Leaf {
     /// The configuration before the first micro-step.
@@ -51,10 +52,10 @@ impl Leaf {
         }
     }
 
-    /// The inbox's accumulator after.
+    /// The inbox the span states after: on the standard, the ledger's stated inbox.
     pub fn inbox(&self) -> Word {
         match &self.ledgers {
-            Some((_, after)) => after.inbox,
+            Some((_, after)) => after.stated_inbox(),
             None => self.after.inbox,
         }
     }
@@ -80,7 +81,7 @@ pub fn stream_hints(stream: &[u8], lens: &mut Vec<Vec<E>>, chunks: &mut Vec<Vec<
                 .map(|cell| {
                     let low = u64::from_le_bytes(cell[..8].try_into().unwrap());
                     let high = u64::from_le_bytes(cell[8..].try_into().unwrap());
-                    E::new(low, high)
+                    E::new(low, high, 0)
                 })
                 .collect(),
         );
@@ -95,7 +96,7 @@ fn first(leaf: &Word) -> Vec<E> {
 /// What a micro-step of a message weighs in a leaf, in the guest's cycles, at most: an opcode fetched, a cell read
 /// and written, an input byte read. The dearest kind measured, an input byte read, is 1,324.
 pub const STEP_WEIGHT: u64 = 1_400;
-/// What consuming a message weighs, at most: the tables and the two streams' fixed work, the standard's take and,
+/// What consuming a message weighs, at most: the tables and the message's fixed work, the standard's take and,
 /// for a message that brings wei, its exit up the outbox's path (12,509 measured for two empty streams paid back,
 /// the leaf's own work with it), then each chunk hashed, decoded and put under its tree, whole whatever it holds of
 /// the stream (11,194 measured for a stream of one chunk, fewer a chunk in longer ones).
@@ -127,7 +128,7 @@ pub fn leaf_cut(machine: &mut Machine, n: u64, weight: u64, per_message: bool) -
     let mut standard = aseity::Hints::default();
     let mut weighed = 0u64;
     let (mut ops, mut paths, mut cell_leaves, mut bytes) = (vec![], vec![], vec![], vec![]);
-    let (mut lens, mut chunks, mut blocks) = (vec![], vec![], vec![]);
+    let (mut lens, mut chunks, mut blocks, mut whats) = (vec![], vec![], vec![], vec![]);
     let mut steps = 0;
     while steps < n {
         let next = match machine.next_load() {
@@ -140,12 +141,14 @@ pub fn leaf_cut(machine: &mut Machine, n: u64, weight: u64, per_message: bool) -
         weighed += next;
         let Some(step) = machine.step() else { break };
         steps += 1;
+        if let Some(what) = step.what {
+            whats.push(vec![E::new(what, 0, 0)]);
+            standard.extend(step.standard.expect("an idle micro-step on the standard tells the standard's functions"));
+            continue;
+        }
         if let Some((program, input)) = &step.message {
             stream_hints(program, &mut lens, &mut chunks, &mut blocks);
             stream_hints(input, &mut lens, &mut chunks, &mut blocks);
-            if let Some(hints) = step.standard {
-                standard.extend(hints);
-            }
             continue;
         }
         let fetch = step.fetch.expect("a micro-step that consumes no message fetches an opcode");
@@ -161,9 +164,9 @@ pub fn leaf_cut(machine: &mut Machine, n: u64, weight: u64, per_message: bool) -
         }
     }
     let mut streams = vec![
-        ("bf_leaf".to_string(), vec![vec![E::from(crate::gpow(0))]]),
         ("bf_steps".to_string(), vec![vec![E::from(crate::gpow(steps))]]),
         ("bf_config".to_string(), vec![cells(&before.words())]),
+        ("bf_what".to_string(), whats),
         ("bf_len".to_string(), lens),
         ("bf_chunks".to_string(), chunks),
         ("bf_block".to_string(), blocks),

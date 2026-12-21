@@ -7,9 +7,9 @@ pragma solidity ^0.8.31;
   @author Tim Clancy <tim-clancy.gwei>
   @custom:terry "Is this too much voodoo for the next ten centuries?"
 
-  leanVM's fields: `K = GF(2)[x]/(x^64 + x^4 + x^3 + x + 1)` and `E = K[y]/(y^2
-  + x y + 1)`. An element of E is one word, `c0` in bits 0..64 and `c1` in bits
-  64..128. Addition is `XOR`. Ported from
+  leanVM's fields: `K = GF(2)[x]/(x^64 + x^4 + x^3 + x + 1)` and `E = K[y]/(y^3
+  + y + 1)`. An element of E is one word, `c0` in bits 0..64, `c1` in bits
+  64..128 and `c2` in bits 128..192. Addition is `XOR`. Ported from
   `vendor/leanVM/crates/verifier/src/field.rs`. Every function masks its
   operands to their field, so a word with bits above it never reaches a product.
 
@@ -20,8 +20,12 @@ library F {
   /// The low 64 bits: an element of K, or the `c0` limb of an element of E.
   uint256 internal constant M64 = 0xFFFFFFFFFFFFFFFF;
 
-  /// The low 128 bits: an element of E.
+  /// The low 128 bits: a digest's half, or two limbs.
   uint256 internal constant M128 = 0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF;
+
+  /// The low 192 bits: an element of E.
+  uint256 internal constant M192 =
+    0xFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF;
 
   /**
     The low 64 bits of each half of a word: two limbs, or two reduced products.
@@ -29,94 +33,95 @@ library F {
   uint256 private constant LIMBS =
     0x0000000000000000FFFFFFFFFFFFFFFF0000000000000000FFFFFFFFFFFFFFFF;
 
+  /// The top bit of each limb of an element of E.
+  uint256 private constant TOPS = 0x800000000000000080000000000000008000000000000000;
+
+  /// Every limb of an element of E but its lowest bit.
+  uint256 private constant SHIFTED =
+    0xFFFFFFFFFFFFFFFEFFFFFFFFFFFFFFFEFFFFFFFFFFFFFFFE;
+
   /// Every fifth bit, from bit 0.
   uint256 private constant M0 =
     0x8421084210842108421084210842108421084210842108421084210842108421;
 
   /**
-    The 64x64 carry-less product by integer multiplication. Both operands are
-    split into the five classes of their bit positions mod 5. A class holds at
-    most 13 bits of a 64-bit operand, so in a product of two classes a
-    coefficient sums at most 13 ones: four bits, short of the next coefficient
-    of its class five bits up. Masking each sum of products to its class leaves
-    the parities. Operands must be below 2^64.
+    The packed carry-less product by integer multiplication. Each operand holds
+    two 64-bit limbs, one at bit 0 and one at bit 128: `x = x0 + x1 2^128`, `y
+    = y0 + y1 2^128`. Both are split into the five classes of their bit
+    positions mod 5. Modulo `2^256` the integer product of two classes leaves
+    `x0 y0` in the low half and `x0 y1 + x1 y0` in the high half, so a
+    coefficient there sums at most 26 ones (a class holds at most 13 bits of a
+    limb): five bits, short of the next coefficient of its class five bits up.
+    Masking each sum of products to its class leaves the parities.
 
-    @param _a A 64-bit operand.
-    @param _b The other 64-bit operand.
+    @param _x Two limbs, at bits 0 and 128.
+    @param _y Two limbs, at bits 0 and 128.
 
-    @return _ The unreduced carry-less product, below `2^127`.
+    @return _ `clmul(x0, y0)` in bits 0..128, `clmul(x0, y1) + clmul(x1, y0)`
+      in bits 128..256.
   */
-  function clmul (
-    uint256 _a,
-    uint256 _b
+  function cm (
+    uint256 _x,
+    uint256 _y
   ) private pure returns (uint256) {
     uint256 _rOutput;
     assembly ("memory-safe") {
-      let _m1 := shl(1, M0)
-      let _m2 := shl(2, M0)
-      let _m3 := shl(3, M0)
-      let _m4 := shl(4, M0)
-      let _x0 := and(_a, M0)
-      let _x1 := and(_a, _m1)
-      let _x2 := and(_a, _m2)
-      let _x3 := and(_a, _m3)
-      let _x4 := and(_a, _m4)
-      let _y0 := and(_b, M0)
-      let _y1 := and(_b, _m1)
-      let _y2 := and(_b, _m2)
-      let _y3 := and(_b, _m3)
-      let _y4 := and(_b, _m4)
-      _rOutput := and(
-        xor(
-          xor(
-            xor(xor(mul(_x0, _y0), mul(_x1, _y4)), mul(_x2, _y3)), mul(
-              _x3, _y2
+      let _m0 := M0
+      let _m1 := shl(1, _m0)
+      let _m2 := shl(2, _m0)
+      let _m3 := shl(3, _m0)
+      let _m4 := shl(4, _m0)
+      let _x0 := and(_x, _m0)
+      let _x1 := and(_x, _m1)
+      let _x2 := and(_x, _m2)
+      let _x3 := and(_x, _m3)
+      let _x4 := and(_x, _m4)
+      let _y0 := and(_y, _m0)
+      let _y1 := and(_y, _m1)
+      let _y2 := and(_y, _m2)
+      let _y3 := and(_y, _m3)
+      let _y4 := and(_y, _m4)
+      _rOutput := or(
+        or(
+          and(
+            xor(
+              xor(xor(xor(mul(_x0, _y0), mul(_x1, _y4)), mul(_x2, _y3)), mul(
+                _x3, _y2
+              )), mul(_x4, _y1)
+            ), _m0
+          ),
+          and(
+            xor(
+              xor(xor(xor(mul(_x0, _y1), mul(_x1, _y0)), mul(_x2, _y4)), mul(
+                _x3, _y3
+              )), mul(_x4, _y2)
+            ), _m1
+          )
+        ),
+        or(
+          or(
+            and(
+              xor(
+                xor(xor(xor(mul(_x0, _y2), mul(_x1, _y1)), mul(_x2, _y0)), mul(
+                  _x3, _y4
+                )), mul(_x4, _y3)
+              ), _m2
+            ),
+            and(
+              xor(
+                xor(xor(xor(mul(_x0, _y3), mul(_x1, _y2)), mul(_x2, _y1)), mul(
+                  _x3, _y0
+                )), mul(_x4, _y4)
+              ), _m3
             )
-          ), mul(_x4, _y1)
-        ), M0
-      )
-      _rOutput := or(
-        _rOutput,
-        and(
-          xor(
+          ),
+          and(
             xor(
-              xor(xor(mul(_x0, _y1), mul(_x1, _y0)), mul(_x2, _y4)),
-              mul(_x3, _y3)
-            ), mul(_x4, _y2)
-          ), _m1
-        )
-      )
-      _rOutput := or(
-        _rOutput,
-        and(
-          xor(
-            xor(
-              xor(xor(mul(_x0, _y2), mul(_x1, _y1)), mul(_x2, _y0)),
-              mul(_x3, _y4)
-            ), mul(_x4, _y3)
-          ), _m2
-        )
-      )
-      _rOutput := or(
-        _rOutput,
-        and(
-          xor(
-            xor(
-              xor(xor(mul(_x0, _y3), mul(_x1, _y2)), mul(_x2, _y1)),
-              mul(_x3, _y0)
-            ), mul(_x4, _y4)
-          ), _m3
-        )
-      )
-      _rOutput := or(
-        _rOutput,
-        and(
-          xor(
-            xor(
-              xor(xor(mul(_x0, _y4), mul(_x1, _y3)), mul(_x2, _y2)),
-              mul(_x3, _y1)
-            ), mul(_x4, _y0)
-          ), _m4
+              xor(xor(xor(mul(_x0, _y4), mul(_x1, _y3)), mul(_x2, _y2)), mul(
+                _x3, _y1
+              )), mul(_x4, _y0)
+            ), _m4
+          )
         )
       )
     }
@@ -135,7 +140,7 @@ library F {
   ) private pure returns (uint256) {
     uint256 _rOutput;
     assembly ("memory-safe") {
-      let _hi := shr(64, _p)
+      let _hi := shr(64, and(_p, M128))
 
       /*
         The bits of `hi * 0x1B` shifted past x^63 wrap around once more, and
@@ -145,6 +150,34 @@ library F {
       _rOutput := and(
         xor(xor(xor(xor(_p, v), shl(1, v)), shl(3, v)), shl(4, v)), M64
       )
+    }
+    return _rOutput;
+  }
+
+  /**
+    Two carry-less products below `2^128`, one in each half of a word, reduced
+    at once, as `reduce` reduces one.
+
+    @param _w The two products, at bits 0 and 128.
+
+    @return _ The two elements of K they reduce to, at bits 0 and 64.
+  */
+  function reduce2 (
+    uint256 _w
+  ) private pure returns (uint256) {
+    uint256 _rOutput;
+    assembly ("memory-safe") {
+      let _hi := and(shr(64, _w), LIMBS)
+      let _top :=
+        and(
+          xor(xor(shr(63, _hi), shr(61, _hi)), shr(60, _hi)),
+          0x0000000000000000000000000000000F0000000000000000000000000000000F
+        )
+      let v := xor(_hi, _top)
+      _w := and(
+        xor(xor(xor(xor(_w, v), shl(1, v)), shl(3, v)), shl(4, v)), LIMBS
+      )
+      _rOutput := or(and(_w, 0xFFFFFFFFFFFFFFFF), shr(64, _w))
     }
     return _rOutput;
   }
@@ -161,16 +194,17 @@ library F {
     uint256 _a,
     uint256 _b
   ) internal pure returns (uint256) {
-    return reduce(clmul(_a & M64, _b & M64));
+    return reduce(cm(_a & M64, _b & M64));
   }
 
   /**
-    E times E. Both limbs of `a` ride in one word, `a0` at bit 0 and `a1` at bit
-    128, so one integer multiplication by a class of a limb of `b` is two
-    carry-less partial products at once, as in `clmul`: a class holds at most 13
-    bits of either limb, a limb's products stay below `2^128`, and the two
-    halves never meet. That gives `[a0 b0 | a1 b0]` and `[a0 b1 | a1 b1]`. Then
-    `y^2 = x y + 1` folds `a1 b1 y^2` back, and both halves reduce at once.
+    E times E. The nine limb products ride three packed products (`cm`), each
+    giving one product in its low half and the sum of two in its high half:
+    `[a0|a1][b0|b1]` gives `a0 b0` and `a0 b1 + a1 b0`, `[a1|a2][b1|b2]` gives
+    `a1 b1` and `a1 b2 + a2 b1`, `[a2|a0][b2|b0]` gives `a2 b2` and `a2 b0 + a0
+    b2`. Those are the coefficients `e0` to `e4` of `y^0` to `y^4`, and `y^3 =
+    y + 1` folds them back: `c0 = e0 + e3`, `c1 = e1 + e3 + e4`, `c2 = e2 +
+    e4`. `c0` and `c1` reduce at once, in one word.
 
     @param _a An element of E.
     @param _b An element of E.
@@ -181,176 +215,24 @@ library F {
     uint256 _a,
     uint256 _b
   ) internal pure returns (uint256) {
-    uint256 _rOutput;
-    assembly ("memory-safe") {
-      let _m0 := M0
-      let _m1 := shl(1, _m0)
-      let _m2 := shl(2, _m0)
-      let _m3 := shl(3, _m0)
-      let _m4 := shl(4, _m0)
-
-      // a0 at bit 0, a1 at bit 128.
-      _a := or(
-        and(_a, 0xFFFFFFFFFFFFFFFF),
-        shl(128, and(shr(64, _a), 0xFFFFFFFFFFFFFFFF))
-      )
-      let _x0 := and(_a, _m0)
-      let _x1 := and(_a, _m1)
-      let _x2 := and(_a, _m2)
-      let _x3 := and(_a, _m3)
-      let _x4 := and(_a, _m4)
-      let p
-      let q
-
-      {
-        let k := and(_b, 0xFFFFFFFFFFFFFFFF)
-        let _y0 := and(k, _m0)
-        let _y1 := and(k, _m1)
-        let _y2 := and(k, _m2)
-        let _y3 := and(k, _m3)
-        let _y4 := and(k, _m4)
-        p := and(
-          xor(
-            xor(
-              xor(xor(mul(_x0, _y0), mul(_x1, _y4)), mul(_x2, _y3)),
-              mul(_x3, _y2)
-            ), mul(_x4, _y1)
-          ), _m0
-        )
-        p := or(
-          p,
-          and(
-            xor(
-              xor(
-                xor(xor(mul(_x0, _y1), mul(_x1, _y0)), mul(_x2, _y4)),
-                mul(_x3, _y3)
-              ), mul(_x4, _y2)
-            ), _m1
-          )
-        )
-        p := or(
-          p,
-          and(
-            xor(
-              xor(
-                xor(xor(mul(_x0, _y2), mul(_x1, _y1)), mul(_x2, _y0)),
-                mul(_x3, _y4)
-              ), mul(_x4, _y3)
-            ), _m2
-          )
-        )
-        p := or(
-          p,
-          and(
-            xor(
-              xor(
-                xor(xor(mul(_x0, _y3), mul(_x1, _y2)), mul(_x2, _y1)),
-                mul(_x3, _y0)
-              ), mul(_x4, _y4)
-            ), _m3
-          )
-        )
-        p := or(
-          p,
-          and(
-            xor(
-              xor(
-                xor(xor(mul(_x0, _y4), mul(_x1, _y3)), mul(_x2, _y2)),
-                mul(_x3, _y1)
-              ), mul(_x4, _y0)
-            ), _m4
-          )
-        )
-      }
-
-      {
-        let k := and(shr(64, _b), 0xFFFFFFFFFFFFFFFF)
-        let _y0 := and(k, _m0)
-        let _y1 := and(k, _m1)
-        let _y2 := and(k, _m2)
-        let _y3 := and(k, _m3)
-        let _y4 := and(k, _m4)
-        q := and(
-          xor(
-            xor(
-              xor(xor(mul(_x0, _y0), mul(_x1, _y4)), mul(_x2, _y3)),
-              mul(_x3, _y2)
-            ), mul(_x4, _y1)
-          ), _m0
-        )
-        q := or(
-          q,
-          and(
-            xor(
-              xor(
-                xor(xor(mul(_x0, _y1), mul(_x1, _y0)), mul(_x2, _y4)),
-                mul(_x3, _y3)
-              ), mul(_x4, _y2)
-            ), _m1
-          )
-        )
-        q := or(
-          q,
-          and(
-            xor(
-              xor(
-                xor(xor(mul(_x0, _y2), mul(_x1, _y1)), mul(_x2, _y0)),
-                mul(_x3, _y4)
-              ), mul(_x4, _y3)
-            ), _m2
-          )
-        )
-        q := or(
-          q,
-          and(
-            xor(
-              xor(
-                xor(xor(mul(_x0, _y3), mul(_x1, _y2)), mul(_x2, _y1)),
-                mul(_x3, _y0)
-              ), mul(_x4, _y4)
-            ), _m3
-          )
-        )
-        q := or(
-          q,
-          and(
-            xor(
-              xor(
-                xor(xor(mul(_x0, _y4), mul(_x1, _y3)), mul(_x2, _y2)),
-                mul(_x3, _y1)
-              ), mul(_x4, _y0)
-            ), _m4
-          )
-        )
-      }
-
-      /*
-        p = [a0 b0 | a1 b0], q = [a0 b1 | a1 b1]. With y^2 = x y + 1: c0 = a0 b0
-        + a1 b1, c1 = a1 b0 + a0 b1 + x a1 b1, each below 2^128 before its
-        reduction.
-      */
-      let h := shr(128, q)
-      let w := xor(xor(p, h), shl(128, xor(q, shl(1, h))))
-
-      // Both halves modulo x^64 + x^4 + x^3 + x + 1 at once.
-      let _hi := and(shr(64, w), LIMBS)
-      let _top :=
-        and(
-          xor(xor(shr(63, _hi), shr(61, _hi)), shr(60, _hi)),
-          0x0000000000000000000000000000000F0000000000000000000000000000000F
-        )
-      let v := xor(_hi, _top)
-      w := and(
-        xor(xor(xor(xor(w, v), shl(1, v)), shl(3, v)), shl(4, v)), LIMBS
-      )
-      _rOutput := or(and(w, 0xFFFFFFFFFFFFFFFF), shr(64, w))
+    uint256 _a0 = _a & M64;
+    uint256 _a1 = (_a >> 64) & M64;
+    uint256 _a2 = (_a >> 128) & M64;
+    uint256 _b0 = _b & M64;
+    uint256 _b1 = (_b >> 64) & M64;
+    uint256 _b2 = (_b >> 128) & M64;
+    uint256 p = cm(_a0 | (_a1 << 128), _b0 | (_b1 << 128));
+    uint256 q = cm(_a1 | (_a2 << 128), _b1 | (_b2 << 128));
+    uint256 r = cm(_a2 | (_a0 << 128), _b2 | (_b0 << 128));
+    unchecked {
+      uint256 _low = p ^ (q >> 128) ^ (q & ~M128) ^ (r << 128);
+      uint256 _high = (r >> 128) ^ (q & M128) ^ (r & M128);
+      return reduce2(_low) | (reduce(_high) << 128);
     }
-    return _rOutput;
   }
 
   /**
-    E times K: `[a0 k | a1 k]`, one packed product as in `mul`, and both halves
-    reduced at once.
+    E times K: `[a0 k | a1 k]` in one packed product, `a2 k` in another.
 
     @param _a An element of E.
     @param _k An element of K.
@@ -361,94 +243,12 @@ library F {
     uint256 _a,
     uint256 _k
   ) internal pure returns (uint256) {
-    uint256 _rOutput;
-    assembly ("memory-safe") {
-      let _m0 := M0
-      let _m1 := shl(1, _m0)
-      let _m2 := shl(2, _m0)
-      let _m3 := shl(3, _m0)
-      let _m4 := shl(4, _m0)
-      _a := or(
-        and(_a, 0xFFFFFFFFFFFFFFFF),
-        shl(128, and(shr(64, _a), 0xFFFFFFFFFFFFFFFF))
-      )
-      let _x0 := and(_a, _m0)
-      let _x1 := and(_a, _m1)
-      let _x2 := and(_a, _m2)
-      let _x3 := and(_a, _m3)
-      let _x4 := and(_a, _m4)
-      _k := and(_k, 0xFFFFFFFFFFFFFFFF)
-      let _y0 := and(_k, _m0)
-      let _y1 := and(_k, _m1)
-      let _y2 := and(_k, _m2)
-      let _y3 := and(_k, _m3)
-      let _y4 := and(_k, _m4)
-      let w :=
-        and(
-          xor(
-            xor(
-              xor(xor(mul(_x0, _y0), mul(_x1, _y4)), mul(_x2, _y3)),
-              mul(_x3, _y2)
-            ), mul(_x4, _y1)
-          ), _m0
-        )
-      w := or(
-        w,
-        and(
-          xor(
-            xor(
-              xor(xor(mul(_x0, _y1), mul(_x1, _y0)), mul(_x2, _y4)),
-              mul(_x3, _y3)
-            ), mul(_x4, _y2)
-          ), _m1
-        )
-      )
-      w := or(
-        w,
-        and(
-          xor(
-            xor(
-              xor(xor(mul(_x0, _y2), mul(_x1, _y1)), mul(_x2, _y0)),
-              mul(_x3, _y4)
-            ), mul(_x4, _y3)
-          ), _m2
-        )
-      )
-      w := or(
-        w,
-        and(
-          xor(
-            xor(
-              xor(xor(mul(_x0, _y3), mul(_x1, _y2)), mul(_x2, _y1)),
-              mul(_x3, _y0)
-            ), mul(_x4, _y4)
-          ), _m3
-        )
-      )
-      w := or(
-        w,
-        and(
-          xor(
-            xor(
-              xor(xor(mul(_x0, _y4), mul(_x1, _y3)), mul(_x2, _y2)),
-              mul(_x3, _y1)
-            ), mul(_x4, _y0)
-          ), _m4
-        )
-      )
-      let _hi := and(shr(64, w), LIMBS)
-      let _top :=
-        and(
-          xor(xor(shr(63, _hi), shr(61, _hi)), shr(60, _hi)),
-          0x0000000000000000000000000000000F0000000000000000000000000000000F
-        )
-      let v := xor(_hi, _top)
-      w := and(
-        xor(xor(xor(xor(w, v), shl(1, v)), shl(3, v)), shl(4, v)), LIMBS
-      )
-      _rOutput := or(and(w, 0xFFFFFFFFFFFFFFFF), shr(64, w))
+    _k &= M64;
+    uint256 _low = cm((_a & M64) | (((_a >> 64) & M64) << 128), _k);
+    uint256 _high = cm((_a >> 128) & M64, _k);
+    unchecked {
+      return reduce2(_low) | (reduce(_high) << 128);
     }
-    return _rOutput;
   }
 
   /**
@@ -463,10 +263,8 @@ library F {
     uint256 _a
   ) internal pure returns (uint256) {
     unchecked {
-      uint256 _high = _a & 0x80000000000000008000000000000000;
-      return ((_a << 1) & 0xFFFFFFFFFFFFFFFEFFFFFFFFFFFFFFFE) ^ (
-        (_high >> 63) * 0x1B
-      );
+      uint256 _high = _a & TOPS;
+      return ((_a << 1) & SHIFTED) ^ ((_high >> 63) * 0x1B);
     }
   }
 
@@ -496,7 +294,7 @@ library F {
 
   /**
     The bits of a 128-bit word spread to the even positions of a 256-bit one:
-    both limbs squared, unreduced.
+    two limbs squared, unreduced.
 
     @param _v The word; bits above 128 are ignored.
 
@@ -540,7 +338,8 @@ library F {
   }
 
   /**
-    E squared: `(c0 + c1 y)^2 = (c0^2 + c1^2) + (x c1^2) y`.
+    E squared: `(c0 + c1 y + c2 y^2)^2 = c0^2 + c2^2 y + (c1^2 + c2^2) y^2`, as
+    `y^4 = y^2 + y`. `c0^2` and `c2^2` reduce at once, in one word.
 
     @param _a An element of E.
 
@@ -550,8 +349,12 @@ library F {
     uint256 _a
   ) internal pure returns (uint256) {
     uint256 s = spread(_a);
-    (uint256 _p0, uint256 _p1) = (s & M128, s >> 128);
-    return reduce(_p0 ^ _p1) | (reduce(_p1 << 1) << 64);
+    uint256 _s2 = spread((_a >> 128) & M64);
+    unchecked {
+      return reduce2((s & M128) | (_s2 << 128)) | (
+        reduce((s >> 128) ^ _s2) << 128
+      );
+    }
   }
 
   /**
@@ -600,8 +403,46 @@ library F {
   }
 
   /**
-    The low sixteen bytes of `v` in reverse order: a scalar's transport bytes
-    read as its word.
+    A word with its 32 bytes reversed.
+
+    @param _v The word.
+
+    @return _ Its bytes, reversed.
+  */
+  function swap256 (
+    uint256 _v
+  ) internal pure returns (uint256) {
+    unchecked {
+      _v = ((_v & 0x00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF) << 8)
+      | ((_v >> 8) & 0x00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF00FF);
+      _v = ((_v & 0x0000FFFF0000FFFF0000FFFF0000FFFF0000FFFF0000FFFF0000FFFF0000FFFF) << 16)
+      | ((_v >> 16) & 0x0000FFFF0000FFFF0000FFFF0000FFFF0000FFFF0000FFFF0000FFFF0000FFFF);
+      _v = ((_v & 0x00000000FFFFFFFF00000000FFFFFFFF00000000FFFFFFFF00000000FFFFFFFF) << 32)
+      | ((_v >> 32) & 0x00000000FFFFFFFF00000000FFFFFFFF00000000FFFFFFFF00000000FFFFFFFF);
+      _v = ((_v & 0x0000000000000000FFFFFFFFFFFFFFFF0000000000000000FFFFFFFFFFFFFFFF) << 64)
+      | ((_v >> 64) & 0x0000000000000000FFFFFFFFFFFFFFFF0000000000000000FFFFFFFFFFFFFFFF);
+      return (_v << 128) | (_v >> 128);
+    }
+  }
+
+  /**
+    A scalar's 24 transport bytes, `c0`, `c1` then `c2`, each little-endian, as
+    the element of E they carry.
+
+    @param _raw The 24 bytes, in the top of the word as `calldataload` reads
+      them; the low eight bytes are ignored.
+
+    @return _ The element of E.
+  */
+  function scalarOf (
+    uint256 _raw
+  ) internal pure returns (uint256) {
+    return swap256(_raw & ~M64);
+  }
+
+  /**
+    The low sixteen bytes of `v` in reverse order: a digest's half read as the
+    element of E it is, its top limb zero.
 
     @param _v The word; bits above 128 are ignored.
 
@@ -646,8 +487,8 @@ library F {
   }
 
   /**
-    A digest as its two halves, each an element of E, low first: how a digest
-    travels in a proof.
+    A digest as its two halves, each an element of E whose top limb is zero, low
+    first: how the transcript observes a digest.
 
     @param _digest The digest.
 
@@ -677,4 +518,3 @@ library F {
     return bytes32((swap128(_low) << 128) | swap128(_high));
   }
 }
-

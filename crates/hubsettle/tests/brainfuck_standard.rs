@@ -1,7 +1,7 @@
 //! Brainfuck on the machine standard, proven: it runs messages queued or staged whole, and pays back whatever wei
 //! a message holds, the moment it consumes it.
 
-use aseity::{Entry, address, number};
+use aseity::{address, number};
 use hubsettle::{brainfuck, leaf_span};
 use lean_vm_core::StableProver;
 use machine::{Machine, Message};
@@ -40,26 +40,20 @@ fn brainfuck_runs_and_refunds_on_the_standard() {
     assert_eq!(ledger.outbox.leaves, [aseity::exit_leaf(&alice, &number(1_000_000_007))]);
     assert_eq!(machine.config.inbox, [0; 32], "the inbox is the standard's");
     assert_ne!(ledger.inbox, [0; 32]);
-    // A witnessed message is a private one, which the chain sees as its residue: taken in one micro-step, it stands
-    // the machine on the residue's tape and prints nothing.
-    let mut message = Message::new(b"\x07\x00\x09", b"").unwrap();
-    message.entry = Entry::Witnessed;
-    let output = machine.config.output;
-    machine.post(message);
-    assert_eq!(machine.run(u64::MAX), 1);
-    assert_eq!((machine.cells[..4].to_vec(), machine.config.output), (vec![7, 0, 9, 0], output));
 }
 
 /// What a leaf that consumes one message costs, against what `leaf_within` weighs it at: the weight must bound the
-/// cycles, or a leaf the planner thinks fits may not prove. Measured for an empty message and for the longest the hub
-/// takes (`Codec.MAX_BYTES` in each stream), each sent with wei and paid back.
+/// cycles, or a leaf the planner thinks fits may not prove. Measured for an empty message, which runs nothing, for an
+/// empty program, and for the longest message the hub takes (`Codec.MAX_BYTES`), a program and a little input, each
+/// sent with wei and paid back.
 #[test]
 fn a_paid_load_weighs_no_more_than_its_weight() {
     let alice = address(&[0xa1; 20]);
-    let longest = vec![b'+'; machine::MAX_BYTES];
-    for (name, program, input) in [("empty", &b""[..], &b""[..]), ("longest", &longest[..], &longest[..])] {
+    let longest = machine::payload(&vec![b'+'; machine::MAX_BYTES - 31], &[b'x'; 15]);
+    assert_eq!(longest.len(), machine::MAX_BYTES);
+    for (name, bytes) in [("empty", Vec::new()), ("no program", machine::payload(b"", b"")), ("longest", longest)] {
         let mut machine = Machine::on_standard();
-        machine.post(Message::queued(program, input, alice, number(1_000_000_007)).unwrap());
+        machine.post_queued(aseity::Posting::queued(&bytes, alice, number(1_000_000_007)));
         let chunks = machine.next_load().unwrap() as u64;
         let weight = machine::witness::LOAD_WEIGHT + machine::witness::CHUNK_WEIGHT * chunks;
         let leaf = machine::witness::leaf_within(&mut machine, 1, u64::MAX);
@@ -71,27 +65,58 @@ fn a_paid_load_weighs_no_more_than_its_weight() {
         println!("{name}: {chunks} chunks, {} cycles, weighed {weight}", stats.cycles);
         assert!(stats.cycles as u64 <= weight, "{name}: {} cycles, weighed {weight}", stats.cycles);
         let ledger = machine.standard.as_ref().unwrap();
-        if program.is_empty() {
-            // An empty first stream is a commitment: the escrow holds its wei.
-            assert!(ledger.outbox.leaves.is_empty(), "{name}: held");
-            assert_eq!(ledger.escrow.open().map(|(_, _, o, v)| (o, v)).collect::<Vec<_>>(), [(alice, number(1_000_000_007))]);
-        } else {
-            assert_eq!(ledger.outbox.leaves, [aseity::exit_leaf(&alice, &number(1_000_000_007))], "{name}: paid back");
-        }
+        assert_eq!(ledger.outbox.leaves, [aseity::exit_leaf(&alice, &number(1_000_000_007))], "{name}: paid back");
+        assert_eq!(machine.config.mode == machine::Mode::Idle, name == "empty", "{name}: runs if it parses");
     }
 }
 
-/// Every cell the standard tells a Brainfuck leaf (`as_ledger`, `as_entry`, `as_from`, `as_path`), changed one at a
-/// time, is refused by a guest check: the prover has no say in the ledger the leaf starts from, which entry a
-/// message is, whom it is from, what it brings, or where its refund goes in the outbox. Tried on a consume that pays
-/// wei back, and on one of a whole message.
+/// A message's bytes decide what it does, whoever posted them: a commitment's wei goes into the escrow and it runs
+/// nothing; bytes that are no program and input run nothing and are paid back; a program and input run.
+#[test]
+fn a_message_runs_only_if_it_is_a_program_and_input() {
+    let alice = address(&[0xa1; 20]);
+    let mut machine = Machine::on_standard();
+    let genesis = machine.configuration();
+    let posts = [
+        aseity::commit_message(&[0xc1; 32]),
+        b"+.".to_vec(),
+        [&machine::payload(b"+.", b"")[..], b"!"].concat(),
+        machine::payload(b"++.", b""),
+    ];
+    for bytes in &posts {
+        machine.post_queued(aseity::Posting::queued(bytes, alice, number(3)));
+    }
+    let mut ends = Vec::new();
+    loop {
+        let leaf = machine::witness::leaf_within(&mut machine, 512, 4_000_000);
+        if leaf.steps == 0 {
+            break;
+        }
+        let span = leaf_span(&leaf);
+        let (proof, _) = brainfuck().prove_leaf::<StableProver>(&DOMAIN, span, leaf.streams, 1).expect("the leaf proves");
+        assert!(proof.verify(brainfuck()));
+        ends.push(span);
+    }
+    assert_eq!(ends[0].before, genesis);
+    assert_eq!(machine.output, [2], "only the last ran");
+    let ledger = machine.standard.as_ref().unwrap();
+    assert_eq!(ledger.escrow.open().map(|(_, _, o, v)| (o, v)).collect::<Vec<_>>(), [(alice, number(3))]);
+    assert_eq!(ledger.outbox.leaves.len(), 3, "the three others paid back");
+}
+
+/// Every cell the standard tells a Brainfuck leaf (`as_ledger`, `as_from`, `as_path`), changed one at a time, is
+/// refused by a guest check: the prover has no say in the ledger the leaf starts from, whom a message is from, what
+/// it brings, or where its refund goes in the outbox. Tried on a consume that pays wei back, and on one of no wei,
+/// whose witness holds no outbox path: a prover that raises its value is lent the path the first case used (the same
+/// outbox), and every stream is padded, so that what stops it is a check, never the witness running dry.
 #[test]
 fn every_cell_the_standard_tells_is_bound() {
     use verifier::E;
     let alice = address(&[0xa1; 20]);
     let mut kinds = std::collections::BTreeMap::<String, usize>::new();
     let mut tried = 0;
-    for message in [Message::queued(b"+.", b"x", alice, number(77)).unwrap(), Message::new(b"+.", b"x").unwrap()] {
+    let mut lent: Option<(String, Vec<Vec<E>>)> = None;
+    for message in [Message::queued(b"+.", b"x", alice, number(77)).unwrap(), Message::queued(b"+.", b"x", alice, number(0)).unwrap()] {
         let mut machine = Machine::on_standard();
         // A refund already in the outbox, so the path climbs past a leaf that is not empty.
         machine.post(Message::queued(b"", b"", alice, number(5)).unwrap());
@@ -99,12 +124,26 @@ fn every_cell_the_standard_tells_is_bound() {
         machine.post(message);
         assert!(machine.next_load().is_some(), "the next micro-step consumes the message");
         let leaf = machine::witness::leaf_within(&mut machine, 1, u64::MAX);
-        assert!(leaf.streams.iter().any(|(name, held)| name == "as_entry" && !held.is_empty()));
+        assert!(leaf.streams.iter().any(|(name, held)| name == "as_ledger" && !held.is_empty()));
         let ends = leaf_span(&leaf);
         let refusal = |streams: &machine::witness::Streams| {
             brainfuck().leaf_refusal::<StableProver>(&DOMAIN, ends, streams.clone())
         };
         assert_eq!(refusal(&leaf.streams), None, "the honest leaf proves");
+        // The outbox path the paying case used, lent to the case of no wei.
+        let path = leaf.streams.iter().find(|(name, held)| name == "as_path" && !held.is_empty()).cloned();
+        let forged = |mut streams: machine::witness::Streams| {
+            if !streams.iter().any(|(name, held)| name == "as_path" && !held.is_empty()) {
+                streams.retain(|(name, _)| name != "as_path");
+                streams.extend(lent.clone());
+            }
+            for (_, entries) in &mut streams {
+                if let Some(last) = entries.last().cloned() {
+                    entries.extend(std::iter::repeat_n(last, 400));
+                }
+            }
+            streams
+        };
         for (stream, (name, held)) in leaf.streams.iter().enumerate() {
             if !name.starts_with("as_") {
                 continue;
@@ -116,15 +155,15 @@ fn every_cell_the_standard_tells_is_bound() {
                         let mut streams = leaf.streams.clone();
                         let slot = &mut streams[stream].1[entry][cell];
                         let was = *slot;
-                        *slot = if change == 0 { was + E::new(1, 0) } else { was * E::from(machine::gpow(1)) };
-                        // The counts of exits and of escrow entries are powers of the generator: one up is none, which
+                        *slot = if change == 0 { was + E::new(1, 0, 0) } else { was * E::from(machine::gpow(1)) };
+                        // The counts of exits, of escrow entries and of spent-tag slots are powers of the generator: one up is none, which
                         // the prover's bit decomposition refuses before any check, no evidence either way. The next
                         // power is tried.
-                        if *slot == was || (name == "as_ledger" && (cell == 6 || cell == 9) && change == 0) {
+                        if *slot == was || (name == "as_ledger" && (cell == 6 || cell == 9 || cell == 14) && change == 0) {
                             continue;
                         }
                         let what = format!("{name} entry {entry} cell {cell}");
-                        let said = refusal(&streams).unwrap_or_else(|| panic!("{what}: it proved"));
+                        let said = refusal(&forged(streams)).unwrap_or_else(|| panic!("{what}: it proved"));
                         assert!(!said.contains("witness stream"), "{what}: stopped for want of a witness: {said}");
                         let kind = if said.contains("write-once conflict") {
                             "equal"
@@ -141,6 +180,9 @@ fn every_cell_the_standard_tells_is_bound() {
                     }
                 }
             }
+        }
+        if lent.is_none() {
+            lent = path;
         }
     }
     println!("{tried} changes refused: {kinds:?}");

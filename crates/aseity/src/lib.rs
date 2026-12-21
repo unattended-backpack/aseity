@@ -6,7 +6,7 @@
 //! hash is the envelope
 //!
 //! ```text
-//! H(H(app, inbox), H(held, H(outbox, exits)))
+//! H(H(app, inbox), H(H(held, escrow), H(H(outbox, exits), posted)))
 //! ```
 //!
 //! This crate is the standard in Rust, which a kind's reference machine and its prover use; `guests/aseity.py` is the
@@ -18,46 +18,270 @@
 
 use verifier::{Digest, E};
 
+pub mod posted;
+
 /// A 32-byte word.
 pub type Word = [u8; 32];
 
 /// The zero word.
 pub const ZERO: Word = [0; 32];
 
-/// The outbox's depth.
+/// The outbox's depth, and the spent-tag tree's.
 pub const DEPTH: usize = 32;
+
+/// The cells of the standard's ledger in a guest (`AS_CELLS`).
+pub const CELLS: usize = 20;
 
 /// The most exits an outbox takes: one short of its leaves, so that the count stays below `2^32`.
 pub const MAX_EXITS: u64 = (1 << DEPTH) - 1;
 
-/// The tag "pcs/rvel" as a cell, then a zero cell: what a reveal's commitment `c` is hashed with.
-pub const REVEALED: Word = {
-    let mut word = [0; 32];
-    let tag = *b"pcs/rvel";
-    let mut i = 0;
-    while i < 8 {
-        word[i] = tag[i];
-        i += 1;
-    }
-    word
-};
+/// The word the hub states a fact by (`Hub.factWord`): Keccak-256 of the program's id, the fact, and the tag
+/// "hub/fact" as a cell.
+pub fn fact_word(program: &Word, fact: &Word) -> Word {
+    let mut bytes = Vec::with_capacity(80);
+    bytes.extend_from_slice(program);
+    bytes.extend_from_slice(fact);
+    bytes.extend_from_slice(b"hub/fact");
+    bytes.extend_from_slice(&[0; 8]);
+    keccak256::hash(&bytes)
+}
 
-/// The tag "pcs/witn" as a cell, then a zero cell: what stands for a witnessed message's second stream.
-pub const WITNESSED: Word = {
-    let mut word = [0; 32];
-    let tag = *b"pcs/witn";
-    let mut i = 0;
-    while i < 8 {
-        word[i] = tag[i];
-        i += 1;
-    }
-    word
-};
+/// The hash of a configuration: `H(H(app, inbox), H(H(held, escrow), H(H(outbox, exits), posted)))`, `inbox` the
+/// inbox word ([`inbox_word`]), `escrow` the escrow's word (`Ledger::escrow_word`), `exits` the uint256 word of the
+/// count and `posted` the word of the posted part ([`Posted::word`]) (`MachineVault.configuration`).
+pub fn configuration(app: &Word, inbox: &Word, held: &Word, escrow: &Word, outbox: &Word, exits: u64, posted: &Word) -> Word {
+    h(&h(app, inbox), &h(&h(held, escrow), &h(&h(outbox, &number(exits.into())), posted)))
+}
 
-/// The hash of a configuration: `H(H(app, inbox), H(H(held, escrow), H(outbox, exits)))`, `escrow` the escrow's
-/// word (`Ledger::escrow_word`) and `exits` the uint256 word of the count (`MachineVault.configuration`).
-pub fn configuration(app: &Word, inbox: &Word, held: &Word, escrow: &Word, outbox: &Word, exits: u64) -> Word {
-    h(&h(app, inbox), &h(&h(held, escrow), &h(outbox, &number(exits.into()))))
+/// The inbox word a configuration commits to (`Hub.inboxWord`): the queue's accumulator `acc` alone while the verdict
+/// chain `vacc` is zero, and `H(acc | vacc)` once it is not (`docs/posted-standard.md`, "Verdict chain").
+pub fn inbox_word(acc: &Word, vacc: &Word) -> Word {
+    if *vacc == ZERO { *acc } else { h(acc, vacc) }
+}
+
+/// The tag of the posted part's word, "pcs/post", and of a spent-tag leaf, "pcs/tagl".
+pub const TAG_POSTED: u64 = u64::from_le_bytes(*b"pcs/post");
+pub const TAG_TAG_LEAF: u64 = u64::from_le_bytes(*b"pcs/tagl");
+
+/// A tag's place in the spent list's order: its first sixteen bytes as a number (little-endian), then its last, as
+/// the guest compares a word's two cells.
+pub fn tag_order(tag: &Word) -> (u128, u128) {
+    let half = |range: std::ops::Range<usize>| u128::from_le_bytes(tag[range].try_into().unwrap());
+    (half(0..16), half(16..32))
+}
+
+/// A leaf of the spent-tag tree: a tag in the sorted list and the next above it (zero if none),
+/// `H(value | next | "pcs/tagl")` over cells.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TagLeaf {
+    pub value: Word,
+    pub next: Word,
+}
+
+impl TagLeaf {
+    pub fn hash(&self) -> Word {
+        keccak256::hash(&[&self.value[..], &self.next, &tag_cell(TAG_TAG_LEAF)].concat())
+    }
+
+    /// Whether `tag` falls strictly between this leaf's value and its next: where it goes in the list.
+    pub fn covers(&self, tag: &Word) -> bool {
+        tag_order(&self.value) < tag_order(tag) && (self.next == ZERO || tag_order(tag) < tag_order(&self.next))
+    }
+}
+
+/// What writing one tag into the tree reads: the leaf it goes after (the low leaf), that leaf's slot and siblings
+/// before the write, and the siblings of the slot the new leaf takes once the low leaf points at it.
+#[derive(Clone, Copy, Debug)]
+pub struct TagInsertion {
+    pub low: TagLeaf,
+    pub low_slot: u64,
+    pub low_path: [Word; DEPTH],
+    pub slot: u64,
+    pub path: [Word; DEPTH],
+}
+
+/// The spent tags (plan v4, P2): a sorted list in an append-only tree of depth [`DEPTH`] whose leaf `0` is the list's
+/// head, the zero word, as shielded's nullifier tree. Every leaf after the head is a tag some applied entry spent.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Tags {
+    /// The leaves, by slot.
+    pub leaves: Vec<TagLeaf>,
+    /// The slot of each value in the list, by order.
+    by_order: std::collections::BTreeMap<(u128, u128), u64>,
+    /// The tree over the leaves' hashes.
+    tree: Sparse,
+}
+
+impl Default for Tags {
+    fn default() -> Self {
+        let head = TagLeaf { value: ZERO, next: ZERO };
+        let mut tree = Sparse::default();
+        tree.set(0, head.hash());
+        Self { leaves: vec![head], by_order: [(tag_order(&ZERO), 0)].into(), tree }
+    }
+}
+
+impl Tags {
+    pub fn root(&self) -> Word {
+        self.tree.root()
+    }
+
+    /// The slots written, the head's included: the next tag takes slot `slots()`.
+    pub fn slots(&self) -> u64 {
+        self.leaves.len() as u64
+    }
+
+    /// Whether `tag` is in the list: spent, or the zero word, the list's head.
+    pub fn contains(&self, tag: &Word) -> bool {
+        self.by_order.contains_key(&tag_order(tag))
+    }
+
+    /// The slot of the leaf that holds `tag`, if it is in the list.
+    pub fn slot_of(&self, tag: &Word) -> Option<u64> {
+        self.by_order.get(&tag_order(tag)).copied()
+    }
+
+    /// The slot of the leaf `tag` would go after: the greatest value in the list below it.
+    pub fn low(&self, tag: &Word) -> u64 {
+        self.by_order.range(..tag_order(tag)).next_back().map_or(0, |(_, slot)| *slot)
+    }
+
+    /// The siblings of `slot`, the lowest first.
+    pub fn path(&self, slot: u64) -> [Word; DEPTH] {
+        self.tree.path(slot as u32)
+    }
+
+    /// Write `tag`, which must not be in the list, at the next slot, and return what the write read.
+    pub fn insert(&mut self, tag: &Word) -> TagInsertion {
+        assert!(!self.contains(tag), "a tag is spent once");
+        let low_slot = self.low(tag);
+        let low = self.leaves[low_slot as usize];
+        let low_path = self.path(low_slot);
+        self.leaves[low_slot as usize].next = *tag;
+        self.tree.set(low_slot as u32, self.leaves[low_slot as usize].hash());
+        let slot = self.slots();
+        let path = self.path(slot);
+        let leaf = TagLeaf { value: *tag, next: low.next };
+        self.tree.set(slot as u32, leaf.hash());
+        self.leaves.push(leaf);
+        self.by_order.insert(tag_order(tag), slot);
+        TagInsertion { low, low_slot, low_path, slot, path }
+    }
+}
+
+/// A Merkle tree of depth [`DEPTH`] over leaves that are zero until written, kept as the nodes that are not an empty
+/// subtree's: a write and a path cost `DEPTH` hashes, whatever the tree holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Sparse {
+    nodes: std::collections::BTreeMap<(u8, u32), Word>,
+    empty: [Word; DEPTH + 1],
+}
+
+impl Default for Sparse {
+    fn default() -> Self {
+        Self { nodes: Default::default(), empty: zeros() }
+    }
+}
+
+impl Sparse {
+    fn node(&self, height: usize, index: u32) -> Word {
+        self.nodes.get(&(height as u8, index)).copied().unwrap_or(self.empty[height])
+    }
+
+    pub fn root(&self) -> Word {
+        self.node(DEPTH, 0)
+    }
+
+    pub fn leaf(&self, slot: u32) -> Word {
+        self.node(0, slot)
+    }
+
+    /// The siblings on a slot's way to the root, the lowest first.
+    pub fn path(&self, slot: u32) -> [Word; DEPTH] {
+        std::array::from_fn(|height| self.node(height, (slot >> height) ^ 1))
+    }
+
+    pub fn set(&mut self, slot: u32, leaf: Word) {
+        self.nodes.insert((0, slot), leaf);
+        let mut index = slot;
+        for height in 0..DEPTH {
+            index >>= 1;
+            let parent = h(&self.node(height, 2 * index), &self.node(height, 2 * index + 1));
+            self.nodes.insert(((height + 1) as u8, index), parent);
+        }
+    }
+}
+
+/// Where a machine is in a batch it is partway through: the marker's entries hash `e_m`, the running hash over the
+/// entries taken since, and the batch's verdict (0 when no batch is open). A step ends only with it closed (plan v4,
+/// P4), so the hub never sees one open.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Cursor {
+    pub marker: Word,
+    pub entries: Word,
+    pub verdict: u64,
+}
+
+impl Cursor {
+    pub fn is_open(&self) -> bool {
+        self.verdict != 0
+    }
+}
+
+/// A machine's rules for posted batches, fixed in its program. A `repeatable` machine (plan v4) keeps no spent tags:
+/// anyone may replay an entry, and the machine tolerates it; its tags are read and never looked up.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Rules {
+    pub repeatable: bool,
+}
+
+/// Why the standard refuses an entry of an accepted batch.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Refusal {
+    /// Its outputs do not read: `n` tags and nothing or one key after them.
+    Unreadable,
+    /// A tag of it is spent, or repeats one before it.
+    Spent,
+    /// The spent list has no room.
+    Full,
+}
+
+/// The most slots the spent-tag tree takes: one short of its leaves.
+pub const MAX_SLOTS: u64 = (1 << DEPTH) - 1;
+
+/// The number in a uint256 word if it is below `2^bits`.
+pub fn word_small(word: &Word, bits: u32) -> Option<u64> {
+    let n = u128::from_be_bytes(word[16..].try_into().unwrap());
+    (word[..16].iter().all(|&b| b == 0) && n < 1u128 << bits).then_some(n as u64)
+}
+
+/// The tags of outputs that read as the guest reads them: `n` below 2^9, and `160 + 32 n` bytes or 32 more.
+fn tags_of(outputs: &[u8]) -> Option<Vec<Word>> {
+    let word = |k: usize| -> Word { outputs.get(32 * k..32 * k + 32).map_or(ZERO, |w| w.try_into().unwrap()) };
+    let n = word_small(&word(4), 9)? as usize;
+    (outputs.len() == 160 + 32 * n || outputs.len() == 192 + 32 * n).then(|| (0..n).map(|k| word(5 + k)).collect())
+}
+
+/// What the standard made of an entry: whether it applied, and if not, the standard's refusal (`None` when the
+/// standard took it and the kind refused).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Consumed {
+    pub applied: bool,
+    pub refusal: Option<Refusal>,
+    /// Whether it ended its batch.
+    pub closed: bool,
+}
+
+/// A word whose first cell is `cell` and whose second is zero.
+pub fn cell_word(cell: [u8; 16]) -> Word {
+    let mut w = ZERO;
+    w[..16].copy_from_slice(&cell);
+    w
+}
+
+/// The number `n` as one cell, as a guest holds it: `n` little-endian in the cell's first eight bytes.
+pub fn number_cell(n: u64) -> E {
+    cells(&cell_word(tag_cell(n)))[0]
 }
 
 /// The standard's one hash: Keccak-256 of two words (`Codec.hash`).
@@ -126,40 +350,19 @@ pub fn sub_mod(a: &Word, b: &Word) -> Word {
     out
 }
 
-/// An entry of a machine's inbox, as the hub commits to it (`Hub.post`, `Hub.stage`).
+/// An entry of a machine's queue, as the hub commits to it (`Hub.post`): every message a machine takes but a
+/// batch's marker and its entries is posted through its vault.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Entry {
-    /// Posted on L1 by the machine's creator, for `origin`, holding `value` wei.
+    /// Posted through the vault, for `origin`, holding `value` wei.
     Queued { origin: Word, value: Word },
-    /// Staged whole: both streams in the calldata.
-    Whole,
-    /// Staged with its first stream only: the second is the prover's.
-    Witnessed,
-    /// A private run's public stream, opening the commitment `c` and claiming the escrow's entry `index`, which
-    /// holds it: carried with its first stream, and `c` and the index as its second ([`reveal_stream`]).
-    Reveal { c: Word, index: u64 },
 }
 
 impl Entry {
-    /// The entry's number in the guest: 0, 1 or 2.
-    pub fn number(&self) -> u64 {
-        match self {
-            Entry::Queued { .. } => 0,
-            Entry::Whole => 1,
-            Entry::Witnessed => 2,
-            Entry::Reveal { .. } => 3,
-        }
-    }
-
-    /// What the inbox commits to of a message with this entry and these streams' digests (`flat`): a witnessed
-    /// one's second digest is not used.
-    pub fn commitment(&self, first: &Word, second: &Word) -> Word {
-        match self {
-            Entry::Queued { origin, value } => h(&h(first, second), &h(origin, value)),
-            Entry::Whole => h(first, second),
-            Entry::Witnessed => h(first, &WITNESSED),
-            Entry::Reveal { c, index } => h(first, &h(&h(c, &REVEALED), &index_word(*index))),
-        }
+    /// What the inbox commits to of a message with this entry whose bytes' digest (`flat`) is `digest`.
+    pub fn commitment(&self, digest: &Word) -> Word {
+        let Entry::Queued { origin, value } = self;
+        h(digest, &h(origin, value))
     }
 }
 
@@ -181,20 +384,19 @@ pub fn fact(configuration: &Word, statement: &Word) -> Word {
     h(configuration, statement)
 }
 
-/// The tag of a running word, "pcs/runs", and of a segment's claim, "pcs/segm", each the low half of a cell.
+/// The tag of an unsettled inbox, "pcs/runs", the low half of a cell.
 pub const TAG_RUNS: u64 = u64::from_le_bytes(*b"pcs/runs");
-pub const TAG_SEGMENT: u64 = u64::from_le_bytes(*b"pcs/segm");
 /// A private message's commitment's tag (`as_commit`).
 pub const TAG_PRIV: u64 = u64::from_le_bytes(*b"pcs/priv");
 
-/// A private message's commitment, `H(payload | blind | "pcs/priv")`: posted through the vault as a queued message's
-/// second stream, its first empty (`as_commit`).
+/// A private message's commitment, `H(payload | blind | "pcs/priv")`: posted through the vault as the message
+/// [`commit_message`] (`as_commit`).
 pub fn private_commitment(payload: &Word, blind: &Word) -> Word {
     keccak256::hash(&[&payload[..], blind, &tag_cell(TAG_PRIV)].concat())
 }
 
-/// The inbox a span states when it ends partway through a message run in segments: `H(inbox, "pcs/runs" | 0)`, which
-/// no run of the hub's consumes, so no settlement takes the span (`crates/hub/guests/app_claim_main.py`).
+/// The inbox a span states when it ends partway through a message, or with a batch open: `H(inbox, "pcs/runs" | 0)`,
+/// which no run of the hub's consumes, so no settlement takes the span.
 pub fn unsettled(inbox: &Word) -> Word {
     let mut runs = [0; 32];
     runs[..8].copy_from_slice(&TAG_RUNS.to_le_bytes());
@@ -206,34 +408,6 @@ pub fn tag_cell(n: u64) -> [u8; 16] {
     let mut cell = [0; 16];
     cell[..8].copy_from_slice(&n.to_le_bytes());
     cell
-}
-
-/// The kind's word of a machine partway through a message run in segments (`as_running`): `H(public | hidden |
-/// "pcs/runs")` over cells, of the word it took the message at and the run's blinded commitment.
-pub fn running(public: &Word, hidden: &Word) -> Word {
-    keccak256::hash(&[&public[..], hidden, &tag_cell(TAG_RUNS)].concat())
-}
-
-/// The role of a segment: whether it takes the message and whether it ends it.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Role {
-    pub first: bool,
-    pub last: bool,
-    /// The first segment of a run that opens a commitment posted through the vault.
-    pub opens: bool,
-}
-
-impl Role {
-    /// As the claim holds it: 1 if it takes the message, plus 2 if it ends it, plus 4 if it opens a commitment.
-    pub fn number(&self) -> u64 {
-        self.first as u64 + 2 * self.last as u64 + 4 * self.opens as u64
-    }
-}
-
-/// The claim a segment names (`as_segment`): of the machine's `domain`, the kind's words `before` and `after` it, the
-/// message's `first` digest, the word the kind `carries` through the run, and its `role`.
-pub fn segment(domain: &Word, before: &Word, after: &Word, first: &Word, carries: &Word, role: Role) -> Word {
-    keccak256::hash(&[&domain[..], before, after, first, carries, &tag_cell(role.number()), &tag_cell(TAG_SEGMENT)].concat())
 }
 
 /// The bytes of a stream's chunk: what the inbox hashes a stream in.
@@ -249,53 +423,106 @@ pub fn flat(stream: &[u8]) -> Word {
     keccak256::hash(&data)
 }
 
-/// What the inbox commits to of a message staged whole.
-pub fn commitment(first: &[u8], second: &[u8]) -> Word {
-    Entry::Whole.commitment(&flat(first), &flat(second))
-}
-
-/// What the inbox commits to of a witnessed message: its first stream only.
-pub fn witnessed_commitment(first: &[u8]) -> Word {
-    Entry::Witnessed.commitment(&flat(first), &ZERO)
-}
-
-/// A message as a machine consumes it: its streams and its entry. A witnessed one's second stream is known to the
-/// prover only.
+/// A message posted through the vault, as a machine consumes it: its bytes and its entry.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Posting {
-    pub first: Vec<u8>,
-    pub second: Vec<u8>,
+    pub message: Vec<u8>,
     pub entry: Entry,
 }
 
 impl Posting {
     /// Posted through the vault, from `origin`, holding `value` wei.
-    pub fn queued(first: &[u8], second: &[u8], origin: Word, value: Word) -> Self {
-        Self { first: first.to_vec(), second: second.to_vec(), entry: Entry::Queued { origin, value } }
-    }
-
-    pub fn whole(first: &[u8], second: &[u8]) -> Self {
-        Self { first: first.to_vec(), second: second.to_vec(), entry: Entry::Whole }
-    }
-
-    pub fn witnessed(first: &[u8], second: &[u8]) -> Self {
-        Self { first: first.to_vec(), second: second.to_vec(), entry: Entry::Witnessed }
-    }
-
-    pub fn is_witnessed(&self) -> bool {
-        self.entry == Entry::Witnessed
+    pub fn queued(message: &[u8], origin: Word, value: Word) -> Self {
+        Self { message: message.to_vec(), entry: Entry::Queued { origin, value } }
     }
 
     /// What the inbox commits to of it.
     pub fn commitment(&self) -> Word {
-        self.entry.commitment(&flat(&self.first), &flat(&self.second))
+        self.entry.commitment(&flat(&self.message))
     }
 }
 
+/// A message's head: its first sixteen bytes, zero-padded, the cell a guest reads first.
+pub fn head(message: &[u8]) -> [u8; 16] {
+    let mut cell = [0; 16];
+    let n = message.len().min(16);
+    cell[..n].copy_from_slice(&message[..n]);
+    cell
+}
 
-/// The leaf of an exit of `value` wei to `to`: `H(to, value)`.
+/// The length of a private commitment's message and a cancel's: a tag cell, then a word.
+pub const TAGGED: usize = 48;
+
+/// What the standard makes of a queued message whose head is one of its tags, before the kind sees it: a private
+/// commitment ([`TAG_PRIV`]) or a cancel ([`TAG_CANCEL`]), each with the word after its tag if the message is
+/// exactly [`TAGGED`] bytes, else `None`, and its wei is paid back. An empty message has no head.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tagged {
+    Commit(Option<Word>),
+    Cancel(Option<Word>),
+}
+
+/// The standard's reading of a queued message ([`Tagged`]), or `None` if it is the kind's.
+pub fn tagged(message: &[u8]) -> Option<Tagged> {
+    if message.is_empty() {
+        return None;
+    }
+    let word = (message.len() == TAGGED).then(|| <Word>::try_from(&message[16..]).unwrap());
+    let cell = head(message);
+    if cell == tag_cell(TAG_PRIV) {
+        Some(Tagged::Commit(word))
+    } else if cell == tag_cell(TAG_CANCEL) {
+        Some(Tagged::Cancel(word))
+    } else {
+        None
+    }
+}
+
+/// The message that puts its wei in the escrow under the private commitment `c`: the tag cell "pcs/priv", then `c`.
+pub fn commit_message(c: &Word) -> Vec<u8> {
+    [&tag_cell(TAG_PRIV)[..], c].concat()
+}
+
+/// The message that cancels the escrow's entry `index`: the tag cell "pcs/cncl", then the entry's number.
+pub fn cancel_message(index: u64) -> Vec<u8> {
+    [&tag_cell(TAG_CANCEL)[..], &index_word(index)].concat()
+}
+
+
+/// An exit: a call the vault makes once a settlement takes it in (`MachineVault.execute`), of `value` wei to `to`
+/// with the bytes `data`, which the target is told came from `origin`, an account inside the machine. A payment is an
+/// exit with no data. Only `owner`, an L1 account, may give it up (`MachineVault.abandon`), and have its wei sent where
+/// it says. `to` and `owner` are addresses as words.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Exit {
+    pub to: Word,
+    pub value: Word,
+    pub data: Vec<u8>,
+    pub origin: Word,
+    pub owner: Word,
+}
+
+impl Exit {
+    /// A payment of `value` wei to `to`: no data, from the machine itself (origin zero), which `to` may give up.
+    pub fn payment(to: &Word, value: &Word) -> Self {
+        Self { to: *to, value: *value, data: Vec::new(), origin: ZERO, owner: *to }
+    }
+
+    /// Its leaf in the outbox ([`call_leaf`]).
+    pub fn leaf(&self) -> Word {
+        call_leaf(&self.to, &self.value, &flat(&self.data), &self.origin, &self.owner)
+    }
+}
+
+/// The leaf of an exit whose data's digest is `data` (`flat`): `H(H(to, value), H(H(data, origin), owner))`, as the
+/// vault hashes it (`MachineVault.exit`) and the guest (`as_call`).
+pub fn call_leaf(to: &Word, value: &Word, data: &Word, origin: &Word, owner: &Word) -> Word {
+    h(&h(to, value), &h(&h(data, origin), owner))
+}
+
+/// The leaf of a payment of `value` wei to `to` ([`Exit::payment`]).
 pub fn exit_leaf(to: &Word, value: &Word) -> Word {
-    h(to, value)
+    Exit::payment(to, value).leaf()
 }
 
 /// The nodes of each height of a tree of depth [`DEPTH`] over `leaves`, from the leaves up, each level as long as it
@@ -331,9 +558,9 @@ fn path_of(leaves: &[Word], index: u64) -> [Word; DEPTH] {
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Outbox {
     pub leaves: Vec<Word>,
-    /// Each exit's account and wei, as its leaf hashes them: what a withdrawal shows the vault. Kept by a replica;
-    /// no guest reads it.
-    pub owed: Vec<(Word, Word)>,
+    /// Each exit whole, as its leaf hashes it: what an execution shows the vault. Kept by a replica; no guest reads
+    /// it.
+    pub owed: Vec<Exit>,
 }
 
 impl Outbox {
@@ -346,7 +573,7 @@ impl Outbox {
         self.leaves.len() as u64
     }
 
-    /// The siblings of leaf `index`, the lowest first: what `MachineVault.withdraw` climbs, and what the guest
+    /// The siblings of leaf `index`, the lowest first: what `MachineVault.execute` climbs, and what the guest
     /// climbs to append there.
     pub fn path(&self, index: u64) -> [Word; DEPTH] {
         path_of(&self.leaves, index)
@@ -362,11 +589,8 @@ impl Outbox {
     }
 }
 
-/// The tag of a cancel's first stream, "pcs/cncl": the vault posts no other message with that first stream.
+/// The tag of a cancel ([`cancel_message`]), "pcs/cncl": the vault posts no other message with that head.
 pub const TAG_CANCEL: u64 = u64::from_le_bytes(*b"pcs/cncl");
-
-/// A cancel's first stream.
-pub const CANCEL: &[u8] = b"pcs/cncl";
 
 /// An entry's number as a uint256 word, as a cancel and a reveal name it.
 pub fn index_word(index: u64) -> Word {
@@ -380,28 +604,16 @@ pub fn word_index(w: &Word) -> Option<u64> {
     w[..28].iter().all(|b| *b == 0).then(|| u64::from(u32::from_be_bytes(w[28..].try_into().unwrap())))
 }
 
-/// A reveal's second stream: the commitment `c` it opens, then the number of the escrow's entry it claims.
-pub fn reveal_stream(c: &Word, index: u64) -> Vec<u8> {
-    [c.as_slice(), &index_word(index)].concat()
-}
-
-/// The commitment and the entry a reveal's second stream names; `None` if it is not 64 bytes, or names a number
-/// past `2^32`, which no entry has.
-pub fn reveal_of(second: &[u8]) -> Option<(Word, u64)> {
-    let (c, w): (Word, Word) = (second.get(..32)?.try_into().ok()?, second.get(32..)?.try_into().ok()?);
-    Some((c, word_index(&w)?))
-}
-
-/// The escrow's leaf of an entry: `H(H(s, origin), value)`, `s` the commitment's second digest.
-pub fn escrow_leaf(second: &Word, origin: &Word, value: &Word) -> Word {
-    h(&h(second, origin), value)
+/// The escrow's leaf of an entry: `H(H(s, origin), value)`, `s` the digest (`flat`) of its private commitment.
+pub fn escrow_leaf(s: &Word, origin: &Word, value: &Word) -> Word {
+    h(&h(s, origin), value)
 }
 
 /// The escrow: a Merkle tree of depth [`DEPTH`] whose leaf `i` is entry `i`, cleared once claimed or cancelled.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Escrow {
     pub leaves: Vec<Word>,
-    /// Each open entry's second digest, account and wei, as its leaf hashes them; `None` once cleared.
+    /// Each open entry's commitment's digest, account and wei, as its leaf hashes them; `None` once cleared.
     pub entries: Vec<Option<(Word, Word, Word)>>,
 }
 
@@ -426,16 +638,16 @@ impl Escrow {
 
     /// Whether entry `index` is open and under the private commitment `c`: what a reveal of `c` naming it claims.
     pub fn holds(&self, index: u64, c: &Word) -> bool {
-        let second = flat(c);
-        self.entries.get(index as usize).is_some_and(|e| e.is_some_and(|(s, _, _)| s == second))
+        let s = flat(c);
+        self.entries.get(index as usize).is_some_and(|e| e.is_some_and(|(e_s, _, _)| e_s == s))
     }
 
     /// The open entries under the private commitment `c`: each one's index, account and wei, lowest first. A
     /// client's lookup, to name its own entry in a reveal or a cancel: anyone may post a commitment of a `c` they
     /// saw, and the standard claims only the entry a reveal names.
     pub fn under(&self, c: &Word) -> Vec<(u64, Word, Word)> {
-        let second = flat(c);
-        self.open().filter(|(_, s, _, _)| *s == second).map(|(i, _, o, v)| (i, o, v)).collect()
+        let digest = flat(c);
+        self.open().filter(|(_, s, _, _)| *s == digest).map(|(i, _, o, v)| (i, o, v)).collect()
     }
 
     /// The open entries: each one's index, private commitment digest, account and wei.
@@ -454,10 +666,11 @@ impl Escrow {
 pub enum Wei {
     /// The kind's rule held: whether an exit was made.
     Kind(bool),
-    /// A commitment, put in the escrow at this index (`None` if the escrow was full, and the wei paid back).
+    /// A commitment, put in the escrow at this index (`None`, and the wei paid back, if the escrow was full or the
+    /// message is not [`TAGGED`] bytes long).
     Committed(Option<u64>),
-    /// A cancel of this entry number, and whether it cleared an entry of the poster's: `None` if its second stream
-    /// names no number below `2^32`, or is no 32-byte word at all.
+    /// A cancel of this entry number, and whether it cleared an entry of the poster's: `None` if its word names no
+    /// number below `2^32`, or it is not [`TAGGED`] bytes long.
     Cancelled(Option<u64>, bool),
 }
 
@@ -492,7 +705,8 @@ impl Hints {
 }
 
 /// What `as_stream_word` reads of a stream: its chunks as `g^n`, its length and its chunks' cells.
-fn stream_hints(hints: &mut Hints, stream: &[u8]) {
+/// The hints `as_stream` reads a stream whole by: its chunks, its length and its cells.
+pub fn stream_hints(hints: &mut Hints, stream: &[u8]) {
     let count = stream.len().div_ceil(CHUNK);
     let mut length = ZERO;
     length[..8].copy_from_slice(&(stream.len() as u64).to_le_bytes());
@@ -526,33 +740,72 @@ pub fn gpow(n: u64) -> E {
     verifier::layout::gpow(n)
 }
 
-/// What a message taken from the inbox is, as the standard gives it to the kind.
+/// What a queued message taken from the inbox is, as the standard gives it to the kind.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct Taken {
-    /// The entry's number (`Entry::number`).
-    pub entry: u64,
-    /// The L1 account a queued message is from; zero for any other.
+    /// The L1 account it is from.
     pub origin: Word,
-    /// The wei a queued message holds; zero for any other.
+    /// The wei it holds.
     pub value: Word,
     /// Whether it held any wei, which the purse now holds.
     pub paid: bool,
 }
 
-/// The standard's part of a configuration: the inbox, the purse, the outbox and the escrow.
+/// The standard's part of a configuration: the inbox, the purse, the outbox, the escrow, and the posted part.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Ledger {
+    /// The queue's accumulator: every commitment taken, folded in order.
     pub inbox: Word,
     /// The wei deposited and not paid out, as a number: the escrow's entries are part of it.
     pub held: Word,
     pub outbox: Outbox,
     pub escrow: Escrow,
+    /// The verdict chain over the batches whose markers it took (`docs/posted-standard.md`, "Verdict chain").
+    pub vacc: Word,
+    pub tags: Tags,
+    pub cursor: Cursor,
 }
 
 impl Ledger {
     /// The envelope's hash for a kind whose word is `app`.
     pub fn configuration(&self, app: &Word) -> Word {
-        configuration(app, &self.inbox, &self.held, &self.escrow_word(), &self.outbox.root(), self.outbox.exits())
+        configuration(
+            app,
+            &self.inbox_word(),
+            &self.held,
+            &self.escrow_word(),
+            &self.outbox.root(),
+            self.outbox.exits(),
+            &self.posted_word(),
+        )
+    }
+
+    /// The inbox word the configuration commits to: [`inbox_word`] of the accumulator and the verdict chain.
+    pub fn inbox_word(&self) -> Word {
+        inbox_word(&self.inbox, &self.vacc)
+    }
+
+    /// The inbox a span ending here states: the inbox word, or [`unsettled`] of it while a batch is open, which no
+    /// settlement takes (plan v4, P4: a step cuts only at a batch boundary).
+    pub fn stated_inbox(&self) -> Word {
+        if self.cursor.is_open() { unsettled(&self.inbox_word()) } else { self.inbox_word() }
+    }
+
+    /// The posted part's word: `H(tags | slots | e_m | e | verdict | "pcs/post")` over cells, the numbers each one
+    /// cell.
+    pub fn posted_word(&self) -> Word {
+        let c = &self.cursor;
+        keccak256::hash(
+            &[
+                &self.tags.root()[..],
+                &tag_cell(self.tags.slots()),
+                &c.marker,
+                &c.entries,
+                &tag_cell(c.verdict),
+                &tag_cell(TAG_POSTED),
+            ]
+            .concat(),
+        )
     }
 
     /// The escrow's word in the configuration: `H(root, count)`.
@@ -560,71 +813,83 @@ impl Ledger {
         h(&self.escrow.root(), &number(self.escrow.count().into()))
     }
 
-    /// The ten cells a guest is told the ledger is: the inbox, the purse and the outbox's root, two cells each, the
-    /// count of exits as `g^n`, the escrow's root, two cells, and its count as `g^m`.
+    /// The [`CELLS`] cells a guest is told the ledger is: the inbox, the purse and the outbox's root, two cells each,
+    /// the count of exits as `g^n`, the escrow's root, two cells, and its count as `g^m`; then the verdict chain and
+    /// the spent-tag tree's root, two cells each, its slots as `g^s`, the cursor's `e_m` and `e`, two cells each, and
+    /// its verdict, a number cell.
     pub fn cells(&self) -> Vec<E> {
+        let c = &self.cursor;
         [cells(&self.inbox), cells(&self.held), cells(&self.outbox.root())]
             .into_iter()
             .flatten()
             .chain([gpow(self.outbox.exits())])
             .chain(cells(&self.escrow.root()))
             .chain([gpow(self.escrow.count())])
+            .chain(cells(&self.vacc))
+            .chain(cells(&self.tags.root()))
+            .chain([gpow(self.tags.slots())])
+            .chain(cells(&c.marker))
+            .chain(cells(&c.entries))
+            .chain([number_cell(c.verdict)])
             .collect()
     }
 
-    /// The wei of a message the kind took, as `as_wei` decides it: a queued commitment (its first stream empty) goes
-    /// into the escrow, a queued cancel (its first stream [`CANCEL`], its second the 32-byte number of an entry)
-    /// cancels, a cancel of any other second stream pays back its own wei, and any other message is paid back to
-    /// its account if `want`, the kind's rule. `second_stream` is the
-    /// message's second stream, which a cancel names its entry in.
-    pub fn wei(&mut self, first: &Word, second: &Word, second_stream: &[u8], taken: &Taken, want: bool, hints: &mut Hints) -> Wei {
-        if taken.entry == 0 && *first == flat(b"") {
-            if self.escrow.count() >= MAX_EXITS {
-                self.exit(taken.paid, &taken.origin, &taken.value, hints);
-                return Wei::Committed(None);
-            }
-            let index = self.escrow.count();
-            hints.push("as_epath", self.escrow.path(index).iter().flat_map(cells).collect());
-            self.escrow.leaves.push(escrow_leaf(second, &taken.origin, &taken.value));
-            self.escrow.entries.push(Some((*second, taken.origin, taken.value)));
-            return Wei::Committed(Some(index));
-        }
-        if taken.entry == 0 && *first == flat(CANCEL) {
-            stream_hints(hints, second_stream);
-            let index = <Word>::try_from(second_stream).ok().and_then(|w| word_index(&w));
-            let mut cleared = false;
-            let (mut amount, mut pay) = (taken.value, taken.paid);
-            if let Some(i) = index {
-                let leaf = self.escrow.leaf(i);
-                hints.push("as_eleaf", cells(&leaf).to_vec());
-                hints.push("as_epath", self.escrow.path(i).iter().flat_map(cells).collect());
-                if leaf != ZERO {
-                    let (s, origin, value) = self.escrow.entries[i as usize].expect("a leaf that is not cleared is an entry");
-                    hints.push("as_epre", [cells(&s), cells(&origin), cells(&value)].concat());
-                    if origin == taken.origin {
-                        self.escrow.clear(i);
-                        cleared = true;
-                        amount = add(&value, &taken.value);
-                        pay = true;
-                    }
-                }
-            }
-            self.exit(pay, &taken.origin, &amount, hints);
-            return Wei::Cancelled(index, cleared);
-        }
-        Wei::Kind(self.exit(want, &taken.origin, &taken.value, hints))
+    /// The wei of a queued message the kind took, as `as_wei` decides it ([`tagged`]): a private commitment goes
+    /// into the escrow under its word's digest, a cancel cancels the entry its word names, either of another length
+    /// pays back its own wei, and any other message is paid back to its account if `want`, the kind's rule.
+    pub fn wei(&mut self, message: &[u8], taken: &Taken, want: bool, hints: &mut Hints) -> Wei {
+        self.wei_tagged(tagged(message), taken, want, hints)
     }
 
-    /// Take the reveal of the private commitment `c`, its public stream of digest `first`, and claim the escrow's
-    /// entry `index` it names (`as_reveal`). The entry's account and wei, which the purse already holds, for the
-    /// kind's rule; `None`, and nothing taken, if that entry is not open under `c`.
-    pub fn reveal(&mut self, first: &Word, c: &Word, index: u64, hints: &mut Hints) -> Option<(Word, Word)> {
+    /// [`Ledger::wei`] of a message known by what the standard reads of it ([`tagged`]): what a reader that has not
+    /// every byte of a message replays.
+    pub fn wei_tagged(&mut self, tagged: Option<Tagged>, taken: &Taken, want: bool, hints: &mut Hints) -> Wei {
+        match tagged {
+            Some(Tagged::Commit(c)) => {
+                let Some(c) = c.filter(|_| self.escrow.count() < MAX_EXITS) else {
+                    self.exit(taken.paid, &taken.origin, &taken.value, hints);
+                    return Wei::Committed(None);
+                };
+                let s = flat(&c);
+                let index = self.escrow.count();
+                hints.push("as_epath", self.escrow.path(index).iter().flat_map(cells).collect());
+                self.escrow.leaves.push(escrow_leaf(&s, &taken.origin, &taken.value));
+                self.escrow.entries.push(Some((s, taken.origin, taken.value)));
+                Wei::Committed(Some(index))
+            }
+            Some(Tagged::Cancel(word)) => {
+                let index = word.and_then(|w| word_index(&w));
+                let mut cleared = false;
+                let (mut amount, mut pay) = (taken.value, taken.paid);
+                if let Some(i) = index {
+                    let leaf = self.escrow.leaf(i);
+                    hints.push("as_eleaf", cells(&leaf).to_vec());
+                    hints.push("as_epath", self.escrow.path(i).iter().flat_map(cells).collect());
+                    if leaf != ZERO {
+                        let (s, origin, value) = self.escrow.entries[i as usize].expect("a leaf that is not cleared is an entry");
+                        hints.push("as_epre", [cells(&s), cells(&origin), cells(&value)].concat());
+                        if origin == taken.origin {
+                            self.escrow.clear(i);
+                            cleared = true;
+                            amount = add(&value, &taken.value);
+                            pay = true;
+                        }
+                    }
+                }
+                self.exit(pay, &taken.origin, &amount, hints);
+                Wei::Cancelled(index, cleared)
+            }
+            None => Wei::Kind(self.exit(want, &taken.origin, &taken.value, hints)),
+        }
+    }
+
+    /// Claim the escrow's entry `index`, open under the private commitment `c` (`as_claim`): a reveal that applies.
+    /// The entry's account and wei, which the purse already holds, for the kind's rule; `None`, and nothing claimed,
+    /// if that entry is not open under `c`.
+    pub fn claim(&mut self, c: &Word, index: u64, hints: &mut Hints) -> Option<(Word, Word)> {
         if !self.escrow.holds(index, c) {
             return None;
         }
-        let entry = Entry::Reveal { c: *c, index };
-        hints.push("as_eindex", cells(&index_word(index)).to_vec());
-        self.take_committed(&entry, &entry.commitment(first, &ZERO), hints);
         let (_, origin, value) = self.escrow.entries[index as usize].unwrap();
         hints.push("as_efrom", [cells(&origin), cells(&value)].concat());
         hints.push("as_epath", self.escrow.path(index).iter().flat_map(cells).collect());
@@ -632,44 +897,166 @@ impl Ledger {
         Some((origin, value))
     }
 
-    /// Take a message with this entry and these digests: fold its commitment into the inbox and its wei into the
-    /// purse, as `as_take` does, and write the hints that guest function reads.
-    pub fn take(&mut self, entry: &Entry, first: &Word, second: &Word, hints: &mut Hints) -> Taken {
-        self.take_committed(entry, &entry.commitment(first, second), hints)
+    /// Whether the escrow's entry `index` is open under `c` holding exactly `value` wei: what a reveal bringing
+    /// `value` in claims.
+    pub fn escrows(&self, c: &Word, index: u64, value: &Word) -> bool {
+        self.escrow.holds(index, c) && self.escrow.entries[index as usize].unwrap().2 == *value
+    }
+
+    /// Prove that the escrow's entry `index` is not open under `c` holding `value` wei (`as_escrow_absent`): its leaf,
+    /// and if it is not cleared, what it hashes and which cell of its digest and its wei differs. Panics if it is.
+    pub fn escrow_absent(&self, c: &Word, index: u64, value: &Word, hints: &mut Hints) {
+        assert!(!self.escrows(c, index, value), "the entry is there");
+        let leaf = self.escrow.leaf(index);
+        hints.push("as_eleaf", cells(&leaf).to_vec());
+        hints.push("as_epath", self.escrow.path(index).iter().flat_map(cells).collect());
+        if leaf == ZERO {
+            return;
+        }
+        let (s, origin, held) = self.escrow.entries[index as usize].expect("a leaf that is not cleared is an entry");
+        hints.push("as_epre", [cells(&s), cells(&origin), cells(&held)].concat());
+        let (have, want) = ([cells(&s), cells(&held)].concat(), [cells(&flat(c)), cells(value)].concat());
+        let which = (0..4).find(|&k| have[k] != want[k]).expect("the entry differs");
+        hints.push("as_ediff", vec![gpow(which as u64), (have[which] + want[which]).inv()]);
+    }
+
+    /// Take a message with this entry whose bytes' digest is `digest`: fold its commitment into the inbox and its
+    /// wei into the purse, as `as_take` does, and write the hints that guest function reads.
+    pub fn take(&mut self, entry: &Entry, digest: &Word, hints: &mut Hints) -> Taken {
+        self.take_committed(entry, &entry.commitment(digest), hints)
     }
 
     /// [`Ledger::take`] of a message known by its commitment alone: what a reader that has not every byte of a
     /// message (a page, a wallet) replays. The commitment must be the entry's.
     pub fn take_committed(&mut self, entry: &Entry, commitment: &Word, hints: &mut Hints) -> Taken {
-        hints.push("as_entry", vec![gpow(entry.number())]);
+        let Entry::Queued { origin, value } = *entry;
         self.inbox = h(&self.inbox, commitment);
-        match *entry {
-            Entry::Queued { origin, value } => {
-                hints.push("as_from", [cells(&origin), cells(&value)].concat());
-                let paid = value != ZERO;
-                if paid {
-                    self.held = add(&self.held, &value);
-                }
-                Taken { entry: 0, origin, value, paid }
-            }
-            _ => Taken { entry: entry.number(), origin: ZERO, value: ZERO, paid: false },
+        hints.push("as_from", [cells(&origin), cells(&value)].concat());
+        let paid = value != ZERO;
+        if paid {
+            self.held = add(&self.held, &value);
         }
+        Taken { origin, value, paid }
+    }
+
+    /// Take a batch's marker (`as_marker`): of batch `batch`, its entries hash on this machine `e_m`, and the verdict
+    /// the hub records. A rejected batch is consumed whole; an accepted one opens the cursor.
+    pub fn take_marker(&mut self, batch: &Word, e_m: &Word, verdict: posted::Verdict, hints: &mut Hints) {
+        assert!(!self.cursor.is_open(), "a marker is taken between batches");
+        hints.push("as_marker", [cells(batch).to_vec(), cells(e_m).to_vec(), vec![number_cell(verdict as u64)]].concat());
+        self.inbox = h(&self.inbox, &posted::marker(batch, e_m));
+        self.vacc = posted::verdict_step(&self.vacc, batch, verdict);
+        self.cursor = match verdict {
+            posted::Verdict::Accepted => Cursor { marker: *e_m, entries: ZERO, verdict: verdict as u64 },
+            posted::Verdict::Rejected => Cursor::default(),
+        };
+    }
+
+    /// Why the standard refuses `entry` of the open batch, if it does: its outputs and its tags against
+    /// the spent list, as `as_entry_read` judges them. The kind's own rule is the kind's.
+    pub fn refusal(&self, entry: &posted::Entry, rules: &Rules) -> Option<Refusal> {
+        self.judge(entry, rules, &mut Hints::default()).1
+    }
+
+    /// The standard's judgement of `entry`, with the hints `as_entry_read` reads: the spent list were it applied, and
+    /// the refusal.
+    fn judge(&self, entry: &posted::Entry, rules: &Rules, hints: &mut Hints) -> (Tags, Option<Refusal>) {
+        assert!(self.cursor.verdict == posted::Verdict::Accepted as u64, "an entry is read inside an accepted batch");
+        hints.push(
+            "as_ehead",
+            [cells(&posted::number(entry.machine)), cells(&posted::number(entry.kind)), cells(&entry.pid)].concat(),
+        );
+        stream_hints(hints, &entry.outputs);
+        stream_hints(hints, &entry.payload);
+        let mut tags = self.tags.clone();
+        let Some(list) = tags_of(&entry.outputs) else { return (tags, Some(Refusal::Unreadable)) };
+        let mut spent = None;
+        for tag in list.iter().filter(|_| !rules.repeatable) {
+            if tags.slots() >= MAX_SLOTS {
+                spent = Some(Refusal::Full);
+                break;
+            }
+            if let Some(slot) = tags.slot_of(tag) {
+                hints.push("as_tspent", vec![number_cell(1)]);
+                hints.push("as_tnext", cells(&tags.leaves[slot as usize].next).to_vec());
+                hints.push("as_tslot", vec![gpow(slot)]);
+                hints.push("as_tpath", tags.path(slot).iter().flat_map(cells).collect());
+                spent = Some(Refusal::Spent);
+                break;
+            }
+            hints.push("as_tspent", vec![number_cell(0)]);
+            let at = tags.insert(tag);
+            hints.push("as_tlow", [cells(&at.low.value), cells(&at.low.next)].concat());
+            hints.push("as_tlow_slot", vec![gpow(at.low_slot)]);
+            hints.push("as_tpath", at.low_path.iter().flat_map(cells).collect());
+            hints.push("as_tpath", at.path.iter().flat_map(cells).collect());
+        }
+        (tags, spent)
+    }
+
+    /// Take `entry`, the open batch's next (`as_entry_read`, `as_entry_take`): applied if the standard takes it and
+    /// `kind` (the kind's own rule) does, its tags then spent; otherwise refused, and only the cursor moves. The
+    /// batch closes when its running hash reaches the marker's.
+    pub fn take_entry(&mut self, entry: &posted::Entry, rules: &Rules, kind: bool, hints: &mut Hints) -> Consumed {
+        let (tags, refusal) = self.judge(entry, rules, hints);
+        let applied = refusal.is_none() && kind;
+        if applied {
+            self.tags = tags;
+        }
+        let e = posted::entries_step(&self.cursor.entries, &entry.hash());
+        let closed = e == self.cursor.marker;
+        if closed {
+            self.cursor = Cursor::default();
+        } else {
+            self.cursor.entries = e;
+        }
+        Consumed { applied, refusal, closed }
+    }
+
+    /// Spend `tag`, which must be fresh and not zero, as the kind's own lane does (a reveal through the vault): the
+    /// hints `as_tag_insert` reads, the low leaf, its slot and the two paths.
+    pub fn spend_tag(&mut self, tag: &Word, hints: &mut Hints) {
+        let at = self.tags.insert(tag);
+        hints.push("as_tlow", [cells(&at.low.value), cells(&at.low.next)].concat());
+        hints.push("as_tlow_slot", vec![gpow(at.low_slot)]);
+        hints.push("as_tpath", at.low_path.iter().flat_map(cells).collect());
+        hints.push("as_tpath", at.path.iter().flat_map(cells).collect());
+    }
+
+    /// Show `tag` is not spent, as a reserve fact does: the hints `as_tag_fresh` reads, the low leaf, its slot and its
+    /// path. `None` if it is spent.
+    pub fn fresh_tag(&self, tag: &Word, hints: &mut Hints) -> Option<()> {
+        if self.tags.contains(tag) {
+            return None;
+        }
+        let low_slot = self.tags.low(tag);
+        let low = self.tags.leaves[low_slot as usize];
+        hints.push("as_tlow", [cells(&low.value), cells(&low.next)].concat());
+        hints.push("as_tlow_slot", vec![gpow(low_slot)]);
+        hints.push("as_tpath", self.tags.path(low_slot).iter().flat_map(cells).collect());
+        Some(())
     }
 
     /// Ask for an exit of `value` wei to `to`, if `want`: it is made if the purse holds the value and the outbox has
     /// room, as `as_exit` decides, and the hints that guest function reads are written. Whether it was made.
     pub fn exit(&mut self, want: bool, to: &Word, value: &Word, hints: &mut Hints) -> bool {
+        self.call(want, Exit::payment(to, value), hints)
+    }
+
+    /// Ask for the exit `exit`, if `want`: a call with its data, made as an exit is (`as_call`), out of the purse.
+    /// Whether it was made.
+    pub fn call(&mut self, want: bool, exit: Exit, hints: &mut Hints) -> bool {
         if !want || self.outbox.exits() >= MAX_EXITS {
             return false;
         }
-        let Some(left) = sub(&self.held, value) else {
+        let Some(left) = sub(&self.held, &exit.value) else {
             return false;
         };
         let index = self.outbox.exits();
         let path = self.outbox.path(index);
         hints.push("as_path", path.iter().flat_map(cells).collect());
-        self.outbox.leaves.push(exit_leaf(to, value));
-        self.outbox.owed.push((*to, *value));
+        self.outbox.leaves.push(exit.leaf());
+        self.outbox.owed.push(exit);
         self.held = left;
         true
     }
@@ -686,54 +1073,65 @@ mod tests {
         let c = [0xcc; 32];
         let commit = |ledger: &mut Ledger, from: Word, wei: u128| {
             let entry = Entry::Queued { origin: from, value: number(wei) };
-            let (first, second) = (flat(b""), flat(&c));
-            let taken = ledger.take(&entry, &first, &second, &mut Hints::default());
-            ledger.wei(&first, &second, &c, &taken, true, &mut Hints::default())
+            let message = commit_message(&c);
+            let taken = ledger.take(&entry, &flat(&message), &mut Hints::default());
+            ledger.wei(&message, &taken, true, &mut Hints::default())
         };
         let mut ledger = Ledger::default();
         assert_eq!(commit(&mut ledger, bob, 1), Wei::Committed(Some(0)));
         assert_eq!(commit(&mut ledger, alice, 3), Wei::Committed(Some(1)));
         assert_eq!(ledger.escrow.under(&c), vec![(0, bob, number(1)), (1, alice, number(3))]);
-        let reveal = flat(b"the reveal");
         let mut twice = ledger.clone();
-        assert_eq!(twice.reveal(&reveal, &c, 1, &mut Hints::default()), Some((alice, number(3))));
-        assert_eq!(twice.reveal(&reveal, &c, 1, &mut Hints::default()), None, "a claimed entry is claimed once");
-        assert_eq!(twice.reveal(&reveal, &[0xdd; 32], 0, &mut Hints::default()), None, "entry 0 is under another c");
-        assert_eq!(twice.reveal(&reveal, &c, 2, &mut Hints::default()), None, "no entry 2");
-        // The two reveals of one stream naming two entries are two commitments in the inbox.
-        assert_ne!(Entry::Reveal { c, index: 0 }.commitment(&reveal, &ZERO), Entry::Reveal { c, index: 1 }.commitment(&reveal, &ZERO));
+        assert!(twice.escrows(&c, 1, &number(3)));
+        assert!(!twice.escrows(&c, 1, &number(2)), "a reveal of other wei claims nothing");
+        twice.escrow_absent(&c, 1, &number(2), &mut Hints::default());
+        assert_eq!(twice.claim(&c, 1, &mut Hints::default()), Some((alice, number(3))));
+        assert_eq!(twice.claim(&c, 1, &mut Hints::default()), None, "a claimed entry is claimed once");
+        twice.escrow_absent(&c, 1, &number(3), &mut Hints::default());
+        assert_eq!(twice.claim(&[0xdd; 32], 0, &mut Hints::default()), None, "entry 0 is under another c");
+        twice.escrow_absent(&[0xdd; 32], 0, &number(1), &mut Hints::default());
+        assert_eq!(twice.claim(&c, 2, &mut Hints::default()), None, "no entry 2");
+        twice.escrow_absent(&c, 2, &number(1), &mut Hints::default());
         // Bob cancels entry 0, his: Alice's reveal still claims hers.
-        let index = index_word(0);
         let cancel = Entry::Queued { origin: bob, value: ZERO };
-        let (first, second) = (flat(CANCEL), flat(&index));
-        let taken = ledger.take(&cancel, &first, &second, &mut Hints::default());
-        assert_eq!(ledger.wei(&first, &second, &index, &taken, true, &mut Hints::default()), Wei::Cancelled(Some(0), true));
-        assert_eq!(ledger.outbox.owed, vec![(bob, number(1))]);
-        assert_eq!(ledger.reveal(&reveal, &c, 1, &mut Hints::default()), Some((alice, number(3))));
+        let message = cancel_message(0);
+        let taken = ledger.take(&cancel, &flat(&message), &mut Hints::default());
+        assert_eq!(ledger.wei(&message, &taken, true, &mut Hints::default()), Wei::Cancelled(Some(0), true));
+        assert_eq!(ledger.outbox.owed, vec![Exit::payment(&bob, &number(1))]);
+        assert_eq!(ledger.claim(&c, 1, &mut Hints::default()), Some((alice, number(3))));
         assert_eq!(ledger.held, number(3), "Bob's wei went out by his cancel; Alice's stays held, for the kind's rule");
     }
 
-    /// A cancel whose second stream is no 32-byte word pays back its own wei and leaves the escrow: the bytes on the
-    /// chain decide, whoever posted them.
+    /// A tagged message of any length but [`TAGGED`] pays back its own wei and leaves the escrow, and a head that is
+    /// no tag is the kind's: the bytes on the chain decide, whoever posted them.
     #[test]
-    fn a_cancel_of_any_other_length_pays_back_its_wei() {
+    fn a_tagged_message_of_any_other_length_pays_back_its_wei() {
         use super::*;
         let alice = address(&[0xa1; 20]);
         let c = [0xcc; 32];
         let mut ledger = Ledger::default();
         let entry = Entry::Queued { origin: alice, value: number(3) };
-        let taken = ledger.take(&entry, &flat(b""), &flat(&c), &mut Hints::default());
-        ledger.wei(&flat(b""), &flat(&c), &c, &taken, true, &mut Hints::default());
-        for stream in [vec![], vec![0u8; 5], vec![0u8; 31], vec![0u8; 33], vec![0u8; 64], vec![7u8; 32_767]] {
-            let cancel = Entry::Queued { origin: alice, value: number(2) };
-            let (first, second) = (flat(CANCEL), flat(&stream));
-            let taken = ledger.take(&cancel, &first, &second, &mut Hints::default());
-            let mut hints = Hints::default();
-            assert_eq!(ledger.wei(&first, &second, &stream, &taken, true, &mut hints), Wei::Cancelled(None, false), "{} bytes", stream.len());
+        let taken = ledger.take(&entry, &flat(&commit_message(&c)), &mut Hints::default());
+        ledger.wei(&commit_message(&c), &taken, true, &mut Hints::default());
+        let mut sent = 0;
+        for tag in [TAG_CANCEL, TAG_PRIV] {
+            let cell = tag_cell(tag);
+            for message in [cell[..8].to_vec(), cell.to_vec(), [&cell[..], &[0u8; 31]].concat(), [&cell[..], &[0u8; 33]].concat(), [&cell[..], &vec![7u8; 32_000]].concat()] {
+                let cancel = Entry::Queued { origin: alice, value: number(2) };
+                let taken = ledger.take(&cancel, &flat(&message), &mut Hints::default());
+                let got = ledger.wei(&message, &taken, true, &mut Hints::default());
+                let want = if tag == TAG_CANCEL { Wei::Cancelled(None, false) } else { Wei::Committed(None) };
+                assert_eq!(got, want, "{} bytes", message.len());
+                sent += 1;
+            }
         }
         assert_eq!(ledger.escrow.under(&c), vec![(0, alice, number(3))], "the entry stays open");
-        assert_eq!(ledger.outbox.owed.len(), 6);
-        assert!(ledger.outbox.owed.iter().all(|(o, v)| *o == alice && *v == number(2)));
+        assert_eq!(ledger.outbox.owed.len(), sent);
+        assert!(ledger.outbox.owed.iter().all(|e| *e == Exit::payment(&alice, &number(2))));
+        for message in [vec![], b"pcs/cncX".to_vec(), [&tag_cell(TAG_CANCEL)[..15], &[1]].concat()] {
+            assert_eq!(tagged(&message), None, "{message:?}");
+        }
+        assert_eq!(tagged(&cancel_message(7)), Some(Tagged::Cancel(Some(index_word(7)))));
     }
 
     use super::*;
@@ -773,18 +1171,18 @@ mod tests {
         let mut ledger = Ledger::default();
         let mut hints = Hints::default();
         let alice = address(&[0xa1; 20]);
-        let taken = ledger.take(&Entry::Queued { origin: alice, value: number(10) }, &[1; 32], &[2; 32], &mut hints);
+        let taken = ledger.take(&Entry::Queued { origin: alice, value: number(10) }, &[1; 32], &mut hints);
         assert!(taken.paid);
         assert_eq!(ledger.held, number(10));
-        let whole = ledger.take(&Entry::Whole, &[1; 32], &[2; 32], &mut hints);
-        assert_eq!((whole.paid, whole.value, whole.origin), (false, ZERO, ZERO));
+        let none = ledger.take(&Entry::Queued { origin: alice, value: ZERO }, &[1; 32], &mut hints);
+        assert!(!none.paid);
         assert!(!ledger.exit(true, &alice, &number(11), &mut hints));
         assert!(ledger.exit(true, &alice, &number(4), &mut hints));
         assert!(!ledger.exit(false, &alice, &number(1), &mut hints));
         assert_eq!(ledger.held, number(6));
         assert_eq!(ledger.outbox.exits(), 1);
         let names: Vec<_> = hints.0.iter().map(|(n, e)| (n.as_str(), e.len())).collect();
-        assert_eq!(names, [("as_entry", 2), ("as_from", 1), ("as_path", 1)]);
+        assert_eq!(names, [("as_from", 2), ("as_path", 1)]);
     }
 }
 
@@ -807,20 +1205,24 @@ mod vectors {
         let mut outbox = Outbox::default();
         outbox.leaves.push(exit_leaf(&alice, &number(1)));
         outbox.leaves.push(exit_leaf(&address(&[0xb0; 20]), &number(2)));
-        let ledger = Ledger { inbox: [0x11; 32], held: number(3), outbox, escrow: Escrow::default() };
+        let ledger = Ledger { inbox: [0x11; 32], held: number(3), outbox, ..Default::default() };
         let got = [
-            hex(&queued.commitment(&[0x01; 32], &[0x02; 32])),
+            hex(&queued.commitment(&[0x01; 32])),
             hex(&zeros()[DEPTH]),
             hex(&ledger.outbox.root()),
             hex(&ledger.configuration(&[0x22; 32])),
+            hex(&Ledger::default().posted_word()),
+            hex(&Exit { to: address(&[0xc0; 20]), value: number(5), data: b"pcs/call".to_vec(), origin: [0x0c; 32], owner: address(&[0xd0; 20]) }.leaf()),
         ];
         assert_eq!(
             got,
             [
-                "2b032d8e2421ea16da92bbbacdb40d9e8a4da9b7f4682d7ba11cc3e5b36fe36e",
+                "9b3c514369a0bea6ee7629128459b1b7c9d26f9d78c3715c67adba58e0955c30",
                 "27ae5ba08d7291c96c8cbddcc148bf48a6d68c7974b94356f53754ef6171d757",
-                "0f84afb8e7067249d6e27128d2e1e46fafff18ffe20e1d6434966e00f02b319d",
-                "ca95cdb73fca00b1721867964344a0876003fa2c7e91fc477e0733ba36e13a62",
+                "1b73bdd6fe5dbde279779f03ef776151206b4fd504da7a460b26dc1bbc4779ce",
+                "894bfd7641bc1a2cdfd3d0f7cf5b4e1caaf350ec56f052e75a5f6220706dcdf3",
+                "00a587685dbad4c2600b732e3721609dcbf23bd8bbec460ca22a3e25b24e48d4",
+                "bcbdd437b8f1af885da55a54df96cf633e4e0136fe70860c054ab59e3bf85139",
             ]
         );
     }

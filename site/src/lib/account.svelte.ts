@@ -1,10 +1,10 @@
-// The Ethereum account this page sends from: Ark's vault, if Ark is in this browser and chosen, or an embedded wallet's
-// (embedded/), which the page runs itself. Until one is chosen, and unlocked, the page sends nothing.
+// The Ethereum account this page sends from: the Ark extension's vault, if Ark is in this browser and chosen, or else
+// the account in use in this page's own Ark, the embedded wallet (embedded/, shown in the wallet drawer). Until it is
+// unlocked, the page sends nothing.
 import { messageOf, short } from './format';
 import { hub } from './hub.svelte';
 import { reads } from './reads.svelte';
 import { embedded } from './embedded/provider';
-import { isOpen } from './embedded/extension';
 import { wallets } from './embedded/wallets.svelte';
 import type { Hex } from './types';
 
@@ -39,7 +39,10 @@ export class Declined extends Error {}
 const KEPT = 'hub-account';
 /** Ark's EIP-6963 name. */
 export const ARK = 'box.sigil.ark';
-const EMBEDDED = 'embedded:';
+/** The embedded wallet's name as the page keeps its choice (once `embedded:<id>`, one wallet of several). */
+const EMBEDDED = 'embedded';
+/** EIP-1193's "disconnected": the wallet has no node, so no chain (Ark before one is given). */
+const DISCONNECTED = 4900;
 const codeOf = (error: unknown) => (typeof error === 'object' && error !== null ? ((error as { code?: unknown }).code ?? null) : null);
 const isAddress = (x: unknown): x is Hex => typeof x === 'string' && /^0x[0-9a-fA-F]{40}$/.test(x);
 
@@ -48,8 +51,10 @@ class Account {
   using = $state.raw<Using | null>(null);
   /** Ark, once it says it is in this browser. */
   ark = $state.raw<Found | null>(null);
-  /** The signer chosen: Ark's name, or an embedded wallet's `embedded:` id; kept across visits. */
+  /** The signer chosen: Ark's name, or the embedded wallet's; kept across visits. */
   chosen = $state<string | null>(null);
+  readonly arkId = ARK;
+  readonly embeddedId = EMBEDDED;
   /** The wallet of the last visit may yet answer. */
   pending = $state(false);
   #heard = new WeakSet<Provider>();
@@ -57,7 +62,8 @@ class Account {
   #sure = new WeakMap<Provider, string>();
 
   constructor() {
-    this.chosen = this.#kept()?.id ?? null;
+    const kept = this.#kept()?.id ?? null;
+    this.chosen = kept?.startsWith(EMBEDDED) || kept === null ? EMBEDDED : kept;
     this.pending = this.chosen === ARK;
     setTimeout(() => (this.pending = false), 1500);
     addEventListener('eip6963:announceProvider', (event) => {
@@ -78,7 +84,8 @@ class Account {
     if (!this.using && kept?.id === found.id) {
       found.provider.request({ method: 'eth_accounts' }).then((list) => {
         if (!this.using && Array.isArray(list) && isAddress(list[0])) this.#wallet(found, list[0]);
-      }, () => { /* it has none to show */ });
+        this.pending = false;
+      }, () => { this.pending = false; /* it has none to show */ });
     }
   }
 
@@ -92,30 +99,38 @@ class Account {
     } catch { /* for this visit only */ }
   }
 
-  /** Send from embedded wallet `id`: once it is unlocked, the page sends from its vault. */
-  async useEmbedded(id: string) {
-    await wallets.use(id);
-    this.chosen = EMBEDDED + id;
+  /** Send from the embedded wallet: the account in use in the page's Ark, once it is unlocked. */
+  async useEmbedded() {
+    this.chosen = EMBEDDED;
     this.#keep();
+    await wallets.look();
     this.embeddedChanged();
     void hub.tick();
   }
-  /** An embedded wallet was unlocked, locked, renamed or removed: the account follows the one chosen. */
+  /** The page's Ark changed (an account unlocked, locked, switched, renamed or removed): the account follows it. */
   embeddedChanged() {
-    if (!this.chosen?.startsWith(EMBEDDED)) return;
-    const id = this.chosen.slice(EMBEDDED.length);
-    const w = wallets.of(id);
-    if (!w) {
-      this.chosen = null;
-      this.using = null;
-      this.#keep();
-      return;
-    }
-    this.using = isOpen(id) ? { id: this.chosen, name: w.name, address: w.account.toLowerCase() as Hex, provider: embedded } : null;
+    if (this.chosen !== EMBEDDED) return;
+    const w = wallets.unlocked;
+    const now = w ? { id: EMBEDDED, name: w.name, address: w.account!.toLowerCase() as Hex, provider: embedded } : null;
+    if (now?.address !== this.using?.address || now?.name !== this.using?.name) this.using = now;
   }
 
-  /** Send from Ark's vault. */
-  async connect() {
+  /** The extension chosen, before it is asked for an account: the switch shows it at once, whatever Ark answers. */
+  chooseInjected() {
+    if (this.chosen === ARK) return;
+    this.chosen = ARK;
+    this.using = null;
+    this.nodeless = false;
+    this.#keep();
+  }
+
+  /** Send from Ark's vault: asked once at a time, a press while Ark is still answering waiting for the same answer. */
+  connect(): Promise<void> {
+    this.#connecting ??= this.#connect().finally(() => (this.#connecting = null));
+    return this.#connecting;
+  }
+  #connecting: Promise<void> | null = null;
+  async #connect() {
     const found = this.ark;
     if (!found) throw new Error('Ark is not in this browser.');
     const list = await this.#ask(found.provider, 'eth_requestAccounts', [], found.name);
@@ -126,9 +141,23 @@ class Account {
     if (reads.from === 'wallet') await this.arrive();
     void hub.tick();
   }
-  /** Take the wallet to this page's chain. */
+  /** Open Ark, the extension, in its own window: answered when the holder closes it. */
+  async open() {
+    const using = this.using;
+    if (!using) throw new Error('no wallet is connected');
+    await this.#ask(using.provider, 'ark_open', []);
+  }
+  /**
+   * Take the wallet to this page's chain. A wallet with no node yet (Ark before one is given: EIP-1193's 4900, its
+   * chain none) is left as it is: the hub's request gives it the node, and its chain with it.
+   */
   async arrive() {
-    if (this.using) await this.#here(this.using.provider, this.using.name);
+    if (!this.using) return;
+    try {
+      await this.#here(this.using.provider, this.using.name);
+    } catch (error) {
+      if (codeOf(error) !== DISCONNECTED) throw error;
+    }
   }
   /** Ask the chain through the wallet. It is never moved to another chain for this: an answer from the wrong one is refused. */
   async read(method: string, params: unknown[]): Promise<unknown> {
@@ -156,9 +185,22 @@ class Account {
       if (Array.isArray(list) && isAddress(list[0])) this.using = { id: found.id, name: found.name, address: list[0].toLowerCase(), provider: found.provider };
       else this.using = null;
     });
+    // Ark's node disconnected (EIP-1193's 4900), then one given again: the page reads through it, or asks for one.
+    found.provider.on?.('disconnect', () => {
+      if (this.chosen === found.id) this.nodeless = true;
+    });
+    found.provider.on?.('pcs_operatorsChanged', () => void this.operatorsTurn++);
+    found.provider.on?.('chainChanged', () => {
+      if (this.chosen === found.id) this.nodeless = false;
+    });
   }
+  /** Counts the times the extension said operators were added or removed in it: the hub's are asked again. */
+  operatorsTurn = $state(0);
+  /** The wallet extension in use has no node: the page reads nothing through it until it is given one. */
+  nodeless = $state(false);
   leave() {
     this.using = null;
+    this.nodeless = false;
     this.chosen = null;
     this.#keep();
   }
@@ -168,11 +210,15 @@ class Account {
     return this.using !== null;
   }
 
-  /** One of the connected wallet's own methods (Ark's `pcs_shielded*`), on this page's chain. */
+  /**
+   * One of the connected wallet's own methods (Ark's `pcs_shielded*`), on this page's chain. The hub's own (which
+   * operators, and which node) name the hub's chain themselves, and are asked of a wallet on any chain or on none: the
+   * hub's request is how a wallet with no node is given one.
+   */
   async call(method: string, params: unknown[]): Promise<unknown> {
     const using = this.using;
     if (!using) throw new Error('no wallet is connected');
-    await this.#here(using.provider, using.name);
+    if (method !== 'pcs_operators' && method !== 'pcs_connectHub') await this.#here(using.provider, using.name);
     return this.#ask(using.provider, method, params);
   }
 
@@ -205,24 +251,31 @@ class Account {
   /**
    * Send transactions, with no value, under EIP-5792 as calls that need not land as one: a wallet that sends calls in
    * sequence sends each in its own transaction, in order, on one approval. The calls' id; null if the wallet does
-   * not take EIP-5792 calls, and the page sends them one by one itself.
+   * not take EIP-5792 calls, and the page sends them one by one itself. `packed`: a wallet that offers Ark's
+   * `ark.pack` sends them in as few transactions as fit (it alone knows how its transactions are wrapped and signed);
+   * one that does not sends each call as its own.
    */
-  async sendCalls(calls: { to: Hex; data: Hex }[]): Promise<string | null> {
+  async sendCalls(calls: { to: Hex; data: Hex }[], packed = false): Promise<string | null> {
     const using = this.using;
     if (!using) throw new Error('no wallet is connected');
     await this.#here(using.provider, using.name);
     const from = await this.#from(using);
     const chainId = '0x' + hub.cfg!.chain.toString(16);
+    let offered: Record<string, Record<string, { supported?: boolean }>> = {};
     try {
-      await this.#ask(using.provider, 'wallet_getCapabilities', [from, [chainId]]);
+      offered = ((await this.#ask(using.provider, 'wallet_getCapabilities', [from, [chainId]])) ?? {}) as typeof offered;
     } catch (error) {
       if (error instanceof Declined) throw error;
       return null;
     }
+    const pack = packed && offered[chainId]?.['ark.pack']?.supported === true;
     let answer: unknown;
     try {
       answer = await this.#ask(using.provider, 'wallet_sendCalls', [
-        { version: '2.0.0', chainId, from, atomicRequired: false, calls: calls.map((c) => ({ to: c.to, data: c.data, value: '0x0' })) },
+        {
+          version: '2.0.0', chainId, from, atomicRequired: false, calls: calls.map((c) => ({ to: c.to, data: c.data, value: '0x0' })),
+          ...(pack ? { capabilities: { 'ark.pack': { optional: true } } } : {}),
+        },
       ]);
     } catch (error) {
       // A wallet that does not know the method, or will not send calls so: the page sends them one by one.
@@ -276,7 +329,7 @@ class Account {
     const cfg = hub.cfg;
     if (!cfg) throw new Error('no hub to send to');
     const id = '0x' + cfg.chain.toString(16);
-    // A node that the page suggests is the reader's own, or one on this machine.
+    // A node to tell the wallet of, for a chain it lacks: one on this machine the page suggests, offered for the wallet to ask about.
     const node = reads.url || (/^http:\/\/(localhost|127\.0\.0\.1)[:/]/.test(cfg.rpc ?? '') ? cfg.rpc! : '');
     const add = async () => {
       if (!node) throw new Error(name + ' does not have chain ' + cfg.chain + '. Add it there first.');
@@ -284,21 +337,38 @@ class Account {
       { chainId: id, chainName: chainName(cfg.chain), rpcUrls: [node], nativeCurrency: { name: 'Ether', symbol: 'ETH', decimals: 18 } },
       ]);
     };
-    const on = async () => Number(await this.#ask(provider, 'eth_chainId', [])) === cfg.chain;
+    // A wallet with no node is on no chain (4900): it is asked to switch, as one on another chain is.
+    const on = async () => {
+      try {
+        return Number(await this.#ask(provider, 'eth_chainId', [])) === cfg.chain;
+      } catch (error) {
+        if (codeOf(error) === DISCONNECTED) return false;
+        throw error;
+      }
+    };
     if (!(await on())) {
       try {
         await this.#ask(provider, 'wallet_switchEthereumChain', [{ chainId: id }]);
       } catch (error) {
         if (error instanceof Declined) throw error;
-        // It does not know the chain.
-        await add();
+        // It does not know the chain: it is asked to add it, and one that adds no chain (Ark: a node given is its
+        // chain) says why it could not switch.
+        await add().catch((added) => {
+          if (added instanceof Declined || (codeOf(added) !== null && ![4200, -32601].includes(Number(codeOf(added))))) throw added;
+          throw error;
+        });
       }
       if (!(await on())) throw new Error(name + ' is on another chain: this hub is on chain ' + cfg.chain);
     }
     // Two chains may go by one number (a wallet comes with a 1337 of its own): the hub is only on this one.
     const mark = cfg.chain + ' ' + cfg.hub;
     if (this.#sure.get(provider) === mark) return;
-    const there = async () => ((await this.#ask(provider, 'eth_getCode', [cfg.hub, 'latest']).catch(() => '0x')) as string)?.length > 2;
+    // A wallet that will not read (Ark locked: 4100) says so; it is not taken for one without the hub.
+    const there = async () =>
+      ((await this.#ask(provider, 'eth_getCode', [cfg.hub, 'latest']).catch((error) => {
+        if (codeOf(error) === 4100) throw error;
+        return '0x';
+      })) as string)?.length > 2;
     if (!(await there())) {
       await add().catch((error) => { if (error instanceof Declined) throw error; });
       if (!(await there())) throw new Error(name + ' has another chain under the number ' + cfg.chain + ', where this hub is not.' + (node ? ' Give it this chain’s address: ' + node : ''));
@@ -320,5 +390,5 @@ export const account = new Account();
 
 /** What a wallet is told to call a chain it is asked to add: the public ones by name. */
 function chainName(chain: number): string {
-  return ({ 1: 'Ethereum', 11155111: 'Sepolia', 17000: 'Holesky', 560048: 'Hoodi' } as Record<number, string>)[chain] ?? 'Chain ' + chain;
+  return ({ 1: 'Ethereum', 11155111: 'Sepolia', 560048: 'Hoodi' } as Record<number, string>)[chain] ?? 'Chain ' + chain;
 }

@@ -741,7 +741,7 @@ contract StagedTest is
     vm.expectRevert(ProgramClaim.selector);
     verifier.openCommitted(p, f.publicInput, _short, _link);
     uint256[] memory _wide = new uint256[](f.claim.length);
-    _wide[3] = 1 << 128;
+    _wide[3] = 1 << 192;
     vm.expectRevert(ProgramClaim.selector);
     verifier.openCommitted(p, f.publicInput, _wide, _link);
     Program memory _none = program(f);
@@ -1823,6 +1823,93 @@ contract StagedTest is
     );
     _spent -= gasleft();
     return _spent;
+  }
+
+  /**
+    Writes slot `slot` of instruction `pc` of a stacked bytecode, a word
+    little-endian.
+
+    @param _bytecode The stacked bytecode, written in place.
+    @param _pc The instruction.
+    @param _slot The slot.
+    @param _word The word.
+  */
+  function setSlot (
+    bytes memory _bytecode,
+    uint256 _pc,
+    uint256 _slot,
+    uint256 _word
+  ) private pure {
+    uint256 n = _bytecode.length / 128;
+    uint256 _at = 8 * (_slot * n + _pc);
+    for (uint256 k = 0; k < 8; ++k) {
+      _bytecode[_at + k] = bytes1(uint8(_word >> (8 * k)));
+    }
+  }
+
+  /**
+    The first instruction whose opcode slot is `opcode`.
+
+    @param _bytecode The stacked bytecode.
+    @param _opcode The opcode word, one bit.
+
+    @return _ Its index.
+  */
+  function findOpcode (
+    bytes memory _bytecode,
+    uint256 _opcode
+  ) private pure returns (uint256) {
+    uint256 n = _bytecode.length / 128;
+    for (uint256 _pc = 0; _pc < n; ++_pc) {
+      if (uint8(_bytecode[8 * (3 * n + _pc)]) == _opcode) {
+        return _pc;
+      }
+    }
+    revert("no such instruction");
+  }
+
+  /**
+    `register` holds a `KECCAK`'s flag word and a `SET`'s operands to
+    `bytecode.rs`: exactly one write mode (bit 3 the state, bit 4 two cells,
+    bits 5 to 12 a placed write), the odd output layout (bit 1) only with the
+    state, the value slots (bit 2) only in the even message layout (bit 0
+    clear), nothing from bit 13; a `SET` has its offset and three limbs, slots
+    4 to 7, and nothing from slot 8.
+  */
+  function test_register_holds_the_flag_word_and_set_to_bytecode_rs () public {
+    (, , , bytes memory _bytecode) = load("preimage.rate4");
+    uint256 _keccak = findOpcode(_bytecode, 1 << 5);
+    uint256[2][13] memory _cases = [
+      [uint256(1 << 3), 1],
+      [uint256(1 << 4), 1],
+      [uint256(1 << 5), 1],
+      [uint256(1 << 12), 1],
+      [uint256((1 << 1) | (1 << 3)), 1],
+      [uint256((1 << 2) | (1 << 4)), 1],
+      [uint256(1 | (1 << 3)), 1],
+      [uint256(0), 0],
+      [uint256((1 << 3) | (1 << 4)), 0],
+      [uint256((1 << 5) | (1 << 6)), 0],
+      [uint256((1 << 1) | (1 << 4)), 0],
+      [uint256(1 | (1 << 2) | (1 << 3)), 0],
+      [uint256((1 << 13) | (1 << 3)), 0]
+    ];
+    for (uint256 k = 0; k < _cases.length; ++k) {
+      bytes memory _program = bytes.concat(_bytecode);
+      setSlot(_program, _keccak, 14, _cases[k][0]);
+      if (_cases[k][1] == 0) {
+        vm.expectRevert(BytecodeShape.selector);
+      }
+      verifier.register(_program);
+    }
+    uint256 _set = findOpcode(_bytecode, 1 << 2);
+    bytes memory _limb = bytes.concat(_bytecode);
+    setSlot(_limb, _set, 7, 0x1234);
+    verifier.register(_limb);
+    bytes memory _past = bytes.concat(_bytecode);
+    setSlot(_past, _set, 8, 1);
+    vm.expectRevert(BytecodeShape.selector);
+    verifier.register(_past);
   }
 
   /**

@@ -35,14 +35,16 @@ const valid = (vault: string, hash: string, signature: string) =>
 async function prepare(bg: Background): Promise<void> {
   await expect.poll(() => bg.run<boolean>('typeof globalThis.arkTest === "object"'), { timeout: 15_000 }).toBe(true)
   await bg.run('globalThis.arkTest.reset()')
-  await bg.run(`globalThis.arkTest.handle(${JSON.stringify({ type: 'ark:settings', settings: { chainId: 1337, rpcUrl: local, lockMinutes: 30 } })})`)
-  const created = await bg.run<Answer<{ account: string; status: { head: string } }>>(`globalThis.arkTest.create(${JSON.stringify(PASSWORD)})`)
+  const created = await bg.run<Answer<{ account: string }>>(`globalThis.arkTest.create(${JSON.stringify(PASSWORD)})`)
   if (!created.ok) throw new Error(created.error)
+  // The node, given once Ark is unlocked: its chain is the one it answers.
+  const given = await bg.run<Answer<{ status: { head: string } }>>(`globalThis.arkTest.handle(${JSON.stringify({ type: 'ark:node', url: local })})`)
+  if (!given.ok) throw new Error(given.error)
   await setBalance(created.value.account, 10n ** 18n)
-  await setBalance(created.value.status.head, 10n ** 16n)
+  await setBalance(given.value.status.head, 10n ** 16n)
 }
 
-/** Answers the holder's approvals as they come: every one approved, but a send of 0.000123 ETH. */
+/** Answers the holder's approvals as they come: every one approved, but a send of 0.000123 Ether. */
 async function holder(bg: Background, stop: Promise<unknown>, seen: Approval[]): Promise<void> {
   let stopped = false
   void stop.then(() => (stopped = true))
@@ -50,7 +52,7 @@ async function holder(bg: Background, stop: Promise<unknown>, seen: Approval[]):
     for (const approval of await bg.run<Approval[]>('globalThis.arkTest.approvals()')) {
       if (seen.some((s) => s.id === approval.id)) continue
       seen.push(approval)
-      const decline = approval.lines.some((l) => l.text.includes('0.000123 ETH'))
+      const decline = approval.lines.some((l) => l.text.includes('0.000123 Ether'))
       await bg.run(`globalThis.arkTest.decide(${JSON.stringify(approval.id)}, ${!decline})`)
     }
     await new Promise((r) => setTimeout(r, 300))

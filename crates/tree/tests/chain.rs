@@ -10,21 +10,29 @@ fn cells(word: [u8; 32]) -> [E; 2] {
     Digest(word).halves().into()
 }
 
-fn bytes(scalar: E) -> [u8; 16] {
-    let mut out = [0u8; 16];
-    out[..8].copy_from_slice(&scalar.c0.to_le_bytes());
-    out[8..].copy_from_slice(&scalar.c1.to_le_bytes());
-    out
+/// A waiting scalar's 32 bytes: its three limbs, then its tag, each a little-endian lane.
+fn bytes(scalar: E, tag: u64) -> Vec<u8> {
+    [scalar.c0, scalar.c1, scalar.c2, tag].iter().flat_map(|lane| lane.to_le_bytes()).collect()
 }
 
-/// One step: the state, the waiting scalars, their tags as four bytes.
-fn step(state: &[u8; 32], scalars: &[E], tags: [u8; 4]) -> [u8; 32] {
+/// One step: the state, the waiting scalars with their tags, then their count as four bytes. Four scalars are two
+/// blocks: the first ends with the count as a whole lane, before the fourth scalar.
+fn step(state: &[u8; 32], scalars: &[(E, u64)]) -> [u8; 32] {
+    let count = scalars.len() as u32;
     let mut message = state.to_vec();
-    for &scalar in scalars {
-        message.extend(bytes(scalar));
+    for (i, &(scalar, tag)) in scalars.iter().enumerate() {
+        if i == 3 {
+            message.extend(u64::from(count).to_le_bytes());
+        }
+        message.extend(bytes(scalar, tag));
     }
-    message.extend(tags);
-    keccak256::hash(&message)
+    message.extend(count.to_le_bytes());
+    let digest = keccak256::hash(&message);
+    // The verifier's own step over the same lanes.
+    let mut lanes = Digest(*state).words().to_vec();
+    lanes.extend(scalars.iter().flat_map(|&(scalar, tag)| [scalar.c0, scalar.c1, scalar.c2, tag]));
+    assert_eq!(Digest(digest).words(), verifier::chain_hash(&lanes, u64::from(count)), "{count} scalars");
+    digest
 }
 
 #[test]
@@ -36,19 +44,25 @@ fn a_guest_hashes_the_chain_in_one_instruction_a_step() {
     let iv = keccak256::hash(b"an iv");
     let pi = keccak256::hash(b"a public input");
     let s: Vec<E> = (1..=4u64)
-        .map(|k| E::new(0x0123_4567_89ab_cdef ^ k, 0xfedc_ba98_7654_3210u64.rotate_left(k as u32)))
+        .map(|k| {
+            E::new(
+                0x0123_4567_89ab_cdef ^ k,
+                0xfedc_ba98_7654_3210u64.rotate_left(k as u32),
+                0x0f1e_2d3c_4b5a_6978u64.rotate_right(k as u32),
+            )
+        })
         .collect();
-    let nonce = E::new(0x1122_3344, 0);
+    let nonce = E::new(0x1122_3344, 0, 0);
 
     let mut seed = iv.to_vec();
     seed.extend(pi);
     seed.extend([0xff, 0, 0, 0]);
     let mut want = vec![keccak256::hash(&seed)];
     for k in 0..=4 {
-        let tags = std::array::from_fn(|i| u8::from(i < k));
-        want.push(step(want.last().unwrap(), &s[..k], tags));
+        let observed: Vec<(E, u64)> = s[..k].iter().map(|&scalar| (scalar, 1)).collect();
+        want.push(step(want.last().unwrap(), &observed));
     }
-    want.push(step(want.last().unwrap(), &[s[0], nonce], [1, 4, 0, 0]));
+    want.push(step(want.last().unwrap(), &[(s[0], 1), (nonce, 4)]));
 
     let witness = |want: &[[u8; 32]]| {
         vec![

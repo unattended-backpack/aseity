@@ -1,11 +1,12 @@
 <!-- The theme's button: the icon of the theme a click brings. -->
 <script lang="ts">
+  import { onMount } from 'svelte';
   import { current, follow, toggle } from '../lib/theme';
 
   let theme = $state(current());
   const says = $derived('Switch to ' + (theme === 'dark' ? 'light' : 'dark') + ' mode');
   const look = () => (theme = current());
-  follow(look);
+  onMount(() => follow(look));
 </script>
 
 <button type="button" class="icon theme" id="theme" title={says} aria-label={says} onclick={() => { toggle(); look(); }}>

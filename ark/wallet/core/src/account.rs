@@ -4,8 +4,9 @@
 //! signs and what the holder is shown never rests on a node's word. Checked against the deployed contracts by
 //! golden vectors (`scripts/ark-vectors.sh`).
 //!
-//! The key signs a 36-byte message: a 32-byte digest and four zero bytes, which is how the verifier reads a
-//! leanSPHINCS message of a digest and a zero word.
+//! The key signs a 40-byte message: a 32-byte digest and eight zero bytes, which is how the verifier reads a
+//! leanSPHINCS message of a digest and a zero word. The scheme is leanSPHINCS at 160 bits (leanVM `bindings-v0.24.0`):
+//! hash values of 20 bytes, a 40-byte key, a 6,772-byte signature.
 
 use crate::Result;
 use crate::abi::{self, Token, address_at, bytes_at, selector, size_at, uint_at, word_of};
@@ -14,14 +15,20 @@ use crate::eth::{Address, Hash, keccak, unhex_fixed};
 /// The EntryPoint v0.9, at its address on every chain.
 pub const ENTRY_POINT: Address = address("0x433709009B8330FDa32311DF1C2AFA402eD8D009");
 /// The leanSPHINCS verifier, where CreateX puts it (`contracts/script/Addresses.sol`).
-pub const VERIFIER: Address = address("0x00000000504c1EB267e761dE9af42eAA3a1ba949");
+pub const VERIFIER: Address = address("0x0000000037C0099ec03Cb4C16968170062c90ad2");
 /// The account factory, where CreateX puts it.
-pub const FACTORY: Address = address("0x0000000063a9c5AE0D5f1F24a389D17143b82007");
+pub const FACTORY: Address = address("0x000000000679e95F81F4a492806BE8A5877D2878");
 
-/// A leanSPHINCS public key: 36 bytes.
-pub type PublicKey = [u8; 36];
-/// A leanSPHINCS signature: 5,646 bytes.
-pub const SIGNATURE_LENGTH: usize = 5646;
+/// A leanSPHINCS hash value, and each half of a public key: 20 bytes.
+pub const VALUE_LENGTH: usize = 20;
+/// A leanSPHINCS public key: 40 bytes, `PK.seed` then the root.
+pub type PublicKey = [u8; 2 * VALUE_LENGTH];
+/// A leanSPHINCS message: 40 bytes.
+pub const MESSAGE_LENGTH: usize = 40;
+/// What the key signs.
+pub type Message = [u8; MESSAGE_LENGTH];
+/// A leanSPHINCS signature: 6,772 bytes.
+pub const SIGNATURE_LENGTH: usize = 6772;
 
 const fn address(text: &str) -> Address {
     let bytes = text.as_bytes();
@@ -61,12 +68,12 @@ fn calls_token(calls: &[Call]) -> Token {
     Token::Array(calls.iter().map(Call::token).collect())
 }
 
-/// The public key's two words as the account stores them: its first 18 bytes, and its last 18, each left-aligned.
+/// The public key's two words as the account stores them: its first 20 bytes, and its last 20, each left-aligned.
 pub fn key_words(public_key: &PublicKey) -> (Hash, Hash) {
     let mut seed = [0u8; 32];
     let mut root = [0u8; 32];
-    seed[..18].copy_from_slice(&public_key[..18]);
-    root[..18].copy_from_slice(&public_key[18..]);
+    seed[..VALUE_LENGTH].copy_from_slice(&public_key[..VALUE_LENGTH]);
+    root[..VALUE_LENGTH].copy_from_slice(&public_key[VALUE_LENGTH..]);
     (seed, root)
 }
 
@@ -250,9 +257,9 @@ pub fn rotation_digest(chain_id: u64, account: &Address, verifier: &Address, pub
     )
 }
 
-/// The 36-byte message the key signs for a digest.
-pub fn message(digest: &Hash) -> [u8; 36] {
-    let mut out = [0u8; 36];
+/// The 40-byte message the key signs for a digest.
+pub fn message(digest: &Hash) -> Message {
+    let mut out = [0u8; MESSAGE_LENGTH];
     out[..32].copy_from_slice(digest);
     out
 }
@@ -413,7 +420,7 @@ mod tests {
 
     #[test]
     fn the_implementation_is_the_factorys_first_creation() {
-        assert_eq!(implementation(), parse_address("0x9CB08aed3E8382a79f283B5878097A26Af3084aa").unwrap());
+        assert_eq!(implementation(), parse_address("0x48dB71c55909947ad3d337699fe1C3E95d7F1821").unwrap());
     }
 
     #[test]
@@ -494,7 +501,7 @@ mod tests {
     fn creation_gas_follows_the_script() {
         let op = UserOperation::new([1; 20], [0; 32], vec![0; 88], vec![0; 100], 1, 10);
         assert_eq!(op.verification_gas, 400_000);
-        assert_eq!(op.pre_verification_gas, 21_000 + 16 * (5646 + 100 + 88 + 1024));
+        assert_eq!(op.pre_verification_gas, 21_000 + 16 * (SIGNATURE_LENGTH as u128 + 100 + 88 + 1024));
         assert_eq!(op.prefund(), (400_000 + 300_000 + op.pre_verification_gas) * 10);
         assert_eq!(UserOperation::new([1; 20], [0; 32], vec![], vec![], 1, 10).verification_gas, 250_000);
     }

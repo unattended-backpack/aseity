@@ -7,7 +7,7 @@ import type { Status } from './types';
 export const RUNGS = ['finalized', 'safe', 'landed', 'proven', 'posted'] as const;
 export type Rung = (typeof RUNGS)[number];
 /** What a message's badge says: its rung, or what is being done to it. */
-export type Badge = Rung | 'proving' | 'settling';
+export type Badge = Rung | 'proving' | 'settling' | 'pooled';
 
 export const HINT: Record<Rung, string> = {
   finalized: 'proof in a finalized Ethereum block, irreversible',

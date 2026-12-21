@@ -1,10 +1,10 @@
 //! Statements: a machine's span, the word a node publishes for it, a bundle's word, and a node's public input.
 
-use super::cells::cell_bytes;
+use super::cells::{cell_bytes, word_bytes};
 use super::deferred::DeferredBytecodeClaim;
 use super::guest::fiat_shamir_iv_scalars;
 use fiat_shamir_prover::merkle::hash_to_scalars;
-use primitives::field::F128;
+use primitives::field::F192;
 
 /// A 32-byte word: a configuration hash, an inbox accumulator, a domain, an app's id, a node's word.
 pub type Word = [u8; 32];
@@ -20,9 +20,6 @@ pub(super) const STATEMENT_HEADER: usize = 4;
 pub const TAG_PROGRAM: u64 = u64::from_le_bytes(*b"hub/prog");
 pub const TAG_ONE: u64 = u64::from_le_bytes(*b"hub/one\0");
 pub const TAG_LIST: u64 = u64::from_le_bytes(*b"hub/list");
-/// A claim's proof's word, and a leaf's that names a claim (`guests/app_claim_main.py`).
-pub const TAG_PROOF: u64 = u64::from_le_bytes(*b"hub/prf\0");
-pub const TAG_CLAIM: u64 = u64::from_le_bytes(*b"hub/clm\0");
 /// A fact's word (`guests/app_fact_main.py`).
 pub const TAG_FACT: u64 = u64::from_le_bytes(*b"hub/fact");
 
@@ -39,7 +36,7 @@ impl Ends {
     /// The ends of a span over which a machine of the standard (`aseity`) goes from the kind's word `before` to
     /// `after`, with the ledger `from` before and `to` after.
     pub fn of(before: &Word, from: &aseity::Ledger, after: &Word, to: &aseity::Ledger) -> Self {
-        Ends { before: from.configuration(before), after: to.configuration(after), inbox: to.inbox }
+        Ends { before: from.configuration(before), after: to.configuration(after), inbox: to.stated_inbox() }
     }
 }
 
@@ -65,21 +62,10 @@ pub fn word_one(program: &Word, statement: &Word) -> Word {
     tagged(program, statement, TAG_ONE)
 }
 
-/// What a proof of `program` making `claim` publishes: `hash(app id | claim | TAG_PROOF)`.
-pub fn word_proof(program: &Word, claim: &Word) -> Word {
-    tagged(program, claim, TAG_PROOF)
-}
-
 /// What a fact program `program` publishes when it states `fact`, and what a fact node claims:
 /// `hash(program id | fact | TAG_FACT)`.
 pub fn word_fact(program: &Word, fact: &Word) -> Word {
     tagged(program, fact, TAG_FACT)
-}
-
-/// What a leaf whose span's word is `word` publishes when it names the claim whose proof's word is `proof`:
-/// `hash(word | proof | TAG_CLAIM)`.
-pub fn word_claimed(word: &Word, proof: &Word) -> Word {
-    tagged(word, proof, TAG_CLAIM)
 }
 
 /// A bundle's word: its children's words in order, zero-filled to [`super::MAX_RECURSIONS`], then one cell, `TAG_LIST`
@@ -99,24 +85,28 @@ pub fn word_list(words: &[Word]) -> Word {
     keccak256::hash(&bytes)
 }
 
-/// The cells a node's public input hashes: the IV, the node's word, then the deferred claim (its point, then its
-/// value).
-fn preimage(word: &Word, defer: &DeferredBytecodeClaim) -> Vec<F128> {
-    let header: [[F128; 2]; STATEMENT_HEADER / 2] = [fiat_shamir_iv_scalars(), hash_to_scalars(word)];
-    header.into_iter().flatten().chain(defer.to_words()).collect()
+/// The bytes a node's public input hashes: the IV and the node's word, each a digest half as its cell's two lanes, then
+/// the deferred claim's words (its point, then its value), 24 bytes each and zeros to a whole 16-byte cell, as
+/// upstream's statement hashes them.
+fn preimage(word: &Word, defer: &DeferredBytecodeClaim) -> Vec<u8> {
+    let header: [[F192; 2]; STATEMENT_HEADER / 2] = [fiat_shamir_iv_scalars(), hash_to_scalars(word)];
+    let mut bytes = cell_bytes(header.into_iter().flatten());
+    bytes.extend(word_bytes(defer.to_words()));
+    bytes
 }
 
 /// A node's public input: the guest's `hub_digest`.
-pub(super) fn statement_digest(word: &Word, defer: &DeferredBytecodeClaim) -> [F128; 2] {
-    hash_to_scalars(&keccak256::hash(&cell_bytes(preimage(word, defer))))
+pub(super) fn statement_digest(word: &Word, defer: &DeferredBytecodeClaim) -> [F192; 2] {
+    hash_to_scalars(&keccak256::hash(&preimage(word, defer)))
 }
 
 /// The bytes whose Keccak-256 is a node's public input, for a verifier that hashes them itself: the IV's 32 bytes, the
-/// word's 32, then 16 bytes a deferred cell, each cell's low limb first, little-endian.
+/// word's 32, then 24 bytes a deferred word, its three limbs low first, each little-endian, and zeros to a multiple of
+/// 16 bytes.
 pub fn statement_digest_bytes(word: &Word, defer_point: &[verifier::E], defer_value: verifier::E) -> Vec<u8> {
     let defer = DeferredBytecodeClaim {
-        bytecode_point: defer_point.iter().copied().map(F128::from).collect(),
+        bytecode_point: defer_point.iter().copied().map(F192::from).collect(),
         bytecode_value: defer_value.into(),
     };
-    cell_bytes(preimage(word, &defer))
+    preimage(word, &defer)
 }

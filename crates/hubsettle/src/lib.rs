@@ -1,9 +1,9 @@
 //! Roots of the hub (`crates/hub`), for the settlement contract `Hub.sol`: each machine's run cut into leaves of its
 //! app, each leaf lifted, a machine's lifts chained to one node, and the machines' nodes bundled as the root.
 //!
-//! Brainfuck (`crates/machine`) is an app here like any other: its step function, compiled on its own. Shielded coins
-//! (`crates/shieldedapp`) is one whose leaves each name a transaction's zero-knowledge proof, made by its maker, and
-//! are lifted beside it by the join's claim lift.
+//! Brainfuck (`crates/machine`) is an app here like any other: its step function, compiled on its own. So are coins
+//! (`crates/coinsapp`) and shielded coins (`crates/shieldedapp`), whose transactions travel as entries of posted
+//! batches, each with its credential's zero-knowledge proof, which a batch's message nodes verify.
 
 pub use hub::{App, Claim, Ends, FactProof, LeafProof, NodeProof, RootProof, Word, node_bytes, node_of};
 use isa::Prover;
@@ -17,14 +17,55 @@ use std::time::Instant;
 /// (`guests/standard.py`), which defines the name an app's wrapper calls.
 const BRAINFUCK: &str = concat!(
     include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../machine/guests/machine.py")),
-    include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../machine/guests/private.py")),
     include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../machine/guests/standard.py")),
 );
 
 /// Brainfuck, compiled as an app of the hub.
 pub fn brainfuck() -> &'static App {
     static APP: OnceLock<App> = OnceLock::new();
-    APP.get_or_init(|| App::with_upstream_claims("", BRAINFUCK, &[]).expect("the step function compiles as an app"))
+    APP.get_or_init(|| App::with_upstream("", BRAINFUCK, &[]).expect("the step function compiles as an app"))
+}
+
+/// A Brainfuck message's credential (`guests/bf_credential.py`): the program a Brainfuck machine fixes for kind
+/// [`machine::KIND_MESSAGE`].
+const BF_CREDENTIAL: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/guests/bf_credential.py"));
+
+pub fn bf_credential() -> &'static App {
+    static APP: OnceLock<App> = OnceLock::new();
+    APP.get_or_init(|| App::credential(BF_CREDENTIAL).expect("the Brainfuck credential compiles"))
+}
+
+/// What Brainfuck's credential is told: the place, the secret, the nonce and the payload's hash.
+pub fn bf_credential_streams(
+    place: &aseity::posted::Place,
+    secret: &Word,
+    x: &Word,
+    msg_hash: &Word,
+) -> Vec<(String, Vec<Vec<verifier::E>>)> {
+    let words = |words: &[Word]| -> Vec<verifier::E> { words.iter().flat_map(aseity::cells).collect() };
+    let at = [aseity::posted::number(place.chain), aseity::posted::address(&place.hub), aseity::posted::number(place.machine)];
+    vec![
+        ("bc_place".to_string(), vec![words(&at)]),
+        ("bc_secret".to_string(), vec![words(&[*secret])]),
+        ("bc_nonce".to_string(), vec![words(&[*x])]),
+        ("bc_msg".to_string(), vec![words(&[*msg_hash])]),
+    ]
+}
+
+/// A credential's zero-knowledge proof by `program` of the outputs whose hash is `outputs`, from `streams`.
+pub fn prove_credential(
+    program: &App,
+    outputs: &Word,
+    streams: Vec<(String, Vec<Vec<verifier::E>>)>,
+    rng: &mut impl rand::CryptoRng,
+) -> Result<hub::CredentialProof, String> {
+    let made = hub::CredentialProof { program: program.id(), outputs: *outputs, proof: Vec::new() };
+    let mut witness = program.fact_head();
+    let field = |cells: Vec<verifier::E>| cells.into_iter().map(|x| primitives::field::F192::new(x.c0, x.c1, x.c2)).collect();
+    witness.extend(streams.into_iter().map(|(name, entries)| (name, entries.into_iter().map(field).collect())));
+    let (proof, _) = hub::prove_app_zk(program.program(), &witness, made.public_input_scalars(), 1, rng)
+        .map_err(|e| format!("the credential does not prove: {e:?}"))?;
+    Ok(hub::CredentialProof { proof, ..made })
 }
 
 /// The hash lock, a fact program: whoever knows the secret states `hash(hash(secret, secret), payload)`.
@@ -79,7 +120,7 @@ pub fn fact_proof(app: &App, fact: Word, own: hub::Witness, zk: bool, plan: &Pla
         let made = FactProof { program: app.id(), fact, zk: true, proof: Vec::new() };
         let mut rng = rand::rng();
         let (proof, _) =
-            lean_vm_core::cpu::prove_zk(app.program(), &witness, made.public_input_scalars(), plan.inner_rate, &mut rng)
+            hub::prove_app_zk(app.program(), &witness, made.public_input_scalars(), plan.inner_rate, &mut rng)
                 .expect("the fact program proves in zero knowledge");
         FactProof { proof, ..made }
     } else {
@@ -136,7 +177,7 @@ impl Report {
     /// A line a kind of proof, for a reader.
     pub fn lines(&self) -> String {
         let mut out = String::new();
-        for kind in ["leaf", "lift", "zk segment", "claim lift", "zk leaf", "zk lift", "fact", "chain", "bundle", "root"] {
+        for kind in ["leaf", "shielded leaf", "lift", "fact", "aggregate", "batch node", "chain", "bundle", "root"] {
             let of: Vec<_> = self.proofs.iter().filter(|proof| proof.0 == kind).collect();
             if of.is_empty() {
                 continue;
@@ -203,56 +244,6 @@ pub fn lifted(
 pub fn brainfuck_node(domain: &Word, leaf: Leaf, plan: &Plan, report: &mut Report) -> Result<NodeProof, String> {
     let ends = leaf_span(&leaf);
     lifted(brainfuck(), domain, ends, leaf.streams, plan, report)
-}
-
-/// The zero-knowledge proof of a segment of a private Brainfuck message (`guests/private.py`, `app_proof`), on the
-/// machine of `domain`, making `claim` from the segment's `streams`.
-pub fn brainfuck_claim(
-    domain: &Word,
-    claim: &Word,
-    streams: machine::witness::Streams,
-    log_inv_rate: usize,
-) -> Result<(hub::ClaimProof, usize), String> {
-    let made = hub::ClaimProof { program: brainfuck().id(), claim: *claim, proof: Vec::new() };
-    let mut witness = brainfuck().claim_head(domain);
-    for (name, entries) in streams {
-        let entries =
-            entries.into_iter().map(|entry| entry.into_iter().map(lean_vm_core::cpu::from_scalar).collect()).collect();
-        witness.push((name, entries));
-    }
-    let mut rng = rand::rng();
-    let (proof, stats) =
-        lean_vm_core::cpu::prove_zk(brainfuck().program(), &witness, made.public_input_scalars(), log_inv_rate, &mut rng)
-            .map_err(|error| format!("{error:?}"))?;
-    Ok((hub::ClaimProof { proof, ..made }, stats.cycles))
-}
-
-/// A segment of a private Brainfuck message, proven: its zero-knowledge proof, made here as its poster would make it,
-/// and its leaf, lifted together by the hub's claim lift into a node for the segment's span.
-pub fn brainfuck_segment(
-    domain: &Word,
-    segment: &machine::private::Segment,
-    plan: &Plan,
-    report: &mut Report,
-) -> Result<NodeProof, String> {
-    let app = brainfuck();
-    let at = Instant::now();
-    let (claim, cycles) = brainfuck_claim(domain, &segment.claim, segment.proof.clone(), plan.inner_rate)?;
-    report.add("zk segment", cycles, claim.proof.len(), at);
-    let mut ends = Ends::of(&segment.before, &segment.ledgers.0, &segment.after, &segment.ledgers.1);
-    if !segment.role.last {
-        ends.inbox = aseity::unsettled(&ends.inbox);
-    }
-    let at = Instant::now();
-    let (leaf, stats) = app
-        .prove_claim_leaf::<StableProver>(domain, ends, Some(segment.claim), segment.leaf.clone(), plan.inner_rate)
-        .map_err(|error| format!("{error:?}"))?;
-    report.add("leaf", stats.cycles, leaf.proof.len(), at);
-    let at = Instant::now();
-    let (node, stats) = hub::prove_claim_lift::<StableProver>(app, &leaf, &claim, plan.inner_rate)
-        .map_err(|error| format!("{error:?}"))?;
-    report.add("claim lift", stats.cycles, node.proof.len(), at);
-    Ok(node)
 }
 
 /// Chain nodes of one machine whose spans chain down to one node: chains, a level at a time. One node is itself.
@@ -357,7 +348,9 @@ impl Tree {
             Tree::Step(_) => Vec::new(),
             Tree::Fact(node) => match &node.claim {
                 Claim::Fact { program, fact } => vec![(*program, *fact)],
-                _ => panic!("a fact node claims a fact"),
+                // A batch node's fact: the hub reads its word from the batch it names (`Hub.BATCH_FACT`).
+                Claim::Batch { batch, .. } => vec![(hub::posted::BATCH_FACT, *batch)],
+                _ => panic!("a fact node claims a fact or a batch fact"),
             },
             Tree::List(children, _) => children.iter().flat_map(Tree::facts).collect(),
         }
@@ -380,18 +373,25 @@ impl Tree {
         }
     }
 
-    /// The gas the hub takes to apply it, by [`STEP_GAS`] and [`FACT_GAS`].
-    fn weight(&self) -> u64 {
+    /// The gas the hub takes to apply it, by [`STEP_GAS`] and [`FACT_GAS`], and `extra` more for each step from
+    /// the `first` on: what publishing its opening takes ([`opening_gas`]).
+    fn weight(&self, first: usize, extra: &[u64]) -> u64 {
         let (steps, facts) = self.counts();
-        steps as u64 * STEP_GAS + facts as u64 * FACT_GAS
+        let published: u64 = (first..first + steps).map(|k| extra.get(k).copied().unwrap_or(0)).sum();
+        steps as u64 * STEP_GAS + facts as u64 * FACT_GAS + published
     }
 
     /// The parts a settlement of this tree applies in, each in one transaction of at most `budget` gas by
     /// [`Tree::weight`]: the whole tree if it fits, and otherwise runs of neighbouring subtrees, a subtree too heavy
     /// for one split the same way (`Hub.applyPart`). Parts cover the leaves in order, each once.
     pub fn parts(&self, budget: u64) -> Vec<Part> {
+        self.parts_publishing(budget, &[])
+    }
+
+    /// [`Tree::parts`], each step weighing `extra` more, by its place: the gas its opening takes to publish.
+    pub fn parts_publishing(&self, budget: u64, extra: &[u64]) -> Vec<Part> {
         let mut out = Vec::new();
-        split(self, &[], (0, 0), budget, &mut out);
+        split(self, &[], (0, 0), budget, extra, &mut out);
         out
     }
 
@@ -445,6 +445,13 @@ pub const FACT_GAS: u64 = 4_000;
 /// leaves room for the estimate's error and the part's levels.
 pub const PART_GAS: u64 = 8_000_000;
 
+/// The gas publishing an opening takes in a settlement, about (`Hub._open`): its calldata, the hashes that check it
+/// against the configuration and the outbox, the `Opened` log, and each exit's leaf and `Owed` log.
+pub fn opening_gas(opening: &replica::Opening) -> u64 {
+    let data: u64 = opening.exits.iter().map(|x| x.data.len() as u64).sum();
+    16 * opening.size() as u64 + 12_000 + 6_000 * opening.exits.len() as u64 + 24 * data
+}
+
 /// The Merkle root a settlement keeps of a set of facts' words (`Hub.factRoot`): the words, zeros up to the next
 /// power of two, each pair hashed a level at a time. One word is its own root.
 pub fn fact_root(words: &[Word]) -> Word {
@@ -482,10 +489,10 @@ pub struct Part {
 }
 
 /// [`Tree::parts`] of `tree`, whose leaves start at `at` (steps, facts) and which stands below `above`.
-fn split(tree: &Tree, above: &[(Vec<Word>, usize)], at: (usize, usize), budget: u64, out: &mut Vec<Part>) {
+fn split(tree: &Tree, above: &[(Vec<Word>, usize)], at: (usize, usize), budget: u64, extra: &[u64], out: &mut Vec<Part>) {
     let (steps, facts) = tree.counts();
     let children = match tree {
-        Tree::List(children, _) if tree.weight() > budget => children,
+        Tree::List(children, _) if tree.weight(at.0, extra) > budget => children,
         _ => {
             out.push(Part {
                 steps: at.0..at.0 + steps,
@@ -505,16 +512,16 @@ fn split(tree: &Tree, above: &[(Vec<Word>, usize)], at: (usize, usize), budget: 
     let (mut k, mut at) = (0, at);
     while k < children.len() {
         let (from, start) = (k, at);
-        if children[k].weight() > budget {
-            split(&children[k], &level(k, k + 1), at, budget, out);
+        if children[k].weight(at.0, extra) > budget {
+            split(&children[k], &level(k, k + 1), at, budget, extra, out);
             let (s, f) = children[k].counts();
             at = (at.0 + s, at.1 + f);
             k += 1;
             continue;
         }
         let (mut weight, mut shape) = (0, Vec::new());
-        while k < children.len() && weight + children[k].weight() <= budget {
-            weight += children[k].weight();
+        while k < children.len() && weight + children[k].weight(at.0, extra) <= budget {
+            weight += children[k].weight(at.0, extra);
             shape.extend(children[k].shape());
             let (s, f) = children[k].counts();
             at = (at.0 + s, at.1 + f);
@@ -549,6 +556,19 @@ pub fn canonical_tree(leaves: Vec<Tree>) -> Tree {
     build(leaves, span, fanout)
 }
 
+/// A batch's aggregate over `messages`, message nodes in the batch's order: the canonical tree, its inner lists at the
+/// plan's inner rate and its top at the posted rate (`hub::caps::LOG_INV_RATE`), whose shape every judge verifies.
+pub fn prove_aggregate(messages: &[NodeProof], plan: &Plan, report: &mut Report) -> NodeProof {
+    let leaves: Vec<Tree> = messages.iter().cloned().map(Tree::Fact).collect();
+    let Tree::List(children, _) = canonical_tree(leaves) else { unreachable!("a canonical tree is a list") };
+    let nodes: Vec<NodeProof> = children.iter().map(|child| child.prove(plan, report)).collect();
+    let at = Instant::now();
+    let (top, stats) =
+        hub::prove_bundle::<StableProver>(&nodes, hub::caps::LOG_INV_RATE).expect("the batch's messages bundle");
+    report.add("aggregate", stats.cycles, top.proof.len(), at);
+    top
+}
+
 /// The root over `tree`: the tree's node, then a bundle of that one node.
 pub fn root_of(tree: &Tree, plan: &Plan, report: &mut Report) -> RootProof {
     let top = tree.prove(plan, report);
@@ -567,28 +587,16 @@ pub fn fact_node(app: &App, proof: &FactProof, plan: &Plan, report: &mut Report)
     Ok(node)
 }
 
-/// Run the coins `ledger` over `messages` (each its two streams) and prove the span as one node for `domain`:
-/// leaves of [`Plan::coins_leaf`] messages, lifted and chained. A span of no message is proven too.
+/// Run the coins `ledger` over `messages` (through the vault, markers and entries) and prove the span as one node
+/// for `domain`: leaves of [`Plan::coins_leaf`] messages, lifted and chained. A span of no message is proven too.
 pub fn coins_span(
     ledger: &mut coins::Ledger,
     domain: &Word,
-    messages: &[(Vec<u8>, Vec<u8>)],
+    messages: &[coinsapp::witness::Message],
     plan: &Plan,
     report: &mut Report,
 ) -> NodeProof {
-    let postings: Vec<coins::Posting> = messages.iter().map(|(first, second)| coins::Posting::whole(first, second)).collect();
-    coins_span_of(ledger, domain, &postings, plan, report)
-}
-
-/// [`coins_span`] over postings, whole or witnessed.
-pub fn coins_span_of(
-    ledger: &mut coins::Ledger,
-    domain: &Word,
-    messages: &[coins::Posting],
-    plan: &Plan,
-    report: &mut Report,
-) -> NodeProof {
-    let leaves: Vec<&[coins::Posting]> =
+    let leaves: Vec<&[coinsapp::witness::Message]> =
         if messages.is_empty() { vec![messages] } else { messages.chunks(plan.coins_leaf).collect() };
     let mut level = Vec::new();
     for leaf_messages in leaves {
@@ -600,53 +608,75 @@ pub fn coins_span_of(
 }
 
 /// Prove the shielded `ledger` over `messages` as one node for `domain`: a leaf a message, each checked as an observer
-/// checks it, lifted beside its transaction's proof if it applies one and plainly if it passes a whole message,
-/// chained. A transaction's proof is its maker's, made once, before any leaf: `messages` carries it.
+/// checks it, lifted, chained.
 pub fn shielded_span(
     ledger: &mut shielded::Ledger,
     domain: &Word,
-    messages: &[(shieldedapp::Message, Option<shieldedapp::TxProof>)],
+    messages: &[shieldedapp::Message],
     plan: &Plan,
     report: &mut Report,
 ) -> NodeProof {
     assert!(!messages.is_empty(), "a shielded leaf consumes a message");
     let mut level = Vec::new();
-    for (message, tx) in messages {
+    for message in messages {
         let at = Instant::now();
-        let (leaf, stats) = shieldedapp::prove_leaf(ledger, message, domain).expect("the message applies");
+        let (leaf, stats) = shieldedapp::prove_leaf(ledger, message, domain);
         report.add("shielded leaf", stats.cycles, leaf.proof.proof.len(), at);
         leaf.verify(ledger).expect("an observer accepts the leaf");
         let at = Instant::now();
-        let (node, stats) = shieldedapp::lift(&leaf, tx.as_ref(), plan.inner_rate).expect("the leaf lifts");
-        report.add(if tx.is_some() { "claim lift" } else { "lift" }, stats.cycles, node.proof.len(), at);
+        let (node, stats) = shieldedapp::lift(&leaf, plan.inner_rate).expect("the leaf lifts");
+        report.add("lift", stats.cycles, node.proof.len(), at);
         level.push(node);
     }
     chain_down(level, plan, report, &mut |_| ())
 }
 
-/// The calldata a `Hub.stage` call takes at most, by this crate's cut: well under a node's 131,072-byte limit on a
-/// transaction.
-pub const STAGE_BYTES: usize = 96_000;
-
-/// One machine's step in a settlement: its index in the hub, the span the root proves for it, and the run it
-/// consumes: where the run ends, and the `Hub.stage` calls that record it.
+/// One machine's step in a settlement: its index in the hub, the span the root proves for it, and where the walk of
+/// its queue ends.
 #[derive(Clone, Debug)]
 pub struct Step {
     pub machine: u64,
     pub ends: Ends,
     pub reached: replica::run::Point,
-    pub stages: Vec<replica::run::Staging>,
+    /// What a settlement publishes of it ([`replica::Opening`]): set by whoever holds the machine's ledger where the
+    /// step ends, before its root is written.
+    pub opening: Option<replica::Opening>,
 }
 
-/// The step a node of one machine proves, over the run of `entries` (each with its commitment) from `from`.
-pub fn step(machine: u64, node: &NodeProof, from: replica::run::Point, entries: &[(replica::run::Entry, Word)]) -> Step {
+/// Give `step` its opening: the configuration `ledger` stands at under the kind's word `app`, which must be where the
+/// step ends, and the exits from `settled` on, the count the hub holds for the machine; `settled` becomes the
+/// count where the step ends.
+pub fn open(step: &mut Step, app: &Word, ledger: &aseity::Ledger, settled: &mut u64) {
+    let opening = replica::Opening::of(app, ledger, *settled);
+    assert_eq!(opening.envelope.hash(), step.ends.after, "machine {}: the ledger opens to where the step ends", step.machine);
+    *settled = opening.envelope.exits;
+    step.opening = Some(opening);
+}
+
+/// The step a node of one machine proves, over the queue's messages from `from` whose commitments are `consumed`.
+pub fn step(machine: u64, node: &NodeProof, from: replica::run::Point, consumed: &[Word]) -> Step {
+    step_crossing(machine, node, from, consumed, &[0; 32], &[]).0
+}
+
+/// [`step`] for a walk that crosses posted batches' markers: `vacc` is the verdict chain the hub holds where the walk
+/// starts, and `crossed` the batches whose markers it walks past, in order, each with its verdict. The node's inbox
+/// is `H(acc | vacc)` once a batch is crossed (`Hub.inboxWord`). Returns the step and the verdict chain after it.
+pub fn step_crossing(
+    machine: u64,
+    node: &NodeProof,
+    from: replica::run::Point,
+    consumed: &[Word],
+    vacc: &Word,
+    crossed: &[(Word, aseity::posted::Verdict)],
+) -> (Step, Word) {
     let ends = match &node.claim {
         Claim::One { ends, .. } => *ends,
-        Claim::List(_) | Claim::Fact { .. } => panic!("a node of one machine"),
+        Claim::List(_) | Claim::Fact { .. } | Claim::Message { .. } | Claim::Batch { .. } => panic!("a node of one machine"),
     };
-    let (stages, reached) = replica::run::stages(machine, from, entries, STAGE_BYTES);
-    assert_eq!(reached.accumulator, ends.inbox, "the run chains to the inbox the node consumes");
-    Step { machine, ends, reached, stages }
+    let reached = consumed.iter().fold(from, |at, commitment| at.after(commitment));
+    let vacc_after = crossed.iter().fold(*vacc, |v, (batch, verdict)| aseity::posted::verdict_step(&v, batch, *verdict));
+    assert_eq!(aseity::inbox_word(&reached.accumulator, &vacc_after), ends.inbox, "the walk chains to the inbox the node consumes");
+    (Step { machine, ends, reached, opening: None }, vacc_after)
 }
 
 fn hex(bytes: &[u8]) -> String {
@@ -662,7 +692,7 @@ pub fn landing_json_tree(root: &RootProof, steps: &[Step], tree: &Tree) -> Strin
     let quoted = |word: &Word| format!("\"0x{}\"", hex(word));
     let words = |of: &dyn Fn(&(Word, Word)) -> Word| facts.iter().map(|fact| quoted(&of(fact))).collect::<Vec<_>>().join(", ");
     let parts: Vec<String> = tree
-        .parts(PART_GAS)
+        .parts_publishing(PART_GAS, &steps.iter().map(|step| step.opening.as_ref().map_or(0, opening_gas)).collect::<Vec<_>>())
         .iter()
         .map(|part| {
             let levels: Vec<String> = part
@@ -728,19 +758,25 @@ pub fn landing_json(root: &RootProof, steps: &[Step]) -> String {
         .defer_point()
         .into_iter()
         .chain([root.defer_value()])
-        .map(|x| format!("\"0x{:x}\"", x.c0 as u128 | (x.c1 as u128) << 64))
+        .map(|x| {
+            // One word, `c0 + c1 2^64 + c2 2^128`, as the contracts hold an element of E.
+            let low = x.c0 as u128 | (x.c1 as u128) << 64;
+            match x.c2 {
+                0 => format!("\"0x{low:x}\""),
+                c2 => format!("\"0x{c2:x}{low:032x}\""),
+            }
+        })
         .collect();
     let list = |of: &dyn Fn(&Step) -> String| steps.iter().map(of).collect::<Vec<_>>().join(", ");
     format!(
-        "{{\n\"machines\": [{}],\n\"before\": [{}],\n\"after\": [{}],\n\"inbox\": [{}],\n\"queue\": [{}],\n\"batched\": [{}],\n\"stage_data\": [{}],\n\"stage_keys\": [{}],\n\"public_input\": \"0x{}\",\n\"claim\": [{}]\n}}\n",
+        "{{\n\"machines\": [{}],\n\"before\": [{}],\n\"after\": [{}],\n\"inbox\": [{}],\n\"queue\": [{}],\n\"openings\": [{}],\n\"public_input\": \"0x{}\",\n\"claim\": [{}]\n}}\n",
         list(&|step| step.machine.to_string()),
         list(&|step| format!("\"0x{}\"", hex(&step.ends.before))),
         list(&|step| format!("\"0x{}\"", hex(&step.ends.after))),
         list(&|step| format!("\"0x{}\"", hex(&step.ends.inbox))),
         list(&|step| step.reached.queue.to_string()),
-        list(&|step| step.reached.batched.to_string()),
-        steps.iter().flat_map(|step| &step.stages).map(|s| format!("\"0x{}\"", hex(&s.data))).collect::<Vec<_>>().join(", "),
-        steps.iter().flat_map(|step| &step.stages).map(|s| format!("\"0x{}\"", hex(&s.key))).collect::<Vec<_>>().join(", "),
+        // What the hub checks and logs of each step that applies: every exit the step took in, published.
+        list(&|step| step.opening.as_ref().expect("a step to land has its opening").json().to_string()),
         hex(&root.public_input()),
         claim.join(", ")
     )
@@ -766,6 +802,17 @@ pub fn settle_file(root: &RootProof) -> String {
 mod tests {
     use super::*;
 
+    /// A batch node stands in a settlement as a fact under the batch marker, its word the batch fact.
+    #[test]
+    fn a_batch_node_is_a_fact_leaf_under_the_batch_marker() {
+        let claim = Claim::Batch { batch: [1; 32], upload: [2; 32], header: [3; 32], word: [4; 32] };
+        let node = (1..64).find_map(|n| NodeProof::from_parts(claim.clone(), &vec![[0, 0, 0]; n], [0, 0, 0], Vec::new()));
+        let tree = Tree::Fact(node.expect("a point of some length"));
+        assert_eq!(tree.facts(), vec![(hub::posted::BATCH_FACT, [1; 32])]);
+        assert_eq!(tree.word(), hub::posted::batch_fact(&[1; 32], &[2; 32], &[3; 32], &[4; 32]));
+        assert_eq!(&hub::posted::BATCH_FACT[..9], b"hub/batch");
+    }
+
     /// The canonical shape is one list of the steps up to sixteen, and nests above it.
     #[test]
     fn the_canonical_shape() {
@@ -788,7 +835,7 @@ mod tests {
         } else {
             Claim::One { program, domain: other, ends: Ends { before: other, after: program, inbox: other } }
         };
-        let node = (1..64).find_map(|n| NodeProof::from_parts(claim.clone(), &vec![[0, 0]; n], [0, 0], Vec::new()));
+        let node = (1..64).find_map(|n| NodeProof::from_parts(claim.clone(), &vec![[0, 0, 0]; n], [0, 0, 0], Vec::new()));
         let node = node.expect("a point of some length");
         if fact { Tree::Fact(node) } else { Tree::Step(node) }
     }
@@ -884,5 +931,130 @@ mod tests {
             }
         }
         assert_eq!(fact_root(&[[7; 32]]), [7; 32]);
+    }
+}
+
+/// A posted batch's transactions (`docs/posted-standard.md`, "Upload", "Header"), the operator's and anyone's: the
+/// upload of an aggregate's proof in parts, each entry appended, the close, and `postMessages`.
+pub mod posting {
+    use super::{NodeProof, Word};
+    use aseity::posted::Entry;
+
+    /// The most bytes a transaction takes, whole, as the public pool takes it (a node's `txMaxSize`): the one limit
+    /// a batch's transactions are cut to. Tunable: the operator's `--tx-bytes` (`TX_BYTES`), and `TX_BYTES` for
+    /// `hubsettle batch`.
+    pub const TX_BYTES: usize = 131_072;
+    /// What a sender wraps an uploads call in, at most, inside `TX_BYTES`: a plain transaction's envelope, or a
+    /// post-quantum smart account's (Ark's `executeSigned`, its 6,772-byte leanSPHINCS signature, its funding call and
+    /// the encoding of its calls, as Ark measures it in `lib/pack.ts`). Not a limit: the room the limit leaves.
+    pub const SENDER_BYTES: usize = 8 * 1024;
+    /// `Uploads.BLOCK`: the proof's bytes are taken in whole blocks.
+    pub const BLOCK: usize = 4096;
+    /// The bytes an `append` call takes beside its part: its selector, nonce, offset and length.
+    const APPEND_HEAD: usize = 4 + 3 * 32;
+
+    /// The most call bytes one transaction carries, for a transaction of at most `tx_bytes`.
+    pub fn call_bytes(tx_bytes: usize) -> usize {
+        tx_bytes.saturating_sub(SENDER_BYTES)
+    }
+
+    /// The bytes one append carries: as many whole blocks as fit one transaction of at most `tx_bytes`, with its call
+    /// and its sender's wrapping (29 blocks, 118,784 bytes, at 131,072).
+    pub fn part_bytes(tx_bytes: usize) -> usize {
+        (call_bytes(tx_bytes).saturating_sub(APPEND_HEAD) / BLOCK).max(1) * BLOCK
+    }
+
+    fn selector(signature: &str) -> Vec<u8> {
+        keccak256::hash(signature.as_bytes())[..4].to_vec()
+    }
+
+    fn word_of(n: u64) -> Word {
+        let mut w = [0u8; 32];
+        w[24..].copy_from_slice(&n.to_be_bytes());
+        w
+    }
+
+    /// The header of `aggregate`'s deferred claim: each coordinate of its point, then its value, each three
+    /// little-endian 64-bit limbs, then zeros to a whole 16-byte cell (`hub::posted::header_hash`).
+    pub fn header_cells(aggregate: &NodeProof) -> Vec<u8> {
+        let word = |s: &verifier::E| [s.c0.to_le_bytes(), s.c1.to_le_bytes(), s.c2.to_le_bytes()].concat();
+        let mut out: Vec<u8> = aggregate.defer_point().iter().flat_map(word).collect();
+        out.extend(word(&aggregate.defer_value()));
+        out.resize(out.len().next_multiple_of(16), 0);
+        out
+    }
+
+    /// The ABI encoding of `postMessages(nonce, header, words)`.
+    pub fn post_messages_call(nonce: u64, header: &[u8], words: &[Word]) -> Vec<u8> {
+        let padded = header.len().div_ceil(32) * 32;
+        let mut data = selector("postMessages(uint256,bytes,bytes32[])");
+        data.extend(word_of(nonce));
+        data.extend(word_of(96));
+        data.extend(word_of(96 + 32 + padded as u64));
+        data.extend(word_of(header.len() as u64));
+        data.extend(header);
+        data.resize(data.len() + padded - header.len(), 0);
+        data.extend(word_of(words.len() as u64));
+        for word in words {
+            data.extend(word);
+        }
+        data
+    }
+
+    /// The ABI encoding of `append(nonce, chunk)`.
+    pub fn append_call(nonce: u64, chunk: &[u8]) -> Vec<u8> {
+        let mut data = selector("append(uint256,bytes)");
+        data.extend(word_of(nonce));
+        data.extend(word_of(64));
+        data.extend(word_of(chunk.len() as u64));
+        data.extend(chunk);
+        while !(data.len() - 4).is_multiple_of(32) {
+            data.push(0);
+        }
+        data
+    }
+
+    /// The ABI encoding of `close(nonce)`.
+    pub fn close_call(nonce: u64) -> Vec<u8> {
+        let mut data = selector("close(uint256)");
+        data.extend(word_of(nonce));
+        data
+    }
+
+    /// A batch's calls in order: those to the uploads contract (the proof's parts, the entries, the close), then the
+    /// one to the hub, each to fit a transaction of at most `tx_bytes` ([`TX_BYTES`]). The entries go in
+    /// `appendEntries` calls, as many to a call as fit.
+    pub fn calls(aggregate: &NodeProof, entries: &[Entry], words: &[Word], nonce: u64, tx_bytes: usize) -> (Vec<Vec<u8>>, Vec<u8>) {
+        let part = part_bytes(tx_bytes);
+        let mut uploads: Vec<Vec<u8>> = aggregate.proof.chunks(part).map(|chunk| append_call(nonce, chunk)).collect();
+        let mut group: Vec<Entry> = Vec::new();
+        for entry in entries {
+            group.push(entry.clone());
+            if group.len() > 1 && replica::logs::append_entries_calldata(nonce, &group).len() > call_bytes(tx_bytes) {
+                let last = group.pop().unwrap();
+                uploads.push(replica::logs::append_entries_calldata(nonce, &group));
+                group = vec![last];
+            }
+        }
+        if !group.is_empty() {
+            uploads.push(replica::logs::append_entries_calldata(nonce, &group));
+        }
+        uploads.push(close_call(nonce));
+        (uploads, post_messages_call(nonce, &header_cells(aggregate), words))
+    }
+}
+
+#[cfg(test)]
+mod transaction_limit {
+    use super::posting::*;
+
+    #[test]
+    fn a_proof_part_is_as_many_whole_blocks_as_fit_the_one_limit() {
+        assert_eq!(part_bytes(TX_BYTES), 29 * BLOCK);
+        assert!(part_bytes(TX_BYTES) + 4 + 3 * 32 + SENDER_BYTES <= TX_BYTES, "a part, its call and its sender's wrapping fit");
+        assert!(part_bytes(TX_BYTES) + BLOCK + 4 + 3 * 32 + SENDER_BYTES > TX_BYTES, "one block more would not");
+        // Tuned: twice the limit, twice and more the blocks; a tiny limit still carries a block.
+        assert_eq!(part_bytes(2 * TX_BYTES), 61 * BLOCK);
+        assert_eq!(part_bytes(1024), BLOCK);
     }
 }

@@ -54,6 +54,7 @@ dependencies = [
  "tracing",
  "verifier",
  "zk",
+ "zk_pcs",
  "zkdsl_compiler",
 ]
 
@@ -414,8 +415,8 @@ dependencies = [
  "hub",
  "isa",
  "keccak256",
- "lean_sphincs",
  "machine",
+ "rand 0.9.5",
  "serde_json",
  "stable_lean_vm_core",
  "stable_primitives",
@@ -1218,11 +1219,14 @@ dependencies = [
  "lean_sphincs",
  "lean_xmss",
  "rand 0.9.5",
+ "serde_json",
  "stable_lean_vm_core",
  "stable_pcs",
  "stable_primitives",
  "tracing",
  "verifier",
+ "zk",
+ "zk_pcs",
  "zkdsl_compiler",
 ]
 
@@ -1239,15 +1243,18 @@ dependencies = [
  "keccak256",
  "libp2p",
  "machine",
+ "rand 0.9.5",
  "replica",
  "serde",
  "serde_json",
  "shielded",
  "shieldedapp",
+ "stable_lean_vm_core",
  "tiny_http",
  "tokio",
  "tungstenite",
  "ureq",
+ "verifier",
 ]
 
 [[package]]
@@ -1267,6 +1274,7 @@ dependencies = [
  "shielded",
  "shieldedapp",
  "stable_lean_vm_core",
+ "stable_primitives",
  "verifier",
 ]
 
@@ -1589,6 +1597,26 @@ dependencies = [
  "stable_pcs",
  "stable_primitives",
  "tracing",
+ "verifier",
+]
+
+[[package]]
+name = "lean_pcs_prover"
+version = "0.1.0"
+dependencies = [
+ "lean_pcs_verifier",
+ "rand 0.9.5",
+ "stable_parallel",
+ "stable_pcs",
+ "stable_primitives",
+ "tracing",
+ "verifier",
+]
+
+[[package]]
+name = "lean_pcs_verifier"
+version = "0.1.0"
+dependencies = [
  "verifier",
 ]
 
@@ -2566,7 +2594,11 @@ dependencies = [
 name = "prover-wasm"
 version = "0.0.0"
 dependencies = [
+ "aseity",
+ "coins",
+ "coinsapp",
  "hub",
+ "keccak256",
  "rand 0.9.5",
  "serde_json",
  "shielded",
@@ -2829,6 +2861,7 @@ version = "0.0.0"
 dependencies = [
  "aseity",
  "coins",
+ "machine",
  "replica",
  "serde_json",
  "wasm-bindgen",
@@ -3220,7 +3253,6 @@ checksum = "6ce2be8dc25455e1f91df71bfa12ad37d7af1092ae736f3a6cd0e37bc7810596"
 name = "stable_keccak_gkr"
 version = "0.1.0"
 dependencies = [
- "fiat_shamir_prover",
  "stable_parallel",
  "stable_pcs",
  "stable_primitives",
@@ -3241,6 +3273,7 @@ dependencies = [
  "tracing",
  "verifier",
  "zk",
+ "zk_pcs",
 ]
 
 [[package]]
@@ -3252,7 +3285,6 @@ name = "stable_pcs"
 version = "0.1.0"
 dependencies = [
  "fiat_shamir_prover",
- "rand 0.9.5",
  "stable_parallel",
  "stable_primitives",
  "tracing",
@@ -4256,9 +4288,21 @@ dependencies = [
 name = "zk"
 version = "0.1.0"
 dependencies = [
- "fiat_shamir_prover",
  "rand 0.9.5",
+ "stable_parallel",
  "stable_pcs",
+ "stable_primitives",
+ "verifier",
+ "zk_pcs",
+]
+
+[[package]]
+name = "zk_pcs"
+version = "0.1.0"
+dependencies = [
+ "lean_pcs_prover",
+ "lean_pcs_verifier",
+ "rand 0.9.5",
  "stable_primitives",
  "verifier",
 ]

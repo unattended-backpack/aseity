@@ -72,32 +72,55 @@ impl Rpc {
         self.call(to, signature, &[])?.try_into().map_err(|_| format!("{signature} returned no word"))
     }
 
-    /// Each `Staged` log among `logs` with the `Hub.stage` calls of its transaction beside it (`stageCalls`): the
-    /// transaction's input when it calls the hub itself, else what a trace of it shows. A node that cannot trace
-    /// leaves a call made from inside another contract unread, and says so once.
-    pub fn with_stage_calls(&self, hub: &str, mut logs: Vec<Value>) -> Result<Vec<Value>, String> {
-        let address: [u8; 20] = replica::unhex(hub)?.try_into().map_err(|_| "the hub is no address")?;
-        let staged = replica::hex(&replica::topic(replica::run::STAGED));
-        let mut seen: std::collections::HashMap<String, Vec<String>> = std::collections::HashMap::new();
-        for log in logs.iter_mut().filter(|log| log["topics"][0].as_str().is_some_and(|t| t.eq_ignore_ascii_case(&staged))) {
-            let Some(hash) = log["transactionHash"].as_str().map(str::to_string) else { continue };
-            if !seen.contains_key(&hash) {
-                let transaction = self.request("eth_getTransactionByHash", json!([hash]))?;
-                let trace = if replica::run::stages_directly(&address, &transaction) {
-                    None
-                } else {
-                    match self.request("debug_traceTransaction", json!([hash, { "tracer": "callTracer" }])) {
-                        Ok(trace) => Some(trace),
-                        Err(error) => {
-                            eprintln!("transaction {hash} staged from inside a contract, and the node cannot trace it: {error}");
-                            None
-                        }
-                    }
-                };
-                let calls = replica::run::stage_calls(&address, &transaction, trace.as_ref());
-                seen.insert(hash.clone(), calls.iter().map(|c| replica::hex(c)).collect());
+    /// Each `Marker` log among `logs` with its batch's entries for the machine beside it (`batchEntries`): the
+    /// `appendEntry` calls of the upload the batch was posted over (named by the `Messages` log of the same
+    /// transaction), read from the `Entry` logs of `uploads` from block `from` on, in `log_range` blocks at a time.
+    /// An entry appended from inside another contract is not read here, and the replica then raises the alarm.
+    pub fn with_batch_entries(&self, uploads: &str, mut logs: Vec<Value>, from: u64, log_range: u64) -> Result<Vec<Value>, String> {
+        let marker = replica::hex(&replica::topic(replica::MARKER));
+        let messages = replica::hex(&replica::topic(replica::MESSAGES));
+        let entry = replica::hex(&replica::topic("Entry(bytes32,uint256,uint256,uint256,bytes32)"));
+        let is = |log: &Value, topic: &str| log["topics"][0].as_str().is_some_and(|t| t.eq_ignore_ascii_case(topic));
+        // The upload of each transaction that posted messages.
+        let uploads_of: std::collections::HashMap<String, String> = logs
+            .iter()
+            .filter(|log| is(log, &messages))
+            .filter_map(|log| {
+                let data = log["data"].as_str()?.trim_start_matches("0x");
+                Some((log["transactionHash"].as_str()?.to_string(), format!("0x{}", data.get(..64)?)))
+            })
+            .collect();
+        let mut head = None;
+        for log in logs.iter_mut().filter(|log| is(log, &marker)) {
+            let (Some(hash), Some(machine)) = (log["transactionHash"].as_str(), log["topics"][1].as_str()) else { continue };
+            let Some(upload) = uploads_of.get(hash).cloned() else { continue };
+            let machine = machine.to_string();
+            let to = match head {
+                Some(head) => head,
+                None => *head.insert(self.block_number()?),
+            };
+            let mut found = Vec::new();
+            let mut at = from;
+            while at <= to {
+                let end = (at + log_range - 1).min(to);
+                found.extend(self.logs_topics(uploads, at, end, json!([entry, upload, machine]))?);
+                at = end + 1;
             }
-            log["stageCalls"] = json!(seen[&hash]);
+            let mut calls = Vec::new();
+            for entry in &found {
+                let hash = entry["transactionHash"].as_str().ok_or("an Entry log has no transaction")?;
+                // `Entry(id, machine, kind, index, word)`: the word names the entry among the calls the transaction
+                // holds, sent to the uploads contract itself or made through a smart account.
+                let data = replica::unhex(entry["data"].as_str().unwrap_or("")).map_err(|why| format!("an Entry log: {why}"))?;
+                let Some(word) = data.get(64..96).and_then(|w| <[u8; 32]>::try_from(w).ok()) else { continue };
+                let tx = self.request("eth_getTransactionByHash", json!([hash]))?;
+                let input = replica::unhex(tx["input"].as_str().unwrap_or("")).map_err(|why| format!("a transaction's input: {why}"))?;
+                // Each entry as the one call that appends it alone, as the replica reads a batch's entries.
+                if let Some(entry) = replica::appended_entry(&input, &word) {
+                    calls.push(replica::hex(&replica::logs::append_entry_calldata(0, &entry)));
+                }
+            }
+            log["batchEntries"] = json!(calls);
         }
         Ok(logs)
     }

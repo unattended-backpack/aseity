@@ -31,37 +31,38 @@ const [, replayMs] = timed(() => {
   replica.takeLogs(JSON.stringify(logs.slice(9)));
 });
 check(replica.state() === read("replica.json"), `the session's ${logs.length} logs rebuild the native replica's state (${replayMs.toFixed(0)} ms)`);
-check(JSON.parse(replica.topics()).length === 7, "seven topics of the hub's events");
+check(JSON.parse(replica.topics()).length === 11, "eleven topics of the hub's events, Opened and Owed among them");
 const fact = JSON.parse(replica.machineFact(session.holding_program, session.holding_configuration, session.holding_statement));
 check(fact?.fact === session.holding_fact && fact.index === 1 && fact.machines[0]?.machine === 1 && fact.machines[0].pinned, "a fact about machine 1, read back with its path");
-// Machine 1's exit, under the configuration the session pinned it at: Alice's withdrawal of 50.
+// Machine 0's exit, under the configuration the session pinned it at: the tip Brainfuck paid back to Alice.
 const finals = session.final_configurations;
-const out = JSON.parse(replica.withdrawal(1, finals[1], 0, "0x" + "ee".repeat(20)));
-check(out.exit.value === "50" && out.exit.to === "0x" + "a1".repeat(20) && out.data.length === 2 + 2 * (4 + 32 * 42), "an exit, shown to the vault under its pin");
+const out = JSON.parse(replica.execution(0, finals[0], 0));
+check(out.exit.to === "0x" + "a1".repeat(20) && out.exit.data === "0x" && out.exit.value === BigInt(session.exit_value[0]).toString() && out.data.length === 2 + 2 * (4 + 32 * 46), "an exit, executed under its pin");
+const gave = JSON.parse(replica.abandonment(0, finals[0], 0, "0x" + "ee".repeat(20)));
+check(gave.data.length === 2 + 2 * (4 + 32 * 46) && gave.data.slice(0, 10) === "0xf4e7fd48", "an exit, given up by its owner");
 check(wasm.pinCalldata(3) === "0xb2e8ef1a" + (3).toString(16).padStart(64, "0"), "a pin's calldata: Hub.pin(3)");
 for (let k = 0; k < 4; k++) check(replica.domain(k) === session.domains[k], `machine ${k}'s domain`);
 
-// A key and a signature made here are the ones made natively.
+// A key made here is the one made natively: a secret's key on machine 1.
 const secret = new Uint8Array(32).fill(0xa1);
-const [alice, keyMs] = timed(() => wasm.publicKey(secret));
-check(wasm.toHex(alice) === session.keys[0], `a secret's public key (${keyMs.toFixed(0)} ms)`);
+const hubBytes = wasm.fromHex(session.contract);
+const [alice, keyMs] = timed(() => wasm.publicKey(session.chain_id, hubBytes, 1, secret));
+check(wasm.toHex(alice) === session.keys[0], `a secret's key on its machine (${keyMs.toFixed(0)} ms)`);
 const bob = wasm.fromHex(session.keys[1]);
-// The session's mints: salts 1 and 2 to Alice on machine 1 (hubsettle).
+// The session's mints: salts 1 and 2 to Alice on machine 1 (hubsettle), and its transfer's payload through the vault.
 const salt = (n) => new Uint8Array(16).fill(n);
 const [one, two] = [wasm.mintId(alice, salt(1)), wasm.mintId(alice, salt(2))];
-const [signed, signMs] = timed(() => wasm.transferMessage(session.domains[1], secret, one, two, bob, "130"));
-check(wasm.toHex(signed.first) === session.post_first[6], "a transfer's body");
-check(wasm.toHex(signed.second) === session.post_second[6], `its signature, ${signed.second.length} bytes (${signMs.toFixed(0)} ms)`);
-check(wasm.toHex(wasm.mintMessage(alice, salt(1))) === session.post_first[1], "a mint");
-const [paid] = JSON.parse(wasm.transferOutputs(session.domains[1], signed.first));
-// Bob's 130 went 30 to Alice in the fourth settlement, witnessed; a mint posted after the third is his too.
+check(wasm.toHex(wasm.mintMessage(alice, salt(1))) === session.post_message[1], "a mint");
+check(wasm.toHex(wasm.transferPayload(one, two, bob, "130")) === session.post_message[6], "a transfer's payload");
+// A transfer's payload through the vault is a message of no kind: Bob's one coin is the mint posted after the third
+// settlement.
 const bobs = JSON.parse(replica.owned(1, bob));
-check(bobs.length === 2 && bobs.every(([id, value]) => value === "100" && id !== paid), "the coins a key holds, by id, after a witnessed transfer");
-const whole = JSON.parse(replica.message(1, "q2"));
-check(whole.second === session.post_second[6], "a message whole");
-fs.writeFileSync(path.join(root, "target/wasm-node/calldata.txt"), wasm.postCalldata(signed.first, signed.second));
+check(bobs.length === 1 && bobs[0][1] === "100", "the coins a key holds, by id");
+const message = JSON.parse(replica.message(1, "q2"));
+check(message.message === session.post_message[6] && message.queued === 2, "a message through the vault, whole");
+fs.writeFileSync(path.join(root, "target/wasm-node/calldata.txt"), wasm.postCalldata(wasm.fromHex(session.post_message[6])));
 let threw = false;
-try { wasm.publicKey(new Uint8Array(31)); } catch { threw = true; }
+try { wasm.publicKey(session.chain_id, hubBytes, 1, new Uint8Array(31)); } catch { threw = true; }
 check(threw, "a secret of another length is refused");
 const size = fs.statSync(path.join(root, "web/pkg/replica_bg.wasm")).size;
 console.log(`module ${size} bytes`);

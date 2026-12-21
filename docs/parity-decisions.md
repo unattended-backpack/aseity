@@ -615,6 +615,9 @@ forge test reads the same fact on the chain.
 *Superseded in part by D28 on branch `escrow`: the unopened refund and the reveal that reorders the run give way to
 an escrow that a reveal claims at the tip.*
 
+*Superseded on branch `posted` (2026-12-14, `docs/posted-build.md` item 46): Brainfuck and Coins have no private
+lane past commit and cancel, and a shielded reveal is a posted batch entry.*
+
 **Decided (Tim).**
 
 - A private message may be posted through the machine's vault, holding wei, as any message: censorship resistance
@@ -699,6 +702,10 @@ for this infrastructure. What a kind writes is its private step and its residue;
   proof, checks it as `bring` does, and pools the reveal, trying again until it has read the commitment.
 
 ## D28. The escrow: a reveal claims at the tip (Tim)
+
+*Superseded on branch `posted` (2026-12-14, `docs/posted-build.md` item 46): the escrow stays, but a reveal is a
+posted entry of kind 2 that the payer proves and a batch carries; no run is staged, and no operator proves a
+reveal.*
 
 **Decided (Tim).** Forced re-proving is the cost D27's pairing pays: a late reveal reorders the run, and every message
 after it is proven again. We take the alternative. The commitment's wei is held in an escrow under `c`; the reveal

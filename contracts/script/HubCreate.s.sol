@@ -17,7 +17,9 @@ import { Script, console } from "forge-std/Script.sol";
   machine's kind (the id of the program it runs), `APP` the kind's word in the
   machine's first configuration, `GENESIS` that configuration (as `hubsettle
   kind` prints all three, to be checked against the vault's), and `NAME` what
-  it is called. The machine's index and its vault are the last lines logged.
+  it is called. `PROGRAMS`, if set, lists the program the machine fixes for
+  each kind of posted message, kind 1 first, comma-separated. The machine's
+  index and its vault are the last lines logged.
 
   @custom:date December 11th, 2026.
 */
@@ -34,6 +36,8 @@ contract HubCreate is
     bytes32 _app = vm.envBytes32("APP");
     bytes32 _genesis = vm.envBytes32("GENESIS");
     string memory _name = vm.envString("NAME");
+    // The program the machine fixes for each kind of posted message, kind 1 first, if any.
+    bytes32[] memory _programs = vm.envOr("PROGRAMS", ",", new bytes32[](0));
 
     /*
       Signed with ADMIN_PRIVATE_KEY if the environment holds one (it never rides
@@ -46,7 +50,7 @@ contract HubCreate is
     } else {
       vm.startBroadcast();
     }
-    MachineVault _vault = new MachineVault(_hub, _kind, _app, _name);
+    MachineVault _vault = new MachineVault(_hub, _kind, _app, _name, _programs);
     vm.stopBroadcast();
     require(_vault.genesis(_app) == _genesis, "the vault starts the machine elsewhere than its kind's genesis");
     console.log("machine", _vault.machine());

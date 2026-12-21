@@ -1,10 +1,9 @@
-//! The replica over the hub session's logs (`cargo run --release -p hubsettle`): five machines of three apps, twelve
-//! messages interleaved, three settlements of queued messages, then a fourth of messages carried by the runs it
-//! staged, ahead of a message posted after the third. What it rebuilds is what the provers' own reference machines
-//! hold, the shielded machine (4) among them: it passes what was posted to it and applies the two transactions a
-//! run carried witnessed, their proofs never on the chain.
+//! The replica over the hub session's logs (`cargo run --release -p hubsettle`): five machines of three apps,
+//! thirteen messages interleaved, three settlements that walk the queues, then a message posted after the third,
+//! which waits. What it rebuilds is what the provers' own reference machines hold, the shielded machine (4) among
+//! them: it passes what was posted to it and makes Carol's deposited note.
 //! The logs and the state it rebuilds are written beside the session, for the same check in WebAssembly.
-use replica::run::{Kind, Point, decode_stage_call};
+use replica::run::Point;
 use replica::{Replica, Settings, Word, hex, logs, unhex, unhex_word};
 use serde_json::{Value, json};
 
@@ -35,7 +34,7 @@ fn the_session_is_rebuilt_from_its_logs() {
     all.push(logs::created(&hub, 5, &[9; 32], &[9; 20], &geneses[0], "unknown", 10, 5));
     all.push(logs::created(&hub, 6, &apps[1], &[6; 20], &geneses[0], "elsewhere", 10, 6));
     let machines: Vec<u64> = session["post_machine"].as_array().unwrap().iter().map(|m| m.as_u64().unwrap()).collect();
-    let (firsts, seconds) = (streams(&session["post_first"]), streams(&session["post_second"]));
+    let messages = streams(&session["post_message"]);
     let commitments = words(&session["commitments"]);
     let origins: Vec<Word> = session["post_origin"]
         .as_array()
@@ -48,57 +47,42 @@ fn the_session_is_rebuilt_from_its_logs() {
     for (k, machine) in machines.iter().enumerate() {
         let index = queues[*machine as usize].len() as u64;
         let entry = aseity::Entry::Queued { origin: origins[k], value: values[k] };
-        assert_eq!(entry.commitment(&aseity::flat(&firsts[k]), &aseity::flat(&seconds[k])), commitments[k]);
+        assert_eq!(entry.commitment(&aseity::flat(&messages[k])), commitments[k]);
         queues[*machine as usize].push(commitments[k]);
-        all.push(logs::posted(&hub, *machine, index, &entry, &firsts[k], &seconds[k], 20 + k as u64, 0));
+        all.push(logs::posted(&hub, *machine, index, &entry, &messages[k], 20 + k as u64, 0));
     }
     let nobody = aseity::Entry::Queued { origin: origins[0], value: [0; 32] };
-    all.push(logs::posted(&hub, 5, 0, &nobody, b"to nobody", b"", 31, 0));
-    // Each root's runs staged, then its steps settled.
-    let land_root = |all: &mut Vec<Value>, queues: &[Vec<Word>], block: u64, name: &str| {
+    all.push(logs::posted(&hub, 5, 0, &nobody, b"to nobody", 31, 0));
+    // Each root's steps settled: each walks its machine's queue, and publishes what it reaches and the exits it took
+    // in (`Hub._open`), counted from where the hub holds the machine.
+    let mut counts = [0u64; 7];
+    let mut land_root = |all: &mut Vec<Value>, block: u64, name: &str| {
         let land = read(&format!("{name}.land.json"));
-        for (k, data) in land["stage_data"].as_array().unwrap().iter().enumerate() {
-            let data = unhex(data.as_str().unwrap()).unwrap();
-            let (machine, staged) = decode_stage_call(&data).unwrap();
-            let mut reached = staged.at;
-            for entry in &staged.entries {
-                let commitment = match entry.kind {
-                    Kind::Queued => queues[machine as usize][reached.queue as usize],
-                    Kind::Whole => aseity::commitment(&entry.first, &entry.second),
-                    Kind::Witnessed => aseity::witnessed_commitment(&entry.first),
-                    Kind::Reveal => {
-                        let (c, index) = aseity::reveal_of(&entry.second).unwrap();
-                        aseity::Entry::Reveal { c, index }.commitment(&aseity::flat(&entry.first), &aseity::ZERO)
-                    }
-                };
-                reached = reached.after(entry.kind, &commitment);
-            }
-            all.push(logs::staged(&hub, &data, &reached, block, k as u64));
-        }
         let (before, after, inbox) = (words(&land["before"]), words(&land["after"]), words(&land["inbox"]));
         for (k, machine) in land["machines"].as_array().unwrap().iter().enumerate() {
-            let reached = Point {
-                accumulator: inbox[k],
-                queue: land["queue"][k].as_u64().unwrap(),
-                batched: land["batched"][k].as_bool().unwrap(),
-            };
-            all.push(logs::settled(&hub, machine.as_u64().unwrap(), &before[k], &after[k], &reached, block + 1, k as u64));
+            let machine = machine.as_u64().unwrap();
+            let reached = Point { accumulator: inbox[k], queue: land["queue"][k].as_u64().unwrap() };
+            all.push(logs::settled(&hub, machine, &before[k], &after[k], &reached, block + 1, 100 * k as u64));
+            let opening = replica::Opening::from_json(&land["openings"][k], counts[machine as usize]).expect("an opening");
+            assert_eq!(opening.envelope.hash(), after[k], "the opening is where the step ends");
+            counts[machine as usize] = opening.envelope.exits;
+            all.extend(logs::opening(&hub, machine, &opening, block + 1, 100 * k as u64 + 1));
         }
     };
     for (block, name) in [(40, "first"), (50, "second"), (60, "third")] {
-        land_root(&mut all, &queues, block, name);
+        land_root(&mut all, block, name);
     }
-    // A deposit of 100 wei posted to machine 1 after the third settlement: the fourth's run goes ahead of it.
+    // A deposit of 100 wei posted to machine 1 after the third settlement: it waits in the queue.
     let keys = words(&session["keys"]);
     let late = coins::mint(&keys[1], &[9; 16]);
     let late_entry = aseity::Entry::Queued { origin: origins[4], value: aseity::number(100) };
-    queues[1].push(late_entry.commitment(&aseity::flat(&late), &aseity::flat(b"")));
-    all.push(logs::posted(&hub, 1, 3, &late_entry, &late, b"", 65, 0));
-    land_root(&mut all, &queues, 70, "fourth");
+    queues[1].push(late_entry.commitment(&aseity::flat(&late)));
+    all.push(logs::posted(&hub, 1, 3, &late_entry, &late, 65, 0));
 
     let mut replica = Replica::new(settings.clone());
     // Settled as far as the first settlement, then the rest: a page sees the chain in pieces.
-    let cut = all.iter().position(|log| log["blockNumber"] == "0x32").unwrap();
+    let block = |log: &Value| u64::from_str_radix(log["blockNumber"].as_str().unwrap().trim_start_matches("0x"), 16).unwrap();
+    let cut = all.iter().position(|log| block(log) >= 0x32).unwrap();
     for log in &all[..cut] {
         replica.take_rpc_log(log).unwrap();
     }
@@ -119,9 +103,15 @@ fn the_session_is_rebuilt_from_its_logs() {
     for log in &all[cut..] {
         replica.take_rpc_log(log).unwrap();
     }
+    // Before any pin, each exit the session owes is shown under the configuration its machine stands at.
+    let finals = words(&session["final_configurations"]);
+    for machine in session["exit_machine"].as_array().unwrap().iter().map(|m| m.as_u64().unwrap() as usize) {
+        assert_eq!(replica.machines[machine].settled, finals[machine], "machine {machine} stands where the session left it");
+        assert!(replica.machines[machine].pins.iter().all(|pin| pin.configuration != finals[machine]), "not pinned there");
+        assert!(replica.machines[machine].exit_proof(&finals[machine], 0).is_some(), "an exit under where machine {machine} stands");
+    }
     // Every machine pinned where the session leaves it: each opens to the words the reference gives, and every exit
     // the session owes is one a vault pays under its pin.
-    let finals = words(&session["final_configurations"]);
     for (k, configuration) in finals.iter().enumerate() {
         let pin = logs::pinned(&hub, k as u64, configuration, 80, k as u64);
         replica.take_rpc_log(&pin).unwrap();
@@ -135,11 +125,14 @@ fn the_session_is_rebuilt_from_its_logs() {
     let owed: Vec<u64> = session["exit_machine"].as_array().unwrap().iter().map(|m| m.as_u64().unwrap()).collect();
     for (k, machine) in owed.iter().enumerate() {
         let followed = &replica.machines[*machine as usize];
-        let (envelope, to, value, path) = followed.exit_proof(&finals[*machine as usize], 0).expect("the exit is shown");
-        assert_eq!((to, value), (words(&session["exit_to"])[k], words(&session["exit_value"])[k]));
-        assert_eq!(aseity::Outbox::climb(&aseity::exit_leaf(&to, &value), 0, &path), envelope.outbox);
-        let (calldata, _) = replica.withdrawal(*machine, &finals[*machine as usize], 0, &[0xee; 20]).unwrap();
-        assert_eq!(calldata.len(), 4 + 32 * (6 + 3 + 32 + 1));
+        let (envelope, exit, path) = followed.exit_proof(&finals[*machine as usize], 0).expect("the exit is shown");
+        assert_eq!(exit, aseity::Exit::payment(&words(&session["exit_to"])[k], &words(&session["exit_value"])[k]));
+        assert_eq!(aseity::Outbox::climb(&exit.leaf(), 0, &path), envelope.outbox);
+        let (calldata, _) = replica.execution(*machine, &finals[*machine as usize], 0).unwrap();
+        assert_eq!(calldata.len(), 4 + 32 * (7 + 3 + 1 + 2 + 32 + 1), "the head, and the empty data's length");
+        assert_eq!(calldata[..4], [0x7c, 0x71, 0x2d, 0xb2], "MachineVault.execute's selector (forge inspect)");
+        let (calldata, _) = replica.abandonment(*machine, &finals[*machine as usize], 0, &[0xee; 20]).unwrap();
+        assert_eq!(calldata.len(), 4 + 32 * (7 + 3 + 3 + 32 + 1));
     }
     assert!(replica.machines[2].exit_proof(&finals[2], 0).is_none(), "machine 2 owes no exit");
 
@@ -160,37 +153,26 @@ fn the_session_is_rebuilt_from_its_logs() {
     assert_eq!(read["root"], hex(&set));
     assert_eq!(read["index"], 1);
     assert_eq!(read["path"], json!([hex(&leaves[0])]));
-    assert_eq!(read["machines"], json!([{ "machine": 1, "kind": hex(&replica.machines[1].app), "pinned": false, "now": false }]));
-    let pin = logs::pinned(&hub, 1, &configuration, 82, 12);
-    replica.take_rpc_log(&pin).unwrap();
-    written.push(pin);
-    assert_eq!(replica.machine_fact(&program, &configuration, &statement).unwrap()["machines"][0]["pinned"], true);
+    // The holding root is the session's last settlement of machine 1, so the configuration the fact was read at is
+    // pinned and is where the machine stands now. (With the staged lane gone, no later settlement moves it on.)
+    assert_eq!(read["machines"], json!([{ "machine": 1, "kind": hex(&replica.machines[1].app), "pinned": true, "now": true }]));
     assert!(replica.machine_fact(&program, &configuration, &other).is_none(), "a statement never stated");
     assert!(replica.machines[1].exit_proof(&replica.machines[1].genesis, 0).is_none(), "an exit under a configuration never pinned");
 
-    let (configurations, fourths, inboxes, domains) = (
-        words(&session["configurations"]),
-        words(&session["fourth_configurations"]),
-        words(&session["inboxes"]),
-        words(&session["domains"]),
-    );
+    let (configurations, inboxes, domains) =
+        (words(&session["configurations"]), words(&session["inboxes"]), words(&session["domains"]));
     for k in 0..4 {
         let machine = &replica.machines[k];
-        // The fourth moves machines 1, 3, 4 and 2, in that order; machine 0 stays where the third left it.
-        let settled = match k {
-            0 => configurations[0],
-            2 => fourths[3],
-            _ => fourths[k / 2],
-        };
+        let settled = configurations[k];
         assert_eq!(machine.domain, domains[k]);
         assert_eq!(machine.settled, settled, "machine {k} is settled where the prover's machine stood");
         assert_eq!(machine.settled_inbox, inboxes[k]);
         assert_eq!(machine.alarm, None);
         if k == 1 {
-            // The late deposit: still queued, and projected after the run that went ahead of it.
+            // The late deposit: still queued, past the settled run.
             assert_eq!(machine.unsettled(), 1);
             assert_eq!(machine.position, Some(machine.settled_count as u64));
-            assert_eq!(machine.run().last().unwrap().source, replica::Source::Queued(3));
+            assert_eq!(machine.run().last().unwrap().index, 3);
             continue;
         }
         assert_eq!(machine.tip_configuration(), Some(settled), "machine {k} stands where the prover's did");
@@ -202,15 +184,13 @@ fn the_session_is_rebuilt_from_its_logs() {
     assert_eq!(state["machines"][3]["creator"], hex(&[0xc3; 20]));
     assert_eq!(state["machines"][0]["tip"]["inbox"], hex(&inboxes[0]));
     assert_eq!(state["machines"][3]["tip"]["inbox"], hex(&inboxes[3]));
-    let sources: Vec<&str> =
-        replica.machines[1].run().iter().map(|taken| taken.source.kind().name()).collect();
-    assert_eq!(sources, ["queued", "queued", "queued", "witnessed", "witnessed", "queued"]);
+    let indices: Vec<u64> = replica.machines[1].run().iter().map(|taken| taken.index).collect();
+    assert_eq!(indices, [0, 1, 2, 3]);
     let outputs = streams(&session["outputs"]);
     for (k, machine) in [0usize, 2].into_iter().enumerate() {
         assert_eq!(replica.query(machine as u64, "output", &Value::Null), hex(&outputs[k]));
     }
-    // The shielded machine: the junk posted to it passed, Carol's deposit made her note, and her payment to Dave,
-    // which pays 10 wei out to her L1 account, applied.
+    // The shielded machine: the junk posted to it passed, and Carol's deposit made her note.
     let shielding = &replica.machines[4];
     let finals = words(&session["final_configurations"]);
     assert_eq!(shielding.kind(), Some("shielded"));
@@ -218,25 +198,19 @@ fn the_session_is_rebuilt_from_its_logs() {
     assert_eq!(shielding.settled, finals[4]);
     assert_eq!(shielding.tip_configuration(), Some(finals[4]));
     assert_eq!((shielding.alarm.clone(), shielding.unsettled()), (None, 0));
-    let sources: Vec<&str> = shielding.run().iter().map(|taken| taken.source.kind().name()).collect();
-    assert_eq!(sources, ["queued", "queued", "witnessed"]);
+    assert_eq!(shielding.run().len(), 2);
     let tip = &state["machines"][4]["tip"];
-    assert_eq!((tip["notes"].as_u64(), tip["spent"].as_u64(), tip["exits"].as_u64()), (Some(4), Some(2), Some(1)));
-    assert_eq!(tip["held"], "90");
+    assert_eq!((tip["notes"].as_u64(), tip["spent"].as_u64(), tip["exits"].as_u64()), (Some(2), Some(0), Some(0)));
+    assert_eq!(tip["held"], "100");
     assert_eq!(replica.machines[5].name, "unknown");
     assert_eq!(replica.machines[5].kind(), None);
     assert_eq!(replica.machines[6].kind(), None);
     assert_eq!(replica.machines[5].posted, 1);
     assert_eq!(replica.timeline.len(), 14);
-    assert_eq!(replica.settlements.len(), 12, "ten of the followed machines, two of the shielded one");
-    // Machine 2's last message is the private one, which its run carried by its residue: it ran where no one saw,
-    // and printed nothing the machine keeps.
-    let private = replica.machines[2].records.last().unwrap();
-    assert_eq!((private.taken.source.kind().name(), private.view["end"].as_str(), private.end - private.start), ("witnessed", Some("ran in private"), 1));
-    assert_eq!(private.view["output_len"], 0);
+    assert_eq!(replica.settlements.len(), 8, "seven of the followed machines, one of the shielded one");
     assert_eq!(replica.strays, 0);
     let timeline = state["timeline"].as_array().unwrap();
-    assert_eq!(timeline.len(), 19);
+    assert_eq!(timeline.len(), 14);
     assert_eq!(timeline.iter().filter(|entry| entry["settled"] != true).count(), 1, "the late deposit alone");
     // The keys hold what the session left them, and the late deposit is Bob's on the tip.
     let values = |machine: u64, key: &Word| -> Vec<u128> {
@@ -244,13 +218,54 @@ fn the_session_is_rebuilt_from_its_logs() {
         values.sort_unstable();
         values
     };
-    // Alice's: the gift, and the change of her withdrawal of 50, which machine 1 pays out of its vault.
-    assert_eq!(values(1, &keys[0]), vec![20, 30]);
-    assert_eq!(state["machines"][1]["tip"]["exits"], 1);
+    // Transfers and withdrawals are posted entries since step 6c, and this session posts no batch: the payloads
+    // posted through the vault are messages of no kind, which the machines pass. So every coin is a deposit's. Keys
+    // are a machine's own: machine 3's are the same secrets' keys there.
+    assert_eq!(values(1, &keys[0]), vec![100, 100]);
+    assert_eq!(state["machines"][1]["tip"]["exits"], 0);
     assert_eq!(state["machines"][0]["tip"]["exits"], 1, "Brainfuck paid back the wei sent with its second message");
-    assert_eq!(values(1, &keys[1]), vec![100, 100]);
-    assert_eq!(values(3, &keys[0]), vec![60]);
-    assert_eq!(values(3, &keys[1]), vec![40]);
+    assert_eq!(values(1, &keys[1]), vec![100]);
+    let on3 = coins::Place { chain: session["chain_id"].as_u64().unwrap(), hub, machine: 3 };
+    let (alice3, bob3) = (coins::public_key(&on3, &[0xa1; 32]), coins::public_key(&on3, &[0xb0; 32]));
+    assert_eq!(values(3, &alice3), Vec::<u128>::new());
+    assert_eq!(values(3, &bob3), vec![100]);
+
+    // Entries an operator holds, not yet posted: the machine as it would be with them posted in one batch. Alice
+    // pays Bob 30, then 20 out of that payment's change, before any batch carries the first; both apply. The chain's
+    // own view does not move.
+    let on1 = coins::Place { chain: session["chain_id"].as_u64().unwrap(), hub, machine: 1 };
+    let (alice, bob) = (coins::public_key(&on1, &[0xa1; 32]), coins::public_key(&on1, &[0xb0; 32]));
+    assert_eq!((alice, bob), (keys[0], keys[1]));
+    let domain = replica.machines[1].domain;
+    let first = replica.owned(1, &alice)[0].0.clone();
+    let first: Word = unhex(&first).unwrap().try_into().unwrap();
+    let amount = |n: u64| replica::unwei(&n.to_string()).unwrap();
+    let pay = coins::Transfer::send([first, first], bob, amount(30));
+    let change = pay.outputs(&domain, &alice)[1];
+    let again = coins::Transfer::send([change, change], bob, amount(20));
+    let pooled = vec![pay.entry(&on1, &[0xa1; 32], &[1; 32], &[0; 32]), again.entry(&on1, &[0xa1; 32], &[2; 32], &[0; 32])];
+    replica.set_pending(1, pooled.clone());
+    let pending = |replica: &replica::Replica, key: &Word| -> Vec<u128> {
+        let mut values: Vec<u128> = replica.owned_pending(1, key).into_iter().map(|(_, value)| value.parse().unwrap()).collect();
+        values.sort_unstable();
+        values
+    };
+    assert_eq!(pending(&replica, &alice), vec![50, 100]);
+    assert_eq!(pending(&replica, &bob), vec![20, 30, 100]);
+    let chain: Vec<String> = replica.owned(1, &alice).into_iter().map(|(_, value)| value).collect();
+    assert_eq!(chain, ["100", "100"], "the chain's view does not move");
+    let shown = &replica.state()["machines"][1]["pending"];
+    let did: Vec<&str> = shown["entries"].as_array().unwrap().iter().map(|e| e["outcome"]["did"].as_str().unwrap()).collect();
+    assert_eq!(did, ["sent", "sent"]);
+    assert_eq!(shown["entries"][0]["asks"]["what"], "transfer");
+    assert_eq!(shown["entries"][0]["asks"]["owner"], hex(&alice));
+    assert_eq!(shown["entries"][1]["asks"]["amount"], "20");
+    // Another machine's entries are left out, and none left is no pending batch.
+    replica.set_pending(0, pooled);
+    assert!(replica.state()["machines"][0]["pending"].is_null());
+    replica.set_pending(1, Vec::new());
+    assert!(replica.state()["machines"][1]["pending"].is_null());
+    assert_eq!(pending(&replica, &alice), vec![100, 100]);
 
     // A log of another contract, and one of no event of the hub's, are counted and change nothing.
     let mut stray = all[0].clone();
@@ -261,6 +276,22 @@ fn the_session_is_rebuilt_from_its_logs() {
     replica.take_rpc_log(&odd).unwrap();
     assert_eq!(replica.strays, 2);
     assert_eq!(replica.state()["machines"], state["machines"]);
+
+    // A replica that runs none of these programs still reads every settled exit from what the settlements published,
+    // opens each machine where it settled, and makes the same execution: the outbox needs no machine's program.
+    let mut blind = Replica::new(Settings::of_apps(session["chain_id"].as_u64().unwrap(), hub, &json!({})).unwrap());
+    for log in &written {
+        blind.take_rpc_log(log).unwrap();
+    }
+    for (k, machine) in owed.iter().enumerate() {
+        let (m, at) = (*machine as usize, &finals[*machine as usize]);
+        assert!(blind.machines[m].follow.is_none(), "machine {m} is not run");
+        assert_eq!(blind.machines[m].envelope_of(at), replica.machines[m].envelope_of(at), "machine {m} opens alike");
+        assert_eq!(blind.machines[m].known_exits()[0], aseity::Exit::payment(&words(&session["exit_to"])[k], &words(&session["exit_value"])[k]));
+        assert_eq!(blind.execution(*machine, at, 0).unwrap(), replica.execution(*machine, at, 0).unwrap());
+        assert_eq!(blind.state()["machines"][m]["exits"], replica.state()["machines"][m]["exits"]);
+    }
+    assert!(blind.machines.iter().all(|m| m.alarm.is_none()), "nothing published disagrees with the hub's rules");
 
     std::fs::write(dir.join("logs.json"), serde_json::to_string(&written).unwrap()).unwrap();
     std::fs::write(dir.join("replica.json"), serde_json::to_string(&state).unwrap()).unwrap();

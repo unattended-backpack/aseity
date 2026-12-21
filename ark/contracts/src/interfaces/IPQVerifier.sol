@@ -8,11 +8,10 @@ pragma solidity 0.8.39;
   @custom:terry "Is this too much voodoo for the next ten centuries?"
 
   A stateless verifier of one hash-based signature scheme whose public keys and
-  messages each fit in two words. Its function is the canonical leanSPHINCS
-  verifier's (`ethereum/lean-sphincs`), so that verifier serves as it is,
-  unmodified: a 36-byte public key as `PK.seed` and `PK.root`, each 18 bytes at
-  the start of its word, and a 36-byte message as its first 32 bytes and then
-  its last four at the start of a word. An account names its verifier and may
+  messages each fit in two words. Its function is the leanSPHINCS verifier's
+  (`script/lean-sphincs/gen.py`, leanSPHINCS at 160 bits): a 40-byte public key as `PK.seed` and `PK.root`, each 20 bytes at
+  the start of its word, and a 40-byte message as its first 32 bytes and then
+  its last eight at the start of a word. An account names its verifier and may
   rotate to another, so that a change of scheme or of parameters is a new
   verifier rather than a new account.
 

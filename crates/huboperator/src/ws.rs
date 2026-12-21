@@ -5,7 +5,8 @@
 //! The operator sends:
 //! - `hello`, once: the protocol's version, the chain, the hub, the apps' ids, whether it holds keys.
 //! - `status`, on connecting and whenever it changes: how far each machine is settled and proven, every message
-//!   not yet settled with where it stands (`posted`, `proving`, `proven`), and the settlement asked for, if any.
+//!   not yet settled with where it stands (`posted`, `proving`, `proven`), the settlement asked for, if any, and the
+//!   machine of each entry in the pool that no batch carried yet (`pool`), and those entries whole (`pending`).
 //! - `proof`: one message's proof, a node of the hub's proof tree whose claim is that the machine went from the
 //!   configuration before the message to the one after it. To the page that said it posted the message, or asked.
 //! - `root`: a settlement's root proof, the steps it proves, the transactions that land it, in order, and what
@@ -15,12 +16,13 @@
 //! A page sends:
 //! - `posted {tx}`: it sent `Hub.post` in that transaction. The operator looks at the chain now, and sends the
 //!   proof of each message that transaction posted when it has one.
-//! - `submit {machine, first, second, witnessed}`: take this message into the pool, which the next seal takes into
-//!   its machine's run, for a settlement to carry. The operator answers `submitted {machine, id}`, or an error if the message fails the checks a relay
-//!   makes. A witnessed message's signature never reaches the chain: the proof answers for it. Nothing binds the
-//!   operator to settle it: `Hub.post` is the path no operator can refuse. With `node` (hex), the message is brought
-//!   proven: its poster's node of the run that takes it, which the operator checks and settles in the place of a
-//!   leaf (a private message's segments, lifted and chained).
+//! - `entry {entry, proof}`: a posted entry and its credential's proof (a shielded spend or reveal, a coins
+//!   transfer). The operator checks the proof and pools the entry for its next batch, and answers `entry {word}`, the
+//!   entry's message word, or an error. Nothing binds it to post the entry: anyone may post a batch of their own.
+//! - `submit {machine, program, input}`: a Brainfuck program and its input, handed over whole. The operator makes it
+//!   an entry under its own credential and pools it, and answers `entry {machine, word}`, or an error.
+//! - `post-entries {}`: prove the pool's aggregate, and answer `batch {entries, transactions, ...}`: the transactions
+//!   that upload and post it, for the page's account to send.
 //! - `proof {machine, id}`: send that message's proof (`id` is `q<index>` for a queued message, or the message's
 //!   commitment).
 //! - `settle {}`: prove a root over every message not settled and every fact pooled, and send it with its
@@ -33,7 +35,7 @@
 //!   `FactVault.pay` take, or an error. It reads the chain for it and holds nothing.
 //! - `plan {id}`: send root `id` again, with the transactions still to send as the chain now stands.
 //! - `state {}`: send `state {state}`, what `/api/state` answers: the hub's machines, every message of each run
-//!   with what it published, the pool. A wallet that proves on its reader's computer rebuilds its machine from it, and
+//!   with what it published. A wallet that proves on its reader's computer rebuilds its machine from it, and
 //!   checks it against the configuration it claims.
 //!
 //! The operator sends no transaction and holds no key for this: the page's own account sends a root's
@@ -46,8 +48,8 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::AtomicUsize;
 use tungstenite::Message as Frame;
 
-/// The protocol's version, in `hello`: 2 brought `submit`, and messages named by id.
-const PROTOCOL: u64 = 2;
+/// The protocol's version, in `hello`: 2 brought `submit`, and messages named by id; 3, posted entries.
+const PROTOCOL: u64 = 3;
 /// The pages served at once.
 const MAX_CLIENTS: usize = 64;
 /// What one page may have waiting: transactions it announced, proofs it asked for.
@@ -283,15 +285,18 @@ pub fn settlement_seen(shared: &Shared) {
     let Some(prepared) = &state.prepared else { return };
     // A settlement applies the steps that still start where their machines stand: a root of machines landed if any
     // did, and a root of facts once the hub states them. A root with both needs both: applied in parts, its facts
-    // come in its last part (the tree lists them last), so a root whose first part moved machines is still to be
-    // sent, and its facts kept, until they are stated. Stated alone by another operator, they do not hold the root
-    // back: its machines then decide.
+    // come in its first parts (the tree lists them first, so their routes land before the steps that fold them), so
+    // a root whose facts are stated is still to be sent until its machines move, and one whose machines moved keeps
+    // its facts until they are stated. Stated alone by another operator, they do not hold the root back: its
+    // machines then decide.
     let at = |m: &Move, after: bool| {
         state.replica.machines.get(m.machine as usize).is_some_and(|f| f.settled == if after { m.after } else { m.before })
     };
     let record = &prepared.record;
     let facts_done = record.facts.is_empty() || (stated && record.facts == stated_facts);
-    let landed = (record.moves.is_empty() || record.moves.iter().any(|m| at(m, true))) && facts_done;
+    // A machine is landed once it stands where its last move leaves it. Were a root to move a machine more than once,
+    // a rival that landed the prefix would leave the rest to apply, and the root would still be sent.
+    let landed = (record.moves.is_empty() || record.lasts().iter().any(|m| at(m, true))) && facts_done;
     let applies = record.moves.iter().any(|m| at(m, false)) || (!record.facts.is_empty() && !stated);
     if !landed && applies {
         return;
@@ -303,7 +308,7 @@ pub fn settlement_seen(shared: &Shared) {
         say(&format!(
             "root {} was landed by a page's sender: {} machines settled, {} facts stated",
             record.name,
-            record.moves.len(),
+            record.lasts().len(),
             record.facts.len()
         ));
         state.facts.retain(|f| !record.facts.contains(&(f.program, f.fact)));
@@ -333,13 +338,10 @@ fn posted_in(state: &State, tx: &str) -> Vec<(u64, String)> {
     found
 }
 
-/// Whether the hub is settled past a message, or it is in no run and no pool.
+/// Whether the hub is settled past a message, or it is in no run.
 fn settled_past(state: &State, machine: u64, id: &str) -> bool {
     let Some(followed) = state.replica.machines.get(machine as usize) else { return true };
     let Some(position) = followed.position else { return true };
-    if state.pool.iter().any(|p| p.machine == machine && p.taken.id() == id) {
-        return false;
-    }
     followed.records.iter().find(|m| m.taken.id() == id).is_none_or(|m| position >= m.end)
 }
 
@@ -357,23 +359,36 @@ fn status(shared: &Shared) -> String {
         }));
         let Some(position) = followed.position else { continue };
         let spans: Vec<(String, Option<u64>, u64, u64)> =
-            followed.records.iter().map(|m| (m.taken.id(), m.taken.source.queued(), m.start, m.end)).collect();
+            followed.records.iter().map(|m| (m.taken.id(), Some(m.taken.index), m.start, m.end)).collect();
         for (id, index, start, end) in spans.into_iter().filter(|span| span.3 > position) {
             messages.push(json!({
                 "machine": followed.index, "id": id, "queued": index, "status": status_of(&state, followed.index, start, end),
             }));
         }
     }
-    messages.extend(state.pool.iter().map(pending_json));
     let request = state.landing.as_ref().map(|landing| {
         json!({
             "stage": landing.stage.name(), "id": landing.id, "error": landing.error, "note": landing.note,
             "machines": landing.steps.iter().map(|step| step.0).collect::<Vec<_>>(),
         })
     });
+    // The machine of each entry in the pool that no accepted batch carried yet: what a post would carry.
+    let carried = crate::entries::carried(&state.replica);
+    let pool: Vec<u64> = state.entries.iter().filter(|p| !carried.contains(&p.entry)).map(|p| p.entry.machine).collect();
+    // The same entries whole, in the order a post carries them: a page shows what each would do before it is posted.
+    let pending: Vec<Value> = state
+        .entries
+        .iter()
+        .filter(|p| !carried.contains(&p.entry))
+        .map(|p| json!({
+            "machine": p.entry.machine, "kind": p.entry.kind, "pid": hex(&p.entry.pid),
+            "outputs": hex(&p.entry.outputs), "payload": hex(&p.entry.payload), "word": hex(&p.word),
+            "proven": p.node.is_some(),
+        }))
+        .collect();
     json!({
         "type": "status", "head": state.head, "synced": state.synced, "busy": state.busy,
-        "machines": machines, "messages": messages, "request": request,
+        "machines": machines, "messages": messages, "request": request, "pool": pool, "pending": pending,
         "network": shared.gossip.as_ref().map(crate::gossip::Gossip::summary),
     })
     .to_string()
@@ -423,43 +438,48 @@ fn client(shared: &Arc<Shared>, stream: TcpStream) {
                             _ => out.push(error("proof", "a message is named by its machine and its id")),
                         }
                     }
+                    // A Brainfuck program and its input, whole (`program` and `input`, in hex): made an entry under a
+                    // credential of this operator's and taken into the pool of entries (`entries::brainfuck`).
                     Some("submit") => {
                         let stream = |name: &str| body[name].as_str().map(unhex).transpose().ok().flatten();
-                        let asked = (body["machine"].as_u64(), stream("first"), stream("second").or(Some(Vec::new())));
+                        let asked = (body["machine"].as_u64(), stream("program"), stream("input").or(Some(Vec::new())));
                         match asked {
                             _ if submitted >= MAX_WAITING => out.push(error("submit", "this page has handed over enough messages")),
-                            (Some(machine), Some(first), Some(second)) => {
-                                let witnessed = body["witnessed"].as_bool().unwrap_or(false);
-                                // A node with it: the message brought proven by its poster (`bring`).
-                                let node = body["node"].as_str().map(unhex);
-                                // With `reveal` (hex) and `entry`, the message reveals the commitment it opens and
-                                // names the escrow's entry it claims.
-                                let reveal = body["reveal"].as_str().and_then(|t| replica::unhex_word(t).ok()).zip(body["entry"].as_u64());
-                                let taken = match node {
-                                    _ if reveal.is_none() && !body["reveal"].is_null() => {
-                                        Err("a reveal names its commitment, 32 bytes in hex, and its entry, a number".to_string())
-                                    }
-                                    Some(Ok(node)) => crate::bring(shared, machine, &first, &second, witnessed, &node, reveal),
-                                    Some(Err(_)) => Err("a node is its bytes, in hex".to_string()),
-                                    None => submit(shared, machine, &first, &second, witnessed, reveal),
-                                };
-                                match taken {
-                                    Ok(id) => {
-                                        submitted += 1;
-                                        out.push(Frame::Text(json!({ "type": "submitted", "machine": machine, "id": id }).to_string()));
-                                        if wanted.len() < MAX_WAITING {
-                                            wanted.push((machine, id));
-                                        }
-                                    }
-                                    Err(message) => out.push(error("submit", &message)),
+                            (Some(machine), Some(program), Some(input)) => match crate::entries::brainfuck(shared, machine, &program, &input) {
+                                Ok(word) => {
+                                    submitted += 1;
+                                    out.push(Frame::Text(
+                                        json!({ "type": "entry", "machine": machine, "word": hex(&word) }).to_string(),
+                                    ));
                                 }
-                            }
-                            _ => out.push(error("submit", "a message is its machine and its streams, in hex")),
+                                Err(message) => out.push(error("submit", &message)),
+                            },
+                            _ => out.push(error("submit", "a message is its machine, its program and its input, in hex")),
                         }
                     }
                     Some("state") => {
                         out.push(Frame::Text(json!({ "type": "state", "state": crate::state_json(shared) }).to_string()))
                     }
+                    // A posted entry with its credential's proof: `{entry: {machine, kind, pid, outputs, payload},
+                    // proof}`, the streams and the proof in hex (`entries::take`).
+                    Some("entry") => {
+                        match crate::entries::parse(&body) {
+                            _ if submitted >= MAX_WAITING => out.push(error("entry", "this page has handed over enough")),
+                            Some((entry, proof)) => match crate::entries::take(shared, entry, proof) {
+                                Ok(word) => {
+                                    submitted += 1;
+                                    out.push(Frame::Text(json!({ "type": "entry", "word": hex(&word) }).to_string()));
+                                }
+                                Err(message) => out.push(error("entry", &message)),
+                            },
+                            None => out.push(error("entry", "an entry is its machine, kind, program, outputs and payload, with its credential's proof, in hex")),
+                        }
+                    }
+                    // Post the pooled entries as one batch of posted messages (`entries::post`).
+                    Some("post-entries") => match crate::entries::post(shared) {
+                        Ok(frame) => out.push(Frame::Text(frame.to_string())),
+                        Err(message) => out.push(error("post-entries", &message)),
+                    },
                     Some("settle") => match ask(shared) {
                         Ok(_) => wants_root = true,
                         // One is under way, asked for by this page or another: its root is this page's too.

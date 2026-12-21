@@ -1,12 +1,13 @@
 //! A wallet for a shielded coins machine of a hub.
 //!
-//! Every command first rebuilds the machine from an operator's state (`/api/state`): each message of its run, a
-//! transaction's published data applied and anything else taken as the machine takes it (a deposit's note made, wei
-//! paid back, or nothing but the inbox moved), checked against the configuration the operator says the run reaches. The wallet then scans the run for its notes: every note made travels sealed to its owner
-//! with ML-KEM-768 (`seal.rs`), and a note that opens under this wallet's key, and commits to what the run holds, is
-//! this wallet's. A transaction is proven on this computer, in zero knowledge, and handed to every operator named
-//! (`/api/submit`) as a witnessed message: its published data and note ciphertexts for the chain, its proof for the
-//! operators alone. Nothing secret leaves the computer, and no operator learns which note is spent.
+//! Every command first rebuilds the machine from an operator's state (`/api/state`): each message of its run taken
+//! as the machine takes it (a posted batch's marker and its spends, a deposit's note made, wei paid back, or nothing
+//! but the inbox moved), checked against the configuration the operator says the run reaches. The wallet then scans
+//! the run for its notes: every note made travels sealed to its owner with ML-KEM-768 (`seal.rs`), and a note that
+//! opens under this wallet's key, and commits to what the run holds, is this wallet's. A spend is proven on this
+//! computer, in zero knowledge, and handed to every operator named (`/api/entry`) as a posted entry with its
+//! credential's proof; an operator pools it and posts it in a batch. Nothing secret leaves the computer, and no
+//! operator learns which note is spent.
 //!
 //! A wallet is a file in `SHIELDED_WALLETS` (default `artifacts/shielded-wallets`): its spending key, from which
 //! its address and its encryption keys follow, the `rcm` of each deposit it made (a deposit's note is found by its
@@ -19,19 +20,28 @@
 //!     shieldedwallet deposit <name> <wei>        the calldata of a deposit to the wallet, for the machine's vault
 //!     shieldedwallet send <from> <to> <wei>      pay `to` (a wallet here, an address, or an address file)
 //!     shieldedwallet withdraw <name> <wei> <to>  pay wei out to the L1 account `to` (20 bytes, hex)
+//!     shieldedwallet split <name>                pay the largest note ready to the wallet itself as two halves,
+//!                                                so two payments can go at once
+//!     shieldedwallet send-entry <from> <to> <wei>  a payment kept as `send` keeps it, its entry and proof printed
+//!                                                as JSON and handed to no one: for a batch posted with no operator
 //!     shieldedwallet balance <name>              the wallet's notes, and its transactions not yet taken in
 //!     shieldedwallet resubmit <name>             hand the transactions not yet taken in to the operators again
+//!     shieldedwallet forget <name>               forget the kept transactions that can never apply (their anchor
+//!                                                left the run), rather than make them again
 //!     shieldedwallet status                      the machine as rebuilt, against the operator's word
 //!     shieldedwallet private <name> <to> <wei>   a payment of new wei through the vault, its payee hidden: proves
 //!                                                the transaction, and prints the calldata of its commitment
-//!     shieldedwallet reveal <name>               once the commitment is in the escrow, prove the leaf that
-//!                                                claims it at the run's tip and bring the reveal with that node
+//!     shieldedwallet reveal <name>               once the commitment is in the escrow, prove the reveal, an entry
+//!                                                that claims its escrow entry, and hand it to the operators
 //!     shieldedwallet cancel <name>               the calldata that cancels the wallet's escrowed payments and
 //!                                                pays their wei back
 //!
 //! `SHIELDED_OPERATOR` names the operators, comma-separated (default `http://127.0.0.1:18550`): the machine is read
 //! from the first that answers, and a transaction is handed to all of them, so no one operator can sit on it.
-//! `SHIELDED_MACHINE` picks the machine (default: the hub's first shielded machine).
+//! `SHIELDED_MACHINE` picks the machine (default: the hub's first shielded machine). A spend or a reveal anchors
+//! to the end of a batch the hub has decided (a landing accepted it, or the judge did); `SHIELDED_OPTIMISTIC=1`
+//! anchors to the newest batch end before any verdict, which a rejection can take back (decision 17 of
+//! `docs/posted-batches.md`).
 
 use serde_json::{Value, json};
 use shieldedwallet::seal::Recipient;
@@ -99,8 +109,9 @@ fn rebuild() -> Machine {
 /// Hand a message to every operator named, as `body` gives it. Returns the operators that took it.
 fn hand_over(body: &Value) -> Vec<String> {
     let mut took = Vec::new();
+    // A spend and a reveal are posted entries, for the operator's pool of entries.
     for operator in operators() {
-        match ureq::post(&format!("{operator}/api/submit")).timeout(std::time::Duration::from_secs(60)).send_json(body.clone()) {
+        match ureq::post(&format!("{operator}/api/entry")).timeout(std::time::Duration::from_secs(60)).send_json(body.clone()) {
             Ok(_) => took.push(operator),
             Err(ureq::Error::Status(_, response)) => {
                 let why: Value = response.into_json().unwrap_or(Value::Null);
@@ -129,7 +140,9 @@ fn load(name: &str) -> Wallet {
         .unwrap_or_else(|_| fail(format!("there is no wallet {name}: make it with `shieldedwallet key {name}`")));
     let value: Value = serde_json::from_str(&text).unwrap_or_else(|e| fail(format!("wallet {name} is no JSON: {e}")));
     let key = word(&value["key"]).unwrap_or_else(|e| fail(e));
-    Wallet::from_state(key, &value).unwrap_or_else(|e| fail(format!("wallet {name}: {e}")))
+    let mut wallet = Wallet::from_state(key, &value).unwrap_or_else(|e| fail(format!("wallet {name}: {e}")));
+    wallet.optimistic = std::env::var("SHIELDED_OPTIMISTIC").is_ok_and(|v| v == "1");
+    wallet
 }
 
 fn save(name: &str, wallet: &Wallet) {
@@ -174,7 +187,7 @@ fn recipient(to: &str) -> (Recipient, String) {
     }
 }
 
-/// A deposit to the wallet: its `rcm` is kept, and the calldata of `MachineVault.post(inner, "")` printed, to be sent
+/// A deposit to the wallet: its `rcm` is kept, and the calldata of `MachineVault.post(inner)` printed, to be sent
 /// to the machine's vault with the wei by any L1 wallet. Its note is found in the run once the message is taken.
 fn deposit(name: &str, wei: u128) {
     let mut wallet = load(name);
@@ -243,6 +256,36 @@ fn send(from: &str, to: &str, wei: u128) {
     hand_over_proven(from, &wallet, &handover, at.elapsed().as_secs_f64());
 }
 
+/// Forget every transaction `name` keeps that can never apply.
+fn forget(name: &str) {
+    let mut wallet = load(name);
+    let machine = rebuild();
+    let ids: Vec<String> = wallet.pending.iter().map(|p| p.id.clone()).collect();
+    let forgot: Vec<String> = ids.iter().filter_map(|id| wallet.forget(&machine, id).ok()).collect();
+    save(name, &wallet);
+    if forgot.is_empty() {
+        println!("{name} keeps no transaction that can never apply");
+    }
+    for what in forgot {
+        println!("{name} forgets the {what}: it can never apply");
+    }
+}
+
+/// Split the largest note `name` has ready into two, paid to itself, and hand the split to the operators.
+fn split(name: &str) {
+    let mut wallet = load(name);
+    let machine = rebuild();
+    wallet.reckon(&machine);
+    let at = Instant::now();
+    match wallet.split(&machine, true, &mut rand::rng()).unwrap_or_else(|why| fail(why)) {
+        Some(handover) => {
+            println!("{name} pays itself: the {} on machine {}", handover.what, machine.index);
+            hand_over_proven(name, &wallet, &handover, at.elapsed().as_secs_f64())
+        }
+        None => fail(format!("{name} has no note of two wei or more ready to split")),
+    }
+}
+
 /// A payment of `wei` new wei to `to` through the machine's vault, its payee hidden until `reveal`: the calldata of
 /// its commitment is printed, to be posted with the wei.
 fn private(name: &str, to: &str, wei: u128) {
@@ -278,20 +321,20 @@ fn cancel(name: &str) {
 }
 
 fn reveal(name: &str) {
-    let mut wallet = load(name);
+    let wallet = load(name);
     let machine = rebuild();
-    let reveals = wallet.reveals(&machine).unwrap_or_else(|why| fail(why));
+    let reveals = wallet.reveals(&machine, &mut rand::rng()).unwrap_or_else(|why| fail(why));
     for reveal in reveals {
         match reveal {
             Reveal::Waiting { what, why } => println!("{what}: {why}"),
-            Reveal::Ready { c, what, body, proof_bytes } => {
-                println!("{what}: its transaction and its opened proof ({} KB) handed over; the operator proves the reveal at the tip", proof_bytes / 1000);
+            Reveal::Ready { what, body, proof_bytes, .. } => {
+                println!("{what}: its reveal proven here ({} KB), an entry of the next batch", proof_bytes / 1000);
                 let took = hand_over(&body);
                 if took.is_empty() {
                     println!("{what}: no operator took the reveal");
                 } else {
+                    // Kept until a settled batch reveals it: a batch the judge rejects leaves it to reveal again.
                     println!("{what}: revealed to {}", took.join(", "));
-                    wallet.revealed(&c);
                 }
             }
         }
@@ -321,7 +364,9 @@ fn balance(name: &str) {
     }
     for pending in said["pending"].as_array().into_iter().flatten() {
         let what = pending["what"].as_str().unwrap_or_default();
-        if pending["in_run"] == true {
+        if pending["stale"] == true {
+            println!("  anchored to a root the run no longer has: resubmit makes it again: {what}");
+        } else if pending["in_run"] == true {
             println!("  in the run, kept here until a settlement takes it in: {what}");
         } else {
             println!("  waiting to enter the run: {what}");
@@ -384,7 +429,16 @@ fn main() {
         ["address", name] => address(name),
         ["deposit", name, wei] => deposit(name, amount(wei)),
         ["send", from, to, wei] => send(from, to, amount(wei)),
+        ["send-entry", from, to, wei] => {
+            let (payee, named) = recipient(to);
+            let (mut wallet, machine) = gather(from, amount(wei));
+            let handover = wallet.send(&machine, &payee, &named, amount(wei), &mut rand::rng()).unwrap_or_else(|why| fail(why));
+            save(from, &wallet);
+            println!("{}", handover.body);
+        }
         ["withdraw", name, wei, to] => withdraw(name, amount(wei), to),
+        ["split", name] => split(name),
+        ["forget", name] => forget(name),
         ["balance", name] => balance(name),
         ["resubmit", name] => resubmit(name),
         ["status"] => status(),
@@ -393,7 +447,7 @@ fn main() {
         ["cancel", name] => cancel(name),
         _ => {
             eprintln!(
-                "usage: shieldedwallet key|address|balance|resubmit|reveal|cancel <name> | deposit <name> <wei> | send <from> <to> <wei> | withdraw <name> <wei> <to> | private <name> <to> <wei> | status"
+                "usage: shieldedwallet key|address|balance|resubmit|forget|reveal|cancel|split <name> | deposit <name> <wei> | send <from> <to> <wei> | withdraw <name> <wei> <to> | private <name> <to> <wei> | status"
             );
             eprintln!("       SHIELDED_OPERATOR (comma-separated; default http://127.0.0.1:18550), SHIELDED_MACHINE, SHIELDED_WALLETS");
             std::process::exit(2);

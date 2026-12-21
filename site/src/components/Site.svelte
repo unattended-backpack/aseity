@@ -2,7 +2,6 @@
 <script lang="ts">
   import { onMount, untrack } from 'svelte';
   import { messageOf } from '../lib/format';
-  import { account } from '../lib/account.svelte';
   import { hub } from '../lib/hub.svelte';
   import { link } from '../lib/link.svelte';
   import { proofs } from '../lib/proofs.svelte';
@@ -10,26 +9,32 @@
   import { route } from '../lib/route.svelte';
   import { settling } from '../lib/settling.svelte';
   import Account from './Account.svelte';
-  import Confirm from './Confirm.svelte';
-  import EmbeddedWallets from './EmbeddedWallets.svelte';
+  import SignerSwitch from './SignerSwitch.svelte';
+  import { setNode } from '../lib/cog';
+  import WalletDrawer from './WalletDrawer.svelte';
   import Alarms from './Alarms.svelte';
-  import OperatorUrl from './OperatorUrl.svelte';
   import HubView from './HubView.svelte';
   import MachineView from './MachineView.svelte';
-  import Rpc from './Rpc.svelte';
-  import Settings from './Settings.svelte';
+  import { connection } from '../lib/connect.svelte';
+  import { drawer } from '../lib/drawer.svelte';
+  import { session } from '../lib/session.svelte';
+  import { wallets } from '../lib/embedded/wallets.svelte';
   import StatusBar from './StatusBar.svelte';
+  import Toasts from './Toasts.svelte';
   import Theme from './Theme.svelte';
+  import Loading from './loading/Loading.svelte';
+  import Skeleton from './Skeleton.svelte';
+  import { known } from '../lib/known.svelte';
+  import { CAP, keepShape, lastShape, machineShape, shapeOf } from '../lib/shape';
 
   const model = $derived(hub.model);
   const at = $derived(route.machine);
   const machine = $derived(at === null ? null : (model?.machines[at] ?? null));
-  const title = $derived(at === null ? 'Aseity' : 'Machine ' + at + (machine ? ': ' + machine.name : ''));
-  const about = $derived(at === null ? 'ontological execution' : machine?.app.about);
+  const title = $derived(at === null ? 'Aseity' : at + (machine ? ': ' + machine.name : ''));
 
-  // The page asks for a way to read the chain and for an operator, until it has both or the operator is skipped.
-  const reading = $derived(reads.from === 'url' || (reads.from === 'wallet' ? !!hub.state || !hub.trouble : account.pending));
-  const setup = $derived(!!hub.cfg && !(reading && (link.settled || link.skipped)));
+  // Until a wallet gives the page a node to read through, the page asks nothing of any node or operator: it says how to
+  // choose them, in the wallet.
+  const setup = $derived(!!hub.cfg && !reads.from);
 
   onMount(() => {
     void hub.start();
@@ -49,7 +54,7 @@
     if (model) untrack(() => proofs.tidy(model));
   });
 
-  // A fault in drawing shows at the top and goes to the console, and what failed is drawn again at the next turn.
+  // A fault in drawing shows at the foot of the window and goes to the console, and what failed is drawn again at the next turn.
   let drawing = $state<string | null>(null);
   let again: (() => void)[] = [];
   function failed(error: unknown, reset: () => void) {
@@ -65,35 +70,61 @@
     for (const reset of resets) reset();
   });
   const fault = $derived(hub.fault ?? drawing);
+
+  // What the view is. The first visit's choice once the page knows its hub, and its skeleton until then; once the reader
+  // has connected, the hub's view or a machine's, in skeleton until the chain is read and the operator chosen has
+  // answered (or has had three seconds to), then drawn whole; the shape it had kept for the next visit's skeleton.
+  const shape = lastShape();
+  const welcome = $derived(setup && known.wallet);
+  const welcomeSoon = $derived(!session.connected && !hub.cfg && !hub.failed && !hub.trouble);
+  let patient = $state(false);
+  const read = $derived(!!model);
+  $effect(() => {
+    if (!read || patient) return;
+    const wait = setTimeout(() => (patient = true), 3000);
+    return () => clearTimeout(wait);
+  });
+  let drawn = false;
+  const ready = $derived.by(() => {
+    if (model && !setup && (known.operator || patient)) drawn = true;
+    return drawn && !!model && !setup;
+  });
+  const kind = $derived(at === null ? null : machineShape(shape, at));
+  $effect(() => {
+    if (!ready || !model) return;
+    keepShape(shapeOf(model, model.machines.length, model.machines.length > CAP.cards));
+  });
 </script>
 
 <svelte:head><title>{at === null ? 'Aseity' : title}</title></svelte:head>
 
 <header class="top">
-  <h1 id="title">{title}{#if about}<small>{about}</small>{/if}</h1>
+  <!-- A machine's name is read from the chain: until then it is skeleton, and what its app is, the app it ran last time. -->
+  <h1 id="title">
+    {#if at === null}Aseity<small>ontological execution</small>
+    {:else if ready}{title}
+    {:else}{at}: <Skeleton chars={10} />{/if}
+  </h1>
   <div class="tools">
-    <svelte:boundary onerror={failed}><Settings /></svelte:boundary>
     <Theme />
-    <svelte:boundary onerror={failed}><Account /></svelte:boundary>
+    <svelte:boundary onerror={failed}><SignerSwitch /><Account /></svelte:boundary>
   </div>
 </header>
 <svelte:boundary onerror={failed}>
-  <StatusBar {machine} />
-  <Alarms {machine} />
+  <StatusBar {machine} chips={!ready && at !== null ? (kind?.chips ?? 1) : 0} />
 </svelte:boundary>
-<div id="fault">
-  {#if hub.failed}<div class="alarm">The page could not start: {hub.failed}. Reloading it may help.</div>{/if}
-  {#if fault}<div class="alarm">This page could not draw what it read: {fault}. What it shows may be stale.</div>{/if}
-</div>
-{#if hub.cfg}<svelte:boundary onerror={failed}><EmbeddedWallets /></svelte:boundary>{/if}
-<Confirm />
-{#if at !== null && !setup}<nav class="back"><a href="#/">← All machines</a></nav>{/if}
+{#if hub.cfg}<svelte:boundary onerror={failed}><WalletDrawer /></svelte:boundary>{/if}
+{#if at !== null && !welcome && !welcomeSoon}<nav class="back"><a href="#/">← All machines</a></nav>{/if}
 <svelte:boundary onerror={failed}>
   <div id="view">
-    {#if setup}
-      <section class="reading"><Rpc /></section>
-      <section class="reading"><OperatorUrl /></section>
-    {:else if model}
+    {#if welcome}
+      <section class="welcome" id="no-node">
+        <p>This page reads the hub through the node you set in your signer. <button type="button" class="link" id="set-node" onclick={setNode}>Set Node</button></p>
+        <p class="note slot bad">{connection.problem ?? ''}</p>
+      </section>
+    {:else if welcomeSoon}
+      <Loading at="welcome" {shape} />
+    {:else if ready && model}
       {#if at === null}
         <HubView {model} />
       {:else if machine}
@@ -101,6 +132,18 @@
       {:else}
         <section><span class="soft">This hub has no machine of that number yet. If one is created it will show up here.</span> <a href="#/">All machines</a></section>
       {/if}
+    {:else if !hub.failed}
+      <Loading at={at === null ? 'hub' : 'machine'} {shape} machine={kind ?? undefined} />
     {/if}
   </div>
 </svelte:boundary>
+<!-- What is wrong, and what the page cannot do now: held to the foot of the window, over the page and not in it, so
+     that one said or gone moves nothing. At the end of the page it stands in its own place, over nothing. -->
+<div class="alarms">
+  <div id="fault">
+    {#if hub.failed}<div class="alarm">The page could not start: {hub.failed}. Reloading it may help.</div>{/if}
+    {#if fault}<div class="alarm">This page could not draw what it read: {fault}. What it shows may be stale.</div>{/if}
+  </div>
+  <svelte:boundary onerror={failed}><Alarms {machine} /></svelte:boundary>
+</div>
+<Toasts />

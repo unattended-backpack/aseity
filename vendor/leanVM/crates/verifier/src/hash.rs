@@ -77,11 +77,7 @@ fn xor_block(state: &mut [u64; STATE_LANES], block: &[u8; RATE]) {
 /// Keccak-256 of `data`: 136-byte blocks, the last holding the remaining 0 to 135 bytes and the padding
 /// `0x01 ‖ 0^* ‖ 0x80`.
 pub fn keccak_hash(data: &[u8]) -> Digest {
-    count!(
-        hash_calls += 1,
-        hash_bytes += data.len(),
-        hash_perms += data.len() / RATE + 1
-    );
+    count!(hash_calls += 1, hash_bytes += data.len(), hash_perms += data.len() / RATE + 1);
     let mut state = [0u64; STATE_LANES];
     let (blocks, tail) = data.as_chunks::<RATE>();
     for block in blocks {
@@ -111,23 +107,10 @@ impl Digest {
         std::array::from_fn(|i| u64::from_le_bytes(self.0.as_chunks().0[i]))
     }
 
-    /// Its two 128-bit halves, the one form a digest travels in.
+    /// Its two 128-bit halves, each a scalar with a zero top limb: the form the transcript observes it in.
     pub fn halves(&self) -> (E, E) {
         let [w0, w1, w2, w3] = self.words();
-        (E::new(w0, w1), E::new(w2, w3))
-    }
-
-    pub fn from_halves(low: E, high: E) -> Self {
-        let mut value = [0u8; 32];
-        for (bytes, word) in value
-            .as_chunks_mut()
-            .0
-            .iter_mut()
-            .zip([low.c0, low.c1, high.c0, high.c1])
-        {
-            *bytes = word.to_le_bytes();
-        }
-        Self(value)
+        (E::new(w0, w1, 0), E::new(w2, w3, 0))
     }
 }
 

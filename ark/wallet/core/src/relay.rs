@@ -42,6 +42,15 @@ pub struct Relay<'a, N: Node, S: Store> {
     pub chain_id: u64,
     /// What the chain's transactions pay over the base fee, in wei.
     pub tip: u128,
+    /// The most the chain's transactions pay per gas toward the base fee, in wei, if the holder chose it (`base_cap`):
+    /// none, the node's base fee with room for it to rise.
+    pub base: Option<u128>,
+    /// The gas the holder's own transaction may use, if the holder chose it: none, the node's estimate (with room, on
+    /// the EntryPoint path). Only the holder's calls go at it, never the chain's own moves.
+    pub gas: Option<u64>,
+    /// The most the holder's own transaction pays per gas toward the base fee, as its Sign and Send view showed it
+    /// (`own_cap`): the chain's other transactions, a funding or a move on, go at `base_cap` still.
+    pub own_base: Option<u128>,
     /// How long `publish` waits for its transaction, in seconds.
     pub wait: u64,
     pub echo: Echo,
@@ -147,7 +156,35 @@ impl<'a, N: Node, S: Store> Relay<'a, N, S> {
         replace: Replace,
     ) -> Result<Self> {
         let chain_id = node.chain_id().await?;
-        Ok(Relay { node, chain, store, chain_id, tip, wait, echo, replace, said: RefCell::new(Vec::new()) })
+        Ok(Relay { node, chain, store, chain_id, tip, base: None, gas: None, own_base: None, wait, echo, replace, said: RefCell::new(Vec::new()) })
+    }
+
+    /// What a transaction may pay per gas toward the base fee: the holder's choice, or the node's base fee raised by
+    /// `rise`, room for it to go up before the transaction lands.
+    pub async fn base_cap(&self, rise: impl Fn(u128) -> u128) -> Result<u128> {
+        match self.base {
+            Some(base) => Ok(base),
+            None => Ok(rise(self.node.base_fee().await?)),
+        }
+    }
+
+    /// What the holder's own transaction pays per gas toward the base fee: as its view showed it, else `base_cap`.
+    pub async fn own_cap(&self, rise: impl Fn(u128) -> u128) -> Result<u128> {
+        match self.own_base {
+            Some(base) => Ok(base),
+            None => self.base_cap(rise).await,
+        }
+    }
+
+    /// The gas the holder chose, refused below what the node estimates the signed transaction needs: one that ran out
+    /// would still spend the head's one transaction, and the vault would not fund the next head.
+    fn chosen_gas(&self, needed: u64) -> Result<Option<u64>> {
+        match self.gas {
+            Some(gas) if gas < needed => {
+                Err(format!("a gas limit of {gas} is below the {needed} this transaction needs; nothing was sent."))
+            }
+            chosen => Ok(chosen),
+        }
     }
 
     fn say(&self, line: String) {
@@ -159,16 +196,17 @@ impl<'a, N: Node, S: Store> Relay<'a, N, S> {
         self.said.borrow_mut().push(line);
     }
 
-    fn warn(&self, line: String) {
+    pub fn warn(&self, line: String) {
         if self.echo != Echo::Capture {
             eprintln!("{line}");
         }
         self.said.borrow_mut().push(line);
     }
 
-    /// The legacy gas price of the chain's own transactions: the base fee with room for one block's rise, and the tip.
+    /// The legacy gas price of the chain's own transactions: the base fee with room for one block's rise (or the base
+    /// fee the holder chose), and the tip.
     pub async fn chain_price(&self) -> Result<u128> {
-        Ok(self.node.base_fee().await? * 9 / 8 + self.tip)
+        Ok(self.base_cap(|base| base * 9 / 8).await? + self.tip)
     }
 
     /// The first address of the chain that has never sent, searched from the index hint.
@@ -555,7 +593,7 @@ impl<'a, N: Node, S: Store> Relay<'a, N, S> {
     }
 
     /// The direct path's transaction: the head sends the vault a signed direct execution, and everything it holds
-    /// beyond the transaction's gas, at exactly the gas the node estimates.
+    /// beyond the transaction's gas, at the gas the holder chose, else exactly the gas the node estimates.
     pub async fn direct_plan(&self, index: u64, vault: &Address, data: Vec<u8>) -> Result<Plan> {
         let head = self.unmoved_head(index).await?;
         let gas = match self.node.estimate(&head, vault, 1, &data).await? {
@@ -565,7 +603,8 @@ impl<'a, N: Node, S: Store> Relay<'a, N, S> {
                 return Err("the direct execution would fail; nothing was sent.".into());
             }
         };
-        let fee = Fee::Legacy { price: self.chain_price().await? };
+        let gas = self.chosen_gas(gas)?.unwrap_or(gas);
+        let fee = Fee::Legacy { price: self.own_cap(|base| base * 9 / 8).await? + self.tip };
         Ok(Plan { index, to: *vault, value: Value::All, data, gas, fee, kind: "direct".into() })
     }
 
@@ -574,7 +613,7 @@ impl<'a, N: Node, S: Store> Relay<'a, N, S> {
         let head = self.chain.address(index);
         let held = self.node.balance(&head).await?;
         Ok(format!(
-            "at today's fees this call needs {} ether up front ({gas} gas), and the head {} holds {}. Send it {} more, \
+            "at today's fees this call needs {} Ether up front ({gas} gas), and the head {} holds {}. Send it {} more, \
              from any wallet, and run this again; what it does not spend goes to the vault.",
             ether(need),
             checksum(&head),
@@ -597,7 +636,7 @@ impl<'a, N: Node, S: Store> Relay<'a, N, S> {
                 let next_balance = self.node.balance(&next).await?;
                 self.say(format!("  transaction {}, {} of {gas} gas", hex(&hash), receipt.gas_used));
                 self.say(format!(
-                    "  relay address {index} keeps {left} wei, its unused gas; the next, {}, holds {} ether",
+                    "  relay address {index} keeps {left} wei, its unused gas; the next, {}, holds {} Ether",
                     checksum(&next),
                     ether(next_balance)
                 ));
@@ -616,8 +655,8 @@ impl<'a, N: Node, S: Store> Relay<'a, N, S> {
         }
     }
 
-    /// The EntryPoint path's transaction: the head submits `handleOps`, with a fifth more gas than the node estimates,
-    /// at twice the base fee and the tip.
+    /// The EntryPoint path's transaction: the head submits `handleOps`, with the gas the holder chose, else three tenths
+    /// more than the node estimates, at twice the base fee (or the base fee the holder chose) and the tip.
     pub async fn entry_point_plan(&self, index: u64, entry_point: &Address, data: Vec<u8>) -> Result<Plan> {
         let head = self.unmoved_head(index).await?;
         let estimate = match self.node.estimate(&head, entry_point, 0, &data).await? {
@@ -627,8 +666,8 @@ impl<'a, N: Node, S: Store> Relay<'a, N, S> {
                 return Err("the relay would fail; nothing was sent.".into());
             }
         };
-        let gas = estimate * 13 / 10;
-        let fee = Fee::Dynamic { max_fee: 2 * self.node.base_fee().await? + self.tip, tip: self.tip };
+        let gas = self.chosen_gas(estimate)?.unwrap_or(estimate * 13 / 10);
+        let fee = Fee::Dynamic { max_fee: self.own_cap(|base| 2 * base).await? + self.tip, tip: self.tip };
         Ok(Plan { index, to: *entry_point, value: Value::Wei(0), data, gas, fee, kind: "EntryPoint".into() })
     }
 
@@ -637,7 +676,7 @@ impl<'a, N: Node, S: Store> Relay<'a, N, S> {
         let head = self.chain.address(index);
         let held = self.node.balance(&head).await?;
         Ok(format!(
-            "at today's fees this relay needs {} ether up front, and the head {} holds {}. Send it {} more, from any \
+            "at today's fees this relay needs {} Ether up front, and the head {} holds {}. Send it {} more, from any \
              wallet, and run this again; the vault gets back what it does not spend.",
             ether(need),
             checksum(&head),
@@ -664,7 +703,7 @@ impl<'a, N: Node, S: Store> Relay<'a, N, S> {
         let left = self.node.balance(&head).await?;
         let next_balance = self.node.balance(&next).await?;
         self.say(format!(
-            "  relay address {index} holds {left} wei; the next, {}, holds {} ether",
+            "  relay address {index} holds {left} wei; the next, {}, holds {} Ether",
             checksum(&next),
             ether(next_balance)
         ));
@@ -674,7 +713,7 @@ impl<'a, N: Node, S: Store> Relay<'a, N, S> {
         if next_balance != fund {
             self.warn(format!(
                 "  WARNING: the next head does not hold RELAY_FUND; the vault's operation may have reverted. Send {} {} \
-                 ether.",
+                 Ether.",
                 checksum(&next),
                 ether_short(fund)
             ));
@@ -693,9 +732,9 @@ impl<'a, N: Node, S: Store> Relay<'a, N, S> {
         let prior_balance = if index > 0 { self.node.balance(&self.chain.address(index - 1)).await? } else { 0 };
         let fund = ether_short(fund);
         self.say(format!("  head {} (address {index} of the chain): it submits the next relay", checksum(&head)));
-        self.say(format!("  balance {} ether", ether(balance)));
+        self.say(format!("  balance {} Ether", ether(balance)));
         self.say(format!(
-            "  after it {} (address {}): the next relay funds it with {fund} ether",
+            "  after it {} (address {}): the next relay funds it with {fund} Ether",
             checksum(&self.chain.address(index + 1)),
             index + 1
         ));
@@ -706,7 +745,7 @@ impl<'a, N: Node, S: Store> Relay<'a, N, S> {
             ));
             self.say(format!("  make relay-sweep, moves address {}'s {prior_balance} wei to the head.", index - 1));
         } else if balance == 0 {
-            self.say(format!("  Send the head {fund} ether once; the vault funds every head after it."));
+            self.say(format!("  Send the head {fund} Ether once; the vault funds every head after it."));
         }
         self.say("  A call that costs more than the head holds is refused with how much more to send the head; on the".into());
         self.say("  direct path, whatever the head does not spend on gas goes to the vault.".into());
@@ -865,6 +904,9 @@ pub(crate) mod tests {
             Ok(1_000_000_000)
         }
         async fn estimate(&self, _: &Address, _: &Address, _: u128, _: &[u8]) -> Result<Result<u64>> {
+            Ok(Ok(21000))
+        }
+        async fn estimate_over(&self, _: &Address, _: &Address, _: u128, _: &[u8], _: &serde_json::Value) -> Result<Result<u64>> {
             Ok(Ok(21000))
         }
         async fn send(&self, raw: &[u8]) -> std::result::Result<(), SendError> {

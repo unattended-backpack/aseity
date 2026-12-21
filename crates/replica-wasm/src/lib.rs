@@ -32,32 +32,14 @@ impl Replica {
         Ok(Replica(replica::Replica::new(replica::Settings::of_apps(chain_id as u64, hub, &apps).map_err(fail)?)))
     }
 
-    /// The hub's event topics, as a JSON array of seven: `Created`, `Posted`, `Settled`, `Staged`, `Skipped`, `Pinned`, `Stated`.
+    /// The hub's event topics, as a JSON array of nine: `Created`, `Posted`, `Settled`, `Skipped`, `Pinned`,
+    /// `Stated`, `Marker`, `Messages`, `Verdict`.
     pub fn topics(&self) -> String {
         serde_json::to_string(&self.0.topics().map(|topic| replica::hex(&topic))).unwrap()
     }
 
-    /// Whether a transaction (as `eth_getTransactionByHash` gives it, in JSON) is itself a call of `Hub.stage` to
-    /// this hub: if not, the calls its `Staged` logs are of are inside it, and only a trace shows them.
-    #[wasm_bindgen(js_name = stagesDirectly)]
-    pub fn stages_directly(&self, transaction: &str) -> Result<bool, JsError> {
-        let transaction: serde_json::Value = serde_json::from_str(transaction).map_err(fail)?;
-        Ok(replica::run::stages_directly(&self.0.settings.hub, &transaction))
-    }
-
-    /// The `Hub.stage` calls to this hub in a transaction, as a JSON array of hex: its own input, or what a trace
-    /// of it (`debug_traceTransaction` with the call tracer, in JSON) shows. A `Staged` log is taken with these
-    /// beside it, as its `stageCalls`.
-    #[wasm_bindgen(js_name = stageCalls)]
-    pub fn stage_calls(&self, transaction: &str, trace: Option<String>) -> Result<String, JsError> {
-        let transaction: serde_json::Value = serde_json::from_str(transaction).map_err(fail)?;
-        let trace: Option<serde_json::Value> = trace.map(|t| serde_json::from_str(&t)).transpose().map_err(fail)?;
-        let calls = replica::run::stage_calls(&self.0.settings.hub, &transaction, trace.as_ref());
-        Ok(serde_json::to_string(&calls.iter().map(|c| replica::hex(c)).collect::<Vec<_>>()).unwrap())
-    }
-
-    /// Take logs: the JSON text of the array `eth_getLogs` returns, each `Staged` log with its `stageCalls`
-    /// ([`Replica::stage_calls`]). They must come in the chain's order, each once. Returns how many were taken.
+    /// Take logs: the JSON text of the array `eth_getLogs` returns, each `Marker` log with its `batchEntries`. They
+    /// must come in the chain's order, each once. Returns how many were taken.
     #[wasm_bindgen(js_name = takeLogs)]
     pub fn take_logs(&mut self, logs: &str) -> Result<u32, JsError> {
         let logs: Vec<serde_json::Value> = serde_json::from_str(logs).map_err(fail)?;
@@ -95,15 +77,27 @@ impl Replica {
         self.0.machines.get(machine as usize).map(|followed| replica::hex(&followed.domain))
     }
 
-    /// What withdraws exit `index` of a machine under the configuration `configuration` (hex) pinned for it, as
-    /// JSON text: `{ to, data, exit }`, `to` the machine's vault (its creator), `data` the calldata of
-    /// `MachineVault.withdraw` paying `payee` (hex) if the exit's own account sends it, `exit` what it pays.
-    pub fn withdrawal(&self, machine: u32, configuration: &str, index: f64, payee: &str) -> Result<String, JsError> {
+    /// What executes exit `index` of a machine under the configuration `configuration` (hex), the one it is settled
+    /// at or one pinned, as JSON text: `{ to, data, exit }`, `to` the machine's vault (its creator), `data` the calldata
+    /// of `MachineVault.execute`, which anyone sends, and `exit` the exit.
+    pub fn execution(&self, machine: u32, configuration: &str, index: f64) -> Result<String, JsError> {
+        let configuration = replica::unhex_word(configuration).map_err(fail)?;
+        let (data, exit) = self.0.execution(machine.into(), &configuration, index as u64).map_err(fail)?;
+        Ok(self.sent(machine, &data, exit))
+    }
+
+    /// What gives up exit `index` of a machine under `configuration`, its wei sent to `payee` (hex), as JSON text, as
+    /// `execution` gives it: only the exit's owner may send it (`MachineVault.abandon`).
+    pub fn abandonment(&self, machine: u32, configuration: &str, index: f64, payee: &str) -> Result<String, JsError> {
         let configuration = replica::unhex_word(configuration).map_err(fail)?;
         let payee: [u8; 20] = replica::unhex(payee).map_err(fail)?.try_into().map_err(|_| fail("an address is 20 bytes"))?;
-        let (data, exit) = self.0.withdrawal(machine.into(), &configuration, index as u64, &payee).map_err(fail)?;
+        let (data, exit) = self.0.abandonment(machine.into(), &configuration, index as u64, &payee).map_err(fail)?;
+        Ok(self.sent(machine, &data, exit))
+    }
+
+    fn sent(&self, machine: u32, data: &[u8], exit: serde_json::Value) -> String {
         let vault = self.0.machines.get(machine as usize).map(|followed| replica::hex(&followed.creator));
-        Ok(serde_json::json!({ "to": vault, "data": replica::hex(&data), "exit": exit }).to_string())
+        serde_json::json!({ "to": vault, "data": replica::hex(data), "exit": exit }).to_string()
     }
 
     /// Where the hub stated that program `program` made `fact` (hex), as JSON text, or null: `{ root, index, path }`,
@@ -130,17 +124,50 @@ impl Replica {
     pub fn owned(&self, machine: u32, owner: &[u8]) -> Result<String, JsError> {
         Ok(serde_json::to_string(&self.0.owned(machine.into(), &key(owner, "a key")?)).unwrap())
     }
+
+    /// The same with the machine's pending batch posted, if it has one: what a page spends from before a batch
+    /// carries what it handed over.
+    #[wasm_bindgen(js_name = ownedPending)]
+    pub fn owned_pending(&self, machine: u32, owner: &[u8]) -> Result<String, JsError> {
+        Ok(serde_json::to_string(&self.0.owned_pending(machine.into(), &key(owner, "a key")?)).unwrap())
+    }
+
+    /// Take the entries an operator holds and has not posted, as JSON text (an array of `{machine, kind, pid,
+    /// outputs, payload}`, the bytes hex), as a machine's pending batch: `state` then shows the machine's `pending`,
+    /// its tip and each entry's view as if they were posted after its run. An empty array clears it.
+    #[wasm_bindgen(js_name = setPending)]
+    pub fn set_pending(&mut self, machine: u32, entries: &str) -> Result<(), JsError> {
+        let list: Vec<serde_json::Value> = serde_json::from_str(entries).map_err(fail)?;
+        let bytes = |value: &serde_json::Value| replica::unhex(value.as_str().unwrap_or("")).map_err(fail);
+        let mut read = Vec::new();
+        for item in &list {
+            read.push(aseity::posted::Entry {
+                machine: item["machine"].as_u64().ok_or_else(|| fail("an entry names its machine"))?,
+                kind: item["kind"].as_u64().ok_or_else(|| fail("an entry names its kind"))?,
+                pid: replica::unhex_word(item["pid"].as_str().unwrap_or("")).map_err(fail)?,
+                outputs: bytes(&item["outputs"])?,
+                payload: bytes(&item["payload"])?,
+            });
+        }
+        self.0.set_pending(machine.into(), read);
+        Ok(())
+    }
 }
 
-/// The public key of a secret: 32 bytes each.
+/// A machine's place: its chain, its hub (20 bytes) and its index.
+fn place(chain: u32, hub: &[u8], machine: u32) -> Result<coins::Place, JsError> {
+    let hub: [u8; 20] = hub.try_into().map_err(|_| JsError::new("a hub is 20 bytes"))?;
+    Ok(coins::Place { chain: chain.into(), hub, machine: machine.into() })
+}
+
+/// The key a secret discloses on the machine at its place (`chain`, `hub`, `machine`): 32 bytes each.
 #[wasm_bindgen(js_name = publicKey)]
-pub fn public_key(secret: &[u8]) -> Result<Vec<u8>, JsError> {
-    Ok(coins::public_key(&key(secret, "a secret")?).to_vec())
+pub fn public_key(chain: u32, hub: &[u8], machine: u32, secret: &[u8]) -> Result<Vec<u8>, JsError> {
+    Ok(coins::public_key(&place(chain, hub, machine)?, &key(secret, "a secret")?).to_vec())
 }
 
-/// A deposit's first stream: posted through the vault with wei, it makes a coin of that many wei to `owner`, under
-/// the id `salt` (16 bytes the page picks, fresh each time: a deposit whose id has been used is paid back). Its
-/// second stream is empty.
+/// A deposit's message: posted through the vault with wei, it makes a coin of that many wei to `owner`, under the id
+/// `salt` (16 bytes the page picks, fresh each time: a deposit whose id has been used is paid back).
 #[wasm_bindgen(js_name = mintMessage)]
 pub fn mint_message(owner: &[u8], salt: &[u8]) -> Result<Vec<u8>, JsError> {
     let salt: [u8; 16] = salt.try_into().map_err(|_| JsError::new("a salt is 16 bytes"))?;
@@ -154,74 +181,52 @@ pub fn mint_id(owner: &[u8], salt: &[u8]) -> Result<String, JsError> {
     Ok(replica::hex(&coins::mint_id(&key(owner, "a key")?, &salt)))
 }
 
-/// A transfer's two streams.
-#[wasm_bindgen]
-pub struct Signed {
-    first: Vec<u8>,
-    second: Vec<u8>,
-}
-
-#[wasm_bindgen]
-impl Signed {
-    #[wasm_bindgen(getter)]
-    pub fn first(&self) -> Vec<u8> {
-        self.first.clone()
-    }
-
-    #[wasm_bindgen(getter)]
-    pub fn second(&self) -> Vec<u8> {
-        self.second.clone()
-    }
-}
-
-/// A transfer of `amount` wei (a decimal number) from the coins with ids `coin_a` and `coin_b` (hex; the same id twice for one coin) to
-/// the key `to`, signed by `secret` for the machine whose domain is `domain` (hex, from `Replica.domain`). The
-/// ids of the coins it makes follow from it alone (`transferOutputs`), so a page can sign a transfer of change
-/// that is not yet settled.
-#[wasm_bindgen(js_name = transferMessage)]
-pub fn transfer_message(domain: &str, secret: &[u8], coin_a: &str, coin_b: &str, to: &[u8], amount: &str) -> Result<Signed, JsError> {
-    let secret = key(secret, "a secret")?;
+/// A transfer's payload: `amount` wei (a decimal number) from the coins with ids `coin_a` and `coin_b` (hex; the same id
+/// twice for one coin) to the key `to`. It travels as an entry of a posted batch beside its credential's proof, which
+/// the coins wallet makes from the owner's secret (step 8). The ids of the coins it makes follow from it and the
+/// owner's key alone (`transferOutputs`), so a page can spend change that is not yet settled.
+#[wasm_bindgen(js_name = transferPayload)]
+pub fn transfer_payload(coin_a: &str, coin_b: &str, to: &[u8], amount: &str) -> Result<Vec<u8>, JsError> {
     let coins = [replica::unhex_word(coin_a).map_err(fail)?, replica::unhex_word(coin_b).map_err(fail)?];
     let amount = replica::unwei(amount).map_err(fail)?;
-    let transfer = coins::Transfer::send(coins, coins::public_key(&secret), key(to, "a key")?, amount);
-    let domain = replica::unhex_word(domain).map_err(fail)?;
-    Ok(Signed { first: transfer.body().to_vec(), second: transfer.sign(&domain, &secret) })
+    Ok(coins::Transfer::send(coins, key(to, "a key")?, amount).payload().to_vec())
 }
 
-/// A withdrawal of `amount` wei (a decimal number) from the coins with ids `coin_a` and `coin_b` to the L1 account
-/// `to` (20 bytes), signed as [`transfer_message`] signs: the machine pays it out of its vault, and keeps the change.
-#[wasm_bindgen(js_name = withdrawMessage)]
-pub fn withdraw_message(domain: &str, secret: &[u8], coin_a: &str, coin_b: &str, to: &[u8], amount: &str) -> Result<Signed, JsError> {
-    let secret = key(secret, "a secret")?;
+/// The entry with the message word `word` (hex, an `Entry` log's) that a transaction's input (hex) appends, in an
+/// `appendEntry` or `appendEntries` call, its own or one a smart account made: as the `appendEntry` calldata that
+/// appends it alone (hex), which a `Marker` log's `batchEntries` carries; or nothing.
+#[wasm_bindgen(js_name = appendedCall)]
+pub fn appended_call(input: &str, word: &str) -> Result<Option<String>, JsError> {
+    let input = replica::unhex(input).map_err(fail)?;
+    let word = replica::unhex_word(word).map_err(fail)?;
+    Ok(replica::appended_entry(&input, &word).map(|entry| replica::hex(&replica::logs::append_entry_calldata(0, &entry))))
+}
+
+/// A withdrawal's payload: `amount` wei (a decimal number) from the coins with ids `coin_a` and `coin_b` to the L1
+/// account `to` (20 bytes), as [`transfer_payload`]: the machine pays it out of its vault, and keeps the change.
+#[wasm_bindgen(js_name = withdrawPayload)]
+pub fn withdraw_payload(coin_a: &str, coin_b: &str, to: &[u8], amount: &str) -> Result<Vec<u8>, JsError> {
     let coins = [replica::unhex_word(coin_a).map_err(fail)?, replica::unhex_word(coin_b).map_err(fail)?];
     let amount = replica::unwei(amount).map_err(fail)?;
     let to: [u8; 20] = to.try_into().map_err(|_| JsError::new("an account is 20 bytes"))?;
-    let withdrawal = coins::Transfer::withdraw(coins, coins::public_key(&secret), &to, amount);
-    let domain = replica::unhex_word(domain).map_err(fail)?;
-    Ok(Signed { first: withdrawal.body().to_vec(), second: withdrawal.sign(&domain, &secret) })
+    Ok(coins::Transfer::withdraw(coins, &to, amount).payload().to_vec())
 }
 
-/// The ids (hex) of the coins a transfer's first stream makes on the machine whose domain is `domain`, if it does:
-/// the recipient's, then the change, as a JSON array.
+/// The ids (hex) of the coins a transfer's payload makes on the machine whose domain is `domain`, spending the coins
+/// of the key `owner`, if it does: the recipient's, then the change, as a JSON array.
 #[wasm_bindgen(js_name = transferOutputs)]
-pub fn transfer_outputs(domain: &str, first: &[u8]) -> Result<String, JsError> {
+pub fn transfer_outputs(domain: &str, owner: &[u8], payload: &[u8]) -> Result<String, JsError> {
     let domain = replica::unhex_word(domain).map_err(fail)?;
-    let digest = coins::digest(&domain, first);
+    if payload.len() != coins::PAYLOAD_BYTES {
+        return Err(JsError::new("a transfer's payload is 144 bytes"));
+    }
+    let digest = coins::digest(&domain, payload, &key(owner, "a key")?);
     let ids = [replica::hex(&coins::out_id(&digest, 0)), replica::hex(&coins::out_id(&digest, 1))];
     Ok(serde_json::to_string(&ids).unwrap())
 }
 
-/// The commitment (hex) a coins machine's private message is posted under, for the reveal `first` (a deposit's first
-/// stream, [`mint_message`]): posted through the vault as a message's second stream, its first empty, with the wei
-/// the deposit holds. Nothing is hidden by it: anyone holding the reveal computes the same.
-#[wasm_bindgen(js_name = hollowCommitment)]
-pub fn hollow_commitment(first: &[u8]) -> String {
-    replica::hex(&coins::hollow_commitment(first))
-}
-
 /// The standard's private commitment (hex) of a payload under a blind, each 32 bytes of hex: `H(payload | blind |
-/// "pcs/priv")`. A Brainfuck machine's payload is `h(program_root, input_root)`, which `hubsettle private-commit`
-/// prints with the blind.
+/// "pcs/priv")`. A shielded transaction's payload is `flat` of its message.
 #[wasm_bindgen(js_name = privateCommitment)]
 pub fn private_commitment(payload: &str, blind: &str) -> Result<String, JsError> {
     let payload = replica::unhex_word(payload).map_err(fail)?;
@@ -229,10 +234,22 @@ pub fn private_commitment(payload: &str, blind: &str) -> Result<String, JsError>
     Ok(replica::hex(&aseity::private_commitment(&payload, &blind)))
 }
 
-/// The calldata of `MachineVault.post(first, second)`, as hex: sent to the machine's vault.
+/// The calldata of `MachineVault.post(message)`, as hex: sent to the machine's vault.
 #[wasm_bindgen(js_name = postCalldata)]
-pub fn post_calldata(first: &[u8], second: &[u8]) -> String {
-    replica::hex(&replica::post_calldata(first, second))
+pub fn post_calldata(message: &[u8]) -> String {
+    replica::hex(&replica::post_calldata(message))
+}
+
+/// The message that puts its wei in the escrow under the private commitment `c` (`aseity::commit_message`), as hex.
+#[wasm_bindgen(js_name = commitMessage)]
+pub fn commit_message(c: &str) -> Result<String, JsError> {
+    Ok(replica::hex(&aseity::commit_message(&replica::unhex_word(c).map_err(fail)?)))
+}
+
+/// A Brainfuck message: a program and its input in the one string of bytes the machine reads (`machine::payload`).
+#[wasm_bindgen(js_name = brainfuckMessage)]
+pub fn brainfuck_message(program: &[u8], input: &[u8]) -> Vec<u8> {
+    machine::payload(program, input)
 }
 
 /// The calldata of `Hub.pin(machine)`, as hex: sent to the hub, by anyone.
@@ -256,18 +273,4 @@ pub fn from_hex(text: &str) -> Result<Vec<u8>, JsError> {
 #[wasm_bindgen]
 pub fn selftest() -> Result<String, JsError> {
     replica::selftest().map_err(fail)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_hollow_commitment_is_the_private_commitment_of_its_reveal_under_the_zero_blind() {
-        let first = mint_message(&[7; 32], &[9; 16]).unwrap();
-        let payload = replica::hex(&coins::flat(&first));
-        let zero = replica::hex(&[0; 32]);
-        assert_eq!(hollow_commitment(&first), private_commitment(&payload, &zero).unwrap());
-        assert_eq!(hollow_commitment(&first), replica::hex(&coins::hollow_commitment(&first)));
-    }
 }

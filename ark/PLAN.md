@@ -76,7 +76,7 @@ Gate: every vector matches; `make test-wallet` runs the core's wallet on the loc
 
 ### M4: the keystore (done)
 
-Onboarding makes a key and a relay seed, or imports a backup; the password seals both (decision 9). Argon2id runs in the page the password is typed into, never in the background: its 256 MiB of WebAssembly memory are never returned while a module lives, and a page's are freed when it closes. The background keeps the derived key, which seals the keystore again when a rotation adds a key, and the secrets, in session storage, with an automatic lock after thirty idle minutes (0 keeps them until the browser closes). While locked, the relay settles and reports; it does not sign, and so neither sweeps nor sends. The backup is the sealed keystore itself.
+Onboarding makes a key and a relay seed, or imports a backup; the password seals both (decision 9). Argon2id runs in the page the password is typed into, never in the background: its 256 MiB of WebAssembly memory are never returned while a module lives, and a page's are freed when it closes. The background keeps the derived key, which seals the keystore again when a rotation adds a key, and the secrets, in session storage, until the holder locks Ark or the browser closes. While locked, the relay settles and reports; it does not sign, and so neither sweeps nor sends. The backup is the sealed keystore itself.
 
 Gate: the keystore's unit tests (a wrong password, a changed byte, a lowered or out-of-bounds parameter, a stronger one that opens), and a backup exported in Chrome opening in Firefox to the same vault, whose rotated key then signs there.
 
@@ -94,12 +94,12 @@ Gate: a test page in both browsers finds Ark by EIP-6963, is refused before it c
 
 ### M7: release to colleagues (in part)
 
-`make ark-release` builds Chrome's zip, Firefox's, and Firefox's sources; the README opens with the verse. What remains is Tim's: signing the Firefox build as an unlisted add-on (it needs the AMO account's keys), deploying the contracts on Sepolia, and, if he wishes, adding Sepolia RPC URLs to `packages/ark/public/suggestions.json`. Ark connects to no node by default (as Sigil's pages do): the holder gives an RPC URL in a box, which Ark checks for the chain and its contracts before keeping it. The build is not yet byte-for-byte reproducible: the zips carry timestamps.
+`make ark-release` builds Chrome's zip, Firefox's, and Firefox's sources; the README opens with the verse. What remains is Tim's: signing the Firefox build as an unlisted add-on (it needs the AMO account's keys), deploying the contracts on Sepolia. Ark connects to no node by default (as Sigil's pages do): the holder gives an RPC URL in a box, which Ark checks for the chain and its contracts before keeping it. The build is not yet byte-for-byte reproducible: the zips carry timestamps.
 
 Gate: a colleague installs from the README alone, onboards, and sends on Sepolia.
 
 ## Open, and decided when reached
 
-- The session's automatic lock defaults to thirty idle minutes, which the holder can change. Tim confirmed it (2026-12-11).
+- Ark never locks by itself: only the holder locks it, or the browser closing. Tim removed the idle lock (2026-12-17).
 - Whether a top-up of the relay head is offered from the vault itself (a vault operation paying the head) or only from another wallet.
 - What chains beyond Sepolia and the local chain Ark offers, and when.

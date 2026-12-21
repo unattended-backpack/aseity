@@ -2,6 +2,13 @@
 // its Svelte files show them (listed in views.ts).
 import type { Entry } from '../lib/types';
 
+/**
+ * A batch's marker that stands for none of its entries: a batch rejected, whose entries did nothing. A marker otherwise
+ * is a row for each of its entries (`rowsOf`), which says what that entry asked for.
+ */
+export const wholeBatch = (e: Entry & { entry?: number }) => e.source === 'marker' && e.entry === undefined;
+export const REJECTED = 'a batch the judge rejected: its entries did nothing';
+
 /** Who a key belongs to: the name of a wallet kept in this browser, or the key, shortened. */
 export type Who = (key: string) => string;
 
@@ -12,6 +19,8 @@ export interface Column<E extends Entry = any> {
   text?: (e: E, who: Who) => string;
   /** What stands in for no text. */
   none?: string;
+  /** How many characters wide the column is (lib/columns.ts); none, and it shares what the others leave. */
+  chars?: number;
 }
 
 export interface App<E extends Entry = any> {
@@ -25,6 +34,4 @@ export interface App<E extends Entry = any> {
   /** A message, and what came of it, a line each. */
   asks(e: E, who: Who): string;
   did(e: E): string;
-  /** Its table of messages. */
-  columns: Column<E>[];
 }

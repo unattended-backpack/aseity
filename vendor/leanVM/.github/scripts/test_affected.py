@@ -25,8 +25,8 @@ class LeanTests(unittest.TestCase):
         cases = {
             "formal/Statement/Theorems.lean": LEAN,
             "formal/common/Common.lean": {"common", "lean_xmss", "lean_sphincs", "lean_da", "lean_vm"},
-            "formal/lean_xmss/XmssSecurity.lean": {"lean_xmss", "lean_vm"},
-            "formal/lean_sphincs/Sphincs.lean": {"lean_sphincs", "lean_vm"},
+            "formal/lean_xmss/LeanXmss.lean": {"lean_xmss", "lean_sphincs", "lean_vm"},
+            "formal/lean_sphincs/cli/SignatureKat.lean": {"lean_sphincs", "lean_vm"},
             "formal/lean_da/LeanDa.lean": {"lean_da", "lean_vm"},
             "formal/lean_vm/LeanVM/Cli/GuestCase.lean": {"lean_vm"},
             "formal/elf/Elf.lean": {"sig_asm"},
@@ -41,7 +41,7 @@ class LeanTests(unittest.TestCase):
             self.assertEqual(select(path), LEAN, path)
 
     def test_a_lakefile_or_a_statement_file_selects_the_scans(self):
-        self.assertEqual(select("formal/lean_xmss/lakefile.toml"), {"lean_xmss", "lean_vm"} | SCANS)
+        self.assertEqual(select("formal/lean_xmss/lakefile.toml"), {"lean_xmss", "lean_sphincs", "lean_vm"} | SCANS)
         self.assertEqual(select("formal/lean_da/lake-manifest.json"), {"lean_da", "lean_vm"} | SCANS)
         self.assertEqual(select("formal/lean_vm/LeanVM/Arithmetization/Statement.lean"), {"lean_vm"} | SCANS)
         self.assertEqual(select("formal/lean_vm/lakefile.lean"), {"lean_vm"} | SCANS)
@@ -77,7 +77,16 @@ class RustTests(unittest.TestCase):
         for path in ("crates/aggregation/src/lib.rs", "crates/zkdsl_compiler/zkDSL.md", "guests/lean_ethereum.py"):
             self.assertEqual(select(path), READERS, path)
         self.assertEqual(select("crates/keccak256/src/lib.rs"), READERS | {"sig_asm"})
-        self.assertEqual(select("crates/lean_sphincs/tests/lean_sphincs/known_answer.hex"), READERS | {"sig_asm"})
+        self.assertEqual(
+            select("crates/lean_sphincs/tests/lean_sphincs/known_answer.hex"), READERS | {"sig_asm", "lean_sphincs"}
+        )
+        self.assertEqual(
+            select("crates/lean_sphincs/tests/lean_sphincs/known_answer_rejects.hex"), READERS | {"sig_asm"}
+        )
+        self.assertEqual(
+            select("crates/lean_xmss/tests/lean_xmss/known_answer.hex"), READERS | {"sig_asm", "lean_sphincs"}
+        )
+        self.assertEqual(select("crates/lean_xmss/tests/lean_xmss/known_answer_rejects.hex"), READERS | {"sig_asm"})
         self.assertEqual(select("bench/src/main.rs"), RUST)
         self.assertEqual(select("scripts/tier-rustc"), RUST)
 
@@ -91,7 +100,6 @@ class WorkflowTests(unittest.TestCase):
     def test_what_a_job_calls_selects_that_job(self):
         self.assertEqual(select(".github/workflows/sig-asm-proofs.yml"), {"sig_asm"})
         self.assertEqual(select(".github/actions/proved-assembly/action.yml"), {"sig_asm"})
-        self.assertEqual(select(".github/scripts/sde-host.py"), {"rust"})
 
     def test_the_selection_selects_everything(self):
         for path in (".github/scripts/affected.py", ".github/scripts/test_affected.py",

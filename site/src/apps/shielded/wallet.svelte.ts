@@ -7,7 +7,7 @@ import { account } from '../../lib/account.svelte';
 
 /** The wallet in use, by name. */
 const who = () => account.using?.name ?? 'the wallet';
-import { messageOf } from '../../lib/format';
+import { etherExact, messageOf } from '../../lib/format';
 import { link } from '../../lib/link.svelte';
 import type { Hex } from '../../lib/types';
 
@@ -25,15 +25,23 @@ export interface Balance {
   private: { what: string; c: string; deposit: string; escrowed: number; revealed: boolean }[];
   spendable: string;
   said: string[];
+  /** What the wallet's own transactions not yet in the run give back to it: their change, or a split's notes. */
+  incoming?: string;
+  /** How many notes can be spent now, and what they hold; the most one payment moves now (the two largest). */
+  ready?: number;
+  ready_value?: string;
+  most?: string;
 }
 
+export { KEEP_READY } from './keep';
+
 interface Body {
-  machine: number;
-  first: string;
-  second: string;
-  witnessed: boolean;
+  /** A spend or a reveal: the posted entry and its credential's proof. */
+  entry?: unknown;
+  proof?: string;
   [more: string]: unknown;
 }
+
 
 type Reveal = { c: string; what: string; body: Body; proof_bytes: number } | { what: string; why: string };
 
@@ -49,15 +57,18 @@ function chainState(): Promise<unknown> {
   });
 }
 
-/** Hand a message to the operator: it answers with the message's id. */
+/**
+ * Hand an entry to the operator: a spend or a reveal, with its credential's proof (`{entry, proof}`), which the
+ * operator pools until a batch carries it. It answers with the message's word.
+ */
 function handOver(body: Body): Promise<string> {
   return new Promise((done, fail) => {
     const stop = link.hear((f) => {
-      if (f.type === 'submitted' && f.machine === body.machine) (stop(), done(String(f.id)));
-      else if (f.type === 'error' && f.about === 'submit') (stop(), fail(new Error(String(f.message))));
+      if (f.type === 'entry') (stop(), done(String(f.word)));
+      else if (f.type === 'error' && f.about === 'entry') (stop(), fail(new Error(String(f.message))));
     });
-    setTimeout(() => (stop(), fail(new Error('the operator did not answer'))), 60_000);
-    if (!link.say({ ...body, type: 'submit' })) (stop(), fail(new Error('no operator is connected')));
+    setTimeout(() => (stop(), fail(new Error('the operator did not answer'))), 120_000);
+    if (!link.say({ type: 'entry', entry: body.entry, proof: body.proof })) (stop(), fail(new Error('no operator is connected')));
   });
 }
 
@@ -70,6 +81,10 @@ export class ShieldedWallet {
   busy = $state(false);
   /** What is under way, and since when: the wallet proving, or a transaction on its way. */
   doing = $state('');
+  /** Whether a spend may anchor to a root before the hub decides the batches it depends on (decision 17: opt-in). */
+  optimistic = $state(false);
+  /** Whether the page asks the wallet to split a note whenever fewer than `KEEP_READY` are ready (each asked for). */
+  keepReady = $state(false);
   since = $state(0);
   text = $state('');
   kind = $state<'' | 'good' | 'bad'>('');
@@ -86,7 +101,7 @@ export class ShieldedWallet {
 
   async #ask<T>(method: string, more: object = {}): Promise<T> {
     const chain = await chainState();
-    return (await account.call(method, [{ chain, machine: this.machine, ...more }])) as T;
+    return (await account.call(method, [{ chain, machine: this.machine, optimistic: this.optimistic, ...more }])) as T;
   }
 
   /** Runs `work` as the one thing under way, saying what it does. */
@@ -106,6 +121,9 @@ export class ShieldedWallet {
     this.doing = '';
   }
 
+  /** The wallet has answered, or failed to, at least once: until then what it holds is not known, and shows as a skeleton. */
+  asked = $state(false);
+
   /** The address and the notes, from the wallet. */
   async refresh(quiet = false) {
     try {
@@ -114,6 +132,7 @@ export class ShieldedWallet {
     } catch (error) {
       if (!quiet) this.say(messageOf(error), 'bad');
     }
+    this.asked = true;
   }
 
   async #mined(hash: Hex, what: string) {
@@ -139,7 +158,7 @@ export class ShieldedWallet {
       await this.#mined(hash, 'Deposit sent');
       this.doing = 'Deposit mined: waiting for the operator to take it into the run';
       const found = await this.#until((b) => BigInt(b.spendable) >= before + BigInt(amount));
-      this.say(found ? `Deposited ${amount} wei: the note is yours, and spendable now.` : 'Deposited: the note appears once the operator reads the chain.', 'good');
+      this.say(found ? `Deposited ${etherExact(amount)} Ether as two notes of about half each: both yours, and spendable now, each by a payment of its own.` : 'Deposited: the notes appear once the operator reads the chain.', 'good');
     });
   }
 
@@ -150,14 +169,34 @@ export class ShieldedWallet {
       const seconds = ((Date.now() - this.since) / 1000).toFixed(1);
       this.doing = 'Handing it to the operator';
       await handOver(made.body);
-      this.say(`Proven in ${who()} in ${seconds} s and handed to the operator: the ${made.what}. It is in the run within seconds, and settles with the next settlement.`, 'good');
-      await this.#until((b) => b.pending.every((p) => p.in_run));
+      this.say(`Proven in ${who()} in ${seconds} s and handed to the operator: the ${made.what}. It enters the run once a batch carries it (Post, beside Settle), and settles with the next settlement.`, 'good');
     });
   }
 
-  /** A private payment through the vault: the wallet proves it and posts its commitment; the page reveals it once the run holds the commitment. */
+  /**
+   * Split the largest note ready into two, paid to the wallet itself, and hand the split to the operator: two notes
+   * let two payments go in one batch. `alone` splits even the only note ready, which the split ties up until it is
+   * posted. Whether a split was handed over.
+   */
+  split(alone: boolean) {
+    return this.#run(`${who()} proves the split`, async () => {
+      const made = await this.#ask<{ body: Body; what: string } | null>('pcs_shieldedSplit', { alone });
+      if (!made) return this.say('No note is worth splitting: none worth splitting is ready' + (alone ? '.' : ', or only one is.'), '');
+      this.doing = 'Handing it to the operator';
+      await handOver(made.body);
+      this.say(`The ${made.what}, handed to the operator: its two notes are yours once a batch carries it.`, 'good');
+      await this.refresh(true);
+    });
+  }
+
+  /** Whether a split this wallet made waits to enter the run. */
+  get splitting(): boolean {
+    return (this.balance?.pending ?? []).some((p) => p.what.startsWith('split') && !p.in_run && !p.stale);
+  }
+
+  /** A private payment through the vault: the wallet makes it and posts its commitment; the page reveals it once the run holds the commitment. */
   private(to: string, amount: string) {
-    return this.#run(`${who()} proves the private payment`, async () => {
+    return this.#run(`${who()} makes the private payment`, async () => {
       const { hash, c } = await this.#ask<{ hash: Hex; c: string }>('pcs_shieldedPrivate', { to, amount });
       await this.#mined(hash, 'Commitment sent');
       this.doing = 'Commitment mined: waiting for the operator to read it, to reveal it';
@@ -177,7 +216,7 @@ export class ShieldedWallet {
     for (const r of ready) {
       this.doing = 'Handing the reveal to the operator';
       await handOver(r.body);
-      this.say(`Revealed: the ${r.what}. The operator proves its leaf at the run's tip, beside the proof the wallet made; it claims the escrowed wei, and settles with the next settlement.`, 'good');
+      this.say(`Revealed: the ${r.what}, an entry the wallet proved, in the operator's pool. Post the pool (beside Settle): the batch's reveal claims the escrowed Ether.`, 'good');
     }
     if (!ready.length && !c) {
       const why = reveals.map((r) => ('why' in r ? `${r.what}: ${r.why}` : '')).filter(Boolean);
@@ -188,7 +227,7 @@ export class ShieldedWallet {
   }
 
   reveal() {
-    return this.#run('Handing the reveal to the operator, which proves it at the tip', async () => {
+    return this.#run(`${who()} proves the reveal`, async () => {
       await this.#reveal();
     });
   }
@@ -198,7 +237,16 @@ export class ShieldedWallet {
       const { hash, cancelled } = await this.#ask<{ hash: Hex | null; cancelled: number }>('pcs_shieldedCancel');
       if (!hash) return this.say('The escrow holds nothing this vault posted.', '');
       await this.#mined(hash, 'Cancel sent');
-      this.say(`Cancelled ${cancelled}: the wei is an exit of the machine to this vault, paid once a settlement takes it in.`, 'good');
+      this.say(`Cancelled ${cancelled}: the Ether is an exit of the machine to this vault, paid once a settlement takes it in.`, 'good');
+      await this.refresh(true);
+    });
+  }
+
+  /** Forget a kept transaction that can never apply (its anchor left the run), rather than make it again. */
+  forget(id: string) {
+    return this.#run(`${who()} forgets the transaction`, async () => {
+      const { forgot } = await this.#ask<{ forgot: string }>('pcs_shieldedForget', { id });
+      this.say(`Forgotten: the ${forgot}. It could never apply, and its notes are yours to spend.`, 'good');
       await this.refresh(true);
     });
   }

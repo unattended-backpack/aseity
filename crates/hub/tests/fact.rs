@@ -5,7 +5,7 @@
 use fiat_shamir_prover::merkle::hash_to_scalars;
 use hub::*;
 use lean_vm_core::StableProver;
-use primitives::field::F128;
+use primitives::field::F192;
 use rand::SeedableRng;
 use rand::rngs::StdRng;
 use std::sync::LazyLock;
@@ -41,11 +41,11 @@ fn plain(app: &App, secret: &Word) -> FactProof {
 /// A zero-knowledge proof of `app` stating the fact of `secret`, told it is `head_of`.
 fn zk(app: &App, head_of: &App, secret: &Word) -> FactProof {
     let mut witness = head_of.fact_head();
-    witness.push(("stub_secret".to_string(), vec![hash_to_scalars::<F128>(secret).to_vec()]));
+    witness.push(("stub_secret".to_string(), vec![hash_to_scalars::<F192>(secret).to_vec()]));
     let made = FactProof { program: head_of.id(), fact: fact_of(secret), zk: true, proof: Vec::new() };
     let mut rng = StdRng::seed_from_u64(7);
     let at = std::time::Instant::now();
-    let (proof, _) = lean_vm_core::cpu::prove_zk(app.program(), &witness, made.public_input_scalars(), 1, &mut rng)
+    let (proof, _) = hub::prove_app_zk(app.program(), &witness, made.public_input_scalars(), 1, &mut rng)
         .expect("the fact proves in zero knowledge");
     println!("zero-knowledge fact proof: {} bytes, {:.2} s", proof.len(), at.elapsed().as_secs_f64());
     FactProof { proof, ..made }
@@ -124,7 +124,7 @@ fn a_fact_node_refuses_another_fact() {
     // Driven past the host's check, the guest refuses: the word it rebuilds is not what the proof was made under.
     let refused = prove_fact_as::<StableProver>(&FACTS, &FACTS, &open, 1, |hints| {
         let head = hints.entry_mut("lift_head", 0);
-        head[1] = F128::new(head[1].c0 ^ 1, head[1].c1);
+        head[1] = F192::new(head[1].c0 ^ 1, head[1].c1, 0);
     });
     assert!(refused.is_err());
     let why = last_refusal().expect("the node ran and was refused");
@@ -148,10 +148,26 @@ fn a_leaf_is_no_fact_and_a_fact_is_no_leaf() {
     assert!(matches!(prove_fact_as::<StableProver>(&STUB, &STUB, &posing, 1, |_| {}), Err(HubError::InvalidChild)));
     // A fact's proof handed to the plain lift as a leaf of its program.
     let open = plain(&FACTS, &SECRET);
-    let posing = LeafProof { program: FACTS.id(), domain: [0x5a; 32], ends, claim: None, proof: open.proof.clone() };
+    let posing = LeafProof { program: FACTS.id(), domain: [0x5a; 32], ends, proof: open.proof.clone() };
     assert!(prove_lift_as::<StableProver>(&FACTS, &FACTS, &posing, 1, |_| {}).is_err());
     match last_refusal() {
         Some(why) => println!("a fact as a leaf, refused by the guest: {why}"),
         None => println!("a fact as a leaf, refused by the host: it does not replay under a leaf's word"),
+    }
+}
+
+/// No app proof the hub cannot take is made: a zero-knowledge proof at another rate is of another shape than the
+/// hub's (`ZK_SHAPES`), and `prove_app_zk` refuses it before proving.
+#[test]
+fn a_zero_knowledge_proof_of_another_shape_is_not_made() {
+    let mut witness = FACTS.fact_head();
+    witness.push(("stub_secret".to_string(), vec![hash_to_scalars::<F192>(&SECRET).to_vec()]));
+    let made = FactProof { program: FACTS.id(), fact: fact_of(&SECRET), zk: true, proof: Vec::new() };
+    let shape = zk_shape(FACTS.program(), &witness, made.public_input_scalars(), 1).expect("the fact runs");
+    assert!(ZK_SHAPES.contains(&shape), "at rate 1 the stand-in's shape {shape:?} is the hub's");
+    let mut rng = StdRng::seed_from_u64(9);
+    match prove_app_zk(FACTS.program(), &witness, made.public_input_scalars(), 2, &mut rng) {
+        Err(ZkProveError::Shape(refused)) => assert_eq!(refused, (shape.0, 2)),
+        other => panic!("a proof at rate 2 is refused for its shape, not {:?}", other.map(|(p, _)| p.len())),
     }
 }

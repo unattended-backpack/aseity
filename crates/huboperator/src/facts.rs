@@ -131,6 +131,7 @@ pub fn restore(shared: &Shared) {
 
 /// The Merkle root a settlement keeps of its facts (`Hub.factRoot`): the facts' words, zeros up to the next power
 /// of two, each pair hashed a level at a time.
+#[cfg(test)]
 pub fn root(stated: &[(Word, Word)]) -> Word {
     hubsettle::fact_root(&stated.iter().map(|(program, fact)| hub::word_fact(program, fact)).collect::<Vec<_>>())
 }
@@ -200,12 +201,26 @@ pub fn stated_in(logs: &[serde_json::Value]) -> Vec<Word> {
 pub fn stated_on_chain(rpc: &crate::chain::Rpc, hub: &str, stated: &[(Word, Word)], sets: &[usize]) -> bool {
     let whole = [stated.len()];
     let sets = if sets.is_empty() { &whole[..] } else { sets };
+    // A leaf under the batch fact program stands for the batch fact the hub recorded for the batch (`Hub._leafWord`).
+    let words: Option<Vec<Word>> = stated
+        .iter()
+        .map(|(program, fact)| {
+            if *program == hub::posted::BATCH_FACT {
+                rpc.call_words(hub, "batchFacts(bytes32)", &[*fact]).ok()?.get(..32)?.try_into().ok()
+            } else {
+                Some(hub::word_fact(program, fact))
+            }
+        })
+        .collect();
+    let Some(words) = words else { return false };
     let mut at = 0;
     sets.iter().all(|&n| {
-        let set = &stated[at.min(stated.len())..(at + n).min(stated.len())];
+        let set = &words[at.min(words.len())..(at + n).min(words.len())];
         at += n;
         set.is_empty()
-            || rpc.call_words(hub, "factSets(bytes32)", &[root(set)]).is_ok_and(|count| count.iter().any(|&byte| byte != 0))
+            || rpc
+                .call_words(hub, "factSets(bytes32)", &[hubsettle::fact_root(set)])
+                .is_ok_and(|count| count.iter().any(|&byte| byte != 0))
     })
 }
 

@@ -141,7 +141,14 @@ pub fn landing_json(root: &RootProof, domain: &Word) -> String {
         .defer_point()
         .into_iter()
         .chain([root.defer_value()])
-        .map(|x| format!("\"0x{:x}\"", x.c0 as u128 | (x.c1 as u128) << 64))
+        .map(|x| {
+            // One word, `c0 + c1 2^64 + c2 2^128`, as the contracts hold an element of E.
+            let low = x.c0 as u128 | (x.c1 as u128) << 64;
+            match x.c2 {
+                0 => format!("\"0x{low:x}\""),
+                c2 => format!("\"0x{c2:x}{low:032x}\""),
+            }
+        })
         .collect();
     format!(
         "{{\n\"before\": \"0x{}\",\n\"after\": \"0x{}\",\n\"inbox\": \"0x{}\",\n\"public_input\": \"0x{}\",\n\"claim\": [{}]\n}}\n",

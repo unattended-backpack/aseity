@@ -4,6 +4,9 @@ pragma solidity ^0.8.31;
 import { Codec } from "../machine/Codec.sol";
 import { F } from "../verifier/F.sol";
 import { Verifier, Program } from "../verifier/Verifier.sol";
+import { Judge } from "./Judge.sol";
+import { Exit, Opening, Outbox } from "./Outbox.sol";
+import { Uploads } from "./Uploads.sol";
 
 /**
   One machine's step in a settlement: where it starts, where it moves to, and
@@ -16,7 +19,6 @@ import { Verifier, Program } from "../verifier/Verifier.sol";
     by the end of the step.
   @param queue The machine's queue position at the end of the step's run: the
     first queued message it leaves unconsumed.
-  @param batched Whether the run holds any message that was not queued.
 */
 struct Step {
   uint256 machine;
@@ -24,7 +26,6 @@ struct Step {
   bytes32 afterwards;
   bytes32 consumed;
   uint256 queue;
-  bool batched;
 }
 
 /**
@@ -55,35 +56,19 @@ struct Level {
   uint256 place;
 }
 
-/**
-  One message of a run (`Hub.stage`).
-
-  @param kind `QUEUED` (the next queued message; both streams empty), `WHOLE`
-    (both streams, given here) or `WITNESSED` (the first stream only; the second
-    is the prover's, and the proof answers for it).
-  @param first The message's first byte string.
-  @param second The message's second byte string.
-*/
-struct Entry {
-  uint8 kind;
-  bytes first;
-  bytes second;
-}
-
 /// A call names a machine nobody created.
 error UnknownMachine ();
 
-/// A run is extended from no run that was recorded.
-error UnknownRun ();
-
-/// A run takes a queued message nobody has posted yet.
-error EmptyQueue ();
-
-/// An entry of a run is of no kind, or carries bytes its kind has none of.
-error BadEntry ();
+/// A batch is posted over an upload that is not closed, or was posted already.
+error UnknownUpload ();
 
 /// No step of a settlement applied.
 error NothingSettled ();
+
+/// A settlement's openings are not one for each step, or an applied step's
+/// opening does not hash to where it moves its machine, or does not publish
+/// exactly the exits its outbox gained (`Opening`).
+error BadOpening ();
 
 /// A machine's name is empty, or longer than `MAX_NAME` bytes.
 error BadName ();
@@ -113,6 +98,12 @@ error NotLanded ();
 /// A message is posted to a machine by an account that did not create it.
 error NotCreator ();
 
+/// A settlement states the fact of a batch nobody posted.
+error UnknownBatch ();
+
+/// A verdict contrary to the one a batch already has: the first one stands.
+error Contrary ();
+
 /**
   @custom:benediction DEVS BENEDICAT ET PROTEGAT CONTRACTVM MEVM
   @title Hub
@@ -134,13 +125,12 @@ error NotCreator ();
   commitment to the message into its accumulator: the order of posting is the
   order the machine consumes its messages in.
 
-  Messages reach a machine two ways. Its creator posts one to its queue, on L1;
-  anyone stages a run of messages for it (`stage`): queued ones in the queue's order,
-  and others carried whole or witnessed, whose bytes the run's log keeps. A
-  settlement consumes a run that starts where the machine's last one ended. A
-  run that holds anything but queued messages settles only while no message has
-  waited in the queue longer than `DEADLINE`: nobody can keep a queued message
-  out for long.
+  Messages reach a machine two ways, both through its queue. Its creator posts
+  one, on L1; and anyone posts a batch of entries (`postMessages`), uploaded
+  first, whose marker joins the queue of each machine it holds entries for. A
+  settlement consumes the queue from where the machine's last step ended, in
+  its order, and folds the verdict of every batch whose marker it crosses: a
+  step consumes nothing the queue does not hold.
 
   Anyone settles: one root of the hub's proof tree, verified by `verifier`
   against the one program this contract was deployed for, which is the tree's
@@ -239,8 +229,8 @@ contract Hub {
   );
 
   /**
-    Message `index` of `machine` was posted to its queue: its two strings,
-    whole, and what the inbox commits to of it. The queue's messages are
+    Message `index` of `machine` was posted to its queue: its bytes, whole,
+    and what the inbox commits to of it. The queue's messages are
     consumed in the order of these logs.
 
     @param machine The machine's index.
@@ -248,8 +238,7 @@ contract Hub {
     @param commitment What the inbox commits to of the message.
     @param origin The L1 account the creator posted the message for.
     @param value The wei the creator holds for the message.
-    @param first The message's first byte string, as posted.
-    @param second The message's second byte string, as posted.
+    @param message The message's bytes, as posted.
   */
   event Posted (
     uint256 indexed machine,
@@ -257,47 +246,14 @@ contract Hub {
     bytes32 commitment,
     address origin,
     uint256 value,
-    bytes first,
-    bytes second
-  );
-
-  /**
-    A run of `machine` was extended: from where it stood (`at`, `atQueue`,
-    `atBatched`), by the entries of the `stage` call, to `reached`,
-    `reachedQueue` and `reachedBatched`. The run starts at `from` and
-    `fromQueue`. The entries' bytes are in the call's calldata, not here: a
-    reader takes them from the transaction's input, or from a trace of it when
-    the call was made from inside another contract, and knows them for the
-    call's by the accumulator they reach. A queued entry is the queue's next
-    message.
-
-    @param machine The machine's index.
-    @param from The accumulator the run starts from.
-    @param fromQueue The queue position the run starts from.
-    @param at The accumulator the run stood at before these entries.
-    @param atQueue The queue position it stood at.
-    @param atBatched Whether it held a message that was not queued.
-    @param reached The accumulator after these entries.
-    @param reachedQueue The queue position after them.
-    @param reachedBatched Whether the run now holds one that was not queued.
-  */
-  event Staged (
-    uint256 indexed machine,
-    bytes32 from,
-    uint256 fromQueue,
-    bytes32 at,
-    uint256 atQueue,
-    bool atBatched,
-    bytes32 reached,
-    uint256 reachedQueue,
-    bool reachedBatched
+    bytes message
   );
 
   /**
     A step of `machine` was settled: its configuration moved from `before` to
-    `afterwards`, consuming the run from the last settled accumulator and queue
-    position to `inbox`, `queue` and `batched`. A machine listed twice in one
-    settlement logs once per step.
+    `afterwards`, consuming the queue from where the last step ended to
+    `inbox` and `queue`. A machine listed twice in one settlement logs once per
+    step.
 
     @param machine The machine's index.
     @param before The hash of the configuration settled before the step.
@@ -305,15 +261,62 @@ contract Hub {
     @param inbox The inbox accumulator of the messages consumed by the end of
       the step.
     @param queue The first queued message left unconsumed.
-    @param batched Whether the run held a message that was not queued.
   */
   event Settled (
     uint256 indexed machine,
     bytes32 before,
     bytes32 afterwards,
     bytes32 inbox,
-    uint256 queue,
-    bool batched
+    uint256 queue
+  );
+
+  /**
+    A settlement moved `machine` to the configuration `configuration`, which
+    opens to these words (`Opening`): what the machine holds and owes, for
+    anyone to read from the chain.
+
+    @param machine The machine's index.
+    @param configuration The configuration's hash.
+    @param app The kind's own word.
+    @param inbox The inbox word.
+    @param held The wei deposited and not paid out.
+    @param outbox The root of the outbox.
+    @param exits How many exits the outbox holds.
+    @param escrow The escrow's word.
+    @param posted The posted part's word.
+  */
+  event Opened (
+    uint256 indexed machine,
+    bytes32 configuration,
+    bytes32 app,
+    bytes32 inbox,
+    uint256 held,
+    bytes32 outbox,
+    uint256 exits,
+    bytes32 escrow,
+    bytes32 posted
+  );
+
+  /**
+    A settlement took exit `index` into `machine`'s outbox: a call the machine
+    makes on L1, which anyone executes through its vault.
+
+    @param machine The machine's index.
+    @param index The exit's index in the outbox.
+    @param to The account it calls, as a word.
+    @param value The wei it sends.
+    @param origin The account inside the machine it is from.
+    @param owner The account that may give it up, as a word.
+    @param data The data it calls with.
+  */
+  event Owed (
+    uint256 indexed machine,
+    uint256 indexed index,
+    bytes32 to,
+    uint256 value,
+    bytes32 origin,
+    bytes32 owner,
+    bytes data
   );
 
   /**
@@ -366,9 +369,10 @@ contract Hub {
 
   /**
     A verified step of `machine` did not apply, for `reason`: 1, the machine
-    stands elsewhere than `before`; 2, its run was never staged from where the
-    machine's last one ended; 3, it holds messages that were not queued while a
-    queued one has waited past the deadline.
+    stands elsewhere than `before`; 2, its run is not the queue's from where the
+    machine's last step ended; 6, it crosses a batch with no verdict yet; 7, it
+    crosses more batches than `MAX_STEP_BATCHES`. (Reasons 3 to 5 were of runs
+    the hub no longer takes.)
 
     @param machine The machine's index.
     @param before The configuration the step starts from.
@@ -381,10 +385,98 @@ contract Hub {
   );
 
   /**
+    Machine `machine` takes kind `k + 1` of message from `programs[k]`, for
+    ever.
+
+    @param machine The machine's index.
+    @param programs Its credential programs, kind 1 first.
+  */
+  event Programs (
+    uint256 indexed machine,
+    bytes32[] programs
+  );
+
+  /**
+    A batch of messages was posted (`postMessages`).
+
+    @param batch The batch's id.
+    @param poster Who posted it.
+    @param upload The upload it closed.
+    @param fingerprint The upload's fingerprint.
+    @param length The aggregate's length in bytes.
+    @param header The hash of the aggregate's deferred claim.
+    @param word The aggregate word the hub computed.
+    @param entries The entries hash.
+    @param count How many entries it holds.
+    @param headerCells The deferred claim itself, which anyone who lands the
+      batch needs beside the uploaded proof: the proof's public input commits
+      to it.
+  */
+  event Messages (
+    bytes32 indexed batch,
+    address indexed poster,
+    bytes32 upload,
+    bytes32 fingerprint,
+    uint256 length,
+    bytes32 header,
+    bytes32 word,
+    bytes32 entries,
+    uint256 count,
+    bytes headerCells
+  );
+
+  /**
+    Batch `batch` put its marker at place `index` of machine `machine`'s queue.
+
+    @param machine The machine's index.
+    @param index The marker's place.
+    @param commitment What the inbox commits to of it.
+    @param batch The batch's id.
+    @param entries The machine's running entries hash over the batch.
+  */
+  /**
+    Batch `batch` got its verdict: `ACCEPTED` by a settlement that stated its
+    batch fact, or `REJECTED`.
+
+    @param batch The batch's id.
+    @param verdict The verdict.
+  */
+  event Verdict (
+    bytes32 indexed batch,
+    uint8 verdict
+  );
+
+  event Marker (
+    uint256 indexed machine,
+    uint256 index,
+    bytes32 commitment,
+    bytes32 batch,
+    bytes32 entries
+  );
+
+  /**
     The words one list of a settlement's tree holds, at most: the children one
     bundle of the proof tree takes.
   */
   uint256 public constant FANOUT = 16;
+
+  /**
+    The program a settlement's fact names to state a batch fact
+    (`docs/posted-standard.md`, "Batch fact"): the fact is then the batch id,
+    and its word the batch fact this contract recorded for it. No program's id,
+    a hash of its rows, is this.
+  */
+  bytes32 public constant BATCH_FACT = "hub/batch";
+
+  /// A batch's verdicts: its aggregate verified over its bytes, or refused.
+  uint8 public constant ACCEPTED = 1;
+  uint8 public constant REJECTED = 2;
+
+  /**
+    The most batches one step's range crosses: the walk over them stays well
+    under the gas cap.
+  */
+  uint256 public constant MAX_STEP_BATCHES = 32;
 
   /// A byte of a settlement's shape: the next step's word.
   uint8 public constant SHAPE_STEP = 0;
@@ -400,18 +492,6 @@ contract Hub {
 
   /// The bytes a machine's name holds, at most.
   uint256 public constant MAX_NAME = 64;
-
-  /**
-    How long a queued message may wait before runs that hold anything else stop
-    settling for its machine.
-  */
-  uint256 public constant DEADLINE = 30 minutes;
-
-  /// The kinds of an `Entry`.
-  uint8 public constant QUEUED = 0;
-  uint8 public constant WHOLE = 1;
-  uint8 public constant WITNESSED = 2;
-  uint8 public constant REVEAL = 3;
 
   /**
     The tags that end the hash of one machine's word and of a root's list of
@@ -455,8 +535,23 @@ contract Hub {
   /// This chain and this contract: what every machine's domain starts from.
   bytes32 public immutable base;
 
+  /// Where posted batches' aggregates are uploaded: deployed by this contract.
+  Uploads public immutable uploads;
+
+  /**
+    The L1 judge of posted batches, deployed by this contract: it alone
+    records a verdict here besides a landing (`record`).
+  */
+  Judge public immutable judge;
+
   /// Every machine created, by index.
   Machine[] public machines;
+
+  /// How many exits each machine's outbox holds where it is settled: all of
+  /// them published (`Owed`).
+  mapping (
+    uint256 _machine => uint256 _exits
+  ) public exitCount;
 
   /// Every machine's queue, by position.
   mapping (
@@ -465,10 +560,50 @@ contract Hub {
     )
   ) public queue;
 
-  /// The runs staged, by `runKey`.
+  /// The batch posted over each upload, by upload id, or zero for none.
   mapping (
-    bytes32 _key => bool _staged
-  ) public staged;
+    bytes32 _upload => bytes32 _batch
+  ) public batchOf;
+
+  /**
+    The program each machine takes each kind of message from, fixed at its
+    creation (`createWithPrograms`), or zero.
+  */
+  mapping (
+    uint256 _machine => mapping (
+      uint256 _kind => bytes32 _program
+    )
+  ) public programOf;
+
+  /**
+    The batch fact each posted batch of messages waits for
+    (`docs/posted-standard.md`, "Batch fact"), by batch id: what a node that
+    verified its aggregate over exactly its bytes states.
+  */
+  mapping (
+    bytes32 _batch => bytes32 _fact
+  ) public batchFacts;
+
+  /// Each batch's verdict, `ACCEPTED` or `REJECTED`, or zero while it has none.
+  mapping (
+    bytes32 _batch => uint8 _verdict
+  ) public verdicts;
+
+  /**
+    Each machine's verdict chain as far as it has been settled: the running
+    `vacc` over every batch whose marker it has consumed, in order, from zero
+    at its creation (`docs/posted-standard.md`, "Verdict chain").
+  */
+  mapping (
+    uint256 _machine => bytes32 _vacc
+  ) public vaccs;
+
+  /// The batch whose marker stands at each queue position, or zero.
+  mapping (
+    uint256 _machine => mapping (
+      uint256 _index => bytes32 _batch
+    )
+  ) public batchAt;
 
   /**
     Every set of facts a settlement stated: the Merkle root of their words
@@ -526,6 +661,8 @@ contract Hub {
       )
     );
     base = Codec.domain(block.chainid, address(this));
+    uploads = new Uploads();
+    judge = new Judge();
   }
 
   /**
@@ -543,7 +680,7 @@ contract Hub {
     bytes32 _kind,
     bytes32 _genesis,
     string calldata _name
-  ) external returns (uint256) {
+  ) public returns (uint256) {
     if (bytes(_name).length == 0 || bytes(_name).length > MAX_NAME) {
       revert BadName();
     }
@@ -562,6 +699,35 @@ contract Hub {
   }
 
   /**
+    `create`, with the program the machine takes each kind of message from,
+    fixed now and forever (`docs/posted-standard.md`, "Message"): `programs[k]`
+    for kind `k + 1`. A posted entry of a kind must be made by its program
+    (`Uploads.appendEntry`); a bad program means a new machine.
+
+    @param _kind As `create`.
+    @param _genesis As `create`.
+    @param _name As `create`.
+    @param _programs The credential programs, kind 1 first; none is zero.
+
+    @return _machine The new machine's index.
+  */
+  function createWithPrograms (
+    bytes32 _kind,
+    bytes32 _genesis,
+    string calldata _name,
+    bytes32[] calldata _programs
+  ) external returns (uint256 _machine) {
+    _machine = create(_kind, _genesis, _name);
+    for (uint256 k = 0; k < _programs.length; ++k) {
+      if (_programs[k] == 0) {
+        revert BadShape();
+      }
+      programOf[_machine][k + 1] = _programs[k];
+    }
+    emit Programs(_machine, _programs);
+  }
+
+  /**
     How many machines have been created.
 
     @return _ The length of `machines`.
@@ -571,22 +737,22 @@ contract Hub {
   }
 
   /**
-    Post a message to `machine` for `origin`, holding `value` wei for it: two
-    byte strings, each at most `Codec.MAX_BYTES` long. Only the machine's
+    Post a message to `machine` for `origin`, holding `value` wei for it: a
+    string of bytes at most `Codec.MAX_BYTES` long, which the hub keeps and
+    never reads; what it means is the machine's. Only the machine's
     creator posts, which for a machine of the standard is its vault
     (`MachineVault`): the hub believes the origin and the value the creator
     gives, and holds no ether itself. The inbox commits to
 
-      H(H(flat(first), flat(second)), H(origin, value))
+      H(flat(message), H(origin, value))
 
-    which no staged entry can be (see `stage`).
+    which no batch's marker can be (`Posted.marker`).
 
     @param _machine The machine's index; reverts with `UnknownMachine` unless it
       was created, and with `NotCreator` unless the caller created it.
     @param _origin The L1 account the message is from.
     @param _value The wei held for the message.
-    @param _first The message's first byte string.
-    @param _second The message's second byte string.
+    @param _message The message's bytes.
 
     @return _ What the inbox commits to of the message.
   */
@@ -594,8 +760,7 @@ contract Hub {
     uint256 _machine,
     address _origin,
     uint256 _value,
-    bytes calldata _first,
-    bytes calldata _second
+    bytes calldata _message
   ) public returns (bytes32) {
     if (_machine >= machines.length) {
       revert UnknownMachine();
@@ -604,12 +769,12 @@ contract Hub {
       revert NotCreator();
     }
     Machine storage m = machines[_machine];
-    bytes32 _commitment = queued(_origin, _value, _first, _second);
+    bytes32 _commitment = queued(_origin, _value, _message);
     uint256 _index = m.messages++;
     queue[_machine][_index] =
       Queued({ commitment: _commitment, time: uint64(block.timestamp) });
     emit Posted(
-      _machine, _index, _commitment, _origin, _value, _first, _second
+      _machine, _index, _commitment, _origin, _value, _message
     );
     return _commitment;
   }
@@ -619,19 +784,17 @@ contract Hub {
 
     @param _origin The L1 account the message is from.
     @param _value The wei held for it.
-    @param _first The message's first byte string.
-    @param _second The message's second byte string.
+    @param _message The message's bytes.
 
-    @return _ `H(H(flat(first), flat(second)), H(origin, value))`.
+    @return _ `H(flat(message), H(origin, value))`.
   */
   function queued (
     address _origin,
     uint256 _value,
-    bytes calldata _first,
-    bytes calldata _second
+    bytes calldata _message
   ) public pure returns (bytes32) {
     return Codec.hash(
-      Codec.hash(Codec.flat(_first), Codec.flat(_second)),
+      Codec.flat(_message),
       Codec.hash(bytes32(uint256(uint160(_origin))), bytes32(_value))
     );
   }
@@ -661,135 +824,21 @@ contract Hub {
   }
 
   /**
-    The key a run is recorded by: its machine, where it starts, where it has
-    reached, and whether it holds a message that was not queued.
-
-    @param _machine The machine's index.
-    @param _from The accumulator the run starts from.
-    @param _fromQueue The queue position it starts from.
-    @param _reached The accumulator it has reached.
-    @param _reachedQueue The queue position it has reached.
-    @param _batched Whether it holds a message that was not queued.
-
-    @return _ The key.
-  */
-  function runKey (
-    uint256 _machine,
-    bytes32 _from,
-    uint256 _fromQueue,
-    bytes32 _reached,
-    uint256 _reachedQueue,
-    bool _batched
-  ) public pure returns (bytes32) {
-    return keccak256(
-      abi.encode(
-        _machine, _from, _fromQueue, _reached, _reachedQueue, _batched
-      )
-    );
-  }
-
-  /**
-    Extend a run of `machine` by `entries`. The run starts at `from` and
-    `fromQueue` and stands at `at`, `atQueue`, `atBatched`: recorded before, or
-    the run of no message (`at` and `atQueue` are `from` and `fromQueue`, and
-    `atBatched` false). Anyone stages, and a run never settled changes nothing.
+    The configuration `machine` stands at: where its last settlement took it,
+    or its genesis. A withdrawal reads it without a pin.
 
     @param _machine The machine's index; reverts with `UnknownMachine` unless it
       was created.
-    @param _from The accumulator the run starts from.
-    @param _fromQueue The queue position the run starts from.
-    @param _at The accumulator the run stands at.
-    @param _atQueue The queue position it stands at.
-    @param _atBatched Whether it holds a message that was not queued; reverts
-      with `UnknownRun` unless the run so far was recorded.
-    @param _entries The messages, in order; reverts with `EmptyQueue` on a
-      queued one beyond the queue, `BadEntry` on an entry of no kind or with
-      bytes its kind has none of, and `TooLong` on a stream too long. A whole
-      entry commits to `H(flat(first), flat(second))` and a witnessed one to
-      `H(flat(first), WITNESSED)`. A reveal opens the commitment `c` of a
-      private message posted through the vault and claims the escrow's entry
-      `n` its wei waits in: its first stream is public and its second is `c`
-      then `n` as a uint256 (64 bytes), and it commits to `H(flat(first),
-      H(H(c, REVEALED), n))`. Only a leaf whose escrow holds entry `n` open
-      under `c` takes it. None is ever a queued message's commitment
-      (`post`): its left half hashes 64 bytes where `flat` hashes at least
-      304, and its right half is no tag. So a whole copy of a queued
-      message's bytes is a message of no origin and no value.
 
-    @return _reached The accumulator the run reaches.
-    @return _reachedQueue The queue position it reaches.
-    @return _batched Whether it now holds a message that was not queued.
+    @return _ Its current configuration.
   */
-  function stage (
-    uint256 _machine,
-    bytes32 _from,
-    uint256 _fromQueue,
-    bytes32 _at,
-    uint256 _atQueue,
-    bool _atBatched,
-    Entry[] calldata _entries
-  ) external returns (
-    bytes32 _reached,
-    uint256 _reachedQueue,
-    bool _batched
-  ) {
+  function configurationOf (
+    uint256 _machine
+  ) external view returns (bytes32) {
     if (_machine >= machines.length) {
       revert UnknownMachine();
     }
-    bool _empty = _at == _from && _atQueue == _fromQueue && !_atBatched;
-    if (
-      !_empty &&
-      !staged[runKey(_machine, _from, _fromQueue, _at, _atQueue, _atBatched)]
-    ) {
-      revert UnknownRun();
-    }
-    (_reached, _reachedQueue, _batched) = (_at, _atQueue, _atBatched);
-    uint256 _messages = machines[_machine].messages;
-    for (uint256 i = 0; i < _entries.length; ++i) {
-      Entry calldata _entry = _entries[i];
-      bytes32 _commitment;
-      if (_entry.kind == QUEUED) {
-        if (_entry.first.length != 0 || _entry.second.length != 0) {
-          revert BadEntry();
-        }
-        if (_reachedQueue >= _messages) {
-          revert EmptyQueue();
-        }
-        _commitment = queue[_machine][_reachedQueue++].commitment;
-      } else if (_entry.kind == WHOLE) {
-        _commitment =
-          Codec.hash(Codec.flat(_entry.first), Codec.flat(_entry.second));
-        _batched = true;
-      } else if (_entry.kind == WITNESSED) {
-        if (_entry.second.length != 0) {
-          revert BadEntry();
-        }
-        _commitment = Codec.hash(Codec.flat(_entry.first), Codec.WITNESSED);
-        _batched = true;
-      } else if (_entry.kind == REVEAL) {
-        if (_entry.second.length != 64) {
-          revert BadEntry();
-        }
-        _commitment = Codec.hash(
-          Codec.flat(_entry.first),
-          Codec.hash(
-            Codec.hash(bytes32(_entry.second[0:32]), Codec.REVEALED),
-            bytes32(_entry.second[32:64])
-          )
-        );
-        _batched = true;
-      } else {
-        revert BadEntry();
-      }
-      _reached = Codec.hash(_reached, _commitment);
-    }
-    staged[
-      runKey(_machine, _from, _fromQueue, _reached, _reachedQueue, _batched)
-    ] = true;
-    emit Staged(
-      _machine, _from, _fromQueue, _at, _atQueue, _atBatched, _reached,
-      _reachedQueue, _batched
-    );
+    return machines[_machine].configuration;
   }
 
   /**
@@ -869,6 +918,67 @@ contract Hub {
     bytes32 _fact
   ) public pure returns (bytes32) {
     return keccak256(abi.encodePacked(_program, _fact, TAG_FACT));
+  }
+
+  /**
+    The word a tree's fact leaf stands for: a fact node's (`factWord`), or,
+    under `BATCH_FACT`, the batch fact recorded for the batch it names.
+
+    @param _fact The fact; reverts with `UnknownBatch` on a batch nobody posted.
+
+    @return _ The leaf's word.
+  */
+  function _leafWord (
+    Fact memory _fact
+  ) private view returns (bytes32) {
+    if (_fact.program != BATCH_FACT) {
+      return factWord(_fact.program, _fact.fact);
+    }
+    bytes32 _word = batchFacts[_fact.fact];
+    if (_word == 0) {
+      revert UnknownBatch();
+    }
+    return _word;
+  }
+
+  /**
+    The judge's verdict on batch `batch` (`Judge`): exclusive with every other,
+    as `_judge` keeps it.
+
+    @param _batch The batch's id.
+    @param _verdict `ACCEPTED` or `REJECTED`; reverts with `NotCreator` unless
+      the judge sends it.
+  */
+  function record (
+    bytes32 _batch,
+    uint8 _verdict
+  ) external {
+    if (msg.sender != address(judge)) {
+      revert NotCreator();
+    }
+    _judge(_batch, _verdict);
+  }
+
+  /**
+    Give batch `batch` the verdict `verdict`, unless it has it already. The
+    first verdict stands: a contrary one reverts with `Contrary`.
+
+    @param _batch The batch's id.
+    @param _verdict `ACCEPTED` or `REJECTED`.
+  */
+  function _judge (
+    bytes32 _batch,
+    uint8 _verdict
+  ) internal {
+    uint8 _had = verdicts[_batch];
+    if (_had == _verdict) {
+      return;
+    }
+    if (_had != 0) {
+      revert Contrary();
+    }
+    verdicts[_batch] = _verdict;
+    emit Verdict(_batch, _verdict);
   }
 
   /**
@@ -983,7 +1093,7 @@ contract Hub {
         if (_fact == _facts.length) {
           revert BadShape();
         }
-        _stack[_top++] = factWord(_facts[_fact].program, _facts[_fact].fact);
+        _stack[_top++] = _leafWord(_facts[_fact]);
         ++_fact;
       } else {
         uint256 n = uint256(_b) - SHAPE_LIST + 1;
@@ -1072,12 +1182,12 @@ contract Hub {
 
     @param _step The step.
 
-    @return _ 0, or the `reason` of `Skipped`.
+    @return _reason 0, or the `reason` of `Skipped`.
   */
   function hindrance (
     Step calldata _step
-  ) external view returns (uint256) {
-    return _hindrance(_step);
+  ) external view returns (uint256 _reason) {
+    (_reason, , ) = _hindrance(_step);
   }
 
   /**
@@ -1085,49 +1195,98 @@ contract Hub {
 
     @param _step The step.
 
-    @return _ 0, or the `reason` of `Skipped`.
+    @return _reason 0, or the `reason` of `Skipped`.
+    @return _inbox The queue's accumulator once the step applies: what the
+      machine's next run starts from.
+    @return _vacc The machine's verdict chain once the step applies.
   */
   function _hindrance (
     Step memory _step
-  ) private view returns (uint256) {
+  ) private view returns (uint256 _reason, bytes32 _inbox, bytes32 _vacc) {
     Machine storage m = machines[_step.machine];
     if (m.configuration != _step.before) {
-      return 1;
+      return (1, _step.consumed, vaccs[_step.machine]);
     }
-    bool _empty =
-      _step.consumed == m.inbox && _step.queue == m.taken && !_step.batched;
-    if (
-      !_empty &&
-      !staged[
-        runKey(
-          _step.machine, m.inbox, m.taken, _step.consumed, _step.queue,
-          _step.batched
-        )
-      ]
-    ) {
-      return 2;
-    }
-    if (
-      _step.batched && _step.queue < m.messages &&
-      uint256(queue[_step.machine][_step.queue].time) + DEADLINE <
-        block.timestamp
-    ) {
-      return 3;
-    }
-    return 0;
+    return _queueRun(_step.machine, m, _step.consumed, _step.queue);
   }
 
   /**
-    Settle the tree `shape` builds over `steps` and `facts`: move each machine
-    by each step that applies (`hindrance`), skip the rest, and keep the facts.
-    `claim` is the claim the root defers to the program opening, and `link` the
-    chunks its verification was sent in (`Verifier.openCommitted`). The public
-    input is built here, from the steps, the facts and this contract's own
-    values, so a verification of anything else is not found. Each step was
-    proven from its own configuration over its own run, so one that applies is
-    sound whatever became of the others; a fact holds whatever became of any
-    step. A tree too wide for one transaction lands (`land`) and applies in
-    parts (`applyPart`).
+    Whether the queue's own run takes `machine` from where it stands to the
+    inbox word `consumed` at queue position `position`: the queued messages
+    between, chained in their order into the accumulator `acc`, and the
+    verdicts of the batches whose markers stand among them chained on into the
+    machine's running `vacc` (`docs/posted-standard.md`, "Verdict chain"). The
+    inbox word is `inboxWord(acc, vacc)`.
+
+    @param _machine The machine's index.
+    @param m The machine.
+    @param _consumed The inbox word the run must reach.
+    @param _position The queue position it must reach.
+
+    @return _reason 0 if it does, 2 if it does not, 6 if a batch it crosses has
+      no verdict yet, 7 if it crosses more than `MAX_STEP_BATCHES` batches.
+    @return _acc The accumulator at `position`.
+    @return _vacc The verdict chain at `position`.
+  */
+  function _queueRun (
+    uint256 _machine,
+    Machine storage m,
+    bytes32 _consumed,
+    uint256 _position
+  ) private view returns (uint256 _reason, bytes32 _acc, bytes32 _vacc) {
+    _vacc = vaccs[_machine];
+    if (_position < m.taken || _position > m.messages) {
+      return (2, _consumed, _vacc);
+    }
+    _acc = m.inbox;
+    uint256 _crossed;
+    for (uint256 q = m.taken; q < _position; ++q) {
+      _acc = Codec.hash(_acc, queue[_machine][q].commitment);
+      bytes32 _batch = batchAt[_machine][q];
+      if (_batch != 0) {
+        uint8 _verdict = verdicts[_batch];
+        if (_verdict == 0) {
+          return (6, _acc, _vacc);
+        }
+        if (++_crossed > MAX_STEP_BATCHES) {
+          return (7, _acc, _vacc);
+        }
+        _vacc = keccak256(abi.encodePacked(_vacc, _batch, uint256(_verdict)));
+      }
+    }
+    if (inboxWord(_acc, _vacc) != _consumed) {
+      return (2, _acc, _vacc);
+    }
+    return (0, _acc, _vacc);
+  }
+
+  /**
+    A machine's inbox word: `H(acc | vacc)`, of its queue's accumulator and its
+    running verdict chain. While the chain is empty (the machine's queue has
+    crossed no batch), the accumulator alone.
+
+    @param _acc The accumulator.
+    @param _vacc The verdict chain.
+
+    @return _ The inbox word.
+  */
+  function inboxWord (
+    bytes32 _acc,
+    bytes32 _vacc
+  ) public pure returns (bytes32) {
+    return _vacc == 0 ? _acc : keccak256(abi.encodePacked(_acc, _vacc));
+  }
+
+  /**
+    Settle the tree `shape` builds over `steps` and `facts`: keep the facts,
+    then move each machine by each step that applies (`hindrance`) and skip the rest. `claim`
+    is the claim the root defers to the program opening, and `link` the chunks
+    its verification was sent in (`Verifier.openCommitted`). The public input is
+    built here, from the steps, the facts and this contract's own values, so a
+    verification of anything else is not found. Each step was proven from its
+    own configuration over its own run, so one that applies is sound whatever
+    became of the others; a fact holds whatever became of any step. A tree too
+    wide for one transaction lands (`land`) and applies in parts (`applyPart`).
 
     @param _steps The steps, as `publicInputTree` takes them.
     @param _facts The facts.
@@ -1137,16 +1296,19 @@ contract Hub {
       `NotVerified` unless a verification of this tree under them has
       finished, and with `NothingSettled` if no step applies and there is no
       fact.
+    @param _openings One for each step, in order: what a step that applies
+      publishes (`Opening`); reverts with `BadOpening` otherwise.
   */
   function settleTree (
     Step[] calldata _steps,
     Fact[] calldata _facts,
     bytes calldata _shape,
     uint256[] calldata _claim,
-    bytes32 _link
+    bytes32 _link,
+    Opening[] calldata _openings
   ) external {
     _verified(_tree(_steps, _facts, _shape), _claim, _link);
-    _apply(_steps, _facts);
+    _apply(_steps, _facts, _openings);
   }
 
   /**
@@ -1196,9 +1358,9 @@ contract Hub {
     Apply a part of the landed tree of top word `top`: the words `shape` leaves
     over `steps` and `facts`, side by side, stand at `levels[0].place` onward in
     the lowest list of `levels`, whose word stands at the next level's place,
-    and so on up to `top`. With no level, the part is the whole tree. Each step
-    applies or is skipped as `settleTree` does it, and the part's facts are kept
-    as one set (`factSets`).
+    and so on up to `top`. With no level, the part is the whole tree. The part's
+    facts are kept as one set (`factSets`), and then each step applies or is
+    skipped as `settleTree` does it.
 
     @param _top The tree's top word; reverts with `NotLanded` unless it landed
       and the levels lead to it.
@@ -1209,13 +1371,16 @@ contract Hub {
       reverts with `BadShape` on a list of more than `FANOUT` words or a place
       the part's words do not fit at. Reverts with `NothingSettled` if no step
       applies and there is no fact.
+    @param _openings One for each of the part's steps, as `settleTree` takes
+      them.
   */
   function applyPart (
     bytes32 _top,
     Step[] calldata _steps,
     Fact[] calldata _facts,
     bytes calldata _shape,
-    Level[] calldata _levels
+    Level[] calldata _levels,
+    Opening[] calldata _openings
   ) external {
     bytes32[] memory _words = _forest(_steps, _facts, _shape);
     bytes32 _at;
@@ -1244,12 +1409,125 @@ contract Hub {
     if (_at != _top || !landed[_top]) {
       revert NotLanded();
     }
-    _apply(_steps, _facts);
+    _apply(_steps, _facts, _openings);
   }
 
   /**
-    Move each machine by each of `steps` that applies (`hindrance`), skip the
-    rest, and keep `facts` as one set. Their verification was checked.
+    Post a batch of messages (`docs/posted-standard.md`, "Batch"): the caller's
+    upload of nonce `nonce`, the aggregate proof's bytes and the entries
+    appended beside them (`Uploads.appendEntry`), closed now. The caller
+    resupplies the message words, which must chain to the upload's; the hub
+    computes the aggregate word from them itself, the canonical tree
+    (`batchWord`), and the batch id over the upload, its fingerprint, the
+    header, the word and the entries hash. Each machine the batch names gets
+    one marker in its queue, `H(batchId | e | "hub/bat")`. What
+    the aggregate proves is judged later, by a landing or on L1; the batch's
+    record keeps the batch fact a judge must state.
+
+    @param _nonce The upload's nonce; reverts with `UnknownUpload` if a batch
+      was posted over it, and as `Uploads.closeBatch` says.
+    @param _header The aggregate's deferred claim, its cells as the standard
+      writes them (`docs/posted-standard.md`, "Header"); the hub hashes it.
+      It is logged, so that anyone may land the batch from the chain alone.
+      Reverts with `BadShape` unless it is one 24-byte word for each of the
+      program stack's coordinates and one for the value, then zeros to a whole
+      16-byte cell, so every batch can be judged (`Judge`).
+    @param _words The message words, in posted order; reverts with `BadShape`
+      unless they are the upload's.
+
+    @return _batch The batch's id.
+  */
+  function postMessages (
+    uint256 _nonce,
+    bytes calldata _header,
+    bytes32[] calldata _words
+  ) external returns (bytes32 _batch) {
+    if (_header.length != (24 * (logBytecode + 5) + 15) / 16 * 16) {
+      revert BadShape();
+    }
+    bytes32 _headerHash = keccak256(_header);
+    bytes32 _upload = uploads.id(msg.sender, _nonce);
+    if (batchOf[_upload] != 0) {
+      revert UnknownUpload();
+    }
+    (
+      bytes32 _fingerprint,
+      uint256 _length,
+      bytes32 _chain,
+      uint256 _count,
+      bytes32 _entries,
+      uint256[] memory _machines,
+      bytes32[] memory _es
+    ) = uploads.closeBatch(msg.sender, _nonce);
+    if (_words.length != _count) {
+      revert BadShape();
+    }
+    bytes32 _at = 0;
+    for (uint256 i = 0; i < _words.length; ++i) {
+      _at = keccak256(abi.encodePacked(_at, _words[i]));
+    }
+    if (_at != _chain) {
+      revert BadShape();
+    }
+    bytes32 _word = batchWord(_words);
+    _batch = keccak256(
+      abi.encodePacked(_upload, _fingerprint, _headerHash, _word, _entries)
+    );
+    batchOf[_upload] = _batch;
+    batchFacts[_batch] = keccak256(
+      abi.encodePacked(
+        _batch, _fingerprint, _headerHash, _word, bytes16("hub/bfct"), bytes16(0)
+      )
+    );
+    for (uint256 k = 0; k < _machines.length; ++k) {
+      uint256 _machine = _machines[k];
+      bytes32 _marker = keccak256(
+        abi.encodePacked(_batch, _es[k], bytes16("hub/bat"))
+      );
+      uint256 _index = machines[_machine].messages++;
+      queue[_machine][_index] = Queued({ commitment: _marker, time: 0 });
+      batchAt[_machine][_index] = _batch;
+      emit Marker(_machine, _index, _marker, _batch, _es[k]);
+    }
+    emit Messages(
+      _batch, msg.sender, _upload, _fingerprint, _length, _headerHash, _word,
+      _entries, _count, _header
+    );
+  }
+
+  /**
+    The word a batch's aggregate claims over `words`, in order: the canonical
+    left-packed list tree, `list(words)` for at most `FANOUT`, and otherwise the
+    list of the lists of each `FANOUT` in turn. The top is always a list.
+
+    @param _words The words, 1 to `FANOUT * FANOUT` of them (`Uploads.MAX_ENTRIES`).
+
+    @return _ The tree's word.
+  */
+  function batchWord (
+    bytes32[] memory _words
+  ) public pure returns (bytes32) {
+    uint256 n = _words.length;
+    if (n <= FANOUT) {
+      return list(_words);
+    }
+    bytes32[] memory _lists = new bytes32[]((n + FANOUT - 1) / FANOUT);
+    for (uint256 c = 0; c < _lists.length; ++c) {
+      uint256 _from = c * FANOUT;
+      uint256 _to = _from + FANOUT < n ? _from + FANOUT : n;
+      bytes32[] memory _chunk = new bytes32[](_to - _from);
+      for (uint256 k = _from; k < _to; ++k) {
+        _chunk[k - _from] = _words[k];
+      }
+      _lists[c] = list(_chunk);
+    }
+    return list(_lists);
+  }
+
+  /**
+    Keep `facts` as one set, accepting each batch a batch fact names, then
+    move each machine by each of `steps` that applies (`hindrance`) and skip
+    the rest. Their verification was checked.
 
     @param _steps The steps.
     @param _facts The facts; reverts with `NothingSettled` if no step applies
@@ -1257,39 +1535,90 @@ contract Hub {
   */
   function _apply (
     Step[] memory _steps,
-    Fact[] memory _facts
+    Fact[] memory _facts,
+    Opening[] calldata _openings
   ) private {
-    bool _any = _facts.length > 0;
-    for (uint256 i = 0; i < _steps.length; ++i) {
-      Step memory _step = _steps[i];
-      uint256 _reason = _hindrance(_step);
-      if (_reason != 0) {
-        emit Skipped(_step.machine, _step.before, _reason);
-        continue;
-      }
-      Machine storage m = machines[_step.machine];
-      m.configuration = _step.afterwards;
-      m.inbox = _step.consumed;
-      m.taken = _step.queue;
-      _any = true;
-      emit Settled(
-        _step.machine, _step.before, _step.afterwards, _step.consumed,
-        _step.queue, _step.batched
-      );
-    }
-    if (!_any) {
-      revert NothingSettled();
+    if (_openings.length != _steps.length) {
+      revert BadOpening();
     }
     if (_facts.length > 0) {
       bytes32[] memory _words = new bytes32[](_facts.length);
       for (uint256 i = 0; i < _facts.length; ++i) {
-        _words[i] = factWord(_facts[i].program, _facts[i].fact);
+        bytes32 _word = _leafWord(_facts[i]);
+        if (_facts[i].program == BATCH_FACT) {
+          _judge(_facts[i].fact, ACCEPTED);
+        }
+        _words[i] = _word;
       }
       bytes32 _root = factRoot(_words);
       factSets[_root] = _facts.length;
       for (uint256 i = 0; i < _facts.length; ++i) {
         emit Stated(_facts[i].program, _facts[i].fact, _root, i);
       }
+    }
+    bool _any = _facts.length > 0;
+    for (uint256 i = 0; i < _steps.length; ++i) {
+      Step memory _step = _steps[i];
+      (uint256 _reason, bytes32 _inbox, bytes32 _vacc) = _hindrance(_step);
+      if (_reason != 0) {
+        emit Skipped(_step.machine, _step.before, _reason);
+        continue;
+      }
+      Machine storage m = machines[_step.machine];
+      m.configuration = _step.afterwards;
+      m.inbox = _inbox;
+      vaccs[_step.machine] = _vacc;
+      m.taken = _step.queue;
+      _any = true;
+      emit Settled(
+        _step.machine, _step.before, _step.afterwards, _step.consumed,
+        _step.queue
+      );
+      _open(_step, _openings[i]);
+    }
+    if (!_any) {
+      revert NothingSettled();
+    }
+  }
+
+  /**
+    Publish what a step that applied moved its machine to: its configuration,
+    opened, and every exit its outbox gained, each logged (`Opened`, `Owed`).
+    The opening must hash to the configuration the step reaches, and the exits
+    must be exactly those from the count the hub holds for the machine to the
+    count the opening states, the outbox's root over them its root: so no exit
+    a settlement takes in goes unpublished. The step is proven; the opening
+    only shows what it proved, and is checked against it, never trusted.
+
+    @param _step The step, which applied.
+    @param _o Its opening; reverts with `BadOpening` unless it is the step's.
+  */
+  function _open (
+    Step memory _step,
+    Opening calldata _o
+  ) private {
+    if (Outbox.configuration(_o.envelope) != _step.afterwards) {
+      revert BadOpening();
+    }
+    uint256 _from = exitCount[_step.machine];
+    if (_o.envelope.exits != _from + _o.exits.length) {
+      revert BadOpening();
+    }
+    (bool _ok, bytes32 _root) = Outbox.root(_o.edge, _from, _o.exits);
+    if (!_ok || _root != _o.envelope.outbox) {
+      revert BadOpening();
+    }
+    exitCount[_step.machine] = _o.envelope.exits;
+    emit Opened(
+      _step.machine, _step.afterwards, _o.envelope.app, _o.envelope.inbox,
+      _o.envelope.held, _o.envelope.outbox, _o.envelope.exits,
+      _o.envelope.escrow, _o.envelope.posted
+    );
+    for (uint256 j = 0; j < _o.exits.length; ++j) {
+      Exit calldata _x = _o.exits[j];
+      emit Owed(
+        _step.machine, _from + j, _x.to, _x.value, _x.origin, _x.owner, _x.data
+      );
     }
   }
 

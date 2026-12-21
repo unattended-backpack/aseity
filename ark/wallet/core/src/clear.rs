@@ -45,7 +45,7 @@ fn amount(word: &[u8; 32]) -> String {
 }
 
 fn with_value(text: String, value: u128) -> String {
-    if value == 0 { text } else { format!("{text}, sending {} ETH with it", ether_short(value)) }
+    if value == 0 { text } else { format!("{text}, sending {} Ether with it", ether_short(value)) }
 }
 
 /// What one call does.
@@ -54,9 +54,9 @@ pub fn describe(account: &Address, call: &Call) -> Line {
     let data = &call.data;
     if data.is_empty() {
         if call.target == *account {
-            return warning(format!("Send {} ETH to this vault itself", ether_short(call.value)));
+            return warning(format!("Send {} Ether to this vault itself", ether_short(call.value)));
         }
-        return line(format!("Send {} ETH to {target}", ether_short(call.value)));
+        return line(format!("Send {} Ether to {target}", ether_short(call.value)));
     }
     if data.len() < 4 {
         return warning(with_value(format!("Call {target} with {} bytes that name no function", data.len()), call.value));
@@ -108,9 +108,9 @@ pub fn describe(account: &Address, call: &Call) -> Line {
                 let verifier = address_at(arguments, 0).ok()?;
                 let seed = word_at(arguments, 32).ok()?;
                 let root = word_at(arguments, 64).ok()?;
-                let mut key = [0u8; 36];
-                key[..18].copy_from_slice(&seed[..18]);
-                key[18..].copy_from_slice(&root[..18]);
+                let mut key: crate::account::PublicKey = [0u8; 40];
+                key[..20].copy_from_slice(&seed[..20]);
+                key[20..].copy_from_slice(&root[..20]);
                 if key_words(&key) != (seed, root) {
                     return None;
                 }
@@ -130,28 +130,15 @@ pub fn describe(account: &Address, call: &Call) -> Line {
     if let Some(line) = read() {
         return line;
     }
-    let whom = if call.target == *account { "this vault itself".to_string() } else { target };
-    warning(with_value(
-        format!(
-            "Call {whom}: function {}, with {} bytes of arguments Ark cannot read",
-            hex(&selector),
-            arguments.len()
-        ),
-        call.value,
-    ))
+    let whom = if call.target == *account { "this vault itself".to_string() } else { format!("`{target}`") };
+    let text = with_value(format!("Calling unknown function `{}` on {whom}", hex(&selector)), call.value);
+    warning(format!("{text}."))
 }
 
-/// The view of a send: each call, then the relay chain's fund, which the vault pays its chain's next address.
-pub fn describe_send(account: &Address, calls: &[Call], next: Option<(&Address, u128)>) -> Vec<Line> {
-    let mut lines: Vec<Line> = calls.iter().map(|call| describe(account, call)).collect();
-    if let Some((next, fund)) = next {
-        lines.push(line(format!(
-            "Fund the relay chain's next address, {}, with {} ETH, or all the vault has left if less: it submits your next transaction",
-            checksum(next),
-            ether_short(fund)
-        )));
-    }
-    lines
+/// The view of a send: one line for each call. The relay chain's fund, which the vault pays its chain's next address
+/// with every send, is Ark's own working and not shown with what the holder approves.
+pub fn describe_send(account: &Address, calls: &[Call], _next: Option<(&Address, u128)>) -> Vec<Line> {
+    calls.iter().map(|call| describe(account, call)).collect()
 }
 
 #[cfg(test)]
@@ -169,7 +156,7 @@ mod tests {
     #[test]
     fn ether_and_tokens() {
         let to = [0x11; 20];
-        assert_eq!(of(to, 10u128.pow(16), vec![]).text, format!("Send 0.01 ETH to {}", checksum(&to)));
+        assert_eq!(of(to, 10u128.pow(16), vec![]).text, format!("Send 0.01 Ether to {}", checksum(&to)));
         let transfer = call("transfer(address,uint256)", &[Token::Address(to), Token::Uint(1_234_567)]);
         let shown = of([0x22; 20], 0, transfer);
         assert!(!shown.warning && shown.text.contains("Transfer 1234567 base units"), "{}", shown.text);
@@ -188,15 +175,22 @@ mod tests {
 
     #[test]
     fn rotation_and_the_unknown() {
-        let key = [7u8; 36];
+        let key = [7u8; 40];
         let shown = of(VAULT, 0, rotate(&VERIFIER, &key, &[1, 2, 3]));
         assert!(shown.warning && shown.text.contains(&hex(&key)) && shown.text.contains("leanSPHINCS"));
         let shown = of([0x33; 20], 5, vec![0xde, 0xad, 0xbe, 0xef, 1, 2]);
-        assert!(shown.warning && shown.text.contains("0xdeadbeef") && shown.text.contains("sending"));
+        assert_eq!(
+            shown.text,
+            format!("Calling unknown function `0xdeadbeef` on `{}`, sending 0.000000000000000005 Ether with it.", checksum(&[0x33; 20]))
+        );
+        assert!(shown.warning);
         // A known selector with arguments of the wrong length is not read as that function.
         let shown = of([0x22; 20], 0, vec![0xa9, 0x05, 0x9c, 0xbb, 1]);
-        assert!(shown.warning && shown.text.contains("cannot read"));
-        let lines = describe_send(&VAULT, &[], Some((&[0x44; 20], 10u128.pow(16))));
-        assert!(lines[0].text.contains("next address"));
+        assert!(shown.warning && shown.text.starts_with("Calling unknown function `0xa9059cbb`"));
+        let shown = of(VAULT, 0, vec![1, 2, 3, 4]);
+        assert_eq!(shown.text, "Calling unknown function `0x01020304` on this vault itself.");
+        // The relay chain's fund is not a line of the view.
+        let lines = describe_send(&VAULT, &[Call { target: [0x11; 20], value: 1, data: vec![] }], Some((&[0x44; 20], 10u128.pow(16))));
+        assert_eq!(lines.len(), 1);
     }
 }

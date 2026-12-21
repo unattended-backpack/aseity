@@ -29,8 +29,8 @@ struct Guest {
 
 /// Knowledge of a 64-byte Keccak-256 preimage: the smallest guest that does anything, and Phase 1's first light.
 fn preimage_guest() -> Guest {
-    let preimage = [E::new(1, 2), E::new(3, 4), E::new(5, 6), E::new(7, 8)];
-    let bytes: Vec<u8> = preimage.iter().flat_map(|cell| cell.to_bytes()).collect();
+    let preimage = [E::new(1, 2, 0), E::new(3, 4, 0), E::new(5, 6, 0), E::new(7, 8, 0)];
+    let bytes: Vec<u8> = preimage.iter().flat_map(|&cell| cell_bytes(cell)).collect();
     let (low, high) = Digest(keccak256::hash(&bytes)).halves();
     let source = "\
 def main():
@@ -82,9 +82,9 @@ fn fibonacci_guest(unroll: usize, blocks: usize) -> Guest {
 /// hash_heap_chain.py`: value `k + 1` is the hash of value `k` twice over. The shape of a guest that walks Merkle
 /// paths: many `KECCAK` rows, little else.
 fn hash_chain_guest(links: usize) -> Guest {
-    let mut value = [E::new(5, 0), E::new(7, 0)];
+    let mut value = [E::new(5, 0, 0), E::new(7, 0, 0)];
     for _ in 0..links {
-        let bytes: Vec<u8> = [value, value].iter().flatten().flat_map(|cell| cell.to_bytes()).collect();
+        let bytes: Vec<u8> = [value, value].iter().flatten().flat_map(|&cell| cell_bytes(cell)).collect();
         let (low, high) = Digest(keccak256::hash(&bytes)).halves();
         value = [low, high];
     }
@@ -177,7 +177,7 @@ fn print_stages(stages: &[(String, Counts)]) {
 fn measure(guest: &Guest, out: &Path, json: &mut Vec<String>) {
     let program = Program::from(compile(&parse(&guest.source).expect("the guest parses")));
     let stacked = program.stacked_bytecode();
-    let public_input = Digest::from_halves(guest.public_input[0], guest.public_input[1]).0;
+    let public_input = public_input_bytes(&guest.public_input);
 
     // Preparing the bytecode happens once per program: on chain it is a constant of the deployment.
     count::reset("prepare bytecode");
@@ -259,6 +259,17 @@ fn measure(guest: &Guest, out: &Path, json: &mut Vec<String>) {
     }
 }
 
+/// A KECCAK cell's sixteen bytes: its two low limbs, little-endian; a cell's top limb is zero.
+fn cell_bytes(cell: E) -> Vec<u8> {
+    assert_eq!(cell.c2, 0, "a KECCAK cell's top limb is zero");
+    [cell.c0, cell.c1].iter().flat_map(|limb| limb.to_le_bytes()).collect()
+}
+
+/// The 32-byte public input of its two halves, each a cell: `c0` and `c1` of the first, then of the second.
+fn public_input_bytes(halves: &[E; 2]) -> [u8; 32] {
+    halves.iter().flat_map(|&half| cell_bytes(half)).collect::<Vec<u8>>().try_into().unwrap()
+}
+
 fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
@@ -303,7 +314,7 @@ fn write_vectors(path: &Path) {
         words.push((rng.next(), rng.next()));
     }
     let uint = |value: u128| format!("\"0x{value:x}\"");
-    let pack = |value: E| value.c0 as u128 | (value.c1 as u128) << 64;
+    let pack = |value: E| format!("\"0x{:016x}{:016x}{:016x}\"", value.c2, value.c1, value.c0);
 
     let (mut ka, mut kb, mut kc) = (vec![], vec![], vec![]);
     for &(a, b) in &words {
@@ -315,19 +326,19 @@ fn write_vectors(path: &Path) {
     let mut pairs: Vec<(E, E)> = Vec::new();
     for &c0 in &edges[..6] {
         for &c1 in &edges[4..10] {
-            pairs.push((E::new(c0, c1), E::new(c1, c0)));
-            pairs.push((E::new(c0, c1), E::new(rng.next(), rng.next())));
+            pairs.push((E::new(c0, c1, c0 ^ c1), E::new(c1, c0, c1)));
+            pairs.push((E::new(c0, c1, c1), E::new(rng.next(), rng.next(), rng.next())));
         }
     }
     for _ in 0..256 {
-        pairs.push((E::new(rng.next(), rng.next()), E::new(rng.next(), rng.next())));
+        pairs.push((E::new(rng.next(), rng.next(), rng.next()), E::new(rng.next(), rng.next(), rng.next())));
     }
     for &(a, b) in &pairs {
-        ea.push(uint(pack(a)));
-        eb.push(uint(pack(b)));
-        ec.push(uint(pack(a * b)));
-        es.push(uint(pack(a.square())));
-        ei.push(uint(pack(a.inv())));
+        ea.push(pack(a));
+        eb.push(pack(b));
+        ec.push(pack(a * b));
+        es.push(pack(a.square()));
+        ei.push(pack(a.inv()));
     }
 
     let mut states: Vec<[u64; 25]> = vec![[0; 25], [u64::MAX; 25]];
@@ -384,7 +395,7 @@ fn capacity(out: &Path, links: usize, log_inv_rate: usize) {
     let guest = hash_chain_guest(links);
     let program = Program::from(compile(&parse(&guest.source).expect("the guest parses")));
     let stacked = program.stacked_bytecode();
-    let public_input = Digest::from_halves(guest.public_input[0], guest.public_input[1]).0;
+    let public_input = public_input_bytes(&guest.public_input);
     let prepared = verifier::Bytecode::new(stacked).expect("the compiler emits a program");
     std::fs::write(
         out.join(format!("{}.bytecode", guest.name)),

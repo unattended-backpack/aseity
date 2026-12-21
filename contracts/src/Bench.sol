@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-(SEPPUKU WITH VPL) WITH AGPL-3.0-only
 pragma solidity ^0.8.31;
 
-import { GF128 } from "./GF128.sol";
+import { GF192 } from "./GF192.sol";
 import { KeccakF } from "./KeccakF.sol";
 
 /**
@@ -22,7 +22,7 @@ contract Bench {
   uint256 public last;
 
   /**
-    `n` chained products in E by `GF128.mulELoop`: each turn replaces `a` with
+    `n` chained products in E by `GF192.mulELoop`: each turn replaces `a` with
     `a * b`.
 
     @param _n The number of products.
@@ -37,13 +37,13 @@ contract Bench {
     uint256 _b
   ) external returns (uint256) {
     for (uint256 i = 0; i < _n; ++i) {
-      _a = GF128.mulELoop(_a, _b);
+      _a = GF192.mulELoop(_a, _b);
     }
     return last = _a;
   }
 
   /**
-    `n` chained products in E by `GF128.mulEHoles`: each turn replaces `a` with
+    `n` chained products in E by `GF192.mulEHoles`: each turn replaces `a` with
     `a * b`.
 
     @param _n The number of products.
@@ -58,7 +58,7 @@ contract Bench {
     uint256 _b
   ) external returns (uint256) {
     for (uint256 i = 0; i < _n; ++i) {
-      _a = GF128.mulEHoles(_a, _b);
+      _a = GF192.mulEHoles(_a, _b);
     }
     return last = _a;
   }
@@ -78,7 +78,7 @@ contract Bench {
   ) external returns (uint256) {
     uint256[25] memory _state;
     for (uint256 i = 0; i < 25; ++i) {
-      _state[i] = _seed & GF128.MASK64;
+      _state[i] = _seed & GF192.MASK64;
     }
     for (uint256 i = 0; i < _n; ++i) {
       KeccakF.permute(_state);

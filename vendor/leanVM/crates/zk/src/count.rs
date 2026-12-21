@@ -17,7 +17,7 @@ pub struct Counts {
     pub merkle_queries: u64,
     /// Words of opened rows, summed over queries.
     pub merkle_row_words: u64,
-    /// Hashes of the authentication paths, an upper bound: queries times depth.
+    /// Hashes of the authentication paths, an upper bound: queries times height.
     pub merkle_path_hashes: u64,
 }
 
@@ -60,6 +60,10 @@ impl<O: Ops> Ops for Counting<O> {
         self.counts.scalars += 1;
         self.inner.next_scalar()
     }
+    fn next_digest(&mut self) -> Result<Digest, VerifierError> {
+        self.counts.scalars += 2;
+        self.inner.next_digest()
+    }
     fn sample(&mut self) -> E {
         self.counts.samples += 1;
         self.inner.sample()
@@ -83,7 +87,7 @@ impl<O: Ops> Ops for Counting<O> {
     fn merkle(
         &mut self,
         root: Digest,
-        block_length: u64,
+        height: usize,
         queries: &[u64],
         row_words: usize,
         leaf_words: usize,
@@ -91,7 +95,7 @@ impl<O: Ops> Ops for Counting<O> {
         let q = queries.len() as u64;
         self.counts.merkle_queries += q;
         self.counts.merkle_row_words += q * row_words as u64;
-        self.counts.merkle_path_hashes += q * u64::from(block_length.trailing_zeros());
-        self.inner.merkle(root, block_length, queries, row_words, leaf_words)
+        self.counts.merkle_path_hashes += q * height as u64;
+        self.inner.merkle(root, height, queries, row_words, leaf_words)
     }
 }

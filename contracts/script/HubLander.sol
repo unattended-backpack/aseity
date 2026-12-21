@@ -2,7 +2,10 @@
 pragma solidity ^0.8.31;
 
 import { Fact, Hub, Level, Step as Move } from "../src/hub/Hub.sol";
+import { Opening } from "../src/hub/Outbox.sol";
+import { Openings } from "./Openings.sol";
 import { Program } from "../src/verifier/Verifier.sol";
+import { FakeVerifier } from "../test/fakes/FakeVerifier.sol";
 import { Planner } from "./Planner.sol";
 import { Script, console } from "forge-std/Script.sol";
 
@@ -55,7 +58,6 @@ abstract contract HubLander is
     bytes32[] memory _afterwards = vm.parseJsonBytes32Array(_json, ".after");
     bytes32[] memory _inbox = vm.parseJsonBytes32Array(_json, ".inbox");
     uint256[] memory _queue = vm.parseJsonUintArray(_json, ".queue");
-    bool[] memory _batched = vm.parseJsonBoolArray(_json, ".batched");
     Move[] memory _steps = new Move[](_machines.length);
     for (uint256 k = 0; k < _machines.length; ++k) {
       _steps[k] = Move({
@@ -63,8 +65,7 @@ abstract contract HubLander is
         before: _before[k],
         afterwards: _afterwards[k],
         consumed: _inbox[k],
-        queue: _queue[k],
-        batched: _batched[k]
+        queue: _queue[k]
       });
     }
     return _steps;
@@ -109,7 +110,10 @@ abstract contract HubLander is
     }
     bytes32[] memory _words = new bytes32[](_facts.length);
     for (uint256 k = 0; k < _facts.length; ++k) {
-      _words[k] = hub.factWord(_facts[k].program, _facts[k].fact);
+      // A batch fact's leaf is the batch fact the hub recorded (`Hub._leafWord`).
+      _words[k] = _facts[k].program == hub.BATCH_FACT()
+        ? hub.batchFacts(_facts[k].fact)
+        : hub.factWord(_facts[k].program, _facts[k].fact);
     }
     return hub.factSets(hub.factRoot(_words)) != 0;
   }
@@ -147,12 +151,14 @@ abstract contract HubLander is
     @param facts The part's facts.
     @param shape The part's shape.
     @param levels The lists above it, the lowest first.
+    @param openings What it publishes of each of its steps.
   */
   struct Part {
     Move[] steps;
     Fact[] facts;
     bytes shape;
     Level[] levels;
+    Opening[] openings;
   }
 
   /**
@@ -183,6 +189,7 @@ abstract contract HubLander is
     @param _json The root's `land.json`.
     @param _steps The root's steps.
     @param _facts The root's facts.
+    @param _openings The root's openings, one for each step.
     @param _k Which part.
 
     @return _part The part.
@@ -191,14 +198,17 @@ abstract contract HubLander is
     string memory _json,
     Move[] memory _steps,
     Fact[] memory _facts,
+    Opening[] memory _openings,
     uint256 _k
   ) internal pure returns (Part memory _part) {
     string memory _at = string.concat(".parts[", vm.toString(_k), "]");
     uint256[] memory _s = vm.parseJsonUintArray(_json, string.concat(_at, ".steps"));
     uint256[] memory _f = vm.parseJsonUintArray(_json, string.concat(_at, ".facts"));
     _part.steps = new Move[](_s[1] - _s[0]);
+    _part.openings = new Opening[](_s[1] - _s[0]);
     for (uint256 i = 0; i < _part.steps.length; ++i) {
       _part.steps[i] = _steps[_s[0] + i];
+      _part.openings[i] = _openings[_s[0] + i];
     }
     _part.facts = new Fact[](_f[1] - _f[0]);
     for (uint256 i = 0; i < _part.facts.length; ++i) {
@@ -224,26 +234,28 @@ abstract contract HubLander is
     @param _json The root's `land.json`.
     @param _steps The root's steps.
     @param _facts The root's facts.
+    @param _openings The root's openings, one for each step.
 
     @return _parts The parts, in order.
   */
   function partsOf (
     string memory _json,
     Move[] memory _steps,
-    Fact[] memory _facts
+    Fact[] memory _facts,
+    Opening[] memory _openings
   ) internal view returns (Part[] memory _parts) {
     if (!vm.keyExistsJson(_json, ".part_count")) {
       // A root written without its parts is one part, the whole tree.
       _parts = new Part[](1);
       _parts[0] = Part({
         steps: _steps, facts: _facts, shape: shapeOf(_json, _steps.length),
-        levels: new Level[](0)
+        levels: new Level[](0), openings: _openings
       });
       return _parts;
     }
     _parts = new Part[](vm.parseJsonUint(_json, ".part_count"));
     for (uint256 k = 0; k < _parts.length; ++k) {
-      _parts[k] = partOf(_json, _steps, _facts, k);
+      _parts[k] = partOf(_json, _steps, _facts, _openings, k);
     }
   }
 
@@ -302,7 +314,8 @@ abstract contract HubLander is
     Fact[] memory _facts = factsOf(_json);
     bytes memory _shape = shapeOf(_json, _steps.length);
     uint256[] memory _claim = vm.parseJsonUintArray(_json, ".claim");
-    Part[] memory _parts = partsOf(_json, _steps, _facts);
+    Opening[] memory _openings = Openings.read(_json, _steps.length);
+    Part[] memory _parts = partsOf(_json, _steps, _facts, _openings);
     bytes32 _top = hub.tree(_steps, _facts, _shape);
     /*
       A tree of one part settles by one call. A wider one lands, unless it has,
@@ -310,7 +323,7 @@ abstract contract HubLander is
     */
     if (_parts.length == 1 && _parts[0].levels.length == 0) {
       vm.broadcast();
-      hub.settleTree(_steps, _facts, _shape, _claim, _link);
+      hub.settleTree(_steps, _facts, _shape, _claim, _link, _openings);
       ++_countOutput;
     } else {
       if (!hub.landed(_top)) {
@@ -325,7 +338,7 @@ abstract contract HubLander is
         vm.broadcast();
         hub.applyPart(
           _top, _parts[k].steps, _parts[k].facts, _parts[k].shape,
-          _parts[k].levels
+          _parts[k].levels, _parts[k].openings
         );
         ++_countOutput;
       }
@@ -365,7 +378,8 @@ abstract contract HubLander is
     Fact[] memory _facts = factsOf(_json);
     bytes memory _shape = shapeOf(_json, _steps.length);
     uint256[] memory _claim = vm.parseJsonUintArray(_json, ".claim");
-    Part[] memory _parts = partsOf(_json, _steps, _facts);
+    Opening[] memory _openings = Openings.read(_json, _steps.length);
+    Part[] memory _parts = partsOf(_json, _steps, _facts, _openings);
     bytes32 _top = hub.tree(_steps, _facts, _shape);
     require(
       !vm.keyExistsJson(_json, ".top") ||
@@ -388,27 +402,25 @@ abstract contract HubLander is
       return;
     }
     require(_applies, "every machine of the root has moved elsewhere");
-    /*
-      The runs its steps consume: each call that records one not recorded yet,
-      before anything else, so a sender that stops here has spent little.
-    */
-    bytes[] memory _stageData = vm.parseJsonBytesArray(_json, ".stage_data");
-    bytes32[] memory _stageKeys = vm.parseJsonBytes32Array(_json, ".stage_keys");
-    for (uint256 k = 0; k < _stageData.length; ++k) {
-      if (!hub.staged(_stageKeys[k])) {
-        vm.broadcast();
-        (bool _ok, ) = address(hub).call(_stageData[k]);
-        require(_ok, "a run did not stage");
-      }
-    }
-    if (_stageData.length != 0) {
-      console.log("%s: %d staging calls", _path, _stageData.length);
-    }
     bytes32 _publicInput = hub.publicInputTree(_steps, _facts, _shape, _claim);
     require(
       _publicInput == vm.parseJsonBytes32(_json, ".public_input"),
       "the hub states another public input"
     );
+
+    /*
+      Under `FAKE_PROOFS=1` the verifier takes the lander's word
+      (`test/fakes/FakeVerifier.sol`): vouch, and settle under no chunks.
+    */
+    if (vm.envOr("FAKE_PROOFS", uint256(0)) == 1) {
+      bytes32 _program = hub.programId();
+      bytes32 _claimHash = keccak256(abi.encode(_claim));
+      vm.broadcast();
+      FakeVerifier(address(verifier)).vouch(_program, _publicInput, _claimHash, 0);
+      console.log("%s: vouched for, no proof sent (FAKE_PROOFS=1)", _path);
+      finish(_json, 0);
+      return;
+    }
     bytes memory _initial =
       verifier.initialStateCommitted(program, _publicInput, _claim);
     (Step[] memory _plan_, uint256 _largest, ) = this.plan(

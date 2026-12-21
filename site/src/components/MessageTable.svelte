@@ -12,6 +12,7 @@
   import Fact from './Fact.svelte';
   import Private from './Private.svelte';
   import Proof from './Proof.svelte';
+  import { widthOf } from '../lib/columns';
 
   let { view, columns, messages }: { view: string; columns: Column[]; messages: Message[] } = $props();
 
@@ -25,20 +26,21 @@
 
 {#snippet cell(c: Column, e: Message)}
   {#if c.kind === 'status'}
-    <td><Badge name={e.badge} title={e.landed ? 'Its proof landed in block ' + number(e.landed.at.block) : undefined} /></td>
+    <td class="status" data-head={c.head}><Badge name={e.badge} title={e.pooled ? 'Handed to the operator; no batch has carried it yet' : e.landed ? 'Its proof landed in block ' + number(e.landed.at.block) : undefined} /></td>
   {:else if c.kind === 'machine'}
-    <td class="nowrap"><a href={hrefOf(e.machine)}>{e.machine} {appOf(e.kind).name}</a></td>
+    <td class="nowrap" data-head={c.head}><a href={hrefOf(e.machine)}>{e.machine} {appOf(e.kind).name}</a></td>
   {:else}
     {@const words = c.text?.(e, wallets.who)}
-    <td class={c.kind} title={c.kind === 'line' ? words : undefined}>{#if words}{words}{:else}<span class="soft">{c.none}</span>{/if}</td>
+    <td class={c.kind} data-head={c.head} title={c.kind === 'line' ? words : undefined}>{#if words}{words}{:else}<span class="soft">{c.none}</span>{/if}</td>
   {/if}
 {/snippet}
 
 <section>
   <h2>Messages</h2>
   <div class="scroll">
-    <table>
-      <thead><tr>{#each columns as c}<th class={c.kind === 'num' ? 'num' : ''}>{c.head}</th>{/each}</tr></thead>
+    <table class="fixed stack-lg">
+      <colgroup>{#each columns as c}<col style:width={widthOf(c)} />{/each}</colgroup>
+      <thead><tr>{#each columns as c}<th class={c.kind === 'num' ? 'num' : c.kind === 'status' ? 'status' : ''}>{c.head}</th>{/each}</tr></thead>
       <tbody>
         <!-- A list only grows, so a message's place in it is its own. -->
         {#each newest as e, k (messages.length - k)}
@@ -49,12 +51,18 @@
             {@const { Opened } = viewsOf(e.kind)}
             <tr class="open">
               <td colspan={columns.length}>
-                <Private message={e} />
-                <Opened message={e} />
-                <Fact label="Inbox accumulator after it" value={e.accumulator} />
-                <Fact label={'Posted in block ' + number(e.at.block)} value={e.at.tx} />
-                <Proof message={e} />
-                {#if e.landed}<Fact label={'Proof landed in block ' + number(e.landed.at.block)} value={e.landed.at.tx} />{/if}
+                {#if e.pooled}
+                  <Opened message={e} />
+                  <Fact label="Where it is" value="Pooled by the operator: no batch has carried it to the chain yet. What it shows is what it would do posted after every message above it." />
+                {:else}
+                  <Private message={e} />
+                  <Opened message={e} />
+                  {#if e.entry !== undefined}<Fact label="In its batch" value={'Entry ' + number(e.entry) + " of the machine's entries of the batch"} />{/if}
+                  <Fact label="Inbox accumulator after it" value={e.accumulator} />
+                  <Fact label={'Posted in block ' + number(e.at.block)} value={e.at.tx} />
+                  <Proof message={e} />
+                  {#if e.landed}<Fact label={'Proof landed in block ' + number(e.landed.at.block)} value={e.landed.at.tx} />{/if}
+                {/if}
               </td>
             </tr>
           {/if}
@@ -65,6 +73,6 @@
     </table>
   </div>
   {#if messages.length > rows.most}
-    <button type="button" class="more" onclick={() => (rows.most = Infinity)}>Show all {plural(messages.length, 'message')}</button>
+    <button type="button" class="more" onclick={() => (rows.most = Infinity)}>Show All {plural(messages.length, 'Message')}</button>
   {/if}
 </section>

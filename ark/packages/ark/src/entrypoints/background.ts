@@ -1,9 +1,12 @@
 /// <reference types="chrome" />
 import { browser, defineBackground } from '#imports'
 import { core } from '../lib/core'
+import { NO_CHAIN } from '../lib/chains'
 import { fromHex, toHex } from '../lib/hex'
-import { create as createKeystore, open as openKeystore } from '../lib/keystore'
-import type { Answer, Answers, CoreStatus, Request } from '../lib/messages'
+import { create as createKeystore, open as openKeystore, openBackup } from '../lib/keystore'
+import type { Answers, Choice, Request } from '../lib/messages'
+import { answer } from '../background/handler'
+import { readLocal } from '../background/storage'
 import { panelOpen, panelOpened } from '../background/panel'
 import * as batch from '../background/batch'
 import * as provider from '../background/provider'
@@ -13,85 +16,6 @@ import * as vault from '../background/vault'
 // alone holds the unlocked keys and runs the relay chain; the extension's pages
 // ask it (lib/messages.ts), and a web page's requests reach it only through the
 // provider's own path.
-
-/** Signs a fixed message under a fixed secret, to show the core works and how fast. */
-async function coreStatus(): Promise<CoreStatus> {
-  try {
-    const ark = await core()
-    const secret = new Uint8Array(32).fill(5)
-    const message = new Uint8Array(36).fill(7)
-    const start = performance.now()
-    const signature = ark.sign(secret, message)
-    const signMs = Math.round(performance.now() - start)
-    if (!ark.verify(ark.publicKey(secret), message, signature)) {
-      return { ready: false, error: 'a signature of the core does not verify' }
-    }
-    return { ready: true, signMs }
-  } catch (error) {
-    return { ready: false, error: String(error) }
-  }
-}
-
-/** Answers a request of the extension's own pages. */
-async function handle(request: Request): Promise<unknown> {
-  switch (request.type) {
-    case 'ark:status':
-      return coreStatus()
-    case 'ark:state':
-      return vault.state()
-    case 'ark:create':
-      return vault.create(request.opened, request.imported === true)
-    case 'ark:ping':
-      return true
-    case 'ark:unlock':
-      return vault.unlock(request.opened).then(resumed)
-    case 'ark:lock':
-      return vault.lock()
-    case 'ark:refresh':
-      return vault.refresh()
-    case 'ark:preview':
-      return { lines: await vault.preview(request.calls) }
-    case 'ark:send': {
-      const sent = await vault.send(request.calls)
-      return { ...sent.state, ...(sent.notice ? { notice: sent.notice } : {}) }
-    }
-    case 'ark:fees':
-      return vault.fees(request.hash)
-    case 'ark:resign':
-      return vault.resign(request.hash, request.fee)
-    case 'ark:rotate-preview':
-      return { lines: await vault.rotatePreview() }
-    case 'ark:rotate':
-      return vault.rotate()
-    case 'ark:settings':
-      return vault.saveSettings(request.settings)
-    case 'ark:node':
-      return vault.useNode(request.url)
-    case 'ark:export':
-      return vault.exportBackup()
-    case 'ark:approval':
-      provider.decide(request.id, request.approve)
-      return null
-    case 'ark:pending-approval': {
-      const approval = provider.approvalById(request.id)
-      if (!approval) throw new Error('That request was answered, or its page closed.')
-      return approval
-    }
-    case 'ark:revoke':
-      await provider.revoke(request.origin)
-      return vault.state()
-    default:
-      throw new Error('an unknown request')
-  }
-}
-
-async function answer(request: Request): Promise<Answer<unknown>> {
-  try {
-    return { ok: true, value: await handle(request) }
-  } catch (error) {
-    return { ok: false, error: vault.message(error) }
-  }
-}
 
 /** Whether a message comes from one of the extension's own pages: not a content script, which runs in a web page. */
 function ownPage(sender: { id?: string; url?: string; tab?: unknown }): boolean {
@@ -116,26 +40,33 @@ const testHooks = {
   },
   async import(sealed: string, password: string) {
     try {
-      return { ok: true, value: await vault.create(await openKeystore(sealed, password), true) }
+      const { seeded, key, header } = await openBackup(sealed, password)
+      await vault.restore(seeded, key, header)
+      return { ok: true, value: await vault.state() }
     } catch (error) {
       return { ok: false, error: vault.message(error) }
     }
   },
   async unlock(password: string) {
     try {
-      const kept = (await browser.storage.local.get('vault')).vault as { sealed: string } | undefined
+      const kept = await readLocal<{ sealed: string }>('vault')
       if (!kept) throw new Error('There is no vault here yet.')
       const { sealed: _, ...opened } = await openKeystore(kept.sealed, password)
-      return { ok: true, value: await vault.unlock(opened).then(resumed) }
+      await vault.unlock(opened)
+      return { ok: true, value: resumed(await vault.state()) }
     } catch (error) {
       return { ok: false, error: vault.message(error) }
     }
   },
   /** The requests waiting for the holder, and the holder's answer to one, as the approval window gives it. */
   approvals: () => provider.pendingApprovals(),
-  decide(id: string, approve: boolean) {
-    provider.decide(id, approve)
+  async decide(id: string, approve: boolean, choice?: Choice) {
+    await provider.decide(id, approve, choice)
     return true
+  },
+  /** A page's request, as from `origin`, answered by the provider: kept, to be awaited while the test answers. */
+  request(origin: string, method: string, params: unknown) {
+    return provider.request(origin, method, params)
   },
   async reset() {
     await browser.storage.local.clear()
@@ -209,10 +140,18 @@ export default defineBackground({
       if (port.name === 'ark-panel' && ownPage(port.sender ?? {})) panelOpened(port)
     })
     togglePanel()
-    vault.events.chainChanged = (chainId) => provider.broadcast('chainChanged', '0x' + chainId.toString(16))
+    // A node given is its chain; with none, Ark is disconnected from every chain (EIP-1193's 4900).
+    vault.events.chainChanged = (chainId) =>
+      chainId === NO_CHAIN
+        ? provider.broadcast('disconnect', { code: 4900, message: vault.noChain().message })
+        : provider.broadcast('chainChanged', '0x' + chainId.toString(16))
+    // Locked, Ark shows connected pages no account; unlocked, the account in use again.
+    vault.events.lockChanged = () =>
+      void vault.state().then((s) => provider.accountsChanged(s.account && s.stage === 'unlocked' ? s.account : null))
+
+    vault.events.operatorsChanged = () => void provider.operatorsChanged()
 
     browser.alarms.onAlarm.addListener((alarm) => {
-      if (alarm.name === 'ark-lock') void vault.lock()
       if (alarm.name === 'ark-poll') void vault.refresh().then(() => batch.resume())
     })
     // A look at what was sent, each minute, so that the history and the badge keep up while no page is open.

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: LicenseRef-(SEPPUKU WITH VPL) WITH AGPL-3.0-only
 pragma solidity ^0.8.31;
 
+import { FakeVerifier } from "../test/fakes/FakeVerifier.sol";
 import { Hub } from "../src/hub/Hub.sol";
 import { StageBus } from "../src/verifier/StageBus.sol";
 import { StageEnd } from "../src/verifier/StageEnd.sol";
@@ -107,10 +108,10 @@ abstract contract HubAddresses is
 
   /// The hub's salt, written by `make salts`.
   bytes32 internal constant HUB_SALT =
-    0x03506d0e208e5d034187bd000000000000000000000000000000000000000000;
+    0xbafc1e86708b9902a4254e000000000000000000000000000000000000000000;
 
   /// The address the hub's salt gives.
-  address internal constant HUB = 0x000000008fDA0205633d4363C9430FFd398357a6;
+  address internal constant HUB = 0x00000000aD436C4afa8a90295C600731b49BdC50;
 
 
   /**
@@ -176,10 +177,12 @@ abstract contract HubAddresses is
     ),
     Deployment(
       "Verifier", VERIFIER_SALT, VERIFIER,
-      abi.encodePacked(
-        code("Verifier"),
-        abi.encode(BUS, TABLES, KECCAK, RING, WHIR, END)
-      )
+      vm.envOr("FAKE_PROOFS", uint256(0)) == 1
+        ? code("FakeVerifier")
+        : abi.encodePacked(
+          code("Verifier"),
+          abi.encode(BUS, TABLES, KECCAK, RING, WHIR, END)
+        )
     ),
     Deployment(
       "Hub", HUB_SALT, HUB,

@@ -1,29 +1,30 @@
 //! A second walk of `main`'s execution verifier, generic over [`Ops`]: plain, it is the verifier; recorded, its
 //! hidden section is a graph over the keys and rows.
 //!
-//! It mirrors `verifier`'s `bus.rs`, `keccak.rs` and `ring_switch.rs` step for step, in the same order, reading the
-//! same scalars and drawing the same challenges. Where the verifier writes `if transcript.checked() { require(..) }`,
+//! It mirrors `verifier`'s `lib.rs` (`walk`), `bus.rs`, `keccak.rs` and `ring_switch.rs` step for step, in the same
+//! order, reading the same scalars and drawing the same challenges. The plain protocol grinds nowhere outside its
+//! PCS, so neither does this walk. Where the verifier writes `if transcript.checked() { require(..) }`,
 //! this walk calls [`Ops::require_eq`] unconditionally: the plain arithmetic skips it when unchecked, and the recorder
 //! records a row either way, so the record's shape never depends on the mode.
 
 use std::collections::BTreeMap;
 
-use verifier::bus::{BusLayout, N_TREES, bus_grinding_bits, bus_layout, framework_log_rows};
+use verifier::bus::{BusLayout, N_TREES, bus_layout, framework_log_rows};
 use verifier::hash::{KECCAK_RC, STATE_LANES};
 use verifier::keccak::{
     BITS, INPUT_WORDS, KeccakShape, LOCAL_BITS, OUTPUT_WORDS, PACK, PACK_BITS, PRODUCT_BITS, RMFE_PROJECT, along,
-    input_slice_weights, instance_weights, linear_transpose, output_weights,
+    input_slice_weights, instance_weights, layer_point, linear_transpose, output_weights,
 };
 use verifier::layout::{
-    BUS_BITS, BYTECODE_FINAL_COUNTERS, BusBlock, Form, K_BITS, Layout, MEMORY_0, MEMORY_1, MEMORY_FINAL_COUNTERS,
-    SEP_BYTECODE, SEP_MEM, SEP_STATE, Table, constant, gpow,
+    BUS_BITS, BYTECODE_FINAL_COUNTERS, BusBlock, Form, K_BITS, Layout, MEMORY_0, MEMORY_1, MEMORY_2,
+    MEMORY_FINAL_COUNTERS, SEP_BYTECODE, SEP_MEM, SEP_STATE, Table, constant, gpow,
 };
 use verifier::layout::{GLOBAL_COLUMN_BASES, KECCAK_INW, KECCAK_OUT, N_TABLES, OP_KECCAK, build_layout};
 use verifier::multilinear::{dot, eq_eval, eq_kernel, index_mle, log2_ceil, multilinear_eval, padding_weight};
 use verifier::ring_switch::{RING_MAP_WIDTH, frobenius_8, ring_coefficients};
 use verifier::{
-    BATCH_GRINDING_BITS, Bytecode, Digest, E, K, KECCAK_INPUT_BASE, KECCAK_WORD_BITS, MAX_LOG_INV_RATE, MAX_STACKED_LOG, MIN_LOG_INV_RATE, MIN_STACKED_LOG,
-    OOD_GRINDING_BITS, VerifierError, grinding_bits,
+    Bytecode, Digest, E, K, KECCAK_INPUT_BASE, KECCAK_WORD_BITS, MAX_LOG_INV_RATE, MAX_STACKED_LOG, MIN_LOG_INV_RATE,
+    MIN_STACKED_LOG, VerifierError, n_xi_powers, xi_form_base,
 };
 
 use crate::ops::Ops;
@@ -39,7 +40,7 @@ pub(crate) fn powers(x: E, n: usize) -> Vec<E> {
     out
 }
 
-/// A sumcheck round's polynomial, its fixed coefficient derived from the claim, then the round's grind.
+/// A sumcheck round's polynomial, its fixed coefficient derived from the claim.
 fn round_poly<O: Ops>(o: &mut O, count: usize, claim: O::V, eq: Option<E>) -> Result<Vec<O::V>, VerifierError> {
     let poly = match eq {
         // `q(0) + q(1) == claim`: the transcript holds c0, c2, c3, ...
@@ -59,7 +60,6 @@ fn round_poly<O: Ops>(o: &mut O, count: usize, claim: O::V, eq: Option<E>) -> Re
             [vec![c0], tail].concat()
         }
     };
-    o.grind_check(grinding_bits((count - 1 + usize::from(eq.is_some())) as u128))?;
     Ok(poly)
 }
 
@@ -117,7 +117,6 @@ fn gkr<O: Ops>(o: &mut O, depth: usize) -> Result<Gkr<O::V>, VerifierError> {
     let mut layer = depth;
     while layer > 0 {
         let step = if layer % 2 == 1 { 1 } else { 2 };
-        o.grind_check(grinding_bits(N_TREES as u128 - 1))?;
         let combiner = o.sample();
         let claim = o.poly_eval(&values, combiner);
         let equalities: Vec<Option<E>> = point.iter().copied().map(Some).collect();
@@ -128,8 +127,6 @@ fn gkr<O: Ops>(o: &mut O, depth: usize) -> Result<Gkr<O::V>, VerifierError> {
         let products: Vec<O::V> = children.iter().map(|child| product(o, child)).collect();
         let expected = o.poly_eval(&products, combiner);
         o.require_eq(claim, expected, VerifierError::GkrLayer(layer))?;
-        let last = layer == step;
-        o.grind_check(grinding_bits((step << usize::from(last)) as u128))?;
         let y = o.samples(step);
         values = children
             .iter()
@@ -157,11 +154,8 @@ pub fn bus<O: Ops>(o: &mut O, layout: &Layout) -> Result<Bus<O::V>, VerifierErro
     let push_layout = bus_layout(&framework_log_rows, &layout.push);
     let pull_layout = bus_layout(&framework_log_rows, &layout.pull);
     let count_layout = bus_layout(&[], &layout.count);
-    if push_layout.depth >= 64 {
-        return Err(VerifierError::AnnouncedTableSizes);
-    }
+    debug_assert!(push_layout.depth <= layout.stack_log);
 
-    o.grind_check(bus_grinding_bits(push_layout.depth))?;
     let weights = o.samples(1 << BUS_BITS);
     let beta = o.sample();
     let (count_root, point, tree_values) = gkr(o, push_layout.depth)?;
@@ -169,7 +163,7 @@ pub fn bus<O: Ops>(o: &mut O, layout: &Layout) -> Result<Bus<O::V>, VerifierErro
 
     let memory_low = &point[..layout.log_memory];
     let bytecode_low = &point[..layout.log_bytecode];
-    let memory = o.next_scalars(2)?;
+    let memory = o.next_scalars(3)?;
     let memory_final = o.next_scalar()?;
     let bytecode_final = o.next_scalar()?;
     let claim = |column: usize, point: &[E], value| ColumnClaim {
@@ -177,7 +171,7 @@ pub fn bus<O: Ops>(o: &mut O, layout: &Layout) -> Result<Bus<O::V>, VerifierErro
         point: point.to_vec(),
         value,
     };
-    let mut claims: Vec<ColumnClaim<O::V>> = [MEMORY_0, MEMORY_1]
+    let mut claims: Vec<ColumnClaim<O::V>> = [MEMORY_0, MEMORY_1, MEMORY_2]
         .map(|column| claim(column, memory_low, memory[column]))
         .into();
     claims.push(claim(MEMORY_FINAL_COUNTERS, memory_low, memory_final));
@@ -200,10 +194,10 @@ pub fn bus<O: Ops>(o: &mut O, layout: &Layout) -> Result<Bus<O::V>, VerifierErro
     let framework = |o: &mut O, pc: O::V, memory_count: O::V, bytecode_count: O::V| {
         let c = |o: &mut O, e: E| o.constant(e);
         let state = [c(o, SEP_STATE), pc, c(o, gpow(0))];
-        let mem = [c(o, SEP_MEM), c(o, memory_index), memory_count, memory[0], memory[1]];
+        let mem = [c(o, SEP_MEM), c(o, memory_index), memory_count, memory[0], memory[1], memory[2]];
         let code = [c(o, SEP_BYTECODE), c(o, bytecode_index), bytecode_count];
         let state = o.dot(&weights[..3], &state);
-        let mem = o.dot(&weights[..5], &mem);
+        let mem = o.dot(&weights[..6], &mem);
         let code = o.dot(&weights[..3], &code);
         let code = o.add(code, bytecode_share);
         vec![state, mem, code]
@@ -273,7 +267,6 @@ struct Quadratic {
 ///
 /// # Panics
 ///
-/// Panics if a constraint is not of degree at most two, which the check at a pseudo-random point catches.
 /// A table's constraints as monomial lists, `[]` the constant, `[i]` and `[i, j]` its columns: what a guest's walk
 /// writes out.
 #[doc(hidden)]
@@ -331,7 +324,7 @@ fn constraint_quadratics(table: &Table) -> Vec<Quadratic> {
         }
     }
     let probe: Vec<E> = (0..width as u64)
-        .map(|i| E::new(0x9E37_79B9 * (i + 3), i * i + 7))
+        .map(|i| E::new(0x9E37_79B9 * (i + 3), i * i + 7, 0x51ED_2705 ^ (i << 7)))
         .collect();
     let expected = f(&probe);
     for (q, &e) in out.iter().zip(&expected) {
@@ -474,8 +467,7 @@ fn keccak_layer<O: Ops>(
     let lhs = o.add(projected, iota_term);
     o.require_eq(lhs, claim.value, VerifierError::KeccakProduct)?;
 
-    o.grind_check(grinding_bits(PRODUCT_BITS as u128 - 1))?;
-    let s = o.sample();
+    let s = layer_point(o.sample());
     let mu = instance_weights(s);
     let kappa = mu.iter().copied().sum::<E>();
     let value = o.poly_eval(&product_poly, s);
@@ -499,7 +491,6 @@ fn keccak_layer<O: Ops>(
     let lhs = o.scale(inner, at_local);
     o.require_eq(lhs, value, VerifierError::KeccakLayer)?;
 
-    o.grind_check(grinding_bits(2))?;
     let beta = o.sample();
     let lane_weights: [E; STATE_LANES] = std::array::from_fn(|lane| {
         let shifted = |k| eq_lane[along(64 * lane, k) / 64];
@@ -536,32 +527,32 @@ fn slot_row<V>(shape: KeccakShape, claim: &Claim<V>, first: usize, count: usize,
 pub type KeccakInput<V> = (Vec<E>, V);
 
 /// `lib.rs`'s `keccak_claims`: the KECCAK table's claims on its output and input words, batched by an `eq` table over
-/// [`KECCAK_WORD_BITS`] challenges, as one claim on the output's bits and one on the input words.
+/// [`KECCAK_WORD_BITS`] challenges, as one claim on the output words and one on the input words, each its word weights
+/// and its value.
 pub fn keccak_claims<O: Ops>(o: &mut O, out: &[O::V], input: &[O::V]) -> [KeccakInput<O::V>; 2] {
     let weights = eq_kernel(&o.samples(KECCAK_WORD_BITS));
     let (w_out, w_in) = (&weights[..OUTPUT_WORDS], &weights[KECCAK_INPUT_BASE..][..INPUT_WORDS]);
     let out_value = o.dot(w_out, out);
     let in_value = o.dot(w_in, input);
-    [(output_weights(w_out), out_value), (w_in.to_vec(), in_value)]
+    [(w_out.to_vec(), out_value), (w_in.to_vec(), in_value)]
 }
 
-/// `keccak.rs`'s `verify_keccak`: the opening's point and its 64 slices.
+/// `keccak.rs`'s `verify_keccak`: the opening's point and its 64 slices. `output_words` weighs the output's words.
 pub fn keccak<O: Ops>(
     o: &mut O,
     shape: KeccakShape,
     instance: &[E],
-    (output, output_value): (&[E], O::V),
+    (output_words, output_value): (&[E], O::V),
     (inputs, input_value): (&[E], O::V),
 ) -> Result<(Vec<E>, Vec<O::V>), VerifierError> {
     if !(instance.len() == shape.log_steps
-        && output.len() == BITS
+        && output_words.len() <= OUTPUT_WORDS
         && inputs.len() <= INPUT_WORDS
         && shape.log_steps >= PACK_BITS)
     {
         return Err(VerifierError::AnnouncedTableSizes);
     }
     let segment_bits = log2_ceil(shape.segments() as u64);
-    o.grind_check(grinding_bits(segment_bits as u128))?;
     let segment = o.samples(segment_bits);
     let point = [&instance[PACK_BITS..], &segment[..]].concat();
     let committed = o.next_scalar()?;
@@ -570,14 +561,13 @@ pub fn keccak<O: Ops>(
         value: o.add(committed, last),
         mu: eq_kernel(&instance[..PACK_BITS]),
         point,
-        weights: output.to_vec(),
+        weights: output_weights(output_words),
     };
     let mut claim = keccak_layer(o, shape, 0, &first)?;
     for step in 1..shape.depth {
         claim = keccak_layer(o, shape, step, &claim)?;
     }
 
-    o.grind_check(grinding_bits(2))?;
     let gamma = o.sample();
     let words = o.scale(input_value, gamma);
     let inner = o.add(committed, words);
@@ -623,7 +613,6 @@ fn frobenius<O: Ops>(o: &mut O, value: O::V, p: usize) -> O::V {
 /// The ring switch (`ring_switch.rs`'s `ring_switch`): the target, possibly hidden, and the map's coefficients, from
 /// which `verifier::ring_switch::ring_weight` gives the weight.
 pub fn ring_switch<O: Ops>(o: &mut O, s: &[O::V]) -> Result<(O::V, Vec<E>), VerifierError> {
-    o.grind_check(BATCH_GRINDING_BITS)?;
     let challenges = o.samples(2 * RING_MAP_WIDTH);
     let (f, g) = challenges.split_at(RING_MAP_WIDTH);
     let coefficients = ring_coefficients(f, g);
@@ -648,7 +637,7 @@ pub fn announced<'b, O: Ops>(o: &mut O, bytecode: &'b Bytecode) -> Result<(Layou
         .into_iter()
         .map(|v| public(o, v))
         .collect();
-    if !announced.iter().all(|value| value.c1 == 0) {
+    if !announced.iter().all(|value| value.c1 == 0 && value.c2 == 0) {
         return Err(VerifierError::AnnouncedHighLimb);
     }
     let log_memory = announced[0].c0;
@@ -678,9 +667,8 @@ pub struct Body<V> {
 pub fn body<O: Ops>(o: &mut O, layout: &Layout, public_input: &[u8; 32]) -> Result<Body<O::V>, VerifierError> {
     let bus = bus(o, layout)?;
 
-    let n_constraints: usize = layout.tables.iter().map(|table| table.n_constraints()).sum();
-    let n_powers = n_constraints + N_TREES;
-    o.grind_check(grinding_bits(n_powers as u128 - 1))?;
+    let n_constraints = xi_form_base(&layout.tables);
+    let n_powers = n_xi_powers(&layout.tables);
     let xi = o.sample();
     let xi_powers = powers(xi, n_powers);
     let (constraint_powers, form_powers) = xi_powers.split_at(n_constraints);
@@ -709,10 +697,8 @@ pub fn body<O: Ops>(o: &mut O, layout: &Layout, public_input: &[u8; 32]) -> Resu
     let memory_vars = layout.placements[MEMORY_0].expect("memory is committed").variables;
     let mut public_point = vec![E::ZERO; memory_vars];
     public_point[0] = public_challenge;
-    for (column, (low, high)) in [MEMORY_0, MEMORY_1]
-        .into_iter()
-        .zip([(first.c0, second.c0), (first.c1, second.c1)])
-    {
+    let public_pairs = [(first.c0, second.c0), (first.c1, second.c1), (first.c2, second.c2)];
+    for (column, (low, high)) in [MEMORY_0, MEMORY_1, MEMORY_2].into_iter().zip(public_pairs) {
         let value = multilinear_eval(&[K(low), K(high)], &[public_challenge])?;
         claims.push(ColumnClaim {
             column,
@@ -760,9 +746,7 @@ pub fn inner<'b, O: Ops>(
     hidden: bool,
 ) -> Result<Inner<'b, O::V>, VerifierError> {
     let (layout, log_inverse_rate) = announced(o, bytecode)?;
-    let halves = o.next_scalars(2)?;
-    let root = Digest::from_halves(public(o, halves[0]), public(o, halves[1]));
-    o.grind_check(OOD_GRINDING_BITS)?;
+    let root = o.next_digest()?;
     let ood_point = o.samples(layout.stack_log);
     let ood_value = o.next_scalar()?;
     let ood = (ood_point, public(o, ood_value));

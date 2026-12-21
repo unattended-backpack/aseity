@@ -18,6 +18,7 @@ export function slowDown(error: unknown): boolean {
 export function tooWide(error: unknown): number | null {
   const words = messageOf(error);
   if (!asksForLess(words)) return null;
-  const said = words.match(/(\d[\d,]*)\s*blocks?\b/i);
+  // "10000 blocks", or as reth says it, "max block range 100000".
+  const said = words.match(/(\d[\d,]*)\s*blocks?\b/i) ?? words.match(/block range\D{0,4}(\d[\d,]*)/i);
   return said ? Number(said[1].replace(/,/g, '')) : 0;
 }

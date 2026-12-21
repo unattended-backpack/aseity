@@ -14,6 +14,7 @@
 // poster's account for a cancel if it never is. The wallet's state is written
 // before anything it made leaves the background.
 
+import { it, its } from '../lib/name'
 import { browser } from '#imports'
 import { chainName } from '../lib/chains'
 import type { Call, Line } from '../lib/types'
@@ -69,7 +70,7 @@ function localProver(): Promise<Prover> {
 }
 
 /** One call of the prover: JSON in, JSON out. */
-async function prove<T>(name: string, input: unknown): Promise<T> {
+export async function prove<T>(name: string, input: unknown): Promise<T> {
   const text = JSON.stringify(input)
   if (import.meta.env.MANIFEST_VERSION === 3) {
     await openOffscreen()
@@ -96,6 +97,12 @@ interface Asked {
   machine: number
   to?: string
   amount?: string
+  /** Anchor to a batch end before the hub decides its batch (decision 17: opt-in). */
+  optimistic?: boolean
+  /** A split of the only note ready, which ties it up until the split enters the run. */
+  alone?: boolean
+  /** A kept transaction, by its first note's commitment: one to forget. */
+  id?: string
 }
 
 /** One shielded request at a time: each reads the wallet's state, proves, and writes it. */
@@ -118,6 +125,9 @@ function asked(raw: unknown): Asked {
   if (a.amount !== undefined && (typeof a.amount !== 'string' || !/^[1-9][0-9]{0,37}$/.test(a.amount))) {
     throw new RpcError(-32602, 'amount is wei, a decimal string from 1')
   }
+  if (a.optimistic !== undefined && typeof a.optimistic !== 'boolean') throw new RpcError(-32602, 'optimistic is true or false')
+  if (a.alone !== undefined && typeof a.alone !== 'boolean') throw new RpcError(-32602, 'alone is true or false')
+  if (a.id !== undefined && (typeof a.id !== 'string' || !/^(0x)?[0-9a-fA-F]{64}$/.test(a.id))) throw new RpcError(-32602, 'id is a commitment, 32 bytes of hex')
   return a as unknown as Asked
 }
 
@@ -139,7 +149,7 @@ interface Wallet {
 /** The wallet for the machine the page names, on Ark's chain. */
 async function wallet(a: Asked): Promise<Wallet & { domain: string; vault: string }> {
   const { domain, vault: machineVault } = machineOf(a)
-  const chainId = (await vault.settings()).chainId
+  const chainId = (await vault.chained()).chainId
   const seed = await vault.firstSecret()
   const account = (await vault.state()).account ?? ''
   const cached = `${account}:${domain}`
@@ -154,7 +164,7 @@ async function wallet(a: Asked): Promise<Wallet & { domain: string; vault: strin
 
 /** Calls the prover for `w`, and keeps the state it answers before anything else is done with the answer. */
 async function walletCall<T>(w: Wallet, name: string, a: Asked, more: object = {}): Promise<T> {
-  const answer = await prove<T & { state?: unknown }>(`shielded.${name}`, { key: w.key, state: w.state, chain: a.chain, machine: a.machine, ...more })
+  const answer = await prove<T & { state?: unknown }>(`shielded.${name}`, { key: w.key, state: w.state, chain: a.chain, machine: a.machine, optimistic: a.optimistic === true, ...more })
   if (answer.state !== undefined) {
     await writeLocal(w.where, answer.state)
     w.state = answer.state
@@ -162,7 +172,7 @@ async function walletCall<T>(w: Wallet, name: string, a: Asked, more: object = {
   return answer
 }
 
-const wei = (amount: string) => `${amount} wei (${ether(amount)} ETH)`
+const wei = (amount: string) => `${amount} wei (${ether(amount)} Ether)`
 const shortAddress = (text: string) => (text.length > 24 ? `${text.slice(0, 14)}...${text.slice(-8)}` : text)
 
 /** A page's `pcs_shielded*` request. */
@@ -170,7 +180,7 @@ export function handle(origin: string, method: string, raw: unknown): Promise<un
   const a = asked(raw)
   return inTurn(async () => {
     const w = await wallet(a)
-    const chain = chainName((await vault.settings()).chainId)
+    const chain = chainName((await vault.chained()).chainId)
     switch (method) {
       case 'pcs_shieldedAddress':
         return prove<{ address: string }>('shielded.address', { key: w.key })
@@ -202,9 +212,19 @@ export function handle(origin: string, method: string, raw: unknown): Promise<un
                 : [{ text: 'That account is not this vault.', warning: true }]),
             ]
           : [{ text: `Pay ${wei(a.amount)} from your shielded notes on machine ${a.machine} to ${shortAddress(a.to.trim())}, on ${chain}.`, warning: false }]
-        lines.push({ text: 'Ark proves it here and gives the page the transaction to hand to its operator. Nothing goes to the chain now.', warning: false })
+        lines.push({ text: `${it(true)} proves it here and gives the page the transaction to hand to its operator. Nothing goes to the chain now.`, warning: false })
         await approveShielded(origin, out ? 'A page asks for a shielded withdrawal' : 'A page asks for a shielded payment', lines)
         const made = await walletCall<{ handover: unknown }>(w, out ? 'withdraw' : 'send', a, { to: a.to.trim(), amount: a.amount })
+        return made.handover
+      }
+      case 'pcs_shieldedSplit': {
+        // The wallet pays its largest note ready to itself as two, so two payments can go at once. Nothing leaves it,
+        // but it is a spend all the same: asked for, as every spend is.
+        await approveShielded(origin, 'A page asks to split a shielded note', [
+          { text: `Split your largest shielded note on machine ${a.machine} into two halves, paid to yourself, on ${chain}.`, warning: false },
+          { text: 'Nothing leaves your notes. Two notes let two payments go in one batch; the note is tied up until the split is posted.', warning: false },
+        ])
+        const made = await walletCall<{ handover: unknown }>(w, 'split', a, { alone: a.alone === true })
         return made.handover
       }
       case 'pcs_shieldedPrivate': {
@@ -237,12 +257,19 @@ export function handle(origin: string, method: string, raw: unknown): Promise<un
         const calls: Call[] = ours.map((c) => ({ to: w.vault, value: '0', data: c.calldata }))
         return { hash: await sendCalls(origin, calls, lead, 'A page asks to cancel private payments'), cancelled: ours.length }
       }
+      case 'pcs_shieldedForget': {
+        // Only a transaction that can never apply is forgotten (the wallet refuses any other): it spends nothing, so
+        // nothing is asked.
+        if (!a.id) throw new RpcError(-32602, 'forget names the transaction')
+        const { state: _, ...answer } = await walletCall<{ state: unknown }>(w, 'forget', a, { id: a.id })
+        return answer
+      }
       case 'pcs_shieldedResubmit': {
         const { state: _, ...answer } = await walletCall<{ state: unknown }>(w, 'resubmit', a)
         return answer
       }
       default:
-        throw new RpcError(4200, `Ark does not offer ${method}.`)
+        throw new RpcError(4200, `${it(true)} does not offer ${method}.`)
     }
   })
 }

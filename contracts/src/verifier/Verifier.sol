@@ -232,6 +232,10 @@ contract Verifier {
           // KECCAK: ten offsets, then its flag word.
           _ok = _ok && keccakFlagsAreValid(_slot[14]);
           _zeroFrom = 15;
+        } else if (_opcode == 1 << 2) {
+
+          // SET: its offset and the three limbs of its constant.
+          _zeroFrom = 8;
         } else {
           _ok = _ok
           && (_opcode == 1 || _opcode == 2 || _opcode == 4 || _opcode == 16);
@@ -255,11 +259,11 @@ contract Verifier {
   /**
     A `KECCAK`'s flag word is one the VM gives meaning to (`bytecode.rs`,
     `keccak_flags_are_valid`). Bit 0 reads the message cells in the odd layout,
-    bit 1 writes the state in the odd layout, bit 2 writes its first two cells,
-    bit 3 writes all thirteen, bit 4 reads the value slots, and bits 5 to 12
-    each place a write. No bit from `KECCAK_FLAGS` on; not both bits 2 and 3;
-    at most one placed write, and only under bit 2 in the even layout; the
-    value slots only in the even message layout.
+    bit 1 writes the state in the odd layout, bit 2 reads the value slots, and
+    the write mode is bit 3 (the whole state), bit 4 (its first two cells) or
+    one of bits 5 to 12 (a placed write). No bit from `KECCAK_FLAGS` on; exactly
+    one write mode; the odd output layout only for the whole state; the value
+    slots only in the even message layout.
 
     @param _word The flag word.
 
@@ -270,12 +274,14 @@ contract Verifier {
   ) private pure returns (bool) {
     unchecked {
       uint256 _places = (_word >> 5) & 0xff;
-      bool _one = _places & (_places - 1) == 0;
+      uint256 _modes = (_places == 0 ? 0 : 1) + ((_word >> 3) & 1) + (
+        (_word >> 4) & 1
+      );
       return _word >> Tables.KECCAK_FLAGS == 0
-        && (_word >> 2) & 3 != 3
-        && _one
-        && (_places == 0 || (_word >> 1) & 3 == 2)
-        && (_word & 1 == 0 || (_word >> 4) & 1 == 0);
+        && _places & (_places - 1) == 0
+        && _modes == 1
+        && ((_word >> 1) & 1 == 0 || (_word >> 3) & 1 == 1)
+        && (_word & 1 == 0 || (_word >> 2) & 1 == 0);
     }
   }
 
@@ -540,7 +546,7 @@ contract Verifier {
         revert ProgramClaim();
       }
       for (uint256 k = 0; k < _claim.length; ++k) {
-        if (_claim[k] >> 128 != 0) {
+        if (_claim[k] >> 192 != 0) {
           revert ProgramClaim();
         }
       }

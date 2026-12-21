@@ -224,10 +224,13 @@ impl Record {
     /// # Panics
     ///
     /// Panics unless there is a weight per row on each side, and a sent value per auxiliary value.
-    ///
-    /// `linear` adds `sum coefficient * value` of hidden or public values beside the rows: the claims a single opening
-    /// batches with the rows' claim.
-    pub fn weigh(&self, sides: [&[E]; 3], sent: &[E], linear: &[(Value, E)]) -> KeyWeights {
+    pub fn weigh(&self, sides: [&[E]; 3], sent: &[E]) -> KeyWeights {
+        self.weigh_with(sides, sent, &[])
+    }
+
+    /// [`Record::weigh`] with `linear`, values each with a coefficient, weighed beside the rows: the pull-back of
+    /// `sum_x (w_A[x] A_x + ...) + sum_k c_k v_k`.
+    pub fn weigh_with(&self, sides: [&[E]; 3], sent: &[E], linear: &[(Value, E)]) -> KeyWeights {
         assert!(sides.iter().all(|w| w.len() == self.rows.len()), "a weight per row");
         assert_eq!(sent.len(), self.aux.len(), "a sent value per auxiliary value");
         let n_keys = self.n_keys();
@@ -249,10 +252,10 @@ impl Record {
                 }
             }
         }
-        for &(value, w) in linear {
+        for &(value, c) in linear {
             match value {
-                Value::Public(c) => constant += w * c,
-                Value::Hidden(Node(n)) => nodes[n as usize] += w,
+                Value::Public(v) => constant += c * v,
+                Value::Hidden(Node(n)) => nodes[n as usize] += c,
             }
         }
         // A node's terms refer to earlier nodes, so every weight on a node is final when it is reached, latest first.
@@ -279,9 +282,18 @@ impl Record {
     /// Every node's value is the pair (its part with every key zero, its image under `key_i -> psi(i)`), computed from
     /// its terms', which come earlier; auxiliary value `j` is `(sent[j], psi(n_keys + j))`. With `psi` the slots'
     /// weights at a point, the image is the dense weight's evaluation there, all a key opening's verifier asks.
-    ///
-    /// `linear` adds `sum coefficient * value`, as in [`Record::weigh`].
-    pub fn forward(&self, sides: [&[E]; 3], sent: &[E], psi: impl Fn(usize) -> E, linear: &[(Value, E)]) -> (E, E) {
+    pub fn forward(&self, sides: [&[E]; 3], sent: &[E], psi: impl Fn(usize) -> E) -> (E, E) {
+        self.forward_with(sides, sent, &[], psi)
+    }
+
+    /// [`Record::forward`] with `linear` beside the rows, as [`Record::weigh_with`].
+    pub fn forward_with(
+        &self,
+        sides: [&[E]; 3],
+        sent: &[E],
+        linear: &[(Value, E)],
+        psi: impl Fn(usize) -> E,
+    ) -> (E, E) {
         assert!(sides.iter().all(|w| w.len() == self.rows.len()), "a weight per row");
         assert_eq!(sent.len(), self.aux.len(), "a sent value per auxiliary value");
         let n_keys = self.n_keys();
@@ -312,13 +324,10 @@ impl Record {
                 image += weights[x] * phi;
             }
         }
-        for &(value, w) in linear {
-            let (c, phi) = match value {
-                Value::Public(c) => (c, E::ZERO),
-                Value::Hidden(Node(n)) => values[n as usize],
-            };
-            constant += w * c;
-            image += w * phi;
+        for &(value, c) in linear {
+            let (v, phi) = Record::pair(&values, value);
+            constant += c * v;
+            image += c * phi;
         }
         (constant, image)
     }
@@ -496,12 +505,11 @@ mod tests {
     use rand::{Rng, SeedableRng, rngs::StdRng};
     use verifier::Digest;
 
-    /// The forward pass equals the pull-back with linear terms beside the rows: hidden reads, products, an inverse,
-    /// linear steps and public values, each weighed.
+    /// The forward pass equals the pull-back: hidden reads, products, an inverse, linear steps and public values.
     #[test]
-    fn the_forward_pass_is_the_pull_back_with_linear_terms() {
+    fn the_forward_pass_is_the_pull_back() {
         let mut rng = StdRng::seed_from_u64(21);
-        let mut r = || E::new(rng.random(), rng.random());
+        let mut r = || E::new(rng.random(), rng.random(), rng.random());
         let bytes: Vec<u8> = (0..8).flat_map(|_| r().to_bytes()).collect();
         let mut o = Recorder::new(Transcript::new(&bytes, Digest([0; 32]), Digest([0; 32]), false));
         o.set_hidden(true);
@@ -516,17 +524,17 @@ mod tests {
         let t = o.square(s);
         o.require_eq(t, x[4], VerifierError::KeccakLayer).unwrap();
         let u = o.add(x[5], t);
+        o.require_eq(u, s, VerifierError::KeccakLayer).unwrap();
         let (record, _) = o.finish();
         let n = record.n_rows();
         let sides: [Vec<E>; 3] = core::array::from_fn(|_| (0..n).map(|_| r()).collect());
         let sides = [&sides[0][..], &sides[1][..], &sides[2][..]];
         let sent: Vec<E> = (0..record.n_aux()).map(|_| r()).collect();
-        let linear = [(u, r()), (s, r()), (x[2], r()), (Value::Public(r()), r())];
         let psi: Vec<E> = (0..record.n_keys() + record.n_aux()).map(|_| r()).collect();
-        let weights = record.weigh(sides, &sent, &linear);
+        let weights = record.weigh(sides, &sent);
         let image: E = weights.keys.iter().zip(&psi).map(|(&w, &p)| w * p).sum();
         assert_eq!(
-            record.forward(sides, &sent, |i| psi[i], &linear),
+            record.forward(sides, &sent, |i| psi[i]),
             (weights.constant, image)
         );
 
@@ -536,19 +544,13 @@ mod tests {
         let evaluation = record.evaluate(&keys);
         let aux_keys: Vec<E> = (0..record.n_aux()).map(|_| r()).collect();
         let sent: Vec<E> = evaluation.aux().iter().zip(&aux_keys).map(|(&a, &k)| a + k).collect();
-        let weights = record.weigh(sides, &sent, &linear);
+        let weights = record.weigh(sides, &sent);
         let values = record.sides(&evaluation);
         let mut lhs = E::ZERO;
         for side in 0..3 {
             for x in 0..n {
                 lhs += sides[side][x] * values[side][x];
             }
-        }
-        for &(value, w) in &linear {
-            lhs += w * match value {
-                Value::Public(c) => c,
-                Value::Hidden(node) => evaluation.node(node),
-            };
         }
         let rhs = weights.constant
             + keys

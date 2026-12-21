@@ -12,8 +12,10 @@
 //!
 //! The change note goes to its maker, who needs no key agreement with itself: its ciphertext
 //! ([`shielded::CHANGE_CIPHERTEXT`] bytes) is the value and `rcm` under a Keccak stream of a key derived from the
-//! spending key and the note's `rho`, then a sixteen-byte tag. Every note's `rho` is unique (the circuit derives it
-//! from the transaction's nullifiers), so no two change notes share a stream.
+//! spending key and the note's commitment, which the transaction publishes beside it, then a sixteen-byte tag. A
+//! note's `rho` is no salt: it follows from the transaction's tags, and a spend its batch refused is made again from
+//! the same inputs, so the same `rho`. Its commitment is new each time, for every output takes a fresh random `rcm`;
+//! so no two change notes share a stream.
 
 use ml_kem::{B32, Decapsulate, KeyExport, MlKem768, Seed};
 use shielded::{Address, CHANGE_CIPHERTEXT, ChangeCiphertext, Ciphertext, NOTE_CIPHERTEXT, SpendingKey, Word};
@@ -106,10 +108,10 @@ fn change_key(key: &SpendingKey) -> Word {
     keccak(&[key, b"shld/change"])
 }
 
-/// Seal the change note of `value` hidden by `rcm`, whose `rho` is `rho`, by the wallet of spending key `key` to
-/// itself.
-pub fn seal_change(key: &SpendingKey, value: u128, rcm: &Word, rho: &Word) -> ChangeCiphertext {
-    let shared = keccak(&[&change_key(key), rho]);
+/// Seal the change note of `value` hidden by `rcm`, whose commitment is `commitment`, by the wallet of spending key
+/// `key` to itself.
+pub fn seal_change(key: &SpendingKey, value: u128, rcm: &Word, commitment: &Word) -> ChangeCiphertext {
+    let shared = keccak(&[&change_key(key), commitment]);
     let mut out = [0u8; CHANGE_CIPHERTEXT];
     let mut secret = shielded::value_cell(value).to_vec();
     secret.extend_from_slice(rcm);
@@ -135,9 +137,10 @@ impl Opener {
         Self(decapsulation_key(key), change_key(key))
     }
 
-    /// The value and `rcm` of a change note this wallet sealed to itself, whose `rho` is `rho`, or `None`.
-    pub fn open_change(&self, ciphertext: &ChangeCiphertext, rho: &Word) -> Option<(u128, Word)> {
-        let shared = keccak(&[&self.1, rho]);
+    /// The value and `rcm` of a change note this wallet sealed to itself, whose commitment is `commitment`, or
+    /// `None`.
+    pub fn open_change(&self, ciphertext: &ChangeCiphertext, commitment: &Word) -> Option<(u128, Word)> {
+        let shared = keccak(&[&self.1, commitment]);
         if tag(&shared, &ciphertext[..SECRET_BYTES])[..16] != ciphertext[SECRET_BYTES..] {
             return None;
         }
@@ -190,15 +193,41 @@ mod tests {
 
     #[test]
     fn a_change_note_opens_for_its_maker_alone() {
-        let (alice, bob, rho) = ([1u8; 32], [2u8; 32], [4u8; 32]);
-        let sealed = seal_change(&alice, 70, &[8; 32], &rho);
-        assert_eq!(Opener::of(&alice).open_change(&sealed, &rho), Some((70, [8; 32])));
-        assert_eq!(Opener::of(&bob).open_change(&sealed, &rho), None);
-        assert_eq!(Opener::of(&alice).open_change(&sealed, &[5; 32]), None);
+        let (alice, bob, cm) = ([1u8; 32], [2u8; 32], [4u8; 32]);
+        let sealed = seal_change(&alice, 70, &[8; 32], &cm);
+        assert_eq!(Opener::of(&alice).open_change(&sealed, &cm), Some((70, [8; 32])));
+        assert_eq!(Opener::of(&bob).open_change(&sealed, &cm), None);
         for at in [0, 20, SECRET_BYTES, CHANGE_CIPHERTEXT - 1] {
             let mut bad = sealed;
             bad[at] ^= 1;
-            assert_eq!(Opener::of(&alice).open_change(&bad, &rho), None, "byte {at}");
+            assert_eq!(Opener::of(&alice).open_change(&bad, &cm), None, "byte {at}");
         }
+    }
+
+    /// A spend made again from the same inputs has the same tags, so its change has the same `rho`; with a fresh
+    /// `rcm` its commitment differs, and so does the stream. Under another commitment, the ciphertext fails its MAC.
+    #[test]
+    fn a_change_notes_stream_is_salted_by_its_commitment() {
+        let alice = [1u8; 32];
+        let tags = [[0x31; 32], [0x32; 32]];
+        let rho = shielded::output_rho(&tags, 1);
+        let owner = shielded::address(&alice);
+        let (rcm, again) = ([8u8; 32], [9u8; 32]);
+        let first = shielded::Note { owner, value: 70, rho, rcm };
+        let second = shielded::Note { owner, value: 70, rho: shielded::output_rho(&tags, 1), rcm: again };
+        assert_eq!(first.rho, second.rho, "the same tags make the same rho");
+        assert_ne!(first.commitment(), second.commitment());
+        let sealed = [seal_change(&alice, 70, &rcm, &first.commitment()), seal_change(&alice, 70, &again, &second.commitment())];
+        // XOR of the two ciphertexts' secret parts is not the XOR of the plaintexts: the streams differ.
+        let plain: Vec<Vec<u8>> = [rcm, again]
+            .iter()
+            .map(|r| [shielded::value_cell(70).as_slice(), r.as_slice()].concat())
+            .collect();
+        let streams: Vec<Vec<u8>> =
+            (0..2).map(|k| sealed[k][..SECRET_BYTES].iter().zip(&plain[k]).map(|(c, p)| c ^ p).collect()).collect();
+        assert_ne!(streams[0], streams[1], "a fresh rcm gives a fresh stream");
+        let opener = Opener::of(&alice);
+        assert_eq!(opener.open_change(&sealed[0], &first.commitment()), Some((70, rcm)));
+        assert_eq!(opener.open_change(&sealed[0], &second.commitment()), None, "another commitment fails the MAC");
     }
 }

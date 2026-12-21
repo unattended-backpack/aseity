@@ -2,7 +2,7 @@
    by day and Madness Black by night, Sigil Red and Gold for what acts, square corners everywhere. The face is Geist
    Mono (Vercel, SIL Open Font License 1.1). One sheet for the whole extension: markup uses these classes and has no
    styles of its own. */
-@font-face { font-family: "GeistMono-Regular"; font-display: swap;
+@font-face { font-family: "GeistMono-Regular"; font-display: block;
   src: url("../assets/geist-mono.woff2") format("woff2"); }
 :root {
   color-scheme: light;
@@ -21,6 +21,7 @@
   --amber: #dd6b20; --amber-bg: #fffaf0;
   --green: #38a169; --green-bg: #f0fff4;
   --red: #e53e3e; --red-bg: #fff5f5; --alarm: #fed7d7;
+  --skeleton-start: rgba(36, 32, 30, 0.05); --skeleton-end: rgba(36, 32, 30, 0.1);
 }
 :root[data-theme=dark] {
   color-scheme: dark;
@@ -38,6 +39,7 @@
   --amber: #feebcb; --amber-bg: #7b341e;
   --green: #9ae6b4; --green-bg: #22543d;
   --red: #feb2b2; --red-bg: #822727; --alarm: #63171b;
+  --skeleton-start: rgba(250, 235, 210, 0.05); --skeleton-end: rgba(250, 235, 210, 0.1);
 }
 * { box-sizing: border-box; border-radius: 0; }
 [hidden] { display: none !important; }
@@ -56,8 +58,12 @@ body { margin: 0; background: var(--bg); color: var(--ink); font: 400 14px/20px 
 body.popup { width: 480px; height: 560px; display: flex; flex-direction: column; overflow: hidden; }
 /* The side panel: as wide as the holder drags it, as tall as the window. */
 body.panel { height: 100vh; display: flex; flex-direction: column; overflow: hidden; }
-main { flex: 1 1 auto; min-height: 0; overflow-y: auto; padding: 12px 14px 16px; display: flex; flex-direction: column; gap: 12px; }
-section { background: var(--panel); border: 1px solid var(--rule); padding: 14px 16px; min-width: 0; }
+main { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 12px 14px 16px; display: flex; flex-direction: column; gap: 12px; }
+/* A section's padding is the same on every side: nothing inside adds its own margin at the top or the bottom. */
+section { background: var(--panel); border: 1px solid var(--rule); padding: 16px; min-width: 0; }
+section > :first-child, section > form > :first-child { margin-top: 0; }
+section > :last-child, section > form > :last-child { margin-bottom: 0; }
+:where(section) p { margin: 0 0 10px; }
 h1 { font-size: 20px; line-height: 28px; margin: 0; font-weight: 400; }
 h2 { font-size: 13px; line-height: 20px; text-transform: uppercase; letter-spacing: 0.04em; color: var(--soft); margin: 0 0 10px; font-weight: 400; }
 .soft { color: var(--soft); }
@@ -72,10 +78,13 @@ h2 { font-size: 13px; line-height: 20px; text-transform: uppercase; letter-spaci
 
 .fact { margin: 0 0 8px; min-width: 0; }
 .fact:last-child { margin-bottom: 0; }
-.fact b, .fact span { display: block; }
-.fact b { font-weight: 400; color: var(--soft); font-size: 12px; }
-.fact span { font-size: 13px; overflow-wrap: anywhere; }
-.dot { display: inline-block; flex: none; width: 8px; height: 8px; background: var(--grey); margin-right: 8px; }
+/* Its name and its value, each a line of its own; what is inside them (a skeleton, a copy) keeps its own box. */
+.fact > b, .fact > span { display: block; }
+.fact > b { font-weight: 400; color: var(--soft); font-size: 12px; }
+.fact > span { font-size: 13px; overflow-wrap: anywhere; }
+/* A status square, beside its word: set on the text's baseline, then raised so that its middle is the middle of the
+   capitals (`cap`), not of the line's box, which sits lower. What holds it aligns by baseline. */
+.dot { display: inline-block; flex: none; position: relative; top: calc(4px - 0.5cap); width: 8px; height: 8px; background: var(--grey); margin-right: 8px; }
 .dot.ok { background: var(--green); } .dot.bad { background: var(--red); }
 
 label { display: block; font-size: 12px; color: var(--soft); margin: 10px 0 4px; }
@@ -91,58 +100,233 @@ button.primary:hover:not(:disabled) { background: var(--hover); border-color: tr
 button:disabled { opacity: 0.4; cursor: default; }
 .note { font-size: 12.5px; color: var(--soft); margin: 8px 0 0; overflow-wrap: anywhere; }
 .note:empty { display: none; }
+/* A view's note: its line kept, empty or not, so that a note or an error coming later moves nothing under it. */
+.note[role=status], .note[role=status]:empty { display: block; min-height: 20px; }
+/* Between a view's boxes, the line sits in the gap's own room, the same whether it says anything or not. */
+#app > .note[role=status] { margin: -8px 0; }
+#app > .note.foot-note:empty { display: none; }
+#app > .note.foot-note { margin: 0; }
 .note.bad { color: var(--red); } .note.good { color: var(--green); }
 .alarm { background: var(--alarm); color: var(--ink); padding: 10px 14px; }
 a { color: var(--link); text-decoration: none; }
 a:hover { text-decoration: underline; }
 
 /* The vault's views. */
-#app { display: flex; flex-direction: column; gap: 12px; }
+#app { display: flex; flex-direction: column; gap: 12px; flex: 1 0 auto; }
+/* History: the home view's last panel, filling the rest of the view to its foot and scrolling within itself; when what
+   is above leaves it less than its least height, the view scrolls instead. */
+section.history { flex: 1 1 0; min-height: 220px; overflow-y: auto; overscroll-behavior: contain; }
 .spacer { flex: 1 1 auto; }
 .top { gap: 4px; }
 .row { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 12px; }
-.small { font-size: 12px; line-height: 17px; margin: 8px 0 0; }
-.busy { margin: 0; }
-.busy::after { content: " ▮"; animation: blink 1s steps(1) infinite; }
+/* One size of text everywhere: labels 12px, fields 13px, all else 14px. */
+.small { margin: 8px 0 0; }
 @keyframes blink { 50% { opacity: 0; } }
 button.link { border: 0; padding: 0; color: var(--link); background: transparent; align-self: flex-start; }
 button.link:hover { text-decoration: underline; }
 button.copy { border: 0; padding: 0; color: var(--ink); background: transparent; text-align: left; font-size: 13px; overflow-wrap: anywhere; }
 button.copy:hover { color: var(--link); }
-button.copy[data-copied]::after { content: " · copied"; color: var(--soft); }
-.address { font-size: 15px; line-height: 22px; overflow-wrap: anywhere; margin: 0; }
+/* Copied: the copy turns green, its text and its box as they were, so that nothing moves and nothing is covered; held a
+   moment, it fades back to its own color (the keyframes' end is the button's own). */
+button.copy[data-copied] { animation: copied 1.6s ease-in forwards; }
+.stack button.copy[data-copied] { animation-name: copied-box; }
+@keyframes copied { 0%, 50% { color: var(--green); } }
+@keyframes copied-box { 0%, 50% { color: var(--green); border-color: var(--green); } }
+/* A URL's Copy: as wide as Copied, so that the URL beside it does not wrap again. */
+.suggested button.copy-url { flex: none; min-width: 6ch; text-align: right; }
+.address { font-size: 14px; line-height: 20px; overflow-wrap: anywhere; margin: 0; }
 .line { margin: 0 0 6px; overflow-wrap: anywhere; }
 .line.warning { color: var(--amber); background: var(--amber-bg); padding: 4px 8px; }
-.entry { border-top: 1px solid var(--rule); padding: 10px 0; }
-.entry:first-of-type { border-top: 0; padding-top: 0; }
-.entry-head { display: flex; align-items: center; font-size: 12px; margin-bottom: 4px; }
-.entry.replaced { opacity: 0.55; }
-.entry .resign { margin-top: 8px; font-size: 12px; padding: 4px 10px; }
+/* A transaction in brief (History, and the home view's panel): its square and when, its value; its hash; what it calls.
+   Three lines, each address and hash whole on its own, its text made smaller to fit (`fit`). Pressed, it opens. */
+section.history, section.history-all { padding: 0; }
+section.history > p.soft, section.history-all > p.soft { margin: 16px; }
+button.entry-row { display: block; width: 100%; text-align: left; font: inherit; color: var(--ink); background: transparent; border: 0;
+  border-top: 1px solid var(--rule); padding: 8px 16px; cursor: pointer; }
+button.entry-row:first-child { border-top-color: transparent; }
+/* Pointed at or focused: the row itself faintly in the link's colour, its rules as they are. */
+button.entry-row:hover:not(:disabled), button.entry-row:focus-visible { border-color: var(--rule); background: color-mix(in srgb, var(--link) 8%, transparent); outline: none; }
+button.entry-row:first-child:hover, button.entry-row:first-child:focus-visible { border-top-color: transparent; }
+button.entry-row.replaced { opacity: 0.55; }
+/* When, never broken; the value at the right, made smaller as it must be (fit), and narrower still, on a line of its
+   own, whole. Ark's narrowest is 320px, where the date and the time always fit. */
+.entry-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0; font-size: 12px; line-height: 18px; }
+.entry-top .dot { top: 0; align-self: center; }
+.entry-when { color: var(--soft); white-space: nowrap; }
+.entry-value { margin-left: auto; padding-left: 12px; white-space: nowrap; flex: 0 1 auto; min-width: 0; overflow: hidden; }
+.entry-value[data-fit-wrap] { flex-basis: 100%; text-align: right; overflow: visible; }
+.entry-line { display: block; white-space: nowrap; font-size: 12px; line-height: 1.5em; font-variant-numeric: tabular-nums; }
+.entry-line[data-fit-wrap] { white-space: normal; overflow-wrap: anywhere; }
+.entry-label { color: var(--soft); margin-right: 0.6em; }
+.entry-icon { display: inline-block; width: 1.2em; color: var(--soft); text-align: left; }
+.entry-standing { display: inline-flex; align-items: center; }
+.entry-standing .dot { top: 0; }
+.entry-page .gas { margin-top: 4px; }
 .review { border-color: var(--accent); }
 select { width: 100%; font: 13px/20px var(--face); color: var(--ink); background: var(--well); border: 2px solid var(--line); padding: 6px 8px; }
 input[type=file] { font: 12px var(--face); color: var(--soft); margin-bottom: 6px; }
 textarea { resize: vertical; }
-.verse { margin-top: auto; padding-top: 8px; }
+/* The verse: at the foot, centred under a rule that runs from edge to edge of the view. */
+.verse { margin: auto -14px 0; padding: 12px 14px 0; border-top: 1px solid var(--rule); text-align: center; font-style: italic; line-height: 1.6em; }
+/* Buttons one under another, each as wide as its box. */
+.stack { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }
+/* The box a link led to: ringed, pulsing three times as it is shown, the ring kept while it is. It takes no room. */
+section.linked { outline: 2px solid var(--accent); animation: linked 0.8s ease-in-out 3; }
+@keyframes linked { 50% { box-shadow: 0 0 0 8px var(--hover); } }
+@media (prefers-reduced-motion: reduce) { section.linked { animation: none; } }
+/* A note on hover or press (`tip`): a small "i", or a disabled button saying why it is off. It floats: nothing moves. */
+.tip { position: relative; display: inline-block; }
+.tip.host { display: block; }
+.tip.host > button:disabled { pointer-events: none; }
+button.tip-i { width: 15px; height: 15px; padding: 0; border: 1px solid var(--soft); color: var(--soft); font-size: 10px; line-height: 13px;
+  text-align: center; cursor: help; vertical-align: 1px; }
+button.tip-i:hover { border-color: var(--ink); color: var(--ink); }
+.tip-box { display: none; position: absolute; left: 0; top: calc(100% + 4px); z-index: 20; width: max-content; max-width: 260px;
+  padding: 6px 10px; background: var(--panel); color: var(--ink); border: 1px solid var(--line); font-size: 12px; font-weight: 400;
+  line-height: 1.4; white-space: normal; text-align: left; }
+.tip-box.bad { background: var(--alarm); border-color: var(--red); }
+.tip:hover > .tip-box, .tip.open > .tip-box { display: block; }
+.stack button { width: 100%; }
+/* A copy button standing as a button of its own. */
+.stack button.copy { border: 2px solid var(--line); padding: 6px 12px; text-align: center; font-size: 14px; }
+.stack.first { margin-top: 0; }
+.stack + p { margin-top: 10px; }
 
 /* The approval window. */
 body.window { min-height: 100vh; display: flex; flex-direction: column; }
-.origin { font-size: 16px; line-height: 22px; font-weight: 600; color: var(--accent); margin: 0 0 12px; overflow-wrap: anywhere; }
+.origin { font-weight: 600; color: var(--accent); margin: 0 0 12px; overflow-wrap: anywhere; }
 pre.detail { font: 12px/17px var(--face); background: var(--well); border: 1px solid var(--line); padding: 8px 10px;
   max-height: 220px; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; margin: 8px 0 0; }
+/* The connected pages: a heading that folds them, and a list of a steady height that scrolls in its own box. */
+button.fold { display: flex; justify-content: space-between; width: 100%; border: 0; padding: 0; text-align: left; }
+button.fold:hover { color: var(--link); }
+.pages input { margin-top: 12px; }
+.page-list { margin-top: 10px; padding-right: 8px; overflow-y: auto; min-height: min(calc(var(--rows) * 26px), 320px); max-height: 320px; }
+.site button { flex: none; align-self: flex-start; }
 .site { display: flex; justify-content: space-between; gap: 8px; margin: 0 0 6px; overflow-wrap: anywhere; }
 
 /* The node: a URL box, what to copy into it, and whether it answers. As in Sigil's pages. */
 .field { display: flex; gap: 8px; align-items: stretch; margin-top: 10px; }
 .field input { flex: 1 1 0; min-width: 0; }
 .field button { flex: none; white-space: nowrap; }
-.suggested { margin-top: 10px; font-size: 12px; }
+.suggested { margin-top: 10px; }
 .suggested div { display: flex; align-items: center; gap: 8px; }
 .suggested span { overflow-wrap: anywhere; min-width: 0; }
-.suggested button.copy { margin-left: auto; color: var(--link); font-size: 12px; }
-.standing { display: flex; align-items: center; }
-.standing button { margin-left: auto; }
+.suggested button.copy { margin-left: auto; color: var(--link); }
+.standing { display: flex; align-items: baseline; }
+/* How a node or the operators answer, right under them; the node's button as tall whichever it is. */
+.rpc .standing, .hub-operators .standing { margin: 10px 0 0; font-size: 13px; }
+.rpc .stack button { padding: 8px 16px; }
 
 /* An address is never wrapped: 42 characters of a monospace face, about 0.6em each, in the width left inside the
    page's and a section's padding. Its type shrinks to fit a narrow side panel. */
-p.address { white-space: nowrap; overflow-wrap: normal; font-size: min(15px, calc((100vw - 64px) / 25.5)); }
+p.address { white-space: nowrap; overflow-wrap: normal; font-size: min(14px, calc((100vw - 64px) / 25.5)); }
 button.copy.hex { white-space: nowrap; overflow-wrap: normal; font-size: min(13px, calc((100vw - 64px) / 25.5)); }
+/* The account in use, beside the name, and the list of accounts. */
+/* The accounts' dropdown, on the home (app.ts, accountPicker): the one in use, full width; open, a box over the view
+   under it, its list scrolled within it, so that opening it moves nothing. */
+.account-pick { position: relative; }
+/* Open, it stands over the rest of Ark, dimmed behind it: a layer over the whole view, under the dropdown and its button. */
+.account-pick.open { z-index: 25; }
+.account-dim { position: fixed; inset: 0; z-index: -1; background: rgba(0, 0, 0, 0.32); animation: dim-in 0.12s ease-out; }
+:root[data-theme=dark] .account-dim { background: rgba(0, 0, 0, 0.5); }
+@keyframes dim-in { from { opacity: 0; } }
+button.account-pick-button { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 8px; text-align: left; background: var(--panel); }
+button.account-pick-button .who { display: block; flex: 1 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+/* An address on one line at any width: as much as fits, cut in the middle, its last six characters kept. */
+.addr { display: flex; min-width: 0; max-width: 100%; white-space: nowrap; }
+.addr .head { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.addr .tail { flex: none; }
+/* In a sentence, an address goes to the next line whole if it must, and is cut there, never broken. */
+.line .addr { display: inline-flex; vertical-align: bottom; }
+.line code { font: inherit; white-space: nowrap; background: var(--well); padding: 0 3px; }
+/* A call's data, whole, in a box of its own that scrolls, so the buttons stay in reach. */
+pre.calldata { font-family: inherit; font-size: 11.5px; line-height: 1.45; margin: 4px 0 0; padding: 8px 10px;
+  background: var(--well); border: 1px solid var(--rule); max-height: 168px; overflow-y: auto; overflow-x: hidden;
+  white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-all; color: var(--ink); }
+/* Every expand and collapse caret: large enough to see at a glance, in a fixed box so that turning it moves nothing. */
+.caret { display: inline-block; flex: none; width: 1em; text-align: center; font-size: 20px; line-height: 1; color: var(--soft); }
+.account-menu { position: absolute; left: 0; right: 0; top: calc(100% + 4px); z-index: 25; background: var(--panel); border: 2px solid var(--line); padding: 10px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.18); display: flex; flex-direction: column; gap: 10px; }
+.account-list { max-height: 240px; overflow-y: auto; overflow-x: hidden; display: flex; flex-direction: column; }
+.account-row { display: flex; align-items: center; gap: 4px; border-bottom: 1px solid var(--rule); }
+.account-row:last-child { border-bottom: 0; }
+button.account-use { flex: 1 1 auto; min-width: 0; border: 0; padding: 8px 6px 8px 14px; text-align: left; background: transparent; display: flex; flex-direction: column; gap: 2px; }
+button.account-use .mono { font-size: 12px; color: var(--soft); }
+button.account-use .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.account-row .icon { padding: 5px; }
+.account-row .icon svg { width: 16px; height: 16px; }
+.account-row .pencil { color: var(--soft); }
+.account-row .pencil:hover { color: var(--hover); }
+.account-row.renaming { padding: 4px 0 4px 10px; }
+.account-row input.account-name { flex: 1 1 auto; min-width: 0; }
+button.account-use:hover { background: var(--well); }
+.account-row.current button.account-use { box-shadow: inset 3px 0 0 var(--accent); }
+.account-row .trash { color: var(--soft); }
+.account-row .trash:hover { color: var(--red); }
+.account-menu .row.two { margin: 0; flex-wrap: nowrap; }
+.account-menu .row.two button { flex: 1 1 0; }
+.account-menu .line { margin: 0; overflow-wrap: anywhere; }
+.account-menu .line .name { margin-left: 0.3em; }
+.account-menu .line .asked { display: flex; min-width: 0; }
+.account-menu .line .asked .addr { font-size: 12.5px; }
+button.danger { background: var(--red); border-color: var(--red); color: var(--bg); font-weight: 600; }
+button.danger:hover:not(:disabled) { border-color: var(--ink); }
+section .suggested div { display: flex; justify-content: space-between; gap: 8px; align-items: baseline; overflow-wrap: anywhere; }
+/* A rule between the parts of a box: inside its padding, with room on both sides. */
+hr.divide { border: 0; border-top: 1px solid var(--rule); margin: 18px 0 16px; }
+hr.divide + p { margin-top: 0; }
+hr.divide + .stack { margin-top: 0; }
+.note.foot[role=status]:empty { display: none; }
+/* The operators given, and a box's own note, between its field and its button: in the room there is, so a note moves nothing. */
+.operator-list { margin: 12px 0; }
+.operator-list .site:last-child { margin-bottom: 0; }
+.hub-operators form { margin-top: 16px; }
+form > .note[role=status] { margin: 4px 0; }
+form > .note[role=status] + .stack { margin-top: 0; }
+.rpc form > .note[role=status] { margin: 0; }
+
+/* Loading, as Sigil's Vigil shows it: a block in the very box the content will take (the same face, size and line,
+   the sample's own width), the text colour at 5%, a band at 10% sweeping across it every two seconds; its text and
+   children hidden, nothing to press. The content takes its place without moving anything. */
+.skeleton { position: relative; display: inline-block; vertical-align: top; max-width: 100%; overflow: hidden;
+  background: var(--skeleton-start); color: transparent !important; opacity: 0.5; pointer-events: none; user-select: none;
+  cursor: default; }
+.skeleton > * { visibility: hidden; }
+.skeleton.block { display: block; }
+/* An address to come: as an address is drawn (`button.copy.hex`), on one line, its type shrunk to a narrow panel. */
+.skeleton.hex { white-space: nowrap; font-size: min(13px, calc((100vw - 64px) / 25.5)); }
+.skeleton::after, button.pending::after { content: ""; position: absolute; inset: 0; pointer-events: none; will-change: transform;
+  transform: translateX(-100%); animation: skeleton-sweep 2s linear infinite;
+  background-image: linear-gradient(90deg, transparent 0%, transparent 32%, var(--skeleton-end) 46%, var(--skeleton-end) 54%, transparent 68%, transparent 100%); }
+@keyframes skeleton-sweep { from { transform: translateX(-100%); } to { transform: translateX(100%); } }
+/* A button pressed and at work: the same box and label, the same band sweeping across it; nothing else can be pressed
+   meanwhile (the view is inert). */
+button.pending { position: relative; overflow: hidden; cursor: progress; }
+button.pending::after { --skeleton-end: color-mix(in srgb, currentColor 22%, transparent); }
+@media (prefers-reduced-motion: reduce) { .skeleton::after, button.pending::after { animation: none; } }
+/* A send's value and gas (lib/gas.ts): Value, with Use Gas Estimate on its line over Priority Gas; Base Gas and
+   Priority Gas side by side, each with its unit inside its box, then Gas Limit and Total Cost, the total in a box like
+   theirs, to read. Too narrow for two columns, the boxes one under another, the link still on Value's line. */
+.gas { margin: 0 0 8px; container-type: inline-size; }
+.gas-head, .gas-fields { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 8px; }
+.gas-head { align-items: end; margin-bottom: 8px; }
+.gas-head > .fact { margin: 0; }
+.gas-use-cell { display: flex; padding-bottom: 1px; }
+@container (max-width: 347px) {
+  .gas-head { display: flex; justify-content: space-between; align-items: flex-end; }
+}
+button.link.gas-use { font-size: 12px; text-decoration: underline; text-underline-offset: 2px; cursor: pointer; }
+.gas-field { margin: 0; min-width: 0; }
+.gas-name { display: block; font-size: 12px; color: var(--soft); margin-bottom: 2px; white-space: nowrap; }
+.gas-box { position: relative; display: block; }
+.gas-box input[type=text] { padding-right: 46px; font-variant-numeric: tabular-nums; }
+.gas-unit { position: absolute; right: 10px; top: 50%; transform: translateY(-50%); font-size: 12px; color: var(--soft); pointer-events: none; }
+.gas-shown { font: 13px/20px var(--face); color: var(--ink); background: var(--well); border: 2px solid var(--line); padding: 7px 46px 7px 10px;
+  min-height: 38px; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; cursor: default; }
+.gas-shown .gas-total { display: block; min-height: 20px; }
+.gas-each { grid-column: 1 / -1; margin: 0; font-size: 12px; color: var(--soft); }
+/* Each call's address and value, one to a line. */
+.call-to, .call-value { font-variant-numeric: tabular-nums; }
+.gas-warning { margin: 6px 0 0; font-size: 12px; color: var(--amber); background: var(--amber-bg); padding: 4px 8px; }
+.gas-warning:empty { display: none; }

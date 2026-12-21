@@ -14,16 +14,19 @@ import { F } from "./F.sol";
   Proof transport and Fiat-Shamir. Ported from
   `vendor/leanVM/crates/verifier/src/transcript.rs`.
 
-  The transcript is a chain of `KECCAK256`. Its state is a digest. A step hashes
-  the state, the waiting scalars (at most four, as their sixteen transport
-  bytes) and their tags as four bytes, a zero for none: `36 + 16k` bytes for `k`
-  scalars. The digest is the next state; its first sixteen bytes are a
-  challenge, as a scalar travels, and the eight after them a grind's proof of
-  work, a little-endian word.
+  The transcript is a chain of `KECCAK256` (`chain_hash`). Its state is a
+  digest. A step hashes the state, each waiting scalar (at most four) as 32
+  bytes, its three limbs and then its tag, each a little-endian lane, and a
+  4-byte suffix, the count of scalars: `36 + 32k` bytes for `k <= 3`. Four
+  scalars are 172 bytes: the state, three scalars, the count as an 8-byte word,
+  the fourth scalar, the 4-byte count; Keccak-256 takes them in two blocks, so
+  that step is two permutations of the Rust verifier's trace. The digest is the
+  next state. Read as four little-endian lanes, it gives the challenge `(lane0
+  + lane3, lane1 + lane3, lane2)` and a grind's proof of work, `lane3`.
 
   The proof reaches a stage as two calldata slices: `front`, read forward, every
-  absorbed value in transcript order, and `back`, read from its end, the Merkle
-  openings.
+  absorbed value in transcript order (a scalar 24 bytes, a digest 32), and
+  `back`, read from its end, the Merkle openings.
 
   @custom:date December 9th, 2026.
 */
@@ -34,11 +37,13 @@ library T {
     waiting challenge, and the unread bytes of the proof's two slices.
 
     @param st The chain's state.
-    @param pend The waiting scalars, each as its sixteen transport bytes.
+    @param pend The waiting scalars, each as the 32 bytes a step hashes: its 24
+      transport bytes, then its tag as a little-endian lane.
     @param n The number of waiting scalars, at most four.
     @param ground The challenge a grind drew, which the next `sample` returns.
     @param grounded One while `ground` waits for `sample`, else zero.
-    @param perms The steps so far, the seed's included.
+    @param perms The permutations so far, the seed's included: a step of four
+      scalars is two.
     @param fp The front slice's read position, moving up. The slices' unread
       bytes, as calldata offsets: [fp, fe) and [bs, bp).
     @param fe The end of the front slice, which `fp` reads toward.
@@ -72,7 +77,7 @@ library T {
   uint256 internal constant SPONGE_WORDS = 9;
 
   /**
-    The seed: the hash of the IV, the public input and the seed's tag word, `ff
+    The seed: the hash of the IV, the public input and the seed's suffix, `ff
     00 00 00`.
 
     @param _t The transcript to seed.
@@ -168,15 +173,13 @@ library T {
   }
 
   /**
-    One step: the state, the waiting scalars and their tags, hashed. Every
-    waiting scalar is a sent one but the last, whose tag is `lastTag`.
+    One step: the state, the waiting scalars and the suffix, hashed
+    (`chain_hash`).
 
     @param _t The transcript.
-    @param _lastTag The last waiting scalar's tag.
   */
   function step (
-    Tr memory _t,
-    uint256 _lastTag
+    Tr memory _t
   ) private pure {
     unchecked {
       uint256 n = _t.n;
@@ -185,48 +188,51 @@ library T {
       assembly ("memory-safe") {
         let p := mload(0x40)
         mstore(p, _st)
-        let q := add(p, 32)
-        let _tags := 0
-        for {
-          let i := 0
-        } lt(i, n) {
-          i := add(i, 1)
-        } {
+        switch lt(n, 4)
+        case 1 {
+          for {
+            let i := 0
+          } lt(i, n) {
+            i := add(i, 1)
+          } {
+            mstore(add(p, shl(5, add(i, 1))), mload(add(_pend, shl(5, i))))
+          }
 
-          // Sixteen bytes; the sixteen zeros after them are the next write's.
-          mstore(q, shl(128, mload(add(_pend, shl(5, i)))))
-          q := add(q, 16)
-          _tags := or(shl(8, _tags), DS_OBSERVE)
+          // The count, then the 28 zeros after it are past the message.
+          mstore(add(p, shl(5, add(n, 1))), shl(248, n))
+          _st := keccak256(p, add(36, shl(5, n)))
         }
-        if n {
+        default {
 
           /*
-            The last tag, then the tags to the top four bytes, the first
-            scalar's first.
+            Three scalars, the count as an 8-byte word that ends the first
+            block, the fourth scalar, the count.
           */
-          _tags := shl(
-            sub(256, shl(3, n)), xor(_tags, xor(DS_OBSERVE, _lastTag))
-          )
+          mstore(add(p, 32), mload(_pend))
+          mstore(add(p, 64), mload(add(_pend, 32)))
+          mstore(add(p, 96), mload(add(_pend, 64)))
+          mstore(add(p, 128), shl(248, 4))
+          mstore(add(p, 136), mload(add(_pend, 96)))
+          mstore(add(p, 168), shl(248, 4))
+          _st := keccak256(p, 172)
         }
-        mstore(q, _tags)
-        _st := keccak256(p, add(36, shl(4, n)))
       }
       _t.st = _st;
+      _t.perms += n == 4 ? 2 : 1;
       _t.n = 0;
-      ++_t.perms;
     }
   }
 
   /**
-    A waiting scalar, as its transport bytes.
+    A waiting scalar, as the 32 bytes a step hashes.
 
     @param _t The transcript.
-    @param _raw The scalar's sixteen transport bytes, in the low half of the
-      word.
+    @param _chunk The scalar's 24 transport bytes, then its tag as a
+      little-endian lane.
   */
   function absorb (
     Tr memory _t,
-    uint256 _raw
+    uint256 _chunk
   ) private pure {
     unchecked {
 
@@ -235,14 +241,15 @@ library T {
         revert GrindWithoutChallenge();
       }
       if (_t.n == 4) {
-        step(_t, DS_OBSERVE);
+        step(_t);
       }
-      _t.pend[_t.n++] = _raw;
+      _t.pend[_t.n++] = _chunk;
     }
   }
 
   /**
-    The challenge the state holds: its first sixteen bytes, as a scalar travels.
+    The challenge the state holds: its lanes, little-endian, `(lane0 + lane3,
+    lane1 + lane3, lane2)`.
 
     @param _t The transcript.
 
@@ -251,7 +258,10 @@ library T {
   function challenge (
     Tr memory _t
   ) private pure returns (uint256) {
-    return F.swap128(_t.st >> 128);
+    uint256 w = F.swap256(_t.st);
+    unchecked {
+      return (w & F.M192) ^ ((w >> 192) * 0x10000000000000001);
+    }
   }
 
   /**
@@ -269,7 +279,7 @@ library T {
       _t.grounded = 0;
       return _t.ground;
     }
-    step(_t, DS_OBSERVE);
+    step(_t);
     return challenge(_t);
   }
 
@@ -296,29 +306,33 @@ library T {
   }
 
   /**
-    The next scalar of the front slice, unabsorbed, as its transport bytes:
-    sixteen, `c0` then `c1`, each little-endian.
+    The next scalar of the front slice, unabsorbed, as the chunk a step hashes:
+    its 24 transport bytes, `c0`, `c1` then `c2`, each little-endian, then the
+    tag `tag`.
 
     @param _t The transcript.
+    @param _tag The tag.
 
-    @return _ The sixteen bytes, in the low half of the word. Reverts with
-      `ProofExhausted` past the slice's end.
+    @return _ The chunk. Reverts with `ProofExhausted` past the slice's end.
   */
   function next (
-    Tr memory _t
+    Tr memory _t,
+    uint256 _tag
   ) private pure returns (uint256) {
-    uint256 _rawOutput;
+    uint256 _chunkOutput;
     unchecked {
       uint256 _pos = _t.fp;
-      if (_pos + 16 > _t.fe) {
+      if (_pos + 24 > _t.fe) {
         revert ProofExhausted();
       }
-      _t.fp = _pos + 16;
+      _t.fp = _pos + 24;
       assembly ("memory-safe") {
-        _rawOutput := shr(128, calldataload(_pos))
+        _chunkOutput := or(
+          and(calldataload(_pos), not(0xFFFFFFFFFFFFFFFF)), shl(56, _tag)
+        )
       }
     }
-    return _rawOutput;
+    return _chunkOutput;
   }
 
   /**
@@ -331,9 +345,9 @@ library T {
   function scalar (
     Tr memory _t
   ) internal pure returns (uint256) {
-    uint256 _raw = next(_t);
-    absorb(_t, _raw);
-    return F.swap128(_raw);
+    uint256 _chunk = next(_t, DS_OBSERVE);
+    absorb(_t, _chunk);
+    return F.scalarOf(_chunk);
   }
 
   /**
@@ -359,49 +373,37 @@ library T {
   }
 
   /**
-    A digest travels as two scalars, its bytes in order.
+    A digest of the front slice, its 32 bytes, absorbed as its two halves, each
+    a scalar whose top limb is zero.
 
     @param _t The transcript.
 
-    @return _ The digest.
+    @return _ The digest. Reverts with `ProofExhausted` past the slice's end.
   */
   function digest (
     Tr memory _t
   ) internal pure returns (bytes32) {
-    uint256 _low = scalar(_t);
-    return F.fromHalves(_low, scalar(_t));
-  }
-
-  /**
-    The grind before a verifier message whose round-by-round error is `numerator
-    / 2^128`: the fewest bits that bring it to `2^-125`.
-
-    @param _numerator The error's numerator over `2^128`.
-
-    @return _ The grind's bits; zero when the error is already at most `2^-125`.
-  */
-  function grindingBits (
-    uint256 _numerator
-  ) internal pure returns (uint256) {
-    uint256 _bitsOutput;
+    uint256 _d;
     unchecked {
-      if (_numerator <= 1) {
-        return 0;
+      uint256 _pos = _t.fp;
+      if (_pos + 32 > _t.fe) {
+        revert ProofExhausted();
       }
-      _numerator -= 1;
-      while (_numerator != 0) {
-        _numerator >>= 1;
-        ++_bitsOutput;
+      _t.fp = _pos + 32;
+      assembly ("memory-safe") {
+        _d := calldataload(_pos)
       }
-      return _bitsOutput > 3 ? _bitsOutput - 3 : 0;
+      absorb(_t, ((_d >> 128) << 128) | (DS_OBSERVE << 56));
+      absorb(_t, (_d << 128) | (DS_OBSERVE << 56));
     }
+    return bytes32(_d);
   }
 
   /**
-    The nonce is absorbed with its own tag, and the step that draws the next
-    challenge must leave the third lane of its digest, bytes 16 to 24 as a
-    little-endian word, with the low `bits` bits zero. A grind of zero bits is
-    nothing: no nonce, no step.
+    The nonce, a scalar, is absorbed with its own tag, and the step that draws
+    the next challenge must leave the fourth lane of its digest, bytes 24 to 32
+    as a little-endian word, with the low `bits` bits zero. A grind of zero bits
+    is nothing: no nonce, no step.
 
     @param _t The transcript.
     @param _bits The bits of proof of work; zero for none.
@@ -414,20 +416,20 @@ library T {
       if (_bits == 0) {
         return;
       }
-      absorb(_t, next(_t));
-      step(_t, DS_POW_NONCE);
+      absorb(_t, next(_t, DS_POW_NONCE));
+      step(_t);
       _t.ground = challenge(_t);
       _t.grounded = 1;
       uint256 _mask = _bits >= 64 ? F.M64 : (1 << _bits) - 1;
-      if (F.swap64(_t.st >> 64) & _mask != 0) {
+      if (F.swap64(_t.st) & _mask != 0) {
         revert GrindingNonce();
       }
     }
   }
 
   /**
-    One sumcheck round: the round polynomial of `count` coefficients, its grind,
-    its challenge, the next claim. With `equality` the round is `(1 + r) q(0) +
+    One sumcheck round: the round polynomial of `count` coefficients, its
+    challenge, the next claim. With `equality` the round is `(1 + r) q(0) +
     r q(1) == claim` and the proof carries `c1, c2, ...`; without, `q(0) + q(1)
     == claim` and it carries `c0, c2, c3, ...`.
 
@@ -465,7 +467,6 @@ library T {
         }
         _poly[1] = _claim ^ _sum;
       }
-      grind(_t, grindingBits(_count - 1 + (_withEquality ? 1 : 0)));
       _challengeOutput = sample(_t);
       for (uint256 i = _count; i > 0; --i) {
         _nextOutput = F.mul(_nextOutput, _challengeOutput) ^ _poly[i - 1];

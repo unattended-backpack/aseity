@@ -5,10 +5,10 @@
 #   CONFIRMATIONS      blocks to stay behind the chain's head (default 2)
 #   POLL_MS            how often the chain is read (default 4000)
 #   LOG_RANGE          blocks of logs asked for at once (default 2000)
-#   SEAL_MS            how often the pool is sealed into the runs (default 2000; 0 only when a settlement is asked)
+#   TX_BYTES           the most bytes a transaction takes, whole: the public pool's limit (default 131072)
 #   WS_LISTEN          where pages ask (default 0.0.0.0:18591)
 #   HTTP_LISTEN        its own server (default 127.0.0.1:18590; the Compose file opens it to Caddy, which
-#                      passes on a wallet's /api/state and /api/submit alone)
+#                      passes on a wallet's /api/state and /api/entry alone)
 #   P2P_PORT           the gossip network's port, TCP and UDP (default 18592; empty joins no network)
 #   P2P_EXTERNAL       where peers reach it, as a multiaddr (/dns4/<domain>/tcp/<port>)
 #   P2P_BOOTSTRAP      the peers it asks first, multiaddrs comma separated
@@ -33,7 +33,7 @@ set -- --hub "$HUB" --from-block "$HUB_BLOCK" \
   --listen "${HTTP_LISTEN:-127.0.0.1:18590}" --ws "${WS_LISTEN:-0.0.0.0:18591}" \
   --data /pcs/artifacts/operator --contracts /pcs/contracts --web /pcs/web \
   --confirmations "${CONFIRMATIONS:-2}" --poll-ms "${POLL_MS:-4000}" --log-range "${LOG_RANGE:-2000}" \
-  --seal-ms "${SEAL_MS:-2000}"
+  --tx-bytes "${TX_BYTES:-131072}"
 [ -z "${PUBLIC_RPC:-}" ] || set -- "$@" --public-rpc "$PUBLIC_RPC"
 [ -z "${PUBLIC_RPC_LOG_RANGE:-}" ] || set -- "$@" --public-rpc-log-range "$PUBLIC_RPC_LOG_RANGE"
 [ -z "${PUBLIC_RPC_RATE:-}" ] || set -- "$@" --public-rpc-rate "$PUBLIC_RPC_RATE"

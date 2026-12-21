@@ -17,9 +17,9 @@ const { VAULT, SECRET, HUBSETTLE, RESTART } = process.env;
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 let failed = 0;
 const check = (ok, what) => { console.log(`${ok ? "ok  " : "FAIL"} ${what}`); if (!ok) failed += 1; };
-const SETTLE_TREE = "0x1f6e1f9c";
+const SETTLE_TREE = "0x0503b557";
 const LAND = "0x011ee053";
-const APPLY_PART = "0xaae00f08";
+const APPLY_PART = "0xc391cf23";
 
 const until = async (what, test, seconds) => {
   const end = Date.now() + seconds * 1000;
@@ -146,7 +146,7 @@ class Operator {
   check(taken.type === "fact" && taken.new && taken.word === word, `A takes the fact: ${taken.word ?? taken.message}`);
   const again = await A.fact(first.node);
   check(again.type === "fact" && !again.new, "A takes it again as one it holds");
-  const fake = await A.fact("0x" + Buffer.from("hubnode1").toString("hex") + "07");
+  const fake = await A.fact("0x" + Buffer.from("hubnode2").toString("hex") + "07");
   check(fake.type === "error", `A refuses bytes that are no fact node: ${fake.message}`);
   t0 = Date.now();
   await until("B to hold the fact", async () => (await pooled(B)).includes(word), 60);
@@ -179,7 +179,7 @@ class Operator {
   // Each through the machine's vault, which alone posts to the hub.
   const vaults = (await A.state()).hub.machines.map((m) => m.creator);
   for (const machine of machines) {
-    const sent = await sendTx({ to: vaults[machine], data: W.postCalldata(Buffer.from(",[.,]"), Buffer.from([0x61 + (machine % 26)])) });
+    const sent = await sendTx({ to: vaults[machine], data: W.postCalldata(W.brainfuckMessage(Buffer.from(",[.,]"), Buffer.from([0x61 + (machine % 26)]))) });
     A.say({ type: "posted", tx: sent.hash });
   }
   t0 = Date.now();

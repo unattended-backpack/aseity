@@ -26,11 +26,11 @@ import { Receiver } from "solady/accounts/Receiver.sol";
   a key nobody holds, the new key must sign its own adoption.
 
   A public key is two words, `publicKeySeed` and `publicKeyRoot`, as the
-  verifier takes them: for leanSPHINCS, `PK.seed` and `PK.root`, each 18 bytes
-  at the start of its word. A leanSPHINCS message is 36 bytes, two words
-  again: the account signs a 32-byte digest as the first, and leaves the
-  second zero. Every digest it signs is already bound to its purpose, as below,
-  so the four further bytes carry nothing.
+  verifier takes them: for leanSPHINCS at 160 bits, `PK.seed` and `PK.root`,
+  each 20 bytes at the start of its word. A leanSPHINCS message is 40 bytes,
+  two words again: the account signs a 32-byte digest as the first, and leaves
+  the second zero. Every digest it signs is already bound to its purpose, as
+  below, so the eight further bytes carry nothing.
 
   Anyone may submit an operation: a public bundler, or the account's holder
   calling `handleOps` from any address that can pay for gas. That address

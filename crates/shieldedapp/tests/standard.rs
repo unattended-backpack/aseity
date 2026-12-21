@@ -1,24 +1,22 @@
-//! Shielded coins on the machine standard, proven: wei comes in as a deposit's note, moves in zero knowledge, and
-//! leaves through the outbox; what is no deposit is paid back or passed.
+//! Shielded coins on the machine standard, proven and lifted: wei comes in as a deposit's note, moves in zero
+//! knowledge as a posted spend, and leaves through the outbox; what is no deposit is paid back or passed.
 
+mod common;
+
+use aseity::posted::Verdict;
 use aseity::{address as account, number};
-use shielded::{Ledger, Note, Spend, Transaction, Word, address, deposit_rho, inner};
-use shieldedapp::{Message, lift, output_for, prove_leaf, prove_transaction};
-
-const DOMAIN: Word = [0xd0; 32];
-
-fn sealed(seed: u8) -> shielded::Sealed {
-    shielded::Sealed { note: [seed; shielded::NOTE_CIPHERTEXT], change: [seed ^ 0xff; shielded::CHANGE_CIPHERTEXT] }
-}
+use common::*;
+use shielded::{Ledger, Note, Spend, Transaction, address, deposit_rho, deposit_rhos, inner};
+use shieldedapp::{Message, lift, output_for, prove_leaf, prove_spend};
 
 /// Prove a leaf of `message` against `ledger`, check it as an observer does, lift it, and apply it.
-fn settle(ledger: &mut Ledger, message: &Message, tx: Option<&shieldedapp::TxProof>) -> u64 {
-    let (leaf, stats) = prove_leaf(ledger, message, &DOMAIN).expect("the message is consumed");
+fn settled(ledger: &mut Ledger, message: &Message) -> u64 {
+    let (leaf, stats) = prove_leaf(ledger, message, &domain());
     let mut checked = ledger.clone();
     leaf.verify(&mut checked).expect("an observer accepts the leaf");
-    let (node, _) = lift(&leaf, tx, shieldedapp::LOG_INV_RATE).expect("the leaf lifts");
+    let (node, _) = lift(&leaf, shieldedapp::LOG_INV_RATE).expect("the leaf lifts");
     assert!(node.verify(), "the lift verifies");
-    message.consume(ledger, &DOMAIN).unwrap();
+    message.consume(ledger, &domain());
     assert_eq!(ledger.config(), checked.config());
     stats.cycles as u64
 }
@@ -28,64 +26,108 @@ fn wei_comes_in_moves_in_secret_and_leaves() {
     let (alice, bob) = ([0xa1; 32], [0xb0; 32]);
     let from = account(&[0xa1; 20]);
     let mut ledger = Ledger::default();
-    // Alice deposits 1 ether to herself: her shielded address stays hidden behind the inner commitment.
     let rcm = [3; 32];
-    let rho = deposit_rho(&DOMAIN, &ledger.inbox());
-    let ether = 1_000_000_000_000_000_000u128;
+    let rhos = deposit_rhos(&domain(), &ledger.accumulator());
+    let rho = rhos[0];
+    assert_eq!(rho, deposit_rho(&domain(), &ledger.accumulator()), "the first note's rho is the deposit's");
     let deposit = Message::Queued {
-        first: inner(&address(&alice), &rcm).to_vec(),
-        second: b"a note to self".to_vec(),
+        message: inner(&address(&alice), &rcm).to_vec(),
         origin: from,
-        value: number(ether),
+        value: number(2 * ETHER),
     };
-    println!("deposit: {} cycles", settle(&mut ledger, &deposit, None));
-    let note = Note { owner: address(&alice), value: ether, rho, rcm };
+    println!("deposit: {} cycles", settled(&mut ledger, &deposit));
+    // Two notes of one ether each: the first is the one spent here, the second sits beside it with its own rho.
+    let note = Note { owner: address(&alice), value: ETHER, rho, rcm };
     assert_eq!(ledger.commitments.leaf(0), note.commitment());
-    assert_eq!(ledger.held(), number(ether));
-    // Wei with a stream that is no inner commitment is paid back; a message with none is passed.
-    let junk = Message::Queued { first: vec![9; 40], second: vec![], origin: from, value: number(7) };
-    println!("refund: {} cycles", settle(&mut ledger, &junk, None));
-    let nothing = Message::Whole { first: vec![9; 32], second: vec![] };
-    println!("pass: {} cycles", settle(&mut ledger, &nothing, None));
+    let other = Note { rho: rhos[1], ..note };
+    assert_eq!(ledger.commitments.leaf(1), other.commitment());
+    let junk = Message::Queued { message: vec![9; 40], origin: from, value: number(7) };
+    println!("refund: {} cycles", settled(&mut ledger, &junk));
+    let pass = Message::Queued { message: vec![9; 32], origin: from, value: number(0) };
+    println!("pass: {} cycles", settled(&mut ledger, &pass));
     assert_eq!(ledger.standard.outbox.exits(), 1);
+    for message in batch(1, Verdict::Accepted, &[dud()]) {
+        println!("anchoring batch: {} cycles", settled(&mut ledger, &message));
+    }
     // Alice pays Bob 0.3 ether in secret and takes 0.2 ether out to an L1 account, keeping 0.5.
-    let tx = Transaction::paying(
-        ledger.root(),
+    let tx = Transaction::new(
+        PLACE,
+        ledger.anchor().unwrap(),
         [Spend::at(note, alice, 0, &ledger.commitments), Spend::dummy(alice, [4; 32])],
-        [output_for(&bob, ether * 3 / 10, [5; 32]), output_for(&alice, ether / 2, [6; 32])],
+        [output_for(&bob, ETHER * 3 / 10, [5; 32]), output_for(&alice, ETHER / 2, [6; 32])],
         &[0xa2; 20],
-        ether / 5,
+        ETHER / 5,
         sealed(7),
     );
-    let proof = prove_transaction(&tx, &DOMAIN, &mut rand::rng()).expect("a valid transaction");
+    let proof = prove_spend(&tx, &mut rand::rng()).expect("a valid spend");
     assert!(proof.verify());
-    println!("payment: {} cycles", settle(&mut ledger, &Message::Witnessed(proof.published), Some(&proof)));
+    for message in batch(2, Verdict::Accepted, &[proof.entry()]) {
+        println!("payment batch: {} cycles", settled(&mut ledger, &message));
+    }
     assert_eq!(
         ledger.standard.outbox.leaves[1],
-        aseity::exit_leaf(&account(&[0xa2; 20]), &number(ether / 5)),
+        aseity::exit_leaf(&account(&[0xa2; 20]), &number(ETHER / 5)),
         "the payout leaves through the outbox"
     );
-    assert_eq!(ledger.held(), number(ether * 8 / 10));
-    assert_eq!(ledger.nullifiers.spent(), 2);
+    assert_eq!(ledger.held(), number(ETHER * 18 / 10));
+    assert_eq!(ledger.standard.tags.slots(), 3);
 }
 
-/// The longest message the hub takes (`Codec.MAX_BYTES` in each stream), sent with wei, is consumed and paid back:
-/// no poster can stall the machine with a message no leaf consumes. The same bytes carried with no wei are passed.
+/// The longest message the hub takes, sent with wei, is consumed and paid back; with no wei it is passed.
 #[test]
 fn the_longest_message_is_consumed() {
     const MAX_BYTES: usize = 32767;
     let from = account(&[0xa1; 20]);
     let mut ledger = Ledger::default();
     let longest = Message::Queued {
-        first: vec![0xee; MAX_BYTES],
-        second: vec![0xdd; MAX_BYTES],
+        message: vec![0xee; MAX_BYTES],
         origin: from,
         value: number(1_000_000_007),
     };
-    println!("longest, refunded: {} cycles", settle(&mut ledger, &longest, None));
+    println!("longest, refunded: {} cycles", settled(&mut ledger, &longest));
     assert_eq!(ledger.standard.outbox.leaves, [aseity::exit_leaf(&from, &number(1_000_000_007))]);
-    assert_eq!(ledger.held(), number(0));
-    let whole = Message::Whole { first: vec![0xee; MAX_BYTES], second: vec![0xdd; MAX_BYTES] };
-    println!("longest, passed: {} cycles", settle(&mut ledger, &whole, None));
+    let unpaid = Message::Queued { message: vec![0xee; MAX_BYTES], origin: from, value: number(0) };
+    println!("longest, passed: {} cycles", settled(&mut ledger, &unpaid));
     assert_eq!(ledger.standard.outbox.exits(), 1);
+}
+
+/// A deposit's two notes, through a leaf, for values whose halves are uneven or at the edges: the leaf makes what
+/// the reference makes (`settled` checks the configurations agree).
+#[test]
+fn a_deposit_splits_in_the_leaf_as_in_the_reference() {
+    let from = account(&[0xa1; 20]);
+    let mut ledger = Ledger::default();
+    for (k, value) in [1u128, 7, 1_000_000_007, u128::MAX].into_iter().enumerate() {
+        let first = inner(&address(&[0xa1; 32]), &[k as u8; 32]).to_vec();
+        let count = ledger.count;
+        settled(&mut ledger, &Message::Queued { message: first, origin: from, value: number(value) });
+        assert_eq!(ledger.count, count + 2, "a deposit of {value} makes two notes");
+    }
+}
+
+/// A rejected batch's marker is consumed, proven and lifted, and records no anchor.
+#[test]
+fn a_rejected_batch_records_nothing() {
+    let mut ledger = Ledger::default();
+    ended(&mut ledger, 1);
+    let records = ledger.records.len();
+    for message in batch(2, Verdict::Rejected, &[dud()]) {
+        settled(&mut ledger, &message);
+    }
+    assert_eq!(ledger.records.len(), records, "a rejected batch's close records no anchor");
+}
+
+/// A message of a deposit's length whose head is the standard's tag is the standard's, whatever wei it brings: it
+/// makes no note, and its wei goes back.
+#[test]
+fn a_tagged_message_of_a_deposits_length_makes_no_note() {
+    let from = account(&[0xa1; 20]);
+    let mut ledger = Ledger::default();
+    for tag in [aseity::TAG_PRIV, aseity::TAG_CANCEL] {
+        let bytes = [&aseity::tag_cell(tag)[..], &[7u8; 16]].concat();
+        assert_eq!(bytes.len(), shielded::DEPOSIT_BYTES);
+        settled(&mut ledger, &Message::Queued { message: bytes, origin: from, value: number(5) });
+    }
+    assert_eq!(ledger.count, 0, "no note");
+    assert_eq!(ledger.standard.outbox.leaves, [aseity::exit_leaf(&from, &number(5)), aseity::exit_leaf(&from, &number(5))]);
 }

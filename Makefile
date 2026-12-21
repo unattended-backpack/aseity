@@ -47,6 +47,8 @@ unexport L1_RPC ETH_RPC_URL ADMIN_PRIVATE_KEY ETHERSCAN_API_KEY
 HUB_CHAIN ?= pcs-chain
 HUB_GENESIS ?=
 HUB_CHAIN_PORT ?= 18546
+# The chain's JSON-RPC over a WebSocket: an Ethereum RPC URL may be ws:// as well as http://.
+HUB_CHAIN_WS_PORT ?= 18547
 # The page's port. Pages ask the operator over a WebSocket on the next one.
 HUB_PAGE_PORT ?= 18550
 # The deployment's record and what the operator keeps: its proofs, its log.
@@ -129,8 +131,7 @@ OPERATOR_DOWN = if [ -f $(HUB_DATA)/operator.pid ] && kill -0 "$$(cat $(HUB_DATA
 # The operator of this instance's recorded hub, as a command.
 OPERATOR_LOCAL = read -r hub block _ < $(HUB_DEPLOYMENT); \
 	set -- ./target/release/huboperator --rpc $(LOCAL_RPC) --hub "$$hub" --from-block "$$block" \
-		--listen 127.0.0.1:$(HUB_PAGE_PORT) --data "$(HUB_DATA)/$$hub" --contracts contracts --web "$(HUB_WEB)" \
-		--seal-ms $(SEAL_MS) \
+		--listen 127.0.0.1:$(HUB_PAGE_PORT) --data "$(HUB_DATA)/$$hub" --contracts contracts --web "$(HUB_WEB)" --tx-bytes $(TX_BYTES) \
 		$(if $(HUB_P2P),--p2p "$(HUB_P2P)") $(if $(HUB_BOOTSTRAP),--bootstrap "$(HUB_BOOTSTRAP)") $(if $(HUB_MDNS),--mdns)
 
 .PHONY: init
@@ -153,9 +154,10 @@ chain:
 			echo "Creating the chain $(HUB_CHAIN) on port $(HUB_CHAIN_PORT) ..."; \
 			docker run -d --name '$(HUB_CHAIN)' -v '$(HUB_CHAIN)-data:/data' \
 				$(if $(HUB_GENESIS),-v '$(abspath $(HUB_GENESIS)):/genesis.json:ro') \
-				-p '127.0.0.1:$(HUB_CHAIN_PORT):8545' $(RETH_IMAGE) \
+				-p '127.0.0.1:$(HUB_CHAIN_PORT):8545' -p '127.0.0.1:$(HUB_CHAIN_WS_PORT):8546' $(RETH_IMAGE) \
 				node --dev --dev.block-time 1s $(if $(HUB_GENESIS),--chain /genesis.json) --http --http.addr 0.0.0.0 \
-				--http.api eth,net,web3,debug,txpool --http.corsdomain '*' --datadir /data >/dev/null; \
+				--http.api eth,net,web3,debug,txpool --http.corsdomain '*' \
+				--ws --ws.addr 0.0.0.0 --ws.api eth,net,web3,debug,txpool --ws.origins '*' --datadir /data >/dev/null; \
 		fi; \
 	fi
 	@for _ in $$(seq 60); do \
@@ -288,9 +290,9 @@ peer: build
 # A machine on this instance's hub: make machine KIND=coins NAME="Coins". The
 # same route as on a public chain (deploy-machine): HubCreate, one machine and
 # its vault a call. A new hub has none until one is made.
-MACHINE_CREATE = read -r kind genesis app < <(./target/release/hubsettle kind "$(KIND)"); \
+MACHINE_CREATE = read -r kind genesis app programs < <(./target/release/hubsettle kind "$(KIND)"); \
 	echo "Creating the machine \"$(NAME)\" ($(KIND)) on the hub $$hub, through a vault ..."; \
-	(cd contracts && HUB="$$hub" KIND="$$kind" APP="$$app" GENESIS="$$genesis" NAME="$(NAME)" FOUNDRY_SCRIPT_EXECUTION_PROTECTION=false \
+	(cd contracts && HUB="$$hub" KIND="$$kind" APP="$$app" GENESIS="$$genesis" PROGRAMS="$$programs" NAME="$(NAME)" FOUNDRY_SCRIPT_EXECUTION_PROTECTION=false \
 		forge script script/HubCreate.s.sol:HubCreate --rpc-url "$$rpc" --broadcast --slow --skip-simulation --non-interactive $$wallet 2>&1) | \
 		sed -n 's/^ *machine \([0-9]*\)$$/  Machine \1 created./p; s/^ *vault \(0x[0-9a-fA-F]*\)$$/  Its vault: \1./p; /rror/p'
 .PHONY: machine
@@ -323,7 +325,7 @@ hub-session: deps
 		echo "Proving the session's roots ..."; \
 		out=$$(./target/release/hubsettle artifacts/hub $(LOCAL_CHAIN_ID) $(SESSION_HUB) 2>&1) || { echo "$$out" | tail -20 >&2; exit 1; }; \
 		echo "$$out" | grep -E '^[a-z]+:'; \
-		for name in first second third fourth fourth3 forged otherhub holding midrun; do \
+		for name in first second third forged otherhub holding; do \
 			./target/release/portgen committed artifacts/hub $$name > /dev/null || exit 1; \
 		done; \
 	fi
@@ -508,11 +510,8 @@ endif
 CONFIRMATIONS ?= 2
 POLL_MS ?= 4000
 LOG_RANGE ?= 2000
-# How often the operator seals its pool into the machines' runs (ms): a
-# message is in its run, spendable on, and its leaf proven within that, and a
-# settlement lands whatever has gathered whenever one is asked for. 0 seals
-# only when a settlement is asked for.
-SEAL_MS ?= 2000
+# The most bytes a transaction takes, whole: the public pool's limit, which a batch's transactions are cut to.
+TX_BYTES ?= 131072
 # Where a public operator listens on this machine: its own page and state
 # (never exposed), and the WebSocket that pages reach.
 OPERATOR_HTTP_PORT ?= 18590
@@ -601,6 +600,52 @@ deploy-hub: l1-ready build
 	@if [ -n "$$ETHERSCAN_API_KEY" ]; then $(MAKE) --no-print-directory verify-hub; \
 	else echo "ETHERSCAN_API_KEY is not set: the contracts are not verified (set it, then make verify-hub)."; fi
 
+# Verification on Etherscan with the compiler's whole input. Compiled with
+# via_ir, a contract's code depends on every source compiled beside it, and
+# forge verify-contract sends only the sources a contract imports: Etherscan
+# then compiles other code than was deployed (StageEnd on Sepolia). So the
+# contracts are compiled whole once (forge build --force --build-info) and that
+# very input goes to Etherscan for each contract (its API v2, by curl). The
+# key reaches curl on its standard input, never on its command line. Defines
+# `verify <address> <path:Name> <constructor arguments, 0x...>`; a contract
+# already verified is skipped, and one the explorer has not indexed yet is
+# asked for again.
+VERIFY_INPUT = input=artifacts/verify/input.json; info=artifacts/verify/build-info; \
+	rm -rf "$$info"; mkdir -p "$$info"; \
+	echo "Compiling the contracts whole, for the explorer ..."; \
+	(cd contracts && forge build --force --build-info --build-info-path "../$$info" >/dev/null) || exit 1; \
+	jq -c .input "$$(ls "$$info"/*.json | head -n 1)" > "$$input"; \
+	compiler=v$$(jq -r .metadata.compiler.version contracts/out/Hub.sol/Hub.json); \
+	api="https://api.etherscan.io/v2/api?chainid=$$(cast chain-id)"; \
+	ask() { printf 'form-string = "apikey=%s"\n' "$$ETHERSCAN_API_KEY" | curl -s -m 120 -K - "$$api" --form-string module=contract "$$@"; }; \
+	verify() { \
+		local address=$$1 source=$$2 arguments=$${3\#0x} reply status result guid; \
+		if [ -n "$$(ask --form-string action=getsourcecode --form-string address="$$address" | jq -r '.result[0].SourceCode // empty' 2>/dev/null)" ]; then \
+			echo "  already verified."; return 0; \
+		fi; \
+		for _ in 1 2 3 4 5 6; do \
+			reply=$$(ask --form-string action=verifysourcecode --form-string codeformat=solidity-standard-json-input \
+				--form-string contractaddress="$$address" --form-string contractname="$$source" \
+				--form-string compilerversion="$$compiler" --form-string constructorArguements="$$arguments" \
+				-F "sourceCode=<$$input"); \
+			status=$$(printf '%s' "$$reply" | jq -r '.status // empty'); result=$$(printf '%s' "$$reply" | jq -r '.result // empty'); \
+			if [ "$$status" = 1 ]; then guid=$$result; break; fi; \
+			case "$$result" in *[Aa]lready\ [Vv]erified*) echo "  already verified."; return 0 ;; esac; \
+			echo "  Etherscan: $$result; asking again in 15 seconds ..."; sleep 15; \
+		done; \
+		[ -n "$${guid:-}" ] || { echo "  Etherscan did not take it."; return 1; }; \
+		for _ in $$(seq 30); do \
+			sleep 10; \
+			result=$$(ask --form-string action=checkverifystatus --form-string guid="$$guid" | jq -r '.result // empty'); \
+			case "$$result" in \
+				*[Pp]ending*) ;; \
+				Pass*|*[Aa]lready\ [Vv]erified*) echo "  verified."; return 0 ;; \
+				*) echo "  Etherscan: $$result"; return 1 ;; \
+			esac; \
+		done; \
+		echo "  Etherscan is still checking it (make the goal again to see)."; return 1; \
+	}
+
 # The source of the verifier, its stages and the hub, verified on Etherscan at
 # the addresses in contracts/script/HubAddresses.sol, each with the
 # constructor arguments it was deployed with (HubVerify). deploy-hub runs this
@@ -613,14 +658,14 @@ verify-hub: l1-ready build
 	@settings=$$(./target/release/hubsettle deployment); eval "$$settings"; \
 	chain=$$(cast chain-id); \
 	lines=$$(cd contracts && forge script script/HubVerify.s.sol:HubVerify 2>&1) || { printf '%s\n' "$$lines" >&2; exit 1; }; \
+	$(VERIFY_INPUT); \
 	failed=0; \
 	while read -r _ source address arguments; do \
 		if [ "$$(cast codesize "$$address")" = 0 ]; then \
 			echo "  $$source is not deployed at $$address on chain $$chain."; failed=1; continue; \
 		fi; \
 		echo "Verifying $$source at $$address ..."; \
-		args=(); [ "$$arguments" = 0x ] || args=(--constructor-args "$$arguments"); \
-		(cd contracts && forge verify-contract --rpc-url node --watch "$${args[@]}" "$$address" "$$source") </dev/null || failed=1; \
+		verify "$$address" "$$source" "$$arguments" </dev/null || failed=1; \
 	done < <(printf '%s\n' "$$lines" | sed -n 's/^ *verify \(.*\)$$/verify \1/p'); \
 	[ "$$failed" = 0 ] || { echo "Error: not every contract is verified on chain $$chain (see above; make verify-hub retries)." >&2; exit 1; }; \
 	echo "Every contract of the hub is verified on chain $$chain."
@@ -676,9 +721,9 @@ deploy-machines: l1-ready build
 	for pair in brainfuck:Brainfuck coins:Coins shielded:Shielded; do \
 		index=$$((index + 1)); [ "$$index" -gt "$$count" ] || continue; \
 		KIND=$${pair%%:*}; NAME=$${pair#*:}; \
-		read -r kind genesis app < <(./target/release/hubsettle kind "$$KIND"); \
+		read -r kind genesis app programs < <(./target/release/hubsettle kind "$$KIND"); \
 		echo "Creating the machine \"$$NAME\" ($$KIND) on the hub $$hub, through a vault ..."; \
-		out=$$(cd contracts && HUB="$$hub" KIND="$$kind" APP="$$app" GENESIS="$$genesis" NAME="$$NAME" FOUNDRY_SCRIPT_EXECUTION_PROTECTION=false \
+		out=$$(cd contracts && HUB="$$hub" KIND="$$kind" APP="$$app" GENESIS="$$genesis" PROGRAMS="$$programs" NAME="$$NAME" FOUNDRY_SCRIPT_EXECUTION_PROTECTION=false \
 			forge script script/HubCreate.s.sol:HubCreate --rpc-url node --broadcast --slow --skip-simulation --non-interactive $(DEPLOY_WALLET) 2>&1) || { \
 			printf '%s\n' "$$out" | grep -i rror >&2; echo "Error: the machine $$NAME was not created." >&2; exit 1; }; \
 		machine=$$(printf '%s\n' "$$out" | sed -n 's/^ *machine \([0-9]*\)$$/\1/p' | tail -n 1); \
@@ -700,11 +745,12 @@ verify-machines: l1-ready build
 	@$(PUBLIC_HUB); \
 	record=artifacts/public/$$chain/machines; \
 	[ -s "$$record" ] || { echo "Error: no machines are recorded for chain $$chain (make deploy-machines)." >&2; exit 1; }; \
+	$(VERIFY_INPUT); \
 	failed=0; \
 	while read -r machine vault kind app name; do \
 		echo "Verifying the vault of machine $$machine ($$name) at $$vault ..."; \
 		arguments=$$(cast abi-encode 'constructor(address,bytes32,bytes32,string)' "$$hub" "$$kind" "$$app" "$$name"); \
-		(cd contracts && forge verify-contract --rpc-url node --watch --constructor-args "$$arguments" "$$vault" src/hub/MachineVault.sol:MachineVault) </dev/null || failed=1; \
+		verify "$$vault" src/hub/MachineVault.sol:MachineVault "$$arguments" </dev/null || failed=1; \
 	done < "$$record"; \
 	[ "$$failed" = 0 ] || { echo "Error: not every machine vault is verified on chain $$chain (make verify-machines retries)." >&2; exit 1; }; \
 	echo "Every machine vault is verified on chain $$chain."
@@ -735,7 +781,7 @@ operator: l1-ready build
 	exec ./target/release/huboperator --hub "$$hub" --from-block "$$block" \
 		--listen 127.0.0.1:$(OPERATOR_HTTP_PORT) --ws 127.0.0.1:$(OPERATOR_WS_PORT) \
 		--data "artifacts/public/$$chain/$$hub" --contracts contracts --web "$(SITE_LIVE)" \
-		--confirmations $(CONFIRMATIONS) --poll-ms $(POLL_MS) --log-range $(LOG_RANGE) --seal-ms $(SEAL_MS) \
+		--confirmations $(CONFIRMATIONS) --poll-ms $(POLL_MS) --log-range $(LOG_RANGE) --tx-bytes $(TX_BYTES) \
 		--public-rpc "$(PUBLIC_RPC)" --public-rpc-log-range "$(PUBLIC_RPC_LOG_RANGE)" --public-rpc-rate "$(PUBLIC_RPC_RATE)" \
 		--p2p /ip4/0.0.0.0/tcp/$(OPERATOR_P2P_PORT),/ip4/0.0.0.0/udp/$(OPERATOR_P2P_PORT)/quic-v1 \
 		$(if $(OPERATOR_BOOTSTRAP),--bootstrap "$(OPERATOR_BOOTSTRAP)")
@@ -837,7 +883,7 @@ run-image: l1-ready
 	echo "  Pages ask at ws://127.0.0.1:$(OPERATOR_WS_PORT)"; \
 	docker run --rm --name $(OPERATOR_NAME) --network host \
 		-e ETH_RPC_URL -e HUB="$$hub" -e HUB_BLOCK="$$block" \
-		-e CONFIRMATIONS=$(CONFIRMATIONS) -e POLL_MS=$(POLL_MS) -e LOG_RANGE=$(LOG_RANGE) -e SEAL_MS=$(SEAL_MS) \
+		-e CONFIRMATIONS=$(CONFIRMATIONS) -e POLL_MS=$(POLL_MS) -e LOG_RANGE=$(LOG_RANGE) -e TX_BYTES=$(TX_BYTES) \
 		-e HTTP_LISTEN=127.0.0.1:$(OPERATOR_HTTP_PORT) -e WS_LISTEN=127.0.0.1:$(OPERATOR_WS_PORT) \
 		-e P2P_PORT=$(OPERATOR_P2P_PORT) -e P2P_BOOTSTRAP="$(OPERATOR_BOOTSTRAP)" \
 		-e PUBLIC_RPC="$(PUBLIC_RPC)" -e PUBLIC_RPC_LOG_RANGE="$(PUBLIC_RPC_LOG_RANGE)" -e PUBLIC_RPC_RATE="$(PUBLIC_RPC_RATE)" \
@@ -897,7 +943,7 @@ setup-operator: l1-ready droplet-ready
 	@$(PUBLIC_HUB); \
 	echo "  Hub $$hub on chain $$chain, from block $$block."; \
 	printf '%s\n' "ETH_RPC_URL=$$ETH_RPC_URL" "HUB=$$hub" "HUB_BLOCK=$$block" \
-		"CONFIRMATIONS=$(CONFIRMATIONS)" "POLL_MS=$(POLL_MS)" "LOG_RANGE=$(LOG_RANGE)" "SEAL_MS=$(SEAL_MS)" \
+		"CONFIRMATIONS=$(CONFIRMATIONS)" "POLL_MS=$(POLL_MS)" "LOG_RANGE=$(LOG_RANGE)" "TX_BYTES=$(TX_BYTES)" \
 		"P2P_PORT=$(OPERATOR_P2P_PORT)" "P2P_EXTERNAL=/dns4/$(OPERATOR_DOMAIN)/tcp/$(OPERATOR_P2P_PORT)" \
 		"P2P_BOOTSTRAP=$(OPERATOR_BOOTSTRAP)" \
 		"PUBLIC_RPC=$(PUBLIC_RPC)" "PUBLIC_RPC_LOG_RANGE=$(PUBLIC_RPC_LOG_RANGE)" "PUBLIC_RPC_RATE=$(PUBLIC_RPC_RATE)" | \
@@ -992,17 +1038,46 @@ test-shielded-operator: wasm
 	$(MAKE) --no-print-directory clean $(TEST_INSTANCE); \
 	exit $$code
 
-# Four operators of one hub on the test chain, over the gossip network: a
-# message handed to one reaches the others, one settles what all hold, the
-# others follow; a fourth that comes late takes its peers' proofs, and
-# survives peers that send a bad one. Then a fifth, told of no one, works
-# alone as a network of its own (restarted midway: its pool comes back from
-# its disk), and a sixth, told of the first and the
-# fifth, joins the two: the first takes the fifth's span of its side's work
-# and lands one root over both sides (SPOIL_SPAN=1 spoils that span, to be
-# refused). Peers find each other through the
-# first alone (Kademlia), on 127.0.0.1, never by mDNS. Each peer keeps its
-# data inside the test instance's, so the instance's clean takes it too.
+# Posted batches, the race (docs/posted-batches.md, step 8): a shielded
+# machine, two operators joined over the gossip network that post spends in
+# batches of entries with their aggregates uploaded in parts, and a third told
+# of no one. A double spend straddles two batches; the third rebuilds every
+# aggregate from the chain and lands the fold; every operator and wallet agrees
+# and no leaf is proven twice.
+.PHONY: test-posted
+test-posted: wasm
+	@$(TEST_FREE)
+	@cargo build --release -q -p shieldedwallet
+	@$(MAKE) --no-print-directory up $(TEST_INSTANCE) HUB_P2P=/ip4/127.0.0.1/tcp/$(call GOSSIP_PORT,4)
+	@$(MAKE) --no-print-directory machine $(TEST_INSTANCE) KIND=shielded NAME=Shielded
+	@code=0; hub=$$(cut -d' ' -f1 $(TEST_DATA)/deployment); first=""; \
+	for _ in $$(seq 30); do \
+		first=$$(curl -s -m 2 http://127.0.0.1:$(TEST_PAGE_PORT)/api/state | jq -r '.gossip.listening[0] // empty'); \
+		[ -z "$$first" ] || break; sleep 1; \
+	done; \
+	{ [ -n "$$first" ] || { echo "FAIL the first operator names no gossip address"; false; }; } && \
+	$(MAKE) --no-print-directory peer $(call GOSSIP_PEER,b,6,8) && \
+	$(MAKE) --no-print-directory peer $(call GOSSIP_LONE,c,10,12) && \
+	EXPECT_HUB=$$hub SHIELDED_WALLETS=$(TEST_DATA)/wallets \
+	node scripts/posted_check.cjs http://127.0.0.1:$(TEST_PAGE_PORT) http://127.0.0.1:$(call GOSSIP_PORT,6) http://127.0.0.1:$(call GOSSIP_PORT,10) || code=1; \
+	cp -f $(TEST_DATA)/operator.log artifacts/test-posted.log 2>/dev/null; \
+	for peer in b c; do cp -f $(TEST_DATA)/peer-$$peer/operator.log artifacts/test-posted-$$peer.log 2>/dev/null; \
+		$(MAKE) --no-print-directory stop HUB_CHAIN=$(TEST_CHAIN) HUB_CHAIN_PORT=$(TEST_CHAIN_PORT) HUB_DATA=$(TEST_DATA)/peer-$$peer >/dev/null; done; \
+	$(MAKE) --no-print-directory clean $(TEST_INSTANCE); \
+	exit $$code
+
+# Four operators of one hub on the test chain, over the gossip network. Each
+# reads every queue off the chain; a program handed to one becomes an entry of
+# its next batch, which all read once it is posted. Asked at once, two prove
+# one root; one lands while another proves, and the other's landing lands the
+# rest. A fourth that comes late takes its peers' proofs, and survives peers
+# that send a bad one. Then a fifth, told of no one, works alone as a network
+# of its own (restarted midway), and a sixth, told of the first and the fifth,
+# joins the two: it takes a peer's span of each machine's run in the place of
+# proving it, and the first lands one root over both sides. Peers
+# find each other through the first alone (Kademlia), on 127.0.0.1, never by
+# mDNS. Each peer keeps its data inside the test instance's, so the instance's
+# clean takes it too.
 GOSSIP_PORT = $(shell echo $$(($(TEST_PAGE_PORT) + $(1))))
 GOSSIP_PEER = HUB_CHAIN=$(TEST_CHAIN) HUB_CHAIN_PORT=$(TEST_CHAIN_PORT) HUB_DATA=$(TEST_DATA)/peer-$(1) \
 	HUB_PAGE_PORT=$(call GOSSIP_PORT,$(2)) HUB_P2P=/ip4/127.0.0.1/tcp/$(call GOSSIP_PORT,$(3)) \
@@ -1012,15 +1087,12 @@ GOSSIP_LONE = HUB_CHAIN=$(TEST_CHAIN) HUB_CHAIN_PORT=$(TEST_CHAIN_PORT) HUB_DATA
 	HUB_PAGE_PORT=$(call GOSSIP_PORT,$(2)) HUB_P2P=/ip4/127.0.0.1/tcp/$(call GOSSIP_PORT,$(3)) \
 	HUB_DEPLOYMENT=$(TEST_DATA)/deployment
 .PHONY: test-gossip
-# Its operators seal only when a settlement is asked for: what it checks of
-# pools, races and partitions is that mode. How several operators keep their
-# unsettled runs alike while each seals on its own clock is open (docs/zk-join.md).
-test-gossip: export SEAL_MS := 0
 test-gossip: wasm
 	@$(TEST_FREE)
 	@$(MAKE) --no-print-directory up $(TEST_INSTANCE) HUB_P2P=/ip4/127.0.0.1/tcp/$(call GOSSIP_PORT,4)
 	@$(MAKE) --no-print-directory machine $(TEST_INSTANCE) KIND=brainfuck NAME=Brainfuck
 	@$(MAKE) --no-print-directory machine $(TEST_INSTANCE) KIND=coins NAME=Coins
+	@$(MAKE) --no-print-directory machine $(TEST_INSTANCE) KIND=brainfuck NAME=East
 	@code=0; hub=$$(cut -d' ' -f1 $(TEST_DATA)/deployment); first=""; \
 	for _ in $$(seq 30); do \
 		first=$$(curl -s -m 2 http://127.0.0.1:$(TEST_PAGE_PORT)/api/state | jq -r '.gossip.listening[0] // empty'); \
@@ -1043,8 +1115,7 @@ test-gossip: wasm
 	$(MAKE) --no-print-directory peer $(call GOSSIP_LONE,e,18,20) && \
 	EXPECT_HUB=$$hub SPAN_DIR=$(TEST_DATA)/peer-e/$$hub E_LOG=$(TEST_DATA)/peer-e/operator.log node scripts/gossip_check.cjs restart $(TEST_DATA)/gossip.json $$pages http://127.0.0.1:$(call GOSSIP_PORT,14) http://127.0.0.1:$(call GOSSIP_PORT,18) && \
 	$(MAKE) --no-print-directory peer $(call GOSSIP_LONE,f,22,24) HUB_BOOTSTRAP=$$first,$$lone && \
-	EXPECT_HUB=$$hub FOLD_LOG=$(TEST_DATA)/operator.log SPAN_DIR=$(TEST_DATA)/peer-e/$$hub E_LOG=$(TEST_DATA)/peer-e/operator.log node scripts/gossip_check.cjs fold2 $(TEST_DATA)/gossip.json $$pages http://127.0.0.1:$(call GOSSIP_PORT,14) http://127.0.0.1:$(call GOSSIP_PORT,18) http://127.0.0.1:$(call GOSSIP_PORT,22) && \
-	EXPECT_HUB=$$hub REVEAL_LOGS=$(TEST_DATA)/peer-b/operator.log,$(TEST_DATA)/peer-c/operator.log,$(TEST_DATA)/peer-d/operator.log,$(TEST_DATA)/peer-e/operator.log,$(TEST_DATA)/peer-f/operator.log node scripts/gossip_check.cjs reveal $(TEST_DATA)/gossip.json $$pages http://127.0.0.1:$(call GOSSIP_PORT,14) http://127.0.0.1:$(call GOSSIP_PORT,18) http://127.0.0.1:$(call GOSSIP_PORT,22) || code=1; \
+	EXPECT_HUB=$$hub F_LOG=$(TEST_DATA)/peer-f/operator.log SPAN_DIR=$(TEST_DATA)/peer-e/$$hub E_LOG=$(TEST_DATA)/peer-e/operator.log node scripts/gossip_check.cjs fold2 $(TEST_DATA)/gossip.json $$pages http://127.0.0.1:$(call GOSSIP_PORT,14) http://127.0.0.1:$(call GOSSIP_PORT,18) http://127.0.0.1:$(call GOSSIP_PORT,22) || code=1; \
 	for peer in b c d e f; do \
 		$(MAKE) --no-print-directory stop HUB_CHAIN=$(TEST_CHAIN) HUB_CHAIN_PORT=$(TEST_CHAIN_PORT) HUB_DATA=$(TEST_DATA)/peer-$$peer >/dev/null; \
 	done; \
@@ -1092,33 +1163,34 @@ test-facts: wasm
 #
 # A machine of zero-knowledge transactions on this computer: wallets mint and
 # send notes, each transaction is proven by its sender with the zero-knowledge
-# prover, and the chain log is replayed with every proof verified. The hub's
-# join lifts a transaction's leaf beside its proof with its claim lift
-# (`lift`); a shielded machine settles on a chain beside the others
-# (hubsettle).
+# prover, and the chain log is replayed with every proof verified. A
+# transaction is a posted entry, its proof its credential's; the hub's join
+# lifts the machine's leaf (`lift`), and a shielded machine settles on a chain
+# beside the others (hubsettle).
 # ---------------------------------------------------------------------------
 
 SHIELDED_DIR ?= artifacts/shielded
 
 # One command: make shielded CMD="send alice bob 30". The commands are key,
-# mint, send, balance, junk, chain, respend and lift (`shielded` with none
-# lists them).
+# deposit, send, withdraw, balance, junk, chain, respend and lift (`shielded`
+# with none lists them). Each spend is posted as a batch's one entry.
 .PHONY: shielded
 shielded:
 	@SHIELDED_DIR=$(SHIELDED_DIR) cargo run --release -q -p shieldedapp --bin shielded -- $(CMD)
 
-# A tour from nothing: two wallets, two mints, two transfers, an attempt to
-# spend a spent note, the chain as an observer sees it, and the last
-# transaction lifted by the hub's join.
+# A tour from nothing: two wallets, two deposits, two transfers, a payout, an
+# attempt to spend a spent note, the chain as an observer sees it, and the
+# last leaf lifted by the hub's join.
 .PHONY: shielded-tour
 shielded-tour:
 	@rm -rf $(SHIELDED_DIR)
 	@$(MAKE) --no-print-directory shielded CMD="key alice"
 	@$(MAKE) --no-print-directory shielded CMD="key bob"
-	@$(MAKE) --no-print-directory shielded CMD="mint alice"
-	@$(MAKE) --no-print-directory shielded CMD="mint alice"
+	@$(MAKE) --no-print-directory shielded CMD="deposit alice 1000"
+	@$(MAKE) --no-print-directory shielded CMD="deposit alice 200"
 	@$(MAKE) --no-print-directory shielded CMD="send alice bob 130"
 	@$(MAKE) --no-print-directory shielded CMD="send bob alice 5"
+	@$(MAKE) --no-print-directory shielded CMD="withdraw alice 50 0x00000000000000000000000000000000000000a2"
 	@$(MAKE) --no-print-directory shielded CMD="balance alice"
 	@$(MAKE) --no-print-directory shielded CMD="balance bob"
 	@$(MAKE) --no-print-directory shielded CMD="respend bob"
@@ -1201,9 +1273,10 @@ test-shielded:
 
 ARK_CHAIN ?= pcs-ark
 ARK_CHAIN_PORT ?= 18571
+ARK_CHAIN_WS_PORT ?= 18574
 ARK_PAGE_PORT ?= 18572
 ARK_DATA ?= artifacts/hubop-ark
-ARK_INSTANCE = HUB_CHAIN=$(ARK_CHAIN) HUB_CHAIN_PORT=$(ARK_CHAIN_PORT) HUB_PAGE_PORT=$(ARK_PAGE_PORT) \
+ARK_INSTANCE = HUB_CHAIN=$(ARK_CHAIN) HUB_CHAIN_PORT=$(ARK_CHAIN_PORT) HUB_CHAIN_WS_PORT=$(ARK_CHAIN_WS_PORT) HUB_PAGE_PORT=$(ARK_PAGE_PORT) \
 	HUB_DATA=$(ARK_DATA) HUB_GENESIS=$(ARK_DATA)/genesis.json HUB_WEB=site/dist
 
 .PHONY: ark-up
@@ -1220,7 +1293,7 @@ ark-up: site prover
 	@mkdir -p ark/packages/ark/public/prover
 	@cp web/prover/*.js web/prover/pkg/*.wasm ark/packages/ark/public/prover/
 	@$(MAKE) --no-print-directory -C ark ark ark-firefox
-	@echo "Ark and the hub on $(ARK_CHAIN): node http://127.0.0.1:$(ARK_CHAIN_PORT), page http://127.0.0.1:$(ARK_PAGE_PORT)/"
+	@echo "Ark and the hub on $(ARK_CHAIN): node http://127.0.0.1:$(ARK_CHAIN_PORT) and ws://127.0.0.1:$(ARK_CHAIN_WS_PORT), page http://127.0.0.1:$(ARK_PAGE_PORT)/"
 	@echo "  Chrome: load ark/packages/ark/.output/chrome-mv3 unpacked. Firefox: ark/packages/ark/.output/firefox-mv2."
 
 # Sends ETH (default 10) from the development mnemonic's third account to TO

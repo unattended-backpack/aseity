@@ -49,6 +49,9 @@ pub trait Node {
     async fn base_fee(&self) -> Result<u128>;
     /// The gas a call needs at the latest block: `Ok(Err(message))` when the node says it would fail.
     async fn estimate(&self, from: &Address, to: &Address, value: u128, data: &[u8]) -> Result<Result<u64>>;
+    /// The same, with the state the node is told to suppose for this one estimate (`eth_estimateGas`'s state override):
+    /// a key, a balance, that the chain does not hold.
+    async fn estimate_over(&self, from: &Address, to: &Address, value: u128, data: &[u8], state: &Value) -> Result<Result<u64>>;
     async fn send(&self, raw: &[u8]) -> std::result::Result<(), SendError>;
     async fn receipt(&self, hash: &Hash) -> Result<Option<Receipt>>;
     /// The result of an `eth_call` at the latest block: `Ok(Err(message))` when it reverts.
@@ -157,6 +160,19 @@ pub fn parse_receipt(receipt: &Value) -> Result<Receipt> {
     })
 }
 
+impl<H: Host> Rpc<H> {
+    /// `eth_estimateGas` with its parameters: `Ok(Err(message))` when the node says the call would fail.
+    async fn gas_of(&self, params: Value) -> Result<Result<u64>> {
+        match self.request("eth_estimateGas", params).await? {
+            Answer::Result(gas) => {
+                let gas = parse_quantity(gas.as_str().ok_or("eth_estimateGas answered no quantity")?)?;
+                Ok(Ok(narrow(gas, "gas")?))
+            }
+            Answer::Error(message) => Ok(Err(message)),
+        }
+    }
+}
+
 impl<H: Host> Node for Rpc<H> {
     async fn chain_id(&self) -> Result<u64> {
         narrow(self.quantity("eth_chainId", json!([])).await?, "chain id")
@@ -182,13 +198,12 @@ impl<H: Host> Node for Rpc<H> {
 
     async fn estimate(&self, from: &Address, to: &Address, value: u128, data: &[u8]) -> Result<Result<u64>> {
         let call = json!({ "from": hex(from), "to": hex(to), "value": quantity(value), "data": hex(data) });
-        match self.request("eth_estimateGas", json!([call, "latest"])).await? {
-            Answer::Result(gas) => {
-                let gas = parse_quantity(gas.as_str().ok_or("eth_estimateGas answered no quantity")?)?;
-                Ok(Ok(narrow(gas, "gas")?))
-            }
-            Answer::Error(message) => Ok(Err(message)),
-        }
+        self.gas_of(json!([call, "latest"])).await
+    }
+
+    async fn estimate_over(&self, from: &Address, to: &Address, value: u128, data: &[u8], state: &Value) -> Result<Result<u64>> {
+        let call = json!({ "from": hex(from), "to": hex(to), "value": quantity(value), "data": hex(data) });
+        self.gas_of(json!([call, "latest", state])).await
     }
 
     async fn send(&self, raw: &[u8]) -> std::result::Result<(), SendError> {

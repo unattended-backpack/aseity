@@ -1,14 +1,19 @@
 import { clipped, number, plural } from '../../lib/format.ts';
 import type { Entry, Hex, Tip } from '../../lib/types';
 import { asked, came, partOf } from '../../lib/private.ts';
-import type { App } from '../app';
+import { REJECTED, wholeBatch, type App } from '../app.ts';
 
-/** A program posted to a Brainfuck machine, and what running it did. */
+/**
+ * A message posted to a Brainfuck machine, and what running it did: a program and its input, laid out in the one
+ * message the machine reads. Bytes that are none, or a commitment's or a cancel's, run nothing: they have no program.
+ */
 export interface Program extends Entry {
-  program: Hex;
+  program?: Hex;
   program_len: number;
-  input: Hex;
+  input?: Hex;
   input_len: number;
+  message?: Hex;
+  message_len: number;
   output: Hex;
   output_len: number;
   end: string;
@@ -25,32 +30,29 @@ export interface BrainfuckTip extends Tip {
   nonzero: number;
 }
 
-// A private commitment's streams are an empty program and its 32 bytes, and a cancel's are the cancel tag and an
-// index: each is said as what it is. A reveal's program is the public stream of a run proven in private.
+// A private commitment and a cancel run nothing, and each is said as what it is. A Brainfuck machine takes no reveal: a
+// commitment waits for its cancel.
+const code = (e: Program) => (e.program === undefined ? clipped(e.message ?? '0x', e.message_len) : e.program_len ? clipped(e.program, e.program_len) : 'an empty program');
 const program = (e: Program) => {
+  if (wholeBatch(e)) return REJECTED;
   const part = partOf(e);
-  return part && part.role !== 'reveal' ? asked(part) : part ? asked(part) + ': ' + clipped(e.program, e.program_len) : clipped(e.program, e.program_len);
+  return part && part.role !== 'reveal' ? asked(part) : part ? asked(part) + ': ' + code(e) : code(e);
 };
 const ended = (e: Program) => {
+  if (wholeBatch(e)) return '';
   const part = partOf(e);
   return part && part.role !== 'reveal' ? (came(part, e.refund, e.value ?? null) ?? e.end) : e.end;
 };
+
+function ran(e: Program) {
+  return (partOf(e) && partOf(e)?.role !== 'reveal' ? ended(e) : [e.output_len ? clipped(e.output, e.output_len) : e.end === 'halted' ? 'no output' : '', e.end === 'halted' ? '' : e.end].filter(Boolean).join('; '));
+}
 
 export const brainfuck: App<Program> = {
   name: 'Brainfuck',
   about: 'each message is a program, run on the tape the last one left',
   unit: (n) => plural(n, 'micro-step'),
   end: (e) => e.start + e.steps,
-  asks: (e) => (partOf(e) ? program(e) : (e.program_len ? clipped(e.program, e.program_len) : 'an empty program') + (e.input_len ? ' on ' + clipped(e.input, e.input_len) : '')),
-  did: (e) => (partOf(e) && partOf(e)?.role !== 'reveal' ? ended(e) : [e.output_len ? clipped(e.output, e.output_len) : e.end === 'halted' ? 'no output' : '', e.end === 'halted' ? '' : e.end].filter(Boolean).join('; ')),
-  columns: [
-    { head: '#', kind: 'num', text: (e) => number(e.index) },
-    { head: 'Status', kind: 'status' },
-    { head: 'Program', kind: 'clip', text: program, none: 'empty' },
-    { head: 'Input', kind: 'clip', text: (e) => (partOf(e) ? '' : clipped(e.input, e.input_len)), none: 'none' },
-    { head: 'Output', kind: 'clip', text: (e) => clipped(e.output, e.output_len), none: 'none' },
-    { head: 'Ended', kind: 'nowrap', text: ended },
-    { head: 'Micro-steps', kind: 'num', text: (e) => number(e.steps) },
-    { head: 'Block', kind: 'num', text: (e) => number(e.at.block) },
-  ],
+  asks: (e) => (wholeBatch(e) ? REJECTED : partOf(e) ? program(e) : code(e) + (e.input_len && e.input ? ' on ' + clipped(e.input, e.input_len) : '')),
+  did: (e) => (wholeBatch(e) ? 'nothing' : (e as { pooled?: boolean }).pooled ? 'once posted: ' + ran(e) : ran(e)),
 };

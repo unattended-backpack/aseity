@@ -1,29 +1,25 @@
-//! A zero-knowledge execution proof of `master`: the plain proof's protocol with its middle hidden, under one
-//! commitment.
+//! A zero-knowledge execution proof of `main`, the part before its openings: the plain proof's protocol with its
+//! middle hidden.
 //!
 //! ```text
 //!     clear    the announced sizes and rate (as a plain proof)
-//!     clear    the commitment (layout K1): the execution stack's columns, then the key region (the outer proof's
-//!              dummies and mask, then the keys) in the data's last 2^ZK_KEY_LOG words; its root and OOD sample
+//!     clear    the commitments: SEAM, read by the caller's `read_commitments`
 //!     hidden   the bus (its bytecode share, a function of public data, in the clear), the table sumcheck, the
 //!              Keccak reduction and its slices; the ring switch's map challenges, which need no scalar
-//!     hidden   the outer proof's auxiliary values; clear, the outer Spartan and its lambda
-//!     clear    the single opening: the data's claims, their hidden values moved onto the key region, the outer
-//!              claim and the mask, batched (`verifier::verify_zk_opening`)
+//!     (seam)   whatever reduces the data's claims before the opening, read hidden
+//!     hidden   the outer proof's auxiliary values; clear, the outer Spartan and its lambda (`outer`)
+//!     clear    the openings
 //! ```
 //!
 //! The recorder walks the same verifier code as the plain proof's (`walk`), so every check the plain verifier makes
-//! on a hidden value is a row of the outer system. A claim's hidden value `v = c + <keys, k>` becomes the claim
-//! `<data, W> + <keys, k> = c` on the one commitment. The bytecode's claim travels in the clear, so an aggregate defers
-//! it as it does a plain proof's.
+//! on a hidden value is a row of the outer system. The bytecode's claim travels in the clear, so an aggregate defers it
+//! as it does a plain proof's; without a program commitment its evaluation here is the plain verifier's check.
 
-use verifier::layout::{K_BITS, QKECCAK};
-use verifier::{Bytecode, Digest, E, HidingCommitment, Transcript, VerifierError, ZK_KEY_LOG, zk_data_layout};
+use verifier::layout::{K_BITS, Layout, QKECCAK};
+use verifier::{Bytecode, Digest, E, Transcript, VerifierError};
 
-use crate::keys::KeyShape;
-use crate::opening::read_commitment;
 use crate::ops::{Ops, Plain};
-use crate::outer::{Beside, opening_claim_at, read_claims};
+use crate::opening::{DataClaims, Opening};
 use crate::record::{Record, Recorder, Value};
 use crate::walk::{announced, body, ring_switch};
 
@@ -35,79 +31,60 @@ pub fn transcript_iv(iv: [u8; 32]) -> Digest {
     verifier::hash::keccak_hash(&message)
 }
 
-/// The zero-knowledge transcript's tag: 32 bytes, so that a guest hashes the tag and the IV as four whole cells.
+/// The zero-knowledge transcript's tag: 32 bytes, so that a guest hashes the tag and the IV as whole cells.
 pub const TRANSCRIPT_TAG: [u8; 32] = *b"leanVM ZK execution proof\0\0\0\0\0\0\0";
 
-/// The key commitment's data, in `log_2` words: room for 16 330 keys, several times what an execution proof's
-/// hidden section and outer system take (about 3 000 at the shared fixture), growing only with the logs of the sizes.
-pub const KEY_DATA_LOG: usize = 15;
-
-/// The key commitment's shape at the proof's rate.
-pub const fn key_shape(log_inv_rate: usize) -> KeyShape {
-    KeyShape {
-        data_log: KEY_DATA_LOG,
-        log_inv_rate,
-    }
-}
-
-/// A zero-knowledge execution's hidden section, recorded: everything its outer proof and opening need.
-pub struct Hidden<'p> {
-    pub record: Record,
-    /// The transcript, read up to the outer proof.
-    pub transcript: Transcript<'p>,
-    pub commitment: HidingCommitment,
+/// A zero-knowledge execution's hidden section, recorded through the ring switch and still open: the reduction of
+/// the data's claims records on into `recorder` (SEAM), then [`close`] closes the section for the outer proof.
+pub struct Hidden<'p, 'b, C> {
+    /// The recorder, its transcript read up to the end of the hidden walk, still hidden.
+    pub recorder: Recorder<'p>,
+    pub layout: Layout<'b>,
     pub log_inv_rate: usize,
-    /// Where the key region sits in the data.
-    pub key_offset: u64,
-    /// The data's point claims `(offset, point, value)`, in the opening's order.
-    pub claims: Vec<(u64, Vec<E>, Value)>,
-    /// The ring-switched claim: `(offset, point, coefficients)` and its target.
-    pub ring: (u64, Vec<E>, Vec<E>),
-    pub ring_target: Value,
+    /// What `read_commitments` read.
+    pub commitments: C,
+    /// The data's point claims `(column, point, value)`, the committed columns' only.
+    pub claims: Vec<(usize, Vec<E>, Value)>,
+    /// The ring-switched claim on `q_keccak`: its point, the map's coefficients, and its target.
+    pub ring: (Vec<E>, Vec<E>, Value),
 }
 
-/// The hidden values the opening batches, against the batch's powers: the ring's target at `lambdas[0]`, the point
-/// claims' values at the next.
-pub fn linear_terms(ring_target: Value, values: &[Value], lambdas: &[E]) -> Vec<(Value, E)> {
-    let mut linear = vec![(ring_target, lambdas[0])];
-    linear.extend(values.iter().zip(&lambdas[1..]).map(|(&v, &l)| (v, l)));
-    linear
-}
-
-/// The key region's coefficient among the batch's powers, after the ring, `n_claims` point claims and the OOD.
-pub const fn key_lambda_index(n_claims: usize) -> usize {
-    n_claims + 2
-}
-
-/// The key slots a merged commitment holds.
-pub const N_KEY_SLOTS: usize = 1 << (ZK_KEY_LOG - 1);
-
-/// The data's `log_2` size and the key region's offset, for an execution stack of `2^stack_log` words of which
-/// `stack_lanes` lanes are committed.
-pub const fn data_layout(stack_lanes: usize, stack_log: usize) -> (usize, u64) {
-    let committed_end = (stack_lanes as u64) << (stack_log - verifier::INITIAL_FOLDING_FACTOR);
-    zk_data_layout(committed_end, stack_log)
-}
-
-/// Walk a zero-knowledge execution proof up to its outer proof.
-pub fn record<'p>(
-    bytecode: &Bytecode,
+/// Walk a zero-knowledge execution proof of `bytecode` on `public_input` through its hidden walk: the transcript
+/// under [`transcript_iv`].
+pub fn record<'p, 'b, C>(
+    bytecode: &'b Bytecode,
     public_input: &[u8; 32],
     proof: &'p [u8],
     checked: bool,
-) -> Result<Hidden<'p>, VerifierError> {
+    read_commitments: impl FnOnce(&mut Transcript, &Layout, usize) -> Result<C, VerifierError>,
+) -> Result<Hidden<'p, 'b, C>, VerifierError> {
     let transcript = Transcript::new(
         proof,
         transcript_iv(bytecode.fiat_shamir_iv()),
         Digest(*public_input),
         checked,
     );
+    record_transcript(transcript, bytecode, public_input, read_commitments)
+}
+
+/// [`record`] on a transcript already seeded. A plain proof is a zero-knowledge one padded by zero: under the plain
+/// IV, with the plain commitment's root and OOD as `read_commitments`, it records the same system, satisfied by the
+/// zero keys.
+///
+/// SEAM: the openings' commitments are read by `read_commitments`, in the clear, after the announcement and before
+/// the hidden section. Whatever reduces the data's claims to the openings' points runs after the ring switch on the
+/// returned recorder, still hidden, before [`close`]; it is not walked here.
+pub fn record_transcript<'p, 'b, C>(
+    transcript: Transcript<'p>,
+    bytecode: &'b Bytecode,
+    public_input: &[u8; 32],
+    read_commitments: impl FnOnce(&mut Transcript, &Layout, usize) -> Result<C, VerifierError>,
+) -> Result<Hidden<'p, 'b, C>, VerifierError> {
     let mut plain = Plain { transcript };
     let (layout, log_inv_rate) = announced(&mut plain, bytecode)?;
-    let (data_log, key_offset) = data_layout(layout.stack_lanes, layout.stack_log);
+    let commitments = read_commitments(&mut plain.transcript, &layout, log_inv_rate)?;
 
     let mut o = Recorder::new(plain.transcript);
-    let commitment = read_commitment(&mut o, data_log)?;
     o.set_hidden(true);
     let body = body(&mut o, &layout, public_input)?;
     let mut claims = Vec::with_capacity(body.claims.len());
@@ -118,65 +95,116 @@ pub fn record<'p>(
         if claim.point.len() != placement.variables {
             return Err(VerifierError::CommittedSize);
         }
-        claims.push((placement.index, claim.point, claim.value));
+        claims.push((claim.column, claim.point, claim.value));
     }
     let qkeccak = layout.placements[QKECCAK].expect("q_keccak is committed");
     if body.ring_point.len() != qkeccak.variables || body.slices.len() != K_BITS {
         return Err(VerifierError::CommittedSize);
     }
     let (ring_target, coefficients) = ring_switch(&mut o, &body.slices)?;
+    // The bytecode's claim is in the clear: both sides public, its evaluation is the plain verifier's check.
     let bytecode_value = o.constant(layout.bytecode.evaluate(&body.bytecode_point)?);
     o.require_eq(bytecode_value, body.bytecode_value, VerifierError::BytecodeValue)?;
-    let (record, transcript) = o.finish();
-    let (root, stack_log, (ood_point, ood_value)) = (commitment.root, commitment.stack_log, commitment.ood);
     Ok(Hidden {
-        record,
-        transcript,
-        commitment: HidingCommitment::new(root, stack_log, ood_point, ood_value),
+        recorder: o,
+        layout,
         log_inv_rate,
-        key_offset,
+        commitments,
         claims,
-        ring: (qkeccak.index, body.ring_point, coefficients),
-        ring_target,
+        ring: (body.ring_point, coefficients, ring_target),
     })
 }
 
-/// Verify a zero-knowledge execution proof of `bytecode` on `public_input`.
-pub fn verify_execution(bytecode: &Bytecode, public_input: &[u8; 32], proof: &[u8]) -> Result<(), VerifierError> {
-    verify_rest(record(bytecode, public_input, proof, true)?).map(drop)
+/// Close a hidden section's recorder: the record, and the transcript to read the outer proof from.
+pub fn close(mut recorder: Recorder<'_>) -> (Record, Transcript<'_>) {
+    recorder.set_hidden(false);
+    recorder.finish()
 }
 
-/// Verify the rest of a recorded proof, its outer proof and opening, and return all it read.
-pub fn verify_rest(hidden: Hidden) -> Result<verifier::Read, VerifierError> {
-    let Hidden {
+/// The key slots of an execution proof: room for the dummies, the Spartan mask and about 8 000 keys.
+pub const N_KEY_SLOTS: usize = 1 << 13;
+
+fn read_commitment(t: &mut Transcript, layout: &Layout, log_inv_rate: usize) -> Result<Opening, VerifierError> {
+    Opening::read(t, layout.stack_log, N_KEY_SLOTS, log_inv_rate)
+}
+
+/// Walk a zero-knowledge execution proof's transcript through its hidden section, and close it: the record, the
+/// transcript to read the outer proof from, the commitment as read, and the data's claims.
+pub fn record_closed<'p, 'b>(
+    bytecode: &'b Bytecode,
+    public_input: &[u8; 32],
+    transcript: &'p [u8],
+    checked: bool,
+) -> Result<Closed<'p, 'b>, VerifierError> {
+    record_closed_under(bytecode, bytecode.fiat_shamir_iv(), public_input, transcript, checked)
+}
+
+/// [`record_closed`] with the transcript seeded from another program's IV, `iv`: what a test's prover of one program
+/// presented as another's replays.
+#[doc(hidden)]
+pub fn record_closed_under<'p, 'b>(
+    bytecode: &'b Bytecode,
+    iv: [u8; 32],
+    public_input: &[u8; 32],
+    transcript: &'p [u8],
+    checked: bool,
+) -> Result<Closed<'p, 'b>, VerifierError> {
+    let seeded = Transcript::new(transcript, transcript_iv(iv), Digest(*public_input), checked);
+    let hidden = record_transcript(seeded, bytecode, public_input, read_commitment)?;
+    let (record, transcript) = close(hidden.recorder);
+    Ok(Closed {
+        record,
+        transcript,
+        layout: hidden.layout,
+        opening: hidden.commitments,
+        claims: hidden.claims,
+        ring: hidden.ring,
+    })
+}
+
+/// A zero-knowledge execution proof walked through its hidden section.
+pub struct Closed<'p, 'b> {
+    pub record: Record,
+    /// The transcript, read up to the outer proof.
+    pub transcript: Transcript<'p>,
+    pub layout: Layout<'b>,
+    pub opening: Opening,
+    pub claims: Vec<(usize, Vec<E>, Value)>,
+    pub ring: (Vec<E>, Vec<E>, Value),
+}
+
+impl Closed<'_, '_> {
+    /// The data's claims, for the opening.
+    pub fn data_claims(&self) -> DataClaims<'_> {
+        DataClaims {
+            layout: &self.layout,
+            columns: &self.claims,
+            ring: (&self.ring.0, &self.ring.1, self.ring.2),
+        }
+    }
+}
+
+/// Verify a zero-knowledge execution proof of `bytecode` on `public_input`: its transcript, then leanPCS's opening of
+/// its one commitment, which travels apart.
+pub fn verify_execution(
+    bytecode: &Bytecode,
+    public_input: &[u8; 32],
+    transcript: &[u8],
+    opening: &[u8],
+) -> Result<(), VerifierError> {
+    let Closed {
         record,
         mut transcript,
-        commitment,
-        log_inv_rate,
-        key_offset,
-        claims: data_claims,
+        layout,
+        opening: commitment,
+        claims,
         ring,
-        ring_target,
-    } = hidden;
-    if !crate::outer::fits_slots(&record, N_KEY_SLOTS) {
-        return Err(VerifierError::CommittedSize);
-    }
-    let (claims, sent, lambda) = read_claims(&mut transcript, &record)?;
-    let points: Vec<(u64, Vec<E>)> = data_claims.iter().map(|(o, p, _)| (*o, p.clone())).collect();
-    let values: Vec<Value> = data_claims.iter().map(|(_, _, v)| *v).collect();
-    let batch = |lambdas: &[E], x: &[E]| {
-        let linear = linear_terms(ring_target, &values, lambdas);
-        let scale = lambdas[key_lambda_index(values.len())];
-        opening_claim_at(&record, &claims, &sent, lambda, x, Beside { scale, linear: &linear })
+    } = record_closed(bytecode, public_input, transcript, true)?;
+    let data = DataClaims {
+        layout: &layout,
+        columns: &claims,
+        ring: (&ring.0, &ring.1, ring.2),
     };
-    verifier::verify_zk_opening(
-        &mut transcript,
-        commitment,
-        log_inv_rate,
-        key_offset,
-        ring,
-        &points,
-        &batch,
-    )?;
-    transcript.finish()
+    commitment.verify(&mut transcript, &record, Some(data), opening)?;
+    transcript.finish().map(drop)
 }

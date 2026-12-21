@@ -79,8 +79,8 @@ contract StageEnd is
   }
 
   /**
-    The final level closes with a sumcheck over the low part of the folded lane,
-    sent in clear.
+    The final level closes with a sumcheck over the folded polynomial, sent in
+    clear.
 
     @param _s The state, advanced in place.
     @param _t The transcript, over the chunk's slices.
@@ -102,14 +102,10 @@ contract StageEnd is
       for (uint256 k = 0; k < _mu; ++k) {
         _point[_folds + k] = _tail[k];
       }
-      uint256[] memory _low = new uint256[](1 << _mu);
-      for (uint256 k = 0; k < _low.length; ++k) {
-        _low[k] = _s.x[k];
-      }
       _s.alphas = _point;
       _s.head[Hd.CLAIM] = _claim;
       _s.head[Hd.A] = 0;
-      _s.head[Hd.B] = P.mlEval(_low, _tail, 0, _mu);
+      _s.head[Hd.B] = P.mlEval(_s.x, _tail, 0, _mu);
       _s.x = new uint256[](0);
 
       // Nothing is ring-switched on the program's commitment.
@@ -228,7 +224,7 @@ contract StageEnd is
         }
         uint256 _group;
         if (k < Vl.TABLES) {
-          _group = k < 3 ? 0 : 1;
+          _group = k < 4 ? 0 : 1;
         } else if (k < Vl.PUBLIC) {
           _group = 2 + Lay.N_TABLES - 1;
           while (_bases[_group - 2] > _column) --_group;
@@ -313,6 +309,10 @@ contract StageEnd is
         _s.oodz = new uint256[](0);
         _s.defer = new uint256[](0);
         _s.phase = Ph.DONE;
+      } else if (_s.head[Hd.NODE] == 1) {
+
+        // A node's bytes end at its claims: session 2 opens the program.
+        _s.phase = Ph.DONE;
       } else {
         _s.phase = _s.head[Hd.PROGRAM_ROOT] == 0 ? Ph.BYTECODE : Ph.PROGRAM;
       }
@@ -344,7 +344,9 @@ contract StageEnd is
       if (_s.defer.length != _vars + 1) {
         revert ProgramClaim();
       }
-      {
+      if (_s.head[Hd.FRESH] == 1) {
+        fresh(_s, _t, _vars);
+      } else {
         uint256[] memory _sent = T.scalars(_t, _vars + 1);
         for (uint256 k = 0; k <= _vars; ++k) {
           if (_sent[k] != _s.defer[k]) {
@@ -355,16 +357,54 @@ contract StageEnd is
       if (T.digest(_t) != bytes32(_s.head[Hd.PROGRAM_ROOT])) {
         revert ProgramRoot();
       }
-      T.grind(_t, Tables.OOD_GRINDING_BITS);
       _s.oodz = T.samples(_t, _vars);
       _s.phase = Ph.PROGRAM_BATCH;
     }
   }
 
   /**
-    The rest: the out-of-domain value, the opening's one grind, the ring
-    switch's map challenges, which weigh nothing here, and the batching
-    challenge. The batch is the bus's claim, the caller's, then the
+    Session 2's claims (`Init.opening`): the transcript is the opening's own,
+    seeded as a verification's is with the program's IV and the node's public
+    input. The bus's claim travels first, then the deferred one, each its point
+    then its value; the points must be the session's. The values sent take the
+    place of the bus's derived value and the deferred claim's, so the batch and
+    the opening run as a root's do; the session's opener compares them, at
+    the end, with the ones the node claimed.
+
+    @param _s The state, advanced in place.
+    @param _t The transcript, over the chunk's slices.
+    @param _vars The program stack's variables.
+  */
+  function fresh (
+    State memory _s,
+    T.Tr memory _t,
+    uint256 _vars
+  ) private pure {
+    unchecked {
+      T.init(_t, bytes32(_s.head[Hd.IV]), bytes32(_s.head[Hd.PUBLIC_INPUT]));
+      uint256 _lb = _s.head[Hd.LOG_BYTECODE];
+      uint256[] memory _bus = T.scalars(_t, _vars + 1);
+      for (uint256 k = 0; k < _vars; ++k) {
+        if (_bus[k] != (k < _lb ? _s.zeta[k] : _s.bslot[k - _lb])) {
+          revert ProgramClaim();
+        }
+      }
+      uint256[] memory _deferred = T.scalars(_t, _vars + 1);
+      for (uint256 k = 0; k < _vars; ++k) {
+        if (_deferred[k] != _s.defer[k]) {
+          revert ProgramClaim();
+        }
+      }
+      _s.head[Hd.SENT_BUS] = _bus[_vars];
+      _s.head[Hd.BYTECODE_VALUE] = _bus[_vars];
+      _s.head[Hd.SENT_DEFER] = _deferred[_vars];
+      _s.defer[_vars] = _deferred[_vars];
+    }
+  }
+
+  /**
+    The rest: the out-of-domain value, the ring switch's map challenges, which
+    weigh nothing here, and the batching challenge. The batch is the bus's claim, the caller's, then the
     out-of-domain one.
 
     @param _s The state, advanced in place.
@@ -377,7 +417,6 @@ contract StageEnd is
     unchecked {
       uint256 _vars = Lay.programLog(_s.head);
       uint256 _oodValue = T.scalar(_t);
-      T.grind(_t, Tables.BATCH_GRINDING_BITS);
       T.samples(_t, MAP_CHALLENGES);
 
       // The bus's point is zeta's low coordinates then the slot point.

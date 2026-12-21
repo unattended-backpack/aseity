@@ -51,7 +51,7 @@ test('one root that settles several machines is one settlement', () => {
 });
 
 test('a machine not followed: its messages are the raw ones, settled as far into the queue as a settlement says', () => {
-  const raw = [0, 1, 2].map((i) => ({ ...message(0, null, i, 10 + i, false), kind: null, first: '0x', second: '0x' }) as RawEntry);
+  const raw = [0, 1, 2].map((i) => ({ ...message(0, null, i, 10 + i, false), kind: null, message: '0x' }) as RawEntry);
   const s = sources({ raw: new Map([[0, raw]]) });
   s.state.machines = [machine(0, null, '0xelse', 'Mystery'), machine(1, null, '0xbf', 'Brainfuck')];
   s.state.settlements = [settlement(0, 30, null, 2)];
@@ -76,10 +76,10 @@ test('the mark changes when what is shown does, and only then', () => {
 });
 
 test('a Posted log', () => {
-  // index, accumulator, and where each of the two strings starts; then each string's length and its bytes, padded.
-  const data = '0x' + word(7) + 'ab'.repeat(32) + word(128) + word(192) + word(3) + '616263'.padEnd(64, '0') + word(0);
+  // index, commitment, origin, value, and where the message starts; then its length and its bytes, padded.
+  const data = '0x' + word(7) + 'ab'.repeat(32) + '0'.repeat(24) + 'a1'.repeat(20) + word(1000) + word(160) + word(3) + '616263'.padEnd(64, '0');
   const e = posted({ topics: ['0x', '0x' + word(5)], data, blockNumber: '0x10', transactionHash: '0xdead' });
-  assert.deepEqual(e, { machine: 5, kind: null, index: 7, id: 'q7', queued: 7, source: 'queued', accumulator: '0x' + 'ab'.repeat(32), first: '0x616263', second: '0x', at: { block: 16, tx: '0xdead' }, settled: false });
+  assert.deepEqual(e, { machine: 5, kind: null, index: 7, id: 'q7', queued: 7, source: 'queued', accumulator: '0x' + 'ab'.repeat(32), origin: '0x' + 'a1'.repeat(20), value: '1000', message: '0x616263', at: { block: 16, tx: '0xdead' }, settled: false });
 });
 
 test('a private commitment and the reveal that claims its escrowed wei name each other in the survey', () => {
@@ -87,9 +87,38 @@ test('a private commitment and the reveal that claims its escrowed wei name each
   s.state.machines = [machine(0, 'coins', '0xc0')];
   const c = '0x' + 'cd'.repeat(32);
   s.state.timeline = [
-    { ...message(0, 'coins', 0, 10, false), first_len: 0, second_len: 32, escrow: { did: 'escrowed', index: 0, c } },
-    { ...message(0, 'coins', 1, 11, false), source: 'reveal' as const, id: '0xr', queued: null, reveals: c, escrow: { did: 'claimed', index: 0 } },
+    { ...message(0, 'coins', 0, 10, false), message_len: 48, escrow: { did: 'escrowed', index: 0, c } },
+    { ...message(0, 'coins', 1, 11, false), source: 'marker' as const, id: '0xr', queued: null, escrow: { did: 'claimed', index: 0, indices: [0] } },
   ] as never;
   const { all } = survey(s);
-  assert.deepEqual(all.map((e) => e.part), [{ role: 'commitment', state: 'claimed', entry: 0, by: 1 }, { role: 'reveal', of: 0, c }]);
+  assert.deepEqual(all.map((e) => e.part), [{ role: 'commitment', state: 'claimed', entry: 0, by: 1 }, { role: 'reveal', of: 0 }]);
+});
+
+test("a batch's marker is a row for each of its entries, and the operator's pool follows, pooled", () => {
+  const s = sources();
+  s.state.machines = [{ ...machine(0, 'coins', '0xc0'), pending: { tip: null, entries: [{ asks: { what: 'transfer' }, outcome: { did: 'sent' } }] } }];
+  const deposit = message(0, 'coins', 0, 10, true);
+  const marker = { ...message(0, 'coins', 1, 12, false), source: 'marker' as const, entries: [{ asks: { what: 'transfer' } }, { asks: { what: 'withdrawal' } }] };
+  const rejected = { ...message(0, 'coins', 2, 13, false), source: 'marker' as const, entries: [] };
+  s.state.timeline = [deposit, marker, rejected];
+  s.state.settlements = [settlement(0, 30, 1)];
+  const { all, rows, machines } = survey(s);
+  assert.equal(all.length, 3, 'a marker is one message of the run');
+  const shown = (list: typeof rows) => list.map((e) => [e.index, e.entry ?? null, e.badge, (e as unknown as { asks?: { what: string } }).asks?.what ?? null]);
+  const expected = [[0, null, 'finalized', null], [1, 0, 'posted', 'transfer'], [1, 1, 'posted', 'withdrawal'], [2, null, 'posted', null], [3, 0, 'pooled', 'transfer']];
+  assert.deepEqual(shown(machines[0].rows), expected);
+  assert.deepEqual(shown(rows), expected);
+  assert.deepEqual(machines[0].heads.find((h) => h.name === 'posted')?.head, 2, 'a pooled entry is on no rung');
+});
+
+test("a shielded entry's own kind stays its own: the row is still the shielded app's", () => {
+  const s = sources();
+  s.cfg.apps = { ...s.cfg.apps, shielded: '0x5e' };
+  const spend = { did: 'applied', kind: 'spend', tags: ['0x01', '0x02'], commitments: ['0x03', '0x04'], to: '0x', paid: '0' };
+  s.state.machines = [{ ...machine(0, 'shielded', '0x5e'), pending: { tip: null, entries: [spend] } }];
+  const marker = { ...message(0, 'shielded', 0, 12, false), source: 'marker' as const, entries: [spend, { did: 'nothing', why: 'a tag spent' }] };
+  s.state.timeline = [marker];
+  const { machines } = survey(s);
+  const rows = machines[0].rows as unknown as { kind: string; entry_kind?: string; pooled?: boolean }[];
+  assert.deepEqual(rows.map((r) => [r.kind, r.entry_kind ?? null, r.pooled ?? false]), [['shielded', 'spend', false], ['shielded', null, false], ['shielded', 'spend', true]]);
 });

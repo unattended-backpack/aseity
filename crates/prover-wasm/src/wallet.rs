@@ -6,7 +6,10 @@ use shieldedwallet::{Handover, Machine, Reveal, Wallet, hex, unhex, word};
 
 fn wallet(input: &Value) -> Result<Wallet, String> {
     let key = word(&input["key"]).map_err(|_| "no spending key")?;
-    Wallet::from_state(key, &input["state"])
+    let mut wallet = Wallet::from_state(key, &input["state"])?;
+    // Optimistic anchoring is the caller's to ask for, each time (decision 17).
+    wallet.optimistic = input["optimistic"] == true;
+    Ok(wallet)
 }
 
 fn machine(input: &Value) -> Result<Machine, String> {
@@ -56,6 +59,13 @@ pub fn call(name: &[u8], input: &Value) -> Result<Value, String> {
             let made = wallet.send(&machine, &payee, &named, amount(input)?, rng)?;
             Ok(json!({ "state": wallet.state(), "handover": handover(&made) }))
         }
+        b"split" => {
+            // `alone`: split the only note ready too, which ties it up until the split enters the run.
+            let (mut wallet, machine) = (wallet(input)?, machine(input)?);
+            wallet.reckon(&machine);
+            let made = wallet.split(&machine, input["alone"] == true, rng)?;
+            Ok(json!({ "state": wallet.state(), "handover": made.as_ref().map(handover) }))
+        }
         b"withdraw" => {
             let (mut wallet, machine) = (wallet(input)?, machine(input)?);
             let to = input["to"].as_str().ok_or("no account to pay")?;
@@ -101,7 +111,7 @@ pub fn call(name: &[u8], input: &Value) -> Result<Value, String> {
         b"reveals" => {
             let (wallet, machine) = (wallet(input)?, machine(input)?);
             let reveals: Vec<Value> = wallet
-                .reveals(&machine)?
+                .reveals(&machine, rng)?
                 .into_iter()
                 .map(|r| match r {
                     Reveal::Ready { c, what, body, proof_bytes } => {
@@ -117,6 +127,11 @@ pub fn call(name: &[u8], input: &Value) -> Result<Value, String> {
             wallet.revealed(&word(&input["c"])?);
             Ok(json!({ "state": wallet.state() }))
         }
+        b"forget" => {
+            let (mut wallet, machine) = (wallet(input)?, machine(input)?);
+            let what = wallet.forget(&machine, input["id"].as_str().ok_or("no transaction named")?)?;
+            Ok(json!({ "state": wallet.state(), "forgot": what }))
+        }
         b"resubmit" => {
             let (mut wallet, machine) = (wallet(input)?, machine(input)?);
             let said = wallet.reckon(&machine);
@@ -124,7 +139,7 @@ pub fn call(name: &[u8], input: &Value) -> Result<Value, String> {
             let again: Vec<Value> = wallet
                 .resubmissions(&machine)
                 .into_iter()
-                .filter(|(_, body)| !made.iter().any(|m| m.body["first"] == body["first"]))
+                .filter(|(_, body)| !made.iter().any(|m| m.body == *body))
                 .map(|(what, body)| json!({ "what": what, "body": body }))
                 .collect();
             let made: Vec<Value> = made.iter().map(handover).collect();

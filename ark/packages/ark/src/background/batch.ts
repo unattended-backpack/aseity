@@ -4,7 +4,8 @@ import * as vault from './vault'
 
 // Calls a page asked for under EIP-5792 with `atomicRequired: false`, which no single transaction could hold (a
 // settlement's proof alone is more gas than a block): sent one after another, each once the one before it lands,
-// on the holder's one approval. Ark stops at the first that fails, on the chain or before it, so that what follows
+// on the holder's one approval. A page may ask them packed (Ark's `ark.pack` capability): each group is then one
+// transaction of the vault's, its calls in order, as a batch's upload is: its proof's parts, its entries, its post. Ark stops at the first that fails, on the chain or before it, so that what follows
 // a failure costs nothing. The batch is kept in local storage as it goes, so that a restarted background goes on
 // where it was. Locked, it waits: nothing is sent, and the node is not asked, until the holder unlocks.
 
@@ -12,7 +13,9 @@ export interface Batch {
   chainId: number
   origin: string
   calls: Call[]
-  /** The transaction of each call that is settled, in order: landed, or the one that reverted. */
+  /** How many calls each transaction sends, in order; absent, one each. */
+  groups?: number[]
+  /** The transaction of each group that is settled, in order: landed, or the one that reverted. */
   hashes: string[]
   /** The transaction of the next call, sent and not yet settled. */
   waiting?: string
@@ -34,8 +37,8 @@ const driving = new Set<string>()
 export const read = (id: string): Promise<Batch | undefined> => readLocal<Batch>(key(id))
 
 /** Keeps a batch, as approved, and drives it. */
-export async function start(id: string, chainId: number, origin: string, calls: Call[]): Promise<void> {
-  await writeLocal(key(id), { chainId, origin, calls, hashes: [], outcome: 'running' } satisfies Batch)
+export async function start(id: string, chainId: number, origin: string, calls: Call[], groups?: number[]): Promise<void> {
+  await writeLocal(key(id), { chainId, origin, calls, ...(groups ? { groups } : {}), hashes: [], outcome: 'running' } satisfies Batch)
   await writeLocal(LIST, [...((await readLocal<string[]>(LIST)) ?? []), id])
   void drive(id)
 }
@@ -50,6 +53,13 @@ export async function resume(): Promise<void> {
 }
 
 const sleep = (ms: number) => new Promise<void>((done) => setTimeout(done, ms))
+
+/** Each transaction's calls, in order. */
+export function transactions(b: Batch): Call[][] {
+  const sizes = b.groups ?? b.calls.map(() => 1)
+  let at = 0
+  return sizes.map((n) => b.calls.slice(at, (at += n)))
+}
 const message = (error: unknown): string => (error instanceof Error ? error.message : String(error))
 
 /** Sends a batch's calls in turn until each has landed, one has failed, or Ark is locked. */
@@ -61,7 +71,8 @@ export async function drive(id: string): Promise<void> {
     const save = (next: Batch) => writeLocal(key(id), (b = next))
     while (b?.outcome === 'running') {
       if (!(await vault.isUnlocked()) || (await vault.settings()).chainId !== b.chainId) return
-      const call = b.calls[b.hashes.length]!
+      const all = transactions(b)
+      const calls = all[b.hashes.length]!
       if (b.waiting) {
         await vault.refresh()
         const fate = await vault.fate(b.chainId, b.waiting)
@@ -71,7 +82,7 @@ export async function drive(id: string): Promise<void> {
         }
         if (fate.status === 'landed') {
           const hashes = [...b.hashes, fate.hash]
-          await save({ ...b, hashes, waiting: undefined, outcome: hashes.length === b.calls.length ? 'done' : 'running' })
+          await save({ ...b, hashes, waiting: undefined, outcome: hashes.length === all.length ? 'done' : 'running' })
         } else if (fate.status === 'reverted') {
           await save({ ...b, hashes: [...b.hashes, fate.hash], waiting: undefined, outcome: 'failed', reverted: true, error: `transaction ${b.hashes.length + 1} reverted` })
         } else {
@@ -82,14 +93,14 @@ export async function drive(id: string): Promise<void> {
       if (b.sending !== undefined) {
         // The background stopped while the vault was sending: the history says whether it went out.
         await vault.refresh()
-        const hash = await vault.sentFor(b.chainId, b.origin, call, b.sending)
+        const hash = await vault.sentFor(b.chainId, b.origin, calls, b.sending)
         await save({ ...b, sending: undefined, ...(hash ? { waiting: hash } : {}) })
         continue
       }
       await save({ ...b, sending: Math.floor(Date.now() / 1000) - 1 })
       let sent: Awaited<ReturnType<typeof vault.send>>
       try {
-        sent = await vault.send([call], b.origin)
+        sent = await vault.send(calls, b.origin)
       } catch (error) {
         // Locked while sending: the batch waits for the holder. Anything else ends it here.
         if (!(await vault.isUnlocked())) return void (await save({ ...b, sending: undefined }))

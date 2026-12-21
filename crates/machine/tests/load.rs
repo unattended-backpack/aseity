@@ -119,7 +119,7 @@ fn windows(stream: &[u8]) -> Vec<Vec<E>> {
 
 /// The bits of a stream's length, lowest first: what `bf_lbits` is told.
 fn length_bits(len: usize) -> Vec<Vec<E>> {
-    vec![(0..DEPTH).map(|k| E::new((len >> k & 1) as u64, 0)).collect()]
+    vec![(0..DEPTH).map(|k| E::new((len >> k & 1) as u64, 0, 0)).collect()]
 }
 
 /// The guest loads `stream` to the reference's digest and root, reading no cell that nothing wrote.
@@ -191,7 +191,7 @@ fn a_length_the_chunks_do_not_hold_is_refused() {
     assert!(execute(&honest).is_ok());
     let cell = |n: u64| E::from(gpow(n));
     // A length that is no length: past the tree, or no power of the generator.
-    for wrong in [cell(1 << 15), cell(u64::MAX - 1), E::default(), E::new(3, 5)] {
+    for wrong in [cell(1 << 15), cell(u64::MAX - 1), E::default(), E::new(3, 5, 0)] {
         let mut streams = honest.clone();
         stream(&mut streams, "bf_len")[0][0] = wrong;
         stops(&PROGRAM, &streams, "bf_length", "a length out of range");
@@ -236,7 +236,7 @@ fn a_length_the_chunks_do_not_hold_is_refused() {
     for at in [0, 16, 18, 33] {
         let mut streams = honest.clone();
         let block = &mut stream(&mut streams, "bf_block")[at / 17][at % 17];
-        *block = E::new(block.c0 ^ 1 << 9, block.c1);
+        *block = E::new(block.c0 ^ 1 << 9, block.c1, block.c2);
         stops(&PROGRAM, &streams, "main", "another byte");
     }
 }
@@ -251,7 +251,7 @@ fn bytes_that_do_not_spell_their_cell_are_refused() {
     // In each half of a cell, and in a cell of padding: a byte that is none, a byte that is another, two bytes
     // exchanged.
     for (at, j) in [(0, 0), (0, 7), (0, 8), (0, 15), (16, 3), (18, 12), (33, 0)] {
-        for wrong in [cell(256), cell(1 << 20), E::default(), E::new(2, 1)] {
+        for wrong in [cell(256), cell(1 << 20), E::default(), E::new(2, 1, 0)] {
             let mut streams = honest.clone();
             stream(&mut streams, "bf_wins")[at][j] = wrong;
             stops(&TOLD_BYTES, &streams, "bf_decode", "a byte out of range");
@@ -278,7 +278,7 @@ fn bits_that_do_not_spell_the_length_are_refused() {
     assert!(run.unconstrained_reads.is_empty());
     for k in 0..DEPTH {
         // A bit that is no bit.
-        for wrong in [E::new(2, 0), E::new(0, 1), E::from(gpow(5))] {
+        for wrong in [E::new(2, 0, 0), E::new(0, 1, 0), E::from(gpow(5))] {
             let mut streams = honest.clone();
             stream(&mut streams, "bf_lbits")[0][k] = wrong;
             stops(&TOLD_LENGTH, &streams, "bf_length", "a bit that is none");
@@ -286,7 +286,7 @@ fn bits_that_do_not_spell_the_length_are_refused() {
         // The other bit: another length's.
         let mut streams = honest.clone();
         let bit = &mut stream(&mut streams, "bf_lbits")[0][k];
-        *bit = E::new(bit.c0 ^ 1, 0);
+        *bit = E::new(bit.c0 ^ 1, 0, 0);
         stops(&TOLD_LENGTH, &streams, "bf_length", "another length's bit");
     }
 }

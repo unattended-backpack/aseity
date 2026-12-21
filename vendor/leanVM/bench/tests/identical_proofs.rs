@@ -1,8 +1,9 @@
 //! The stable prover and the experimental one, in every CPU tier this machine runs, give the same proof of the same
 //! statement, byte for byte: three leaves (leanXMSS signatures and blobs, leanSPHINCS signatures, both schemes and
-//! blobs, with enough signatures of each that experimental runs both signature loops as parallel segments), a recursion
-//! node over them, at the four rates, and a second-level node over that node, a leaf and a raw signature; the same
-//! refusal of a forged signature the native pre-check misses; every compiler test program, or the same refusal; a
+//! blobs, with 22 signatures of each, the fewest iterations a loop needs to run as parallel segments, which
+//! `loops_of_22_iterations_may_run_as_segments` pins), a recursion node over them, at the four rates, and a
+//! second-level node over that node, a leaf and a raw signature; the same refusal of a node child with a flipped proof
+//! byte, which the replay walks and the guest refuses; every compiler test program, or the same refusal; a
 //! hand-assembled `DEREF` past the cells its run used; and the same proof or the same fault of hand-assembled `KECCAK`
 //! rows, every valid flag word's among them.
 //! Both trees' thread pools live in this one process, and libtest may run the tests at once: both pools can then be
@@ -21,7 +22,7 @@ mod keccak_model;
 use keccak_model::{Flags, Rng, cell_lanes, message_limb, slot_cells, writes};
 
 /// The proofs `P` gives, the three leaves', the node's and the second-level node's, then why it refuses a
-/// forged signature.
+/// forged child.
 fn proofs<P: Prover>() -> ([Vec<u8>; 5], Option<AggregateError>) {
     P::init();
     let aggregate = |children: &[(AggregateClaims, AggregateProof)], xmss, sphincs, blobs, rate| {
@@ -32,23 +33,23 @@ fn proofs<P: Prover>() -> ([Vec<u8>; 5], Option<AggregateError>) {
         .collect();
     let blobs = lean_da::BlobMatrix::build(symbols.as_chunks().0).unwrap();
     let (xmss, sphincs) = (
-        signers_cache::get_signers::<P>(23),
-        signers_cache::get_lean_sphincs_signers::<P>(20),
+        signers_cache::get_signers::<P>(26),
+        signers_cache::get_lean_sphincs_signers::<P>(23),
     );
     let left = aggregate(&[], xmss[..3].to_vec(), vec![], Some(&blobs), 1).unwrap();
     let right = aggregate(&[], vec![], sphincs[..1].to_vec(), None, 2).unwrap();
-    let mixed = aggregate(&[], xmss[3..22].to_vec(), sphincs[1..].to_vec(), Some(&blobs), 3).unwrap();
+    let mixed = aggregate(&[], xmss[3..25].to_vec(), sphincs[1..].to_vec(), Some(&blobs), 3).unwrap();
     let children = [left.clone(), right.clone(), mixed.clone()];
     let node = aggregate(&children, vec![], vec![], None, 4).unwrap();
     // The node's carried deferred claim is at a non-zero point, unlike a leaf's.
     let children = [node.clone(), right.clone()];
-    let top = aggregate(&children, xmss[22..].to_vec(), vec![], None, 1).unwrap();
-    // A leanXMSS signature with its last path node changed: the native pre-check passes, the guest fails.
-    let (pk, message, signature) = &xmss[0];
-    let mut bytes = signature.to_bytes();
-    bytes[lean_xmss::SIG_SIZE - 1] ^= 1;
-    let forged = vec![(*pk, *message, lean_xmss::LeanXmssSignature::from_bytes(&bytes))];
-    let refusal = aggregate(&[], forged, vec![], None, 1).err();
+    let top = aggregate(&children, xmss[25..].to_vec(), vec![], None, 1).unwrap();
+    // The node with a byte in the middle of its proof flipped: the replay walks it, the guest's run refuses it.
+    let mut bytes = node.1.to_bytes();
+    let at = bytes.len() / 2;
+    bytes[at] ^= 1;
+    let forged = (node.0.clone(), AggregateProof::from_bytes(&bytes).unwrap());
+    let refusal = aggregate(&[forged, right.clone()], vec![], vec![], None, 1).err();
     (
         [left, right, mixed, node, top].map(|(_, proof)| proof.to_bytes()),
         refusal,
@@ -107,8 +108,8 @@ fn prove_identically(
 
 /// Stable proves `program` at each rate, the verifier accepts, and experimental gives the same bytes in every tier.
 fn assert_proves_identically(program: &Program, witness: &[(String, Vec<Vec<E>>)], rates: &[usize], what: &str) {
-    let public_input = [E::new(3, 0), E::new(5, 0)];
-    let statement = verifier::Digest::from_halves(public_input[0], public_input[1]).0;
+    let public_input = [E::new(3, 0, 0), E::new(5, 0, 0)];
+    let statement = stable_lean_vm_core::cpu::public_input_bytes(&public_input.map(Into::into));
     for &rate in rates {
         let stable = prove_identically(program, public_input, witness, rate, &format!("{what}, rate {rate}"));
         let proof = stable.unwrap_or_else(|e| panic!("{what}, rate {rate}: {e}"));
@@ -125,7 +126,7 @@ fn program(
 ) -> Result<Program, verifier::VerifierError> {
     let pad = Op::Set {
         o: main_frame - 2,
-        k: E::new(1, 0),
+        k: E::new(1, 0, 0),
     };
     prog.push(pad);
     while !prog.len().is_power_of_two() {
@@ -164,7 +165,7 @@ fn compiler_programs_prove_identically() {
         let annotation = |tag: &'static str| src.lines().filter_map(move |line| line.trim().strip_prefix(tag));
         let public_input = annotation("# public_input:")
             .next()
-            .map_or([E::new(0, 0); 2], |v| constants(v).try_into().unwrap());
+            .map_or([E::ZERO; 2], |v| constants(v).try_into().unwrap());
         // Each line is the next entry of its stream.
         let mut witness: Vec<(String, Vec<Vec<E>>)> = Vec::new();
         for (name, values) in annotation("# witness ").map(|rest| rest.split_once(':').unwrap()) {
@@ -173,7 +174,7 @@ fn compiler_programs_prove_identically() {
                 None => witness.push((name.trim().to_string(), vec![constants(values)])),
             }
         }
-        let wrong = [public_input[0] + E::new(1, 0), public_input[1]];
+        let wrong = [public_input[0] + E::ONE, public_input[1]];
         let runs = (1..=4).map(|rate| (public_input, rate)).chain([(wrong, 1)]);
         for (input, rate) in runs {
             let annotated = input == public_input;
@@ -191,7 +192,7 @@ fn deref_offset_past_the_used_cells_proves_identically() {
     let o2 = 100_000;
     let set = Op::Set {
         o: 2,
-        k: E::new(isa::g_pow(o2), 0).inv(),
+        k: E::new(isa::g_pow(o2), 0, 0).inv(),
     };
     let deref = Op::Deref {
         o1: 2,
@@ -258,9 +259,9 @@ fn valid_flags() -> Vec<KeccakFlags> {
             let flags = KeccakFlags {
                 in_odd: f.odd,
                 out_odd: f.out_odd,
-                out_two: f.out_two,
-                out_all: f.out_all,
                 val: f.val,
+                state: f.state,
+                two: f.two,
                 place: f.place.map(|o| o as u8),
             };
             assert_eq!(flags.word(), Some(word), "{f:?}");
@@ -274,7 +275,10 @@ fn valid_flags() -> Vec<KeccakFlags> {
 fn model_program(cases: &[Case]) -> Program {
     let mut prog = Vec::new();
     let base = |i: usize| 64 + 32 * i as u32;
-    let set = |o: u32, (lo, hi): (u64, u64)| Op::Set { o, k: E::new(lo, hi) };
+    let set = |o: u32, (lo, hi): (u64, u64)| Op::Set {
+        o,
+        k: E::new(lo, hi, 0),
+    };
     for (i, c) in cases.iter().enumerate() {
         let b = base(i);
         let read = c.cells.iter().chain(&c.cap).chain(&c.slots).map(|&v| Some(v));
@@ -301,15 +305,90 @@ fn model_program(cases: &[Case]) -> Program {
 #[test]
 fn keccak_rows_of_every_flag_word_follow_the_model() {
     let flags = valid_flags();
-    assert_eq!(flags.len(), 42, "the valid flag words");
+    assert_eq!(flags.len(), 33, "the valid flag words");
     let mut rng = Rng(0x1234_5678_9abc_def1);
     let cases: Vec<Case> = flags.iter().map(|&f| case(&mut rng, f)).collect();
     assert_proves_identically(&model_program(&cases), &[], &[1], "every flag word");
 }
 
+/// An even row placing its value at byte 8 of the cells from `b8`, the message cell it reads: the cell's low limb is
+/// lane 16, kept, and its high limb, the read limb with no lane, is the value's bytes 0 to 8, which the row also
+/// writes. Both provers prove the row that reads and writes one cell alike, and the proof verifies.
+#[test]
+fn keccak_row_reading_and_writing_one_cell_proves_identically() {
+    let mut rng = Rng(0x5eed_0b8b_8b8b_0001);
+    // The state: the message's rate lanes 0..17 in the even layout, then the capacity's.
+    let a: [u64; 25] = std::array::from_fn(|_| rng.next());
+    let mut h = a;
+    keccak256::keccak_f(&mut h);
+    let kept = rng.next();
+    // Cells 2..10 the message, 10 also the first cell written, 11 the second, 12..16 the capacity, 16..20 the
+    // slots.
+    let mut cells: Vec<(u32, (u64, u64))> = (0..8)
+        .map(|c| (2 + c, (a[2 * c as usize], a[2 * c as usize + 1])))
+        .collect();
+    cells.push((10, (a[16], h[0])));
+    cells.push((11, (h[1], h[2] & 0xffff_ffff | kept << 32)));
+    cells.extend((0..4).map(|k| (12 + k, (a[17 + 2 * k as usize], a[18 + 2 * k as usize]))));
+    cells.extend((16..20).map(|c| (c, (0, 0))));
+    let mut prog: Vec<Op> = (cells.iter())
+        .map(|&(o, (lo, hi))| Op::Set {
+            o,
+            k: E::new(lo, hi, 0),
+        })
+        .collect();
+    prog.push(Op::Keccak {
+        m: [2, 3, 4, 5],
+        tail: 6,
+        b8: 10,
+        cap: 12,
+        out: 10,
+        x: [16, 18],
+        flags: KeccakFlags {
+            place: Some(8),
+            ..KeccakFlags::default()
+        },
+    });
+    assert_proves_identically(&program(prog, [], 64).unwrap(), &[], &[1], "out = b8, place = 8");
+}
+
+/// A `KECCAK` row with two faults, a set top limb in a read cell and a capacity cell past the address space, is refused
+/// with the same fault by both provers: every address before any read.
+#[test]
+fn keccak_faults_are_reported_in_one_order() {
+    let ops = vec![
+        Op::Set {
+            o: 2,
+            k: E::new(1, 1, 1),
+        },
+        Op::Keccak {
+            m: [2, 2, 2, 2],
+            tail: 2,
+            b8: 2,
+            cap: (1 << 28) - 1,
+            out: 40,
+            x: [2, 2],
+            flags: KeccakFlags {
+                state: true,
+                ..KeccakFlags::default()
+            },
+        },
+        Op::Set { o: 3, k: E::ZERO },
+        Op::Xor { a: 0, b: 0, c: 0 },
+    ];
+    let refused = prove_identically(
+        &program(ops, [], 64).unwrap(),
+        [E::new(3, 7, 0), E::new(5, 0, 0)],
+        &[],
+        1,
+        "two faults",
+    );
+    assert!(refused.is_err());
+}
+
 /// A row whose cells hold bits their reads pin otherwise is refused by both provers alike: under `val` a message cell
-/// with a value byte set (lane 5, lane 9's low half) or a slot with a byte from 18 on set, without `val` a slot set. A
-/// flag word no verifier accepts, `val` on an odd row, is no program.
+/// with a value byte set (lane 5's byte 42, lane 9, lane 10's bytes 80 and 81) or a slot with a byte from 20 on set,
+/// without `val` a slot set. A flag word no verifier accepts, `val` on an odd row, is no program.
 #[test]
 fn keccak_rows_breaking_a_read_are_refused_identically() {
     /// A message cell's limb, or a slot cell's.
@@ -321,9 +400,11 @@ fn keccak_rows_breaking_a_read_are_refused_identically() {
     let val = *flags.iter().find(|f| f.val).unwrap();
     let none = *flags.iter().find(|f| !f.val).unwrap();
     let forgeries = [
-        (val, At::Cell(2, true), 0),
+        (val, At::Cell(2, true), 16),
         (val, At::Cell(4, true), 31),
-        (val, At::Slot(1, false), 16),
+        (val, At::Cell(5, false), 0),
+        (val, At::Cell(5, false), 15),
+        (val, At::Slot(1, false), 32),
         (val, At::Slot(3, true), 63),
         (none, At::Slot(0, false), 0),
         (none, At::Slot(3, true), 63),
@@ -336,7 +417,7 @@ fn keccak_rows_breaking_a_read_are_refused_identically() {
             At::Cell(c, high) => limb(&mut row.cells[c], high),
             At::Slot(k, high) => limb(&mut row.slots[k], high),
         }
-        let public_input = [E::new(3, 0), E::new(5, 0)];
+        let public_input = [E::new(3, 0, 0), E::new(5, 0, 0)];
         let refused = prove_identically(&model_program(&[row]), public_input, &[], 1, &format!("{f:?}"));
         assert!(
             refused
@@ -349,6 +430,7 @@ fn keccak_rows_breaking_a_read_are_refused_identically() {
     let val_odd = KeccakFlags {
         in_odd: true,
         val: true,
+        state: true,
         ..Default::default()
     };
     assert_eq!(val_odd.word(), None);

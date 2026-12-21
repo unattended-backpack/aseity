@@ -17,7 +17,7 @@ import { LibClone } from "solady/utils/LibClone.sol";
 
   A holder's operations, in steps around the signer, so that the secret key
   never meets forge. `prepare` builds an operation of the account and writes
-  it to `OP_FILE` with the 36-byte message the key signs, the operation's hash
+  it to `OP_FILE` with the 40-byte message the key signs, the operation's hash
   and four zero bytes; `pqsa sign` signs that message, and the signature joins
   the file. The signed file is then anyone's to submit: its signature binds
   the operation and not who submits it or who is repaid. `relay` submits any
@@ -34,7 +34,7 @@ import { LibClone } from "solady/utils/LibClone.sol";
   The account is `ACCOUNT` when the environment names one, and otherwise the
   account the factory gives `PQ_PUBLIC_KEY` and the verifier: after a rotation
   the key no longer gives the account's address, so `ACCOUNT` must name it.
-  `PQ_PUBLIC_KEY` is the 36 bytes `pqsa pubkey` prints, and nothing else is
+  `PQ_PUBLIC_KEY` is the 40 bytes `pqsa pubkey` prints, and nothing else is
   accepted: a key whose words carried stray bytes would give an account no
   signature can ever move.
 
@@ -47,7 +47,7 @@ contract Op is
   error NoAccount ();
 
   /**
-    `PQ_PUBLIC_KEY` is not a 36-byte leanSPHINCS public key.
+    `PQ_PUBLIC_KEY` is not a 40-byte leanSPHINCS public key.
 
     @param length Its length in bytes.
   */
@@ -73,7 +73,7 @@ contract Op is
   );
 
   /// The bytes of a leanSPHINCS signature.
-  uint256 internal constant SIGNATURE_LENGTH = 5646;
+  uint256 internal constant SIGNATURE_LENGTH = 6772;
 
   /**
     Logs whether the verifier and the factory are deployed and genuine here.
@@ -172,7 +172,7 @@ contract Op is
     vm.serializeUint(_o, "preVerificationGas", _op.preVerificationGas);
     vm.serializeBytes32(_o, "gasFees", _op.gasFees);
     vm.serializeUint(_o, "chainId", block.chainid);
-    vm.serializeBytes(_o, "message", abi.encodePacked(_hash, bytes4(0)));
+    vm.serializeBytes(_o, "message", abi.encodePacked(_hash, bytes8(0)));
     string memory _json = vm.serializeBytes32(_o, "userOpHash", _hash);
     vm.writeJson(_json, vm.envString("OP_FILE"));
     uint256 _prefund = (_verification + _call + _preVerification) * _maxFee;
@@ -190,12 +190,12 @@ contract Op is
       );
     }
     console.log("userOpHash", vm.toString(_hash));
-    console.log("message", vm.toString(abi.encodePacked(_hash, bytes4(0))));
+    console.log("message", vm.toString(abi.encodePacked(_hash, bytes8(0))));
   }
 
   /**
     Builds a direct execution of the account, `executeSigned`, and writes it
-    to `OP_FILE` with the 36-byte message the key signs: `directDigest` and
+    to `OP_FILE` with the 40-byte message the key signs: `directDigest` and
     four zero bytes. Its calls are `CALL_DATA`, a call on the account: an
     `execute` or `executeBatch` is unpacked into its calls, and anything else
     becomes a call of the account on itself. When `FUND_TO` is set, a last
@@ -230,7 +230,7 @@ contract Op is
     vm.serializeAddress(_o, "submitter", _submitter);
     vm.serializeUint(_o, "nonce", _nonce);
     vm.serializeUint(_o, "chainId", block.chainid);
-    vm.serializeBytes(_o, "message", abi.encodePacked(_digest, bytes4(0)));
+    vm.serializeBytes(_o, "message", abi.encodePacked(_digest, bytes8(0)));
     string memory _json = vm.serializeBytes32(_o, "digest", _digest);
     vm.writeJson(_json, vm.envString("OP_FILE"));
     uint256 _spends = _fund;
@@ -248,7 +248,7 @@ contract Op is
       );
     }
     console.log("digest", vm.toString(_digest));
-    console.log("message", vm.toString(abi.encodePacked(_digest, bytes4(0))));
+    console.log("message", vm.toString(abi.encodePacked(_digest, bytes8(0))));
   }
 
   /**
@@ -632,7 +632,7 @@ contract Op is
     // Truncation is caught below: the word's high 96 bits must be zero.
     // forge-lint: disable-next-line(unsafe-typecast)
     address _verifierWord = address(uint160(_verifierRaw));
-    bytes32 _mask = bytes32(uint256(type(uint112).max));
+    bytes32 _mask = bytes32(uint256(type(uint96).max));
     return _factory == FACTORY
       && _selector == PQAccountFactory.createAccount.selector
       && _verifierRaw >> 160 == 0
@@ -747,8 +747,8 @@ contract Op is
   }
 
   /**
-    `PQ_PUBLIC_KEY`, 36 bytes, as the two words the verifier takes: `PK.seed`
-    and `PK.root`, each 18 bytes at the start of its word, the rest zero.
+    `PQ_PUBLIC_KEY`, 40 bytes, as the two words the verifier takes: `PK.seed`
+    and `PK.root`, each 20 bytes at the start of its word, the rest zero.
 
     @return _ The first word.
     @return _ The second word.
@@ -757,13 +757,13 @@ contract Op is
     bytes32 _seedOutput;
     bytes32 _rootOutput;
     bytes memory _key = vm.envBytes("PQ_PUBLIC_KEY");
-    if (_key.length != 36) {
+    if (_key.length != 40) {
       revert MalformedPublicKey(_key.length);
     }
-    bytes32 _mask = bytes32(~uint256(type(uint112).max));
+    bytes32 _mask = bytes32(~uint256(type(uint96).max));
     assembly {
       _seedOutput := mload(add(_key, 0x20))
-      _rootOutput := mload(add(_key, 0x32))
+      _rootOutput := mload(add(_key, 0x34))
     }
     _seedOutput &= _mask;
     _rootOutput &= _mask;

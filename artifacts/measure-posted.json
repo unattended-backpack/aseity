@@ -1,0 +1,49 @@
+{
+  "sizes": [
+    {
+      "payments": 1,
+      "aggregate_bytes": 137848,
+      "aggregate_seconds": 0.611173164,
+      "post_gas": 5695333,
+      "post_gas_per_payment": 5695333,
+      "landing_gas": 112639574,
+      "landing_proving_seconds": 44.721,
+      "gas_per_payment": 118334907,
+      "wallet_to_l1_seconds_first": 6.321,
+      "wallet_to_l1_seconds_last": 6.321
+    },
+    {
+      "payments": 10,
+      "aggregate_bytes": 170128,
+      "aggregate_seconds": 5.310244007,
+      "post_gas": 7758585,
+      "post_gas_per_payment": 775859,
+      "landing_gas": 112814177,
+      "landing_proving_seconds": 62,
+      "gas_per_payment": 12057276,
+      "wallet_to_l1_seconds_first": 31.049,
+      "wallet_to_l1_seconds_last": 12.67
+    },
+    {
+      "payments": 50,
+      "aggregate_bytes": 155872,
+      "aggregate_seconds": 16.741471334,
+      "post_gas": 10767876,
+      "post_gas_per_payment": 215358,
+      "landing_gas": 113227214,
+      "landing_proving_seconds": 141.318,
+      "gas_per_payment": 2479902,
+      "wallet_to_l1_seconds_first": 146.561,
+      "wallet_to_l1_seconds_last": 24.94
+    }
+  ],
+  "lone": {
+    "batches": 100,
+    "post_gas": 565501498,
+    "landing_gas": 114100842,
+    "landing_proving_seconds": 120.627,
+    "transactions": 18
+  },
+  "reproofs": 0,
+  "leaves_proven": 322
+}

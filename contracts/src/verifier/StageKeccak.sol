@@ -2,7 +2,7 @@
 pragma solidity ^0.8.31;
 
 import { Tables } from "../generated/Tables.sol";
-import { KeccakProduct, KeccakLayer, KeccakOpening, WrongStage } from
+import { AnnouncedTableSizes, KeccakProduct, KeccakLayer, KeccakOpening, WrongStage } from
   "./Errors.sol";
 import { F } from "./F.sol";
 import { P } from "./P.sol";
@@ -72,6 +72,12 @@ contract StageKeccak is
 
   /// The variables of a lane's index.
   uint256 internal constant LANE_BITS = 5;
+
+  /// `x^61`, the first power of `x` of absolute trace one (`POINT_OFFSET`).
+  uint256 internal constant POINT_OFFSET = 1 << 61;
+
+  /// `1 / y = 1 + y^2` (`Y_INV`).
+  uint256 internal constant Y_INV = 1 | (1 << 128);
 
   /// A window of `Tables.OUTPUT_WINDOWS` or `Tables.INPUT_WINDOWS`: five bytes.
   uint256 internal constant WINDOW = 5;
@@ -152,7 +158,12 @@ contract StageKeccak is
   function packBits (
     State memory _s
   ) private pure returns (uint256) {
-    return Lay.heights(_s.head)[Lay.OP_KECCAK] - PACK_BITS;
+    // KECCAK's floor keeps it past a pack; were it not, the proof's announced sizes would be at fault.
+    uint256 _height = Lay.heights(_s.head)[Lay.OP_KECCAK];
+    if (_height < PACK_BITS) {
+      revert AnnouncedTableSizes();
+    }
+    return _height - PACK_BITS;
   }
 
   /**
@@ -257,18 +268,13 @@ contract StageKeccak is
     T.Tr memory _t
   ) private pure {
     unchecked {
-      require(SEGMENTS == 2 && (1 << SEGMENT_BITS) == SEGMENTS);
       uint256 _pack = packBits(_s);
       uint256 _words = POINT + _pack + SEGMENT_BITS;
       uint256[] memory _weights = P.eqKernel(
         T.samples(_t, Tables.KECCAK_WORD_BITS), 0, Tables.KECCAK_WORD_BITS
       );
 
-      /*
-        The public input's, the words' and the segment's challenges are one
-        verifier message, under the segment's grind.
-      */
-      T.grind(_t, T.grindingBits(SEGMENT_BITS));
+      // The public input's, the words' and the segment's challenges.
       uint256 _segment = T.sample(_t);
       uint256[] memory x = new uint256[](
         _words + Tables.OUTPUT_WORDS + Tables.INPUT_WORDS
@@ -365,9 +371,12 @@ contract StageKeccak is
         }
       }
 
-      // The polynomial has degree PRODUCT_BITS - 1.
-      T.grind(_t, T.grindingBits(PRODUCT_BITS - 1));
+      /*
+        The layer's point `s = (t^2 + t + x^61) / y` from its challenge `t`
+        (`layer_point`): `1 / y = 1 + y^2`.
+      */
       uint256 _point = T.sample(_t);
+      _point = F.mul(F.sq(_point) ^ _point ^ POINT_OFFSET, Y_INV);
       {
 
         /*
@@ -458,7 +467,6 @@ contract StageKeccak is
         the position `5 - k` columns along, which moves the lane and keeps `z`.
         The next claim is quadratic in beta.
       */
-      T.grind(_t, T.grindingBits(2));
       uint256 _beta = T.sample(_t);
 
       /*
@@ -797,7 +805,6 @@ contract StageKeccak is
     T.Tr memory _t
   ) private pure {
     unchecked {
-      T.grind(_t, T.grindingBits(2));
       uint256 _gamma = T.sample(_t);
       uint256 _value = _s.head[Hd.CLAIM] ^ F.mul(
         _gamma, _s.head[Hd.C] ^ F.mul(_gamma, _s.head[Hd.D])

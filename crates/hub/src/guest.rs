@@ -1,11 +1,13 @@
 //! Assembling the hub's guest and compiling it to a fixed point on its own size.
 //!
-//! The source is four pieces, joined here so that upstream's files are used as vendored, not copied:
+//! The source is five pieces, joined here so that upstream's files are used as vendored, not copied:
 //!
 //! 1. upstream's guest from its first line through `verify_sub` (the constants, then the in-guest verifier);
-//! 2. upstream's `aggregate_claims`, the batching of deferred bytecode claims;
+//! 2. upstream's `pack_pair` and `pack_last`, which lay a statement's deferred words out as its hash reads them, and
+//!    `aggregate_claims`, the batching of deferred bytecode claims;
 //! 3. upstream's zero-knowledge verifier, `guests/zk.py` (`zk_verify_execution`), with its own copy of the opening;
-//! 4. the hub's node, `guests/hub.py`, which holds `main`.
+//! 4. a batch node's byte binding, `guests/binding.py`;
+//! 5. the hub's node, `guests/hub.py`, which holds `main`.
 //!
 //! It holds no app: an app is a program of its own (`app`).
 //!
@@ -22,7 +24,7 @@
 use super::placeholders::placeholder_map;
 use fiat_shamir_prover::merkle::hash_to_scalars;
 use isa::{CompiledProgram, Program};
-use primitives::field::F128;
+use primitives::field::F192;
 use std::sync::OnceLock;
 use zkdsl_compiler::{compile, parse_with_replacements};
 
@@ -31,7 +33,17 @@ const UPSTREAM: &str = include_str!(concat!(
     "/../../vendor/leanVM/guests/lean_ethereum.py"
 ));
 const NODE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/guests/hub.py"));
-const ZK: &str = aggregation::zk_guest::ZK_SOURCE;
+/// A batch node's byte binding (`guests/binding.py`): read by the node, so assembled before it.
+const BINDING: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/guests/binding.py"));
+/// The zero-knowledge verifier's guest source: leanPCS's verifier (`guests/lean_pcs.py`) and the zero-knowledge
+/// verifier (`guests/zk.py`, `zk_verify_execution`), their constants first, then their functions.
+fn zk_source() -> String {
+    let pcs = zk_pcs::guest::SOURCE;
+    let zk = aggregation::zk_guest::ZK_SOURCE;
+    let (pcs_constants, pcs_functions) = pcs.split_at(first_function(pcs));
+    let (zk_constants, zk_functions) = zk.split_at(first_function(zk));
+    format!("{pcs_constants}\n{zk_constants}\n{pcs_functions}\n\n{zk_functions}")
+}
 /// The prefix of the zero-knowledge verifier's copies: `zh_` on a function, `ZH_` on a table.
 const ZH_FUNCTION: &str = "zh_";
 const ZH_TABLE: &str = "ZH_";
@@ -172,19 +184,28 @@ fn opening_tables(constants: &str) -> (std::collections::BTreeSet<String>, Strin
 /// The whole guest's source.
 pub(super) fn source() -> String {
     let verifier_end = UPSTREAM
-        .find("\n# ============================ a raw signature's claim cells")
+        .find("\n# ============================ a raw signature's claims")
         .expect("upstream's guest still marks where its signature schemes start");
+    let pack = UPSTREAM
+        .find("\n@inline\ndef pack_pair(")
+        .expect("upstream's guest still defines pack_pair");
+    let pack_end = pack
+        + UPSTREAM[pack..]
+            .find("\n# A declared claim list")
+            .expect("upstream's guest still follows pack_last with its claim lists");
+    assert!(UPSTREAM[pack..pack_end].contains("\ndef pack_last("), "upstream's guest defines pack_last beside pack_pair");
     let batch = UPSTREAM
         .find("\ndef aggregate_claims(")
         .expect("upstream's guest still defines aggregate_claims");
     let (upstream_constants, upstream_verifier) = UPSTREAM[..verifier_end].split_at(first_function(UPSTREAM));
-    let upstream_functions = format!("{upstream_verifier}\n\n{}\n", &UPSTREAM[batch..]);
+    let upstream_functions = format!("{upstream_verifier}\n{}\n\n{}\n", &UPSTREAM[pack..pack_end], &UPSTREAM[batch..]);
     let mut constants = upstream_constants.to_string();
 
     // The opening's tables, their copies, and the functions the zero-knowledge verifier needs copies of.
     let (tables, table_copies) = opening_tables(upstream_constants);
     constants.push_str(&table_copies);
-    let (zk_constants, zk_functions) = ZK.split_at(first_function(ZK));
+    let zk = zk_source();
+    let (zk_constants, zk_functions) = zk.split_at(first_function(&zk));
     let ours = functions(&upstream_functions);
     let names: std::collections::BTreeSet<&str> = ours.iter().map(|(name, _)| name.as_str()).collect();
     let calls = |text: &str| -> std::collections::BTreeSet<String> {
@@ -246,8 +267,12 @@ pub(super) fn source() -> String {
         "the zero-knowledge verifier still reaches the plain opening: {stray:?}"
     );
 
-    let mut functions = upstream_functions;
-    for (index, piece) in [zk_constants, &NODE[..first_function(NODE)]].into_iter().enumerate() {
+    // The batch node's hooks go into the plain verifier only, after the zero-knowledge side took its copies.
+    let mut functions = super::bind_patch::apply(&upstream_functions);
+    for (index, piece) in [zk_constants, &BINDING[..first_function(BINDING)], &NODE[..first_function(NODE)]]
+        .into_iter()
+        .enumerate()
+    {
         for line in piece.lines() {
             // The one import zkDSL allows is already upstream's first line.
             if !line.starts_with("from snark_lib import") && !line.starts_with("import snark_lib") {
@@ -260,6 +285,8 @@ pub(super) fn source() -> String {
             functions.push_str(&zk_side);
         }
     }
+    functions.push_str("\n\n");
+    functions.push_str(&BINDING[first_function(BINDING)..]);
     functions.push_str("\n\n");
     functions.push_str(&NODE[first_function(NODE)..]);
     constants + &functions
@@ -295,20 +322,40 @@ pub fn unified_guest() -> &'static Program {
 }
 
 /// The guest's Fiat-Shamir IV as the two words a statement carries it in.
-pub(super) fn fiat_shamir_iv_scalars() -> [F128; 2] {
+pub(super) fn fiat_shamir_iv_scalars() -> [F192; 2] {
     hash_to_scalars(&unified_guest().bytecode().fiat_shamir_iv())
+}
+
+/// Upstream's placeholders for the zero-knowledge verifier of proofs of bytecode log `kbc`: its opening's candidate
+/// tables from above the PCS floor, leanPCS's verifier's and the zero-knowledge verifier's own.
+fn zk_placeholder_map(kbc: usize) -> std::collections::BTreeMap<String, String> {
+    aggregation::zk_guest::zk_placeholder_map(kbc, super::zkproof::ZK_SHAPES)
+}
+
+/// The zero-knowledge verifier's own placeholders, leanPCS's verifier's and the accepted shapes', added to the guest's.
+fn zk_placeholders(replacements: &mut std::collections::BTreeMap<String, String>) {
+    for (name, value) in zk_pcs::guest::placeholders() {
+        assert!(replacements.insert(name, value).is_none(), "leanPCS's placeholders are its own");
+    }
+    aggregation::zk_guest::zk_placeholders(
+        replacements,
+        aggregation::zk_guest::ZK_SLOT_LOG,
+        aggregation::zk_guest::ZK_AUX_CAP,
+    );
+    // The shapes the guest's leanPCS verifier is instantiated for: the hub's (`ZK_SHAPES`), no other.
+    aggregation::zk_guest::zk_shape_placeholders(replacements, super::zkproof::ZK_SHAPES);
 }
 
 /// The guest's placeholders at inner bytecode log `kbc`: upstream's for the plain verifier, its zero-knowledge
 /// opening tables under `ZH_`, and the zero-knowledge verifier's own.
 pub(super) fn guest_replacements(kbc: usize) -> std::collections::BTreeMap<String, String> {
     let mut replacements = placeholder_map(kbc);
-    for (name, value) in aggregation::zk_guest::zk_placeholder_map(kbc) {
+    for (name, value) in zk_placeholder_map(kbc) {
         if name.starts_with("LIG_") {
             replacements.insert(format!("{ZH_TABLE}{name}"), value);
         }
     }
-    aggregation::zk_guest::zk_placeholders(&mut replacements);
+    zk_placeholders(&mut replacements);
     replacements
 }
 

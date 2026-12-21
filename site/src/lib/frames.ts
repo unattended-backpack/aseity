@@ -1,6 +1,6 @@
 // What an operator says over its WebSocket, read with care: it may be anyone's. Whatever is not in the shape it should be
 // is left out, so nothing past here meets a surprise.
-import type { Hex, Landing, Network, Operator, Stats, Status } from './types';
+import type { Hex, Landing, Network, Operator, PooledEntry, Stats, Status } from './types';
 
 const record = (x: unknown): Record<string, unknown> => (typeof x === 'object' && x !== null ? (x as Record<string, unknown>) : {});
 const list = (x: unknown): Record<string, unknown>[] => (Array.isArray(x) ? x.map(record) : []);
@@ -22,7 +22,10 @@ export interface Reading {
   busy: string | null;
   machines: { index: number; proven: number | null; broken: string | null }[];
   messages: { machine: number; id: string; status: Status }[];
-  pool: { machine: number; id: string; source: string }[];
+  /** The machine of each entry in the operator's pool that no batch carried yet. */
+  pool: number[];
+  /** Those entries whole, in the order a post carries them. */
+  pending: PooledEntry[];
   network: Network | null;
   request: { stage: Landing['stage']; id: string | null; note: string; error: string | null; machines: number[] } | null;
 }
@@ -38,11 +41,12 @@ export function readStatus(frame: Record<string, unknown>): Reading {
     busy: words(frame.busy),
     machines: list(frame.machines).map((m) => ({ index: count(m.index), proven: typeof m.proven === 'number' ? m.proven : null, broken: words(m.broken) })),
     messages: list(frame.messages)
-      .filter((m) => m.status !== 'pending')
       .map((m) => ({ machine: count(m.machine), id: words(m.id) ?? '', status: STATUSES.find((s) => s === m.status) ?? 'posted' })),
-    pool: list(frame.messages)
-      .filter((m) => m.status === 'pending')
-      .map((m) => ({ machine: count(m.machine), id: words(m.id) ?? '', source: words(m.source) ?? 'whole' })),
+    pool: Array.isArray(frame.pool) ? frame.pool.map(count) : [],
+    pending: list(frame.pending).map((e) => ({
+      machine: count(e.machine), kind: count(e.kind), pid: hex(e.pid), outputs: hex(e.outputs), payload: hex(e.payload), word: hex(e.word),
+      proven: e.proven !== false,
+    })).filter((e) => e.pid.length === 66),
     network: frame.network && typeof frame.network === 'object'
       ? (({ peers, relayed, refused, fetched, served, spans }) => ({ peers: count(peers), relayed: count(relayed), refused: count(refused), fetched: count(fetched), served: count(served), spans: count(spans) }))(record(frame.network))
       : null,
@@ -63,6 +67,8 @@ export function seen(hello: Hello, r: Reading): Operator {
     alarm: null,
     chain: { hub: hello.hub, error: null },
     prover: { busy: r.busy },
+    pool: r.pool,
+    pending: r.pending,
     network: r.network,
     landing: req && {
       stage: req.stage, note: req.note, sent: 0, total: null, started: 0, finished: null, error: req.error, resumed: false, leaves_proven: 0,
@@ -74,7 +80,6 @@ export function seen(hello: Hello, r: Reading): Operator {
         prover: m.proven === null && !m.broken ? null : { anchored: true, proven: m.proven ?? 0, held: null, leaves: 0, cycles: 0, seconds: 0, broken: m.broken },
       })),
       timeline: r.messages,
-      pool: r.pool,
       landings: [],
     },
   };
@@ -109,30 +114,28 @@ export function readRoot(frame: Record<string, unknown>): Root {
 }
 
 /**
- * Hub.settleTree, Hub.land, Hub.applyPart and Hub.stage: the calls to the hub a settlement makes. A tree that fits one
- * transaction settles by the first; a wider one lands by the second and applies in parts by the third; the fourth stages
- * each run it consumes.
+ * Hub.settleTree, Hub.land and Hub.applyPart: the calls to the hub a settlement makes. A tree that fits one transaction
+ * settles by the first; a wider one lands by the second and applies in parts by the third.
  */
-const SETTLE_TREE = '0x1f6e1f9c';
+const SETTLE_TREE = '0x0503b557';
 const LAND = '0x011ee053';
-const APPLY_PART = '0xaae00f08';
-const STAGE = '0x85fd63cd';
+const APPLY_PART = '0xc391cf23';
 
 /**
  * Why a settlement's transactions must not be sent, or null if they may. The operator that names them is not trusted with
- * an account: they may go only to the hub, to stage runs and settle, and to the hub's verifier, and none of those minds
+ * an account: they may go only to the hub, to settle, and to the hub's verifier, and none of those minds
  * who calls. What
  * gas each takes is this page's to find (settling.svelte.ts).
  */
 export function refusal(root: Root, hub: Hex, verifier: Hex): string | null {
   const bad = (why: string) => 'The operator asked for something that is no settlement, so nothing was sent: ' + why + '.';
   if (!root.id || !(root.steps.length || root.facts.length) || !root.transactions.length) return bad('it named no step, no fact or no transaction');
-  // The verification's transactions, the tree's landing, a part each and a staging call each, at most.
+  // The verification's transactions, the tree's landing and a part each, at most.
   if (root.transactions.length > 64 + 2 * root.steps.length + root.facts.length) return bad(root.transactions.length + ' transactions');
   for (const t of root.transactions) {
     const toHub = t.to === hub.toLowerCase();
     if (!toHub && t.to !== verifier.toLowerCase()) return bad('a transaction to ' + t.to);
-    if (toHub && ![SETTLE_TREE, LAND, APPLY_PART, STAGE].some((call) => t.data.startsWith(call))) return bad('a call to the hub that neither stages nor settles');
+    if (toHub && ![SETTLE_TREE, LAND, APPLY_PART].some((call) => t.data.startsWith(call))) return bad('a call to the hub that does not settle');
     if (t.data.length < 10 || t.data.length % 2) return bad('a call that is none');
   }
   return null;

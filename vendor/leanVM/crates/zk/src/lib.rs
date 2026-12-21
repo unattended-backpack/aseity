@@ -1,60 +1,39 @@
-//! Zero knowledge for leanVM `main`.
+//! Zero knowledge for leanVM `main`, the part that does not depend on how the keys are committed and opened.
 //!
 //! A zero-knowledge proof is the inner proof with its hidden section sent under one-time-pad keys, then the outer
 //! proof that the keys satisfy what the verifier could not check:
 //!
 //! - [`record`]: the verifier's arithmetic over the padded transcript, a linear graph over the keys and rank-one rows;
 //! - [`spartan`]: the outer zero-knowledge Spartan over those rows;
-//! - [`keys`]: the key commitment, layout K1, holding the keys, the outer proof's dummies and its mask;
-//! - [`outer`]: the outer proof, its claims pulled back onto the keys and opened;
-//! - [`walk`] and [`opening`]: the execution verifier's walk and the hiding stack's opening over [`ops::Ops`];
-//! - [`execution`]: the zero-knowledge execution proof's verifier.
+//! - [`outer`]: the outer proof, its claims pulled back onto the key slots, ending in one linear claim on the slots
+//!   that the key opening discharges ([`outer::KeyOpening`], the seam the opening fills);
+//! - [`walk`]: the execution verifier's walk over [`ops::Ops`], plain or recorded;
+//! - [`execution`]: the zero-knowledge execution proof's transcript IV and its record, up to the outer proof;
+//! - [`count`]: operation counts of a walk.
 
 pub mod count;
 pub mod execution;
-pub mod keys;
-pub mod opening;
 pub mod ops;
 pub mod outer;
 pub mod record;
+pub mod opening;
 pub mod spartan;
 pub mod walk;
 
-/// What a proof of execution is: plain, or zero knowledge (`execution`).
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum ProofKind {
-    Plain,
-    ZeroKnowledge,
-}
-
-/// Verify a proof of execution of either kind. A proof of one kind is refused as the other: their transcripts start
-/// from different IVs.
-pub fn verify(
-    kind: ProofKind,
-    bytecode: &verifier::Bytecode,
-    public_input: &[u8; 32],
-    proof: &[u8],
-) -> Result<(), verifier::VerifierError> {
-    match kind {
-        ProofKind::Plain => verifier::verify_execution(bytecode, public_input, proof).map(drop),
-        ProofKind::ZeroKnowledge => execution::verify_execution(bytecode, public_input, proof),
-    }
-}
-
-use primitives::field::F128;
+use primitives::field::F192;
 use verifier::E;
 
-/// The prover's field element as the verifier's: the same two limbs.
+/// The prover's field element as the verifier's: the same three limbs.
 #[doc(hidden)]
-pub fn to_e(x: F128) -> E {
-    let [c0, c1] = x.to_limbs();
-    E::new(c0, c1)
+pub fn to_e(x: F192) -> E {
+    let [c0, c1, c2] = x.to_limbs();
+    E::new(c0, c1, c2)
 }
 
 /// The verifier's field element as the prover's.
 #[doc(hidden)]
-pub fn to_f(x: E) -> F128 {
-    F128::from_limbs([x.c0, x.c1])
+pub fn to_f(x: E) -> F192 {
+    F192::from_limbs([x.c0, x.c1, x.c2])
 }
 
 /// `eq(point, x)` for every `x`, `point[0]` the lowest bit.

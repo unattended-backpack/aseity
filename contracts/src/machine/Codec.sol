@@ -3,7 +3,7 @@ pragma solidity ^0.8.31;
 
 import { F } from "../verifier/F.sol";
 
-/// A program or an input longer than `Codec.MAX_BYTES`.
+/// A message longer than `Codec.MAX_BYTES`.
 error TooLong ();
 
 /**
@@ -27,22 +27,10 @@ library Codec {
   uint256 internal constant DEPTH = 15;
 
   /**
-    The longest program, and the longest input: one leaf is left for the padding
-    that ends it.
+    The longest message, and the longest program or input in one: one leaf is
+    left for the padding that ends it.
   */
   uint256 internal constant MAX_BYTES = (1 << DEPTH) - 1;
-
-  /**
-    What stands for a witnessed message's second stream in its commitment: the
-    tag "pcs/witn" as a cell, then a zero cell. No stream's `flat` is it.
-  */
-  bytes32 internal constant WITNESSED = bytes32(bytes8("pcs/witn"));
-
-  /**
-    What a reveal's commitment `c` is hashed with, for its second half: the tag
-    "pcs/rvel" as a cell, then a zero cell (`Hub.stage`, `REVEAL`).
-  */
-  bytes32 internal constant REVEALED = bytes32(bytes8("pcs/rvel"));
 
   /**
     The bytes a stream is hashed in at a time: two blocks of Keccak-256,
@@ -189,17 +177,16 @@ library Codec {
   }
 
   /**
-    What the inbox hashes of a program or an input (`flat` of `crates/machine`):
+    What the inbox hashes of a message (`flat` of `crates/aseity`):
     Keccak-256 of its bytes, zero-padded to whole chunks of `CHUNK` bytes (none
     for an empty stream), then 32 bytes that start with its length,
     little-endian, and are zero after. The length tells a stream's last zero
     bytes from the padding; the chunks are what a guest absorbs without a block
-    whose length it would learn only as it runs. The machine builds the stream's
-    tree itself, in the proof that consumes the message. The limit on the length
-    is what keeps that possible: a longer stream has no tree, and no proof could
-    take it in, which would stop the machine at that message for good.
+    whose length it would learn only as it runs. The limit on the length is
+    what keeps a proof able to take every message in: one too long for any
+    would stop the machine at that message for good.
 
-    @param _stream The program's or the input's bytes, at most `MAX_BYTES` long;
+    @param _stream The bytes, at most `MAX_BYTES` long;
       reverts with `TooLong` otherwise.
 
     @return _ The stream's digest, as the inbox chains it.
@@ -306,8 +293,9 @@ library Codec {
     The public input of a node of the proof tree (`crates/tree`,
     `statement_digest_bytes`): the hash of the program's IV, the node's
     statement, then the claim on the program's bytecode the node defers, its
-    point and then its value, each an element of the field in its sixteen
-    transport bytes.
+    point and then its value, each an element of the field in its 24 bytes
+    (`c0`, `c1`, then `c2`, each little-endian), then zeros to a whole 16-byte
+    cell.
 
     @param _iv The program's Fiat-Shamir IV.
     @param _statement_ The node's statement (`statement`).
@@ -323,23 +311,27 @@ library Codec {
   ) internal pure returns (bytes32) {
     bytes32 _outOutput;
     unchecked {
-      uint256 _cells = _claim.length;
+      uint256 _words = _claim.length;
+      uint256 _length = 64 + (24 * _words + 15) / 16 * 16;
 
       /*
-        A cell is written as the top of a word: the last one spills sixteen
-        bytes.
+        A word is written as the top of a 32-byte store: the last one spills
+        eight zero bytes, which the zero fill covers or the buffer's slack
+        takes.
       */
-      bytes memory _buffer = new bytes(80 + 16 * _cells);
-      for (uint256 k = 0; k < _cells; ++k) {
-        uint256 _cell = F.swap128(_claim[k]) << 128;
+      bytes memory _buffer = new bytes(72 + 24 * _words);
+      for (uint256 k = 0; k < _words; ++k) {
+        uint256 _x = _claim[k];
+        uint256 _word = (F.swap64(_x) << 192) | (F.swap64(_x >> 64) << 128) |
+          (F.swap64(_x >> 128) << 64);
         assembly ("memory-safe") {
-          mstore(add(_buffer, add(96, shl(4, k))), _cell)
+          mstore(add(_buffer, add(96, mul(24, k))), _word)
         }
       }
       assembly ("memory-safe") {
         mstore(add(_buffer, 32), _iv)
         mstore(add(_buffer, 64), _statement_)
-        _outOutput := keccak256(add(_buffer, 32), add(64, shl(4, _cells)))
+        _outOutput := keccak256(add(_buffer, 32), _length)
       }
     }
     return _outOutput;

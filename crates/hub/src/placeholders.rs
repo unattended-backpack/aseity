@@ -1,31 +1,37 @@
 //! The constants baked into the guest.
 
 use super::MAX_RECURSIONS;
-use super::child::{
-    MU_CAP, QUERY_WINDOW_BITS, QUERY_WINDOWS_CAP, STREAM_CAP, block_groups, col_groups, merkle_cap_depth, whir_levels,
-};
+use super::child::{MU_CAP, QUERY_WINDOW_BITS, STREAM_CAP, block_groups, col_groups, merkle_cap_depth, whir_levels};
 use super::claim_pool::{ClaimSite, claim_pool, coord_difference, coord_kind, coord_scale, push_coord_terms};
-use super::deferred::{BATCH_LAM_GRIND_BITS, RECURSION_AGG_LABEL};
+use super::deferred::RECURSION_AGG_LABEL;
 use super::statement::{BIG_GROUPS, CLAIM_GROUP, STATEMENT_HEADER};
 use super::{MAX_LOG_INV_RATE, MIN_LOG_INV_RATE};
+use fiat_shamir_prover::RATE_SCALARS;
 use fiat_shamir_prover::merkle::hash_to_scalars;
-use fiat_shamir_prover::{RATE_SCALARS, grinding_bits};
 use lean_da::{CELLS_PER_ROW, DA_MAX_ROWS, LOG_BLOB_SYMBOLS, LOG_CELL_SYMBOLS, LOG_CODEWORD_SYMBOLS};
-use lean_vm_core::constraints::xi_offsets;
-use lean_vm_core::cpu::{
-    KeccakLane, QKECCAK, block_kappa_sources, col_kappa_sources, keccak_value, layout_of, n_xi_powers, to_scalar,
-    xi_form_base,
-};
-use lean_vm_core::gkr::{ROUND_GRIND, y_grind};
+use lean_vm_core::cpu::{layout_of, to_scalar};
 use lean_vm_core::keccak::{MIN_SHAPE as KECCAK_MIN_SHAPE, SLOT_LOG};
 use lean_vm_core::leaf::{self, Block, Coord};
 use pcs::ntt::AdditiveNttF64;
-use primitives::field::{F64, F128, g_pow};
+use primitives::field::{F64, F192, g_pow};
 use std::collections::BTreeMap;
-use verifier::bus_grinding_bits;
 use verifier::layout::{self, BUS_BITS};
-use verifier::layout::{GLOBAL_COLUMN_BASES, N_TABLES, TABLE_LOG_FLOORS, TABLE_WIDTHS, tables};
-use verifier::{BATCH_GRINDING_BITS, FOLD_GRINDING_BITS, OOD_GRINDING_BITS, QUERY_GRINDING_BITS};
+use verifier::layout::{
+    GLOBAL_COLUMN_BASES, KeccakColumn, N_TABLES, NUM_GLOBAL_COLUMNS, QKECCAK, TABLE_LOG_FLOORS, TABLE_WIDTHS,
+    block_kappa_sources, column_kappa_sources, keccak_column, tables,
+};
+use verifier::{QUERY_GRINDING_BITS, n_xi_powers, xi_form_base, xi_offsets};
+
+/// Where each range starts when ranges of these lengths are laid end to end from 0.
+fn range_starts(lengths: impl IntoIterator<Item = usize>) -> Vec<usize> {
+    let mut end = 0;
+    (lengths.into_iter())
+        .map(|length| {
+            end += length;
+            end - length
+        })
+        .collect()
+}
 
 /// A value as the guest's literal for it: an integer in decimal, a field element as the integer its limbs spell, a
 /// list as `[a, b, ...]`.
@@ -44,9 +50,9 @@ macro_rules! integer_literal {
 }
 integer_literal!(u32, u64, u128, usize);
 
-impl Literal for F128 {
+impl Literal for F192 {
     fn literal(&self) -> String {
-        zkdsl_compiler::f128_literal(to_scalar(self))
+        zkdsl_compiler::word_literal(to_scalar(self))
     }
 }
 
@@ -184,8 +190,6 @@ fn poly_factors(mut p: u64) -> Vec<u64> {
     factors
 }
 
-/// The recursion program's placeholder map depends on table structure and bytecode
-/// size, so one compiled guest serves every proof layout.
 pub(super) fn placeholder_map(kbc: usize) -> BTreeMap<String, String> {
     // Only block and coordinate structure is used here; stand-in sizes let us derive it before the guest's
     // bytecode exists.
@@ -198,10 +202,9 @@ pub(super) fn placeholder_map(kbc: usize) -> BTreeMap<String, String> {
     claim_placeholders(&mut ph, &pool, kbc);
     keccak_placeholders(&mut ph);
     // The bus's least push depth over every execution of this bytecode: the least memory, every table at its floor.
-    // The bus grind sends a nonce at every depth the guest admits, which it absorbs with the OOD sample's value, and
-    // the root-most layer is binary and never the last.
+    // The GKR's root-most layer is never its last.
     let bus_min_mu = leaf::layout(&layout_of(kbc, verifier::MIN_LOG_MEMORY, [0; N_TABLES]).push).mu;
-    assert!(bus_grinding_bits(bus_min_mu) > 0 && bus_min_mu > 2);
+    assert!(bus_min_mu > 2);
     ph.set("BUS_MIN_MU", bus_min_mu);
     field_placeholders(&mut ph);
     opening_placeholders(&mut ph, kbc);
@@ -211,27 +214,22 @@ pub(super) fn placeholder_map(kbc: usize) -> BTreeMap<String, String> {
     // The signature schemes' constants this fork no longer computes (its statement carries no signature claims, and
     // their cells are upstream's statement's): upstream's own values for exactly these names. Any other name upstream
     // adds, or this fork stops setting, fails here, so that no constant of the join is taken from upstream unseen.
-    const UPSTREAMS: [&str; 20] = [
+    const UPSTREAMS: [&str; 15] = [
         "CLAIM_CELLS_PLACEHOLDER",
-        "CLAIM_INPUT_PLACEHOLDER",
+        "CLAIM_HINT_PLACEHOLDER",
         "DIGIT_GROUP_PLACEHOLDER",
         "DIGIT_SUMS_PLACEHOLDER",
-        "LX_CLAIM_HINT_PLACEHOLDER",
-        "LX_D3_FRAME_PLACEHOLDER",
+        "GRID0_PLACEHOLDER",
+        "LX_FRAME0_PLACEHOLDER",
         "LX_FRAME_PLACEHOLDER",
-        "LX_M0_FRAME_PLACEHOLDER",
-        "LX_PAD7_PLACEHOLDER",
+        "LX_LAST_PLACEHOLDER",
         "LX_WINDOW_PLACEHOLDER",
-        "SP_CLAIM_HINT_PLACEHOLDER",
-        "SP_D3_FRAME_PLACEHOLDER",
-        "SP_FRAME_0_PLACEHOLDER",
-        "SP_FRAME_1_PLACEHOLDER",
-        "SP_PAD7_PLACEHOLDER",
-        "SP_ROOTS_PLACEHOLDER",
+        "SP_FRAME0_PLACEHOLDER",
+        "SP_FRAME_PLACEHOLDER",
+        "SP_LAST_PLACEHOLDER",
+        "SP_ROOTS_LAST_PLACEHOLDER",
         "SP_WOTS_BLOCKS_PLACEHOLDER",
-        "SP_WOTS_STREAM_PLACEHOLDER",
         "WOTS_BLOCKS_PLACEHOLDER",
-        "WOTS_STREAM_PLACEHOLDER",
     ];
     for (name, value) in aggregation::placeholder_map(kbc) {
         if !ph.0.contains_key(&name) {
@@ -246,28 +244,25 @@ pub(super) fn placeholder_map(kbc: usize) -> BTreeMap<String, String> {
 }
 
 /// The placeholders that do not depend on the bytecode: copies of the protocol's, the schemes' and this crate's
-/// constants, and the grinds, each `grinding_bits` of its challenge's numerator as the prover takes it (zero bits is
-/// no nonce).
+/// constants.
 fn constants(ph: &mut Placeholders) {
     use lean_sphincs::internals as sp;
     use lean_xmss::internals as lx;
-    use verifier::N_BUS_TREES;
     use verifier::keccak::{self, EMBED_BITS, PACK, PRODUCT_BITS};
-    let nonces = |bits: u32| usize::from(bits > 0);
-    // The F128 tower F64[Y]/(Y^2 + xY + 1): Y_TOWER embeds Y for AIR lane reassembly; Y_INV = Y + x splits a word
-    // into its two K limbs.
-    let y_tower = F128::new(0, 1);
+    // The F192 tower F64[Y]/(Y^3 + Y + 1): Y_TOWER and Y_SQ embed Y and Y^2 for reassembling a word from its limbs;
+    // Y_INV = Y^2 + 1 splits a word into its limbs.
+    let y_tower = F192::new(0, 1, 0);
     let shape = KECCAK_MIN_SHAPE;
     let constants: &[(&str, &dyn Literal)] = &[
         // Buffer caps and memory bounds.
         ("STREAM_CAP", &STREAM_CAP),
         ("QW", &QUERY_WINDOW_BITS),
-        ("QUERY_WINDOWS_CAP", &QUERY_WINDOWS_CAP),
         ("MU_CAP", &MU_CAP),
         ("MIN_LOG_MEM", &verifier::MIN_LOG_MEMORY),
         ("MAX_LOG_MEM", &verifier::MAX_LOG_MEMORY),
-        ("INV_GEN", &F128::from(F64::G.inv())),
+        ("INV_GEN", &F192::from(F64::G.inv())),
         ("Y_TOWER", &y_tower),
+        ("Y_SQ", &(y_tower * y_tower)),
         ("Y_INV", &y_tower.inv()),
         // The tables, and the table sumcheck's xi layout from the native verifier's own numbers: a disjoint range of
         // identities per table, then one power per bus tree (verifier::N_BUS_TREES), shared by every table. Sharing
@@ -275,38 +270,19 @@ fn constants(ph: &mut Placeholders) {
         ("N_TABLES", &N_TABLES),
         ("NO_TABLE", &N_TABLES),
         ("FLOORS", &TABLE_LOG_FLOORS),
-        ("ETA_OFFSET", &xi_offsets(tables().iter().map(|t| t.n_constraints()))),
-        ("ETA_FORM_BASE", &xi_form_base()),
-        ("N_ETA_POWS", &n_xi_powers()),
+        ("ETA_OFFSET", &xi_offsets(&tables())),
+        ("ETA_FORM_BASE", &xi_form_base(&tables())),
+        ("N_ETA_POWS", &n_xi_powers(&tables())),
         // The column evaluations the prover sends: every column of every table.
         ("TABLE_WIDTHS", &TABLE_WIDTHS),
-        ("TABLE_COL_BASE", &xi_offsets(TABLE_WIDTHS.iter().copied())),
+        (
+            "TABLE_COL_BASE",
+            &GLOBAL_COLUMN_BASES.map(|base| base - NUM_GLOBAL_COLUMNS),
+        ),
         ("N_COL_EVALS", &TABLE_WIDTHS.iter().sum::<usize>()),
         ("TABLE_COLS_CAP", &(TABLE_WIDTHS.iter().max().unwrap() + 1)),
-        // The grinds: the bus's by the push depth, a sumcheck round of degree `d`, eq factor included, then each
-        // other challenge the guest grinds for.
-        ("BUS_GRIND_BITS", &(0..64).map(bus_grinding_bits).collect::<Vec<_>>()),
-        ("ROUND2_GRIND_BITS", &grinding_bits(2)),
-        ("ROUND3_GRIND_BITS", &grinding_bits(3)),
-        ("ROUND5_GRIND_BITS", &ROUND_GRIND),
-        ("GKR_COMBINER_GRIND_BITS", &grinding_bits(N_BUS_TREES as u128 - 1)),
-        // y: a binary layer's (only ever the root-most, never the last), a radix-four one's, the last layer's doubled.
-        ("GKR_Y1_GRIND_BITS", &y_grind(1, false)),
-        ("GKR_Y_GRIND_BITS", &y_grind(2, false)),
-        ("GKR_Y_LAST_GRIND_BITS", &y_grind(2, true)),
-        ("XI_GRIND_BITS", &grinding_bits(n_xi_powers() as u128 - 1)),
-        // The Keccak segment; a layer's s and beta, then the opening's gamma, which grinds as beta does.
-        ("KECCAK_SEG_GRIND_BITS", &grinding_bits(shape.seg_log() as u128)),
-        ("KECCAK_S_GRIND_BITS", &grinding_bits(PRODUCT_BITS as u128 - 1)),
-        ("KECCAK_BETA_GRIND_BITS", &grinding_bits(2)),
-        ("BATCH_LAM_GRIND_BITS", &BATCH_LAM_GRIND_BITS),
-        ("FOLD_GRIND_BITS", &FOLD_GRINDING_BITS),
-        ("OOD_GRIND_BITS", &OOD_GRINDING_BITS),
+        // The one grind, before each WHIR level's queries.
         ("QUERY_GRIND_BITS", &QUERY_GRINDING_BITS),
-        ("BATCH_GRIND_BITS", &BATCH_GRINDING_BITS),
-        // The batching hints: the challenge's nonce, if it grinds, then per round (g1, g_inf) and its nonce, if any.
-        ("BC_LAM_WORDS", &nonces(BATCH_LAM_GRIND_BITS)),
-        ("BC_ROUND_WORDS", &(2 + nonces(grinding_bits(2)))),
         // The Keccak reduction (`keccak_gkr`).
         ("KECCAK_DEPTH", &shape.depth()),
         ("KECCAK_SEGMENTS", &shape.segments()),
@@ -314,6 +290,7 @@ fn constants(ph: &mut Placeholders) {
         ("KECCAK_PACK", &PACK),
         ("KECCAK_EMBED_BITS", &EMBED_BITS),
         ("KECCAK_PROD_BITS", &PRODUCT_BITS),
+        ("KECCAK_POINT_OFFSET", &F192::from(keccak::POINT_OFFSET)),
         ("KECCAK_PI", &keccak256::PI),
         ("KECCAK_RHO", &keccak256::RHO),
         ("KECCAK_STATE", &isa::STATE_CELLS),
@@ -339,7 +316,6 @@ fn constants(ph: &mut Placeholders) {
         // Both signature schemes and the coverage caps.
         ("W", &lx::W),
         ("V", &lx::V),
-        ("HI32_X16", &(y_tower * F128::from(g_pow(16))).inv()),
         ("LX_TARGET_SUM", &lx::TARGET_SUM),
         ("LX_HEIGHT", &lean_xmss::LOG_LIFETIME),
         ("CLAIM_GROUP", &CLAIM_GROUP),
@@ -360,7 +336,7 @@ fn constants(ph: &mut Placeholders) {
 fn bus_placeholders(ph: &mut Placeholders, sides: &[Vec<Block>; 3], kbc: usize, coord_claims: &[(usize, usize)]) {
     let bks = block_kappa_sources(kbc);
     // Each side's first block, then the end.
-    let sblk = xi_offsets(sides.iter().map(Vec::len).chain([0]));
+    let sblk = range_starts(sides.iter().map(Vec::len).chain([0]));
     assert_eq!(bks.len(), sblk[3], "a kappa source per block");
     // A TABLE block's coordinates, flattened into terms: the guest rebuilds each as
     // `Σ_terms`, so a derived value (an XOR/MUL result, a DEREF store, a JUMP
@@ -377,7 +353,7 @@ fn bus_placeholders(ph: &mut Placeholders, sides: &[Vec<Block>; 3], kbc: usize, 
                 push_coord_terms(c, GLOBAL_COLUMN_BASES[t], &mut terms);
             }
             let padding = blk.padding.get(i).map_or(0, |v| v.0);
-            coordinates.push((coord_kind(c), u128::from(coord_scale(c)), padding, start..terms.len()));
+            coordinates.push((coord_kind(c), coord_scale(c), padding, start..terms.len()));
         }
     }
     ph.set("SIDE_BLOCK_START", &sblk);
@@ -428,7 +404,7 @@ fn bus_placeholders(ph: &mut Placeholders, sides: &[Vec<Block>; 3], kbc: usize, 
     ph.list("COORD_FRESH", fresh.clone());
     // A fresh coordinate's place in the run of words the decomposition absorbs, which
     // decides where it waits in the Fiat-Shamir sponge.
-    ph.list("COORD_FRESH_POS", xi_offsets(fresh.clone()));
+    ph.list("COORD_FRESH_POS", range_starts(fresh.clone()));
     ph.set("N_FRESH", fresh.clone().sum::<usize>());
     ph.set("N_BUS_CLAIMS", fresh.sum::<usize>());
     ph.list("COORD_CLAIM_SLOT", coord_claims.iter().map(|c| c.1));
@@ -463,15 +439,15 @@ fn bus_placeholders(ph: &mut Placeholders, sides: &[Vec<Block>; 3], kbc: usize, 
     ph.list("TERM_COL_A", terms.iter().map(|t| t.column_a));
     ph.list("TERM_COL_B", terms.iter().map(|t| t.column_b));
     // 1 + g^(2^i).
-    let g_squarings = std::iter::successors(Some(F128::from(F64::G)), |g| Some(*g * *g));
-    ph.list("INDEX_MLE_FACTORS", g_squarings.take(34).map(|g| F128::ONE + g));
+    let g_squarings = std::iter::successors(Some(F192::from(F64::G)), |g| Some(*g * *g));
+    ph.list("INDEX_MLE_FACTORS", g_squarings.take(34).map(|g| F192::ONE + g));
 }
 
 /// The claim pool's descriptors.
 fn claim_placeholders(ph: &mut Placeholders, pool: &[ClaimSite], kbc: usize) {
     // Each column's index among the committed ones.
     let mut committed = 0..;
-    let compact: Vec<Option<usize>> = (col_kappa_sources(kbc).iter())
+    let compact: Vec<Option<usize>> = (column_kappa_sources(kbc).iter())
         .map(|source| source.map(|_| committed.next().unwrap()))
         .collect();
     let compact_col = |column: usize| compact[column].expect("a claim targets a committed column");
@@ -480,11 +456,11 @@ fn claim_placeholders(ph: &mut Placeholders, pool: &[ClaimSite], kbc: usize) {
         .map(|site| match *site {
             ClaimSite::Framework { column, source } => (POINT_BUF_ZETA, compact_col(column), 0, source),
             // A table column's claim is at its table's chi[..tau].
-            ClaimSite::TableColumn { column, table } => match keccak_value(column) {
+            ClaimSite::TableColumn { column, table } => match keccak_column(column) {
                 None => (POINT_BUF_RHO, compact_col(column), 0, (2 + table, 0)),
-                Some(KeccakLane::Slot(slot)) => (POINT_BUF_QKECCAK_RHO, qkeccak, slot, (2 + table, 0)),
+                Some(KeccakColumn::Slot(slot)) => (POINT_BUF_QKECCAK_RHO, qkeccak, slot, (2 + table, 0)),
                 // An output or input word: the Keccak reduction takes its claim.
-                Some(KeccakLane::Virtual) => (POINT_BUF_KECCAK_OUT, qkeccak, 0, (2 + table, 0)),
+                Some(KeccakColumn::Virtual) => (POINT_BUF_KECCAK_OUT, qkeccak, 0, (2 + table, 0)),
             },
             ClaimSite::MemoryLimb { column } => (POINT_BUF_PI, compact_col(column), 0, (1, 0)),
         })
@@ -523,7 +499,7 @@ fn claim_placeholders(ph: &mut Placeholders, pool: &[ClaimSite], kbc: usize) {
             .all(|j| (claims[j].buffer == POINT_BUF_KECCAK_OUT) == (out_pool..out_pool + virtual_words).contains(&j))
     );
     ph.set("KECCAK_OUT_POOL", out_pool);
-    // The stacked opening batches the ring-switched claim, the pool's on-stack claims and level 0's OOD claim; the
+    // The stacked opening batches the ring-switched claim, the pool's on-stack claims and the root's OOD claim; the
     // batching is accounted for up to a cap.
     let stacked = 1 + claims.iter().filter(|c| c.buffer != POINT_BUF_KECCAK_OUT).count() + 1;
     assert!(stacked <= verifier::MAX_STACKED_CLAIMS, "too many stacked claims");
@@ -539,7 +515,7 @@ fn keccak_placeholders(ph: &mut Placeholders) {
     // `starts[i]..starts[i + 1]` indexes row `i`'s entries of the flat list: each row's
     // offset, then the end.
     let mut lists = |starts: &str, entries: &str, rows: Vec<Vec<usize>>| {
-        ph.set(starts, xi_offsets(rows.iter().map(Vec::len).chain([0])));
+        ph.set(starts, range_starts(rows.iter().map(Vec::len).chain([0])));
         ph.set(entries, rows.concat());
     };
     let bits = |word: u64, n: usize| (0..n).filter(|b| word >> b & 1 == 1).collect::<Vec<_>>();
@@ -622,7 +598,7 @@ fn keccak_window_placeholders(ph: &mut Placeholders, segments: usize) {
     use keccak256::STATE_LANES;
     use verifier::keccak::{FLAG_SLOT, INPUT_WORDS, OUTPUT_WORDS, Window, input_word_windows, output_word_windows};
     use verifier::layout::KECCAK_FLAGS;
-    let scale = |w: &Window| F128::from(g_pow(w.to) * g_pow(w.from).inv());
+    let scale = |w: &Window| F192::from(g_pow(w.to) * g_pow(w.from).inv());
     let whole = |slot| Window {
         slot,
         from: 0,
@@ -655,7 +631,7 @@ fn keccak_window_placeholders(ph: &mut Placeholders, segments: usize) {
     }
     ph.set(
         "KECCAK_IWIN_START",
-        xi_offsets(groups.values().map(Vec::len).chain([0])),
+        range_starts(groups.values().map(Vec::len).chain([0])),
     );
     ph.list("KECCAK_IWIN_FROM", groups.keys().map(|k| k.0));
     ph.list("KECCAK_IWIN_END", groups.keys().map(|k| k.0 + k.1));
@@ -674,22 +650,23 @@ fn keccak_window_placeholders(ph: &mut Placeholders, segments: usize) {
     ph.set("KECCAK_SLOTS_USED", used);
 }
 
-/// The F128 coordinate basis and the ring switch's points.
+/// The F192 coordinate basis and the ring switch's points.
 fn field_placeholders(ph: &mut Placeholders) {
-    // Coordinate basis e_i of F128 over F2 (spans the whole field): the 64 binary
-    // basis vectors in each of the two tower limbs. The guest uses these vectors to
-    // reconstruct a word from its 128 coordinate bits.
+    // Coordinate basis e_i of F192 over F2 (spans the whole field): the 64 binary
+    // basis vectors in each of the three tower limbs. The guest uses these vectors to
+    // reconstruct a word from its 192 coordinate bits.
     ph.list(
         "COORD_BASIS",
-        (0..128).map(|i| match i / 64 {
-            0 => F128::new(1u64 << i, 0),
-            _ => F128::new(0, 1u64 << (i - 64)),
+        (0..192).map(|i| {
+            let mut limbs = [0; 3];
+            limbs[i / 64] = 1u64 << (i % 64);
+            F192::from_limbs(limbs)
         }),
     );
     // The ring-switch target's Horner points, inverted: w_p = 1 / z_p, z_p = x^(2^(64 - 8p)) in K.
     ph.list(
         "RING_W",
-        (0..8).map(|p| (0..(64 - 8 * p) % 64).fold(F128::new(2, 0), |z, _| z.square()).inv()),
+        (0..8).map(|p| (0..(64 - 8 * p) % 64).fold(F192::new(2, 0, 0), |z, _| z.square()).inv()),
     );
 }
 
@@ -718,10 +695,10 @@ impl OpeningShape {
         };
         assert!(
             shape.per_level(Self::row_words).iter().enumerate().all(|(lv, &n)| {
-                let bytes = if lv == 0 { 8 * n } else { 16 * n };
+                let bytes = if lv == 0 { 8 * n } else { 24 * n };
                 bytes <= 1024 && n % 4 == 0
             }),
-            "recursive WHIR guest supports Merkle rows of at most 1024 bytes, packed four words to two cells"
+            "recursive WHIR guest supports Merkle rows of at most 1024 bytes, whole cells for every two lanes"
         );
         shape
     }
@@ -750,7 +727,7 @@ impl OpeningShape {
 
     /// The query positions one squeezed word carries.
     fn positions(&self, lv: usize) -> usize {
-        128 / self.tree_depths[lv]
+        192 / self.tree_depths[lv]
     }
 
     fn squeezes(&self, lv: usize) -> usize {
@@ -789,14 +766,6 @@ fn opening_placeholders(ph: &mut Placeholders, kbc: usize) {
     let cands: Vec<OpeningShape> = (MIN_LOG_INV_RATE..=MAX_LOG_INV_RATE)
         .flat_map(|r| (minm..=maxm).map(move |m| OpeningShape::new(m, r)))
         .collect();
-    // The guest opens no zero-knowledge stack (vendor patch 0007's `LIG_HIDING` is 0): one zero row of the folded
-    // padding's table per candidate, as upstream's map sets them for such a guest.
-    ph.set("LIG_HIDING", 0usize);
-    ph.set("LIG_PAD_CAP", 1usize);
-    ph.set("LIG_PAD_BITS", 0usize);
-    ph.list("LIG_PAD_LEN", cands.iter().map(|_| 0usize));
-    ph.list("LIG_PAD_S", cands.iter().map(|_| F128::ZERO));
-    ph.list("LIG_PAD_WHAT_S", cands.iter().map(|_| F128::ZERO));
     let maxlev = cands.iter().map(OpeningShape::levels).max().unwrap();
     // The guest rotates the terminal point by the lane-fold count to index it by
     // witness coordinate, and the residual segment is what it rotates the last
@@ -813,8 +782,6 @@ fn opening_placeholders(ph: &mut Placeholders, kbc: usize) {
     );
     // The guest's paired level-0 queries skip the final level's check.
     assert!(cands.iter().all(|c| c.levels() > 1), "level 0 is the final level");
-    // A high part's index bits; the guest's HIGH_BITS_CAP is 3.
-    assert!(cands.iter().all(|c| c.folds.iter().all(|&k| k <= 8)));
     let per_candidate: [(&str, Scalar); 6] = [
         ("LIG_N_LEVELS", OpeningShape::levels),
         ("LIG_YR_LEVEL", |c| c.levels() - 1),
@@ -823,14 +790,18 @@ fn opening_placeholders(ph: &mut Placeholders, kbc: usize) {
         ("LIG_TOTAL_FOLDS", |c| c.folds.iter().sum()),
         ("LIG_POS_TOTAL", OpeningShape::positions_total),
     ];
-    let per_level: [(&str, Level); 12] = [
+    let per_level: [(&str, Level); 11] = [
         ("LIG_QUERIES", |c, lv| c.queries[lv]),
         ("LIG_FOLDS", |c, lv| c.folds[lv]),
-        // 128-bit cells per leaf row: level 0's committed rows are base-field
-        // F64 (8 bytes/lane, two lanes a cell); deeper levels are native F128,
-        // one word a cell.
+        // 16-byte cells per leaf row: level 0's committed rows are base-field
+        // F64 (8 bytes a lane, two lanes a cell); deeper levels are F192, three
+        // cells for every two lanes.
         ("LIG_LEAF_CELLS", |c, lv| {
-            if lv == 0 { c.row_words(lv) / 2 } else { c.row_words(lv) }
+            if lv == 0 {
+                c.row_words(lv) / 2
+            } else {
+                3 * c.row_words(lv) / 2
+            }
         }),
         ("LIG_TREE_DEPTH", |c, lv| c.tree_depths[lv]),
         ("LIG_CAP_DEPTH", OpeningShape::cap_depth),
@@ -839,9 +810,6 @@ fn opening_placeholders(ph: &mut Placeholders, kbc: usize) {
         ("LIG_RESIDUAL_FOLD_OFF", |c, lv| c.folds_before(lv + 1)),
         ("LIG_RESIDUAL_PREFIX_LEN", |c, lv| {
             c.log_message_columns[lv] - c.yr_log_len()
-        }),
-        ("LIG_HIGH_BITS", |c, lv| {
-            c.folds[lv].next_power_of_two().trailing_zeros() as usize
         }),
         ("LIG_FOLDS_OFF", OpeningShape::folds_before),
         ("LIG_POS_OFF", OpeningShape::positions_before),
@@ -890,10 +858,7 @@ fn opening_placeholders(ph: &mut Placeholders, kbc: usize) {
         );
         c.positions(lv) * (path / QUERY_WINDOW_BITS + 1)
     });
-    assert!(
-        windows <= QUERY_WINDOWS_CAP,
-        "a squeezed word's windows past QUERY_WINDOWS_CAP"
-    );
+    ph.set("QUERY_WINDOWS_CAP", windows);
     // A query's cells are this far apart, past every candidate's positions.
     ph.set(
         "LIG_POS_CAP",
@@ -907,8 +872,8 @@ fn opening_placeholders(ph: &mut Placeholders, kbc: usize) {
     ph.set("LIG_MAX_LEVELS", maxlev);
     ph.set("LIG_MIN_LOG_SIZE", minm);
     ph.set("LIG_N_LOG_SIZES", n_log_sizes);
-    ph.set("LIG_MIN_SHIFT_INV", F128::from(g_pow(minm).inv()));
-    let cks: Vec<(usize, usize)> = col_kappa_sources(kbc).into_iter().flatten().collect();
+    ph.set("LIG_MIN_SHIFT_INV", F192::from(g_pow(minm).inv()));
+    let cks: Vec<(usize, usize)> = column_kappa_sources(kbc).into_iter().flatten().collect();
     ph.set("N_COMMITTED_COLS", cks.len());
     ph.list("COL_KAPPA_SRC", cks.iter().map(|&(s, _)| s));
     ph.list("COL_KAPPA_ADJ", cks.iter().map(|&(_, a)| a));
@@ -924,8 +889,8 @@ fn opening_placeholders(ph: &mut Placeholders, kbc: usize) {
             values.into_iter().map(|v| F64(v.0))
         })
         .collect();
-    ph.list("VANISH_BY_COLS", by_cols.iter().map(|&v| F128::from(v)));
-    ph.list("VANISH_INVS_BY_COLS", by_cols.iter().map(|v| F128::from(v.inv())));
+    ph.list("VANISH_BY_COLS", by_cols.iter().map(|&v| F192::from(v)));
+    ph.list("VANISH_INVS_BY_COLS", by_cols.iter().map(|v| F192::from(v.inv())));
 }
 
 /// The stacked bytecode's claim, the batch's seed, and the statement's layout.
@@ -958,7 +923,7 @@ fn bytecode_placeholders(ph: &mut Placeholders, sides: &[Vec<Block>; 3], kbc: us
 
 /// LeanDA (`doc/leanvm` §sec:leanda).
 fn da_placeholders(ph: &mut Placeholders) {
-    let [pad_0, pad_1]: [F128; 2] = hash_to_scalars(&lean_da::root_of_padding_blob());
+    let [pad_0, pad_1]: [F192; 2] = hash_to_scalars(&lean_da::root_of_padding_blob());
     ph.set("DA_PAD_BLOB_0", pad_0);
     ph.set("DA_PAD_BLOB_1", pad_1);
     // `Vhat_j` at the domain point whose bits above `j` are `y`'s, `Σ_l bit_l(y) · β_(j+1+l)`: the NTT's twiddles.
@@ -997,12 +962,11 @@ fn da_placeholders(ph: &mut Placeholders) {
 fn signature_placeholders(ph: &mut Placeholders) {
     use lean_sphincs::internals as sp;
     use lean_xmss::internals as lx;
-    // leanXMSS: a node's and the leaf's type as lane 3 holds it, its byte 3. FRAME's cells and the claims' constant
-    // bytes are upstream's (`placeholder_map`).
-    ph.set("LX_NODE_TYPE", u64::from(lx::ADRS_TREE) << 24);
-    ph.set("LX_LEAF_TYPE", u64::from(lx::ADRS_WOTS_PK) << 24);
-
-    // leanSPHINCS: each type as lane 3 holds it, its byte 3.
+    // leanXMSS's WOTS+C digit sums and both schemes' FRAME cells are upstream's (`placeholder_map`).
+    // Each address type where a hash's cell 1 holds it, byte 13: its high limb's bit 40.
+    let type_cell = |t: u8| F192::new(0, u64::from(t) << 40, 0);
+    ph.set("LX_LEAF_TYPE", type_cell(lx::ADRS_WOTS_PK));
+    ph.set("LX_NODE_TYPE", type_cell(lx::ADRS_TREE));
     for (name, t) in [
         ("SP_PK_TYPE", sp::ADRS_WOTS_PK),
         ("SP_TREE_TYPE", sp::ADRS_TREE),
@@ -1010,6 +974,6 @@ fn signature_placeholders(ph: &mut Placeholders) {
         ("SP_ROOTS_TYPE", sp::ADRS_FORS_ROOTS),
         ("SP_ENC_TYPE", sp::ADRS_ENCODING),
     ] {
-        ph.set(name, u64::from(t) << 24);
+        ph.set(name, type_cell(t));
     }
 }
